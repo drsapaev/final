@@ -1069,6 +1069,28 @@ test.describe('Visual regression — PR-UI-12-4 five clinical screens', () => {
     await page.keyboard.press('Tab');
     await expect(editor.getByRole('textbox', { name: 'Жалобы', exact: true })).toBeFocused();
 
+    const waitForStableResponsiveLayout = async (description: string): Promise<void> => {
+      await expect.poll(async () => editor.evaluate(async element => {
+        const read = () => ({ clientWidth: element.clientWidth, scrollWidth: element.scrollWidth });
+        const nextFrame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+        const first = read();
+        await nextFrame();
+        const second = read();
+        await nextFrame();
+        const third = read();
+        const dimensionsStable = first.clientWidth === second.clientWidth && second.clientWidth === third.clientWidth &&
+          first.scrollWidth === second.scrollWidth && second.scrollWidth === third.scrollWidth;
+        const noHorizontalOverflow = [first, second, third].every(({ clientWidth, scrollWidth }) => (
+          clientWidth > 0 && scrollWidth <= clientWidth + 1
+        ));
+        return dimensionsStable && noHorizontalOverflow;
+      }), {
+        message: `EMR responsive layout should settle without horizontal overflow (${description})`,
+        timeout: 3000,
+        intervals: [50, 100, 150],
+      }).toBe(true);
+    };
+
     for (const viewport of [
       { width: 375, height: 812 },
       { width: 768, height: 1024 },
@@ -1078,6 +1100,7 @@ test.describe('Visual regression — PR-UI-12-4 five clinical screens', () => {
     ]) {
       await page.setViewportSize(viewport);
       await page.evaluate(() => window.scrollTo({ top: 0, left: 0, behavior: 'instant' }));
+      await waitForStableResponsiveLayout(`${viewport.width}px`);
       const layout = await editor.evaluate(element => ({ clientWidth: element.clientWidth, scrollWidth: element.scrollWidth }));
       expect(layout.scrollWidth).toBeLessThanOrEqual(layout.clientWidth + 1);
       const summary = await editor.locator('.emr-workspace-sidebar').boundingBox();
@@ -1124,6 +1147,7 @@ test.describe('Visual regression — PR-UI-12-4 five clinical screens', () => {
       ]) {
         await page.setViewportSize(viewport);
         await page.evaluate(() => window.scrollTo({ top: 0, left: 0, behavior: 'instant' }));
+        await waitForStableResponsiveLayout(`${locale.name} at ${viewport.width}px`);
         const layout = await editor.evaluate(element => ({ clientWidth: element.clientWidth, scrollWidth: element.scrollWidth }));
         expect(layout.scrollWidth).toBeLessThanOrEqual(layout.clientWidth + 1);
         const summary = await editor.locator('.emr-workspace-sidebar').boundingBox();
