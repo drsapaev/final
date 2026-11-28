@@ -12,7 +12,7 @@
 | Изолированная ветка | emr/complete-workspace-20261123 |
 | Формат | Один долгоживущий Draft PR с планом, затем всеми этапами реализации |
 | Текущий объём поручения | Основная ЭМК с ручным вводом, локальная проверка и передача кандидата в Draft PR #4236 |
-| Статус реализации | 97/118 пунктов отмечены; M15 — 12/13; сравнение сохранено, визуальное одобрение владельца ожидается |
+| Статус реализации | 98/118 пунктов отмечены; M15 — 13/13; владелец одобрил текущий экран 2026-11-28; врачебная приёмка M13.09–10 остаётся открытой |
 | Статус gate | Полный gate накопленного PR не проводился: gate not run; do not merge or deploy |
 | Авторство | AI-authored by ChatGPT: yes |
 
@@ -444,7 +444,7 @@ M13.09 и M13.10 остаются открытыми: врачу экран не
 - [x] M15.10 Сократить лишнюю прокрутку и проверить последовательность клавиатурной навигации.
 - [x] M15.11 Проверить компоновку на ноутбуке, широком мониторе, планшете и телефоне в поддерживаемых локалях.
 - [x] M15.12 Сохранить сравнительные скриншоты оригинала и фактического экрана для согласованных состояний.
-- [ ] M15.13 Получить визуальное одобрение владельца до окончательного merge.
+- [x] M15.13 Получить визуальное одобрение владельца до окончательного merge.
 
 Предварительная staging-приёмка кандидата выполняется до merge. Если squash или последующая интеграция изменили release SHA, точность release-evidence проверяется на финальной границе; это может потребовать повторного финального прогона. Обещать единственный запуск независимо от изменений нельзя.
 
@@ -556,6 +556,7 @@ M13.09 и M13.10 остаются открытыми: врачу экран не
 | 2026-11-28 | Повторная проверка снимка и CI, M12.04–05 открыты | Unified CI run `46120893938` на `d55a205ddf9a3d5ea6a777c7594f5cec5de01435`: Frontend E2E сообщил 143 passed, 1 failed, 0 skipped; единственный провал — снимок `PR-UI-12-4 EMR screen — dermatology visit workspace` (13 311 пикселей, 2.656%). Снимки expected/actual и error-context изучены из artifact `15253109000`. PNG baseline побайтно заменён снимком actual из этого exact-head runner (SHA-256 `a23291d101bccd9225b59edb1070448eea0e9fa64c2a024d2af73da06d1d05d0`). Общий CI ещё выполнялся; backend tests не завершились. Локальный браузер в текущем executor недоступен: отсутствуют Playwright browser binaries. PR Review Quality Gate падал только из-за названия поля Fresh main sync; после исправления поле-проверка и два повторных GitHub запуска прошли. | Сохранить пункты M12.04/.05 открытыми до проверки нового SHA; проверить повторный E2E и оставшийся CI. DevBrain, staging и merge не запускались |
 | 2026-11-28 | Точный head прошёл Unified CI; M12.04–05 закрыты | На `2b97c2203e6c9100c2bb27004a03bc93ec4850d2` Unified CI [46122396770](https://github.com/drsapaev/final/actions/runs/46122396770) и PR Required Gate прошли. Browser E2E: UX/Visual 144, Lab dirty-guard 61, Lab full-path 1, business/security/concurrency 51, load/chaos 8; в каждой группе 0 skipped и 0 failed. Frontend unit: 5 183 passed; backend: 8 076 passed, 87 skipped, 46 deselected, 3 xfailed; PostgreSQL concurrency 25 и critical smoke 35 passed. Frontend build/lint, docs, parity, Context Boundary, code quality и PR Required Gate прошли. Отдельные PR Review Quality Gate, Regression Audit, i18n, Gitleaks, security scan, role integrity и E2E coverage прошли. Ночные DAST, Telegram release, Docker, in-run security/integration, staging/production readiness и k6 пропущены по условиям workflow. DevBrain gate и staging не запускались. | M12.07 остаётся открытым; M15.13 и клиническая приёмка M13.09–10 ждут владельца. PR остаётся Draft, merge paused |
 | 2026-11-28 | Feature synced with latest main `8af32d6bf9cbfe2fa7154e458330c98deb7aad70` | Merged upstream commit into the EMR feature branch as `d2add29eb167755b349c28dd96abcaceb1962e59`. The upstream diff changes only `AGENTS.md` and `docs/runbooks/STAGING_VALIDATION.md`; no path overlap with the then-current PR files and the merge completed without conflicts. Updated guidance selects mandatory CI and focused checks for routine PR changes; a SHA change alone does not require full Docker staging or live Sentry/Telegram/SMS checks. No EMR runtime code changed. This worktree has no local `main` branch; `origin/main` is included in the feature branch. | Let automatic required CI refresh for the docs-only sync; keep Draft, no staging or merge |
+| 2026-11-28 | Владелец визуально одобрил экран ЭМК; M15 закрыт, 13/13 | Владелец ответил «принимаю» после просмотра актуального синтетического снимка docs/design/emr-workspace-pr-4236-2026-11-28.png. UI-код на текущем head после создания снимка не менялся; это только визуальное одобрение, не клиническая приёмка. | Продолжить автоматические проверки; M13.09–10 и M12.07 остаются открыты; PR оставить Draft, без merge/staging/DevBrain |
 
 ### Синтетический замер M00.05
 
