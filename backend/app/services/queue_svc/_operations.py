@@ -1521,24 +1521,32 @@ class OperationsMixin(QueueBusinessServiceMixinBase):
             )
 
         if live_numbering:
-            # Morning QR and the registrar share a sequence from 1. An
-            # online reservation can already occupy a higher number; do
-            # not jump over the free places before it or replace its number.
-            # Include all statuses so a cancelled/served row is not reused.
-            issued_numbers = db.scalars(
-                select(OnlineQueueEntry.number)
-                .where(
+            # Bare historical "online" rows can be morning QR entries.
+            # Do not infer remote reservations from that ambiguous source.
+            # A still-waiting, never-called confirmation may reserve a slot
+            # ahead of the live sequence, but no existing number is reused.
+            occupied_numbers: set[int] = set()
+            last_issued = 0
+            for number, source, status, called_at in db.execute(
+                select(
+                    OnlineQueueEntry.number,
+                    OnlineQueueEntry.source,
+                    OnlineQueueEntry.status,
+                    OnlineQueueEntry.called_at,
+                ).where(
                     OnlineQueueEntry.queue_id == daily_queue.id,
                     OnlineQueueEntry.number >= 1,
                 )
-                .order_by(OnlineQueueEntry.number)
-            )
-            candidate = 1
-            for issued_number in issued_numbers:
-                if issued_number > candidate:
-                    break
-                if issued_number == candidate:
-                    candidate += 1
+            ):
+                occupied_numbers.add(number)
+                if not (
+                    source == "confirmation" and status == "waiting" and called_at is None
+                ):
+                    last_issued = max(last_issued, number)
+
+            candidate = last_issued + 1
+            while candidate in occupied_numbers:
+                candidate += 1
             return candidate
 
         return self.calculate_next_number(db, daily_queue)
