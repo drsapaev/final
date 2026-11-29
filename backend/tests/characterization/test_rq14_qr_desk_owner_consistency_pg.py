@@ -548,6 +548,75 @@ def test_desk_then_qr_aligned_tags_share_queue_row(pg_engine, pg_session):
 
 @pytest.mark.integration
 @pytest.mark.queue
+@pytest.mark.parametrize(("online_start", "desk_number"), [(6, 2), (2, 3)])
+def test_qr_then_desk_use_live_numbers_without_replacing_online_reservation(
+    pg_engine, pg_session, online_start, desk_number
+):
+    from app.services.queue_service import queue_service
+
+    _patch_online_window()
+    suffix = f"live{online_start}"
+    world = _seed_join_world(
+        pg_session, suffix=suffix, service_tag=f"cardiology_{suffix}"
+    )
+    doctor_id = world["doctor"].id
+    world["doctor"].start_number_online = online_start
+    pg_session.commit()
+    queue = queue_service.get_or_create_daily_queue(
+        pg_session,
+        day=world["day"],
+        specialist_id=doctor_id,
+        queue_tag=world["doctor"].specialty,
+    )
+    assert queue.start_number == online_start
+    queue_id = queue.id
+    number = queue_service.get_next_queue_number(pg_session, daily_queue=queue)
+    reservation = queue_service.create_queue_entry(
+        pg_session,
+        daily_queue=queue,
+        number=number,
+        source="confirmation",
+        patient_name="SYNTHETIC Online Reservation",
+        commit=False,
+    )
+    reservation_id = reservation.id
+    pg_session.commit()
+    assert number == online_start
+
+    qr_args = (
+        pg_engine,
+        world["token"].token,
+        doctor_id,
+        "RQ-14 QR Patient",
+        "+998901000002",
+    )
+    qr = _qr_join(*qr_args)
+    assert qr["error"] is None, qr
+    assert qr["queue_id"] == queue_id
+    assert qr["number"] == 1
+
+    visit_id = world["visit"].id
+    desk = _desk_assignment(pg_engine, visit_id, world["day"])
+    assert desk["error"] is None, desk
+    assert desk["assignments"][visit_id][0]["number"] == desk_number
+
+    replay = _qr_join(*qr_args)
+    assert replay["error"] is None, replay
+    assert replay["duplicate"] is True
+    assert (replay["entry_id"], replay["number"]) == (qr["entry_id"], 1)
+
+    entries = _entries(pg_engine, queue_id)
+    assert len(entries) == 3
+    assert {row["source"]: row["number"] for row in entries} == {
+        "online": 1,
+        "desk": desk_number,
+        "confirmation": online_start,
+    }
+    assert pg_session.get(type(reservation), reservation_id).number == online_start
+
+
+@pytest.mark.integration
+@pytest.mark.queue
 def test_concurrent_desk_and_qr_numbering_stay_unique_within_one_queue(
     pg_engine, pg_session
 ):

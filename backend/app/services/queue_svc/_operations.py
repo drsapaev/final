@@ -1447,6 +1447,7 @@ class OperationsMixin(QueueBusinessServiceMixinBase):
         default_start: int | None = None,
         queue_tag: str | None = None,
         scope: str = "per_queue",
+        live_numbering: bool = False,
     ) -> int:
         """
         Возвращает следующий номер в очереди.
@@ -1518,6 +1519,27 @@ class OperationsMixin(QueueBusinessServiceMixinBase):
                 .where(DailyQueue.id == daily_queue.id)
                 .with_for_update()
             )
+
+        if live_numbering:
+            # Morning QR and the registrar share a sequence from 1. An
+            # online reservation can already occupy a higher number; do
+            # not jump over the free places before it or replace its number.
+            # Include all statuses so a cancelled/served row is not reused.
+            issued_numbers = db.scalars(
+                select(OnlineQueueEntry.number)
+                .where(
+                    OnlineQueueEntry.queue_id == daily_queue.id,
+                    OnlineQueueEntry.number >= 1,
+                )
+                .order_by(OnlineQueueEntry.number)
+            )
+            candidate = 1
+            for issued_number in issued_numbers:
+                if issued_number > candidate:
+                    break
+                if issued_number == candidate:
+                    candidate += 1
+            return candidate
 
         return self.calculate_next_number(db, daily_queue)
 
@@ -2732,6 +2754,7 @@ class OperationsMixin(QueueBusinessServiceMixinBase):
             telegram_id=telegram_id,
             source=source,
             auto_number=True,
+            live_numbering=True,
             commit=False,
         )
 
@@ -2783,6 +2806,7 @@ class OperationsMixin(QueueBusinessServiceMixinBase):
         status: str = "waiting",
         queue_time: datetime | None = None,
         auto_number: bool = False,
+        live_numbering: bool = False,
         commit: bool = True,
     ) -> OnlineQueueEntry:
         """
@@ -2809,6 +2833,7 @@ class OperationsMixin(QueueBusinessServiceMixinBase):
                 db,
                 daily_queue=queue_obj,
                 queue_tag=queue_obj.queue_tag,
+                live_numbering=live_numbering or source in {"desk", "qr"},
             )
 
         queue_dt = queue_time or self.get_local_timestamp(db)
