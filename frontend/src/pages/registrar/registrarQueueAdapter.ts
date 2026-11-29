@@ -129,6 +129,9 @@ export const adaptQueueEntry = (
       queue_tag: queueTag,
       queue_name: queueName,
       specialty: queueTag,
+      online_direction_code: typeof fullEntry.online_direction_code === 'string'
+        ? fullEntry.online_direction_code.trim() || null
+        : null,
       status: canonicalStatus,
       created_at: timeFields.created_at,
       queue_time: queueTime,
