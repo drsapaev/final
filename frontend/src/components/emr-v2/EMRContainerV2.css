@@ -285,6 +285,81 @@
     z-index: 2000;
     padding: var(--mac-spacing-6);
 }
+
+.emr-v2-help-overlay {
+    z-index: 2000;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: var(--mac-spacing-4);
+}
+
+.emr-v2-help-dialog {
+    display: flex;
+    flex-direction: column;
+    width: min(600px, 100%);
+    max-height: calc(100vh - 32px);
+    max-height: min(720px, calc(100dvh - 32px));
+    overflow: hidden;
+    box-sizing: border-box;
+}
+
+.emr-v2-help-dialog .emr-v2-modal-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--mac-spacing-3);
+}
+
+.emr-v2-help-dialog .emr-v2-modal-header h2 {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.emr-v2-help-dialog .emr-v2-btn-close {
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    padding: 0;
+    border: 1px solid var(--mac-border);
+    border-radius: var(--mac-radius-md);
+    background: var(--mac-bg-secondary);
+    color: var(--mac-text-primary);
+    cursor: pointer;
+}
+
+.emr-v2-help-dialog .emr-v2-btn-close:hover {
+    background: var(--mac-bg-tertiary);
+}
+
+.emr-v2-help-dialog .emr-v2-btn-close:focus-visible {
+    outline: 2px solid var(--mac-accent-blue-strong, #0066d6);
+    outline-offset: 2px;
+}
+
+.emr-v2-help-dialog .emr-v2-modal-header,
+.emr-v2-help-dialog .emr-v2-modal-footer {
+    flex: 0 0 auto;
+}
+
+.emr-v2-help-dialog .emr-v2-modal-body {
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+
+@media (max-width: 600px) {
+    .emr-v2-help-overlay {
+        padding: 12px;
+    }
+
+    .emr-v2-help-dialog {
+        max-height: calc(100vh - 24px);
+        max-height: min(720px, calc(100dvh - 24px));
+    }
+}
 /* --- EMR initial-load section skeletons (PR-UI-12-3) --------------------
  * Shown while the EMR snapshot loads for the first time (isLoading && !data).
  * Every var() carries a fallback (ui-baseline ratchet: varUsagesNoFallback).
