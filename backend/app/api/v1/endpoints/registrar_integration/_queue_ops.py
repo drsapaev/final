@@ -292,6 +292,7 @@ def _prime_registrar_queue_read_cache(
         "payment_truth_by_visit": payment_truth_by_visit,
         "payment_checked_visit_ids": payment_checked_visit_ids,
         "default_services_by_specialty": {},
+        "online_direction_codes_by_specialty": {},
         "routing_specialists_by_queue": {},
     }
 
@@ -482,6 +483,18 @@ def _cached_default_service_by_specialty(db: Session, specialty: str):
     if specialty not in services:
         services[specialty] = get_default_service_by_specialty(db, specialty)
     return services[specialty]
+
+
+def _cached_online_direction_code(db: Session, specialty: str) -> str | None:
+    from app.services.service_mapping import get_unique_active_consultation_code
+
+    cache = db.info.get(_REGISTRAR_QUEUE_CACHE_KEY)
+    if cache is None:
+        return get_unique_active_consultation_code(db, specialty)
+    codes = cache["online_direction_codes_by_specialty"]
+    if specialty not in codes:
+        codes[specialty] = get_unique_active_consultation_code(db, specialty)
+    return codes[specialty]
 
 
 @router.get("/registrar/queue-settings", response_model=dict[str, Any])
@@ -1351,6 +1364,7 @@ def _serialize_queue_entry(
         "service_details": service_details,
         "service_name": entry_wrapper.get("service_name"),
         "service_id": entry_wrapper.get("service_id"),
+        "online_direction_code": entry_wrapper.get("online_direction_code"),
         "cost": total_cost,
         "payment_status": payment_status,
         "payment_type": payment_type,
@@ -1993,6 +2007,20 @@ def _process_online_queue_entry(
         # ОДНА строка read-модели (мастер edit-режима строит корзину из
         # service_details: дубли услуги сломали бы целевое состояние).
         service_details = _merge_service_detail_layers(service_details)
+
+    # Online intake can carry a direction without an assigned or billed service.
+    # Keep this hint out of the lists used to edit or bill the visit.
+    if (
+        not is_visit_object
+        and getattr(entry_data, "source", None) == "online"
+        and not services
+        and not service_codes
+        and not service_details
+        and (not entry_data.visit_id or not _cached_visit_services(db, entry_data.visit_id))
+    ):
+        entry_wrapper["online_direction_code"] = _cached_online_direction_code(
+            db, specialty
+        )
 
     return {
         "record_id": record_id,
