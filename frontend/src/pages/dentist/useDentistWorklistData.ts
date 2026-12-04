@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-import { apiClient } from '../../api/client';
+import { apiClient, getAuthSessionGeneration } from '../../api/client';
 import logger from '../../utils/logger';
 import tokenManager from '../../utils/tokenManager';
 import { adaptTimeFields } from '../../utils/registrarAggregation';
@@ -130,10 +130,10 @@ export function useDentistWorklistData({
     // right to write the module cache or the panel state.
     const loadEpoch = dentistCache.appointmentsEpoch;
     const generation = ++dentistAppointmentsGeneration;
-    const ownerAtLaunch = tokenManager.getAccessToken();
+    const sessionAtLaunch = getAuthSessionGeneration();
     const isCurrent = () => loadEpoch === dentistCache.appointmentsEpoch
       && generation === dentistAppointmentsGeneration
-      && ownerAtLaunch === tokenManager.getAccessToken();
+      && sessionAtLaunch === getAuthSessionGeneration();
     const loadPromise = (async (): Promise<Appointment[]> => {
       setAppointmentsLoading(true);
       try {
@@ -252,7 +252,9 @@ export function useDentistWorklistData({
         logger.error('Ошибка загрузки записей стоматолога');
         return [];
       } finally {
-        if (isCurrent()) setAppointmentsLoading(false);
+        if (loadEpoch === dentistCache.appointmentsEpoch && generation === dentistAppointmentsGeneration) {
+          setAppointmentsLoading(false);
+        }
       }
     })();
 
@@ -310,9 +312,9 @@ export function useDentistWorklistData({
 
       logger.info('[Dentist] Пациенты будут загружены из очереди и записей стоматолога');
       const loadEpoch = dentistCache.appointmentsEpoch;
-      const ownerAtLaunch = tokenManager.getAccessToken();
+      const sessionAtLaunch = getAuthSessionGeneration();
       await loadDentistryAppointments();
-      if (loadEpoch !== dentistCache.appointmentsEpoch || ownerAtLaunch !== tokenManager.getAccessToken()) return;
+      if (loadEpoch !== dentistCache.appointmentsEpoch || sessionAtLaunch !== getAuthSessionGeneration()) return;
       const refreshedPatients = buildPatientsFromAppointments(appointmentsTableDataRef.current, tI18n);
 
       if (refreshedPatients.length > 0) {

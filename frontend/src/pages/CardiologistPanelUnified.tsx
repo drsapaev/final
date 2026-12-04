@@ -27,7 +27,7 @@ import AiTab from '../components/cardiology/AiTab';
 import ScheduleNextModal from '../components/common/ScheduleNextModal';
 import { queueService } from '../services/queue';
 import { printPanelTicket } from '../services/panelPrint';
-import apiClient from '../api/client';
+import apiClient, { getAuthSessionGeneration } from '../api/client';
 import CardiologyQueueTab, { type CardiologyQueueEntry } from '../components/cardiology/CardiologyQueueTab';
 import PatientSearch, { type PatientSearchResult } from '../components/cardiology/PatientSearch';
 import { getApiBaseUrl } from '../api/runtime';
@@ -864,14 +864,16 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
     const epoch = ++appointmentsEpochRef.current;
     setAppointmentsLoading(true);
     setAppointmentsError(false);
+    const sessionAtLaunch = getAuthSessionGeneration();
+    const isCurrent = () => epoch === appointmentsEpochRef.current
+      && getAuthSessionGeneration() === sessionAtLaunch;
     try {
-      const ownerAtLaunch = tokenManager.getAccessToken();
       const currentDoctorId = await resolveCurrentDoctorId();
-      if (epoch !== appointmentsEpochRef.current || tokenManager.getAccessToken() !== ownerAtLaunch) return;
+      if (!isCurrent()) return;
       const registrarRequest = apiClient.get('/registrar/queues/today');
       const completedRequest = apiClient.get('/doctor/cardiology/queue/today').catch(() => null);
       const registrarResponse = await registrarRequest;
-      if (epoch !== appointmentsEpochRef.current || tokenManager.getAccessToken() !== ownerAtLaunch) return;
+      if (!isCurrent()) return;
       const { data } = registrarResponse;
       const selectedEntries = selectEntriesForSpecialist(data, currentDoctorId);
       const seenIds = new Set<string>();
@@ -941,8 +943,6 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
       setAppointments(enrichAppointments(appointmentsData));
       // The optional history response must not hold the active worklist or its spinner.
       void completedRequest.then((response) => {
-        const isCurrent = () => epoch === appointmentsEpochRef.current
-          && tokenManager.getAccessToken() === ownerAtLaunch;
         if (!response || !isCurrent()) return;
         setAppointments((current) => {
           if (!isCurrent()) return current;
@@ -953,7 +953,7 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
         });
       }).catch(() => { /* Keep the primary worklist if augmentation fails. */ });
     } catch {
-      if (epoch === appointmentsEpochRef.current) setAppointmentsError(true);
+      if (isCurrent()) setAppointmentsError(true);
     } finally {
       if (epoch === appointmentsEpochRef.current) setAppointmentsLoading(false);
     }
