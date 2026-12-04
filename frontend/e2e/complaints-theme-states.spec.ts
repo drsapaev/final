@@ -59,6 +59,10 @@ for (const theme of ['light', 'dark'] as const) {
                     <textarea id="complaints" class="complaints-field" placeholder="SYNTHETIC placeholder" rows="3"></textarea>
                   </div>
                 </div>
+                <div class="ordinary-field-wrapper">
+                  <label for="ordinary">SYNTHETIC standard field</label>
+                  <textarea id="ordinary" placeholder="SYNTHETIC standard placeholder" rows="2"></textarea>
+                </div>
               </div>
             </div>
           </div>
@@ -77,6 +81,7 @@ for (const theme of ['light', 'dark'] as const) {
       }
 
       const field = page.getByRole('textbox', { name: 'SYNTHETIC field' });
+      const ordinary = page.locator('#ordinary');
       const colors = await field.evaluate((element) => {
         const probe = document.createElement('span');
         element.parentElement!.appendChild(probe);
@@ -146,6 +151,31 @@ for (const theme of ['light', 'dark'] as const) {
       await expect(field).not.toBeFocused();
       await expect(field).toHaveCSS('border-top-color', colors.border);
       await expect(field).toHaveCSS('box-shadow', 'none');
+
+      if (theme === 'dark') {
+        const legacyColors = await ordinary.evaluate((element) => {
+          const probe = document.createElement('span');
+          element.parentElement!.appendChild(probe);
+          const resolve = (value: string) => {
+            probe.style.color = value;
+            return getComputedStyle(probe).color;
+          };
+          const result = {
+            panel: resolve('var(--dark-panel-bg)'),
+            text: resolve('var(--dark-text-primary)'),
+            border: resolve('var(--dark-border)'),
+            focusBorder: resolve('var(--dark-border-strong)'),
+          };
+          probe.remove();
+          return result;
+        });
+        await expect(ordinary).toHaveCSS('background-color', legacyColors.panel);
+        await expect(ordinary).toHaveCSS('color', legacyColors.text);
+        await expect(ordinary).toHaveCSS('border-top-color', legacyColors.border);
+        await ordinary.focus();
+        await expect(ordinary).toHaveCSS('border-top-color', legacyColors.focusBorder);
+        await expect(ordinary).toHaveCSS('box-shadow', 'rgba(148, 163, 184, 0.3) 0px 0px 0px 2px');
+      }
       snapshots.push(colors);
     }
     expect(snapshots[0]).toEqual(snapshots[1]);
