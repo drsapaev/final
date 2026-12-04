@@ -49,6 +49,7 @@ import {
   normalizeNumericId,
   SPECIALTY_KEYS,
 } from '../utils/doctorPanelShared';
+import { mergeCompletedDoctorQueueEntries } from '../utils/doctorQueueAppointments';
 import { useVisitLifecycle } from '../hooks/useVisitLifecycle';
 import { subscribe as subscribeAuth } from '../stores/auth';
 import { useDermaQueueVisit } from './useDermaQueueVisit';
@@ -585,7 +586,10 @@ const DermatologistPanelUnified = () => {
         // Используем комбинированный подход: получаем данные из queues для услуг и из БД для payment_status
         // PR-47: removed unused `today` variable
         // 1. Получаем очереди для информации об услугах
-        const queuesResponse = (await api.get('/registrar/queues/today')) as AxiosResponse<Record<string, unknown>>;
+        const [queuesResponse, doctorQueueResponse] = await Promise.all([
+          api.get('/registrar/queues/today') as Promise<AxiosResponse<Record<string, unknown>>>,
+          api.get('/doctor/dermatology/queue/today').catch(() => null),
+        ]);
 
         // Self-review (audit 3892 wave 2): stale continuation guard — the
         // principal changed while this response was in flight; do not let
@@ -654,9 +658,14 @@ const DermatologistPanelUnified = () => {
         const appointmentsData = allAppointments.filter((apt: DermatologyAppointment) =>
         apt.specialty === 'derma' || apt.specialty === 'dermatology'
         );
+        const appointmentsWithCompletedQueueEntries = mergeCompletedDoctorQueueEntries(
+          appointmentsData,
+          doctorQueueResponse?.data,
+          'dermatology',
+        );
 
         // Добавляем информацию о всех услугах пациента
-        const enrichedAppointmentsData = appointmentsData.map((apt: DermatologyAppointment) => {
+        const enrichedAppointmentsData = appointmentsWithCompletedQueueEntries.map((apt: DermatologyAppointment) => {
           const allPatientServices = getAllPatientServicesCb(apt.patient_id, allAppointments);
           return {
             ...apt,

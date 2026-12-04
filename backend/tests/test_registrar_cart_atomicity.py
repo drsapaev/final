@@ -18,6 +18,7 @@ commit делает сам endpoint после визитов, invoice, invoice-
 PostgreSQL в среде выполнения нет — транзакционные гарантии под реальным
 PostgreSQL отдельно НЕ проверялись и здесь не заявляются.
 """
+
 from __future__ import annotations
 
 from datetime import date, timedelta
@@ -69,9 +70,7 @@ def _auth_headers(admin_user) -> dict[str, str]:
 def _counts(db: Session, patient_id: int) -> tuple[int, int, int]:
     visits = db.query(Visit).filter(Visit.patient_id == patient_id).count()
     invoices = (
-        db.query(PaymentInvoice)
-        .filter(PaymentInvoice.patient_id == patient_id)
-        .count()
+        db.query(PaymentInvoice).filter(PaymentInvoice.patient_id == patient_id).count()
     )
     invoice_visits = (
         db.query(PaymentInvoiceVisit)
@@ -299,20 +298,16 @@ def test_idempotency_same_key_returns_cached_response_no_second_cart(
     payload = _cart_payload(patient_id=test_patient.id, visits=[_visit(service.id)])
     headers = _auth_headers(admin_user) | {"Idempotency-Key": "fix-c-test-key-1"}
 
-    first = client.post(
-        "/api/v1/registrar/cart", headers=headers, json=payload
-    )
+    first = client.post("/api/v1/registrar/cart", headers=headers, json=payload)
     assert first.status_code == 200, first.text
     first_invoice_id = first.json()["invoice_id"]
 
     # «Потерянный ответ»: клиент повторяет ту же отправку с тем же ключом
-    second = client.post(
-        "/api/v1/registrar/cart", headers=headers, json=payload
-    )
+    second = client.post("/api/v1/registrar/cart", headers=headers, json=payload)
     assert second.status_code == 200
-    assert second.json()["invoice_id"] == first_invoice_id, (
-        "повтор с тем же ключом должен вернуть кэшированный ответ"
-    )
+    assert (
+        second.json()["invoice_id"] == first_invoice_id
+    ), "повтор с тем же ключом должен вернуть кэшированный ответ"
 
     _, invoices, _ = _counts(db_session, test_patient.id)
     assert invoices == 1, "две отправки с одним ключом создали вторую корзину"
@@ -369,18 +364,31 @@ def test_idempotency_key_survives_token_refresh_same_user(
     assert invoices == 1, "дрейф namespace после refresh создал вторую корзину"
 
 
-@pytest.mark.parametrize("change", ["inactive_patient", "changed_invoice", "changed_link"])
+@pytest.mark.parametrize(
+    "change", ["inactive_patient", "changed_invoice", "changed_link"]
+)
 def test_idempotency_will_not_replay_a_cart_with_stale_evidence(
-    client, db_session, admin_user, test_patient, change,
+    client,
+    db_session,
+    admin_user,
+    test_patient,
+    change,
 ):
     service = Service(
-        code=f"SYNTHETIC-REPLAY-{change}", name="Synthetic cart service", price=100,
-        duration_minutes=30, active=True, requires_doctor=False, is_consultation=False,
+        code=f"SYNTHETIC-REPLAY-{change}",
+        name="Synthetic cart service",
+        price=100,
+        duration_minutes=30,
+        active=True,
+        requires_doctor=False,
+        is_consultation=False,
     )
     db_session.add(service)
     db_session.commit()
     payload = _cart_payload(patient_id=test_patient.id, visits=[_visit(service.id)])
-    headers = _auth_headers(admin_user) | {"Idempotency-Key": f"synthetic-cart-proof-{change}"}
+    headers = _auth_headers(admin_user) | {
+        "Idempotency-Key": f"synthetic-cart-proof-{change}"
+    }
     path = "/api/v1/registrar/cart"
 
     first = client.post(path, headers=headers, json=payload)
@@ -403,17 +411,26 @@ def test_idempotency_will_not_replay_a_cart_with_stale_evidence(
 
 
 def test_idempotency_replays_the_registrar_pending_all_free_request(
-    client, db_session, registrar_auth_headers, admin_auth_headers,
-    test_patient, test_doctor, test_service, mock_invitations,
+    client,
+    db_session,
+    registrar_auth_headers,
+    admin_auth_headers,
+    test_patient,
+    test_doctor,
+    test_service,
+    mock_invitations,
 ):
     appointment = _visit(test_service.id, doctor_id=test_doctor.id)
     appointment.update(
-        department="cardiology", visit_time="13:20",
+        department="cardiology",
+        visit_time="13:20",
         visit_date=(clinic_today(db_session) + timedelta(days=1)).isoformat(),
     )
     payload = _cart_payload(patient_id=test_patient.id, visits=[appointment])
     payload.update(discount_mode="all_free", all_free=True)
-    headers = registrar_auth_headers | {"Idempotency-Key": "synthetic-all-free-cart-replay"}
+    headers = registrar_auth_headers | {
+        "Idempotency-Key": "synthetic-all-free-cart-replay"
+    }
     path = "/api/v1/registrar/cart"
     first = client.post(path, headers=headers, json=payload)
     assert first.status_code == 200, first.text
@@ -428,8 +445,13 @@ def test_idempotency_replays_the_registrar_pending_all_free_request(
     assert _counts(db_session, test_patient.id) == counts
 
     decision = client.post(
-        "/api/v1/admin/all-free-approve", headers=admin_auth_headers,
-        json={"visit_id": visit_id, "action": "reject", "rejection_reason": "Synthetic decision"},
+        "/api/v1/admin/all-free-approve",
+        headers=admin_auth_headers,
+        json={
+            "visit_id": visit_id,
+            "action": "reject",
+            "rejection_reason": "Synthetic decision",
+        },
     )
     assert decision.status_code == 200, decision.text
     stale = client.post(path, headers=headers, json=payload)
@@ -518,7 +540,9 @@ def test_ticket_price_stays_unknown_when_a_visit_cannot_be_priced_by_one_queue()
     scoped = {"queue_id": 12, "queue_tag": "cardiology_common", "number": 1}
     second = {"queue_id": 13, "queue_tag": "ecg", "number": 1}
     price = cart_module._single_queue_ticket_price
-    assert price([scoped, second], [(line, "cardiology_common")], Decimal("50000")) is None
+    assert (
+        price([scoped, second], [(line, "cardiology_common")], Decimal("50000")) is None
+    )
     assert price([scoped], [(line, "ecg")], Decimal("50000")) is None
     assert price([scoped], [(line, None)], Decimal("50000")) is None
     assert price([scoped], [(line, "cardiology_common")], Decimal("60000")) is None
@@ -527,17 +551,30 @@ def test_ticket_price_stays_unknown_when_a_visit_cannot_be_priced_by_one_queue()
 def test_initial_mixed_ecg_procedures_lab_tickets_use_separate_prices(
     client: TestClient, db_session: Session, admin_user, test_patient
 ):
-    # Three distinct queues, including a genuinely free service.
+    # A synthetic copy of the shape (three departments), with deliberately
+    # different prices and one genuinely free line.
+    test_patient.birth_date = date(1988, 12, 27)
+    test_patient.address = "SYNTHETIC lab address"
+    # The free service exercises ticket pricing independently of patient metadata.
     services = []
-    tags = {"ecg": Decimal("41500"), "procedures": Decimal("27500"), "lab": Decimal("0")}
+    tags = {
+        "ecg": Decimal("41500"),
+        "procedures": Decimal("27500"),
+        "lab": Decimal("0"),
+    }
     for tag, amount in tags.items():
         db_session.add(
             QueueResource(code=tag, queue_tag=tag, display_name=f"SYNTHETIC {tag}")
         )
         service = Service(
-            code=f"SYNTH-{tag}", service_code=f"SYNTH-{tag}",
-            name=f"SYNTHETIC {tag}", queue_tag=tag, price=amount,
-            requires_doctor=False, is_consultation=False, active=True,
+            code=f"SYNTH-{tag}",
+            service_code=f"SYNTH-{tag}",
+            name=f"SYNTHETIC {tag}",
+            queue_tag=tag,
+            price=amount,
+            requires_doctor=False,
+            is_consultation=False,
+            active=True,
         )
         db_session.add(service)
         services.append(service)
@@ -559,10 +596,26 @@ def test_initial_mixed_ecg_procedures_lab_tickets_use_separate_prices(
     payload = response.json()
     [visit_id] = payload["visit_ids"]
     assignments = payload["queue_numbers"][str(visit_id)]
-    assert {item["queue_tag"]: Decimal(item["service_price"]) for item in assignments} == {
-        tag: price * 2 for tag, price in tags.items()
-    }
-    assert sum(Decimal(item["service_price"]) for item in assignments) == Decimal(payload["total_amount"])
+    assert {
+        item["queue_tag"]: Decimal(item["service_price"]) for item in assignments
+    } == {tag: price * 2 for tag, price in tags.items()}
+    assert sum(Decimal(item["service_price"]) for item in assignments) == Decimal(
+        payload["total_amount"]
+    )
+    rows = client.get(
+        "/api/v1/registrar/queues/today", headers=headers, params={"date_str": day}
+    )
+    assert rows.status_code == 200
+    lab_assignment = next(item for item in assignments if item["queue_tag"] == "lab")
+    lab_row = next(
+        row
+        for bucket in rows.json()["queues"]
+        for row in bucket["entries"]
+        if row.get("daily_queue_id") == lab_assignment["queue_id"]
+        and row.get("visit_id") == visit_id
+    )
+    assert lab_row.get("patient_birth_year") == 1988
+    assert lab_row.get("address") == "SYNTHETIC lab address"
 
 
 @pytest.mark.usefixtures("migrated_visit_confirmation_context")
@@ -573,18 +626,35 @@ def test_same_day_all_free_ticket_follows_final_invoice(
     from unittest.mock import AsyncMock
 
     notify = AsyncMock(return_value=True)
-    monkeypatch.setattr(cart_module.notification_sender_service, "send_all_free_request_notification", notify)
-    setting = db_session.query(ClinicSettings).filter_by(key="all_free_auto_approve").one_or_none()
+    monkeypatch.setattr(
+        cart_module.notification_sender_service,
+        "send_all_free_request_notification",
+        notify,
+    )
+    setting = (
+        db_session.query(ClinicSettings)
+        .filter_by(key="all_free_auto_approve")
+        .one_or_none()
+    )
     if setting is None:
-        db_session.add(ClinicSettings(key="all_free_auto_approve", value=auto_approve, category="benefits"))
+        db_session.add(
+            ClinicSettings(
+                key="all_free_auto_approve", value=auto_approve, category="benefits"
+            )
+        )
     else:
         setting.value = auto_approve
     tag = "ecg"
     db_session.add(QueueResource(code=tag, queue_tag=tag, display_name="SYNTHETIC ECG"))
     service = Service(
-        code="SYNTHETIC-ALL-FREE-TICKET", service_code="SYNTHETIC-ALL-FREE-TICKET",
-        name="SYNTHETIC all free ticket", queue_tag=tag, price=Decimal("25000"),
-        requires_doctor=False, is_consultation=False, active=True,
+        code="SYNTHETIC-ALL-FREE-TICKET",
+        service_code="SYNTHETIC-ALL-FREE-TICKET",
+        name="SYNTHETIC all free ticket",
+        queue_tag=tag,
+        price=Decimal("25000"),
+        requires_doctor=False,
+        is_consultation=False,
+        active=True,
     )
     db_session.add(service)
     db_session.commit()
@@ -593,14 +663,17 @@ def test_same_day_all_free_ticket_follows_final_invoice(
     visit["services"][0]["quantity"] = 2
     payload = _cart_payload(patient_id=test_patient.id, visits=[visit])
     payload.update(discount_mode="all_free", all_free=True)
-    headers = _auth_headers(admin_user) | {"Idempotency-Key": f"synthetic-current-ticket-all-free-{auto_approve}"}
+    headers = _auth_headers(admin_user) | {
+        "Idempotency-Key": f"synthetic-current-ticket-all-free-{auto_approve}"
+    }
     response = client.post("/api/v1/registrar/cart", headers=headers, json=payload)
     assert response.status_code == 200, response.text
     result = response.json()
     [visit_id] = result["visit_ids"]
     allocation = (
         db_session.query(PaymentInvoiceVisit.visit_amount)
-        .filter_by(invoice_id=result["invoice_id"], visit_id=visit_id).scalar()
+        .filter_by(invoice_id=result["invoice_id"], visit_id=visit_id)
+        .scalar()
     )
     request = db_session.query(AllFreeRequest).filter_by(visit_id=visit_id).one()
     assert request.baseline_total == Decimal("50000")

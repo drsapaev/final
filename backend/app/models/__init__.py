@@ -24,7 +24,11 @@ from .authentication import (
 from .cardio_blood_test import CardioBloodTest
 from .cardio_ecg_record import CardioECGRecord
 from .click_callback_receipt import ClickCallbackReceipt, ClickReceiptKeyVersion
-from .click_prepare import ClickIssuedAttempt, ClickPrepare, ClickReceiptReconciliationLink
+from .click_prepare import (
+    ClickIssuedAttempt,
+    ClickPrepare,
+    ClickReceiptReconciliationLink,
+)
 from .click_reconciliation_review import ClickReconciliationReview
 from .clinic import (
     Backup,
@@ -85,6 +89,12 @@ from .display_config import (
     DisplayTheme,  # noqa: F401  # manual-review: re-export — add to __all__ or keep for external import
 )
 from .doctor_phrase_history import DoctorPhraseHistory
+from .doctor_price_intent import (
+    DoctorPriceHmacKeyVersion,
+    DoctorPriceIntent,
+    DoctorPriceIntentKey,
+    DoctorPriceIntentLine,
+)
 from .doctor_price_override import DoctorPriceOverride
 from .doctor_templates import (
     DoctorTreatmentTemplate,
@@ -141,6 +151,7 @@ from .lab import (
     LabReportTemplateVersion,
     LabReportValue,
     LabResult,
+    LabResultReview,  # noqa: F401  # manual-review: model registry re-export
     LabTemplateServiceBinding,
 )
 from .medical_specialty import MedicalSpecialty  # noqa: F401
@@ -165,6 +176,9 @@ from .online_queue import (  # noqa: F401  # manual-review: registry re-export
 from .passkey_credential import PasskeyCredential  # M4-P1-4: WebAuthn passkeys
 from .patient import Patient
 from .patient_access_audit import PatientAccessAuditLog  # M4-P0-1: PHI audit trail
+from .patient_clinical import (
+    PatientClinicalRevision,  # noqa: F401  # manual-review: model registry re-export
+)
 from .patient_relationship import (  # M4-P1-3: context roles
     PatientRelationship,
     RelationshipType,  # noqa: F401
@@ -172,13 +186,15 @@ from .patient_relationship import (  # M4-P1-3: context roles
 from .payment import Payment, PaymentClientRequest
 from .payment_invoice import PaymentInvoice, PaymentInvoiceVisit
 from .payment_webhook import PaymentProvider, PaymentTransaction, PaymentWebhook
-from .provider_reconciliation import ProviderReconciliationConflict, ProviderReconciliationEvent
 from .print_config import PrinterConfig, PrintJob, PrintTemplate
-from .doctor_price_intent import DoctorPriceHmacKeyVersion, DoctorPriceIntent, DoctorPriceIntentKey, DoctorPriceIntentLine
 from .provider_attempt import (
     ProviderActiveVisitReservation,
     ProviderAttempt,
     ProviderAttemptVisit,
+)
+from .provider_reconciliation import (
+    ProviderReconciliationConflict,
+    ProviderReconciliationEvent,
 )
 from .public_booking_request import (
     PublicBookingRequest,

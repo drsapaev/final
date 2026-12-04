@@ -319,7 +319,9 @@ def test_0088_backfill_skips_rejected_and_amended_0087_allows_retry() -> None:
             engine.dispose()
 
         # ---- 2) прогоняем amended 0087 + 0088 --------------------------
-        expected_head = ScriptDirectory(str(BACKEND_ROOT / "alembic")).get_current_head()
+        expected_head = ScriptDirectory(
+            str(BACKEND_ROOT / "alembic")
+        ).get_current_head()
         result = _alembic(sa_url, "upgrade", "head")
         failure_details = "\n".join((result.stdout[-2000:], result.stderr[-2000:]))
         if result.returncode != 0:

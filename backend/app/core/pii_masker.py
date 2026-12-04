@@ -57,10 +57,20 @@ PII_FIELD_PATTERNS = [
     "examination",
     "prescription",
     "prescriptions",
+    "instructions",
+    "reviewed_text",
+    "review_token",
     "medications",
     "medication",
     "allergies",
     "allergy",
+    "clinical_entries",
+    "clinical_details",
+    "legacy_conditions",
+    "follow_up",
+    "transferred_fields",
+    "next_action",
+    "laboratory",
     # Visit
     "visit_reason",
     "patient_name",
@@ -411,10 +421,12 @@ def is_sensitive_payment_evidence_path(value: object) -> bool:
     refund_path = "/api/v1/force-majeure/refund-requests"
     if path == refund_path or path.startswith(refund_path + "/"):
         return True
-    return bool(re.fullmatch(
-        r"/api/v1/payments/(?:webhook/click|reconcile/click/receipts/(?:[0-9]+|\{receipt_id(?::int)?\})/(?:review|attest))",
-        path,
-    ))
+    return bool(
+        re.fullmatch(
+            r"/api/v1/payments/(?:webhook/click|reconcile/click/receipts/(?:[0-9]+|\{receipt_id(?::int)?\})/(?:review|attest))",
+            path,
+        )
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -611,6 +623,9 @@ def _mask_key_value(key: str, value: Any) -> Any:
         "examination",
         "prescription",
         "prescriptions",
+        "instructions",
+        "reviewed_text",
+        "review_token",
         "medications",
         "medication",
         "allergies",

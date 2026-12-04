@@ -75,11 +75,11 @@ def _resolve_entry_department(
             return None, None
         # Для Appointment получаем из услуг или напрямую
         appointment_obj = entry_data
-        if hasattr(appointment_obj, 'services') and appointment_obj.services:
+        if hasattr(appointment_obj, "services") and appointment_obj.services:
             for service_item in appointment_obj.services:
                 svc = None
                 if isinstance(service_item, dict):
-                    service_id = service_item.get('id')
+                    service_id = service_item.get("id")
                     if service_id:
                         svc = _cached_service_by_id(db, service_id)
                 elif isinstance(service_item, int):
@@ -181,9 +181,8 @@ def _process_visits_for_queues(
         )
 
         # [OK] Определяем specialty: если есть ЭКГ, разделяем на отдельные очереди
-        visit_date = (
-            visit.visit_date or today
-        )  # noqa: F841  # manual-review: variable intentionally kept for debugging/future use
+        # manual-review: variable intentionally kept for debugging/future use
+        visit_date = visit.visit_date or today  # noqa: F841
         patient_id = visit.patient_id
 
         if has_ecg and not has_only_ecg:
@@ -252,10 +251,10 @@ def _process_visits_for_queues(
             # payload's "specialists" list hides a doctor that really has a
             # visit in the queue.
             _register_bucket_doctor(
-                queues_by_specialty[specialty_ecg], getattr(visit, 'doctor', None)
+                queues_by_specialty[specialty_ecg], getattr(visit, "doctor", None)
             )
             _register_bucket_doctor(
-                queues_by_specialty[specialty], getattr(visit, 'doctor', None)
+                queues_by_specialty[specialty], getattr(visit, "doctor", None)
             )
             continue  # Переходим к следующему визиту
         elif has_ecg and has_only_ecg:
@@ -293,7 +292,7 @@ def _process_visits_for_queues(
             # "specialists" is not empty while the queue holds that doctor's
             # visit.
             _register_bucket_doctor(
-                queues_by_specialty[specialty], getattr(visit, 'doctor', None)
+                queues_by_specialty[specialty], getattr(visit, "doctor", None)
             )
             continue  # Переходим к следующему визиту
         else:
@@ -322,8 +321,8 @@ def _process_visits_for_queues(
 
         # Безопасно получаем дату создания
         # [OK] УПРОЩЕНО: Используем getattr вместо try/except (Single Source of Truth)
-        visit_created_at = getattr(visit, 'confirmed_at', None) or getattr(
-            visit, 'created_at', None
+        visit_created_at = getattr(visit, "confirmed_at", None) or getattr(
+            visit, "created_at", None
         )
 
         # ✅ ИСПРАВЛЕНО: Получаем queue_time из связанной записи в queue_entries
@@ -357,13 +356,13 @@ def _process_visits_for_queues(
         # ✅ ИСПРАВЛЕНО: Для visit записей обновляем doctor_id только если doctor ещё не установлен
         # Это предотвращает перезапись doctor_id, установленного online_queue записями
         if not queues_by_specialty[specialty]["doctor"]:
-            visit_doctor = getattr(visit, 'doctor', None)
+            visit_doctor = getattr(visit, "doctor", None)
             if visit_doctor:
                 queues_by_specialty[specialty]["doctor"] = visit_doctor
                 # ✅ ИСПРАВЛЕНО: Обновляем doctor_id, если doctor найден
                 queues_by_specialty[specialty]["doctor_id"] = visit_doctor.id
         _register_bucket_doctor(
-            queues_by_specialty[specialty], getattr(visit, 'doctor', None)
+            queues_by_specialty[specialty], getattr(visit, "doctor", None)
         )
         # ✅ ИСПРАВЛЕНО: Убрана логика обновления doctor_id для visit записей, если specialty уже существует
         # Это предотвращает перезапись doctor_id, установленного online_queue записями (которые обрабатываются позже)
@@ -438,9 +437,9 @@ def _build_queue_result(
     seen_entry_keys = set()
     user_role = str(getattr(current_user, "role", "")).strip().lower()
     can_include_patient_gender = user_role in {"admin", "registrar"}
-    cached_patients = getattr(db, "info", {}).get(_REGISTRAR_QUEUE_CACHE_KEY, {}).get(
-        "patients", {}
-    )
+    queue_cache = db.info.get(_REGISTRAR_QUEUE_CACHE_KEY, {})
+    cached_patients = queue_cache.get("patients", {})
+    cached_visits = queue_cache.get("visits", {})
     latest_lab_reports_by_visit, include_lab_report_summary = (
         _collect_lab_report_summaries(
             db=db,
@@ -650,9 +649,13 @@ def _build_queue_result(
                 queue_status=canonical_status,
                 visit_id=entry_visit_id,
                 patient_id=patient_id,
+                visit=cached_visits.get(entry_visit_id),
+                record_kind=entry_type,
             )
             if entry_wrapper.get("awaits_all_free_decision"):
-                available_actions = [action for action in available_actions if action != "mark_paid"]
+                available_actions = [
+                    action for action in available_actions if action != "mark_paid"
+                ]
             queue_owner_kind, queue_owner_id, daily_queue_id = (
                 _resolve_registrar_row_owner(
                     db=db,
@@ -759,14 +762,8 @@ def _build_queue_result_page(
 
         entries_list.sort(
             key=lambda entry: (
-                entry.get("queue_time")
-                or entry.get("created_at")
-                or datetime.max,
-                (
-                    entry.get("data").id
-                    if hasattr(entry.get("data"), "id")
-                    else 0
-                ),
+                entry.get("queue_time") or entry.get("created_at") or datetime.max,
+                (entry.get("data").id if hasattr(entry.get("data"), "id") else 0),
             )
         )
 
@@ -798,9 +795,13 @@ def _build_queue_result_page(
     selected_candidates = candidates[offset : offset + limit]
     selected_queues: dict = {}
 
-    for specialty, queue_data, original_queue_number, original_idx, entry in (
-        selected_candidates
-    ):
+    for (
+        specialty,
+        queue_data,
+        original_queue_number,
+        original_idx,
+        entry,
+    ) in selected_candidates:
         selected_queue = selected_queues.get(specialty)
         if selected_queue is None:
             selected_queue = {
@@ -1214,7 +1215,7 @@ def create_queue_entries_batch(
                 # Получаем имя и телефон пациента
                 patient_name = (
                     patient.short_name()
-                    if hasattr(patient, 'short_name')
+                    if hasattr(patient, "short_name")
                     else f"{patient.last_name} {patient.first_name}"
                 )
                 patient_phone = patient.phone or None

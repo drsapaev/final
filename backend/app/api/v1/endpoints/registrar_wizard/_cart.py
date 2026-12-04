@@ -96,19 +96,30 @@ def _issued_ticket_prices(
 ) -> list[str] | None:
     # These rows come from the queue writer, not from the browser. Validate
     # the actual issued identities as well as the visit and patient binding.
-    keys = [(assignment.get("queue_id"), assignment.get("number")) for assignment in assignments]
+    keys = [
+        (assignment.get("queue_id"), assignment.get("number"))
+        for assignment in assignments
+    ]
     if not keys or not service_rows or len(set(keys)) != len(keys):
         return None
     if any(not q or not n for q, n in keys):
         return None
-    entries = db.query(
-        OnlineQueueEntry.queue_id, OnlineQueueEntry.number, OnlineQueueEntry.services
-    ).filter(
-        OnlineQueueEntry.visit_id == visit.id,
-        OnlineQueueEntry.patient_id == visit.patient_id,
-        tuple_(OnlineQueueEntry.queue_id, OnlineQueueEntry.number).in_(keys),
-    ).all()
-    entry_services = {(entry.queue_id, entry.number): entry.services for entry in entries}
+    entries = (
+        db.query(
+            OnlineQueueEntry.queue_id,
+            OnlineQueueEntry.number,
+            OnlineQueueEntry.services,
+        )
+        .filter(
+            OnlineQueueEntry.visit_id == visit.id,
+            OnlineQueueEntry.patient_id == visit.patient_id,
+            tuple_(OnlineQueueEntry.queue_id, OnlineQueueEntry.number).in_(keys),
+        )
+        .all()
+    )
+    entry_services = {
+        (entry.queue_id, entry.number): entry.services for entry in entries
+    }
     if len(entries) != len(keys) or any(key not in entry_services for key in keys):
         return None
 
@@ -132,7 +143,9 @@ def _issued_ticket_prices(
             return None
         ids = set()
         for ticket_line in identified_services:
-            service_id = ticket_line.get("id") if isinstance(ticket_line, dict) else None
+            service_id = (
+                ticket_line.get("id") if isinstance(ticket_line, dict) else None
+            )
             if type(service_id) is not int or service_id not in line_amounts:
                 return None
             assigned_counts[service_id] += 1
@@ -141,14 +154,19 @@ def _issued_ticket_prices(
                 # allocated across entries, even if amounts happen to match.
                 return None
             ids.add(service_id)
-        amounts.append(str(sum((line_amounts[service_id] for service_id in ids), Decimal("0"))))
+        amounts.append(
+            str(sum((line_amounts[service_id] for service_id in ids), Decimal("0")))
+        )
     if assigned_counts != line_counts:
         return None
     return amounts
 
 
 def _attach_issued_ticket_prices(
-    db: Session, invoice_id: int, visits: list[Visit], queue_numbers: dict[int, list[dict]],
+    db: Session,
+    invoice_id: int,
+    visits: list[Visit],
+    queue_numbers: dict[int, list[dict]],
 ) -> None:
     if not queue_numbers:
         return
@@ -202,7 +220,9 @@ def create_cart_appointments(
     """
     effective_discount_mode = _resolve_effective_discount_mode(cart_data)
     if str(effective_discount_mode).strip().casefold() == "benefit":
-        raise HTTPException(status_code=409, detail="Для льготы требуется подтверждение администратора")
+        raise HTTPException(
+            status_code=409, detail="Для льготы требуется подтверждение администратора"
+        )
 
     all_free_service = (
         AllFreeRequestService(db) if effective_discount_mode == "all_free" else None
@@ -237,10 +257,13 @@ def create_cart_appointments(
                 if not lock_patient_subject(db, cart_data.patient_id):
                     raise HTTPException(status_code=404, detail="Пациент не найден")
             except PatientSubjectLockError as exc:
-                raise HTTPException(status_code=exc.status_code, detail=exc.detail) from None
+                raise HTTPException(
+                    status_code=exc.status_code, detail=exc.detail
+                ) from None
 
         # Получаем настройки очереди
-        queue_settings = crud_clinic.get_queue_settings(db)  # noqa: F841  # manual-review: variable intentionally kept for debugging/future use
+        # manual-review: variable intentionally kept for debugging/future use
+        queue_settings = crud_clinic.get_queue_settings(db)  # noqa: F841
         # RQ-05.a (server-side doctor eligibility): requires_doctor=true
         # услуги не должны сохраняться без врача, с неактивным врачом или
         # врачом чужой специальности (E-023: на пути корзины проверки НЕ
@@ -249,10 +272,17 @@ def create_cart_appointments(
         # специальности зеркалирует фронтовый filterDoctorsForService
         # (SSOT: DOCTOR_QUEUE_SPECIALTY_VARIANTS).
         _assert_cart_doctor_eligibility(db, cart_data.visits)
-        requested_ids = sorted({item.service_id for visit in cart_data.visits for item in visit.services})
+        requested_ids = sorted(
+            {item.service_id for visit in cart_data.visits for item in visit.services}
+        )
         routing_before = {
-            service.id: (service.queue_tag, service.department_key, service.requires_doctor,
-                         service.is_consultation, service.doctor_id)
+            service.id: (
+                service.queue_tag,
+                service.department_key,
+                service.requires_doctor,
+                service.is_consultation,
+                service.doctor_id,
+            )
             for service in db.query(Service).filter(Service.id.in_(requested_ids)).all()
         }
 
@@ -301,7 +331,9 @@ def create_cart_appointments(
         repeat_snapshots: dict[int, Any] = {}
         if effective_discount_mode == "repeat":
             try:
-                if db.get_bind().dialect.name != "sqlite" and not lock_patient_subject(db, cart_data.patient_id):
+                if db.get_bind().dialect.name != "sqlite" and not lock_patient_subject(
+                    db, cart_data.patient_id
+                ):
                     raise HTTPException(status_code=404, detail="Пациент не найден")
                 # SQLite's FOR SHARE is a no-op; reread the doctor linkage
                 # after reserving its writer through the Patient capability.
@@ -310,15 +342,24 @@ def create_cart_appointments(
                 for index, requested in enumerate(cart_data.visits):
                     if requested.doctor_id is None:
                         continue
-                    doctor = db.query(Doctor).filter(Doctor.id == requested.doctor_id).populate_existing().first()
+                    doctor = (
+                        db.query(Doctor)
+                        .filter(Doctor.id == requested.doctor_id)
+                        .populate_existing()
+                        .first()
+                    )
                     repeat_snapshots[index] = prepare_repeat_discount(
-                        db, patient_id=cart_data.patient_id,
+                        db,
+                        patient_id=cart_data.patient_id,
                         doctor_id=doctor.id if doctor else None,
                         doctor_user_id=doctor.user_id if doctor else None,
-                        target_date=requested.visit_date, clinic_today=clinic_date,
+                        target_date=requested.visit_date,
+                        clinic_today=clinic_date,
                     )
             except PatientSubjectLockError as exc:
-                raise HTTPException(status_code=exc.status_code, detail=exc.detail) from None
+                raise HTTPException(
+                    status_code=exc.status_code, detail=exc.detail
+                ) from None
             except RepeatPolicyError as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from None
 
@@ -327,60 +368,118 @@ def create_cart_appointments(
         # waiting for a catalog writer that may itself need those visits.
         initial_settings = _load_registration_discount_settings(db, lock_rows=True)
         services = (
-            db.query(Service).filter(Service.id.in_(requested_ids)).order_by(Service.id)
-            .with_for_update(nowait=True).populate_existing().all()
-        ) if requested_ids else []
-        validated_settings = _assert_quote_token_matches(
-            db,
-            items=[CartQuoteItemRequest(service_id=item.service_id, quantity=item.quantity,
-                                        custom_price=item.custom_price)
-                   for visit in cart_data.visits for item in visit.services],
-            discount_mode=cart_data.discount_mode, all_free=cart_data.all_free,
-            pricing_mode="cart", quote_token=cart_data.quote_token,
-            locked_settings=initial_settings,
-        ) if cart_data.quote_token else None
+            (
+                db.query(Service)
+                .filter(Service.id.in_(requested_ids))
+                .order_by(Service.id)
+                .with_for_update(nowait=True)
+                .populate_existing()
+                .all()
+            )
+            if requested_ids
+            else []
+        )
+        validated_settings = (
+            _assert_quote_token_matches(
+                db,
+                items=[
+                    CartQuoteItemRequest(
+                        service_id=item.service_id,
+                        quantity=item.quantity,
+                        custom_price=item.custom_price,
+                    )
+                    for visit in cart_data.visits
+                    for item in visit.services
+                ],
+                discount_mode=cart_data.discount_mode,
+                all_free=cart_data.all_free,
+                pricing_mode="cart",
+                quote_token=cart_data.quote_token,
+                locked_settings=initial_settings,
+            )
+            if cart_data.quote_token
+            else None
+        )
         registration_settings = validated_settings or initial_settings
         service_map = {service.id: service for service in services}
         if not requested_ids or len(service_map) != len(requested_ids):
             raise HTTPException(status_code=404, detail="Некоторые услуги недоступны")
-        if any(routing_before.get(service.id) != (
-                service.queue_tag, service.department_key, service.requires_doctor,
-                service.is_consultation, service.doctor_id) for service in services):
-            raise HTTPException(status_code=409, detail="Маршрутизация услуги изменилась, повторите оформление")
+        if any(
+            routing_before.get(service.id)
+            != (
+                service.queue_tag,
+                service.department_key,
+                service.requires_doctor,
+                service.is_consultation,
+                service.doctor_id,
+            )
+            for service in services
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="Маршрутизация услуги изменилась, повторите оформление",
+            )
         _assert_cart_doctor_eligibility(db, cart_data.visits)
 
         currencies: dict[int, str] = {}
         for service in services:
             currency = service.currency
-            if (not service.active or service.price is None or not Decimal(str(service.price)).is_finite()
-                    or Decimal(str(service.price)) < 0 or not isinstance(currency, str)
-                    or len(currency) != 3 or not currency.isascii() or not currency.isalpha()
-                    or currency != currency.upper()):
-                raise HTTPException(status_code=409, detail="Цена или валюта услуги недоступна")
+            if (
+                not service.active
+                or service.price is None
+                or not Decimal(str(service.price)).is_finite()
+                or Decimal(str(service.price)) < 0
+                or not isinstance(currency, str)
+                or len(currency) != 3
+                or not currency.isascii()
+                or not currency.isalpha()
+                or currency != currency.upper()
+            ):
+                raise HTTPException(
+                    status_code=409, detail="Цена или валюта услуги недоступна"
+                )
             currencies[service.id] = currency
         if len(set(currencies.values())) != 1:
-            raise HTTPException(status_code=409, detail="Услуги с разными валютами нельзя объединить в один счёт")
+            raise HTTPException(
+                status_code=409,
+                detail="Услуги с разными валютами нельзя объединить в один счёт",
+            )
         invoice_currency = next(iter(currencies.values()))
         for index, requested in enumerate(cart_data.visits):
-            if any(item.custom_price is not None and item.custom_price != service_map[item.service_id].price
-                   for item in requested.services):
+            if any(
+                item.custom_price is not None
+                and item.custom_price != service_map[item.service_id].price
+                for item in requested.services
+            ):
                 # Until the transactional approval producer is wired, never
                 # turn an unreviewed caller price into an approved invoice.
-                raise HTTPException(status_code=409, detail="Изменение цены требует согласования")
+                raise HTTPException(
+                    status_code=409, detail="Изменение цены требует согласования"
+                )
             if effective_discount_mode != "repeat":
                 continue
-            consultation_ids = [item.service_id for item in requested.services
-                                if service_map[item.service_id].is_consultation]
+            consultation_ids = [
+                item.service_id
+                for item in requested.services
+                if service_map[item.service_id].is_consultation
+            ]
             if consultation_ids:
                 snapshot = repeat_snapshots.get(index)
                 if snapshot is None:
-                    raise HTTPException(status_code=409, detail="Повторный визит требует назначенного врача")
+                    raise HTTPException(
+                        status_code=409,
+                        detail="Повторный визит требует назначенного врача",
+                    )
                 try:
                     snapshot.require_eligible(db, service_map, consultation_ids)
                 except RepeatPolicyError as exc:
                     raise HTTPException(status_code=409, detail=str(exc)) from None
-                if snapshot.percentage != Decimal(str(registration_settings["repeat_visit_discount"])):
-                    raise HTTPException(status_code=409, detail="Настройки повторного визита изменились")
+                if snapshot.percentage != Decimal(
+                    str(registration_settings["repeat_visit_discount"])
+                ):
+                    raise HTTPException(
+                        status_code=409, detail="Настройки повторного визита изменились"
+                    )
 
         # Reject values that the persisted Numeric(12,2) or int32 quantities
         # cannot represent before creating an encounter or any visit.
@@ -394,9 +493,18 @@ def create_cart_appointments(
                 visit_total = Decimal("0")
                 for item in requested.services:
                     if item.quantity > 2147483647:
-                        raise HTTPException(status_code=422, detail="Количество услуги превышает допустимое значение")
+                        raise HTTPException(
+                            status_code=422,
+                            detail="Количество услуги превышает допустимое значение",
+                        )
                     service = service_map[item.service_id]
-                    base_price = Decimal(str(item.custom_price if item.custom_price is not None else service.price))
+                    base_price = Decimal(
+                        str(
+                            item.custom_price
+                            if item.custom_price is not None
+                            else service.price
+                        )
+                    )
                     snapshot = repeat_snapshots.get(index)
                     if all_free_service is not None:
                         # Persist the ordinary price before applying any approved reduction.
@@ -405,17 +513,25 @@ def create_cart_appointments(
                         price = snapshot.price(base_price, service.is_consultation)
                     else:
                         price = _apply_service_discount(
-                            base_price, effective_discount_mode, registration_settings,
+                            base_price,
+                            effective_discount_mode,
+                            registration_settings,
                             service.is_consultation,
                         )
                     visit_total += price * item.quantity
                     amounts.append(price)
                 if visit_total > maximum_amount:
-                    raise HTTPException(status_code=422, detail="Стоимость визита превышает допустимое значение")
+                    raise HTTPException(
+                        status_code=422,
+                        detail="Стоимость визита превышает допустимое значение",
+                    )
                 invoice_amount += visit_total
                 prepared_prices[index], prepared_amounts[index] = amounts, visit_total
             if invoice_amount > maximum_amount:
-                raise HTTPException(status_code=422, detail="Стоимость оформления превышает допустимое значение")
+                raise HTTPException(
+                    status_code=422,
+                    detail="Стоимость оформления превышает допустимое значение",
+                )
 
         # A registration is one encounter, independently of visit dates or
         # doctors. The marker prevents joining an already committed group.
@@ -423,7 +539,8 @@ def create_cart_appointments(
         try:
             encounter = (
                 create_standalone_encounter(db, patient_id=cart_data.patient_id)
-                if cart_data.visits else None
+                if cart_data.visits
+                else None
             )
         except EncounterCreationError as exc:
             raise HTTPException(status_code=404, detail="Пациент не найден") from exc
@@ -463,7 +580,8 @@ def create_cart_appointments(
                     {
                         "service_id": service.id,
                         # ⭐ SSOT: используем canonical service_code helper
-                        "code": service.service_code or get_service_code(service.id, db),
+                        "code": service.service_code
+                        or get_service_code(service.id, db),
                         "name": service.name,
                         "qty": service_item.quantity,
                         "price": item_price,
@@ -484,7 +602,10 @@ def create_cart_appointments(
                 notes=visit_req.notes,
                 discount_mode=effective_discount_mode,
                 services=services_data,
-                trusted_currency_by_service={item.service_id: currencies[item.service_id] for item in visit_req.services},
+                trusted_currency_by_service={
+                    item.service_id: currencies[item.service_id]
+                    for item in visit_req.services
+                },
                 status=visit_status,
                 approval_status="pending" if all_free_service else "approved",
                 confirmed_at=confirmed_at,
@@ -533,8 +654,12 @@ def create_cart_appointments(
             db.refresh(encounter, attribute_names=["generation"])
         invoice = PaymentInvoice(
             patient_id=cart_data.patient_id,
-            registrar_encounter_id_snapshot=encounter.id if encounter is not None else None,
-            registrar_encounter_generation_snapshot=encounter.generation if encounter is not None else None,
+            registrar_encounter_id_snapshot=(
+                encounter.id if encounter is not None else None
+            ),
+            registrar_encounter_generation_snapshot=(
+                encounter.generation if encounter is not None else None
+            ),
             total_amount=total_invoice_amount,
             currency=invoice_currency,
             status="pending",
@@ -575,7 +700,9 @@ def create_cart_appointments(
         # instance is reused so the assignment pass targets exactly the
         # scopes that were pre-acquired.
 
-        queue_numbers = RegistrarWizardQueueAssignmentService(db).assign_same_day_queue_numbers(
+        queue_numbers = RegistrarWizardQueueAssignmentService(
+            db
+        ).assign_same_day_queue_numbers(
             created_visits,
             target_day=today,
             source="desk",
@@ -588,15 +715,25 @@ def create_cart_appointments(
             current_encounter = resolve_new_encounter(
                 db, patient_id=cart_data.patient_id, encounter_id=encounter.id
             )
-            if (invoice.registrar_encounter_id_snapshot, invoice.registrar_encounter_generation_snapshot) != (
-                current_encounter.id, current_encounter.generation,
+            if (
+                invoice.registrar_encounter_id_snapshot,
+                invoice.registrar_encounter_generation_snapshot,
+            ) != (
+                current_encounter.id,
+                current_encounter.generation,
             ):
                 raise FinancialFenceError("Состав оформления изменился")
             if db.get_bind().dialect.name == "sqlite":
                 # PostgreSQL validates these links again with a deferred constraint trigger.
-                links = (db.query(PaymentInvoiceVisit.visit_id).filter(PaymentInvoiceVisit.invoice_id == invoice.id)
-                         .order_by(PaymentInvoiceVisit.visit_id).all())
-                if [link.visit_id for link in links] != sorted(visit.id for visit in created_visits):
+                links = (
+                    db.query(PaymentInvoiceVisit.visit_id)
+                    .filter(PaymentInvoiceVisit.invoice_id == invoice.id)
+                    .order_by(PaymentInvoiceVisit.visit_id)
+                    .all()
+                )
+                if [link.visit_id for link in links] != sorted(
+                    visit.id for visit in created_visits
+                ):
                     raise FinancialFenceError("Состав счёта изменился")
 
         _attach_issued_ticket_prices(db, invoice.id, created_visits, queue_numbers)
@@ -628,9 +765,8 @@ def create_cart_appointments(
                         },
                     )
 
-        # Формируем талоны для визитов с присвоенными номерами очередей
+        # Queue assignments carry the issued numbers used for immediate printing.
         print_tickets = []
-        # Блок формирования талонов пропускаем, так как queue_numbers пустой
 
         # Формируем информацию о созданных визитах
         created_visits_info = []
@@ -660,13 +796,36 @@ def create_cart_appointments(
                     doctor_name = "Без врача"
 
                 # Получаем услуги визита
-                visit_services = (
-                    db.query(VisitService)
+                service_rows = (
+                    db.query(VisitService, Service.queue_tag)
+                    .outerjoin(Service, Service.id == VisitService.service_id)
                     .filter(VisitService.visit_id == visit.id)
                     .all()
                 )
+                assignments = queue_numbers.get(visit.id, [])
+                if assignments:
+                    ticket_prices = _issued_ticket_prices(
+                        db,
+                        visit,
+                        assignments,
+                        service_rows,
+                        created_visit_amounts[visit.id],
+                    )
+                    if ticket_prices is None:
+                        ticket_price = _single_queue_ticket_price(
+                            assignments, service_rows, created_visit_amounts[visit.id]
+                        )
+                        if ticket_price is not None:
+                            ticket_prices = [ticket_price]
+                    if ticket_prices is not None:
+                        assignments[:] = [
+                            {**assignment, "service_price": amount}
+                            for assignment, amount in zip(
+                                assignments, ticket_prices, strict=True
+                            )
+                        ]
                 services_info = []
-                for vs in visit_services:
+                for vs, _ in service_rows:
                     services_info.append(
                         {
                             "name": vs.name,
@@ -772,8 +931,12 @@ def create_cart_appointments(
         db.rollback()
         code = getattr(exc.orig, "sqlstate", None) or getattr(exc.orig, "pgcode", None)
         sqlite_code = getattr(exc.orig, "sqlite_errorcode", None)
-        if code in {"55P03", "40P01", "40001"} or (sqlite_code is not None and sqlite_code & 0xff in {5, 6}):
-            raise HTTPException(status_code=409, detail="Оформление занято, повторите запрос") from None
+        if code in {"55P03", "40P01", "40001"} or (
+            sqlite_code is not None and sqlite_code & 0xFF in {5, 6}
+        ):
+            raise HTTPException(
+                status_code=409, detail="Оформление занято, повторите запрос"
+            ) from None
         raise HTTPException(status_code=500, detail="Ошибка создания корзины") from None
     except Exception as e:
         logger.exception(
@@ -790,7 +953,13 @@ def create_cart_appointments(
 # ===================== УПРАВЛЕНИЕ ИЗМЕНЕНИЯМИ ЦЕН =====================
 
 
-def _quote_token(items: list[CartQuoteItemResponse], total_amount: Decimal, approval_status: str, quote_req: CartQuoteRequest, currency: str | None) -> str:
+def _quote_token(
+    items: list[CartQuoteItemResponse],
+    total_amount: Decimal,
+    approval_status: str,
+    quote_req: CartQuoteRequest,
+    currency: str | None,
+) -> str:
     """Canonical binding token of a computed quote (Codex R3 #3095 P1).
 
     sha256 over the ORDER-INSENSITIVE multiset of priced items (same items in
@@ -810,7 +979,12 @@ def _quote_token(items: list[CartQuoteItemResponse], total_amount: Decimal, appr
             }
             for item in items
         ),
-        key=lambda d: (d["service_id"], d["quantity"], d["unit_price"], d["final_price"]),
+        key=lambda d: (
+            d["service_id"],
+            d["quantity"],
+            d["unit_price"],
+            d["final_price"],
+        ),
     )
     # Codex R7 #3095 (P1): токен биндит РЕЗОЛВНУТЫЙ режим (SSOT-резолв
     # пары all_free + discount_mode), а не сырые поля запроса — иначе
@@ -830,10 +1004,13 @@ def _quote_token(items: list[CartQuoteItemResponse], total_amount: Decimal, appr
     if any(item.quantity == 0 for item in quote_req.items):
         payload["partial_removals"] = sorted(
             (item.queue_entry_id, item.service_id)
-            for item in quote_req.items if item.quantity == 0
+            for item in quote_req.items
+            if item.quantity == 0
         )
         payload["patient_id"] = quote_req.patient_id
-    canonical = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    canonical = json.dumps(
+        payload, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+    )
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
@@ -924,7 +1101,9 @@ def _edit_delta_quote_context(
     if removal_service_ids is not None:
         try:
             edit_service._assert_partial_service_removal(
-                entry=entry, service_ids=removal_service_ids, target_exists=existing_qty > 0,
+                entry=entry,
+                service_ids=removal_service_ids,
+                target_exists=existing_qty > 0,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -1038,9 +1217,13 @@ def _quote_core(
     """
     effective_discount_mode = _resolve_effective_discount_mode(quote_req)
     if quote_req.pricing_mode == "edit_delta":
-        require_edit_delta_discount_mode(effective_discount_mode, all_free=quote_req.all_free)
+        require_edit_delta_discount_mode(
+            effective_discount_mode, all_free=quote_req.all_free
+        )
     elif str(effective_discount_mode).strip().casefold() == "benefit":
-        raise HTTPException(status_code=409, detail="Для льготы требуется подтверждение администратора")
+        raise HTTPException(
+            status_code=409, detail="Для льготы требуется подтверждение администратора"
+        )
     # Codex R13 #3095 (P2): canonicalize duplicate service rows for the
     # full-update pricing mode. Pricing in this mode depends ONLY on
     # (service_id, quantity) and catalog pricing. Two rows for the same
@@ -1065,7 +1248,10 @@ def _quote_core(
                 _first_by_service[sid].model_copy(update={"quantity": qty})
                 for sid, qty in _qty_by_service.items()
             ]
-    qr_all_free = quote_req.pricing_mode == "full_update" and effective_discount_mode == "all_free"
+    qr_all_free = (
+        quote_req.pricing_mode == "full_update"
+        and effective_discount_mode == "all_free"
+    )
     # Codex R6 #3095 (P2): the save-time revalidation passes ITS OWN locked
     # settings snapshot in — quote and save are then priced from the exact
     # same values even for settings rows that do not exist yet (FOR UPDATE
@@ -1073,7 +1259,9 @@ def _quote_core(
     # previously-missing key must not change the invoice after the token
     # was accepted).
     if registration_settings is None:
-        registration_settings = _load_registration_discount_settings(db, lock_rows=lock_pricing_rows)
+        registration_settings = _load_registration_discount_settings(
+            db, lock_rows=lock_pricing_rows
+        )
 
     # Ordinary edit-delta items are approved at the catalogue price.
     # QR All Free deliberately retains a pending decision and its baseline.
@@ -1127,13 +1315,18 @@ def _quote_core(
     # Edit saves already hold the patient/Visit locks. Complete their queue
     # snapshot only after catalog locks, before version checks or routing.
     edit_context = db.info.get("registrar_edit_lock_context")
-    if (lock_pricing_rows and quote_req.pricing_mode == "edit_delta" and
-            edit_context is not None and edit_context.transaction is db.get_transaction() and
-            edit_context.nested_transaction is db.get_nested_transaction()):
+    if (
+        lock_pricing_rows
+        and quote_req.pricing_mode == "edit_delta"
+        and edit_context is not None
+        and edit_context.transaction is db.get_transaction()
+        and edit_context.nested_transaction is db.get_nested_transaction()
+    ):
         if edit_context.patient_id != quote_req.patient_id:
             raise HTTPException(status_code=409, detail="Контекст пациента изменился")
         RegistrarEditDeltaService(db).lock_queue_context(
-            [item_req.service_id for item_req in quote_req.items], catalog_prelocked=True
+            [item_req.service_id for item_req in quote_req.items],
+            catalog_prelocked=True,
         )
 
     # Lock the complete version set after catalog locks, before quote routing
@@ -1181,11 +1374,17 @@ def _quote_core(
             or quote_req.patient_id is None
             or edit_target_date is None
         ):
-            raise HTTPException(status_code=400, detail="Нулевое количество допустимо только при удалении услуги из записи")
+            raise HTTPException(
+                status_code=400,
+                detail="Нулевое количество допустимо только при удалении услуги из записи",
+            )
         try:
-            removal_targets = partial_removal_targets([
-                (item.service_id, item.quantity, item.queue_entry_id) for item in quote_req.items
-            ])
+            removal_targets = partial_removal_targets(
+                [
+                    (item.service_id, item.quantity, item.queue_entry_id)
+                    for item in quote_req.items
+                ]
+            )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
     _edit_delta_covered: dict[tuple[int, int | None], int] = {}
@@ -1198,7 +1397,9 @@ def _quote_core(
             # of its transaction, so a concurrent price change cannot slip in
             # between token revalidation and invoice calculation. (Quote paths
             # without lock_pricing_rows read without FOR UPDATE.)
-            service = db.query(Service).filter(Service.id == item_req.service_id).first()
+            service = (
+                db.query(Service).filter(Service.id == item_req.service_id).first()
+            )
         if not service:
             raise HTTPException(
                 status_code=404,
@@ -1208,22 +1409,42 @@ def _quote_core(
         if quote_req.pricing_mode == "cart" or qr_all_free:
             currency = service.currency
             if service.price is None:
-                raise HTTPException(status_code=409, detail=f"Для услуги «{service.name}» не указана цена")
-            if (not service.active or not Decimal(str(service.price)).is_finite()
-                    or Decimal(str(service.price)) < 0 or not isinstance(currency, str)
-                    or len(currency) != 3 or not currency.isascii() or not currency.isalpha()
-                    or currency != currency.upper()):
-                raise HTTPException(status_code=409, detail="Цена или валюта услуги недоступна")
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Для услуги «{service.name}» не указана цена",
+                )
+            if (
+                not service.active
+                or not Decimal(str(service.price)).is_finite()
+                or Decimal(str(service.price)) < 0
+                or not isinstance(currency, str)
+                or len(currency) != 3
+                or not currency.isascii()
+                or not currency.isalpha()
+                or currency != currency.upper()
+            ):
+                raise HTTPException(
+                    status_code=409, detail="Цена или валюта услуги недоступна"
+                )
             if quote_currency is not None and quote_currency != currency:
-                raise HTTPException(status_code=409, detail="Услуги с разными валютами нельзя объединить в один счёт")
+                raise HTTPException(
+                    status_code=409,
+                    detail="Услуги с разными валютами нельзя объединить в один счёт",
+                )
             quote_currency = currency
             if item_req.quantity > 2147483647:
-                raise HTTPException(status_code=422, detail="Количество услуги превышает допустимое значение")
+                raise HTTPException(
+                    status_code=422,
+                    detail="Количество услуги превышает допустимое значение",
+                )
             if (
-                quote_req.pricing_mode == "cart" and item_req.custom_price is not None
+                quote_req.pricing_mode == "cart"
+                and item_req.custom_price is not None
                 and item_req.custom_price != service.price
             ):
-                raise HTTPException(status_code=409, detail="Изменение цены требует согласования")
+                raise HTTPException(
+                    status_code=409, detail="Изменение цены требует согласования"
+                )
         elif service.price is None:
             raise HTTPException(
                 status_code=409,
@@ -1296,7 +1517,9 @@ def _quote_core(
                     lock=lock_pricing_rows,
                     all_free=effective_discount_mode == "all_free",
                     removal_service_ids=(
-                        removal_targets[item_req.queue_entry_id] if item_req.quantity == 0 else None
+                        removal_targets[item_req.queue_entry_id]
+                        if item_req.quantity == 0
+                        else None
                     ),
                 )
             else:
@@ -1307,7 +1530,10 @@ def _quote_core(
         elif quote_req.pricing_mode == "full_update":
             # QR All Free retains the ordinary price until an admin approves it.
             base_price = Decimal(str(service.price))
-            if service.is_consultation and effective_discount_mode in ("repeat", "benefit"):
+            if service.is_consultation and effective_discount_mode in (
+                "repeat",
+                "benefit",
+            ):
                 unit_final = Decimal("0")
                 discount_percent = 100
             else:
@@ -1338,28 +1564,42 @@ def _quote_core(
                 discount_percent = int(max(Decimal("0"), min(raw, Decimal("100"))))
             elif effective_discount_mode == "benefit" and service.is_consultation:
                 discount_percent = (
-                    100 if registration_settings.get("benefit_consultation_free", True) else 0
+                    100
+                    if registration_settings.get("benefit_consultation_free", True)
+                    else 0
                 )
             else:
                 discount_percent = 0
 
         # Codex R6 #3095 (P2): edit_delta prices the BILLABLE delta quantity;
         # the other modes price the full requested quantity.
-        priced_qty = billable_qty if quote_req.pricing_mode == "edit_delta" else item_req.quantity
+        priced_qty = (
+            billable_qty
+            if quote_req.pricing_mode == "edit_delta"
+            else item_req.quantity
+        )
 
         with localcontext(Context(prec=40, rounding=ROUND_HALF_EVEN)):
             if decrease_amount is not None:
                 final_price = decrease_amount.quantize(Decimal("0.01"))
             else:
-                final_price = (unit_final * Decimal(priced_qty)).quantize(Decimal("0.01"))
+                final_price = (unit_final * Decimal(priced_qty)).quantize(
+                    Decimal("0.01")
+                )
             if quote_req.pricing_mode == "full_update" and not qr_all_free:
                 final_price = Decimal(int(unit_final * Decimal(item_req.quantity)))
             total_amount += final_price
         # The queue projection still has a signed integer amount column.
         if qr_all_free and total_amount >= Decimal("2147483648"):
-            raise HTTPException(status_code=422, detail="Стоимость оформления превышает допустимое значение")
+            raise HTTPException(
+                status_code=422,
+                detail="Стоимость оформления превышает допустимое значение",
+            )
         if quote_req.pricing_mode == "cart" and total_amount > Decimal("9999999999.99"):
-            raise HTTPException(status_code=422, detail="Стоимость оформления превышает допустимое значение")
+            raise HTTPException(
+                status_code=422,
+                detail="Стоимость оформления превышает допустимое значение",
+            )
 
         items.append(
             CartQuoteItemResponse(
@@ -1377,19 +1617,31 @@ def _quote_core(
         total_amount=total_amount,
         currency=quote_currency,
         approval_status=approval_status,
-        quote_token=_quote_token(items, total_amount, approval_status, quote_req, quote_currency),
+        quote_token=_quote_token(
+            items, total_amount, approval_status, quote_req, quote_currency
+        ),
     )
 
 
 _CART_CONFLICT_RESPONSE = {
     "description": "Условия расчёта требуют проверки или согласования",
-    "content": {"application/json": {"schema": {
-        "type": "object", "properties": {"detail": {"type": "string"}}, "required": ["detail"],
-    }}},
+    "content": {
+        "application/json": {
+            "schema": {
+                "type": "object",
+                "properties": {"detail": {"type": "string"}},
+                "required": ["detail"],
+            }
+        }
+    },
 }
 
 
-@router.post("/registrar/cart/quote", response_model=CartQuoteResponse, responses={409: _CART_CONFLICT_RESPONSE})
+@router.post(
+    "/registrar/cart/quote",
+    response_model=CartQuoteResponse,
+    responses={409: _CART_CONFLICT_RESPONSE},
+)
 def quote_cart_prices(
     quote_req: CartQuoteRequest,
     db: Session = Depends(get_db),
@@ -1437,13 +1689,19 @@ def _assert_quote_token_matches(
     when no token was supplied unless the writer needs locked catalog
     prices to persist approval evidence for a legacy caller.
     """
-    qr_all_free = pricing_mode == "full_update" and (all_free or discount_mode == "all_free")
+    qr_all_free = pricing_mode == "full_update" and (
+        all_free or discount_mode == "all_free"
+    )
     if not quote_token and not qr_all_free:
         return None
     settings_snapshot = locked_settings
     if settings_snapshot is None:
         # QR All Free always requires an administrator decision and uses the catalog.
-        settings_snapshot = {} if qr_all_free else _load_registration_discount_settings(db, lock_rows=True)
+        settings_snapshot = (
+            {}
+            if qr_all_free
+            else _load_registration_discount_settings(db, lock_rows=True)
+        )
     fresh_quote = _quote_core(
         db,
         CartQuoteRequest(
@@ -1475,7 +1733,11 @@ def _assert_quote_token_matches(
     return settings_snapshot
 
 
-@router.post("/registrar/cart/edit-delta", response_model=EditDeltaResponse, responses={409: _CART_CONFLICT_RESPONSE})
+@router.post(
+    "/registrar/cart/edit-delta",
+    response_model=EditDeltaResponse,
+    responses={409: _CART_CONFLICT_RESPONSE},
+)
 def apply_registrar_cart_edit_delta(
     request: EditDeltaRequest,
     db: Session = Depends(get_db),
@@ -1488,7 +1750,9 @@ def apply_registrar_cart_edit_delta(
         # mirrored by the quote's edit_delta mode; custom_price is not part of
         # the edit-delta contract).
         edit_service = RegistrarEditDeltaService(db)
-        edit_service.lock_edit_context(request.patient_id, current_user, lock_queues=False)
+        edit_service.lock_edit_context(
+            request.patient_id, current_user, lock_queues=False
+        )
         _assert_quote_token_matches(
             db,
             items=[
@@ -1549,7 +1813,9 @@ def apply_registrar_cart_edit_delta(
         return EditDeltaResponse(**result)
     except DBAPIError as exc:
         db.rollback()
-        sqlstate = getattr(exc.orig, "sqlstate", None) or getattr(exc.orig, "pgcode", None)
+        sqlstate = getattr(exc.orig, "sqlstate", None) or getattr(
+            exc.orig, "pgcode", None
+        )
         if sqlstate == "40P01":
             raise HTTPException(
                 status_code=409,
@@ -1616,7 +1882,8 @@ def _price_override_available_actions(override_status: str) -> list[str]:
 
 
 @router.get(
-    "/registrar/price-overrides", summary="Получить все изменения цен для одобрения",
+    "/registrar/price-overrides",
+    summary="Получить все изменения цен для одобрения",
     response_model=list[PriceOverrideListResponse],
 )
 def get_pending_price_overrides(
@@ -1683,8 +1950,14 @@ def get_pending_price_overrides(
                     visit_id=override.visit_id,
                     service_id=override.service_id,
                     service_name=override.service.name,
-                    doctor_name=f"Врач #{override.doctor.id}" if override.doctor else "Не назначен",
-                    doctor_specialty=(override.doctor.specialty or "") if override.doctor else "",
+                    doctor_name=(
+                        f"Врач #{override.doctor.id}"
+                        if override.doctor
+                        else "Не назначен"
+                    ),
+                    doctor_specialty=(
+                        (override.doctor.specialty or "") if override.doctor else ""
+                    ),
                     patient_name=patient_name,
                     original_price=override.original_price,
                     new_price=override.new_price,
@@ -1714,7 +1987,8 @@ def get_pending_price_overrides(
 
 
 @router.post(
-    "/registrar/price-override/approve", summary="Одобрить или отклонить изменение цены",
+    "/registrar/price-override/approve",
+    summary="Одобрить или отклонить изменение цены",
     response_model=dict[str, Any],
 )
 def approve_price_override(
@@ -1728,7 +2002,9 @@ def approve_price_override(
         try:
             bearer = capture_profile_bearer(request, current_user)
         except ProfileBearerInvalid:
-            raise HTTPException(status_code=401, detail="Сессия недействительна") from None
+            raise HTTPException(
+                status_code=401, detail="Сессия недействительна"
+            ) from None
         override = PriceOverrideApprovalService(db).process(
             override_id=approval_data.override_id,
             action=approval_data.action,
@@ -1780,7 +2056,9 @@ class AllFreeVisitResponse(BaseModel):
     can_reject: bool
 
 
-def _all_free_available_actions(approval_status: str, *, can_review_invitation: bool = False) -> list[str]:
+def _all_free_available_actions(
+    approval_status: str, *, can_review_invitation: bool = False
+) -> list[str]:
     if approval_status == "pending":
         return ["approve", "reject"]
     if can_review_invitation and approval_status in {"approved", "rejected"}:
@@ -1789,7 +2067,8 @@ def _all_free_available_actions(approval_status: str, *, can_review_invitation: 
 
 
 @router.get(
-    "/admin/all-free-requests", summary="Получить заявки All Free для одобрения",
+    "/admin/all-free-requests",
+    summary="Получить заявки All Free для одобрения",
     response_model=list[AllFreeVisitResponse],
 )
 def get_all_free_requests(
@@ -1819,7 +2098,9 @@ def get_all_free_requests(
             .limit(1)
             .scalar_subquery()
         )
-        query = db.query(Visit, baseline_amount).filter(Visit.discount_mode == "all_free")
+        query = db.query(Visit, baseline_amount).filter(
+            Visit.discount_mode == "all_free"
+        )
 
         if status_filter != "all":
             query = query.filter(Visit.approval_status == status_filter)
@@ -1827,14 +2108,19 @@ def get_all_free_requests(
         visits = query.order_by(Visit.created_at.desc()).limit(limit).all()
 
         # The review command reloads and verifies the signed, locked context.
-        invitation_reviewer = current_user.is_superuser or normalize_role_value(current_user.role) == "admin"
+        invitation_reviewer = (
+            current_user.is_superuser
+            or normalize_role_value(current_user.role) == "admin"
+        )
         result = []
         for visit, saved_amount in visits:
             available_actions = _all_free_available_actions(
                 visit.approval_status,
                 can_review_invitation=bool(
-                    invitation_reviewer and visit.status == "pending_confirmation"
-                    and visit.confirmation_token is None and saved_amount is not None
+                    invitation_reviewer
+                    and visit.status == "pending_confirmation"
+                    and visit.confirmation_token is None
+                    and saved_amount is not None
                 ),
             )
             # Получаем услуги визита
@@ -1842,14 +2128,18 @@ def get_all_free_requests(
                 db.query(VisitService).filter(VisitService.visit_id == visit.id).all()
             )
             service_names = []
-            total_original_amount = saved_amount if saved_amount is not None else Decimal('0')
+            total_original_amount = (
+                saved_amount if saved_amount is not None else Decimal("0")
+            )
 
             for vs in visit_services:
                 service = db.query(Service).filter(Service.id == vs.service_id).first()
                 if service:
                     service_names.append(service.name)
                     if saved_amount is None:
-                        total_original_amount += (service.price or Decimal('0')) * vs.qty
+                        total_original_amount += (
+                            service.price or Decimal("0")
+                        ) * vs.qty
 
             # Получаем данные врача
             doctor_name = None
@@ -1905,7 +2195,7 @@ def get_all_free_requests(
                     if patient.middle_name:
                         name_parts.append(patient.middle_name)
                     patient_name = (
-                        ' '.join(name_parts)
+                        " ".join(name_parts)
                         if name_parts
                         else f"Пациент #{visit.patient_id}"
                     )
@@ -1942,7 +2232,8 @@ def get_all_free_requests(
 
 
 @router.post(
-    "/admin/all-free-approve", summary="Одобрить или отклонить заявку All Free",
+    "/admin/all-free-approve",
+    summary="Одобрить или отклонить заявку All Free",
     response_model=dict[str, Any],
 )
 def approve_all_free_request(
@@ -1986,16 +2277,22 @@ def approve_all_free_request(
             .scalar()
         )
         if request_id is None:
-            raise HTTPException(status_code=409, detail="Обычные цены заявки требуют сверки")
+            raise HTTPException(
+                status_code=409, detail="Обычные цены заявки требуют сверки"
+            )
         decision = AllFreeRequestService(db)._apply_unpublished_decision(
-            request_id=request_id, action=approval_data.action, bearer=bearer,
+            request_id=request_id,
+            action=approval_data.action,
+            bearer=bearer,
         )
         if decision.status == "approved":
             message = "Заявка All Free одобрена"
         else:
             message = "Заявка All Free отклонена"
             if approval_data.rejection_reason:
-                visit.notes = (visit.notes or "") + f"\nОтклонено: {approval_data.rejection_reason}"
+                visit.notes = (
+                    visit.notes or ""
+                ) + f"\nОтклонено: {approval_data.rejection_reason}"
         check_bearer_expiry(bearer)
         db.commit()
         db.refresh(visit)

@@ -4686,6 +4686,23 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/section-templates/{section_type}/{template_id}/review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Review Section Template */
+        post: operations["review_section_template_api_v1_section_templates__section_type___template_id__review_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/section-templates/{section_type}": {
         parameters: {
             query?: never;
@@ -6074,6 +6091,26 @@ export type paths = {
          * @description Создать новую запись на прием
          */
         post: operations["create_appointment_api_v1_appointments__post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/appointments/rescheduled-visits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Rescheduled Calendar Visits
+         * @description List staff-moved visits not already represented by a calendar appointment.
+         */
+        get: operations["read_rescheduled_calendar_visits_api_v1_appointments_rescheduled_visits_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -23679,6 +23716,126 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/v2/emr/{visit_id}/workspace": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Emr Workspace */
+        get: operations["get_emr_workspace_api_v1_v2_emr__visit_id__workspace_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/v2/emr/{visit_id}/workspace/entries/{entry_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Put Clinical Entry */
+        put: operations["put_clinical_entry_api_v1_v2_emr__visit_id__workspace_entries__entry_id__put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/v2/emr/{visit_id}/workspace/entries/{entry_id}/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Clinical Entry History */
+        get: operations["get_clinical_entry_history_api_v1_v2_emr__visit_id__workspace_entries__entry_id__history_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/v2/emr/{visit_id}/workspace/history/{source_visit_id}/{version}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Workspace History Document */
+        get: operations["get_workspace_history_document_api_v1_v2_emr__visit_id__workspace_history__source_visit_id___version__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/v2/emr/{visit_id}/workspace/prescription": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Workspace Prescription */
+        get: operations["get_workspace_prescription_api_v1_v2_emr__visit_id__workspace_prescription_get"];
+        put?: never;
+        /** Post Workspace Prescription */
+        post: operations["post_workspace_prescription_api_v1_v2_emr__visit_id__workspace_prescription_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/v2/emr/{visit_id}/workspace/labs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Workspace Labs */
+        get: operations["get_workspace_labs_api_v1_v2_emr__visit_id__workspace_labs_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/v2/emr/{visit_id}/workspace/labs/{instance_id}/review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Post Workspace Lab Review */
+        post: operations["post_workspace_lab_review_api_v1_v2_emr__visit_id__workspace_labs__instance_id__review_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/emr/{visit_id}": {
         parameters: {
             query?: never;
@@ -25240,6 +25397,46 @@ export type components = {
             can_approve: boolean;
             /** Can Reject */
             can_reject: boolean;
+        };
+        /** AllergyCheckFact */
+        AllergyCheckFact: {
+            /** Event On */
+            event_on?: string | null;
+            /** Ended On */
+            ended_on?: string | null;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "allergy_check";
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "none_reported" | "unknown" | "not_checked";
+        };
+        /** AllergyFact */
+        AllergyFact: {
+            /** Event On */
+            event_on?: string | null;
+            /** Ended On */
+            ended_on?: string | null;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "allergy";
+            /** Name */
+            name: string;
+            /** Reaction */
+            reaction?: string | null;
+            /** Severity */
+            severity?: ("mild" | "moderate" | "severe") | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "active" | "inactive";
         };
         /**
          * AnalyzeComplaintsIntegrationRequest
@@ -26962,6 +27159,19 @@ export type components = {
             /** Can Apply */
             can_apply: boolean;
         };
+        /** CalendarRescheduledVisit */
+        CalendarRescheduledVisit: {
+            /** Visit Id */
+            visit_id: number;
+            /** Patient Name */
+            patient_name: string;
+            /** Doctor Name */
+            doctor_name: string | null;
+            /** Scheduled Time */
+            scheduled_time: string | null;
+            /** Status */
+            status: string;
+        };
         /**
          * CallNextPatientResponse
          * @description Ответ на вызов следующего пациента
@@ -27645,6 +27855,55 @@ export type components = {
             recent_backups: number;
             /** System Health */
             system_health: string;
+        };
+        /** ClinicalEntryOut */
+        ClinicalEntryOut: {
+            /**
+             * Entry Id
+             * Format: uuid
+             */
+            entry_id: string;
+            /** Version */
+            version: number;
+            /** Schema Version */
+            schema_version: number;
+            /** Visit Id */
+            visit_id: number;
+            /** Author Id */
+            author_id: number;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "clinician" | "patient_report" | "legacy_verified";
+            /** Clinical Details */
+            clinical_details: components["schemas"]["ProblemFact"] | components["schemas"]["MedicationFact"] | components["schemas"]["AllergyFact"] | components["schemas"]["AllergyCheckFact"];
+            /**
+             * Recorded At
+             * Format: date-time
+             */
+            recorded_at: string;
+            /** Confirmed At */
+            confirmed_at: string | null;
+        };
+        /** ClinicalEntryWrite */
+        ClinicalEntryWrite: {
+            /** Patient Id */
+            patient_id: number;
+            /** Expected Version */
+            expected_version: number;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "clinician" | "patient_report" | "legacy_verified";
+            /**
+             * Confirmed
+             * @default false
+             */
+            confirmed: boolean;
+            /** Clinical Details */
+            clinical_details: components["schemas"]["ProblemFact"] | components["schemas"]["MedicationFact"] | components["schemas"]["AllergyFact"] | components["schemas"]["AllergyCheckFact"];
         };
         /**
          * CommonUpdates
@@ -29445,6 +29704,15 @@ export type components = {
             last_used_at?: string | null;
             /** Created At */
             created_at?: string | null;
+            /** Reviewed At */
+            reviewed_at?: string | null;
+            /**
+             * Template Revision
+             * @default 1
+             */
+            template_revision: number;
+            /** Shortcut */
+            shortcut?: string | null;
         };
         /**
          * DoctorSectionTemplateUpdate
@@ -29459,6 +29727,13 @@ export type components = {
              * @enum {string}
              */
             mode: "replace" | "save_as_new";
+            /**
+             * Shortcut
+             * @description Use an empty string to clear the shortcut.
+             */
+            shortcut?: string | null;
+            /** Expected Revision */
+            expected_revision?: number | null;
         };
         /**
          * DoctorSectionTemplatesListResponse
@@ -30120,6 +30395,11 @@ export type components = {
              * @default 0
              */
             row_version: number;
+            /**
+             * Expected Patient Id
+             * @description Patient ID currently selected in the editor
+             */
+            expected_patient_id?: number | null;
             /**
              * Client Session Id
              * @description Client session UUID for conflict resolution
@@ -32079,6 +32359,14 @@ export type components = {
             send_reminders?: boolean | null;
             status?: components["schemas"]["InvoiceStatus"] | null;
         };
+        /** IssuePrescription */
+        IssuePrescription: {
+            /** Patient Id */
+            patient_id: number;
+            /** Expected Row Version */
+            expected_row_version: number;
+            reviewed_text?: components["schemas"]["ReviewedPrescriptionText"] | null;
+        };
         /**
          * JSONLoginRequest
          * @description Схема для JSON входа
@@ -33214,6 +33502,25 @@ export type components = {
         } & {
             [key: string]: unknown;
         };
+        /** LabReviewOut */
+        LabReviewOut: {
+            /** Reviewer Id */
+            reviewer_id: number;
+            /**
+             * Reviewed At
+             * Format: date-time
+             */
+            reviewed_at: string;
+            /** Next Action */
+            next_action: string | null;
+        };
+        /** LabReviewRequest */
+        LabReviewRequest: {
+            /** Patient Id */
+            patient_id: number;
+            /** Next Action */
+            next_action?: string | null;
+        };
         /** LabServiceContextItemIn */
         LabServiceContextItemIn: {
             /** Service Id */
@@ -33775,6 +34082,29 @@ export type components = {
             template_data?: {
                 [key: string]: unknown;
             } | null;
+        };
+        /** MedicationFact */
+        MedicationFact: {
+            /** Event On */
+            event_on?: string | null;
+            /** Ended On */
+            ended_on?: string | null;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "medication";
+            /** Name */
+            name: string;
+            /** Dose */
+            dose?: string | null;
+            /** Regimen */
+            regimen?: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "prescribed" | "reported" | "taking" | "stopped";
         };
         /**
          * MedicationItem
@@ -37651,6 +37981,27 @@ export type components = {
             /** Printer Name */
             printer_name?: string | null;
         };
+        /** ProblemFact */
+        ProblemFact: {
+            /** Event On */
+            event_on?: string | null;
+            /** Ended On */
+            ended_on?: string | null;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "problem";
+            /** Name */
+            name: string;
+            /** Code */
+            code?: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "active" | "resolved" | "inactive";
+        };
         /**
          * ProcessRefundRequest
          * @description Запрос на обработку заявки на возврат
@@ -40429,6 +40780,15 @@ export type components = {
              */
             reason?: string | null;
         };
+        /** ReviewedPrescriptionText */
+        ReviewedPrescriptionText: {
+            /** Expected Token */
+            expected_token: string;
+            /** Instructions */
+            instructions: string | null;
+            /** Doctor Notes */
+            doctor_notes: string | null;
+        };
         /**
          * RoleCreate
          * @description Schema for creating a new role
@@ -40725,6 +41085,12 @@ export type components = {
              */
             active: boolean;
         };
+        /**
+         * SectionType
+         * @description EMR Section types
+         * @enum {string}
+         */
+        SectionType: "complaints" | "anamnesis" | "examination" | "treatment" | "recommendations";
         /**
          * SecurityConfigResponse
          * @description Конфигурация безопасности
@@ -42385,6 +42751,16 @@ export type components = {
          */
         TemplateDataBase: {
             [key: string]: unknown;
+        };
+        /** TemplateReviewRequest */
+        TemplateReviewRequest: {
+            /** Expected Revision */
+            expected_revision: number;
+            /**
+             * Reviewed
+             * @default true
+             */
+            reviewed: boolean;
         };
         /** TestProviderRequest */
         TestProviderRequest: {
@@ -44781,6 +45157,228 @@ export type components = {
              * @default false
              */
             use_new_wizard: boolean;
+        };
+        /** WorkspaceExecution */
+        WorkspaceExecution: {
+            /** Id */
+            id: number;
+            /** Service Name */
+            service_name: string;
+            /** Attempt */
+            attempt: number;
+            /** Status */
+            status: string;
+        };
+        /** WorkspaceHistoryDocument */
+        WorkspaceHistoryDocument: {
+            /** Id */
+            id: number;
+            /** Visit Id */
+            visit_id: number;
+            /** Visit Date */
+            visit_date: string | null;
+            /** Version */
+            version: number;
+            /** Status */
+            status: string;
+            /** Signed At */
+            signed_at: string | null;
+            /** Complaints */
+            complaints: string;
+            /** Diagnosis */
+            diagnosis: string;
+            /** Treatment */
+            treatment: string;
+            /** Recommendations */
+            recommendations: string;
+            /** Vitals */
+            vitals: {
+                [key: string]: unknown;
+            };
+            /** Echo */
+            echo: {
+                [key: string]: unknown;
+            };
+            /** Laboratory */
+            laboratory?: components["schemas"]["WorkspaceLabValue"][];
+            /** Data */
+            data: {
+                [key: string]: unknown;
+            };
+        };
+        /** WorkspaceHistoryItem */
+        WorkspaceHistoryItem: {
+            /** Id */
+            id: number;
+            /** Visit Id */
+            visit_id: number;
+            /** Visit Date */
+            visit_date: string | null;
+            /** Version */
+            version: number;
+            /** Status */
+            status: string;
+            /** Signed At */
+            signed_at: string | null;
+            /** Complaints */
+            complaints: string;
+            /** Diagnosis */
+            diagnosis: string;
+            /** Treatment */
+            treatment: string;
+            /** Recommendations */
+            recommendations: string;
+            /** Vitals */
+            vitals: {
+                [key: string]: unknown;
+            };
+            /** Echo */
+            echo: {
+                [key: string]: unknown;
+            };
+            /** Laboratory */
+            laboratory?: components["schemas"]["WorkspaceLabValue"][];
+        };
+        /** WorkspaceInvoiceStatus */
+        WorkspaceInvoiceStatus: {
+            /** Id */
+            id: number;
+            /** Status */
+            status: string;
+        };
+        /** WorkspaceLabComparison */
+        WorkspaceLabComparison: {
+            /**
+             * Key
+             * @description Opaque key for an exact template version, field and unit
+             */
+            key: string;
+            /** Field Key */
+            field_key: string;
+            /** Template Name */
+            template_name: string;
+            /** Template Version */
+            template_version: number;
+            /**
+             * Value
+             * @description Persisted numeric value from the source lab report
+             */
+            value: string;
+        };
+        /** WorkspaceLabOrder */
+        WorkspaceLabOrder: {
+            /** Id */
+            id: number;
+            /** Status */
+            status: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Reports */
+            reports: components["schemas"]["WorkspaceLabReport"][];
+        };
+        /** WorkspaceLabReport */
+        WorkspaceLabReport: {
+            /** Id */
+            id: number;
+            /** Status */
+            status: string;
+            /** Template Name */
+            template_name: string;
+            /** Supersedes Instance Id */
+            supersedes_instance_id: number | null;
+            /** Finalized At */
+            finalized_at: string | null;
+            /** Is Current Final */
+            is_current_final: boolean;
+            /** Reviews */
+            reviews: components["schemas"]["LabReviewOut"][];
+        };
+        /** WorkspaceLabValue */
+        WorkspaceLabValue: {
+            /** Instance Id */
+            instance_id: number;
+            /** Name */
+            name: string;
+            /** Value */
+            value: string;
+            /** Unit */
+            unit: string | null;
+            /** Finalized At */
+            finalized_at: string | null;
+            /** Abnormal */
+            abnormal: boolean;
+            comparison?: components["schemas"]["WorkspaceLabComparison"] | null;
+        };
+        /** WorkspaceLabs */
+        WorkspaceLabs: {
+            /** Orders */
+            orders: components["schemas"]["WorkspaceLabOrder"][];
+            /** Unlinked Reports */
+            unlinked_reports: components["schemas"]["WorkspaceLabReport"][];
+            /** Executions */
+            executions: components["schemas"]["WorkspaceExecution"][];
+            /** Invoices */
+            invoices: components["schemas"]["WorkspaceInvoiceStatus"][];
+        };
+        /** WorkspaceOut */
+        WorkspaceOut: {
+            patient: components["schemas"]["WorkspacePatient"];
+            visit: components["schemas"]["WorkspaceVisit"];
+            /**
+             * Allergy State
+             * @enum {string}
+             */
+            allergy_state: "specific" | "none_reported" | "unknown" | "not_checked";
+            /** Clinical Entries */
+            clinical_entries: components["schemas"]["ClinicalEntryOut"][];
+            /** History */
+            history: components["schemas"]["WorkspaceHistoryItem"][];
+            /** Has More History */
+            has_more_history: boolean;
+            /** Current Laboratory */
+            current_laboratory?: components["schemas"]["WorkspaceLabValue"][];
+        };
+        /** WorkspacePatient */
+        WorkspacePatient: {
+            /** Id */
+            id: number;
+            /** Full Name */
+            full_name: string;
+            /** Birth Date */
+            birth_date: string | null;
+            /** Legacy Allergies */
+            legacy_allergies: string | null;
+            /** Legacy Conditions */
+            legacy_conditions: string | null;
+        };
+        /** WorkspacePrescription */
+        WorkspacePrescription: {
+            /** Id */
+            id: number;
+            /** Visit Id */
+            visit_id: number;
+            /** Emr Version */
+            emr_version: number | null;
+            /** Is Draft */
+            is_draft: boolean;
+            /** Instructions */
+            instructions?: string | null;
+            /** Doctor Notes */
+            doctor_notes?: string | null;
+            /** Review Token */
+            review_token?: string | null;
+        };
+        /** WorkspaceVisit */
+        WorkspaceVisit: {
+            /** Id */
+            id: number;
+            /** Date */
+            date: string | null;
+            /** Status */
+            status: string;
         };
         /**
          * DepartmentCreate
@@ -55139,6 +55737,42 @@ export interface operations {
             };
         };
     };
+    review_section_template_api_v1_section_templates__section_type___template_id__review_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                section_type: components["schemas"]["SectionType"];
+                template_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TemplateReviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DoctorSectionTemplateResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_section_templates_api_v1_section_templates__section_type__get: {
         parameters: {
             query?: {
@@ -55262,6 +55896,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["DoctorSectionTemplateResponse"];
                 };
+            };
+            /** @description The selected template revision has changed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
@@ -57552,6 +58193,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Appointment"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    read_rescheduled_calendar_visits_api_v1_appointments_rescheduled_visits_get: {
+        parameters: {
+            query: {
+                day: string;
+                doctor_id?: number | null;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CalendarRescheduledVisit"][];
                 };
             };
             /** @description Validation Error */
@@ -90685,6 +91359,283 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["EMRRecordOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_emr_workspace_api_v1_v2_emr__visit_id__workspace_get: {
+        parameters: {
+            query?: {
+                patient_id?: number | null;
+                offset?: number;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                visit_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    put_clinical_entry_api_v1_v2_emr__visit_id__workspace_entries__entry_id__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                visit_id: number;
+                entry_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClinicalEntryWrite"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClinicalEntryOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_clinical_entry_history_api_v1_v2_emr__visit_id__workspace_entries__entry_id__history_get: {
+        parameters: {
+            query?: {
+                patient_id?: number | null;
+            };
+            header?: never;
+            path: {
+                visit_id: number;
+                entry_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClinicalEntryOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_workspace_history_document_api_v1_v2_emr__visit_id__workspace_history__source_visit_id___version__get: {
+        parameters: {
+            query?: {
+                patient_id?: number | null;
+            };
+            header?: never;
+            path: {
+                visit_id: number;
+                source_visit_id: number;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceHistoryDocument"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_workspace_prescription_api_v1_v2_emr__visit_id__workspace_prescription_get: {
+        parameters: {
+            query: {
+                patient_id: number;
+            };
+            header?: never;
+            path: {
+                visit_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspacePrescription"] | null;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_workspace_prescription_api_v1_v2_emr__visit_id__workspace_prescription_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                visit_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["IssuePrescription"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspacePrescription"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_workspace_labs_api_v1_v2_emr__visit_id__workspace_labs_get: {
+        parameters: {
+            query?: {
+                patient_id?: number | null;
+            };
+            header?: never;
+            path: {
+                visit_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceLabs"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_workspace_lab_review_api_v1_v2_emr__visit_id__workspace_labs__instance_id__review_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                visit_id: number;
+                instance_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LabReviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LabReviewOut"];
                 };
             };
             /** @description Validation Error */

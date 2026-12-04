@@ -45,8 +45,10 @@ from app.services.profile_contact_security import (
 )
 from app.services.visit_state_checks import (
     ACCEPTED_VISIT_STATUSES,
+    RESCHEDULE_VISIT_ROLES,
     force_reopen_target_allowed,
     is_valid_visit_transition,
+    visit_reschedule_conflict,
 )
 from app.services.visits_api_service import VisitsApiService
 
@@ -99,6 +101,14 @@ class VisitOut(BaseModel):
     doctor_name: str | None = None
     room: str | None = None
     doctor: dict[str, Any] | None = None
+
+
+def _visit_read_model(row: dict[str, Any]) -> VisitOut:
+    # The persisted column is visit_date; the public read contract already
+    # calls it planned_date. Keep legacy rows that lack the canonical column.
+    return VisitOut.model_validate(
+        {**row, "planned_date": row.get("visit_date", row.get("planned_date"))}
+    )
 
 
 class VisitServiceIn(BaseModel):
@@ -222,12 +232,14 @@ def _update_queue_entries_for_visit_owner(
         return
 
     db.execute(
-        text("""
+        text(
+            """
             UPDATE queue_entries
             SET status = :status_value
             WHERE visit_id = :visit_id
               AND patient_id = :patient_id
-            """),
+            """
+        ),
         {
             "status_value": status_value,
             "visit_id": visit_id,
@@ -349,7 +361,7 @@ def list_visits(
             request=request,
         )
 
-    return [VisitOut(**row) for row in rows]  # type: ignore[arg-type]
+    return [_visit_read_model(row) for row in rows]  # type: ignore[arg-type]
 
 
 _REPEAT_REVIEW_TTL_SECONDS = 600
@@ -368,7 +380,11 @@ class _RepeatEvidenceRoute(APIRoute):
             except RequestValidationError:
                 return JSONResponse(
                     status_code=422,
-                    content={"error": "validation_error", "message": "Ошибка валидации запроса", "detail": []},
+                    content={
+                        "error": "validation_error",
+                        "message": "Ошибка валидации запроса",
+                        "detail": [],
+                    },
                     headers=_REPEAT_NO_STORE,
                 )
             except StarletteHTTPException as exc:
@@ -383,53 +399,95 @@ class _RepeatEvidenceRoute(APIRoute):
 repeat_evidence_router = APIRouter(route_class=_RepeatEvidenceRoute)
 
 
-def _lock_repeat_review_context(db: Session, bearer: ProfileBearerContext, visit_id: int):
+def _lock_repeat_review_context(
+    db: Session, bearer: ProfileBearerContext, visit_id: int
+):
     """Lock actor, Doctor then Visit; reject an owner changed during lookup."""
     actor = (
-        db.query(User).filter(User.id == bearer.user_id)
-        .with_for_update().populate_existing().first()
+        db.query(User)
+        .filter(User.id == bearer.user_id)
+        .with_for_update()
+        .populate_existing()
+        .first()
     )
-    if not actor or not actor.is_active or (
-        not actor.is_superuser and normalize_role_value(actor.role) != "admin"
+    if (
+        not actor
+        or not actor.is_active
+        or (not actor.is_superuser and normalize_role_value(actor.role) != "admin")
     ):
-        raise HTTPException(status_code=403, detail="Доступ запрещён", headers=_REPEAT_NO_STORE)
+        raise HTTPException(
+            status_code=403, detail="Доступ запрещён", headers=_REPEAT_NO_STORE
+        )
     check_profile_bearer(db, actor, bearer)
     doctor_hint = db.query(Visit.doctor_id).filter(Visit.id == visit_id).first()
     if doctor_hint is None:
-        raise HTTPException(status_code=404, detail="Визит не найден", headers=_REPEAT_NO_STORE)
+        raise HTTPException(
+            status_code=404, detail="Визит не найден", headers=_REPEAT_NO_STORE
+        )
     doctor = None
     if doctor_hint[0] is not None:
         doctor = (
-            db.query(Doctor).filter(Doctor.id == doctor_hint[0])
-            .with_for_update().populate_existing().first()
+            db.query(Doctor)
+            .filter(Doctor.id == doctor_hint[0])
+            .with_for_update()
+            .populate_existing()
+            .first()
         )
     visit = (
-        db.query(Visit).filter(Visit.id == visit_id)
-        .with_for_update().populate_existing().first()
+        db.query(Visit)
+        .filter(Visit.id == visit_id)
+        .with_for_update()
+        .populate_existing()
+        .first()
     )
     if visit is None:
-        raise HTTPException(status_code=404, detail="Визит не найден", headers=_REPEAT_NO_STORE)
-    if visit.doctor_id != doctor_hint[0] or (visit.doctor_id is not None and doctor is None):
-        raise HTTPException(status_code=409, detail="Контекст визита изменился", headers=_REPEAT_NO_STORE)
+        raise HTTPException(
+            status_code=404, detail="Визит не найден", headers=_REPEAT_NO_STORE
+        )
+    if visit.doctor_id != doctor_hint[0] or (
+        visit.doctor_id is not None and doctor is None
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="Контекст визита изменился",
+            headers=_REPEAT_NO_STORE,
+        )
     return actor, doctor, visit
 
 
-def _repeat_review_token(actor: User, doctor: Doctor | None, visit: Visit, candidate_user_id: int, expires_at: int) -> str:
+def _repeat_review_token(
+    actor: User,
+    doctor: Doctor | None,
+    visit: Visit,
+    candidate_user_id: int,
+    expires_at: int,
+) -> str:
     """Bind a review to this actor/epoch and exact visit/physician context."""
     if not settings.SECRET_KEY:
-        raise HTTPException(status_code=503, detail="Подтверждение недоступно", headers=_REPEAT_NO_STORE)
+        raise HTTPException(
+            status_code=503, detail="Подтверждение недоступно", headers=_REPEAT_NO_STORE
+        )
     values = [
-        "repeat-consultation-review-v1", actor.id, actor.auth_epoch,
-        visit.id, visit.patient_id, visit.doctor_id,
+        "repeat-consultation-review-v1",
+        actor.id,
+        actor.auth_epoch,
+        visit.id,
+        visit.patient_id,
+        visit.doctor_id,
         visit.visit_date.isoformat() if visit.visit_date else None,
-        visit.status, visit.repeat_evidence_generation,
+        visit.status,
+        visit.repeat_evidence_generation,
         doctor.user_id if doctor else None,
         doctor.repeat_owner_generation if doctor else None,
         candidate_user_id,
         expires_at,
     ]
-    key = hmac.new(settings.SECRET_KEY.encode(), b"repeat-consultation-review-v1", hashlib.sha256).digest()
-    return hmac.new(key, json.dumps(values, separators=(",", ":")).encode(), hashlib.sha256).hexdigest()
+    key = hmac.new(
+        settings.SECRET_KEY.encode(), b"repeat-consultation-review-v1", hashlib.sha256
+    ).digest()
+    return hmac.new(
+        key, json.dumps(values, separators=(",", ":")).encode(), hashlib.sha256
+    ).hexdigest()
 
 
 @repeat_evidence_router.post(
@@ -450,24 +508,49 @@ def review_repeat_consultation(
         bearer = capture_profile_bearer(request, current_user)
         actor, doctor, visit = _lock_repeat_review_context(db, bearer, visit_id)
         if visit.status not in {"completed", "closed"}:
-            raise HTTPException(status_code=409, detail="Исторический визит не завершён", headers=_REPEAT_NO_STORE)
-        if visit.repeat_proof_generation == visit.repeat_evidence_generation and visit.repeat_proof_consultation is not None:
-            raise HTTPException(status_code=409, detail="Подтверждение уже существует", headers=_REPEAT_NO_STORE)
+            raise HTTPException(
+                status_code=409,
+                detail="Исторический визит не завершён",
+                headers=_REPEAT_NO_STORE,
+            )
+        if (
+            visit.repeat_proof_generation == visit.repeat_evidence_generation
+            and visit.repeat_proof_consultation is not None
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="Подтверждение уже существует",
+                headers=_REPEAT_NO_STORE,
+            )
         if db.query(User.id).filter(User.id == payload.doctor_user_id).first() is None:
-            raise HTTPException(status_code=404, detail="Указанный врач не найден", headers=_REPEAT_NO_STORE)
+            raise HTTPException(
+                status_code=404,
+                detail="Указанный врач не найден",
+                headers=_REPEAT_NO_STORE,
+            )
         expires_at = int(time.time()) + _REPEAT_REVIEW_TTL_SECONDS
         result = RepeatConsultationReviewResponse(
-            visit_id=visit.id, patient_id=visit.patient_id, doctor_id=visit.doctor_id,
+            visit_id=visit.id,
+            patient_id=visit.patient_id,
+            doctor_id=visit.doctor_id,
             current_doctor_user_id=doctor.user_id if doctor else None,
             doctor_user_id=payload.doctor_user_id,
-            visit_date=visit.visit_date, status=visit.status,
+            visit_date=visit.visit_date,
+            status=visit.status,
             evidence_generation=visit.repeat_evidence_generation,
             review_expires_at=expires_at,
-            token=_repeat_review_token(actor, doctor, visit, payload.doctor_user_id, expires_at),
+            token=_repeat_review_token(
+                actor, doctor, visit, payload.doctor_user_id, expires_at
+            ),
         )
         audit = _build_patient_access_entry(
-            db, actor_user=actor, subject_patient_id=visit.patient_id,
-            resource_type="visit", resource_id=str(visit.id), action="view", request=request,
+            db,
+            actor_user=actor,
+            subject_patient_id=visit.patient_id,
+            resource_type="visit",
+            resource_id=str(visit.id),
+            action="view",
+            request=request,
         )
         if audit is None:
             raise RuntimeError("patient access audit unavailable")
@@ -478,13 +561,19 @@ def review_repeat_consultation(
         return result
     except ProfileBearerInvalid:
         db.rollback()
-        raise HTTPException(status_code=401, detail="Сеанс недоступен", headers=_REPEAT_NO_STORE) from None
+        raise HTTPException(
+            status_code=401, detail="Сеанс недоступен", headers=_REPEAT_NO_STORE
+        ) from None
     except HTTPException:
         db.rollback()
         raise
     except Exception:
         db.rollback()
-        raise HTTPException(status_code=500, detail="Не удалось проверить визит", headers=_REPEAT_NO_STORE) from None
+        raise HTTPException(
+            status_code=500,
+            detail="Не удалось проверить визит",
+            headers=_REPEAT_NO_STORE,
+        ) from None
 
 
 @router.post(
@@ -545,7 +634,7 @@ def get_visit(
     )
 
     return VisitWithServices(
-        visit=VisitOut(**payload["visit"]),
+        visit=_visit_read_model(payload["visit"]),
         services=[VisitServiceOut(**item) for item in payload["services"]],
     )
 
@@ -707,9 +796,12 @@ def set_status(
         # The CAS occurs before evidence capture reserves SQLite's writer.
         # Map only actual SQLite contention; all other errors propagate.
         sqlite_code = getattr(getattr(exc, "orig", None), "sqlite_errorcode", None)
-        if (status_new == "completed"
-                and db.get_bind().dialect.name == "sqlite"
-                and sqlite_code is not None and sqlite_code & 0xff in {5, 6}):
+        if (
+            status_new == "completed"
+            and db.get_bind().dialect.name == "sqlite"
+            and sqlite_code is not None
+            and sqlite_code & 0xFF in {5, 6}
+        ):
             from app.services.visit_completion_evidence import RepeatEvidenceBusy
 
             db.rollback()
@@ -795,7 +887,11 @@ def attest_repeat_consultation(
         bearer = capture_profile_bearer(request, current_user)
         actor, doctor, visit = _lock_repeat_review_context(db, bearer, visit_id)
         if visit.status not in {"completed", "closed"}:
-            raise HTTPException(status_code=409, detail="Исторический визит не завершён", headers=_REPEAT_NO_STORE)
+            raise HTTPException(
+                status_code=409,
+                detail="Исторический визит не завершён",
+                headers=_REPEAT_NO_STORE,
+            )
         now = int(time.time())
         if (
             payload.expected_generation != visit.repeat_evidence_generation
@@ -804,49 +900,76 @@ def attest_repeat_consultation(
             or len(payload.token) != 64
             or not payload.token.isascii()
             or not hmac.compare_digest(
-                payload.token, _repeat_review_token(actor, doctor, visit, payload.doctor_user_id, payload.review_expires_at)
+                payload.token,
+                _repeat_review_token(
+                    actor,
+                    doctor,
+                    visit,
+                    payload.doctor_user_id,
+                    payload.review_expires_at,
+                ),
             )
         ):
-            raise HTTPException(status_code=409, detail="Контекст проверки устарел", headers=_REPEAT_NO_STORE)
+            raise HTTPException(
+                status_code=409,
+                detail="Контекст проверки устарел",
+                headers=_REPEAT_NO_STORE,
+            )
         if (
             visit.repeat_proof_generation == visit.repeat_evidence_generation
             and visit.repeat_proof_consultation is not None
         ):
-            raise HTTPException(status_code=409, detail="Подтверждение уже существует", headers=_REPEAT_NO_STORE)
+            raise HTTPException(
+                status_code=409,
+                detail="Подтверждение уже существует",
+                headers=_REPEAT_NO_STORE,
+            )
         if db.query(User.id).filter(User.id == payload.doctor_user_id).first() is None:
-            raise HTTPException(status_code=404, detail="Указанный врач не найден", headers=_REPEAT_NO_STORE)
+            raise HTTPException(
+                status_code=404,
+                detail="Указанный врач не найден",
+                headers=_REPEAT_NO_STORE,
+            )
 
         visit.repeat_proof_generation = visit.repeat_evidence_generation
         visit.repeat_proof_consultation = True
         visit.repeat_proof_doctor_user_id = payload.doctor_user_id
-        db.add(AuditLog(
-            action="repeat_consultation_attested",
-            event_type="repeat_consultation_attested",
-            entity_type="visit",
-            entity_id=visit.id,
-            actor_user_id=actor.id,
-            actor_role=str(getattr(actor.role, "value", actor.role)),
-            actor_type="staff",
-            outcome="success",
-            payload={
-                "doctor_user_id": payload.doctor_user_id,
-                "evidence_generation": visit.repeat_evidence_generation,
-            },
-            reason_code={"code": "admin_reviewed_historical_record"},
-        ))
+        db.add(
+            AuditLog(
+                action="repeat_consultation_attested",
+                event_type="repeat_consultation_attested",
+                entity_type="visit",
+                entity_id=visit.id,
+                actor_user_id=actor.id,
+                actor_role=str(getattr(actor.role, "value", actor.role)),
+                actor_type="staff",
+                outcome="success",
+                payload={
+                    "doctor_user_id": payload.doctor_user_id,
+                    "evidence_generation": visit.repeat_evidence_generation,
+                },
+                reason_code={"code": "admin_reviewed_historical_record"},
+            )
+        )
         check_bearer_expiry(bearer)
         db.commit()
         response.headers.update(_REPEAT_NO_STORE)
         return RepeatConsultationAttestationResponse(success=True, visit_id=visit_id)
     except ProfileBearerInvalid:
         db.rollback()
-        raise HTTPException(status_code=401, detail="Сеанс недоступен", headers=_REPEAT_NO_STORE) from None
+        raise HTTPException(
+            status_code=401, detail="Сеанс недоступен", headers=_REPEAT_NO_STORE
+        ) from None
     except HTTPException:
         db.rollback()
         raise
     except Exception:
         db.rollback()
-        raise HTTPException(status_code=500, detail="Не удалось сохранить подтверждение", headers=_REPEAT_NO_STORE) from None
+        raise HTTPException(
+            status_code=500,
+            detail="Не удалось сохранить подтверждение",
+            headers=_REPEAT_NO_STORE,
+        ) from None
 
 
 router.include_router(repeat_evidence_router)
@@ -988,13 +1111,13 @@ def force_reopen_visit(
 #
 @router.post(
     "/visits/{visit_id}/reschedule",
-    dependencies=[Depends(require_roles("Admin", "Registrar"))],
+    dependencies=[Depends(require_roles(*RESCHEDULE_VISIT_ROLES))],
     summary="Перенести визит на конкретную дату (new_date в формате YYYY-MM-DD)",
     response_model=VisitOut,
 )
 @router.post(
     "/{visit_id}/reschedule",
-    dependencies=[Depends(require_roles("Admin", "Registrar"))],
+    dependencies=[Depends(require_roles(*RESCHEDULE_VISIT_ROLES))],
     summary="Перенести визит на конкретную дату (legacy alias)",
     response_model=VisitOut,
 )
@@ -1022,15 +1145,10 @@ def reschedule_visit(
     if not vrow:
         raise HTTPException(404, "Visit not found")
 
-    # Запретим перенос, если визит завершён/отменён или уже начат
-    if vrow.get("status") in {"closed", "canceled"}:
-        raise HTTPException(
-            status_code=409, detail="Cannot reschedule closed or canceled visit"
-        )
-    if vrow.get("started_at"):
-        raise HTTPException(
-            status_code=409, detail="Cannot reschedule a visit that has been started"
-        )
+    if conflict := visit_reschedule_conflict(
+        vrow.get("status"), vrow.get("started_at")
+    ):
+        raise HTTPException(status_code=409, detail=conflict)
 
     # R-27 fix: обновляем и дату, и опционально время
     new_time_str = new_time.strip() if new_time is not None else None
@@ -1053,6 +1171,8 @@ def reschedule_visit(
             raise HTTPException(404, "Visit not found")
         return VisitOut(**fresh)  # type: ignore[arg-type]
     update_values: dict = {"visit_date": new_date}
+    if "calendar_rescheduled" in t.c:
+        update_values["calendar_rescheduled"] = True
     if schedule_changed:
         # PR-1 (Codex round 2, P1): the reminder stamp is only valid for
         # the CURRENT schedule — rescheduling must invalidate it, otherwise
@@ -1147,12 +1267,14 @@ def reschedule_visit(
 
         # Помечаем старую запись очереди как перенесенную
         db.execute(
-            text("""
+            text(
+                """
                 UPDATE queue_entries
                 SET status = 'rescheduled'
                 WHERE visit_id = :visit_id
                   AND patient_id = :patient_id
-                """),
+                """
+            ),
             {"visit_id": visit_id, "patient_id": vrow.get("patient_id")},
         )
     except Exception:
@@ -1171,13 +1293,13 @@ def reschedule_visit(
 
 @router.post(
     "/visits/{visit_id}/reschedule/tomorrow",
-    dependencies=[Depends(require_roles("Admin", "Registrar"))],
+    dependencies=[Depends(require_roles(*RESCHEDULE_VISIT_ROLES))],
     summary="Перенести визит на завтра (planned_date = today + 1)",
     response_model=VisitOut,
 )
 @router.post(
     "/{visit_id}/reschedule/tomorrow",
-    dependencies=[Depends(require_roles("Admin", "Registrar"))],
+    dependencies=[Depends(require_roles(*RESCHEDULE_VISIT_ROLES))],
     summary="Перенести визит на завтра (legacy alias)",
     response_model=VisitOut,
 )
@@ -1193,14 +1315,10 @@ def reschedule_visit_tomorrow(visit_id: int, db: Session = Depends(get_db)):
     if not vrow:
         raise HTTPException(404, "Visit not found")
 
-    if vrow.get("status") in {"closed", "canceled"}:
-        raise HTTPException(
-            status_code=409, detail="Cannot reschedule closed or canceled visit"
-        )
-    if vrow.get("started_at"):
-        raise HTTPException(
-            status_code=409, detail="Cannot reschedule a visit that has been started"
-        )
+    if conflict := visit_reschedule_conflict(
+        vrow.get("status"), vrow.get("started_at")
+    ):
+        raise HTTPException(status_code=409, detail=conflict)
 
     tomorrow = date.today() + timedelta(days=1)
     # PR-1 (Codex rounds 2+5): invalidate the reminder state only when the
@@ -1215,6 +1333,8 @@ def reschedule_visit_tomorrow(visit_id: int, db: Session = Depends(get_db)):
             raise HTTPException(404, "Visit not found")
         return VisitOut(**fresh)  # type: ignore[arg-type]
     tomorrow_values: dict = {"visit_date": tomorrow}
+    if "calendar_rescheduled" in t.c:
+        tomorrow_values["calendar_rescheduled"] = True
     if hasattr(t.c, "reminder_sent_at"):
         tomorrow_values["reminder_sent_at"] = None
     if hasattr(t.c, "reminder_generation"):
@@ -1273,12 +1393,14 @@ def reschedule_visit_tomorrow(visit_id: int, db: Session = Depends(get_db)):
 
         # Помечаем старую запись очереди как перенесенную
         db.execute(
-            text("""
+            text(
+                """
                 UPDATE queue_entries
                 SET status = 'rescheduled'
                 WHERE visit_id = :visit_id
                   AND patient_id = :patient_id
-                """),
+                """
+            ),
             {"visit_id": visit_id, "patient_id": vrow.get("patient_id")},
         )
     except Exception:

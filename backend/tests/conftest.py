@@ -17,7 +17,7 @@ import asyncio
 import inspect
 import secrets
 import tempfile
-from datetime import date, datetime
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -110,6 +110,7 @@ def test_db():
     # Создаем все таблицы
     Base.metadata.create_all(bind=engine)
     from tests.synthetic_reconciliation import install_reconciliation_fence
+
     install_reconciliation_fence(engine)
 
     # Проверяем, что таблицы созданы (для отладки)
@@ -192,7 +193,6 @@ def patient_ownership_epochs(db_session):
     """Install migration-backed ownership generations for keyed patient APIs."""
     from alembic.migration import MigrationContext
     from alembic.operations import Operations
-
     from tests.integration.test_encounter_migration_pg import _migration
 
     connection = db_session.connection()
@@ -390,7 +390,8 @@ def test_visit(db_session, test_patient, test_doctor):
         department="cardiology",
         confirmation_token="test-token-123",
         confirmation_channel="telegram",
-        confirmation_expires_at=datetime.utcnow().replace(hour=23, minute=59),
+        confirmation_expires_at=datetime.now(UTC).replace(tzinfo=None)
+        + timedelta(hours=1),
     )
     db_session.add(visit)
     db_session.commit()

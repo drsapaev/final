@@ -17,6 +17,7 @@ from app.models.visit import Visit
 from app.repositories.visits_api_repository import VisitsApiRepository
 from app.services.encounter_creation import EncounterCreationError
 from app.services.service_mapping import normalize_service_code
+from app.services.visit_state_checks import visit_reschedule_conflict
 
 # PR-1 (Codex round 11+13, P1): shared lease-coordination refusal detail
 # (mirrors the reschedule routes' constant in app/api/v1/endpoints/visits.py).
@@ -80,12 +81,14 @@ class VisitsApiService:
             return
 
         self.repository.execute(
-            text("""
+            text(
+                """
                 UPDATE queue_entries
                 SET status = :status_value
                 WHERE visit_id = :visit_id
                   AND patient_id = :patient_id
-                """),
+                """
+            ),
             {
                 "status_value": status_value,
                 "visit_id": visit_id,
@@ -112,7 +115,9 @@ class VisitsApiService:
         if status_q:
             stmt = stmt.where(table.c.status == status_q)
         if planned is not None:
-            if "planned_date" in table.c:
+            if "visit_date" in table.c:
+                stmt = stmt.where(table.c.visit_date == planned)
+            elif "planned_date" in table.c:
                 stmt = stmt.where(table.c.planned_date == planned)
             else:
                 return []
@@ -128,10 +133,14 @@ class VisitsApiService:
         current_user,
     ) -> dict[str, Any]:
         try:
-            return self._create_visit(request=request, payload=payload, current_user=current_user)
+            return self._create_visit(
+                request=request, payload=payload, current_user=current_user
+            )
         except EncounterCreationError as exc:
             self.repository.rollback()
-            raise HTTPException(status_code=422, detail="Пациент недоступен для оформления визита") from exc
+            raise HTTPException(
+                status_code=422, detail="Пациент недоступен для оформления визита"
+            ) from exc
         except Exception:
             # Encounter, Visit and audit are one unit, even if an insert or
             # the audit write fails after encounter allocation.
@@ -183,7 +192,9 @@ class VisitsApiService:
             }
 
         table = self._visits()
-        encounter_id = self.repository.create_standalone_encounter_id(payload.patient_id)
+        encounter_id = self.repository.create_standalone_encounter_id(
+            payload.patient_id
+        )
         ins_values = {
             "patient_id": payload.patient_id,
             "encounter_id": encounter_id,
@@ -408,16 +419,10 @@ class VisitsApiService:
         if not visit_row:
             raise HTTPException(404, "Visit not found")
 
-        if visit_row.get("status") in {"closed", "canceled"}:
-            raise HTTPException(
-                status_code=409,
-                detail="Cannot reschedule closed or canceled visit",
-            )
-        if visit_row.get("started_at"):
-            raise HTTPException(
-                status_code=409,
-                detail="Cannot reschedule a visit that has been started",
-            )
+        if conflict := visit_reschedule_conflict(
+            visit_row.get("status"), visit_row.get("started_at")
+        ):
+            raise HTTPException(status_code=409, detail=conflict)
 
         # PR-1 (Codex rounds 2+5): the reminder state is only valid for the
         # CURRENT schedule — rescheduling must invalidate it, otherwise the
