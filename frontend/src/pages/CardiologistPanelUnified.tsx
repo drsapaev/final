@@ -43,6 +43,7 @@ import tokenManager from '../utils/tokenManager';
 import { countAppointmentsByStatuses, SPECIALTY_KEYS, getAllPatientServices, makeEnsureCanonicalVisitId } from '../utils/doctorPanelShared';
 import { openPatientFilePreview } from '../utils/patientFilePreview';
 import { selectEntriesForSpecialist } from '../utils/cardiologyQueue';
+import { mergeCompletedDoctorQueueEntries } from '../utils/doctorQueueAppointments';
 import { useVisitLifecycle } from '../hooks/useVisitLifecycle';
 import { emrTextValue } from '../components/emr-v2/emrCompletion';
 
@@ -865,8 +866,12 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
     setAppointmentsError(false);
     try {
       const currentDoctorId = await resolveCurrentDoctorId();
-      const { data } = await apiClient.get('/registrar/queues/today');
+      const [registrarResponse, doctorQueueResponse] = await Promise.all([
+        apiClient.get('/registrar/queues/today'),
+        apiClient.get('/doctor/cardiology/queue/today').catch(() => null),
+      ]);
       if (epoch !== appointmentsEpochRef.current) return;
+      const { data } = registrarResponse;
       const selectedEntries = selectEntriesForSpecialist(data, currentDoctorId);
       const seenIds = new Set<string>();
       const appointmentsData: Record<string, unknown>[] = [];
@@ -920,8 +925,15 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
         });
       });
 
+      const appointmentsWithCompletedQueueEntries = mergeCompletedDoctorQueueEntries(
+        appointmentsData,
+        doctorQueueResponse?.data,
+        'cardiology',
+        currentDoctorId,
+      );
+
         // Добавляем информацию о всех услугах пациента в каждую запись
-      const enrichedAppointmentsData = appointmentsData.map((apt) => {
+      const enrichedAppointmentsData = appointmentsWithCompletedQueueEntries.map((apt) => {
         const allPatientServices = getAllPatientServicesCb(
           apt.patient_id as string | number | null | undefined,
           appointmentsData,
