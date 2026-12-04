@@ -1093,6 +1093,15 @@ export const buildAppointmentsTableColumns = ({
             if (row.queue_numbers && row.queue_numbers.length > 0 && row.queue_numbers[0].service_name) {
               return [row.queue_numbers[0].service_name];
             }
+            const directionCodes = (row.queue_numbers ?? []).flatMap((ticket) => (
+              'online_direction_code' in ticket && typeof ticket.online_direction_code === 'string'
+                && ticket.online_direction_code.trim()
+                ? [ticket.online_direction_code]
+                : []
+            ));
+            if (directionCodes.length > 0) {
+              return [...new Set(directionCodes)];
+            }
             if (row.queue_numbers && row.queue_numbers.length > 0 && row.queue_numbers[0].specialty) {
               return [row.queue_numbers[0].specialty];
             }
