@@ -136,4 +136,55 @@ describe('useDentistWorklistData cache ownership (DENTCACHE-FE-001, audit 3892 r
     });
     expect(dentistCache.appointments).toBeNull();
   });
+
+  it('publishes active rows and releases loading before the optional response', async () => {
+    const completed = deferred<{ status: number; data: unknown }>();
+    vi.mocked(apiClient.get).mockImplementation((path) => (
+      path === '/doctor/dentistry/queue/today'
+        ? completed.promise as never
+        : Promise.resolve(queueResponseFor(9)) as never
+    ));
+    const { result } = renderHook(() =>
+      useDentistWorklistData({ tI18n: t, activeTab: 'appointments' }));
+
+    await waitFor(() => {
+      expect(result.current.appointmentsLoading).toBe(false);
+      expect(result.current.appointmentsTableData.map((row) => row.patient_id)).toEqual([9]);
+    });
+
+    const served = { id: 99, visit_id: 1000, patient_id: 10, patient_name: 'SYNTHETIC Completed', status: 'served' };
+    await act(async () => {
+      completed.resolve({
+        status: 200,
+        data: { ...doctorQueueResponseFor(91).data, entries: [served, served] },
+      });
+    });
+    expect(result.current.appointmentsTableData.map((row) => row.patient_id)).toEqual([9, 10]);
+    expect(result.current.patients.map((row) => row.patient_id)).toEqual([9, 10]);
+    expect(result.current.appointmentsTableData[1]).toMatchObject({ can_start_visit: false, can_complete: false });
+  });
+
+  it('drops a delayed completed snapshot once cache ownership is invalidated', async () => {
+    const completed = deferred<{ status: number; data: unknown }>();
+    vi.mocked(apiClient.get).mockImplementation((path) => (
+      path === '/doctor/dentistry/queue/today'
+        ? completed.promise as never
+        : Promise.resolve(queueResponseFor(9)) as never
+    ));
+    const { result } = renderHook(() =>
+      useDentistWorklistData({ tI18n: t, activeTab: 'appointments' }));
+    await waitFor(() => expect(result.current.appointmentsTableData).toHaveLength(1));
+    act(() => { invalidateDentistPanelCaches(); });
+
+    await act(async () => {
+      completed.resolve({
+        status: 200,
+        data: { ...doctorQueueResponseFor(91).data, entries: [
+          { id: 99, visit_id: 1000, patient_id: 10, patient_name: 'SYNTHETIC Stale', status: 'served' },
+        ] },
+      });
+    });
+    expect(dentistCache.appointments).toBeNull();
+    expect(result.current.appointmentsTableData.map((row) => row.patient_id)).toEqual([9]);
+  });
 });
