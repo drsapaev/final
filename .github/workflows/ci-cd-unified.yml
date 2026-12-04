@@ -153,6 +153,7 @@ jobs:
           workflow:
             - '.github/workflows/**'
             - '.github/actions/**'
+            - '.github/actionlint.yaml'
           skills:
             - '.agents/**'
             - 'skills-lock.json'
@@ -346,6 +347,17 @@ jobs:
       shell: bash
       run: |
         set -euo pipefail
+        # actionlint 1.7.12 predates Actions' concurrency.queue (rhysd/actionlint#746).
+        # Validate the two uses separately. Remove this compatibility check when upgrading actionlint.
+        ruby - <<'RUBY'
+        require "yaml"
+        app = YAML.load_file(".github/workflows/codex-pr-app.yml")
+        canary = YAML.load_file(".github/workflows/dependabot-guard-tests.yml")
+        [app.fetch("concurrency"), canary.fetch("jobs").fetch("queue-canary").fetch("concurrency")].each do |slot|
+          valid = slot.fetch("queue") == "max" && slot.fetch("cancel-in-progress") == false
+          abort "expected a persistent concurrency queue without cancellation" unless valid
+        end
+        RUBY
         docker run --rm \
           -v "${PWD}:/repo:ro" \
           -w /repo \
@@ -806,7 +818,7 @@ jobs:
         npx tsc --noEmit -p e2e/tsconfig.json
         echo "✅ e2e type-check passed"
 
-    - name: 🧪 Registrar time e2e (Chromium)
+    - name: 🧪 Registrar time and complaints theme e2e (Chromium)
       run: |
         cd frontend
         # 2026-11-11: a sustained DNS outage of the runner's Ubuntu apt
@@ -826,7 +838,8 @@ jobs:
           npx playwright install-deps chromium || echo "WARN: extra font packages unavailable; continuing on the runner's preinstalled fonts"
         fi
         # Spec migrated .spec.js -> .spec.ts in PR #2433 (TS migration).
-        npx playwright test e2e/registrar-time.spec.ts --project=chromium
+        test -f e2e/complaints-theme-states.spec.ts
+        npx playwright test e2e/registrar-time.spec.ts e2e/complaints-theme-states.spec.ts --project=chromium
 
     - name: 📸 UX Audit e2e + Visual regression (Chromium)
       env:

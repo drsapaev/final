@@ -122,7 +122,7 @@ body[data-theme="dark"][data-color-scheme="dark"] {
 }
 
 [data-theme="dark"][data-color-scheme="dark"] input,
-[data-theme="dark"][data-color-scheme="dark"] textarea,
+[data-theme="dark"][data-color-scheme="dark"] textarea:not(.complaints-field),
 [data-theme="dark"][data-color-scheme="dark"] select {
   background: var(--dark-panel-bg) !important;
   border: 1px solid var(--dark-border) !important;
@@ -130,7 +130,7 @@ body[data-theme="dark"][data-color-scheme="dark"] {
 }
 
 [data-theme="dark"][data-color-scheme="dark"] input:focus,
-[data-theme="dark"][data-color-scheme="dark"] textarea:focus,
+[data-theme="dark"][data-color-scheme="dark"] textarea:not(.complaints-field):focus,
 [data-theme="dark"][data-color-scheme="dark"] select:focus {
   border-color: var(--dark-border-strong) !important;
   box-shadow: 0 0 0 2px rgba(148, 163, 184, 0.3) !important;
