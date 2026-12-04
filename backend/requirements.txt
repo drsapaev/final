@@ -18,7 +18,7 @@ qrcode[pil]>=7.4,<8.3
 pydantic[email]>=2.7,<2.15  # email validator extra (pins email-validator transitively)
 # pyotp removed — code uses custom TOTP implementation (see services/two_factor_service.py)
 requests>=2.34.2,<3.0
-httpx>=0.25,<0.29
+httpx>=0.25,<0.30
 python-multipart>=0.0.32,<0.0.33
 jinja2>=3.1.6,<3.2
 pyserial>=3.5,<4.0
