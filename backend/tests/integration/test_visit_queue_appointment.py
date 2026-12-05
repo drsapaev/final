@@ -4,45 +4,54 @@ from datetime import date
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import delete, text
+from sqlalchemy import create_engine, delete, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.db.base import Base
 from app.models import Appointment, Patient, Visit, VisitQueueAppointmentLink
 
 pytestmark = pytest.mark.integration
 
 
 @pytest.fixture
-def records(test_db):
-    with test_db.connect() as conn:
-        conn.exec_driver_sql("PRAGMA foreign_keys = ON")
-        conn.commit()
-        with Session(conn) as db:
-            day = date(2026, 12, 5)
-            marker = uuid4().hex[:8]
-            first = Patient(first_name="SYNTHETIC", last_name=marker)
-            second = Patient(first_name="SYNTHETIC", last_name=f"Other-{marker}")
-            db.add_all([first, second])
-            db.flush()
-            visit = Visit(patient_id=first.id, visit_date=day, visit_time="10:45")
-            sibling = Visit(patient_id=first.id, visit_date=day, visit_time="11:00")
-            appointment = Appointment(
-                patient_id=first.id,
-                appointment_date=day,
-                appointment_time="10:45",
-                status="confirmed",
-            )
-            foreign = Appointment(
-                patient_id=second.id,
-                appointment_date=day,
-                appointment_time="10:45",
-                status="confirmed",
-            )
-            db.add_all([visit, sibling, appointment, foreign])
-            db.flush()
-            yield db, visit, sibling, appointment, foreign
-            db.rollback()
+def records():
+    # SQLite PRAGMAs survive ORM rollback on a pooled connection. Keep this
+    # stricter storage test off the shared session-scoped suite engine.
+    engine = create_engine("sqlite://")
+    try:
+        Base.metadata.create_all(engine)
+        with engine.connect() as conn:
+            conn.exec_driver_sql("PRAGMA foreign_keys = ON")
+            assert conn.exec_driver_sql("PRAGMA foreign_keys").scalar_one() == 1
+            conn.commit()
+            with Session(conn) as db:
+                day = date(2026, 12, 5)
+                marker = uuid4().hex[:8]
+                first = Patient(first_name="SYNTHETIC", last_name=marker)
+                second = Patient(first_name="SYNTHETIC", last_name=f"Other-{marker}")
+                db.add_all([first, second])
+                db.flush()
+                visit = Visit(patient_id=first.id, visit_date=day, visit_time="10:45")
+                sibling = Visit(patient_id=first.id, visit_date=day, visit_time="11:00")
+                appointment = Appointment(
+                    patient_id=first.id,
+                    appointment_date=day,
+                    appointment_time="10:45",
+                    status="confirmed",
+                )
+                foreign = Appointment(
+                    patient_id=second.id,
+                    appointment_date=day,
+                    appointment_time="10:45",
+                    status="confirmed",
+                )
+                db.add_all([visit, sibling, appointment, foreign])
+                db.flush()
+                yield db, visit, sibling, appointment, foreign
+                db.rollback()
+    finally:
+        engine.dispose()
 
 
 def test_link_survives_changed_start_time_and_distinguishes_no_pair(records):
