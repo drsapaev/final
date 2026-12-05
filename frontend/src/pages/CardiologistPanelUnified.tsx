@@ -1,4 +1,4 @@
-import { createElement, lazy, Suspense, useState, useEffect, useCallback, useRef } from 'react';
+import { lazy, Suspense, useState, useEffect, useCallback, useRef } from 'react';
 import { useLocation } from 'react-router-dom';
 // P-009 fix: shared doctor panel state hook
 import { useDoctorPanelState } from '../hooks/useDoctorPanelState';
@@ -43,6 +43,7 @@ import tokenManager from '../utils/tokenManager';
 import { countAppointmentsByStatuses, SPECIALTY_KEYS, getAllPatientServices, makeEnsureCanonicalVisitId } from '../utils/doctorPanelShared';
 import { openPatientFilePreview } from '../utils/patientFilePreview';
 import { selectEntriesForSpecialist } from '../utils/cardiologyQueue';
+import { mergeCompletedDoctorQueueEntries } from '../utils/doctorQueueAppointments';
 import { useVisitLifecycle } from '../hooks/useVisitLifecycle';
 import { emrTextValue } from '../components/emr-v2/emrCompletion';
 
@@ -251,7 +252,9 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
     interpretation: ''
   } as Record<string, unknown>);
 
-  const [showForm, setShowForm] = useState({ open: false, type: 'blood' } as Record<string, unknown>);
+  const [showForm, setShowForm] = useState<{ open: boolean; type?: 'blood' | 'ecg' }>({
+    open: false, type: 'blood',
+  });
   const [ecgResults, setEcgResults] = useState<Record<string, unknown>[]>([]);
   const [bloodTests, setBloodTests] = useState<Record<string, unknown>[]>([]);
   const [patientFiles, setPatientFiles] = useState<Record<string, unknown>[]>([]);
@@ -863,8 +866,12 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
     setAppointmentsError(false);
     try {
       const currentDoctorId = await resolveCurrentDoctorId();
-      const { data } = await apiClient.get('/registrar/queues/today');
+      const [registrarResponse, doctorQueueResponse] = await Promise.all([
+        apiClient.get('/registrar/queues/today'),
+        apiClient.get('/doctor/cardiology/queue/today').catch(() => null),
+      ]);
       if (epoch !== appointmentsEpochRef.current) return;
+      const { data } = registrarResponse;
       const selectedEntries = selectEntriesForSpecialist(data, currentDoctorId);
       const seenIds = new Set<string>();
       const appointmentsData: Record<string, unknown>[] = [];
@@ -918,8 +925,15 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
         });
       });
 
+      const appointmentsWithCompletedQueueEntries = mergeCompletedDoctorQueueEntries(
+        appointmentsData,
+        doctorQueueResponse?.data,
+        'cardiology',
+        currentDoctorId,
+      );
+
         // Добавляем информацию о всех услугах пациента в каждую запись
-      const enrichedAppointmentsData = appointmentsData.map((apt) => {
+      const enrichedAppointmentsData = appointmentsWithCompletedQueueEntries.map((apt) => {
         const allPatientServices = getAllPatientServicesCb(
           apt.patient_id as string | number | null | undefined,
           appointmentsData,
@@ -2063,13 +2077,13 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
     goToTab('visit');
   };
 
-  // Keep this dynamic JSX slot as `any`; narrowing its inferred result to a
-  // ReactNode currently makes the legacy parent fail strict child checking.
-  const cardiologyQueuePanel: any = activeTab === 'queue'
-    ? createElement(CardiologyQueueTab, {
-      onStartVisit: handleDoctorQueueStartVisit,
-      onOpenVisit: (entry, completed) => { void handleDoctorQueueOpenVisit(entry, completed); },
-    })
+  const [focusStudy, setFocusStudy] = useState<'ecg' | 'echo'>();
+
+  const cardiologyQueuePanel = activeTab === 'queue'
+    ? <CardiologyQueueTab
+        onStartVisit={handleDoctorQueueStartVisit}
+        onOpenVisit={(entry, completed) => { void handleDoctorQueueOpenVisit(entry, completed); }}
+      />
     : null;
 
   const tabLoadingFallback = (
@@ -2141,6 +2155,7 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
                 onComplete={handleCompleteVisitFromEMR}
                 onCompletionBlocked={handleEMRCompletionBlocked}
                 onGoToAppointments={() => goToTab('patients')}
+                onOpenStudy={study => goToTab('ecg', () => setFocusStudy(study))}
                 getColor={getColor}
                 getFontSize={getFontSize}
               />
@@ -2153,6 +2168,8 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
               <EcgTab
                 selectedPatient={selectedPatient}
                 onAddEcg={() => setShowForm({ open: true, type: 'ecg' })}
+                focusStudy={focusStudy}
+                onReturn={() => goToTab('visit', () => setFocusStudy(undefined))}
                 onDataUpdate={loadPatientData}
                 getSpacing={getSpacing}
               />

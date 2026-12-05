@@ -789,8 +789,8 @@ jobs:
           git init -q "$source"
           if [[ "$RUN_LAB_ARQ_ACCEPTANCE" == true ]]; then
             # One reviewed integration commit; it must also be the live PR head.
-            pinned_app=1c71e26702fb3f739364e71f6bdf45e8d790a77f
-            review_base=9ffa1f28747c26524b169bc03363464e3a2add94
+            pinned_app=89ca3c22dc0a262a39062d5722819504b33a7223
+            review_base=2e4f0b634a6da75b7727e0768a18954d9cdd89a7
             for revision in "$sha" "$WORKFLOW_SHA"; do
               if [[ ! "$revision" =~ ^[a-f0-9]{40}$ ]]; then
                 echo '::error::Full PR #4251 app and workflow commit SHAs are required.'

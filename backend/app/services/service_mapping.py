@@ -283,6 +283,29 @@ def normalize_specialty(specialty: str) -> str:
     return SPECIALTY_ALIASES.get(normalized, normalized)
 
 
+def get_unique_active_consultation_code(db: "Session", specialty: str) -> str | None:
+    """Return a catalog direction only when exactly one consultation matches."""
+    from app.models.service import Service
+
+    normalized = normalize_specialty(specialty)
+    if not normalized:
+        return None
+
+    matches = (
+        db.query(Service.service_code)
+        .filter(
+            Service.queue_tag == normalized,
+            Service.is_consultation.is_(True),
+            Service.active.is_(True),
+        )
+        .limit(2)
+        .all()
+    )
+    if len(matches) != 1:
+        return None
+    return (matches[0][0] or "").strip() or None
+
+
 def get_default_service_by_specialty(db: "Session", specialty: str) -> dict[str, Any] | None:
     """
     SSOT: Получает дефолтную консультационную услугу по specialty.
