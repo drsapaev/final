@@ -227,6 +227,7 @@ from .user_profile import (
     UserProfile,
 )
 from .visit import Visit, VisitService
+from .visit_queue_appointment import VisitQueueAppointmentLink
 
 # Package marker for app.models
 
@@ -241,6 +242,7 @@ __all__ = [
     "PasskeyCredential",  # M4-P1-4: WebAuthn passkeys
     "EmergencyAccessToken",  # M4-P2-1: emergency recovery
     "Visit",
+    "VisitQueueAppointmentLink",
     "VisitService",
     "Service",
     "ServiceCatalog",

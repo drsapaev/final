@@ -12,6 +12,7 @@ from sqlalchemy import (
     Date,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     Numeric,
     String,
@@ -30,6 +31,7 @@ if TYPE_CHECKING:
 
 class Visit(Base):
     __tablename__ = "visits"
+    __table_args__ = (Index("ux_visits_id_patient", "id", "patient_id", unique=True),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     # ✅ SECURITY: patient_id is NOT NULL, so we can't use SET NULL

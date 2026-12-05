@@ -11,6 +11,7 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
@@ -29,6 +30,7 @@ if TYPE_CHECKING:
 class Appointment(Base):
     __tablename__ = "appointments"
     __table_args__ = (
+        Index("ux_appointments_id_patient", "id", "patient_id", unique=True),
         CheckConstraint(
             "duration_minutes_snapshot IS NULL OR duration_minutes_snapshot > 0",
             name="ck_appointments_duration_snapshot_positive",
