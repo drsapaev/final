@@ -1403,6 +1403,8 @@ def _full_update_create_single_independent_entry(
     service,
     service_item_data: dict | None,
     current_queue_time,
+    *,
+    live_numbering: bool = False,
 ):
     """Create a single IndependentQueueEntry for one service.
 
@@ -1416,14 +1418,10 @@ def _full_update_create_single_independent_entry(
 
     target_queue_id = _full_update_resolve_target_queue_id(db, entry, service)
 
-    # QD-2C (Codex round-16 P2): SSOT нумерации — ресурсная очередь
-    # стартует с floor реестра (get_next_queue_number →
-    # max(per-queue MAX+1, QueueResource.start_number_online)), а не с
-    # сырого MAX+1: пустая очередь выдавала билет 1 вместо
-    # сконфигурированных 40. Врач-очереди — байт-идентично
-    # (per-queue MAX+1, floor=1).
     target_queue = db.get(DailyQueue, target_queue_id)
-    next_number = queue_service.get_next_queue_number(db, daily_queue=target_queue)
+    next_number = queue_service.get_next_queue_number(
+        db, daily_queue=target_queue, live_numbering=live_numbering
+    )
 
     quantity = service_item_data.get("quantity", 1) if service_item_data else 1
     item_price = service.price * quantity
@@ -1607,6 +1605,7 @@ def _full_update_create_independent_entries(
                     service=new_service,
                     service_item_data=service_item_data,
                     current_queue_time=current_queue_time,
+                    live_numbering=True,
                 )
 
         # ⭐ FIX 2: Создаём Visit для QR-записи при первом заполнении
