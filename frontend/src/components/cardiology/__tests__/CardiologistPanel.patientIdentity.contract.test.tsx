@@ -151,14 +151,18 @@ describe('CARDVISIT-FE-001: latest navigation intent wins the visit selection', 
 });
 
 describe('CARDAPPT-FE-001: one coalesced, cancellable queueUpdated refresh', () => {
-  it('the appointments loader is sequence-guarded', () => {
+  it('guards both active and completed rows by request sequence and login generation', () => {
     const fn = panel.slice(
       panel.indexOf('const loadMacOSCardiologyAppointments'),
       panel.indexOf('// Загружаем записи при переключении на вкладку'),
     );
     expect(fn).toContain('const epoch = ++appointmentsEpochRef.current');
-    expect(fn).toContain('epoch !== appointmentsEpochRef.current');
-    expect(fn).toContain('if (epoch === appointmentsEpochRef.current) setAppointmentsError(true)');
+    expect(fn).toContain('const sessionAtLaunch = getAuthSessionGeneration()');
+    expect(fn).toMatch(/const isCurrent = \(\) => epoch === appointmentsEpochRef\.current\s*&& getAuthSessionGeneration\(\) === sessionAtLaunch/);
+    expect(fn).toMatch(/await resolveCurrentDoctorId\(\);\s*if \(!isCurrent\(\)\) return/);
+    expect(fn).toMatch(/await registrarRequest;\s*if \(!isCurrent\(\)\) return/);
+    expect(fn).toMatch(/if \(!response \|\| !isCurrent\(\)\) return;\s*setAppointments\(\(current\) => \{\s*if \(!isCurrent\(\)\) return current/);
+    expect(fn).toContain('if (isCurrent()) setAppointmentsError(true)');
     expect(fn).toContain('if (epoch === appointmentsEpochRef.current) setAppointmentsLoading(false)');
   });
 
