@@ -1,6 +1,6 @@
 /**
  * ComplaintsField Styles
- * 
+ *
  * Reference implementation - эталон для всех текстовых полей
  * Все состояния визуально различимы
  */
@@ -32,7 +32,7 @@
 /* ============================================
    TEXTAREA - Base
    ============================================ */
-.complaints-field {
+.complaints-wrapper .complaints-container > .complaints-field {
     width: 100%;
     min-height: 80px;
     padding: 12px 16px;
@@ -40,23 +40,26 @@
     font-size: 15px;
     line-height: 1.5;
     color: var(--mac-text-primary, #1d1d1f);
-    background: var(--mac-background, #ffffff);
+    background-color: var(--mac-background, #ffffff);
     border: 1px solid var(--mac-border, #e5e5e5);
     border-radius: 10px;
+    box-shadow: none;
     resize: vertical;
     outline: none;
     transition: border-color 0.2s ease, box-shadow 0.2s ease, background-color 0.2s ease;
 }
 
-.complaints-field::placeholder {
-    color: var(--mac-text-tertiary, #aeaeb2);
+.complaints-wrapper .complaints-container > .complaints-field::placeholder {
+    color: var(--emr-v2-text-tertiary, var(--mac-text-tertiary, #aeaeb2));
+    opacity: 1;
 }
 
-/* ============================================
-   TEXTAREA - Focused
-   ============================================ */
-.complaints-field--focused,
-.complaints-field:focus {
+:where([data-theme='dark']) .complaints-wrapper .complaints-container > .complaints-field::placeholder {
+    color: var(--mac-text-secondary, #aeaeb2);
+}
+
+/* Keep focus styling above shared EMR rules without using global overrides. */
+.complaints-wrapper .complaints-container > .complaints-field:where(.complaints-field--focused, :focus):not(:where(.complaints-field--readonly, :disabled)) {
     border-color: var(--mac-accent-blue, #007aff);
     box-shadow: 0 0 0 3px rgba(0, 122, 255, 0.15);
 }
@@ -64,14 +67,19 @@
 /* ============================================
    TEXTAREA - Read-only (Signed)
    ============================================ */
-.complaints-field--readonly {
-    background: var(--mac-background-tertiary, #f5f5f7);
+.complaints-wrapper .complaints-container > .complaints-field--readonly {
+    background-color: var(--mac-background-tertiary, #f5f5f7);
     color: var(--mac-text-secondary, #636366);
     cursor: default;
     resize: none;
 }
 
-.complaints-field--readonly:focus {
+:where([data-theme='dark']) .complaints-wrapper .complaints-container > .complaints-field--readonly {
+    background-color: var(--mac-background-tertiary, #2c2c2e);
+}
+
+.complaints-wrapper .complaints-container > .complaints-field--readonly:where(:focus, .complaints-field--focused),
+.complaints-wrapper .complaints-container > .complaints-field:disabled:where(:focus, .complaints-field--focused) {
     border-color: var(--mac-border, #e5e5e5);
     box-shadow: none;
 }
@@ -79,13 +87,12 @@
 /* ============================================
    TEXTAREA - Error
    ============================================ */
-.complaints-field--error {
+.complaints-wrapper .complaints-container > .complaints-field--error:not(.complaints-field--readonly):not(:disabled) {
     border-color: var(--mac-error);
-    background: rgba(255, 59, 48, 0.03);
+    background-color: rgba(255, 59, 48, 0.03);
 }
 
-.complaints-field--error:focus {
-    border-color: var(--mac-error);
+.complaints-wrapper .complaints-container > .complaints-field--error:where(.complaints-field--focused, :focus):not(:where(.complaints-field--readonly, :disabled)) {
     box-shadow: 0 0 0 3px rgba(255, 59, 48, 0.15);
 }
 
@@ -97,7 +104,7 @@
     bottom: -20px;
     right: 0;
     font-size: 11px;
-    color: var(--mac-text-tertiary, #aeaeb2);
+    color: var(--emr-v2-text-tertiary, var(--mac-text-tertiary, #aeaeb2));
     opacity: 0.8;
 }
 
@@ -163,7 +170,7 @@
 .complaints-ai-header__close {
     padding: 4px 8px;
     font-size: 12px;
-    color: var(--mac-text-tertiary, #aeaeb2);
+    color: var(--emr-v2-text-tertiary, var(--mac-text-tertiary, #aeaeb2));
     background: none;
     border: none;
     border-radius: 4px;
@@ -232,7 +239,7 @@
 
 .complaints-ai-item__source {
     font-size: 11px;
-    color: var(--mac-text-tertiary, #aeaeb2);
+    color: var(--emr-v2-text-tertiary, var(--mac-text-tertiary, #aeaeb2));
     white-space: nowrap;
 }
 
@@ -243,7 +250,7 @@
     background: var(--mac-background-secondary, #f5f5f7);
     border-top: 1px solid var(--mac-border, #e5e5e5);
     font-size: 11px;
-    color: var(--mac-text-tertiary, #aeaeb2);
+    color: var(--emr-v2-text-tertiary, var(--mac-text-tertiary, #aeaeb2));
 }
 
 /* ============================================
@@ -252,7 +259,7 @@
 .complaints-ai-loading {
     margin-top: 8px;
     font-size: 12px;
-    color: var(--mac-text-tertiary, #aeaeb2);
+    color: var(--emr-v2-text-tertiary, var(--mac-text-tertiary, #aeaeb2));
     animation: pulse 1.5s infinite;
 }
 
@@ -276,7 +283,7 @@
     bottom: 8px;
     right: 12px;
     font-size: 11px;
-    color: var(--mac-text-tertiary, #aeaeb2);
+    color: var(--emr-v2-text-tertiary, var(--mac-text-tertiary, #aeaeb2));
 }
 
 /* ============================================
@@ -299,20 +306,8 @@
 /* ============================================
    DARK MODE
    ============================================ */
-@media (prefers-color-scheme: dark) {
-    .complaints-field {
-        background: var(--mac-background, #1c1c1e);
-        border-color: var(--mac-border, rgba(255, 255, 255, 0.1));
-        color: var(--mac-text-primary, #f5f5f7);
-    }
-
-    .complaints-field--readonly {
-        background: var(--mac-background-tertiary, #2c2c2e);
-    }
-
-    .complaints-ai {
-        background: rgba(94, 92, 230, 0.12);
-    }
+[data-theme='dark'] .complaints-ai {
+    background: rgba(94, 92, 230, 0.12);
 }
 
 /* ============================================
@@ -327,7 +322,8 @@
         display: none !important;
     }
 
-    .complaints-field {
+    .complaints-field,
+    .complaints-wrapper .complaints-container > .complaints-field {
         border: 1px solid var(--mac-text-primary);
         box-shadow: none;
         min-height: auto;

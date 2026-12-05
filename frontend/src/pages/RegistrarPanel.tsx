@@ -379,7 +379,7 @@ const RegistrarPanel = () => {
             setContextMenu={setContextMenu as unknown as React.Dispatch<React.SetStateAction<{ open: boolean; row: unknown; position: { x: number; y: number } }>>}
             openRecordPreview={openRecordPreview}
             openRecordEditor={openRecordEditor}
-            updateAppointmentStatus={updateAppointmentStatus as unknown as (id: unknown, status: string, note: string, row?: unknown) => void | Promise<void>}
+            handleTableAction={handleTableAction}
             handleStartVisit={handleStartVisit as unknown as (row: unknown) => void | Promise<void>}
             generateCSV={generateCSV}
             downloadCSV={downloadCSV}
@@ -472,7 +472,6 @@ const RegistrarPanel = () => {
         setWizardEditMode={setWizardEditMode}
         setWizardInitialData={setWizardInitialData}
         setIsProcessing={setIsProcessing}
-        appointments={appointments}
         loadAppointments={loadAppointments}
         loadIntegratedData={loadIntegratedData}
         openRecordEditor={openRecordEditor}
