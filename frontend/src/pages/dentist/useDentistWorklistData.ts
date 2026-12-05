@@ -4,6 +4,7 @@ import { apiClient } from '../../api/client';
 import logger from '../../utils/logger';
 import tokenManager from '../../utils/tokenManager';
 import { adaptTimeFields } from '../../utils/registrarAggregation';
+import { mergeCompletedDoctorQueueEntries } from '../../utils/doctorQueueAppointments';
 import { isDentistrySpecialty } from '../../utils/dentistrySpecialty';
 import { getAllPatientServices, makeEnsureCanonicalVisitId } from '../../utils/doctorPanelShared';
 import { resolveCanonicalVisitId } from '../../utils/canonicalVisit';
@@ -136,7 +137,10 @@ export function useDentistWorklistData({
         }
 
         // Загружаем ВСЕ очереди для получения полной картины услуг пациентов
-        const response = await apiClient.get('/registrar/queues/today');
+        const [response, doctorQueueResponse] = await Promise.all([
+          apiClient.get('/registrar/queues/today'),
+          apiClient.get('/doctor/dentistry/queue/today').catch(() => null),
+        ]);
 
         if (response.status < 400) {
           // DENTCACHE-FE-001 (audit 3892): a revoked load (cache invalidated
@@ -204,7 +208,13 @@ export function useDentistWorklistData({
           }
 
           // Фильтруем только стоматологические записи для отображения
-          const appointmentsData = allAppointments.filter((apt) =>
+          const appointmentsWithCompletedQueueEntries = mergeCompletedDoctorQueueEntries(
+            allAppointments,
+            doctorQueueResponse?.data,
+            'dentistry',
+          );
+
+          const appointmentsData = appointmentsWithCompletedQueueEntries.filter((apt) =>
             isDentistrySpecialty(apt.specialty)
           );
 
