@@ -22,13 +22,33 @@ pass. It does NOT prove:
 - arq worker actually processes jobs
 
 This runbook closes that gap with **concrete commands and expected outputs**.
-Run them. If any fails, the system is NOT working — fix it before claiming
-otherwise.
+Choose the scope below before running this checklist. If a required check
+fails or is blocked, do not claim the selected scope passed.
 
-**AI agents**: do not write "the system is working" or "deployment complete"
-in any commit message, PR description, or chat response unless you have
-executed the checks in this runbook AND they all passed. Hallucinating
-"it works" is worse than admitting "I haven't verified".
+## Choose verification by change impact
+
+| Change or task | Verification to run |
+| --- | --- |
+| Routine PR or unrelated update to `main` (for example, copy or CSS in one screen) | Run required CI and the relevant screen, behavior or contract tests. Do not start the full Docker staging stack or repeat live Sentry, Telegram or SMS checks solely because the SHA changed. |
+| Change that affects an integration | Recheck the affected integration and its relevant runtime path. Use local or synthetic checks first; use a protected, authorized live check when delivery or the external contract needs proving. |
+| Shared runtime or dependencies with uncertain impact | Include every integration the change may affect. Consider shared worker and notification routing, privacy and serialization, auth, DB, Docker/Compose, networking, and dependency or runtime changes. Do not infer “unrelated” only from a filename or PR label. |
+| Selected release candidate or explicitly requested full acceptance | Run the full isolated checklist on the exact candidate. Account for every required check and apply any stricter release or incident requirements. Do not use a routine PR result as release evidence. |
+
+For live integrations, record the last verified result with the tested SHA,
+date, staging environment label and safe evidence link or run ID. When the
+integration's code, relevant dependencies, test inputs, protected staging
+configuration and provider conditions are demonstrably unchanged since that
+result, report **not impacted; prior evidence** and link it. Check the
+cumulative diff since that verification, not just the latest commit. This is
+not a new PASS for the current SHA. Never record secret values or recipient
+identifiers. Missing evidence, relevant drift, an incident, or an explicit
+exact-candidate requirement means the prior result cannot satisfy the check.
+If verification is required but cannot run, report `NOT_RUN` and the blocker.
+
+This scope selection does not bypass required GitHub checks, PowerShell gate
+policy, protected staging approval, release criteria, or authorization for
+live sends. Report a scoped result as scoped; do not call the system verified
+or deployment complete unless the applicable release checklist is satisfied.
 
 ---
 
@@ -122,10 +142,13 @@ same-repository PR head and the remote `codex/laboratory-panel-v2` branch tip.
 The checkout verifies the live `refs/heads/main` against the workflow SHA.
 The PR's REST metadata identifies the base branch by name because its
 recorded `base.sha` can lag the live ref.
-The reviewed app is `7a1d512e87bd052dd1ee06199fec7a82e7d27d0e`, which descends
-from review base `11d4a5edd1979ed167ae4acb6b75e7d72eda9239`. The workflow also
-accepts an exact two-parent merge whose first parent is the reviewed app
-and whose second parent is the verified current `main` that runs the workflow.
+The source SHA pinned for this acceptance is `4a36df33cb810f0eb265cd91fe5ac8767569d063`,
+the exact current head of open same-repository PR #4251. Its exact-head PR Review
+Quality Gate (run `45993439005`), Security scan (run `45993438786`), and Unified
+CI (run `45993438923`) succeeded. It descends from review base
+`11d4a5edd1979ed167ae4acb6b75e7d72eda9239`. The workflow also accepts an exact
+two-parent merge whose first parent is this pinned app and whose second parent
+is the verified current `main` that runs the workflow.
 For that merge, the current `main` must descend from the review base and may
 differ from it only in `.github/workflows/staging-miniapp-pr.yml`,
 `.github/workflows/staging-miniapp-native-live.yml` and this runbook.
