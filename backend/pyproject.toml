@@ -66,6 +66,7 @@ readme = "README.md"
 dependencies = [
   # Web framework & ASGI
   "fastapi>=0.121,<0.163",
+  "opentelemetry-api>=1.44,<1.46",  # FastAPI 0.162 uses the pre-1.46 logger API.
   "uvicorn[standard]>=0.29,<0.55",
   "starlette>=0.40,<1.4",
   "python-multipart>=0.0.32,<0.0.33",
