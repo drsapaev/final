@@ -50,7 +50,8 @@ jobs:
             echo "result=failure" >> "$GITHUB_OUTPUT"
             exit 1
           fi
-          ok=$(python3 -c "import json;d=json.load(open('/tmp/body'));print('ok' if d.get('ok') else 'bad')" 2>/dev/null || echo bad)
+          # The health route can return HTTP 200 and ok=true while its DB probe failed.
+          ok=$(python3 -c "import json;d=json.load(open('/tmp/body'));print('ok' if d.get('ok') is True and d.get('db') == 'ok' else 'bad')" 2>/dev/null || echo bad)
           echo "result=$([ "$ok" = "ok" ] && echo success || echo failure)" >> "$GITHUB_OUTPUT"
           [ "$ok" = "ok" ] || exit 1
 
