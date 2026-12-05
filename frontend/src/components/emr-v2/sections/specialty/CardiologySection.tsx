@@ -31,7 +31,7 @@ import { AdultTteSummary } from '../../workspace/AdultTteSummary';
 
 /**
  * CardiologySection Component
- * 
+ *
  * @param {Object} props
  * @param {Object} props.ecgData - ЭКГ данные из specialty_data
  * @param {Object} props.echoData - ЭхоКГ данные
@@ -83,7 +83,7 @@ export function CardiologySection({
       icon={<Heart size={16} aria-hidden="true" />}
       disabled={disabled}
       defaultOpen={true}>
-      
+
             {/* Tabs */}
             {/* EMRCARD-FE-001 (audit 3886, round 21): the four tab buttons only
                 switch the LOCAL view — they never mutate EMR data. Disabling them
@@ -131,7 +131,7 @@ export function CardiologySection({
                                 <p>
                                     {t('misc.cs_ecg_separate_tab_desc')}
                                 </p>
-                                {onOpenStudy && <Button type="button" size="small" variant="outline"
+                                {onOpenStudy && <Button type="button" size="small" variant="primary"
                                     onClick={() => onOpenStudy('ecg')}>{t('emr_workspace.open_ecg')}</Button>}
                             </div>
                         </div>
@@ -183,7 +183,7 @@ export function CardiologySection({
                                 <p>
                                     {t('misc.cs_echo_separate_tab_desc')}
                                 </p>
-                                {onOpenStudy && <Button type="button" size="small" variant="outline"
+                                {onOpenStudy && <Button type="button" size="small" variant="primary"
                                     onClick={() => onOpenStudy('echo')}>{t('emr_workspace.open_echo')}</Button>}
                             </div>
                         </div>
@@ -508,4 +508,3 @@ export function CardiologySection({
 }
 
 export default CardiologySection;
-

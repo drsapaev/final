@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   getEMRWorkspace, getWorkspaceHistoryDocument,
   type EMRWorkspaceData, type FollowUp, type HistoryDocument, type HistorySummary, type TransferField,
@@ -20,18 +20,32 @@ export function FollowUpEditor({
   value, disabled, onChange,
 }: { value: FollowUp; disabled: boolean; onChange: (value: FollowUp) => void }) {
   const { t } = useTranslation();
+  const newComplaintId = useId();
+  const isRepeatVisit = value.mode === 'follow_up' || value.mode === 'new_complaint';
   return (
     <section className="emr-workspace-visit-section" aria-label={t('emr_workspace.visit_type')}>
-      <label>{t('emr_workspace.visit_type')}
-        <select value={value.mode ?? ''} disabled={disabled} onChange={event => {
-          onChange({ ...value, mode: (event.target.value || null) as FollowUp['mode'] });
-        }}>
-          <option value="">{t('emr_workspace.unselected')}</option>
-          {['initial', 'follow_up', 'new_complaint'].map(mode => (
-            <option key={mode} value={mode}>{t(`emr_workspace.${mode}`)}</option>
-          ))}
-        </select>
-      </label>
+      <div className="emr-workspace-visit-heading">
+        <h3>{t('emr_workspace.current_visit')}</h3>
+        <div className="emr-workspace-visit-mode" role="group" aria-label={t('emr_workspace.visit_type')}>
+          <Button type="button" size="small" variant="ghost" className="emr-workspace-mode-option"
+            disabled={disabled} aria-pressed={value.mode === 'initial'}
+            onClick={() => onChange({ ...value, mode: 'initial' })}>
+            {t('emr_workspace.initial_visit')}
+          </Button>
+          <Button type="button" size="small" variant="ghost" className="emr-workspace-mode-option"
+            disabled={disabled} aria-pressed={isRepeatVisit}
+            onClick={() => onChange({ ...value, mode: value.mode === 'new_complaint' ? 'new_complaint' : 'follow_up' })}>
+            {t('emr_workspace.repeat_visit')}
+          </Button>
+        </div>
+      </div>
+      {!value.mode && <p className="emr-workspace-mode-hint">{t('emr_workspace.unselected')}</p>}
+      {isRepeatVisit && <label className="emr-workspace-new-complaint" htmlFor={newComplaintId}>
+        <input id={newComplaintId} type="checkbox" aria-label={t('emr_workspace.new_complaint_toggle')}
+          checked={value.mode === 'new_complaint'} disabled={disabled}
+          onChange={event => onChange({ ...value, mode: event.target.checked ? 'new_complaint' : 'follow_up' })} />
+        {t('emr_workspace.new_complaint_toggle')}
+      </label>}
       {(value.mode === 'follow_up' || followUpNotes.some(field => value[field])) && (
         <div className="emr-workspace-follow-up">
           {followUpNotes.map(field => <label key={field} className="emr-workspace-field">
@@ -193,8 +207,10 @@ export function WorkspaceSidePanel({
   const selectionRequest = useRef(0);
   const labDownloadContext = useRef(0);
   const headingRef = useRef<HTMLHeadingElement>(null);
+  const historyDetailsRef = useRef<HTMLDetailsElement>(null);
   const currentMeasurements = measurements({ vitals: currentVitals ?? {}, echo: currentEcho ?? {} });
   const activePage = historyPage?.snapshot === workspace ? historyPage : undefined;
+  const hasMoreHistory = activePage?.hasMore ?? workspace?.has_more_history ?? false;
   const history = useMemo(() => {
     const firstPage = workspace?.history ?? [];
     const items = new Map(firstPage.map(item => [item.id, item]));
@@ -232,6 +248,9 @@ export function WorkspaceSidePanel({
 
   async function openHistory(item: HistorySummary, selectedVersion = item.version) {
     if (!workspace) return;
+    // A visit can also be opened from the separate measurement history.
+    // Reveal the destination before rendering or focusing its document.
+    if (historyDetailsRef.current) historyDetailsRef.current.open = true;
     const sequence = ++selectionRequest.current;
     setSource(item);
     setVersion(String(selectedVersion));
@@ -300,65 +319,64 @@ export function WorkspaceSidePanel({
           <section className="emr-workspace-group">
             <h3>{t('emr_workspace.patient_history')}</h3>
             {labDownloadFailed && <p role="alert">{t('emr_workspace.load_error')}</p>}
-            {workspace.history.length === 0 && <p>{t('emr_workspace.no_history')}</p>}
-            <ol className="emr-workspace-list">
-              {history.map((item, index) => (
-                <li key={item.id} className="emr-workspace-entry">
-                  <Button type="button" variant="ghost" size="small" onClick={() => void openHistory(item)}>
-                    {item.visit_date ?? t('emr_workspace.visit_number', { id: item.visit_id })}
-                  </Button>
-                  {item.complaints && <span>{item.complaints}</span>}
-                  {item.diagnosis && <strong>{item.diagnosis}</strong>}
-                  {Boolean(item.laboratory?.length) && <details>
-                    <summary>{t('emr_workspace.previous_labs')}</summary>
-                    <ul>
-                      {item.laboratory.map((value, index) => <li key={`${value.instance_id}:${index}`}>
-                        <span>{value.name} {value.value} {value.unit} · {t(getEvaluationLabelKey({
-                          evaluation_status: value.evaluation_status ?? 'unknown',
-                          interpretation: value.interpretation,
-                          value_text: value.value,
-                        }))}
-                          {value.finalized_at && ` · ${new Date(value.finalized_at).toLocaleDateString(language)}`}</span>
-                        <Button type="button" size="small" variant="ghost" onClick={() => void openLabReport(value.instance_id)}>
-                          {t('emr_workspace.lab_report', { id: value.instance_id })}
-                        </Button>
-                      </li>)}
-                    </ul>
-                  </details>}
-                  {index === 0 && (item.treatment || item.recommendations) && <details open>
-                    <summary>{t('emr_workspace.previous_plan')}</summary>
-                    {item.treatment && <p className="emr-workspace-document-text">{item.treatment}</p>}
-                    {item.recommendations && <p className="emr-workspace-document-text">{item.recommendations}</p>}
-                  </details>}
-                </li>
-              ))}
-            </ol>
-            {(activePage?.hasMore ?? workspace.has_more_history) && <Button type="button" size="small" variant="outline"
-              disabled={activePage?.phase === 'loading'} onClick={() => void loadMore()}>
-              {t(activePage?.phase === 'loading' ? 'emr_workspace.loading' : 'emr_workspace.more_history')}
-            </Button>}
-            {activePage?.phase === 'error' && <p role="alert">{t('emr_workspace.load_error')}</p>}
-            {source && (
-              <div className="emr-workspace-group">
-                <h4 tabIndex={-1} ref={headingRef}>{t('emr_workspace.source_document')}</h4>
-                <form onSubmit={event => { event.preventDefault(); void openHistory(source, Number(version)); }}>
-                  <label className="emr-workspace-field">{t('emr_workspace.document_version')}
-                    <Input type="number" aria-label={t('emr_workspace.document_version')} min={1} max={source.version} required
-                      value={version} onChange={event => setVersion(event.target.value)} />
-                  </label>
-                  <Button type="submit" size="small" variant="outline">{t('emr_workspace.open_version')}</Button>
-                  <Button type="button" size="small" variant="ghost" onClick={() => {
-                    selectionRequest.current += 1;
-                    setSource(undefined);
-                    setDocument(undefined);
-                  }}>{t('misc.cancel')}</Button>
-                </form>
-                {historyStatus === 'loading' && <p role="status">{t('emr_workspace.loading')}</p>}
-                {historyStatus === 'error' && <p role="alert">{t('emr_workspace.history_error')}</p>}
-                {transferLimit && <p role="alert">{t('emr_workspace.transfer_limit')}</p>}
-                {document && <HistoryDetails key={`${document.id}:${document.version}`} document={document} patient={workspace.patient}
-                  disabled={readOnly} accept={transfer} />}
-              </div>
+            {history.length === 0 && !hasMoreHistory ? <p>{t('emr_workspace.no_history')}</p> : (
+              <details className="emr-workspace-history-details" ref={historyDetailsRef}>
+                <summary>{t('emr_workspace.history_details')}</summary>
+                <ol className="emr-workspace-list">
+                  {history.map(item => (
+                    <li key={item.id} className="emr-workspace-entry">
+                      <Button type="button" variant="ghost" size="small" onClick={() => void openHistory(item)}>
+                        {item.visit_date ?? t('emr_workspace.visit_number', { id: item.visit_id })}
+                      </Button>
+                      {item.complaints && <span>{item.complaints}</span>}
+                      {item.diagnosis && <strong>{item.diagnosis}</strong>}
+                      {Boolean(item.laboratory?.length) && <details>
+                        <summary>{t('emr_workspace.previous_labs')}</summary>
+                        <ul>
+                          {item.laboratory.map((value, index) => <li key={`${value.instance_id}:${index}`}>
+                            <span>{value.name} {value.value} {value.unit} · {t(getEvaluationLabelKey({
+                              evaluation_status: value.evaluation_status ?? 'unknown',
+                              interpretation: value.interpretation,
+                              value_text: value.value,
+                            }))}
+                              {value.finalized_at && ` · ${new Date(value.finalized_at).toLocaleDateString(language)}`}</span>
+                            <Button type="button" size="small" variant="ghost" onClick={() => void openLabReport(value.instance_id)}>
+                              {t('emr_workspace.lab_report', { id: value.instance_id })}
+                            </Button>
+                          </li>)}
+                        </ul>
+                      </details>}
+                    </li>
+                  ))}
+                </ol>
+                {hasMoreHistory && <Button type="button" size="small" variant="outline"
+                  disabled={activePage?.phase === 'loading'} onClick={() => void loadMore()}>
+                  {t(activePage?.phase === 'loading' ? 'emr_workspace.loading' : 'emr_workspace.more_history')}
+                </Button>}
+                {activePage?.phase === 'error' && <p role="alert">{t('emr_workspace.load_error')}</p>}
+                {source && (
+                  <div className="emr-workspace-group">
+                    <h4 tabIndex={-1} ref={headingRef}>{t('emr_workspace.source_document')}</h4>
+                    <form onSubmit={event => { event.preventDefault(); void openHistory(source, Number(version)); }}>
+                      <label className="emr-workspace-field">{t('emr_workspace.document_version')}
+                        <Input type="number" aria-label={t('emr_workspace.document_version')} min={1} max={source.version} required
+                          value={version} onChange={event => setVersion(event.target.value)} />
+                      </label>
+                      <Button type="submit" size="small" variant="outline">{t('emr_workspace.open_version')}</Button>
+                      <Button type="button" size="small" variant="ghost" onClick={() => {
+                        selectionRequest.current += 1;
+                        setSource(undefined);
+                        setDocument(undefined);
+                      }}>{t('misc.cancel')}</Button>
+                    </form>
+                    {historyStatus === 'loading' && <p role="status">{t('emr_workspace.loading')}</p>}
+                    {historyStatus === 'error' && <p role="alert">{t('emr_workspace.history_error')}</p>}
+                    {transferLimit && <p role="alert">{t('emr_workspace.transfer_limit')}</p>}
+                    {document && <HistoryDetails key={`${document.id}:${document.version}`} document={document} patient={workspace.patient}
+                      disabled={readOnly} accept={transfer} />}
+                  </div>
+                )}
+              </details>
             )}
             <details className="emr-workspace-group">
               <summary>{t('emr_workspace.measurement_history')}</summary>
