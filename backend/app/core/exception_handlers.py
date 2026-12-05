@@ -15,6 +15,7 @@ from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
 
 from app.core.pii_masker import (
     SECRET_FIELD_PATTERNS,
+    is_sensitive_payment_evidence_path,
     is_sensitive_verification_path,
     mask_pii,
 )
@@ -34,7 +35,12 @@ logger = logging.getLogger(__name__)
 _VALIDATION_INPUT_PREVIEW_LEN = 256
 
 
-def _sanitize_validation_errors(errors: list, *, sensitive_verification: bool = False) -> list:
+def _sanitize_validation_errors(
+    errors: list,
+    *,
+    sensitive_verification: bool = False,
+    sensitive_payment: bool = False,
+) -> list:
     """Scrub rejected raw inputs out of RequestValidationError details.
 
     Pydantic v2 embeds the offending value under the "input" key of each
@@ -50,12 +56,18 @@ def _sanitize_validation_errors(errors: list, *, sensitive_verification: bool = 
             sanitized.append(err)
             continue
         item = dict(err)
-        if sensitive_verification:
+        if sensitive_verification or sensitive_payment:
             # These bodies carry one-time proofs or arbitrary SMS content.
             # A Pydantic error may attach a whole body or validator text.
             if "input" in item:
                 item["input"] = "[REDACTED]"
-            item["msg"] = "Invalid verification request"
+            item["msg"] = (
+                "Invalid sensitive request"
+                if sensitive_payment
+                else "Invalid verification request"
+            )
+            if sensitive_payment:
+                item["loc"] = ("body",)
             item.pop("ctx", None)
             sanitized.append(item)
             continue
@@ -70,7 +82,7 @@ def _sanitize_validation_errors(errors: list, *, sensitive_verification: bool = 
             continue
         if "input" in item:
             value = item["input"]
-            if isinstance(value, (bytes, bytearray)):
+            if isinstance(value, bytes | bytearray):
                 # PR-6 round 10 (codex P1): non-JSON content types hand
                 # Pydantic the raw body as BYTES - decode it and let it
                 # flow through the same scrub-and-bound string path, so a
@@ -90,7 +102,7 @@ def _sanitize_validation_errors(errors: list, *, sensitive_verification: bool = 
                     )
                 else:
                     item["input"] = value
-            elif isinstance(value, (dict, list)):
+            elif isinstance(value, dict | list):
                 item["input"] = mask_pii(value)
         sanitized.append(item)
     return sanitized
@@ -98,7 +110,7 @@ def _sanitize_validation_errors(errors: list, *, sensitive_verification: bool = 
 
 def _get_request_id(request: Request) -> str:
     """Получить request_id из state или сгенерировать новый"""
-    return getattr(request.state, 'request_id', str(uuid.uuid4())[:8])
+    return getattr(request.state, "request_id", str(uuid.uuid4())[:8])
 
 
 def register_exception_handlers(app: FastAPI) -> None:
@@ -209,7 +221,7 @@ def register_exception_handlers(app: FastAPI) -> None:
         logger.error("IntegrityError")
 
         # Пытаемся извлечь понятное сообщение из ошибки
-        error_msg = str(exc.orig) if hasattr(exc, 'orig') else str(exc)
+        error_msg = str(exc.orig) if hasattr(exc, "orig") else str(exc)
         if "UNIQUE constraint" in error_msg:
             detail = "Нарушение уникальности данных"
         elif "FOREIGN KEY constraint" in error_msg:
@@ -293,7 +305,9 @@ def register_exception_handlers(app: FastAPI) -> None:
         into logs and the 422 response. Sanitized before both uses.
         """
         safe_errors = _sanitize_validation_errors(
-            exc.errors(), sensitive_verification=is_sensitive_verification_path(request.url.path)
+            exc.errors(),
+            sensitive_verification=is_sensitive_verification_path(request.url.path),
+            sensitive_payment=is_sensitive_payment_evidence_path(request.url.path),
         )
         logger.warning(
             "RequestValidationError: %s (path: %s)",
@@ -302,6 +316,11 @@ def register_exception_handlers(app: FastAPI) -> None:
         )
         return JSONResponse(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            headers=(
+                {"Cache-Control": "no-store"}
+                if is_sensitive_payment_evidence_path(request.url.path)
+                else None
+            ),
             content={
                 "error": "validation_error",
                 "message": "Ошибка валидации запроса",
