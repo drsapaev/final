@@ -239,7 +239,7 @@ describe('PatientBookingPage', () => {
       mode: 'confirmed_appointment',
       settings_version: 2,
     } as never);
-    const refreshedAvailability = {
+    const refreshedAvailability: Awaited<ReturnType<typeof getPublicBookingAvailability>> = {
       date: todayInTashkent(),
       timezone: 'Asia/Tashkent',
       settings_version: 2,
