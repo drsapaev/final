@@ -948,6 +948,44 @@ describe('LabReportWorkbench draft save integrity (PR3)', () => {
     expect(screen.getByRole('button', { name: 'Сохранить черновик' })).toBeDisabled();
   });
 
+  it.each([
+    { enteredValue: '25', expectedValue: '25', expectedMethod: 'SYNTHETIC_METHOD' },
+    { enteredValue: '', expectedValue: null, expectedMethod: undefined },
+  ])('keeps the recorded lab method only for a measured result ($enteredValue)', async ({
+    enteredValue, expectedValue, expectedMethod,
+  }) => {
+    const section = reopenedDraftInstance.sections[0];
+    const instance = {
+      ...reopenedDraftInstance,
+      sections: [{
+        ...section,
+        fields: section.fields.map((field) => field.field_key === 'hgb' ? {
+          ...field,
+          value_text: '10',
+          method_code: 'SYNTHETIC_METHOD',
+          import_origin: { source_row: 2 },
+        } : field),
+      }],
+    };
+    const onInstanceChange = vi.fn();
+    mockedApi.bulkSaveValues.mockResolvedValue({
+      instance: { ...instance, updated_at: '2026-09-13T08:00:05.000000+00:00' },
+    });
+
+    renderWithActiveInstance({ activeInstance: instance, onInstanceChange });
+    fireEvent.change(screen.getByLabelText('Результат: Гемоглобин'), {
+      target: { value: enteredValue },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить черновик' }));
+
+    await waitFor(() => expect(onInstanceChange).toHaveBeenCalled());
+    const values = mockedApi.bulkSaveValues.mock.calls[0][1] as Array<Record<string, unknown>>;
+    const corrected = values.find((value) => value.field_key === 'hgb');
+    expect(corrected?.value_text).toBe(expectedValue);
+    expect(corrected?.method_code).toBe(expectedMethod);
+    expect(corrected).not.toHaveProperty('import_origin');
+  });
+
   it('sends the hydrated per-field comment when saving a reopened draft', async () => {
     const onInstanceChange = vi.fn();
     mockedApi.bulkSaveValues.mockResolvedValue({

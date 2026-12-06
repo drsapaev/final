@@ -656,7 +656,10 @@ export default function LabReportWorkbench({
           ...(!absenceReason && unchanged && field.qualitative_code && currentValue !== ''
             ? { result_kind: 'coded_qualitative', qualitative_code: field.qualitative_code }
             : {}),
-          ...(unchanged && field.method_code && !absenceReason ? { method_code: field.method_code } : {}),
+          // A manual correction keeps the measurement method, not the import provenance.
+          ...(field.method_code && !absenceReason && String(currentValue ?? '').trim()
+            ? { method_code: field.method_code }
+            : {}),
           comment: submitted.values[`${fieldKey}__comment`] || null,
         });
       });
