@@ -1760,8 +1760,12 @@ jobs:
                   chat_id = chat_id_from_stdin()
                   print("menu-setup-stage: webhook-preflight", flush=True)
                   info = await bot.get_webhook_info()
-                  if info.url or int(info.pending_update_count or 0) != 0:
-                      raise SystemExit("staging bot webhook or pending queue is not empty")
+                  if info.url:
+                      print("menu-setup-stage: existing-webhook", flush=True)
+                      raise SystemExit(1)
+                  if int(info.pending_update_count or 0) != 0:
+                      print("menu-setup-stage: pending-updates", flush=True)
+                      raise SystemExit(1)
                   print("menu-setup-stage: bot-identity", flush=True)
                   me = await bot.get_me()
                   print("menu-setup-stage: private-chat", flush=True)
@@ -1966,7 +1970,7 @@ jobs:
             touch "$d/menu-webhook-owned"
             if ! printf '%s\n' "$STAGING_TELEGRAM_CHAT_ID" | \
               "$d/compose" exec -T backend python -c "$(cat "$d/menu-webhook.py")" setup "$webhook_url" >"$d/menu-setup.log" 2>/dev/null; then
-              grep -Ex 'menu-setup-stage: (chat-input|webhook-preflight|bot-identity|private-chat|isolated-config|webhook-install|webhook-verify)' "$d/menu-setup.log" | tail -n 1 || true
+              grep -Ex 'menu-setup-stage: (chat-input|webhook-preflight|existing-webhook|pending-updates|bot-identity|private-chat|isolated-config|webhook-install|webhook-verify)' "$d/menu-setup.log" | tail -n 1 || true
               echo '::error::Staging bot, private chat, webhook preflight or exact webhook setup failed; cleanup will preserve unrelated state.'
               exit 1
             fi
