@@ -6,13 +6,20 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import AwareDatetime
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_db, require_active_roles, require_roles
 from app.core.roles import DOCTOR_FAMILY_GATE_ROLES, is_doctor_role_spelling
 from app.models.clinic import Doctor
-from app.models.lab import FINAL_INSTANCE_STATUSES
-from app.models.visit import Visit
+from app.models.lab import (
+    FINAL_INSTANCE_STATUSES,
+    LabClinicalConfigurationVersion,
+    LabOrderTest,
+    LabReportInstance,
+)
+from app.models.visit import Visit, VisitService
+from app.repositories.lab_ordered_test_repository import lab_visit_services
 from app.schemas.lab_release import (
     LabReportQCIn,
     LabReportReasonCommand,
@@ -48,6 +55,7 @@ from app.schemas.lab_worklist import LabOrderPriority
 from app.services.lab_report_pdf._context import build_report_pdf_context
 from app.services.lab_report_pdf_service import lab_report_pdf_service
 from app.services.lab_reporting._workflow import MANUAL_REVIEW_HOLDS
+from app.services.service_mapping import normalize_service_code
 from app.services.lab_reporting_service import (
     LabReportingDomainError,
     LabReportingService,
@@ -1022,6 +1030,82 @@ class LabOrderResponse(PydBaseModel):
     message: str
 
 
+def _doctor_order_allocation(
+    db: Session,
+    service: LabReportingService,
+    payload: LabOrderCreate,
+    template_code: str,
+) -> tuple[int, LabReportInstance | None]:
+    """Resolve one existing visit service without creating or modifying a charge."""
+    offered = lab_visit_services(include_previously_allocated=True).subquery()
+    rows = db.execute(
+        select(offered.c.visit_service_id, offered.c.code).where(
+            offered.c.visit_id == payload.visit_id,
+        )
+    ).all()
+    service_codes = {normalize_service_code(code) for _, code in rows if code}
+    bindings = (
+        service.repository.list_service_bindings(service_codes=sorted(service_codes))
+        if service_codes else []
+    )
+    allowed_codes = {
+        binding.service_code for binding in bindings
+        if binding.is_active and binding.template_code == template_code
+    }
+    candidates = [
+        line_id for line_id, code in rows
+        if code and normalize_service_code(code) in allowed_codes
+    ]
+    if not candidates:
+        raise HTTPException(
+            status_code=409,
+            detail="Для назначения добавьте соответствующую лабораторную услугу в визит.",
+        )
+    if len(candidates) != 1:
+        raise HTTPException(
+            status_code=409,
+            detail="В визите несколько подходящих услуг. Оформите их отдельно в лаборатории.",
+        )
+    line_id = candidates[0]
+    locked = db.scalar(
+        select(VisitService.id)
+        .where(VisitService.id == line_id, VisitService.visit_id == payload.visit_id)
+        .with_for_update()
+    )
+    if locked is None:
+        raise HTTPException(status_code=409, detail="Услуга визита изменилась. Обновите визит.")
+    allocation = db.scalar(
+        select(LabOrderTest).where(LabOrderTest.visit_service_id == line_id)
+    )
+    if allocation is None:
+        return line_id, None
+    report = (
+        db.get(LabReportInstance, allocation.report_instance_id)
+        if allocation.report_instance_id is not None else None
+    )
+    order = report.order if report else None
+    due_at = order.due_at if order else None
+    if due_at is not None and due_at.tzinfo is None:
+        due_at = due_at.replace(tzinfo=UTC)
+    if (
+        report is not None
+        and report.managed_release
+        and report.status == "DRAFT"
+        and report.visit_id == payload.visit_id
+        and report.patient_id == payload.patient_id
+        and report.template.code == template_code
+        and report.order_id == allocation.order_id
+        and order is not None
+        and order.visit_id == payload.visit_id
+        and order.patient_id == payload.patient_id
+        and order.status not in {"canceled", "cancelled", "done"}
+        and (payload.due_at is None or due_at == payload.due_at)
+        and (payload.priority is None or order.priority == payload.priority)
+    ):
+        return line_id, report
+    raise HTTPException(status_code=409, detail="Эта лабораторная услуга уже распределена или отменена.")
+
+
 @router.post("/orders", response_model=LabOrderResponse)
 def create_lab_order(
     payload: LabOrderCreate,
@@ -1041,7 +1125,8 @@ def create_lab_order(
         if not template:
             raise HTTPException(status_code=404, detail="Шаблон не найден")
 
-        if is_doctor_role_spelling(user.role):
+        is_doctor = is_doctor_role_spelling(user.role)
+        if is_doctor:
             if payload.visit_id is None:
                 raise HTTPException(
                     status_code=422, detail="Для назначения анализа требуется визит"
@@ -1053,6 +1138,8 @@ def create_lab_order(
             )
             if not doctor:
                 raise HTTPException(status_code=403, detail="Нет доступа к этому визиту")
+            # Initial seeding can commit; perform it before any clinical row lock.
+            service.ensure_default_template_bindings()
             visit = (
                 db.query(Visit)
                 .filter(Visit.id == payload.visit_id)
@@ -1064,6 +1151,8 @@ def create_lab_order(
                 raise HTTPException(status_code=404, detail="Визит не найден")
             if visit.doctor_id != doctor.id:
                 raise HTTPException(status_code=403, detail="Нет доступа к этому визиту")
+            if visit.patient_id != payload.patient_id:
+                raise HTTPException(status_code=409, detail="Визит не принадлежит выбранному пациенту")
 
         # LabReportTemplate has no stored published_version_id attribute;
         # resolve it from versions exactly like _template_summary_out does.
@@ -1089,7 +1178,16 @@ def create_lab_order(
             "order_due_at": payload.due_at,
             "order_priority": payload.priority,
         }
-        instance = service.create_instance(create_data, actor_name=actor_name)
+        instance = None
+        if is_doctor and db.scalar(
+            select(LabClinicalConfigurationVersion.id).where(
+                LabClinicalConfigurationVersion.status == "APPROVED",
+            )
+        ) is not None:
+            line_id, instance = _doctor_order_allocation(db, service, payload, template.code)
+            create_data["visit_service_ids"] = [line_id]
+        if instance is None:
+            instance = service.create_instance(create_data, actor_name=actor_name)
 
         template_name = template.name or template.code or "Лабораторный отчёт"
         return LabOrderResponse(

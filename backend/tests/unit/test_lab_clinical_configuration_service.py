@@ -134,6 +134,16 @@ def test_clinical_configuration_lifecycle_uses_assigned_primary_and_substitute(
     db_session.add_all([admin, primary, substitute])
     db_session.commit()
 
+    qc_rule = {
+        "rule_code": "SYNTHETIC-QC-1",
+        "method_code": "SYNTHETIC-METHOD",
+        "rule_type": "synthetic",
+        "configuration": {"review_required": True},
+        "source_ref": "clinic-document://synthetic/qc-1",
+    }
+    valid_clinical_snapshot["qc_rules"] = [qc_rule]
+    del valid_clinical_snapshot["not_applicable_reasons"]["qc_rules"]
+
     first = create_draft(
         db_session,
         configuration_snapshot=valid_clinical_snapshot,
@@ -151,6 +161,7 @@ def test_clinical_configuration_lifecycle_uses_assigned_primary_and_substitute(
     approved = approve_version(db_session, version_id=first.id, actor=primary)
     assert approved.status == "APPROVED"
     assert approved.approval_authority_snapshot["assignment"] == "primary"
+    assert approved.configuration_snapshot["qc_rules"] == [qc_rule]
 
     second = create_draft(
         db_session,

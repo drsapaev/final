@@ -181,8 +181,6 @@ def normalize_configuration_snapshot(snapshot: dict[str, Any] | None) -> dict[st
             source_ref = item.get("source_ref")
             if not isinstance(source_ref, str) or not source_ref.strip():
                 raise ClinicalConfigurationError("clinical_source_reference_required")
-            if section != "method_instructions" and not CODE.fullmatch(str(item.get("unit_code", ""))):
-                raise ClinicalConfigurationError("invalid_configuration_snapshot")
             normalized_entries.append(item)
         normalized[section] = normalized_entries
 

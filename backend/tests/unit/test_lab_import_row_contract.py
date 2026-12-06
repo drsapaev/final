@@ -23,6 +23,82 @@ IMPORT_URL = "/api/v1/lab/imports"
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("source", ["manual", "csv"])
+def test_import_accepts_method_from_the_reports_approved_configuration(
+    client, db_session, admin_user, admin_auth_headers, test_patient, monkeypatch, source,
+):
+    from app.services.lab_clinical_configuration_service import (
+        approve_version, create_draft, submit_for_approval,
+    )
+
+    monkeypatch.setattr(settings, "LAB_MANAGED_RELEASE_ENABLED", False)
+    primary = _staff(db_session, "method-primary", [])
+    substitute = _staff(db_session, "method-substitute", [])
+    config = create_draft(
+        db_session,
+        configuration_snapshot={
+            "method_instructions": [{
+                "method_code": "SYNTHETIC-HBA1C", "method_version": "1",
+                "instruction_text": "Synthetic method for test coverage.",
+                "source_ref": "test://synthetic-method",
+            }],
+            "reference_intervals": [{
+                "method_code": "SYNTHETIC-HBA1C", "analyte_code": "hba1c", "unit_code": "percent",
+                "rule_code": "SYNTHETIC-HBA1C", "source_ref": "test://synthetic-range", "low": 10, "high": 20,
+            }],
+            "not_applicable_reasons": {
+                "critical_values": "No separate synthetic critical rule in this test.",
+                "qc_rules": "No synthetic analyzer QC rule for this test.",
+            },
+        },
+        primary_lab_physician_user_id=primary.id,
+        substitute_lab_physician_user_id=substitute.id,
+        actor=admin_user,
+    )
+    submit_for_approval(db_session, version_id=config.id, actor=admin_user)
+    config = approve_version(db_session, version_id=config.id, actor=primary)
+    service = LabReportingService(db_session)
+    template = next(item for item in service.list_templates() if item.code == "hba1c_panel")
+    report = service.create_instance({"patient_id": test_patient.id, "template_id": template.id})
+    assert report.clinical_configuration_version_id == config.id
+    assert "method_code" not in report.patient_snapshot
+    specimen = accepted_specimen(db_session, report, "SYNTHETIC-CONFIG-METHOD")
+    row = {
+        "message_id": str(uuid4()),
+        "report_instance_id": report.id,
+        "specimen_barcode": specimen.barcode,
+        "method_code": "SYNTHETIC-HBA1C",
+        "values": [{"analyte_code": "hba1c", "unit_code": "percent", "value_text": "15"}],
+    }
+    bad = {**row, "message_id": str(uuid4()), "method_code": "SYNTHETIC-UNKNOWN"}
+    preview = client.post(
+        f"{IMPORT_URL}/preview",
+        json={"source": source, "rows": [row, bad]},
+        headers=admin_auth_headers,
+    )
+    assert preview.status_code == 200, preview.text
+    ready, rejected = preview.json()["rows"]
+    assert ready["status"] == "ready", ready.get("error_code")
+    assert rejected["error_code"] == "method_mismatch"
+    assert db_session.scalar(select(LabImportReceipt.id)) is None
+
+    approved = {**row, "expected_updated_at": ready["updated_at"]}
+    applied = client.post(
+        IMPORT_URL, json={"source": source, "rows": [approved]}, headers=admin_auth_headers,
+    )
+    assert applied.status_code == 200, applied.text
+    assert applied.json()["rows"][0]["status"] == "saved", applied.text
+    value = db_session.scalar(
+        select(LabReportValue).where(
+            LabReportValue.instance_id == report.id,
+            LabReportValue.field_key == "hba1c",
+        )
+    )
+    assert value.result_payload["method_code"] == "SYNTHETIC-HBA1C"
+    assert value.evaluation_snapshot["clinical_configuration_version_id"] == config.id
+
+
+@pytest.mark.unit
 def test_malformed_import_rows_keep_position_and_valid_siblings_commit(
     client, db_session, admin_auth_headers, test_patient
 ):

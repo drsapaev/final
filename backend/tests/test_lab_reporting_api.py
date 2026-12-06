@@ -914,6 +914,79 @@ def test_doctor_family_uses_owned_workspace_lab_transports(
 
 
 @pytest.mark.integration
+def test_clinician_order_uses_existing_allocation_after_clinic_setup(
+    client, db_session, admin_auth_headers, monkeypatch,
+) -> None:
+    from app.core.config import settings
+    from app.models.lab import LabOrderTest
+    from app.services.lab_reporting import LabReportingService
+    from tests.unit.test_lab_managed_release import _approved_clinical_configuration
+
+    monkeypatch.setattr(settings, "LAB_MANAGED_RELEASE_ENABLED", False)
+    notify = Mock()
+    monkeypatch.setattr(LabReportingService, "_emit_lab_new_study_notification", notify)
+    user, doctor = _create_doctor_user(db_session, label="managed_order")
+    patient = _create_patient(db_session)
+    visit = _create_visit(db_session, patient_id=patient.id, doctor_id=doctor.id)
+    primary = _create_lab_user(db_session, label="primary_managed_order")
+    substitute = _create_lab_user(db_session, label="sub_managed_order")
+    _approved_clinical_configuration(db_session, primary, substitute)
+
+    service = Service(code="L01", name="SYNTHETIC CBC", queue_tag="laboratory")
+    db_session.add(service)
+    db_session.flush()
+    row = VisitService(visit_id=visit.id, service_id=service.id, code="L01", name="SYNTHETIC CBC")
+    db_session.commit()
+
+    headers = {"Authorization": f"Bearer {_mint_access_token(user)}"}
+    templates = client.get("/api/v1/lab/templates", headers=headers)
+    assert templates.status_code == 200, templates.text
+    template = next(item for item in templates.json() if item["code"] == "cbc_oak")
+    payload = {"template_id": template["id"], "patient_id": patient.id, "visit_id": visit.id}
+    missing = client.post("/api/v1/lab/orders", headers=headers, json=payload)
+    assert missing.status_code == 409
+    assert "добавьте" in missing.json()["detail"]
+    assert db_session.query(VisitService).filter_by(visit_id=visit.id).count() == 0
+
+    db_session.add_all([
+        row,
+        VisitService(visit_id=visit.id, service_id=service.id, code="L01", name="SYNTHETIC second CBC"),
+    ])
+    db_session.commit()
+    ambiguous = client.post("/api/v1/lab/orders", headers=headers, json=payload)
+    assert ambiguous.status_code == 409
+    assert db_session.query(LabOrder).filter_by(visit_id=visit.id).count() == 0
+    other = db_session.query(VisitService).filter(VisitService.visit_id == visit.id, VisitService.id != row.id).one()
+    db_session.delete(other)
+    db_session.commit()
+
+    wrong_patient = _create_patient(db_session)
+    denied = client.post(
+        "/api/v1/lab/orders", headers=headers, json={**payload, "patient_id": wrong_patient.id},
+    )
+    assert denied.status_code == 409
+
+    response = client.post("/api/v1/lab/orders", headers=headers, json=payload)
+    assert response.status_code == 200, response.text
+    report_id = response.json()["instance_id"]
+    allocation = db_session.query(LabOrderTest).filter_by(visit_service_id=row.id).one()
+    assert allocation.report_instance_id == report_id
+    assert db_session.get(LabReportInstance, report_id).managed_release is True
+
+    replay = client.post("/api/v1/lab/orders", headers=headers, json=payload)
+    assert replay.status_code == 200, replay.text
+    assert replay.json()["instance_id"] == report_id
+    assert db_session.query(VisitService).filter_by(visit_id=visit.id).count() == 1
+    assert db_session.query(LabOrder).filter_by(visit_id=visit.id).count() == 1
+    assert notify.call_count == 1
+
+    worklist = client.post("/api/v1/lab/worklist/search", headers=admin_auth_headers, json={"view": "actionable"})
+    assert worklist.status_code == 200, worklist.text
+    entry = next(item for item in worklist.json()["entries"] if item["visit_id"] == visit.id)
+    assert entry["report_instance_id"] == report_id
+
+
+@pytest.mark.integration
 @pytest.mark.parametrize("role", ["Doctor", "cardio"])
 def test_clinician_lab_orders_require_an_assigned_visit_and_an_active_doctor(
     client, db_session, role,

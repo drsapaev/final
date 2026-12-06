@@ -95,10 +95,23 @@ def _duplicate(
 def _map_values(
     service: LabReportingService, instance, row: LabImportRow, *, source: str
 ) -> list[dict]:
-    context = instance.patient_snapshot or {}
-    expected_method = context.get("method_code")
+    expected_method = (instance.patient_snapshot or {}).get("method_code")
     if expected_method != row.method_code:
-        raise RowRejected("method_mismatch")
+        # Older reports can carry a fixed method. Report creation now retains
+        # the approved configuration version instead of a patient-level method.
+        version = instance.clinical_configuration_version
+        if (
+            expected_method is not None
+            or row.method_code is None
+            or source not in {"manual", "csv"}
+            or version is None
+            or version.status not in {"APPROVED", "ARCHIVED"}
+            or not any(
+                item.get("method_code") == row.method_code
+                for item in (version.configuration_snapshot or {}).get("method_instructions", [])
+            )
+        ):
+            raise RowRejected("method_mismatch")
 
     fields_by_analyte: dict[str, list] = {}
     field_map = service._field_map(instance.template_version)
