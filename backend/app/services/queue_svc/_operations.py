@@ -1171,6 +1171,7 @@ class OperationsMixin(QueueBusinessServiceMixinBase):
         specialist_id: int | None,
         queue_tag: str | None = None,
         defaults: dict[str, Any] | None = None,
+        reuse_other_doctor_tags: bool = True,
     ) -> DailyQueue:
         """
         Получить или создать ежедневную очередь
@@ -1195,6 +1196,9 @@ class OperationsMixin(QueueBusinessServiceMixinBase):
                 ветка не требует врача)
             queue_tag: Тег очереди (опционально)
             defaults: Значения по умолчанию
+            reuse_other_doctor_tags: Reuse another tag for ordinary doctor-day
+                bookings. A QR direction with tag-scoped admission and claims
+                disables this fallback.
 
         Returns:
             DailyQueue instance
@@ -1365,7 +1369,7 @@ class OperationsMixin(QueueBusinessServiceMixinBase):
         # keep their committed entries; only NEW resolutions converge.
         # The advisory lock above serializes (day, specialist) creators,
         # so this read cannot race a concurrent doctor-queue insert.
-        if queue_tag:
+        if queue_tag and reuse_other_doctor_tags:
             doctor_day_queue = (
                 db.query(DailyQueue)
                 .filter(
@@ -1447,6 +1451,7 @@ class OperationsMixin(QueueBusinessServiceMixinBase):
         default_start: int | None = None,
         queue_tag: str | None = None,
         scope: str = "per_queue",
+        live_numbering: bool = False,
     ) -> int:
         """
         Возвращает следующий номер в очереди.
@@ -1518,6 +1523,37 @@ class OperationsMixin(QueueBusinessServiceMixinBase):
                 .where(DailyQueue.id == daily_queue.id)
                 .with_for_update()
             )
+
+        if live_numbering:
+            # Bare historical "online" rows can be morning QR entries.
+            # Do not infer remote reservations from that ambiguous source.
+            # A still-waiting, never-called confirmation may reserve a slot
+            # ahead of the live sequence, but no existing number is reused.
+            occupied_numbers: set[int] = set()
+            last_issued = 0
+            for number, source, status, called_at in db.execute(
+                select(
+                    OnlineQueueEntry.number,
+                    OnlineQueueEntry.source,
+                    OnlineQueueEntry.status,
+                    OnlineQueueEntry.called_at,
+                ).where(
+                    OnlineQueueEntry.queue_id == daily_queue.id,
+                    OnlineQueueEntry.number >= 1,
+                )
+            ):
+                occupied_numbers.add(number)
+                if not (
+                    source == "confirmation"
+                    and status == "waiting"
+                    and called_at is None
+                ):
+                    last_issued = max(last_issued, number)
+
+            candidate = last_issued + 1
+            while candidate in occupied_numbers:
+                candidate += 1
+            return candidate
 
         return self.calculate_next_number(db, daily_queue)
 
@@ -2471,6 +2507,7 @@ class OperationsMixin(QueueBusinessServiceMixinBase):
                                 specialist_id=doctor.id,
                                 queue_tag=queue_tag,
                                 defaults=defaults,
+                                reuse_other_doctor_tags=False,
                             )
                             if doctor.user:
                                 specialist_name = (
@@ -2570,6 +2607,7 @@ class OperationsMixin(QueueBusinessServiceMixinBase):
                         specialist_id=doctor.id,
                         queue_tag=queue_tag,
                         defaults=defaults,
+                        reuse_other_doctor_tags=False,
                     )
                 if doctor.user:
                     specialist_name = doctor.user.full_name or doctor.user.username
@@ -2732,6 +2770,7 @@ class OperationsMixin(QueueBusinessServiceMixinBase):
             telegram_id=telegram_id,
             source=source,
             auto_number=True,
+            live_numbering=True,
             commit=False,
         )
 
@@ -2783,6 +2822,7 @@ class OperationsMixin(QueueBusinessServiceMixinBase):
         status: str = "waiting",
         queue_time: datetime | None = None,
         auto_number: bool = False,
+        live_numbering: bool = False,
         commit: bool = True,
     ) -> OnlineQueueEntry:
         """
@@ -2809,6 +2849,7 @@ class OperationsMixin(QueueBusinessServiceMixinBase):
                 db,
                 daily_queue=queue_obj,
                 queue_tag=queue_obj.queue_tag,
+                live_numbering=live_numbering or source in {"desk", "qr"},
             )
 
         queue_dt = queue_time or self.get_local_timestamp(db)
