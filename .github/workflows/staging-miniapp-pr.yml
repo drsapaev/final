@@ -1212,6 +1212,8 @@ jobs:
         shell: bash
         env:
           TUNNEL_TOKEN: ${{ secrets.STAGING_MINIAPP_TUNNEL_TOKEN }}
+          STAGING_TELEGRAM_BOT_TOKEN: ${{ inputs.native-lab-arq && secrets.STAGING_TELEGRAM_BOT_TOKEN || '' }}
+          STAGING_TELEGRAM_CHAT_ID: ${{ inputs.native-lab-arq && secrets.STAGING_TELEGRAM_CHAT_ID || '' }}
         run: |
           set -euo pipefail
           umask 077
@@ -1219,6 +1221,96 @@ jobs:
           host=miniapp-staging.finalclinic.fyi
           origin="https://$host"
           patient=/telegram/mini-app/patient
+          if [[ "$RUN_LAB_ARQ_ACCEPTANCE" == true ]]; then
+            chat_token=${STAGING_TELEGRAM_BOT_TOKEN:-}
+            chat_id=${STAGING_TELEGRAM_CHAT_ID:-}
+            unset STAGING_TELEGRAM_BOT_TOKEN STAGING_TELEGRAM_CHAT_ID
+            cat > "$d/chat-menu.py" <<'PY'
+          import http.client
+          import json
+          import os
+          import sys
+
+          state_path = os.environ["STAGING_MENU_STATE"]
+          action = sys.argv[1]
+          token = os.environ.get("STAGING_TELEGRAM_BOT_TOKEN", "")
+          chat_id = os.environ.get("STAGING_TELEGRAM_CHAT_ID", "")
+
+          def stop():
+              raise SystemExit("Staging Telegram Mini App menu operation failed.")
+
+          if not token or not chat_id.isdigit() or not (0 < int(chat_id) < 2**52):
+              stop()
+          chat_id = int(chat_id)
+
+          def call(method, payload):
+              connection = http.client.HTTPSConnection("api.telegram.org", timeout=10)
+              try:
+                  connection.request(
+                      "POST",
+                      f"/bot{token}/{method}",
+                      json.dumps(payload).encode(),
+                      {"Content-Type": "application/json"},
+                  )
+                  response = connection.getresponse()
+                  body = json.loads(response.read(65536))
+                  if response.status != 200 or body.get("ok") is not True:
+                      stop()
+                  return body["result"]
+              except Exception:
+                  stop()
+              finally:
+                  connection.close()
+
+          if action == "install":
+              chat = call("getChat", {"chat_id": chat_id})
+              if chat.get("id") != chat_id or chat.get("type") != "private":
+                  stop()
+              default_menu = call("getChatMenuButton", {})
+              chat_menu = call("getChatMenuButton", {"chat_id": chat_id})
+              if (default_menu != {"type": "commands"} or
+                      chat_menu not in ({"type": "default"}, default_menu)):
+                  stop()
+              if os.path.exists(state_path):
+                  stop()
+              state = {"prior_default": default_menu, "prior_chat": chat_menu}
+              descriptor = os.open(state_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+              with os.fdopen(descriptor, "w", encoding="utf-8") as saved:
+                  json.dump(state, saved, separators=(",", ":"))
+                  saved.flush()
+                  os.fsync(saved.fileno())
+              button = {
+                  "type": "web_app",
+                  "text": "Открыть Mini App",
+                  "web_app": {"url": os.environ["STAGING_MENU_URL"]},
+              }
+              call("setChatMenuButton", {"chat_id": chat_id, "menu_button": button})
+              if call("getChatMenuButton", {"chat_id": chat_id}) != button:
+                  stop()
+              print("Temporary Web App menu button installed for the verified private staging chat.")
+          elif action == "restore":
+              if not os.path.exists(state_path):
+                  print("No temporary Telegram menu override remains.")
+                  raise SystemExit(0)
+              with open(state_path, encoding="utf-8") as saved:
+                  state = json.load(saved)
+              prior_default = state.get("prior_default")
+              prior_chat = state.get("prior_chat")
+              if (prior_default != {"type": "commands"} or
+                      prior_chat not in ({"type": "default"}, prior_default)):
+                  stop()
+              # Restore the exact per-chat mode: inherited default or explicit commands.
+              call("setChatMenuButton", {"chat_id": chat_id, "menu_button": prior_chat})
+              if (call("getChatMenuButton", {}) != prior_default or
+                      call("getChatMenuButton", {"chat_id": chat_id}) != prior_chat):
+                  stop()
+              os.unlink(state_path)
+              print("Temporary Web App menu button restored to the original default.")
+          else:
+              stop()
+          PY
+            chmod 700 "$d/chat-menu.py"
+          fi
           test -n "${TUNNEL_TOKEN:-}" || {
             echo '::error::Dedicated STAGING_MINIAPP_TUNNEL_TOKEN is required in staging-integrations.'
             exit 1
@@ -1244,6 +1336,17 @@ jobs:
           cleanup_connector() {
             local result=$? stopped=false
             trap - EXIT
+            if [[ "$RUN_LAB_ARQ_ACCEPTANCE" == true && -f "$d/menu-button-restore.json" ]]; then
+              if ! STAGING_TELEGRAM_BOT_TOKEN="$chat_token" \
+                  STAGING_TELEGRAM_CHAT_ID="$chat_id" \
+                  STAGING_MENU_STATE="$d/menu-button-restore.json" \
+                  "$d/chat-menu.py" restore; then
+                echo '::error::Temporary Telegram Mini App menu could not be restored in the tunnel cleanup.'
+                result=1
+              else
+                printf 'Temporary Telegram Mini App menu restored: PASS.\n' >> "$GITHUB_STEP_SUMMARY"
+              fi
+            fi
             if [[ -n "$connector" ]]; then
               kill -TERM "$connector" 2>/dev/null || true
               for _ in {1..10}; do
@@ -1293,7 +1396,16 @@ jobs:
               test "$(http_status "$staff_route")" = 404
               test "$(curl --noproxy '*' --silent --max-time 5 --proto '=https' -X POST --output /dev/null --write-out '%{http_code}' "$origin$staff_route")" = 404
             done
-            printf '### Native onboarding ready\n\nOpen the approved staging bot Mini App in Telegram. In Appointments submit the synthetic contact SYNTHETIC staging with phone +998000000000, tomorrow’s date and the default 09:30 time. Return to Cabinet after the request is linked. Window: 25 minutes.\n' >> "$GITHUB_STEP_SUMMARY"
+            if [[ "$RUN_LAB_ARQ_ACCEPTANCE" == true ]]; then
+              STAGING_TELEGRAM_BOT_TOKEN="$chat_token" \
+                STAGING_TELEGRAM_CHAT_ID="$chat_id" \
+                STAGING_MENU_STATE="$d/menu-button-restore.json" \
+                STAGING_MENU_URL="$origin$patient?section=appointments" \
+                "$d/chat-menu.py" install
+              printf '### Native onboarding ready\n\nIn the verified private chat with `@kosmed_staging_bot`, tap **Открыть Mini App** beside the message field. This temporary chat-only button opens the exact staging Appointments screen inside Telegram; no setup message is sent. Submit the synthetic contact SYNTHETIC staging with phone +998000000000, tomorrow’s date and the default 09:30 time. Return to Cabinet after the request is linked. The temporary button is restored during cleanup. Window: 25 minutes.\n' >> "$GITHUB_STEP_SUMMARY"
+            else
+              printf '### Native onboarding ready\n\nOpen the approved staging bot Mini App in Telegram. In Appointments submit the synthetic contact SYNTHETIC staging with phone +998000000000, tomorrow’s date and the default 09:30 time. Return to Cabinet after the request is linked. Window: 25 minutes.\n' >> "$GITHUB_STEP_SUMMARY"
+            fi
             printf 'Native onboarding ready. Operator instructions are in the run summary.\n'
             deadline=$((SECONDS + 1500))
             for check in link ready; do
@@ -1360,6 +1472,27 @@ jobs:
           done
           printf 'Native acceptance incomplete. Expected session evidence was missing at timeout.\n' >> "$GITHUB_STEP_SUMMARY"
           exit 1
+
+      - name: Retry temporary Telegram menu restoration
+        if: always() && inputs.native-lab-arq
+        shell: bash
+        env:
+          STAGING_TELEGRAM_BOT_TOKEN: ${{ secrets.STAGING_TELEGRAM_BOT_TOKEN }}
+          STAGING_TELEGRAM_CHAT_ID: ${{ secrets.STAGING_TELEGRAM_CHAT_ID }}
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/miniapp-native-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          state="$d/menu-button-restore.json"
+          if [[ ! -e "$state" ]]; then
+            printf 'Temporary Telegram menu restoration: already completed or no menu change was made.\n' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [[ ! -x "$d/chat-menu.py" ]]; then
+            echo '::error::Telegram menu recovery script is missing while restore state remains.'
+            exit 1
+          fi
+          STAGING_MENU_STATE="$state" "$d/chat-menu.py" restore
+          printf 'Temporary Telegram menu recovery retry: PASS.\n' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Process one versioned visit reminder through ARQ and Telegram
         if: env.RUN_ARQ_ACCEPTANCE == 'true'
