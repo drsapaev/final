@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -17,13 +17,13 @@ from app.models.lab_critical_communication import (
     LabCriticalCommunicationEvent,
 )
 from app.models.user import User
-from app.services.audit_service import log_audit_event
 from app.services.lab_critical_communication import (
     acknowledge,
     assign_responsible_doctor,
     escalate,
 )
 from app.services.lab_reporting import LabReportingDomainError
+from app.services.patient_access_audit import log_patient_access_many
 
 router = APIRouter(
     prefix="/lab/critical-communications", tags=["lab-critical-communications"]
@@ -97,13 +97,14 @@ def _out_many(
 def list_communications(
     db: Db,
     user: Staff,
+    request: Request,
     response: Response,
     visit_id: Annotated[int | None, Query(gt=0)] = None,
     before_id: Annotated[int | None, Query(gt=0)] = None,
     open_only: bool = True,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
 ):
-    query = select(LabCriticalCommunication).join(
+    query = select(LabCriticalCommunication, LabReportInstance.patient_id).join(
         LabReportInstance,
         LabReportInstance.id == LabCriticalCommunication.report_instance_id,
     )
@@ -120,20 +121,19 @@ def list_communications(
         query = query.where(
             LabCriticalCommunication.state.notin_(["acknowledged", "superseded"])
         )
-    rows = list(
-        db.scalars(query.order_by(LabCriticalCommunication.id.desc()).limit(limit))
-    )
+    rows = db.execute(query.order_by(LabCriticalCommunication.id.desc()).limit(limit)).all()
+    items = _out_many(db, [task for task, _ in rows], user)
     if rows:
-        log_audit_event(
+        log_patient_access_many(
             db,
-            event_type="LAB_CRITICAL_COMMUNICATION_LIST",
-            actor_user_id=user.id,
-            actor_role=user.role,
+            actor_user=user,
+            resource_entries=[(patient_id, str(task.id)) for task, patient_id in rows],
             resource_type="lab_critical_communication",
-            action="view",
+            action="read",
+            request=request,
         )
     response.headers["Cache-Control"] = "private, no-store"
-    return _out_many(db, rows, user)
+    return items
 
 
 @router.post("/{task_id}/assign", response_model=CommunicationOut)

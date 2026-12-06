@@ -1415,6 +1415,8 @@ def test_critical_communication_does_not_route_to_ineligible_visit_staff(
 def test_critical_communication_reaches_assigned_doctor_family_only(
     db_session, test_patient, test_visit, client, monkeypatch, role,
 ):
+    from app.models.patient_access_audit import PatientAccessAuditLog
+
     doctor = synthetic_user(db_session, role)
     other = synthetic_user(db_session, "Doctor")
     profile = Doctor(user_id=doctor.id, specialty="cardiology", active=True)
@@ -1449,6 +1451,14 @@ def test_critical_communication_reaches_assigned_doctor_family_only(
     listed = client.get(route, params={"visit_id": test_visit.id}, headers=owner_headers)
     assert listed.status_code == 200
     assert listed.json()[0]["available_actions"] == ["acknowledge"]
+    denied = client.get(route, params={"visit_id": test_visit.id}, headers=headers(other))
+    assert denied.status_code == 403
+    read_log = db_session.scalars(select(PatientAccessAuditLog).where(
+        PatientAccessAuditLog.resource_type == "lab_critical_communication",
+        PatientAccessAuditLog.action == "read",
+    )).all()
+    assert [(entry.subject_patient_id, entry.resource_id, entry.actor_staff_user_id)
+            for entry in read_log] == [(test_patient.id, str(task.id), doctor.id)]
     assert client.post(f"{route}/{task.id}/acknowledge", headers=headers(other)).status_code == 404
     doctor.is_active = False
     db_session.commit()

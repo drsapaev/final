@@ -208,6 +208,83 @@ def test_draft_evaluation_requires_study_date_and_preserves_qualifiers(
     assert field["interpretation"] == "normal"
 
 
+@pytest.mark.unit
+@pytest.mark.parametrize("highlight", [None, {"mode": "range", "high": 10}])
+def test_approved_critical_result_is_independent_from_template_highlight(
+    db_session, test_patient, admin_user, monkeypatch, highlight,
+):
+    from app.core.config import settings
+    from app.models.lab import LabReportValue
+    from app.services.lab_clinical_configuration_service import (
+        approve_version, create_draft, submit_for_approval,
+    )
+    from app.services.lab_critical_communication import record_released_report
+    from tests.unit.test_lab_v2_operations import synthetic_user
+
+    monkeypatch.setattr(settings, "LAB_MANAGED_RELEASE_ENABLED", False)
+    primary = synthetic_user(db_session, "Lab")
+    config = create_draft(
+        db_session,
+        configuration_snapshot={
+            "method_instructions": [{
+                "method_code": "SYNTHETIC-METHOD", "method_version": "1",
+                "instruction_text": "Synthetic only.", "source_ref": "test://method",
+            }],
+            "critical_values": [{
+                "rule_code": "SYNTHETIC-CRITICAL", "analyte_code": "glucose",
+                "method_code": "SYNTHETIC-METHOD", "unit_code": "mmol_per_l",
+                "direction": "above", "threshold": 20, "source_ref": "test://critical",
+            }],
+            "not_applicable_reasons": {
+                "reference_intervals": "No synthetic interval in this test.",
+                "qc_rules": "No synthetic QC rules in this test.",
+            },
+        },
+        primary_lab_physician_user_id=primary.id,
+        substitute_lab_physician_user_id=None,
+        actor=admin_user,
+    )
+    submit_for_approval(db_session, version_id=config.id, actor=admin_user)
+    approve_version(db_session, version_id=config.id, actor=primary)
+    service = LabReportingService(db_session)
+    template = next(item for item in service.list_templates() if item.code == "glucose_panel")
+    published = next(version for version in template.versions if version.status == "PUBLISHED")
+    draft = service.create_template_version(template.id, published.id)
+    definition = service._field_map(draft)["glucose"]
+    definition.reference_mode = "static_text"
+    definition.reference_text = "Synthetic text"
+    definition.highlight_rule = highlight
+    db_session.commit()
+    version = service.publish_template_version(draft.id)
+    report = service.create_instance({
+        "patient_id": test_patient.id, "template_id": template.id,
+        "template_version_id": version.id,
+    })
+    value = LabReportValue(
+        field_key="glucose", value_numeric=Decimal("20"),
+        result_payload={"kind": "numeric", "method_code": "SYNTHETIC-METHOD"},
+    )
+    report.values.append(value)
+    service._refresh_result_evaluation(report)
+    assert value.evaluation_snapshot.get("interpretation") != "critical"
+    assert record_released_report(db_session, report) is None
+
+    value.value_numeric = Decimal("25")
+    value.result_payload = {"kind": "numeric", "method_code": "OTHER-SYNTHETIC-METHOD"}
+    service._refresh_result_evaluation(report)
+    assert value.evaluation_snapshot.get("interpretation") != "critical"
+    assert record_released_report(db_session, report) is None
+
+    value.result_payload = {"kind": "numeric", "method_code": "SYNTHETIC-METHOD"}
+    service._refresh_result_evaluation(report)
+    assert value.evaluation_snapshot["interpretation"] == "critical"
+    assert value.evaluation_snapshot["clinical_configuration_version_id"] == config.id
+    assert Decimal(str(value.evaluation_snapshot["thresholds"]["critical_high"])) == Decimal("20")
+    communication = record_released_report(db_session, report)
+    assert communication is not None
+    assert communication.field_keys == ["glucose"]
+
+
 @pytest.mark.parametrize(
     ("entered", "decimal_text", "comparator", "display", "interpretation"),
     [

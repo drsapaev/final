@@ -364,6 +364,19 @@ class RuleEngineMixin(LabReportingServiceMixinBase):
             }
         numeric_value = self._coerce_decimal(effective_value)
 
+        clinic_rule = self._clinic_critical_rule(reference)
+        if clinic_rule:
+            critical_flag = self._resolve_threshold_flag(
+                numeric_value=numeric_value,
+                payload=clinic_rule,
+                source="clinic_critical_threshold",
+                field_def=field_def,
+                effective_value=effective_value,
+                reference_text=reference.get("text"),
+            )
+            if critical_flag:
+                return critical_flag
+
         payload, source = self._flag_rule(field_def, context, reference)
         threshold_flag = self._resolve_threshold_flag(
             numeric_value=numeric_value,
@@ -398,6 +411,18 @@ class RuleEngineMixin(LabReportingServiceMixinBase):
             "source": None,
             "severity_rank": None,
             "meta": None,
+        }
+
+    @staticmethod
+    def _clinic_critical_rule(reference: dict[str, Any]) -> dict[str, Any]:
+        """Use only resolved clinic bounds, never unscoped template thresholds."""
+        provenance = reference.get("provenance") or {}
+        if provenance.get("clinical_configuration_version_id") is None:
+            return {}
+        return {
+            key: reference[key]
+            for key in ("critical_low", "critical_high")
+            if reference.get(key) is not None
         }
 
     def _flag_rule(
@@ -504,6 +529,9 @@ class RuleEngineMixin(LabReportingServiceMixinBase):
         value.resolved_flag_severity = flag["severity_rank"]
         value.resolved_flag_meta = flag["meta"]
         rule, rule_source = self._flag_rule(field_def, field_context, reference)
+        clinic_rule = self._clinic_critical_rule(reference)
+        if flag.get("source") == "clinic_critical_threshold":
+            rule, rule_source = clinic_rule, "clinic_critical_threshold"
         status, interpretation = self._evaluation_outcome(result, effective_value, visible, flag, rule)
         value.evaluation_snapshot = self._json_safe_value({
             "status": status,
