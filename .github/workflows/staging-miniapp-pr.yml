@@ -1937,13 +1937,20 @@ jobs:
             sleep 1
           done
           [[ "$ready" == true ]] || { echo '::error::Public HTTPS did not return the verified Mini App build.'; exit 1; }
+          public_preflight_failure() {
+            printf '::error::Public Mini App HTTPS preflight failed: %s.\n' "$1"
+            exit 1
+          }
           for denied in / /docs /openapi.json /api/v1/patients /api/v1/auth/me /sw.js /assets/not-built.js; do
-            test "$(http_status "$denied")" = 404
+            test "$(http_status "$denied")" = 404 || public_preflight_failure "expected HTTP 404 for $denied"
           done
-          test "$(http_status /api/v1/auth/csrf-token)" = 200
-          grep -iE '^content-security-policy:.*https://telegram\.org/js/telegram-web-app\.js' "$d/public.headers" >/dev/null
-          grep -qiE '^cross-origin-embedder-policy: require-corp' "$d/public.headers"
-          grep -qiE '^cache-control:.*no-store' "$d/public.headers"
+          test "$(http_status /api/v1/auth/csrf-token)" = 200 || public_preflight_failure 'expected HTTP 200 for CSRF bootstrap'
+          grep -iE '^content-security-policy:.*https://telegram\.org/js/telegram-web-app\.js' "$d/public.headers" >/dev/null ||
+            public_preflight_failure 'Telegram SDK missing from Content-Security-Policy'
+          grep -qiE '^cross-origin-embedder-policy: require-corp' "$d/public.headers" ||
+            public_preflight_failure 'Cross-Origin-Embedder-Policy missing or unexpected'
+          grep -qiE '^cache-control:.*no-store' "$d/public.headers" ||
+            public_preflight_failure 'Cache-Control missing no-store'
           if [[ "$RUN_MENU_ACCEPTANCE" == true ]]; then
             if [[ ! "$STAGING_TELEGRAM_CHAT_ID" =~ ^[1-9][0-9]{0,15}$ ]]; then
               echo '::error::A verified private STAGING_TELEGRAM_CHAT_ID is required in staging-integrations.'
