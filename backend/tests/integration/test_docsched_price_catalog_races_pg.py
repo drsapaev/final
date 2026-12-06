@@ -148,7 +148,11 @@ def catalog_schedule_pg():
             ).splitlines()[-6:]
             pytest.fail("Disposable catalog migration failed: " + "\n".join(diagnostic))
         with provision_price_endpoint_database(
-            temporary_url, runtime, capability
+            temporary_url,
+            runtime,
+            capability,
+            expected_revision="0167_emr_payhook_merge",
+            apply_post_0117_migrations=False,
         ) as profile:
             yield profile
     finally:
