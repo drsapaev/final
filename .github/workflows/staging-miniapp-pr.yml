@@ -35,6 +35,9 @@ on:
       native-live:
         type: boolean
         required: true
+      clear-staging-menu-queue:
+        type: boolean
+        default: false
       native-menu:
         type: boolean
         required: false
@@ -743,6 +746,7 @@ jobs:
       REVIEWED_SHA: ${{ (inputs.native-arq || inputs.native-menu) && inputs.source-sha || '33f35996a1f86726b17f8caa819d1ed99aa1729a' }}
       RUN_ARQ_ACCEPTANCE: ${{ inputs.native-arq }}
       RUN_LAB_ARQ_ACCEPTANCE: ${{ inputs.native-lab-arq }}
+      CLEAR_STAGING_MENU_QUEUE: ${{ inputs.native-menu && inputs.clear-staging-menu-queue }}
       RUN_MENU_ACCEPTANCE: ${{ inputs.native-menu }}
       WORKFLOW_SHA: ${{ github.workflow_sha }}
     steps:
@@ -1755,6 +1759,21 @@ jobs:
               return chat_id
 
           async def run():
+              if mode == "clear-queue":
+                  me = await bot.get_me()
+                  if not me.username or me.username.lower() != "kosmed_staging_bot":
+                      raise SystemExit(1)
+                  info = await bot.get_webhook_info()
+                  if info.url:
+                      raise SystemExit(1)
+                  if int(info.pending_update_count or 0):
+                      if not await bot.delete_webhook(drop_pending_updates=True):
+                          raise SystemExit(1)
+                  info = await bot.get_webhook_info()
+                  if info.url or int(info.pending_update_count or 0):
+                      raise SystemExit(1)
+                  return
+
               if mode == "setup":
                   print("menu-setup-stage: chat-input", flush=True)
                   chat_id = chat_id_from_stdin()
@@ -1966,6 +1985,14 @@ jobs:
             if [[ ! "$STAGING_TELEGRAM_CHAT_ID" =~ ^[1-9][0-9]{0,15}$ ]]; then
               echo '::error::A verified private STAGING_TELEGRAM_CHAT_ID is required in staging-integrations.'
               exit 1
+            fi
+            if [[ "$CLEAR_STAGING_MENU_QUEUE" == true ]]; then
+              if ! "$d/compose" exec -T backend python -c "$(cat "$d/menu-webhook.py")" clear-queue "$webhook_url" >/dev/null 2>&1; then
+                echo '::error::Could not verify an empty queue for the approved staging bot.'
+                exit 1
+              fi
+              echo 'Verified @kosmed_staging_bot: no webhook and no pending updates.'
+              exit 0
             fi
             touch "$d/menu-webhook-owned"
             if ! printf '%s\n' "$STAGING_TELEGRAM_CHAT_ID" | \
