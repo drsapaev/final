@@ -30,6 +30,7 @@ from app.services.lab_reporting._base import (
 from app.services.service_mapping import normalize_service_code
 
 _MANAGED_DRAFT_STATUSES = {"DRAFT", "IN_PROGRESS"}
+_BINDABLE_DRAFT_STATUSES = _MANAGED_DRAFT_STATUSES | {"READY"}
 _WORKFLOW_PERMISSIONS = {"lab:review", "lab:release", "lab:qc"}
 MANUAL_REVIEW_HOLDS = frozenset({"instrument_warning", "unusual_change"})
 _DRAFT_EDIT_AUDIT_ACTION = "LAB_REPORT_DRAFT_EDITED"
@@ -252,6 +253,108 @@ class WorkflowMixin(LabReportingServiceMixinBase):
             .limit(1)
         )
         return draft_edit is None
+
+    def _approved_configuration_for_binding(
+        self, *, lock: bool = False
+    ) -> LabClinicalConfigurationVersion | None:
+        query = select(LabClinicalConfigurationVersion).where(
+            LabClinicalConfigurationVersion.status == "APPROVED",
+            LabClinicalConfigurationVersion.approved_at.is_not(None),
+            LabClinicalConfigurationVersion.primary_lab_physician_user_id.is_not(None),
+        )
+        return self.db.scalar(query.with_for_update() if lock else query)
+
+    def _can_bind_clinical_configuration(
+        self, instance: LabReportInstance, actor_user_id: int | None
+    ) -> bool:
+        if (
+            instance.clinical_configuration_version_id is not None
+            or instance.status not in _BINDABLE_DRAFT_STATUSES
+            or not self._has_published_template(instance)
+        ):
+            return False
+        try:
+            self._workflow_actor(actor_user_id)
+        except LabReportingDomainError:
+            return False
+        return self._approved_configuration_for_binding() is not None
+
+    def _preserve_or_claim_draft_allocation(self, instance: LabReportInstance) -> None:
+        if instance.visit_id is None:
+            return
+        self._assert_visit_belongs_to_patient(visit_id=instance.visit_id, patient_id=instance.patient_id)
+        allocations = list(self.db.execute(
+            select(LabOrderTest.order_id, VisitService.visit_id)
+            .join(VisitService, VisitService.id == LabOrderTest.visit_service_id)
+            .where(LabOrderTest.report_instance_id == instance.id)
+        ))
+        if allocations:
+            if any(order_id != instance.order_id or visit_id != instance.visit_id
+                   for order_id, visit_id in allocations):
+                raise LabReportingDomainError(409, "Draft allocation does not match its order and visit")
+            return
+
+        from app.repositories.lab_ordered_test_repository import lab_visit_services
+
+        lab_services = lab_visit_services().subquery()
+        rows = list(self.db.execute(
+            select(lab_services.c.visit_service_id, lab_services.c.code)
+            .join(VisitService, VisitService.id == lab_services.c.visit_service_id)
+            .where(VisitService.visit_id == instance.visit_id)
+        ))
+        codes = {normalize_service_code(code) for _, code in rows if code}
+        bindings = self.repository.list_service_bindings(service_codes=sorted(codes)) if codes else []
+        allowed = {
+            binding.service_code for binding in bindings
+            if binding.is_active and binding.template_code == instance.template.code
+        }
+        matching_ids = {line_id for line_id, code in rows if code and normalize_service_code(code) in allowed}
+        if len(matching_ids) != 1:
+            raise LabReportingDomainError(409, "Draft needs one unambiguous ordered laboratory service")
+        self._claim_ordered_services(instance, sorted(matching_ids), instance.template.code)
+
+    def bind_clinical_configuration(
+        self, instance_id: int, *, actor_user_id: int, expected_updated_at: str
+    ) -> LabReportInstance:
+        actor = self._workflow_actor(actor_user_id)
+        instance = self._get_locked_instance(instance_id)
+        self._workflow_expected_version(expected_updated_at)
+        self._assert_not_concurrently_modified(instance, expected_updated_at)
+        if instance.clinical_configuration_version_id is not None:
+            raise LabReportingDomainError(409, "Draft already has a pinned clinical configuration")
+        if instance.status not in _BINDABLE_DRAFT_STATUSES or not self._has_published_template(instance):
+            raise LabReportingDomainError(409, "Only unfinished reports with a published template can be bound")
+        config = self._approved_configuration_for_binding(lock=True)
+        if config is None:
+            raise LabReportingDomainError(409, "Approved clinic clinical configuration required")
+        order = instance.order
+        if (
+            order is None
+            or order.patient_id != instance.patient_id
+            or order.visit_id != instance.visit_id
+            or order.status in {"canceled", "cancelled", "done"}
+        ):
+            raise LabReportingDomainError(409, "Draft requires its active order for the same patient and visit")
+        self._preserve_or_claim_draft_allocation(instance)
+        instance.clinical_configuration_version = config
+        instance.managed_release = True
+        if instance.status == "READY":
+            instance.status = "IN_PROGRESS"
+        self._refresh_result_evaluation(instance)
+        self._advance_instance_version(instance)
+        # Applying the rules is an edit; the binder must not become their own
+        # independent reviewer when separation of duties is enabled.
+        self._record_report_draft_edit(instance, actor)
+        audit_crud.log(
+            self.db,
+            action="LAB_REPORT_CONFIGURATION_BOUND",
+            entity_type=_REPORT_AUDIT_ENTITY,
+            entity_id=instance.id,
+            actor_user_id=actor.id,
+            payload={"clinical_configuration_version_id": config.id},
+        )
+        self.repository.commit()
+        return self.get_instance(instance.id)
 
     def managed_workflow_actions(
         self,

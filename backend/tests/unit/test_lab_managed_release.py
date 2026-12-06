@@ -839,6 +839,105 @@ def test_changed_absence_is_an_entry_but_resending_it_is_not(
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("allocation", ["standalone", "existing", "one_matching_service"])
+def test_existing_draft_can_bind_approved_configuration_without_losing_results(
+    db_session, test_patient, test_visit, client, monkeypatch, allocation,
+):
+    monkeypatch.setattr(settings, "LAB_MANAGED_RELEASE_ENABLED", False)
+    monkeypatch.setattr(settings, "LAB_RELEASE_REQUIRE_DISTINCT_REVIEWER", True)
+    operator = _staff(db_session, "bind-operator", [])
+    physician = _staff(db_session, "bind-physician", [])
+    substitute = _staff(db_session, "bind-substitute", [])
+    service = LabReportingService(db_session)
+    template = next(item for item in service.list_templates() if item.code == "cbc_oak")
+    payload = {"patient_id": test_patient.id, "template_id": template.id}
+    ordered_line = None
+    if allocation != "standalone":
+        catalog = Service(code="L01", name="SYNTHETIC CBC", queue_tag="laboratory")
+        db_session.add(catalog)
+        db_session.flush()
+        ordered_line = VisitService(visit_id=test_visit.id, service_id=catalog.id, code="L01", name=catalog.name)
+        db_session.add(ordered_line)
+        db_session.flush()
+        payload["visit_id"] = test_visit.id
+        if allocation == "existing":
+            payload["visit_service_ids"] = [ordered_line.id]
+    report = service.create_instance(payload)
+    specimen = _accepted_specimen(db_session, report, "SYNTHETIC-LEGACY-SPECIMEN")
+    report, _ = service.bulk_upsert_values(
+        report.id, [{"field_key": "hgb", "value_text": "111", "comment": "Synthetic draft note"}],
+        actor_user_id=operator.id, source_specimen_id=specimen.id,
+    )
+    before_value = report.values[0]
+    before_value_id = before_value.id
+    ids = report.id, report.patient_id, report.order_id, report.visit_id, report.template_version_id
+    original_allocation_id = None
+    if allocation == "existing":
+        original_allocation_id = db_session.query(LabOrderTest).filter_by(report_instance_id=report.id).one().id
+    headers = _auth(operator)
+    endpoint = f"/api/v1/lab/report-instances/{report.id}"
+    old_version = report.updated_at.isoformat()
+    assert client.post(
+        f"{endpoint}/bind-configuration", headers=headers, json={"expected_updated_at": old_version},
+    ).status_code == 409
+    assert report.clinical_configuration_version_id is None
+
+    configuration = _approved_clinical_configuration(db_session, physician, substitute)
+    report = service.mark_ready(report.id)
+    readback = client.get(endpoint, headers=headers)
+    assert "bind_clinical_configuration" in readback.json()["available_actions"]
+    assert client.post(
+        f"{endpoint}/bind-configuration", headers=headers, json={"expected_updated_at": old_version},
+    ).status_code == 409
+    if allocation == "one_matching_service":
+        other = VisitService(visit_id=test_visit.id, service_id=ordered_line.service_id,
+                             code=ordered_line.code, name="SYNTHETIC second service")
+        db_session.add(other)
+        db_session.commit()
+        rejected = client.post(f"{endpoint}/bind-configuration", headers=headers,
+                               json={"expected_updated_at": report.updated_at.isoformat()})
+        assert rejected.status_code == 409
+        assert "unambiguous" in rejected.json()["detail"]
+        db_session.refresh(report)
+        assert report.clinical_configuration_version_id is None
+        assert db_session.query(LabOrderTest).filter_by(report_instance_id=report.id).count() == 0
+        db_session.delete(other)
+        db_session.commit()
+
+    result = client.post(
+        f"{endpoint}/bind-configuration", headers=headers,
+        json={"expected_updated_at": report.updated_at.isoformat()},
+    )
+    assert result.status_code == 200, result.text
+    body = result.json()
+    assert body["status"] == "IN_PROGRESS"
+    assert body["managed_release"] is True
+    assert "finalize" not in body["available_actions"]
+    assert "bind_clinical_configuration" not in body["available_actions"]
+    db_session.expire_all()
+    kept = service.get_instance(report.id)
+    assert (kept.id, kept.patient_id, kept.order_id, kept.visit_id, kept.template_version_id) == ids
+    assert kept.clinical_configuration_version_id == configuration.id
+    assert kept.values[0].id == before_value_id
+    assert kept.values[0].value_text == "111"
+    assert kept.values[0].comment == "Synthetic draft note"
+    assert kept.values[0].result_payload["source_specimen_id"] == specimen.id
+    if ordered_line is not None:
+        allocation_row = db_session.query(LabOrderTest).filter_by(visit_service_id=ordered_line.id).one()
+        assert allocation_row.report_instance_id == report.id
+        if original_allocation_id is not None:
+            assert allocation_row.id == original_allocation_id
+    assert not service._reviewer_has_separation(kept.id, operator)
+    events = audit_crud.list_logs(db_session, action="LAB_REPORT_CONFIGURATION_BOUND", entity_id=kept.id)
+    assert [event.payload for event in events] == [{"clinical_configuration_version_id": configuration.id}]
+    assert client.post(
+        f"{endpoint}/bind-configuration", headers=headers,
+        json={"expected_updated_at": body["updated_at"]},
+    ).status_code == 409
+    assert len(audit_crud.list_logs(db_session, action="LAB_REPORT_CONFIGURATION_BOUND", entity_id=kept.id)) == 1
+
+
+@pytest.mark.unit
 def test_managed_draft_is_hidden_from_assigned_doctor(
     db_session,
     test_patient,

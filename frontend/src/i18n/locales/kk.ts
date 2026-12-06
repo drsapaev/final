@@ -629,6 +629,8 @@ const kk = {
     workflow_reason: "Себеп",
     workflow_holds: "Шығару талаптары",
     workflow_hold_published_template_required: "Үлгінің жарияланған нұсқасы қажет",
+    workflow_bind_configuration: 'Бекітілген баптауларды қолдану',
+    workflow_bind_description: 'Бекітілген баптаулар осы жобаға бекітіледі. Енгізілген нәтижелер сақталады, бланк шығарылмайды.',
     workflow_hold_clinical_configuration_required: "Клиникалық тексеру мен шығару алдында тағайындалған зертхана дәрігері бар, бекітілген клиника конфигурациясы қажет.",
     workflow_hold_specimen_required: "Бұл есепке сынама тіркелмеген",
     workflow_hold_specimen_not_accepted: "Кемінде бір тіркелген сынама әлі қабылданбаған",

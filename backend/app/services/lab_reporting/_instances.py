@@ -632,7 +632,14 @@ class InstancesMixin(LabReportingServiceMixinBase):
         self, instance: LabReportInstance, actor_user_id: int | None = None,
     ) -> list[str]:
         if instance.managed_release:
-            return self.managed_workflow_actions(instance, actor_user_id)
+            actions = self.managed_workflow_actions(instance, actor_user_id)
+        else:
+            actions = self._legacy_instance_actions(instance)
+        if self._can_bind_clinical_configuration(instance, actor_user_id):
+            actions.append("bind_clinical_configuration")
+        return actions
+
+    def _legacy_instance_actions(self, instance: LabReportInstance) -> list[str]:
         actions: list[str] = []
         if instance.status not in FINAL_INSTANCE_STATUSES:
             # PR8: preview — серверный A4-рендер сохранённых значений без

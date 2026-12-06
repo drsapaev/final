@@ -58268,6 +58268,64 @@
         }
       }
     },
+    "/api/v1/lab/report-instances/{instance_id}/bind-configuration": {
+      "post": {
+        "tags": [
+          "lab-reporting",
+          "lab-reporting"
+        ],
+        "summary": "Bind Lab Report Configuration",
+        "operationId": "bind_lab_report_configuration_api_v1_lab_report_instances__instance_id__bind_configuration_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "instance_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Instance Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LabReportVersionCommand"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LabReportInstanceOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/lab/report-instances/{instance_id}/submit-review": {
       "post": {
         "tags": [

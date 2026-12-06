@@ -391,6 +391,12 @@ export const labReportingApi = {
     });
   },
 
+  bindClinicalConfiguration(instanceId: string | number, expectedUpdatedAt: string) {
+    return request(`/lab/report-instances/${instanceId}/bind-configuration`, {
+      method: 'POST', body: JSON.stringify({ expected_updated_at: expectedUpdatedAt }),
+    });
+  },
+
   submitReview(instanceId: string | number, expectedUpdatedAt: string) {
     return request(`/lab/report-instances/${instanceId}/submit-review`, {
       method: 'POST', body: JSON.stringify({ expected_updated_at: expectedUpdatedAt }),

@@ -18483,6 +18483,23 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/lab/report-instances/{instance_id}/bind-configuration": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Bind Lab Report Configuration */
+        post: operations["bind_lab_report_configuration_api_v1_lab_report_instances__instance_id__bind_configuration_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/lab/report-instances/{instance_id}/submit-review": {
         parameters: {
             query?: never;
@@ -82876,6 +82893,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["LabReportBulkSaveResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    bind_lab_report_configuration_api_v1_lab_report_instances__instance_id__bind_configuration_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                instance_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LabReportVersionCommand"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LabReportInstanceOut"];
                 };
             };
             /** @description Validation Error */

@@ -763,6 +763,23 @@ def bulk_save_lab_report_values(
         _handle_domain_error(exc)
 
 
+@router.post("/report-instances/{instance_id}/bind-configuration", response_model=LabReportInstanceOut)
+def bind_lab_report_configuration(
+    instance_id: int,
+    command: LabReportVersionCommand,
+    db: Session = Depends(get_db),
+    user=Depends(require_active_roles("Admin", "Lab")),
+):
+    service = LabReportingService(db)
+    try:
+        instance = service.bind_clinical_configuration(
+            instance_id, actor_user_id=user.id, expected_updated_at=command.expected_updated_at,
+        )
+        return _instance_out(service, instance, user.id)
+    except LabReportingDomainError as exc:
+        _handle_domain_error(exc)
+
+
 @router.post("/report-instances/{instance_id}/submit-review", response_model=LabReportInstanceOut)
 def submit_lab_report_for_review(
     instance_id: int,

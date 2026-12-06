@@ -42,6 +42,7 @@ vi.mock('../../../api/labReporting', () => ({
     bulkSaveValues: vi.fn(),
     // L-1 fix: markReady removed — endpoint was dead code (WF-round5).
     finalize: vi.fn(),
+    bindClinicalConfiguration: vi.fn(),
     recordQC: vi.fn(),
     revise: vi.fn(),
     downloadPdf: vi.fn(),
@@ -451,6 +452,7 @@ describe('LabReportWorkbench draft save integrity (PR3)', () => {
     updateInstance: ReturnType<typeof vi.fn>;
     bulkSaveValues: ReturnType<typeof vi.fn>;
     finalize: ReturnType<typeof vi.fn>;
+    bindClinicalConfiguration: ReturnType<typeof vi.fn>;
     recordQC: ReturnType<typeof vi.fn>;
     downloadPdf: ReturnType<typeof vi.fn>;
     markPrinted: ReturnType<typeof vi.fn>;
@@ -1018,6 +1020,29 @@ describe('LabReportWorkbench draft save integrity (PR3)', () => {
       value_text: '25',
       method_code: 'SYNTHETIC-METHOD',
     });
+  });
+
+  it('binds only the visible saved draft to approved settings without finalizing it', async () => {
+    const instance = {
+      ...reopenedDraftInstance,
+      managed_release: false,
+      release_holds: ['clinical_configuration_required'],
+      available_actions: ['edit', 'save_draft', 'bind_clinical_configuration'],
+    };
+    const bound = { ...instance, managed_release: true, status: 'IN_PROGRESS' };
+    const onInstanceChange = vi.fn();
+    mockedApi.bindClinicalConfiguration.mockResolvedValueOnce(bound);
+
+    renderWithActiveInstance({ activeInstance: instance, onInstanceChange });
+    const bind = screen.getByRole('button', { name: 'Применить утверждённые настройки' });
+    expect(bind).toBeEnabled();
+    fireEvent.click(bind);
+
+    await waitFor(() => expect(onInstanceChange).toHaveBeenCalledWith(bound, expect.objectContaining({
+      kind: 'update', expectedInstanceId: instance.id,
+    })));
+    expect(mockedApi.bindClinicalConfiguration).toHaveBeenCalledWith(instance.id, instance.updated_at);
+    expect(mockedApi.finalize).not.toHaveBeenCalled();
   });
 
   it('sends the hydrated per-field comment when saving a reopened draft', async () => {

@@ -991,7 +991,7 @@ export default function LabReportWorkbench({
   }
 
   async function handleWorkflowCommand(
-    action: 'submit_review' | LabWorkflowPrompt,
+    action: 'submit_review' | 'bind_clinical_configuration' | LabWorkflowPrompt,
     details?: LabWorkflowDetails,
   ) {
     if (!activeInstance || saving || draftSaveInFlightRef.current || isDirty || saveFailure || instanceTransitionPending) return;
@@ -1009,6 +1009,9 @@ export default function LabReportWorkbench({
     try {
       let response: unknown;
       switch (action) {
+        case 'bind_clinical_configuration':
+          response = await labReportingApi.bindClinicalConfiguration(id, version);
+          break;
         case 'submit_review':
           response = await labReportingApi.submitReview(id, version);
           break;

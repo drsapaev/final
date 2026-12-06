@@ -629,6 +629,8 @@ const en = {
     workflow_reason: "Reason",
     workflow_holds: "Release requirements",
     workflow_hold_published_template_required: "A published template version is required",
+    workflow_bind_configuration: 'Apply approved settings',
+    workflow_bind_description: 'The approved settings will be pinned to this draft. Existing results are kept and nothing is released.',
     workflow_hold_clinical_configuration_required: "An approved clinic configuration with an assigned Lab physician is required before clinical review and release.",
     workflow_hold_specimen_required: "No specimen is linked to this report",
     workflow_hold_specimen_not_accepted: "Some linked specimens have yet to be accepted",

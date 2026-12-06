@@ -18,7 +18,7 @@ export default function ReportWorkflowPanel({
   report: Record<string, unknown>;
   canSubmit: boolean;
   disabled: boolean;
-  onReview: (action: 'submit_review' | 'review') => void;
+  onReview: (action: 'submit_review' | 'review' | 'bind_clinical_configuration') => void;
   onPrompt: (action: LabWorkflowPrompt, trigger: HTMLButtonElement) => void;
 }) {
   const { t, language } = useTranslation();
@@ -27,6 +27,7 @@ export default function ReportWorkflowPanel({
   const events = (report.workflow_events as LabWorkflowEvent[] | undefined) || [];
   const qc = events.filter((event) => event.kind === 'qc_recorded').at(-1)?.evidence?.qc;
   const canReview = hasLabReportAction(report, 'review');
+  const canBindConfiguration = hasLabReportAction(report, 'bind_clinical_configuration');
   const requiresNote = holds.some(isManualReviewHold);
   const blocksReview = holds.some(hold => !isManualReviewHold(hold));
   const canReturnToDraft = hasLabReportAction(report, 'return_to_draft');
@@ -82,7 +83,13 @@ export default function ReportWorkflowPanel({
         </>}
       </Alert>}
       {qc && <p>{t('workbench.workflow_qc_outcome')} · {t(`workbench.workflow_qc_${qc.status}`)}</p>}
+      {canBindConfiguration && <p>{t('workbench.workflow_bind_description')}</p>}
       <div className="lab-save-status-line">
+        {canBindConfiguration && (
+          <Button disabled={disabled} onClick={() => onReview('bind_clinical_configuration')}>
+            {t('workbench.workflow_bind_configuration')}
+          </Button>
+        )}
         {hasLabReportAction(report, 'submit_review') && (
           <Button disabled={disabled || !canSubmit} onClick={() => onReview('submit_review')}>{t('workbench.workflow_submit_review')}</Button>
         )}

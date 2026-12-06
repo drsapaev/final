@@ -633,6 +633,8 @@ const uzCyrl = {
     workflow_reason: "Сабаб",
     workflow_holds: "Чиқариш шартлари",
     workflow_hold_published_template_required: "Шаблоннинг эълон қилинган версияси керак",
+    workflow_bind_configuration: 'Тасдиқланган созламаларни қўллаш',
+    workflow_bind_description: 'Тасдиқланган созламалар ушбу қораламага бириктирилади. Киритилган натижалар сақланади, бланк чиқарилмайди.',
     workflow_hold_clinical_configuration_required: "Клиник текширув ва натижани чиқаришдан олдин клиника конфигурациясини тасдиқлаб, врач-лаборантни тайинлаш керак.",
     workflow_hold_specimen_required: "Бу бланкага намуна боғланмаган",
     workflow_hold_specimen_not_accepted: "Камида битта боғланган намуна ҳали қабул қилинмаган",

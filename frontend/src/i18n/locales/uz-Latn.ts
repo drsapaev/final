@@ -628,6 +628,8 @@ const uzLatn = {
     workflow_reason: "Sabab",
     workflow_holds: "Chiqarish shartlari",
     workflow_hold_published_template_required: "Shablonning e’lon qilingan versiyasi kerak",
+    workflow_bind_configuration: 'Tasdiqlangan sozlamalarni qoʻllash',
+    workflow_bind_description: 'Tasdiqlangan sozlamalar ushbu qoralamaga biriktiriladi. Kiritilgan natijalar saqlanadi, blank chiqarilmaydi.',
     workflow_hold_clinical_configuration_required: "Klinik tekshiruv va natijani chiqarishdan oldin klinika konfiguratsiyasini tasdiqlab, laboratoriya shifokorini tayinlash kerak.",
     workflow_hold_specimen_required: "Bu blankaga namuna bog‘lanmagan",
     workflow_hold_specimen_not_accepted: "Kamida bitta bog‘langan namuna hali qabul qilinmagan",

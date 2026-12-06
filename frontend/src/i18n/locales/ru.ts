@@ -673,6 +673,8 @@ const ru = {
     workflow_reason: "Причина",
     workflow_holds: "Условия выпуска",
     workflow_hold_published_template_required: "Требуется опубликованная версия шаблона",
+    workflow_bind_configuration: 'Применить утверждённые настройки',
+    workflow_bind_description: 'Настройки применятся к этому черновику. Введённые результаты сохранятся, бланк не будет выпущен.',
     workflow_hold_clinical_configuration_required: "Перед проверкой и выпуском нужно утвердить конфигурацию клиники и назначить врача-лаборанта.",
     workflow_hold_specimen_required: "Для этого бланка нет связанных проб",
     workflow_hold_specimen_not_accepted: "Не все связанные пробы приняты",
