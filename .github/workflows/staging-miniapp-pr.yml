@@ -1741,6 +1741,7 @@ jobs:
           from app.crud import telegram_config as crud_telegram
           from app.db.session import SessionLocal
           from app.models.telegram_config import TelegramMessage, TelegramUser
+          from app.api.v1.endpoints.telegram_webhook._helpers import _localized_text
           from app.services.telegram.bot import telegram_bot
 
           mode = sys.argv[1]
@@ -1866,29 +1867,63 @@ jobs:
                       baseline_id = int(sys.argv[3])
                   except (IndexError, ValueError):
                       raise SystemExit("phase checkpoint unavailable")
-                  expected = {"start": "ru", "uz": "uz-Latn", "ru": "ru"}[mode]
-                  template = {
-                      "start": "telegram_patient_start_menu",
-                      "uz": "telegram_patient_settings_language_selected",
-                      "ru": "telegram_patient_settings_language_selected",
-                  }[mode]
+                  if baseline_id < 0:
+                      raise SystemExit("phase checkpoint is invalid")
+                  start_text = _localized_text("patient_menu_intro", "ru")
+                  uz_text = _localized_text("language_selected", "uz-Latn")
+                  ru_text = _localized_text("language_selected", "ru")
+                  if not all((start_text, uz_text, ru_text)):
+                      raise SystemExit("localized acceptance text is unavailable")
                   with SessionLocal() as db:
                       user = db.scalar(
                           select(TelegramUser).where(TelegramUser.chat_id == chat_id)
                       )
-                      reply_id = db.scalar(
-                          select(TelegramMessage.id).where(
-                              TelegramMessage.chat_id == chat_id,
-                              TelegramMessage.message_type == "patient_bot_reply",
-                              TelegramMessage.template_key == template,
-                              TelegramMessage.status == "sent",
-                              TelegramMessage.id > baseline_id,
+                      def reply_id(template_key: str, expected_text: str, after_id: int):
+                          return db.scalar(
+                              select(TelegramMessage.id)
+                              .where(
+                                  TelegramMessage.chat_id == chat_id,
+                                  TelegramMessage.message_type == "patient_bot_reply",
+                                  TelegramMessage.template_key == template_key,
+                                  TelegramMessage.status == "sent",
+                                  TelegramMessage.id > after_id,
+                                  TelegramMessage.message_text.startswith(expected_text),
+                              )
+                              .order_by(TelegramMessage.id.asc())
+                              .limit(1)
                           )
+
+                      start_id = reply_id(
+                          "telegram_patient_start_menu", start_text, baseline_id
                       )
+                      uz_id = (
+                          reply_id(
+                              "telegram_patient_settings_language_selected",
+                              uz_text,
+                              start_id,
+                          )
+                          if start_id is not None
+                          else None
+                      )
+                      ru_id = (
+                          reply_id(
+                              "telegram_patient_settings_language_selected",
+                              ru_text,
+                              uz_id,
+                          )
+                          if uz_id is not None
+                          else None
+                      )
+                      phase_event_id = {
+                          "start": start_id,
+                          "uz": uz_id,
+                          "ru": ru_id,
+                      }[mode]
                       ok = bool(
                           user is not None and user.patient_id is not None
                           and user.last_activity is not None
-                          and user.language_code == expected and reply_id is not None
+                          and phase_event_id is not None
+                          and (mode != "ru" or user.language_code == "ru")
                       )
                   if not ok:
                       raise SystemExit(3)
@@ -2001,12 +2036,16 @@ jobs:
               echo '::error::Staging bot, private chat, webhook preflight or exact webhook setup failed; cleanup will preserve unrelated state.'
               exit 1
             fi
+            phase_baseline=$(printf '%s\n' "$STAGING_TELEGRAM_CHAT_ID" | \
+              "$d/compose" exec -T backend python -c "$(cat "$d/menu-webhook.py")" checkpoint "$webhook_url")
+            [[ "$phase_baseline" =~ ^[0-9]+$ ]] || {
+              echo '::error::Could not capture the initial synthetic menu checkpoint.'
+              exit 1
+            }
             printf '### Native Telegram patient menu ready\n\nOpen `@kosmed_staging_bot` in the approved private staging chat and send `/start`. Confirm the Russian main menu. Open Settings, select `O\047zbekcha`, confirm the Uzbek menu, then return to Settings and select `Русский` to restore Russian. Do not send contact details or clinical information. The acceptance window is 20 minutes.\n' >> "$GITHUB_STEP_SUMMARY"
             printf 'Verified HTTPS and task-owned webhook are ready; waiting for three synthetic menu phases.\n'
             deadline=$((SECONDS + 1200))
             for phase in start uz ru; do
-              phase_baseline=$(printf '%s\n' "$STAGING_TELEGRAM_CHAT_ID" | \
-                "$d/compose" exec -T backend python -c "$(cat "$d/menu-webhook.py")" checkpoint "$webhook_url")
               while :; do
                 set +e
                 printf '%s\n' "$STAGING_TELEGRAM_CHAT_ID" | \
@@ -2022,6 +2061,7 @@ jobs:
                 fi
                 sleep 5
               done
+              printf 'Telegram menu phase `%s`: PASS.\n' "$phase" >> "$GITHUB_STEP_SUMMARY"
             done
             queue_ready=false
             for _ in {1..30}; do
