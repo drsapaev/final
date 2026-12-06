@@ -634,6 +634,8 @@ const uzLatn = {
     workflow_hold_qc_missing: "Sifat nazorati natijasi hali qayd etilmagan",
     workflow_hold_qc_rejected: "Sifat nazorati natijasi maqbul emas",
     workflow_hold_specimen_context_ambiguous: "Blankaga turli materialdagi namunalar bog‘langan",
+    measurement_method: 'Oʻlchash usuli',
+    workflow_hold_measurement_method_required: 'Belgilangan har bir natija uchun tasdiqlangan usulni tanlang va qoralamani saqlang.',
     workflow_hold_specimen_result_mismatch: "O‘lchov manbasi blankadagi qabul qilingan namunaga mos emas",
     workflow_hold_instrument_warning: "Analizator ogohlantirishlari bo‘yicha tekshiruvni qayd eting.",
     workflow_hold_unusual_change: "Belgilangan g‘ayrioddiy o‘zgarish bo‘yicha tekshiruvni qayd eting.",

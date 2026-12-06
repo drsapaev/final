@@ -635,6 +635,8 @@ const en = {
     workflow_hold_qc_missing: "The quality control outcome has yet to be recorded",
     workflow_hold_qc_rejected: "The quality control result is unacceptable",
     workflow_hold_specimen_context_ambiguous: "Specimens of different material types are linked to this report",
+    measurement_method: 'Measurement method',
+    workflow_hold_measurement_method_required: 'Select an approved method for each marked result and save the draft.',
     workflow_hold_specimen_result_mismatch: "The measurement source does not match an accepted specimen for this report",
     workflow_hold_instrument_warning: "Record the review of the analyzer warnings.",
     workflow_hold_unusual_change: "Record the review of the flagged unusual change.",

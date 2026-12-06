@@ -54,6 +54,7 @@ interface LabReportField {
   analyte_code?: string;
   result_kind?: string | null;
   method_code?: string | null;
+  measurement_methods?: string[];
   evaluation_status?: string | null;
   interpretation?: string | null;
   instrument_flags?: string[];
@@ -283,6 +284,10 @@ export default function ReportEditor({
                 const absenceKey = `${field.field_key}__absence_reason`;
                 const currentComment = draftValues[commentKey] ?? '';
                 const absenceReason = draftValues[absenceKey] ?? '';
+                const methodKey = `${field.field_key}__method_code`;
+                const methodOptions = field.measurement_methods ?? [];
+                const selectedMethod = draftValues[methodKey] ?? field.method_code ?? '';
+                const methodRequired = methodOptions.length > 0 && currentValue.trim() !== '' && !absenceReason;
                 const hasDetails = Boolean(currentComment || absenceReason);
                 const choiceOptions = field.choice_options || [];
                 const hasNumericInput = field.value_type === 'numeric';
@@ -290,7 +295,8 @@ export default function ReportEditor({
                   && !NUMERIC_INPUT_FORMAT.test(currentValue.trim());
                 const canRecordAbsence = field.evaluation_status != null;
                 const isValueDirty = currentValue !== (acceptedValues?.[field.field_key] ?? extractFieldValue(field))
-                  || absenceReason !== (field.absence_reason ?? '');
+                  || absenceReason !== (field.absence_reason ?? '')
+                  || selectedMethod !== (acceptedValues?.[methodKey] ?? field.method_code ?? '');
                 const instrumentFlags = field.instrument_flags ?? [];
                 const showInstrumentFlags = !isValueDirty && instrumentFlags.length > 0;
                 const threshold = formatThreshold(field.resolved_flag_meta);
@@ -350,6 +356,26 @@ export default function ReportEditor({
                           title={hasNumericInput ? t('workbench.numeric_example') : undefined}
                           onKeyDown={focusAdjacentResult}
                         />
+                      )}
+                      {methodOptions.length > 0 && (
+                        <label>
+                          {t('workbench.measurement_method')}
+                          <select
+                            className="macos-input"
+                            aria-label={`${t('workbench.measurement_method')}: ${field.label}`}
+                            aria-required={methodRequired}
+                            aria-invalid={methodRequired && !methodOptions.includes(selectedMethod)}
+                            value={selectedMethod}
+                            onChange={(event) => onUpdateField(methodKey, event.target.value)}
+                            disabled={!canEditActiveInstance || Boolean(absenceReason)}
+                          >
+                            <option value="">{t('workbench.select_value')}</option>
+                            {selectedMethod !== '' && !methodOptions.includes(selectedMethod) && (
+                              <option value={selectedMethod} disabled>{selectedMethod}</option>
+                            )}
+                            {methodOptions.map((method) => <option key={method} value={method}>{method}</option>)}
+                          </select>
+                        </label>
                       )}
                       {numericFormatInvalid && (
                         <span id={`${inputId}-error`} className="lab-result-error">{t('workbench.numeric_example')}</span>

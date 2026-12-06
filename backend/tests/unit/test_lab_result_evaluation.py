@@ -214,7 +214,6 @@ def test_approved_critical_result_is_independent_from_template_highlight(
     db_session, test_patient, admin_user, monkeypatch, highlight,
 ):
     from app.core.config import settings
-    from app.models.lab import LabReportValue
     from app.services.lab_clinical_configuration_service import (
         approve_version, create_draft, submit_for_approval,
     )
@@ -260,23 +259,42 @@ def test_approved_critical_result_is_independent_from_template_highlight(
         "patient_id": test_patient.id, "template_id": template.id,
         "template_version_id": version.id,
     })
-    value = LabReportValue(
-        field_key="glucose", value_numeric=Decimal("20"),
-        result_payload={"kind": "numeric", "method_code": "SYNTHETIC-METHOD"},
-    )
-    report.values.append(value)
+    field = service.materialize_instance(report)[0]["fields"][0]
+    assert field["measurement_methods"] == ["SYNTHETIC-METHOD"]
+    assert "measurement_method_required" not in service.report_release_holds(report)
+
+    def save_result(payload):
+        return service.bulk_upsert_values(
+            report.id, [{"field_key": "glucose", **payload}],
+            actor_user_id=primary.id, expected_updated_at=report.updated_at.isoformat(),
+        )[0]
+
+    report = save_result({"value_text": "25"})
+    assert "measurement_method_required" in service.report_release_holds(report)
+    with pytest.raises(LabReportingDomainError, match="measurement_method_required"):
+        service._assert_managed_prerequisites(report)
+    with pytest.raises(LabReportingDomainError, match="measurement_method_required"):
+        service.submit_for_review(
+            report.id,
+            actor_user_id=primary.id,
+            expected_updated_at=report.updated_at.isoformat(),
+        )
+    report = save_result({"value_text": "25", "method_code": "UNLISTED"})
+    assert "measurement_method_required" in service.report_release_holds(report)
+    assert report.values[0].evaluation_snapshot.get("interpretation") != "critical"
+    assert record_released_report(db_session, report) is None
+    report = save_result({"result_kind": "absent", "absence_reason": "Synthetic"})
+    assert "measurement_method_required" not in service.report_release_holds(report)
+    report = save_result({"value_text": "20", "method_code": "SYNTHETIC-METHOD"})
+    value = report.values[0]
+    assert "measurement_method_required" not in service.report_release_holds(report)
     service._refresh_result_evaluation(report)
     assert value.evaluation_snapshot.get("interpretation") != "critical"
     assert record_released_report(db_session, report) is None
 
-    value.value_numeric = Decimal("25")
-    value.result_payload = {"kind": "numeric", "method_code": "OTHER-SYNTHETIC-METHOD"}
-    service._refresh_result_evaluation(report)
-    assert value.evaluation_snapshot.get("interpretation") != "critical"
-    assert record_released_report(db_session, report) is None
-
-    value.result_payload = {"kind": "numeric", "method_code": "SYNTHETIC-METHOD"}
-    service._refresh_result_evaluation(report)
+    report = save_result({"value_text": "25", "method_code": "SYNTHETIC-METHOD"})
+    value = report.values[0]
+    assert "measurement_method_required" not in service.report_release_holds(report)
     assert value.evaluation_snapshot["interpretation"] == "critical"
     assert value.evaluation_snapshot["clinical_configuration_version_id"] == config.id
     assert Decimal(str(value.evaluation_snapshot["thresholds"]["critical_high"])) == Decimal("20")

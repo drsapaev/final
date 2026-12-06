@@ -44,6 +44,8 @@ export default function ReportWorkflowPanel({
         return 'check_specimen_status';
       case 'specimen_context_ambiguous':
         return 'check_specimen_material';
+      case 'measurement_method_required':
+        return inReview ? returnStep : null;
       case 'specimen_result_mismatch':
         if (inReview) return returnStep;
         return canEdit ? 'match_measurement' : 'request_measurement_check';

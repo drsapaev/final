@@ -190,6 +190,26 @@ class CatalogHelpersMixin(LabReportingServiceMixinBase):
         return self._catalog_reference_to_payload(matched[0])
 
 
+    def _configured_measurement_methods(
+        self, instance: LabReportInstance, field_def: LabReportFieldDef
+    ) -> list[str]:
+        """Methods with approved rules in this report's analyte/unit contract."""
+        version = instance.clinical_configuration_version
+        if version is None or not field_def.analyte_code:
+            return []
+        unit_code = self._resolve_field_unit_code(field_def)
+        if unit_code is None:
+            return []
+        snapshot = version.configuration_snapshot or {}
+        return sorted({
+            rule["method_code"]
+            for section in ("reference_intervals", "critical_values")
+            for rule in snapshot.get(section) or []
+            if rule.get("analyte_code") == field_def.analyte_code
+            and rule.get("unit_code") == unit_code
+            and rule.get("method_code")
+        })
+
     def _resolve_clinical_configuration_reference(
         self, field_def: LabReportFieldDef, context: dict[str, Any]
     ) -> dict[str, Any] | None:

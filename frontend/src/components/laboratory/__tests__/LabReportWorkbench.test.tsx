@@ -986,6 +986,40 @@ describe('LabReportWorkbench draft save integrity (PR3)', () => {
     expect(corrected).not.toHaveProperty('import_origin');
   });
 
+  it('asks for the configured method for a new manual measurement and saves the selected method', async () => {
+    const section = reopenedDraftInstance.sections[0];
+    const instance = {
+      ...reopenedDraftInstance,
+      sections: [{
+        ...section,
+        fields: section.fields.map((field) => field.field_key === 'hgb' ? {
+          ...field,
+          value_text: '',
+          measurement_methods: ['SYNTHETIC-METHOD', 'SECOND-METHOD'],
+        } : field),
+      }],
+    };
+    const onInstanceChange = vi.fn();
+    mockedApi.bulkSaveValues.mockResolvedValue({
+      instance: { ...instance, updated_at: '2026-09-13T08:00:05.000000+00:00' },
+    });
+
+    renderWithActiveInstance({ activeInstance: instance, onInstanceChange });
+    const method = screen.getByRole('combobox', { name: 'Метод измерения: Гемоглобин' });
+    expect(method).toHaveValue('');
+    fireEvent.change(screen.getByLabelText('Результат: Гемоглобин'), { target: { value: '25' } });
+    expect(method).toHaveAttribute('aria-required', 'true');
+    fireEvent.change(method, { target: { value: 'SYNTHETIC-METHOD' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить черновик' }));
+
+    await waitFor(() => expect(onInstanceChange).toHaveBeenCalled());
+    const values = mockedApi.bulkSaveValues.mock.calls[0][1] as Array<Record<string, unknown>>;
+    expect(values.find((value) => value.field_key === 'hgb')).toMatchObject({
+      value_text: '25',
+      method_code: 'SYNTHETIC-METHOD',
+    });
+  });
+
   it('sends the hydrated per-field comment when saving a reopened draft', async () => {
     const onInstanceChange = vi.fn();
     mockedApi.bulkSaveValues.mockResolvedValue({

@@ -113,6 +113,7 @@ export function readReportDraft(instance: LabReportInstance, submitted?: ReportD
       }
       values[`${field.field_key}__comment`] = field.comment ?? '';
       values[`${field.field_key}__absence_reason`] = field.absence_reason ?? '';
+      values[`${field.field_key}__method_code`] = field.method_code ?? '';
     }
   }
   const patientSnapshot = instance.patient_snapshot as { study_date?: string } | undefined;

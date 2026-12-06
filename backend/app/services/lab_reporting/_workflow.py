@@ -325,6 +325,23 @@ class WorkflowMixin(LabReportingServiceMixinBase):
                     holds.append("specimen_result_mismatch")
                     break
 
+        if instance.clinical_configuration_version_id is not None:
+            field_map = self._field_map(instance.template_version)
+            for value in instance.values:
+                field = field_map.get(value.field_key)
+                result = value.result_payload or {}
+                if (
+                    field is None
+                    or result.get("kind") == "absent"
+                    or (value.evaluation_snapshot or {}).get("visible") is False
+                    or self._extract_effective_value(value) in (None, "")
+                ):
+                    continue
+                methods = self._configured_measurement_methods(instance, field)
+                if methods and result.get("method_code") not in methods:
+                    holds.append("measurement_method_required")
+                    break
+
         qc = self._latest_workflow_event(instance.id, "qc_recorded")
         if qc is None:
             holds.append("qc_missing")
@@ -447,8 +464,9 @@ class WorkflowMixin(LabReportingServiceMixinBase):
                 409, "Review requires a published template version"
             )
         holds, evidence = self._release_prerequisites(instance, lock_specimens=True)
-        if "specimen_result_mismatch" in holds:
-            raise LabReportingDomainError(409, "specimen_result_mismatch")
+        for hold in ("measurement_method_required", "specimen_result_mismatch"):
+            if hold in holds:
+                raise LabReportingDomainError(409, hold)
         values, context = self._refresh_result_evaluation(
             instance, validate_existing=True
         )

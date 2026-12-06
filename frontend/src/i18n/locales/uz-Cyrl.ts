@@ -639,6 +639,8 @@ const uzCyrl = {
     workflow_hold_qc_missing: "Сифат назорати натижаси ҳали қайд этилмаган",
     workflow_hold_qc_rejected: "Сифат назорати натижаси мақбул эмас",
     workflow_hold_specimen_context_ambiguous: "Бланкага турли материалдаги намуналар боғланган",
+    measurement_method: 'Ўлчаш усули',
+    workflow_hold_measurement_method_required: 'Белгиланган ҳар бир натижа учун тасдиқланган усулни танланг ва қораламани сақланг.',
     workflow_hold_specimen_result_mismatch: "Ўлчов манбаси бланкадаги қабул қилинган намунага мос эмас",
     workflow_hold_instrument_warning: "Анализатор огоҳлантиришлари бўйича текширувни қайд этинг.",
     workflow_hold_unusual_change: "Белгиланган ғайриоддий ўзгариш бўйича текширувни қайд этинг.",

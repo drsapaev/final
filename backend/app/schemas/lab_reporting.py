@@ -232,6 +232,7 @@ class LabReportRenderedFieldOut(BaseModel):
     qualitative_code: LabQualitativeCode | None = None
     absence_reason: str | None = None
     method_code: str | None = None
+    measurement_methods: list[str] = Field(default_factory=list)
     value_display: str = ""
     evaluation_status: LabEvaluationStatus = "unknown"
     interpretation: LabInterpretation | None = None

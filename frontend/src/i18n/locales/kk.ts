@@ -635,6 +635,8 @@ const kk = {
     workflow_hold_qc_missing: "Сапа бақылауының нәтижесі әлі тіркелмеген",
     workflow_hold_qc_rejected: "Сапа бақылауының нәтижесі қабылданбады",
     workflow_hold_specimen_context_ambiguous: "Есепке әртүрлі материалдағы сынамалар тіркелген",
+    measurement_method: 'Өлшеу әдісі',
+    workflow_hold_measurement_method_required: 'Белгіленген әр нәтиже үшін бекітілген әдісті таңдап, жобаны сақтаңыз.',
     workflow_hold_specimen_result_mismatch: "Өлшем көзі есепке тіркелген қабылданған сынамаға сәйкес келмейді",
     workflow_hold_instrument_warning: "Анализатор ескертулерін тексеруді құжаттау қажет.",
     workflow_hold_unusual_change: "Белгіленген әдеттен тыс өзгерісті тексеруді құжаттау қажет.",

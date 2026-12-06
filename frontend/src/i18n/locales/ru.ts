@@ -679,6 +679,8 @@ const ru = {
     workflow_hold_qc_missing: "Итог контроля качества ещё не записан",
     workflow_hold_qc_rejected: "Контроль качества неприемлем",
     workflow_hold_specimen_context_ambiguous: "С бланком связаны пробы разных типов материала",
+    measurement_method: 'Метод измерения',
+    workflow_hold_measurement_method_required: 'Укажите утверждённый метод для каждого отмеченного результата и сохраните черновик.',
     workflow_hold_specimen_result_mismatch: "Источник измерения не совпадает с принятой пробой бланка",
     workflow_hold_instrument_warning: "Нужно документировать проверку предупреждений анализатора.",
     workflow_hold_unusual_change: "Нужно документировать проверку отмеченной необычной динамики.",

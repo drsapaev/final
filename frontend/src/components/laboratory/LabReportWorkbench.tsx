@@ -648,6 +648,7 @@ export default function LabReportWorkbench({
           return;
         }
         const absenceReason = String(submitted.values[`${fieldKey}__absence_reason`] ?? '').trim();
+        const method = String(submitted.values[`${fieldKey}__method_code`] ?? field.method_code ?? '');
         const unchanged = !hasDraftDifference(currentValue, initialValuesRef.current.values[fieldKey]);
         values.push({
           field_key: field.field_key,
@@ -657,8 +658,8 @@ export default function LabReportWorkbench({
             ? { result_kind: 'coded_qualitative', qualitative_code: field.qualitative_code }
             : {}),
           // A manual correction keeps the measurement method, not the import provenance.
-          ...(field.method_code && !absenceReason && String(currentValue ?? '').trim()
-            ? { method_code: field.method_code }
+          ...(method && !absenceReason && String(currentValue ?? '').trim()
+            ? { method_code: method }
             : {}),
           comment: submitted.values[`${fieldKey}__comment`] || null,
         });

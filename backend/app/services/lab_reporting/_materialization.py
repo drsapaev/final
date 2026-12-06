@@ -74,6 +74,7 @@ class MaterializationMixin(LabReportingServiceMixinBase):
                         "qualitative_code": result.get("qualitative_code"),
                         "absence_reason": result.get("absence_reason"),
                         "method_code": result.get("method_code"),
+                        "measurement_methods": self._configured_measurement_methods(instance, field_def),
                         "value_display": self._format_result_display(value) if value else "",
                         "evaluation_status": evaluation["status"] if evaluation else (
                             "unknown" if value and self._extract_effective_value(value) not in (None, "") else "missing"
