@@ -79,6 +79,19 @@ describe('Queue manager command contract', () => {
     expect(managerSource).toContain('onGenerateQR={isRegistrarMode ? generateQR : undefined}');
   });
 
+  it('binds doctor queues to the authenticated doctor instead of the QR-bookable catalog', () => {
+    const integrationSource = read('components/QueueIntegration.tsx');
+    const dentistSource = read('pages/DentistPanelUnified.tsx');
+
+    expect(integrationSource).toContain('const doctorId = authProfile?.doctor_id || specialistId');
+    expect(integrationSource).toContain('resolvedSpecialist ? [resolvedSpecialist] : []');
+    expect(integrationSource).not.toContain('fetchAvailableSpecialists');
+    expect(integrationSource).not.toContain('matchesQueueSpecialty');
+    expect(integrationSource).not.toContain('availableSpecialists[0]');
+    expect(dentistSource).toContain('specialistId={String(user?.doctor_id || \'\')}');
+    expect(dentistSource).not.toContain('user?.specialist_id');
+  });
+
   it('starts a called dentist visit from a manager action without adding queue-row commands', () => {
     const integrationSource = read('components/QueueIntegration.tsx');
     const managerSource = read('components/queue/ModernQueueManager.tsx');
