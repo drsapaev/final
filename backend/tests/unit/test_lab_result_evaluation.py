@@ -226,12 +226,12 @@ def test_approved_critical_result_is_independent_from_template_highlight(
         db_session,
         configuration_snapshot={
             "method_instructions": [{
-                "method_code": "SYNTHETIC-METHOD", "method_version": "1",
+                "method_code": "SYNTHETIC:METHOD", "method_version": "1",
                 "instruction_text": "Synthetic only.", "source_ref": "test://method",
             }],
             "critical_values": [{
                 "rule_code": "SYNTHETIC-CRITICAL", "analyte_code": "glucose",
-                "method_code": "SYNTHETIC-METHOD", "unit_code": "mmol_per_l",
+                "method_code": "SYNTHETIC:METHOD", "unit_code": "mmol_per_l",
                 "direction": "above", "threshold": 20, "source_ref": "test://critical",
             }],
             "not_applicable_reasons": {
@@ -260,7 +260,7 @@ def test_approved_critical_result_is_independent_from_template_highlight(
         "template_version_id": version.id,
     })
     field = service.materialize_instance(report)[0]["fields"][0]
-    assert field["measurement_methods"] == ["SYNTHETIC-METHOD"]
+    assert field["measurement_methods"] == ["SYNTHETIC:METHOD"]
     assert "measurement_method_required" not in service.report_release_holds(report)
 
     def save_result(payload):
@@ -285,14 +285,14 @@ def test_approved_critical_result_is_independent_from_template_highlight(
     assert record_released_report(db_session, report) is None
     report = save_result({"result_kind": "absent", "absence_reason": "Synthetic"})
     assert "measurement_method_required" not in service.report_release_holds(report)
-    report = save_result({"value_text": "20", "method_code": "SYNTHETIC-METHOD"})
+    report = save_result({"value_text": "20", "method_code": "SYNTHETIC:METHOD"})
     value = report.values[0]
     assert "measurement_method_required" not in service.report_release_holds(report)
     service._refresh_result_evaluation(report)
     assert value.evaluation_snapshot.get("interpretation") != "critical"
     assert record_released_report(db_session, report) is None
 
-    report = save_result({"value_text": "25", "method_code": "SYNTHETIC-METHOD"})
+    report = save_result({"value_text": "25", "method_code": "SYNTHETIC:METHOD"})
     value = report.values[0]
     assert "measurement_method_required" not in service.report_release_holds(report)
     assert value.evaluation_snapshot["interpretation"] == "critical"

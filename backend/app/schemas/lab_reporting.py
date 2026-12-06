@@ -10,6 +10,9 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.schemas.lab_release import LabReportWorkflowEventOut
 
+LAB_METHOD_CODE_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$"
+LabMethodCode = Annotated[str, Field(min_length=1, max_length=64, pattern=LAB_METHOD_CODE_PATTERN)]
+
 
 class LabOrderSummaryOut(BaseModel):
     id: int

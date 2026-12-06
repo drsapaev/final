@@ -38,12 +38,12 @@ def test_import_accepts_method_from_the_reports_approved_configuration(
         db_session,
         configuration_snapshot={
             "method_instructions": [{
-                "method_code": "SYNTHETIC-HBA1C", "method_version": "1",
+                "method_code": "SYNTHETIC:HBA1C", "method_version": "1",
                 "instruction_text": "Synthetic method for test coverage.",
                 "source_ref": "test://synthetic-method",
             }],
             "reference_intervals": [{
-                "method_code": "SYNTHETIC-HBA1C", "analyte_code": "hba1c", "unit_code": "percent",
+                "method_code": "SYNTHETIC:HBA1C", "analyte_code": "hba1c", "unit_code": "percent",
                 "rule_code": "SYNTHETIC-HBA1C", "source_ref": "test://synthetic-range", "low": 10, "high": 20,
             }],
             "not_applicable_reasons": {
@@ -67,7 +67,7 @@ def test_import_accepts_method_from_the_reports_approved_configuration(
         "message_id": str(uuid4()),
         "report_instance_id": report.id,
         "specimen_barcode": specimen.barcode,
-        "method_code": "SYNTHETIC-HBA1C",
+        "method_code": "SYNTHETIC:HBA1C",
         "values": [{"analyte_code": "hba1c", "unit_code": "percent", "value_text": "15"}],
     }
     bad = {**row, "message_id": str(uuid4()), "method_code": "SYNTHETIC-UNKNOWN"}
@@ -94,7 +94,7 @@ def test_import_accepts_method_from_the_reports_approved_configuration(
             LabReportValue.field_key == "hba1c",
         )
     )
-    assert value.result_payload["method_code"] == "SYNTHETIC-HBA1C"
+    assert value.result_payload["method_code"] == "SYNTHETIC:HBA1C"
     assert value.evaluation_snapshot["clinical_configuration_version_id"] == config.id
 
 

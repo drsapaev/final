@@ -101331,7 +101331,7 @@
                 "type": "string",
                 "maxLength": 64,
                 "minLength": 1,
-                "pattern": "^[A-Za-z0-9_.%/^-]+$"
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$"
               },
               {
                 "type": "null"
@@ -103273,6 +103273,13 @@
               }
             ],
             "title": "Method Code"
+          },
+          "measurement_methods": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Measurement Methods"
           },
           "value_display": {
             "type": "string",

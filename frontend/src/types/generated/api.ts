@@ -33843,6 +33843,8 @@ export type components = {
             absence_reason?: string | null;
             /** Method Code */
             method_code?: string | null;
+            /** Measurement Methods */
+            measurement_methods?: string[];
             /**
              * Value Display
              * @default

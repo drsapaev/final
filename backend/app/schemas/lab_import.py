@@ -15,7 +15,7 @@ from pydantic import (
 from pydantic.json_schema import SkipJsonSchema
 from pydantic_core import PydanticKnownError
 
-from app.schemas.lab_reporting import LabInstrumentFlags, LabReportValueIn
+from app.schemas.lab_reporting import LabInstrumentFlags, LabMethodCode, LabReportValueIn
 
 Code = Annotated[
     str, Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_.%/^-]+$")
@@ -52,7 +52,7 @@ class LabImportRow(BaseModel):
     expected_updated_at: AwareDatetime | None = None
     observed_at: AwareDatetime | None = None
     replace_existing: bool = False
-    method_code: Code | None = None
+    method_code: LabMethodCode | None = None
     values: list[LabImportValue] = Field(min_length=1, max_length=100)
 
 

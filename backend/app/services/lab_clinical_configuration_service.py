@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.models.lab import LabClinicalConfigurationVersion
 from app.models.user import User
+from app.schemas.lab_reporting import LAB_METHOD_CODE_PATTERN
 from app.services.audit_service import log_audit_event
 
 CLINICAL_SECTIONS = (
@@ -23,7 +24,7 @@ CLINICAL_SECTIONS = (
     "qc_rules",
 )
 DISPOSITION_SECTIONS = ("reference_intervals", "critical_values", "qc_rules")
-CODE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
+CODE = re.compile(LAB_METHOD_CODE_PATTERN)
 SECRET_KEYS = {"password", "secret", "token", "credential", "authorization", "privatekey"}
 
 

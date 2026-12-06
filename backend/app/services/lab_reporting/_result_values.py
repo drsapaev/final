@@ -7,6 +7,7 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
+from app.schemas.lab_reporting import LAB_METHOD_CODE_PATTERN
 from app.services.lab_reporting._base import LabReportingDomainError
 
 COMPARATORS = {"<": "lt", "<=": "lte", "≤": "lte", ">": "gt", ">=": "gte", "≥": "gte"}
@@ -14,7 +15,7 @@ COMPARATOR_LABELS = {"lt": "<", "lte": "≤", "gt": ">", "gte": "≥"}
 NUMERIC_TEXT = re.compile(
     r"([<>]=?|[≤≥])?\s*([+-]?(?:[0-9]+(?:[.,][0-9]*)?|[.,][0-9]+)(?:[Ee][+-]?[0-9]{1,3})?)"
 )
-METHOD_CODE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
+METHOD_CODE = re.compile(LAB_METHOD_CODE_PATTERN)
 QUALITATIVE_ALIASES = {
     "negative": {
         "negative",
