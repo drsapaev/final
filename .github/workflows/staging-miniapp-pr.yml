@@ -1756,16 +1756,21 @@ jobs:
 
           async def run():
               if mode == "setup":
+                  print("menu-setup-stage: chat-input", flush=True)
                   chat_id = chat_id_from_stdin()
+                  print("menu-setup-stage: webhook-preflight", flush=True)
                   info = await bot.get_webhook_info()
                   if info.url or int(info.pending_update_count or 0) != 0:
                       raise SystemExit("staging bot webhook or pending queue is not empty")
+                  print("menu-setup-stage: bot-identity", flush=True)
                   me = await bot.get_me()
+                  print("menu-setup-stage: private-chat", flush=True)
                   chat = await bot.get_chat(chat_id)
                   chat_type = getattr(chat.type, "value", str(chat.type))
                   if (not me.username or me.username.lower() != "kosmed_staging_bot"
                           or int(chat.id) != chat_id or chat_type != "private"):
                       raise SystemExit("staging bot or private chat verification failed")
+                  print("menu-setup-stage: isolated-config", flush=True)
                   secret = secrets.token_urlsafe(32)
                   with SessionLocal() as db:
                       config = crud_telegram.get_telegram_config(db)
@@ -1780,6 +1785,7 @@ jobs:
                           crud_telegram.create_telegram_config(db, payload)
                       else:
                           crud_telegram.update_telegram_config(db, payload)
+                  print("menu-setup-stage: webhook-install", flush=True)
                   if not await bot.set_webhook(
                       webhook_url,
                       secret_token=secret,
@@ -1788,6 +1794,7 @@ jobs:
                       max_connections=1,
                   ):
                       raise SystemExit("Telegram did not confirm the task-owned webhook")
+                  print("menu-setup-stage: webhook-verify", flush=True)
                   info = await bot.get_webhook_info()
                   if info.url != webhook_url or int(info.pending_update_count or 0) != 0:
                       raise SystemExit("task-owned webhook failed post-install verification")
@@ -1958,7 +1965,8 @@ jobs:
             fi
             touch "$d/menu-webhook-owned"
             if ! printf '%s\n' "$STAGING_TELEGRAM_CHAT_ID" | \
-              "$d/compose" exec -T backend python -c "$(cat "$d/menu-webhook.py")" setup "$webhook_url" >/dev/null 2>&1; then
+              "$d/compose" exec -T backend python -c "$(cat "$d/menu-webhook.py")" setup "$webhook_url" >"$d/menu-setup.log" 2>/dev/null; then
+              grep -Ex 'menu-setup-stage: (chat-input|webhook-preflight|bot-identity|private-chat|isolated-config|webhook-install|webhook-verify)' "$d/menu-setup.log" | tail -n 1 || true
               echo '::error::Staging bot, private chat, webhook preflight or exact webhook setup failed; cleanup will preserve unrelated state.'
               exit 1
             fi
