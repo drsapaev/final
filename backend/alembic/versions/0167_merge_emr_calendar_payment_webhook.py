@@ -1,6 +1,6 @@
 """Merge the main EMR calendar and PR payment webhook migration branches."""
 
-revision = "0167_merge_emr_calendar_payment_webhook"
+revision = "0167_emr_payhook_merge"
 down_revision = (
     "0109_emr_calendar_merge",
     "0166_payment_webhook_evidence",
