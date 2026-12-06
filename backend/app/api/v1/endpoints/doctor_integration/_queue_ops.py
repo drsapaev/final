@@ -36,6 +36,7 @@ from app.models.enums import (
     can_transition_status,
     normalize_appointment_status,
 )
+from app.models.visit import Visit
 from app.schemas.doctor_queue import (
     DoctorQueueStartVisitResponse,
     DoctorQueueTodayResponse,
@@ -243,7 +244,9 @@ def get_doctor_queue_today(
                 ]
                 action_flags["can_complete"] = False
             if entry.queue_id not in active_queue_ids:
-                available_actions = [action for action in available_actions if action != "call"]
+                available_actions = [
+                    action for action in available_actions if action != "call"
+                ]
                 action_flags["can_call"] = False
             if next_call_entry_id is None and action_flags["can_call"]:
                 next_call_entry_id = entry.id
@@ -702,7 +705,9 @@ def call_patient(
                     # Resource-owned queues use the registry name and cabinet.
                     resource = daily_queue.queue_resource
                     doctor_name = (
-                        resource.display_name if resource is not None else "Ресурс очереди"
+                        resource.display_name
+                        if resource is not None
+                        else "Ресурс очереди"
                     )
                     cabinet = daily_queue.cabinet_number or (
                         resource.default_cabinet if resource is not None else None
@@ -894,7 +899,14 @@ def start_patient_visit(
         # неверное время приёма
         clinic_now = _clinic_now(db)
         visit.visit_time = clinic_now.strftime("%H:%M")
-        visit.notes = f"Прием начат в {clinic_now.strftime('%H:%M')}"
+        # DOCSTART-BE-002: preserve the whole narrative. The start time is
+        # always recorded in visit_time, including when the note is full.
+        start_stamp = f"Прием начат в {visit.visit_time}"
+        notes_with_stamp = (
+            f"{visit.notes}\n{start_stamp}" if visit.notes else start_stamp
+        )
+        if len(notes_with_stamp) <= Visit.__table__.c.notes.type.length:
+            visit.notes = notes_with_stamp
 
         visit.updated_at = changed_at
 
@@ -1219,7 +1231,8 @@ def complete_patient_visit(
                 db.query(Appointment)
                 .filter(
                     Appointment.patient_id == queue_entry.patient_id,
-                    Appointment.appointment_date == (resolved_visit.visit_date or date.today()),
+                    Appointment.appointment_date
+                    == (resolved_visit.visit_date or date.today()),
                     Appointment.doctor_id == resolved_visit.doctor_id,
                 )
                 .with_for_update(of=Appointment)
@@ -1243,7 +1256,10 @@ def complete_patient_visit(
                 )
                 if (
                     payment
-                    and ((payment.status and payment.status.lower() == "paid") or payment.paid_at)
+                    and (
+                        (payment.status and payment.status.lower() == "paid")
+                        or payment.paid_at
+                    )
                     and not appointment.payment_processed_at
                 ):
                     appointment.payment_processed_at = payment.paid_at or changed_at

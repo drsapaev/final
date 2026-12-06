@@ -281,6 +281,7 @@ def _prime_registrar_queue_read_cache(
             resource.queue_tag: resource.id for resource in active_resources
         },
         "visit_services": visit_services_by_id,
+        "visits": all_visits,
         "daily_queues": daily_queues_by_id,
         "daily_queue_ids_checked": queue_ids,
         "visit_queue_entries": visit_queue_entries,
@@ -672,7 +673,11 @@ def start_queue_visit(
         from app.models.visit import Visit
 
         queue_entry = (
-            db.query(OnlineQueueEntry).filter(OnlineQueueEntry.id == entry_id).first()
+            db.query(OnlineQueueEntry)
+            .filter(OnlineQueueEntry.id == entry_id)
+            .with_for_update(of=OnlineQueueEntry)
+            .populate_existing()
+            .first()
         )
         if not queue_entry:
             # This legacy queue route must not fall back to Visit or Appointment IDs:
@@ -767,6 +772,20 @@ def start_queue_visit(
                         status_code=status.HTTP_409_CONFLICT,
                         detail="Queue entry visit does not belong to the queue patient",
                     )
+
+            queue_status = str(queue_entry.status or "").strip().lower()
+            terminal_statuses = (
+                REGISTRAR_CANCEL_BLOCKED_STATUSES
+                | REGISTRAR_HIDDEN_QUEUE_STATUSES
+                | {"incomplete"}
+            )
+            if queue_status in terminal_statuses or (
+                linked_visit is None and queue_status not in REGISTRAR_START_STATUSES
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Queue entry cannot be started from the current status",
+                )
 
             changed_at = datetime.now(UTC)
             queue_entry.status = "in_progress"
@@ -1373,6 +1392,7 @@ def _serialize_queue_entry(
         "can_print_ticket": can_print_ticket,
         "can_complete": can_complete,
         "can_cancel": can_cancel,
+        "can_reschedule": "reschedule" in available_actions,
         "can_view_emr": can_view_emr,
         "can_schedule_next": can_schedule_next,
         "available_actions": available_actions,
