@@ -869,7 +869,7 @@ jobs:
               "$sha" "$main_sha" >> "$GITHUB_STEP_SUMMARY"
           elif [[ "$RUN_LAB_ARQ_ACCEPTANCE" == true ]]; then
             # One reviewed integration commit; it must also be the live PR head.
-            pinned_app=0e5e52c25f681df4d4637033e4271c1f8e356401
+            pinned_app=93435d0c9957698fddb045429595aa08fae34166
             review_base=2bfabb18efbae8f7e6daa54f883e13af510a28ed
             for revision in "$sha" "$WORKFLOW_SHA"; do
               if [[ ! "$revision" =~ ^[a-f0-9]{40}$ ]]; then
