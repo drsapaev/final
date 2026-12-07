@@ -869,8 +869,8 @@ jobs:
               "$sha" "$main_sha" >> "$GITHUB_STEP_SUMMARY"
           elif [[ "$RUN_LAB_ARQ_ACCEPTANCE" == true ]]; then
             # One reviewed integration commit; it must also be the live PR head.
-            pinned_app=5c0932cfc1ba6ebf9fb79630dbee6c7e3501fd4a
-            review_base=346ddfbfcd5fc2ae8baeeab027d01bad6bbfcaa2
+            pinned_app=0e5e52c25f681df4d4637033e4271c1f8e356401
+            review_base=2bfabb18efbae8f7e6daa54f883e13af510a28ed
             for revision in "$sha" "$WORKFLOW_SHA"; do
               if [[ ! "$revision" =~ ^[a-f0-9]{40}$ ]]; then
                 echo '::error::Full PR #4251 app and workflow commit SHAs are required.'
@@ -1043,6 +1043,8 @@ jobs:
             -f "$d/native.yml")
           if [[ "$RUN_MENU_ACCEPTANCE" == true ]]; then
             args+=(-f "$d/menu.yml")
+          elif [[ "$RUN_ARQ_ACCEPTANCE" == true ]]; then
+            args+=(-f "$d/lab-telegram.yml")
           fi
           exec docker compose "${args[@]}" "$@"
           SH
@@ -1321,17 +1323,87 @@ jobs:
           YAML
             chmod 600 "$d/menu.yml"
           fi
+          if [[ "$RUN_ARQ_ACCEPTANCE" == true ]]; then
+            upstream=$(getent ahostsv4 api.telegram.org | awk '$2 == "STREAM" && !seen++ {print $1}')
+            python3 -c 'import ipaddress, sys; assert ipaddress.IPv4Address(sys.argv[1]).is_global' "$upstream"
+            cat > "$d/lab-telegram-relay.py" <<'PY'
+          import selectors
+          import socket
+          import socketserver
+          import sys
+
+          bind, upstream = sys.argv[1:]
+
+          class Relay(socketserver.BaseRequestHandler):
+              def handle(self):
+                  try:
+                      with socket.create_connection((upstream, 443), timeout=8) as remote, selectors.DefaultSelector() as selector:
+                          self.request.settimeout(30)
+                          selector.register(self.request, selectors.EVENT_READ, remote)
+                          selector.register(remote, selectors.EVENT_READ, self.request)
+                          while events := selector.select(timeout=30):
+                              for key, _ in events:
+                                  data = key.fileobj.recv(65536)
+                                  if not data:
+                                      return
+                                  key.data.sendall(data)
+                  except OSError:
+                      return
+
+          class Server(socketserver.ThreadingTCPServer):
+              allow_reuse_address = True
+              daemon_threads = True
+
+          with Server((bind, 443), Relay) as server:
+              server.serve_forever()
+          PY
+            chmod 444 "$d/lab-telegram-relay.py"
+            cat > "$d/lab-telegram.yml" <<YAML
+          services:
+            backend:
+              networks:
+                default: {}
+                lab-egress: {}
+            telegram-relay:
+              image: $project-backend
+              build: !reset null
+              entrypoint: [python, /telegram-relay.py, 0.0.0.0, "$upstream"]
+              command: []
+              user: "65534:65534"
+              read_only: true
+              environment:
+                PYTHONDONTWRITEBYTECODE: "1"
+              volumes:
+                - $d/lab-telegram-relay.py:/telegram-relay.py:ro
+              cap_drop: [ALL]
+              security_opt: [no-new-privileges:true]
+              sysctls:
+                net.ipv4.ip_unprivileged_port_start: 443
+              networks:
+                lab-egress:
+                  aliases: [api.telegram.org]
+                ingress: {}
+          networks:
+            lab-egress:
+              internal: true
+          YAML
+            chmod 600 "$d/lab-telegram.yml"
+          fi
           touch "$d/ingress.conf"
           TELEGRAM_BOT_TOKEN=synthetic-marker "$d/compose" config --format json | python3 -c '
           import json, sys
           c = json.load(sys.stdin)
           s = c["services"]
           menu = sys.argv[1] == "true"
-          networks = {"default", "ingress", "menu-egress"} if menu else {"default", "ingress"}
+          relay = sys.argv[2] == "true"
+          assert not (menu and relay)
+          networks = {"default", "ingress", "menu-egress"} if menu else ({"default", "ingress", "lab-egress"} if relay else {"default", "ingress"})
           assert set(c["networks"]) == networks
           assert c["networks"]["default"]["internal"] is True
           if menu:
               assert c["networks"]["menu-egress"]["internal"] is True
+          if relay:
+              assert c["networks"]["lab-egress"]["internal"] is True
           assert not any(x.get("external") for x in c["networks"].values())
           assert all(not v.get("network_mode") and not v.get("privileged") for v in s.values())
           assert s["backend"]["environment"]["TELEGRAM_BOT_TOKEN"] == "synthetic-marker"
@@ -1345,7 +1417,7 @@ jobs:
           assert s["gateway"]["volumes"][0]["target"] == "/etc/nginx/conf.d/default.conf"
           for name in {"backend", "frontend", "redis", "postgres"}:
               assert not s[name].get("ports")
-              expected = {"default", "menu-egress"} if menu and name == "backend" else {"default"}
+              expected = ({"default", "menu-egress"} if menu else {"default", "lab-egress"} if relay else {"default"}) if name == "backend" else {"default"}
               assert set(s[name]["networks"]) == expected
               assert all(v["type"] == "volume" for v in s[name].get("volumes", []))
           if menu:
@@ -1369,10 +1441,23 @@ jobs:
               assert "TELEGRAM_BOT_TOKEN" not in proxy.get("environment", {})
               assert s["worker"]["environment"]["TELEGRAM_BOT_TOKEN"] == ""
               assert all("synthetic-marker" not in json.dumps(v) for k, v in s.items() if k != "backend")
-          else:
+          if relay:
+              relay = s["telegram-relay"]
+              assert set(s["backend"]["networks"]) == {"default", "lab-egress"}
+              assert not relay.get("ports") and not relay.get("privileged")
+              assert set(relay["networks"]) == {"lab-egress", "ingress"}
+              assert relay["networks"]["lab-egress"].get("aliases") == ["api.telegram.org"]
+              assert relay["read_only"] is True and relay["cap_drop"] == ["ALL"]
+              assert relay["security_opt"] == ["no-new-privileges:true"]
+              assert all(v["read_only"] is True for v in relay["volumes"])
+              assert "TELEGRAM_BOT_TOKEN" not in relay.get("environment", {})
+              assert s["worker"]["environment"]["TELEGRAM_BOT_TOKEN"] == ""
               assert all("synthetic-marker" not in json.dumps(v) for k, v in s.items() if k != "backend")
+          else:
+              if not menu:
+                  assert all("synthetic-marker" not in json.dumps(v) for k, v in s.items() if k != "backend")
           print("PASS: loopback gateway only; token remains backend-only.")
-          ' "$RUN_MENU_ACCEPTANCE"
+          ' "$RUN_MENU_ACCEPTANCE" "$RUN_ARQ_ACCEPTANCE"
           "$d/compose" pull postgres redis
           "$d/compose" build backend frontend
       - name: Start protected synthetic stack with token only in sealed backend
@@ -1471,6 +1556,24 @@ jobs:
                   if attempt == 7: raise
                   time.sleep(1)' >/dev/null 2>&1; then
               echo '::error::Protected backend Telegram TLS probe failed; runtime logs were not collected.'
+              emit_startup_failure telegram_tls
+              exit 1
+            fi
+          elif [[ "$RUN_ARQ_ACCEPTANCE" == true ]]; then
+            if ! "$d/compose" up -d --no-deps --no-build --pull never telegram-relay >/dev/null 2>&1; then
+              echo '::error::Protected laboratory Telegram relay failed to start; runtime logs were not collected.'
+              emit_startup_failure menu_services
+              exit 1
+            fi
+            if ! "$d/compose" exec -T backend python -c 'import ipaddress,socket,ssl,time; address=socket.gethostbyname("api.telegram.org"); assert ipaddress.ip_address(address).is_private; context=ssl.create_default_context();
+          for attempt in range(8):
+              try:
+                  with socket.create_connection(("api.telegram.org",443),timeout=5) as tcp:
+                      with context.wrap_socket(tcp,server_hostname="api.telegram.org"): break
+              except OSError:
+                  if attempt == 7: raise
+                  time.sleep(1)' >/dev/null 2>&1; then
+              echo '::error::Protected backend Telegram relay TLS probe failed; runtime logs were not collected.'
               emit_startup_failure telegram_tls
               exit 1
             fi
@@ -1599,6 +1702,8 @@ jobs:
           expected_services=$'backend\nfrontend\ngateway\npostgres\nredis'
           if [[ "$RUN_MENU_ACCEPTANCE" == true ]]; then
             expected_services=$'backend\nfrontend\ngateway\nmenu-webhook-proxy\npostgres\nredis\ntelegram-relay'
+          elif [[ "$RUN_ARQ_ACCEPTANCE" == true ]]; then
+            expected_services=$'backend\nfrontend\ngateway\npostgres\nredis\ntelegram-relay'
           fi
           test "$("$d/compose" ps --services --status running | sort)" = "$expected_services"
           printf 'Loopback Mini App ingress and CSRF: PASS at `%s`. This step checks loopback only.\n' "$sha" >> "$GITHUB_STEP_SUMMARY"
@@ -1607,7 +1712,6 @@ jobs:
         shell: bash
         env:
           STAGING_TELEGRAM_CHAT_ID: ${{ secrets.STAGING_TELEGRAM_CHAT_ID }}
-          STAGING_TELEGRAM_BOT_TOKEN: ${{ inputs.native-arq && secrets.STAGING_TELEGRAM_BOT_TOKEN || '' }}
         run: |
           set -euo pipefail
           d="$RUNNER_TEMP/miniapp-native-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
@@ -1616,37 +1720,45 @@ jobs:
             exit 1
           fi
           if [[ "$RUN_ARQ_ACCEPTANCE" == true ]]; then
-            python3 - <<'PY'
-          import http.client
-          import json
-          import os
-          from urllib.parse import urlencode
+            verify_bot=$(cat <<'PY'
+          import asyncio
+          import sys
 
-          try:
-              token = os.environ["STAGING_TELEGRAM_BOT_TOKEN"]
-              chat_id = int(os.environ["STAGING_TELEGRAM_CHAT_ID"])
-              assert token and 0 < chat_id < 2**52
-              for method, data in (("getMe", {}), ("getChat", {"chat_id": chat_id})):
-                  conn = http.client.HTTPSConnection("api.telegram.org", timeout=8)
-                  try:
-                      conn.request("POST", f"/bot{token}/{method}", urlencode(data),
-                                   {"Content-Type": "application/x-www-form-urlencoded"})
-                      response = conn.getresponse()
-                      assert response.status == 200
-                      payload = json.loads(response.read(65536))
-                      assert payload["ok"] is True
-                      result = payload["result"]
-                      if method == "getMe":
-                          assert result["is_bot"] is True and result["username"].lower() == "kosmed_staging_bot"
-                      else:
-                          assert result["type"] == "private" and result["id"] == chat_id
-                  finally:
-                      conn.close()
-          except Exception:
-              raise SystemExit("Protected staging bot or approved private chat verification failed.") from None
-          print("PASS: verified staging bot and private test chat; no message sent.")
+          from app.services.telegram.bot import telegram_bot
+
+          async def verify():
+              bot = telegram_bot.bot
+              if bot is None:
+                  raise SystemExit("staging Telegram backend is unavailable")
+              value = sys.stdin.readline().strip()
+              if not value.isdecimal() or not 0 < int(value) < 2**52:
+                  raise SystemExit("approved private staging chat is invalid")
+              try:
+                  chat_id = int(value)
+                  me = await bot.get_me()
+                  chat = await bot.get_chat(chat_id)
+                  webhook = await bot.get_webhook_info()
+                  chat_type = getattr(chat.type, "value", str(chat.type))
+                  if (not me.is_bot or not me.username or me.username.lower() != "kosmed_staging_bot"
+                          or int(chat.id) != chat_id or chat_type != "private"
+                          or webhook.url or int(webhook.pending_update_count or 0) != 0):
+                      raise SystemExit("staging bot or private chat verification failed")
+              except SystemExit:
+                  raise
+              except Exception:
+                  raise SystemExit("protected staging bot verification failed") from None
+              finally:
+                  await bot.session.close()
+
+          asyncio.run(verify())
+          print("PASS: verified the staging bot, empty webhook queue and approved private chat from the backend; no message sent.")
           PY
-            unset STAGING_TELEGRAM_BOT_TOKEN
+          )
+            if ! printf '%s\n' "$STAGING_TELEGRAM_CHAT_ID" | \
+              "$d/compose" exec -T backend python -c "$verify_bot" >/dev/null 2>&1; then
+              echo '::error::Protected staging bot or private chat verification failed in the backend.'
+              exit 1
+            fi
             if ! printf '%s\n' "$STAGING_TELEGRAM_CHAT_ID" | "$d/compose" exec -T backend \
               python -c "$(cat "$d/arq-check.py")" seed "$REVIEWED_SHA" >/dev/null 2>&1; then
               echo '::error::The reviewed synthetic reminder fixture could not be seeded.'
@@ -1701,7 +1813,7 @@ jobs:
         shell: bash
         env:
           TUNNEL_TOKEN: ${{ secrets.STAGING_MINIAPP_TUNNEL_TOKEN }}
-          STAGING_TELEGRAM_CHAT_ID: ${{ inputs.native-menu && secrets.STAGING_TELEGRAM_CHAT_ID || '' }}
+          STAGING_TELEGRAM_CHAT_ID: ${{ (inputs.native-menu || inputs.native-lab-arq) && secrets.STAGING_TELEGRAM_CHAT_ID || '' }}
         run: |
           set -euo pipefail
           umask 077
@@ -1729,6 +1841,167 @@ jobs:
             --output "$d/cloudflared"
           (cd "$d"; printf '%s  cloudflared\n' 1f99fb518b83dec2ba8d870a7cc991d82a77e6196295a3d2754ba17ab9f91872 | sha256sum --check -)
           chmod 700 "$d/cloudflared"
+
+          if [[ "$RUN_LAB_ARQ_ACCEPTANCE" == true ]]; then
+            if [[ ! "$STAGING_TELEGRAM_CHAT_ID" =~ ^[1-9][0-9]{0,15}$ ]]; then
+              echo '::error::A verified private STAGING_TELEGRAM_CHAT_ID is required in staging-integrations.'
+              exit 1
+            fi
+            cat > "$d/chat-menu.py" <<'PY'
+          import asyncio
+          import json
+          import sys
+
+          from aiogram.types import MenuButtonCommands, MenuButtonDefault, MenuButtonWebApp, WebAppInfo
+          from app.services.telegram.bot import telegram_bot
+
+          expected_url = "https://miniapp-staging.finalclinic.fyi/telegram/mini-app/patient?section=appointments"
+
+          def fail():
+              raise SystemExit("Staging Telegram menu operation failed.")
+
+          def as_dict(menu):
+              return menu.model_dump(mode="json", exclude_none=True, by_alias=True)
+
+          def previous_button(value):
+              if value == {"type": "default"}:
+                  return MenuButtonDefault()
+              if value == {"type": "commands"}:
+                  return MenuButtonCommands()
+              fail()
+
+          async def run():
+              bot = telegram_bot.bot
+              if bot is None:
+                  fail()
+              try:
+                  payload = json.load(sys.stdin)
+                  action = payload.get("action")
+                  raw_chat_id = payload.get("chat_id")
+                  if not isinstance(raw_chat_id, str) or not raw_chat_id.isdecimal():
+                      fail()
+                  chat_id = int(raw_chat_id)
+                  if not 0 < chat_id < 2**52:
+                      fail()
+                  me = await bot.get_me()
+                  chat = await bot.get_chat(chat_id)
+                  chat_type = getattr(chat.type, "value", str(chat.type))
+                  if (not me.is_bot or not me.username or me.username.lower() != "kosmed_staging_bot"
+                          or int(chat.id) != chat_id or chat_type != "private"):
+                      fail()
+
+                  default_menu = await bot.get_chat_menu_button()
+                  default_state = as_dict(default_menu)
+                  current_menu = await bot.get_chat_menu_button(chat_id=chat_id)
+                  current_state = as_dict(current_menu)
+                  if default_state not in ({"type": "default"}, {"type": "commands"}):
+                      fail()
+
+                  if action == "install":
+                      if payload.get("url") != expected_url:
+                          fail()
+                      if current_state not in ({"type": "default"}, default_state):
+                          fail()
+                      state = {"prior_default": default_state, "prior_chat": current_state}
+                      print(json.dumps(state, separators=(",", ":")), flush=True)
+                      button = MenuButtonWebApp(
+                          text="Открыть Mini App", web_app=WebAppInfo(url=expected_url)
+                      )
+                      await bot.set_chat_menu_button(chat_id=chat_id, menu_button=button)
+                      if as_dict(await bot.get_chat_menu_button(chat_id=chat_id)) != as_dict(button):
+                          fail()
+                      return
+
+                  if action == "restore":
+                      state = payload.get("state")
+                      if not isinstance(state, dict):
+                          fail()
+                      prior_default = state.get("prior_default")
+                      prior_chat = state.get("prior_chat")
+                      if (prior_default not in ({"type": "default"}, {"type": "commands"})
+                              or prior_chat not in ({"type": "default"}, prior_default)):
+                          fail()
+                      installed = {
+                          "type": "web_app",
+                          "text": "Открыть Mini App",
+                          "web_app": {"url": expected_url},
+                      }
+                      if current_state == installed:
+                          await bot.set_chat_menu_button(
+                              chat_id=chat_id, menu_button=previous_button(prior_chat)
+                          )
+                      elif current_state != prior_chat:
+                          fail()
+                      restored_default = as_dict(await bot.get_chat_menu_button())
+                      restored_chat = as_dict(await bot.get_chat_menu_button(chat_id=chat_id))
+                      if restored_default != prior_default or restored_chat != prior_chat:
+                          fail()
+                      return
+
+                  fail()
+              except SystemExit:
+                  raise
+              except Exception:
+                  fail()
+              finally:
+                  await bot.session.close()
+
+          asyncio.run(run())
+          PY
+            chmod 700 "$d/chat-menu.py"
+            menu_payload() {
+              MENU_ACTION="$1" STAGING_TELEGRAM_CHAT_ID="$STAGING_TELEGRAM_CHAT_ID" \
+                STAGING_MENU_URL="$origin$patient?section=appointments" \
+                STAGING_MENU_STATE="$d/menu-button-restore.json" python3 - <<'PY'
+          import json
+          import os
+
+          action = os.environ["MENU_ACTION"]
+          payload = {"action": action, "chat_id": os.environ["STAGING_TELEGRAM_CHAT_ID"]}
+          if action == "install":
+              payload["url"] = os.environ["STAGING_MENU_URL"]
+          elif action == "restore":
+              with open(os.environ["STAGING_MENU_STATE"], encoding="utf-8") as saved:
+                  payload["state"] = json.load(saved)
+          else:
+              raise SystemExit("unknown local menu action")
+          print(json.dumps(payload, separators=(",", ":")))
+          PY
+            }
+            install_chat_menu() {
+              local state="$d/menu-button-restore.json"
+              [[ ! -e "$state" ]] || { echo '::error::A Telegram menu restore record already exists.'; return 1; }
+              if ! menu_payload install | \
+                "$d/compose" exec -T backend python -c "$(cat "$d/chat-menu.py")" >"$state" 2>/dev/null; then
+                if [[ ! -s "$state" ]]; then rm -f -- "$state"; fi
+                echo '::error::Temporary Telegram Mini App button could not be installed in the isolated backend.'
+                return 1
+              fi
+              chmod 600 "$state"
+              python3 - "$state" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          state = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+          assert set(state) == {"prior_default", "prior_chat"}
+          assert state["prior_default"] in ({"type": "default"}, {"type": "commands"})
+          assert state["prior_chat"] in ({"type": "default"}, state["prior_default"])
+          PY
+              printf 'Temporary Telegram menu button installed in the backend for the verified private staging chat.\n' >> "$GITHUB_STEP_SUMMARY"
+            }
+            restore_chat_menu() {
+              local state="$d/menu-button-restore.json"
+              [[ -s "$state" ]] || return 0
+              if ! menu_payload restore | \
+                "$d/compose" exec -T backend python -c "$(cat "$d/chat-menu.py")" >/dev/null 2>&1; then
+                echo '::error::Temporary Telegram Mini App button could not be restored in the isolated backend.'
+                return 1
+              fi
+              rm -f -- "$state"
+              printf 'Temporary Telegram menu button restored and verified in the backend.\n' >> "$GITHUB_STEP_SUMMARY"
+            }
+          fi
 
           if [[ "$RUN_MENU_ACCEPTANCE" == true ]]; then
             cat > "$d/menu-webhook.py" <<'PY'
@@ -1964,6 +2237,9 @@ jobs:
           cleanup_connector() {
             local result=$? stopped=false
             trap - EXIT
+            if [[ "$RUN_LAB_ARQ_ACCEPTANCE" == true && -s "$d/menu-button-restore.json" ]]; then
+              if ! restore_chat_menu; then result=1; fi
+            fi
             cleanup_menu_webhook || result=1
             if [[ -n "$connector" ]]; then
               kill -TERM "$connector" 2>/dev/null || true
@@ -2085,7 +2361,12 @@ jobs:
               test "$(http_status "$staff_route")" = 404
               test "$(curl --noproxy '*' --silent --max-time 5 --proto '=https' -X POST --output /dev/null --write-out '%{http_code}' "$origin$staff_route")" = 404
             done
-            printf '### Native onboarding ready\n\nOpen the approved staging bot Mini App in Telegram. In Appointments submit the synthetic contact SYNTHETIC staging with phone +998000000000, tomorrow’s date and the default 09:30 time. Return to Cabinet after the request is linked. Window: 25 minutes.\n' >> "$GITHUB_STEP_SUMMARY"
+            if [[ "$RUN_LAB_ARQ_ACCEPTANCE" == true ]]; then
+              install_chat_menu
+              printf '### Native onboarding ready\n\nIn the verified private chat with `@kosmed_staging_bot`, tap **Открыть Mini App** beside the message field. The temporary chat-only button opens the exact staging Appointments screen inside Telegram; no setup message is sent. Submit the synthetic contact SYNTHETIC staging with phone +998000000000, tomorrow’s date and the default 09:30 time. Return to Cabinet after the request is linked. The temporary button is restored during cleanup. Window: 25 minutes.\n' >> "$GITHUB_STEP_SUMMARY"
+            else
+              printf '### Native onboarding ready\n\nOpen the approved staging bot Mini App in Telegram. In Appointments submit the synthetic contact SYNTHETIC staging with phone +998000000000, tomorrow’s date and the default 09:30 time. Return to Cabinet after the request is linked. Window: 25 minutes.\n' >> "$GITHUB_STEP_SUMMARY"
+            fi
             printf 'Native onboarding ready. Operator instructions are in the run summary.\n'
             deadline=$((SECONDS + 1500))
             for check in link ready; do
@@ -2153,6 +2434,44 @@ jobs:
           printf 'Native acceptance incomplete. Expected session evidence was missing at timeout.\n' >> "$GITHUB_STEP_SUMMARY"
           exit 1
 
+      - name: Retry temporary Telegram menu restoration
+        if: always() && inputs.native-lab-arq
+        shell: bash
+        env:
+          STAGING_TELEGRAM_CHAT_ID: ${{ secrets.STAGING_TELEGRAM_CHAT_ID }}
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/miniapp-native-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          state="$d/menu-button-restore.json"
+          if [[ ! -s "$state" ]]; then
+            rm -f -- "$state"
+            printf 'Temporary Telegram menu restoration: already complete or no menu change was made.\n' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [[ ! -x "$d/chat-menu.py" ]]; then
+            echo '::error::Telegram menu recovery helper is missing while restore state remains.'
+            exit 1
+          fi
+          payload="$(STAGING_MENU_STATE="$state" python3 - <<'PY'
+          import json
+          import os
+
+          payload = {
+              "action": "restore",
+              "chat_id": os.environ["STAGING_TELEGRAM_CHAT_ID"],
+              "state": json.load(open(os.environ["STAGING_MENU_STATE"], encoding="utf-8")),
+          }
+          print(json.dumps(payload, separators=(",", ":")))
+          PY
+          )"
+          if ! printf '%s\n' "$payload" | \
+            "$d/compose" exec -T backend python -c "$(cat "$d/chat-menu.py")" >/dev/null 2>&1; then
+            echo '::error::Temporary Telegram Mini App button recovery failed in the isolated backend.'
+            exit 1
+          fi
+          rm -f -- "$state"
+          printf 'Temporary Telegram menu recovery retry: PASS.\n' >> "$GITHUB_STEP_SUMMARY"
+
       - name: Process one versioned visit reminder through ARQ and Telegram
         if: env.RUN_ARQ_ACCEPTANCE == 'true'
         shell: bash
@@ -2169,7 +2488,7 @@ jobs:
 
           # The preceding step verified the public connector shut down. Stop
           # the local ingress too before granting the isolated worker egress.
-          "$d/compose" stop gateway >/dev/null
+          "$d/compose" stop gateway telegram-relay >/dev/null
           test "$("$d/compose" ps --services --status running | sort)" = $'backend\nfrontend\npostgres\nredis'
           test "$(docker image inspect --format '{{.Id}}' "$project-backend")" = \
             "$(docker inspect --format '{{.Image}}' "$("$d/compose" ps -q backend)")"
@@ -2245,14 +2564,21 @@ jobs:
           worker, relay = s["worker"], s["telegram-relay"]
           assert not any(n.get("external") for n in c["networks"].values())
           assert all(c["networks"][n]["internal"] is True for n in ("default", "reminder"))
+          if sys.argv[1] == "true":
+              assert c["networks"]["lab-egress"]["internal"] is True
           assert set(worker["networks"]) == {"default", "reminder"}
-          assert set(relay["networks"]) == {"reminder", "ingress"}
+          expected_relay_networks = {"reminder", "ingress"}
+          if sys.argv[1] == "true":
+              expected_relay_networks.add("lab-egress")
+          assert set(relay["networks"]) == expected_relay_networks
+          if sys.argv[1] == "true":
+              assert relay["networks"]["lab-egress"].get("aliases") == ["api.telegram.org"]
           assert all(not s[n].get("ports") and not s[n].get("privileged") for n in ("worker", "telegram-relay"))
           assert not worker.get("build") and not worker.get("volumes") and worker["dns"] == ["127.0.0.1"]
           assert relay["volumes"][0]["read_only"] is True
           assert worker["environment"]["TELEGRAM_BOT_TOKEN"] == "arq-synthetic-marker"
           assert all("arq-synthetic-marker" not in json.dumps(v) for k, v in s.items() if k != "worker")
-          '
+          ' "$RUN_ARQ_ACCEPTANCE"
 
           "$d/compose" -f "$d/arq.yml" up -d --no-deps --no-build --pull never telegram-relay
           run_worker=("$d/compose" -f "$d/arq.yml" run --rm --no-deps --pull never -T --entrypoint python worker)
