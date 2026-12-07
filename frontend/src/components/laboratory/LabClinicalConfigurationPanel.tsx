@@ -371,4 +371,3 @@ const LabClinicalConfigurationPanel = ({ onClose }: { onClose: () => void }) => 
 };
 
 export default LabClinicalConfigurationPanel;
-
