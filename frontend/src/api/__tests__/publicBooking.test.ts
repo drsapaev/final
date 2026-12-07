@@ -60,10 +60,11 @@ describe('publicBooking API adapter', () => {
       expected_settings_version: 3,
     };
 
-    await createPatientPublicBookingRequest(body, 'key-once');
+    await createPatientPublicBookingRequest(body, 'key-once', 7);
 
     expect(mockedApi.post).toHaveBeenCalledWith('/patients/booking-requests', body, {
       headers: { 'Idempotency-Key': 'key-once' },
+      expectedAuthSessionGeneration: 7,
     });
     expect(body).not.toHaveProperty('patient_id');
   });
@@ -85,11 +86,12 @@ describe('publicBooking API adapter', () => {
       expected_settings_version: 3,
     };
 
-    await expect(createPatientConfirmedPublicBookingAppointment(body, 'confirmed-key'))
+    await expect(createPatientConfirmedPublicBookingAppointment(body, 'confirmed-key', 7))
       .resolves.toEqual(result);
 
     expect(mockedApi.post).toHaveBeenCalledWith('/patients/public-booking/appointments', body, {
       headers: { 'Idempotency-Key': 'confirmed-key' },
+      expectedAuthSessionGeneration: 7,
     });
     expect(body).not.toHaveProperty('patient_id');
   });
@@ -126,12 +128,12 @@ describe('publicBooking API adapter', () => {
       expected_settings_version: 7,
     };
 
-    await resubmitPatientPublicBookingRequest('request/1', body, 'resubmit-key');
+    await resubmitPatientPublicBookingRequest('request/1', body, 'resubmit-key', 7);
 
     expect(mockedApi.post).toHaveBeenCalledWith(
       '/patients/booking-requests/request%2F1/resubmit',
       body,
-      { headers: { 'Idempotency-Key': 'resubmit-key' } },
+      { headers: { 'Idempotency-Key': 'resubmit-key' }, expectedAuthSessionGeneration: 7 },
     );
   });
 
@@ -188,6 +190,10 @@ describe('publicBooking API adapter', () => {
       response: { status: 409, data: { detail: { code: 'booking_time_unavailable' } } },
     };
     const ambiguous = { isAxiosError: true, request: {} };
+    const reconciliation = {
+      isAxiosError: true,
+      response: { status: 409, data: { code: 'idempotency_reconciliation_required' } },
+    };
     const rejected = {
       isAxiosError: true,
       response: { status: 422, data: { detail: { code: 'booking_time_unavailable' } } },
@@ -195,6 +201,7 @@ describe('publicBooking API adapter', () => {
 
     expect(getPublicBookingErrorCode(conflict)).toBe('booking_time_unavailable');
     expect(isUnknownPublicBookingOutcome(ambiguous)).toBe(true);
+    expect(isUnknownPublicBookingOutcome(reconciliation)).toBe(true);
     expect(isUnknownPublicBookingOutcome(rejected)).toBe(false);
     expect(getPublicBookingPath('ru')).toBe('/ru/booking');
     expect(getPublicBookingPath('uz-Latn')).toBe('/booking');

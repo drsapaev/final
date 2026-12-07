@@ -1,9 +1,9 @@
-const TELEGRAM_WEB_APP_SDK_URL = 'https://telegram.org/js/telegram-web-app.js?62';
+const TELEGRAM_WEB_APP_SDK_URL = 'https://telegram.org/js/telegram-web-app.js?65';
 const TELEGRAM_WEB_APP_SDK_TIMEOUT_MS = 10_000;
 
 let pendingLoad: Promise<boolean> | null = null;
 
-/** Load only from a Mini App entrypoint; SDK availability is not authentication. */
+/** Bootstrap the SDK only when the Mini App needs it; identity is verified by the server. */
 export function loadTelegramWebApp(): Promise<boolean> {
   if (typeof window === 'undefined' || typeof document === 'undefined') {
     return Promise.resolve(false);
@@ -18,7 +18,6 @@ export function loadTelegramWebApp(): Promise<boolean> {
   pendingLoad = new Promise<boolean>((resolve) => {
     const script = document.createElement('script');
     script.crossOrigin = 'anonymous';
-    script.src = TELEGRAM_WEB_APP_SDK_URL;
     script.async = true;
     script.referrerPolicy = 'no-referrer';
     script.dataset.telegramWebAppSdk = 'true';
@@ -38,6 +37,7 @@ export function loadTelegramWebApp(): Promise<boolean> {
     script.addEventListener('load', onLoad);
     script.addEventListener('error', onError);
     try {
+      script.src = TELEGRAM_WEB_APP_SDK_URL;
       document.head.appendChild(script);
     } catch {
       finish(false);

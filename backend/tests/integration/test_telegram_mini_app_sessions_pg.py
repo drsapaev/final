@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 
 from alembic import command
 from alembic.config import Config
+from alembic.script import ScriptDirectory
 from app.models.patient import Patient
 from app.models.telegram_config import TelegramUser
 from app.models.telegram_mini_app_session import TelegramMiniAppSession
@@ -162,9 +163,11 @@ def test_migrated_table_matches_model_and_enables_rls(pg_engine):
             ).scalar_one()
             is True
         )
-        assert conn.execute(
-            text("SELECT version_num FROM alembic_version")
-        ).scalar_one() == ("0103_telegram_mini_app_sessions")
+        migrations = ScriptDirectory.from_config(Config(str(BACKEND / "alembic.ini")))
+        assert (
+            conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
+            == migrations.get_current_head()
+        )
 
 
 @pytest.mark.parametrize(

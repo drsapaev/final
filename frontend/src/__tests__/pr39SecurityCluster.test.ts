@@ -16,6 +16,7 @@ const ROOT = path.resolve(process.cwd());
 const CLIENT_JS = path.join(ROOT, 'src/api/client.ts');
 const TOKEN_MANAGER = path.join(ROOT, 'src/utils/tokenManager.ts');
 const NGINX_PROD = path.join(ROOT, 'docker/nginx.conf');
+const NGINX_STAGING = path.join(ROOT, 'docker/nginx.staging.conf');
 
 // ---------- 1. Medium-11: CSRF bootstrap enabled by default ----------
 
@@ -85,6 +86,23 @@ describe('P0-6: CSP script-src without unsafe-inline', () => {
     // (style-src 'unsafe-inline' is acceptable for Tailwind, but script-src is XSS-critical)
     expect(scriptSrc).not.toMatch(/'unsafe-inline'/);
   });
+
+  it.each([NGINX_PROD, NGINX_STAGING])('limits the Telegram SDK source to the Mini App in %s', (file) => {
+    const src = fs.readFileSync(file, 'utf-8');
+    const map = src.match(/map \$request_uri \$telegram_sdk_source \{\s*default "";\s*~(\S+) (\S+);\s*\}/);
+    expect(map).not.toBeNull();
+    if (!map) return;
+
+    const route = new RegExp(map[1]);
+    expect(map[2]).toBe('https://telegram.org/js/telegram-web-app.js');
+    expect(route.test('/telegram/mini-app/patient')).toBe(true);
+    expect(route.test('/telegram/mini-app/patient?section=cabinet')).toBe(true);
+    for (const url of ['/ru/doctors', '/login', '/index.html', '/telegram/mini-app/patient-extra']) {
+      expect(route.test(url)).toBe(false);
+    }
+    expect(src).toContain('script-src \'self\' $telegram_sdk_source;');
+    expect(src).toContain('Cross-Origin-Embedder-Policy "require-corp"');
+  });
 });
 
 const SDK_SOURCE = 'https://telegram.org/js/telegram-web-app.js';
@@ -95,7 +113,7 @@ const NGINX_CONFIGS = [
 
 describe.each(NGINX_CONFIGS)('%s Mini App SDK CSP boundary', (_name, configPath) => {
   const src = fs.readFileSync(configPath, 'utf-8');
-  const map = src.match(/map\s+\$request_uri\s+\$telegram_web_app_sdk_source\s*\{([^}]+)\}/);
+  const map = src.match(/map\s+\$request_uri\s+\$telegram_sdk_source\s*\{([^}]+)\}/);
   const scriptSrc = src.match(/Content-Security-Policy\s+"[^"]*script-src\s+([^;]+)/)?.[1].trim();
   const rules = [...(map?.[1] || '').matchAll(/^\s*~(\S+)\s+(\S+);/gm)];
   const sdkSourceFor = (requestUri: string) =>
@@ -106,13 +124,13 @@ describe.each(NGINX_CONFIGS)('%s Mini App SDK CSP boundary', (_name, configPath)
     expect(map?.[1]).toMatch(/\bdefault\s+""\s*;/);
     expect(rules).toHaveLength(1);
     expect(rules[0][2]).toBe(SDK_SOURCE);
-    expect(scriptSrc?.split(/\s+/)).toEqual(['\'self\'', '$telegram_web_app_sdk_source']);
+    expect(scriptSrc?.split(/\s+/)).toEqual(['\'self\'', '$telegram_sdk_source']);
     expect(src).toContain('add_header Cross-Origin-Embedder-Policy "require-corp" always;');
     expect(src).toContain('add_header Cross-Origin-Opener-Policy "same-origin" always;');
     expect(src).toContain('add_header Cross-Origin-Resource-Policy "same-origin" always;');
     // The map must be in conf.d's HTTP context and must survive try_files.
     expect(src.indexOf(map?.[0] || '')).toBeLessThan(src.search(/^\s*server\s*\{/m));
-    expect(src).not.toMatch(/map\s+\$uri\s+\$telegram_web_app_sdk_source/);
+    expect(src).not.toMatch(/map\s+\$uri\s+\$telegram_sdk_source/);
     expect(src).toContain('try_files $uri $uri/ /index.html;');
   });
 

@@ -1,3 +1,4 @@
+import { useWizardEditBirthDate } from './useWizardEditBirthDate';
 import { useTranslation } from '../../i18n/useTranslation';
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import {
@@ -39,6 +40,7 @@ import { useQueueApi } from '../../hooks/useQueueApi';
 import { usePatientsApi } from '../../hooks/usePatientsApi';
 import { api } from '../../api/client';
 import { fetchRegistrarDoctors, fetchRegistrarServices } from '../../api/registrar';
+import { getSavedRegistrarBenefitCart, type SavedRegistrarBenefitCart } from '../../api/registrarBenefits';
 // UX Audit Stage 3 (Wizard issue 5.1):
 // Все 13 raw fetch() к /patients/* и /registrar/cart заменены на
 // централизованный patients API client. Это убирает дублирование
@@ -55,57 +57,17 @@ import './AppointmentWizardV2.css';
 // PatientStepV2 и CartStepV2 вынесены в отдельные файлы для уменьшения размера.
 import PatientStepV2 from './PatientStepV2';
 import CartStepV2 from './CartStepV2';
+import RegistrarBenefitReview from './RegistrarBenefitReview';
 import type { CartService } from './CartStepV2';
 // PR-45 / High-15: extracted sub-components to reduce god component size
 import EditModeBanner from './EditModeBanner';
 import StepProgressIndicator from './StepProgressIndicator';
+import type { CartItem, DoctorData, PatientRecord, RepeatCandidate, VisitGroup, VisitServiceItem } from './wizardTypes';
 import { getErrorMessage } from '../../utils/type-guards';
 
 // ============================================================================
 // Type definitions (TypeScript strict-mode migration)
 // ============================================================================
-
-interface CartItem {
-  id?: string | number;
-  service_id?: string | number;
-  service_name?: string;
-  service_price?: number;
-  doctor_id?: string | number | null;
-  doctor_name?: string;
-  notes?: string;
-  _temp_name?: string;
-  _temp_price?: number;
-  quantity?: number;
-  visit_date?: string;
-  visit_time?: string | null;
-  original_queue_id?: string | number;
-  service_code?: string;
-  name?: string;
-  _source?: string;
-  code?: string;
-  [k: string]: unknown;
-}
-
-interface PatientRecord {
-  id?: string | number;
-  phone?: string;
-  fio?: string;
-  last_name?: string;
-  first_name?: string;
-  middle_name?: string;
-  gender?: string;
-  birth_date?: string;
-  [k: string]: unknown;
-}
-
-interface DoctorData {
-  id?: string | number;
-  name?: string;
-  full_name?: string;
-  specialty?: string;
-  department?: string;
-  [k: string]: unknown;
-}
 
 interface WizardProps {
   isOpen?: boolean;
@@ -118,6 +80,12 @@ interface WizardProps {
   initialData?: Record<string, unknown> | null;
 }
 
+interface PendingBenefitReview {
+  cart: SavedRegistrarBenefitCart;
+  patientId: number;
+  result: Record<string, unknown>;
+}
+
 interface WizardAction {
   label?: string;
   variant?: string;
@@ -126,35 +94,6 @@ interface WizardAction {
   loading?: boolean;
   icon?: React.ReactNode;
   [k: string]: unknown;
-}
-
-interface VisitServiceItem {
-  service_id?: string | number;
-  service_name?: string;
-  service_price?: number;
-  quantity?: number | string;
-  original_queue_id?: string | number;
-  service_code?: string;
-  name?: string;
-  _source?: string;
-  [k: string]: unknown;
-}
-
-interface VisitGroup {
-  doctor_id?: string | number | null;
-  services: VisitServiceItem[];
-  visit_date?: string;
-  visit_time?: string | null;
-  department?: string;
-  notes?: string | null;
-  [k: string]: unknown;
-}
-
-interface RepeatCandidate {
-  candidate_key: string;
-  doctor_id?: string | number;
-  service_id?: string | number;
-  visit_date: string;
 }
 
 // UX Audit Stage 3 (Wizard issue 5.1):
@@ -190,7 +129,6 @@ import {
   genderToPatientSexForApi,
   // Fix E: календарная валидация даты рождения (31.02, високосные, будущие)
   getBirthDateValidationError,
-  formatBirthDateInput,
   convertDateToISO,
   convertDateFromISO,
   // Fix A: наследованные поля выбранной карточки не протекают в нового пациента
@@ -283,6 +221,8 @@ const AppointmentWizardV2 = ({
 
   // Состояние мастера
   const [currentStep, setCurrentStep] = useState(STEP_PATIENT);
+  const [benefitReview, setBenefitReview] = useState<PendingBenefitReview | null>(null);
+  const pendingBenefitReviewRef = useRef<PendingBenefitReview | null>(null);
 
   // Данные мастера
   const [wizardData, setWizardData] = useState<{
@@ -356,7 +296,9 @@ const AppointmentWizardV2 = ({
   const [doctorsRequestStatus, setDoctorsRequestStatus] = useState<DoctorsRequestStatus>('idle');
   const [filteredServices, setFilteredServices] = useState<ServiceData[]>([]);
   const [showAllServices, setShowAllServices] = useState(false);
-  const [formattedBirthDate, setFormattedBirthDate] = useState('');
+  const initialContentRef = useRef<string>('');
+  const { formattedBirthDate, setFormattedBirthDate, birthDateEditedRef, handleBirthDateChange: updateBirthDate } =
+    useWizardEditBirthDate({ isOpen: Boolean(isOpen), editMode: Boolean(editMode), initialData, getPatient, initialContentRef, setWizardData });
   const [repeatEligibilityByItemId, setRepeatEligibilityByItemId] = useState({} as Record<string, unknown>);
   const [isRepeatEligibilityLoading, setIsRepeatEligibilityLoading] = useState(false);
 
@@ -365,6 +307,7 @@ const AppointmentWizardV2 = ({
   // Эффект для инициализации данных при открытии
   useEffect(() => {
     if (isOpen) {
+      birthDateEditedRef.current = false;
 
       // ✅ ИСПРАВЛЕНО: Строгая проверка editMode перед загрузкой данных
       if (editMode === true && initialData !== null && initialData !== undefined) {
@@ -374,10 +317,8 @@ const AppointmentWizardV2 = ({
         // Парсим услуги из initialData (предполагаем, что они приходят в определенном формате)
         // В реальном приложении может потребоваться маппинг
 
-        // ✅ ИСПРАВЛЕНО: Правильная инициализация даты рождения
-        const birthDateRaw = initialData.patient_birth_date || (
-        initialData.patient_birth_year ? `${initialData.patient_birth_year}-01-01` : '');
-        const birthDate = String(birthDateRaw ?? '');
+        // A worklist birth year is not a date of birth.
+        const birthDate = String(initialData.patient_birth_date ?? '');
         const initialDataPatient = (initialData.patient as { fio?: string; phone?: string; address?: string } | null | undefined) ?? {};
         const initialCartItems = (() => {
           const items = normalizeServicesFromInitialData(initialData, []);
@@ -441,9 +382,7 @@ const AppointmentWizardV2 = ({
         });
 
         // ✅ ИСПРАВЛЕНО: Синхронизация formattedBirthDate
-        if (birthDate) {
-          setFormattedBirthDate(convertDateFromISO(birthDate));
-        }
+        setFormattedBirthDate(birthDate ? convertDateFromISO(birthDate) : '');
 
       } else {
         setActiveServiceCategory(activeTabToWizardCategory(activeTab));
@@ -515,6 +454,8 @@ const AppointmentWizardV2 = ({
   // ✅ ИСПРАВЛЕНО: Сброс состояния мастера при закрытии
   useEffect(() => {
     if (!isOpen) {
+      pendingBenefitReviewRef.current = null;
+      setBenefitReview(null);
       // Сбрасываем состояние при закрытии
       setWizardData({
         patient: { id: null, fio: '', birth_date: '', phone: '', address: '', gender: '' },
@@ -601,7 +542,6 @@ const AppointmentWizardV2 = ({
   // Fix F (Codex R1 PR 3097): снимок исходного содержимого мастера на момент
   // открытия (edit-mode данные или пустая форма). Служит базой для diff'а
   // «есть ли реально несохранённые правки» при закрытии.
-  const initialContentRef = useRef<string>('');
 
   // Общее количество шагов
   const totalSteps = TOTAL_STEPS;
@@ -893,17 +833,7 @@ const AppointmentWizardV2 = ({
     setErrors((prev) => ({ ...prev, fio: null }));
   };
 
-  const handleBirthDateChange = (value: string) => {
-    const formatted = formatBirthDateInput(value);
-    setFormattedBirthDate(formatted);
-
-    // Конвертируем в ISO формат для сохранения
-    const isoDate = convertDateToISO(formatted);
-    setWizardData((prev) => ({
-      ...prev,
-      patient: { ...prev.patient, birth_date: isoDate }
-    }));
-  };
+  const handleBirthDateChange = (value: string) => { updateBirthDate(value); };
 
   // ===================== ЗАГРУЗКА ДАННЫХ =====================
 
@@ -1502,8 +1432,6 @@ const AppointmentWizardV2 = ({
       if (service) {
         if (wizardData.cart.discount_mode === 'repeat' && service.is_consultation) {
           itemPrice = 0; // Повторная консультация бесплатна
-        } else if (wizardData.cart.discount_mode === 'benefit' && service.is_consultation) {
-          itemPrice = 0; // Льготная консультация бесплатна
         } else if (wizardData.cart.all_free) {
           itemPrice = 0; // Всё бесплатно
         }
@@ -1671,7 +1599,7 @@ const AppointmentWizardV2 = ({
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (!isOpen) return;
+      if (!isOpen || pendingBenefitReviewRef.current) return;
       // Codex R3 PR 3097 (P2): при открытом диалоге подтверждения шорткаты
       // принадлежат ему (иначе Enter продвигал мастер под диалогом, а второй
       // confirm() заменял ожидающий).
@@ -1726,7 +1654,24 @@ const AppointmentWizardV2 = ({
 
   // ===================== ЗАВЕРШЕНИЕ =====================
 
-  const handleComplete = async () => {
+  const selectedPatientId = Number(wizardData.patient.id);
+  const canStartBenefitReview = hasRole(['Admin']) && !editMode && currentStep === totalSteps &&
+    Number.isInteger(selectedPatientId) && selectedPatientId > 0 &&
+    wizardData.cart.discount_mode === 'none' && !wizardData.cart.all_free &&
+    cartQuoteStatus === 'ready' && Number(cartQuote?.total_amount) > 0;
+
+  const finishBenefitReview = useCallback((verifiedTotal: string | null) => {
+    const saved = pendingBenefitReviewRef.current;
+    if (!saved) return;
+    pendingBenefitReviewRef.current = null;
+    onComplete?.(verifiedTotal === null
+      ? { ...saved.result, payment_dialog_deferred: true }
+      : { ...saved.result, total_amount: verifiedTotal });
+    onClose?.();
+  }, [onComplete, onClose]);
+
+  const handleComplete = async (reviewBenefit = false) => {
+    if (benefitReview || pendingBenefitReviewRef.current || (reviewBenefit && !canStartBenefitReview)) return;
     // Fix C: реентерабельный лок — повторный вызов во время обработки
     // (двойной Enter, Enter + Ctrl+Enter, клик + Enter) игнорируется.
     if (submitLockRef.current) {
@@ -1735,12 +1680,12 @@ const AppointmentWizardV2 = ({
     }
     submitLockRef.current = true;
     try {
-      await runHandleComplete();
+      await runHandleComplete(reviewBenefit);
     } finally {
       submitLockRef.current = false;
     }
   };
-  const runHandleComplete = async () => {
+  const runHandleComplete = async (reviewBenefit: boolean) => {
     if (!validateStep(currentStep)) return;
 
     // P-022 fix: previously used toast.warning/toast.info as blocking validation
@@ -1841,6 +1786,7 @@ const AppointmentWizardV2 = ({
       doctorCount > 1 ? t('misc.aw_summary_doctors_count', { count: doctorCount }) : null,
       totalAmount !== 0 ? t('misc.aw_summary_total', { amount: formatQuoteAmount(totalAmount) }) : t('misc.aw_summary_free'),
       cartQuote.approval_status === 'pending' ? t('misc.aw_quote_pending_approval') : null,
+      reviewBenefit ? t('misc.aw_benefit_save_first') : null,
     ].filter(Boolean);
 
     // UX Audit Registrar #2: window.confirm() → useConfirm hook.
@@ -2181,7 +2127,11 @@ const AppointmentWizardV2 = ({
       }
 
       const initialPatientSex = genderToPatientSexForApi(resolvePatientGenderValue(initialData));
-      if (editMode && patientId && selectedPatientSex && selectedPatientSex !== initialPatientSex) {
+      const hasEditDeltaRemoval = editMode && !fullUpdateQuoteRoute &&
+        detectRemovedServicesWithinRetainedEntries(editOriginalServiceIdentity, wizardData.cart.items).length > 0;
+      // For a partial removal, edit-delta alone persists demographic edits so
+      // a rejected service change cannot partially save the patient's data.
+      if (editMode && !hasEditDeltaRemoval && patientId && selectedPatientSex && selectedPatientSex !== initialPatientSex) {
         // UX Audit Stage 3 (Wizard issue 5.1): Заменён raw fetch() PUT на updatePatient() из api/patients.
         try {
           await updatePatient(patientId, { sex: selectedPatientSex });
@@ -2220,11 +2170,9 @@ const AppointmentWizardV2 = ({
       const originalQueueIds = editOriginalIdentity.queueIds; // ✅ available throughout handleComplete
       const entryUpdatedAtMap = editOriginalIdentity.entryUpdatedAtMap;
 
-      // REG-FE-084 (follow-up audit 2026-11-02): удаление ОДНОЙ услуги из
-      // СОХРАНЯЕМОЙ записи не поддерживается backend edit-контрактом (нет
-      // per-service remove-команды) — прежний путь молча терял правку и
-      // рапортовал успех. Громкий отказ ДО сабмита; детектор — wizardUtils.
-      if (editMode) {
+      // Legacy full-update and non-queue paths still do not support a
+      // partial removal. Edit-delta prices and saves the explicit zero target.
+      if (editMode && (fullUpdateQuoteRoute || !hasQueueEntries)) {
         const removed = detectRemovedServicesWithinRetainedEntries(
           editOriginalIdentity, wizardData.cart.items);
         if (removed.length > 0) {
@@ -2262,9 +2210,9 @@ const AppointmentWizardV2 = ({
             const patientData: Record<string, unknown> = {
               patient_name: wizardData.patient.fio || wizardData.patient.name,
               phone: normalizedPhone,
-              birth_year: wizardData.patient.birth_date ?
-              parseInt(wizardData.patient.birth_date.split('-')[0]) :
-              null,
+              ...(birthDateEditedRef.current && wizardData.patient.birth_date
+                ? { birth_date: wizardData.patient.birth_date }
+                : {}),
               address: wizardData.patient.address || null
             };
 
@@ -2429,7 +2377,7 @@ const AppointmentWizardV2 = ({
           const patientDataForEditDelta: Record<string, unknown> = {
             full_name: wizardData.patient.fio || wizardData.patient.name,
             phone: normalizedPhone,
-            birth_date: wizardData.patient.birth_date || wizardData.patient.birthDate || null,
+            birth_date: birthDateEditedRef.current ? wizardData.patient.birth_date || undefined : undefined,
             sex: selectedPatientSex,
             address: wizardData.patient.address || null
           };
@@ -2650,9 +2598,9 @@ const AppointmentWizardV2 = ({
         const patientUpdateData: Record<string, unknown> = {
           full_name: wizardData.patient.fio || wizardData.patient.name,
           phone: normalizedPhone,
-          birth_date: wizardData.patient.birth_date || wizardData.patient.birthDate,
+          birth_date: birthDateEditedRef.current ? wizardData.patient.birth_date || undefined : undefined,
           sex: selectedPatientSex,
-          address: wizardData.patient.address
+          address: wizardData.patient.address || (initialData?.address ? '' : undefined)
         };
 
         // Удаляем undefined значения
@@ -2828,9 +2776,6 @@ const AppointmentWizardV2 = ({
 
       logger.log('✅ Запись создана успешно на backend:', result);
 
-      // Всегда завершаем после создания корзины (без онлайн оплаты в UI)
-      // (QW-08: removed dead if(!editMode){localStorage.removeItem(...)} block)
-
       // Обработка удалённых записей очереди (cart path)
       // REG-FE-085: нормализованная идентичность записи (см. getRemovedQueueEntryIds)
       // вместо сырого Set<string|number> сравнения.
@@ -2846,6 +2791,21 @@ const AppointmentWizardV2 = ({
       if (removedQueueIds.length > 0) {
         logger.log(`🗑️ Найдены удаленные записи очереди (Cart Path): ${removedQueueIds.join(', ')}`);
         await cancelRemovedQueueEntries(Array.from(originalQueueIds), wizardData.cart.items, 'cart-update');
+      }
+
+      if (reviewBenefit) {
+        const currency = 'currency' in cartQuote ? cartQuote.currency : null;
+        const savedCart = getSavedRegistrarBenefitCart(result, currency);
+        if (savedCart && Number(patientId) === selectedPatientId) {
+          const saved = { cart: savedCart, patientId: selectedPatientId, result };
+          pendingBenefitReviewRef.current = saved;
+          setBenefitReview(saved);
+          return;
+        }
+        toast.warning(t('misc.aw_benefit_saved_receipt_error'));
+        onComplete?.({ ...result, payment_dialog_deferred: true });
+        onClose?.();
+        return;
       }
 
       toast.success(editMode ? t('misc.aw_record_updated_bang') : t('misc.aw_record_created_success'));
@@ -2900,9 +2860,15 @@ const AppointmentWizardV2 = ({
     icon: <ArrowLeft size={16} />,
     disabled: isProcessing
   } : null,
+  canStartBenefitReview ? {
+    label: t('misc.aw_benefit_create_action'),
+    onClick: () => { void handleComplete(true); },
+    variant: 'secondary',
+    disabled: isProcessing,
+  } : null,
   {
     label: currentStep === totalSteps ? t('misc.aw_finish') : t('misc.aw_next'),
-    onClick: currentStep === totalSteps ? handleComplete : nextStep,
+    onClick: currentStep === totalSteps ? () => { void handleComplete(); } : nextStep,
     variant: 'primary',
     icon: currentStep === totalSteps ? <Check size={16} /> : <ArrowRight size={16} />,
     disabled: isProcessing,
@@ -3038,9 +3004,9 @@ const AppointmentWizardV2 = ({
 
   // Улучшенный заголовок для Шага 2
   const Step2Header =
-  <div style={wizardHeaderShellStyle}>
+  <div className="wizard-service-header" style={wizardHeaderShellStyle}>
       {/* 1. Поиск (Слева) */}
-      <div style={{ flex: '0 0 300px', minWidth: 0 }}>
+      <div className="wizard-service-search">
         <Input
         placeholder={t('misc.aw_search_service_placeholder')}
         value={serviceSearchQuery}
@@ -3055,18 +3021,12 @@ const AppointmentWizardV2 = ({
       </div>
 
       {/* 2. Категории (Центр) */}
-      <div style={{
-      flex: 1,
-      display: 'flex',
-      justifyContent: 'center',
-      gap: 'var(--mac-spacing-2)',
-      padding: '0 8px',
-      flexWrap: 'wrap'
-    }}>
+      <div className="wizard-service-categories">
         {categories.map((cat) =>
       <button
         key={cat.id}
         type="button"
+        aria-pressed={activeServiceCategory === cat.id}
         onClick={() => setActiveServiceCategory(cat.id)}
         style={{
           ...wizardSegmentButtonBase,
@@ -3097,25 +3057,20 @@ const AppointmentWizardV2 = ({
             <span style={{ fontSize: 'var(--mac-font-size-lg)', display: 'inline-flex', alignItems: 'center' }}>
             {cat.icon && <cat.icon size={16} aria-hidden="true" />}
           </span>
-            {cat.label}
+            {t(cat.labelKey)}
           </button>
       )}
       </div>
 
       {/* 3. Действия (Справа) */}
-      <div style={{
-      display: 'flex',
-      alignItems: 'center',
-      gap: 'var(--mac-spacing-2)',
-      flex: '0 0 auto'
-    }}>
+      <div className="wizard-service-actions">
         {/* Кнопка обновления */}
         <button
         type="button"
         onClick={handleReloadServices}
         disabled={isReloadingServices}
         title={t('misc.aw_refresh_services_title')}
-        aria-label={isReloadingServices ? 'Refreshing service list' : 'Refresh service list'}
+        aria-label={t('misc.aw_refresh_services_title')}
         style={{
           width: '34px',
           height: '34px',
@@ -3228,6 +3183,17 @@ const AppointmentWizardV2 = ({
         </div>
       </ModernDialog>);
 
+  }
+
+  if (isOpen && benefitReview) {
+    return (
+      <RegistrarBenefitReview
+        key={benefitReview.cart.invoiceId}
+        cart={benefitReview.cart}
+        patientId={benefitReview.patientId}
+        onFinish={finishBenefitReview}
+      />
+    );
   }
 
   return (

@@ -35,6 +35,7 @@
 import { useCallback, useEffect, useReducer, useRef } from 'react';
 import { startTransition } from 'react';
 import type { RefObject } from 'react';
+import { isCancel } from 'axios';
 import { api } from '../../api/client';
 import logger from '../../utils/logger';
 import tokenManager from '../../utils/tokenManager';
@@ -216,6 +217,11 @@ export const useRegistrarWorklistData = ({
 
   const { appointments, dataSource, appointmentsLoading, paginationInfo, stale, loadedDate } = state;
   const appointmentsCount = appointments.length;
+  const urlDate = searchParams.get('date');
+  const calendarDate = showCalendar && historyDate ? historyDate : urlDate;
+  // A "today" request resolves the clinic clock at request time (including across midnight).
+  const selectedDate = calendarDate || getLocalDateString();
+  const previousCalendarDate = useRef(calendarDate);
 
   // In-flight / cooldown / freshness guards (ports of panel refs).
   const initialLoadRef = useRef(false);
@@ -229,6 +235,12 @@ export const useRegistrarWorklistData = ({
   const autoRefreshCooldownLoggedRef = useRef(false);
   // UX Audit R-4.1: track last WebSocket update timestamp to skip redundant interval refresh.
   const lastQueueUpdatedRef = useRef(0);
+  // REGDATA-FE-001 (group99): the delayed critical-action refresh timer must
+  // never fire after the effect that scheduled it has been torn down — a
+  // late-starting stale closure would acquire the newest requestSeqRef id and
+  // override the newer selected date's rows. Cleared on re-schedule, on
+  // effect cleanup (calendar-date switch) and on unmount.
+  const queueUpdateTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Filter inputs for the no-op filters-changed logger (kept for log parity).
   const searchQuery = searchParams.get('q')?.toLowerCase() ?? '';
@@ -281,9 +293,7 @@ export const useRegistrarWorklistData = ({
       }
 
       // Используем новый эндпоинт для получения очередей на указанную дату
-      // Если календарь открыт, используем historyDate, иначе сегодня
-      const urlDate = searchParams.get('date');
-      const dateParam = showCalendar && historyDate ? historyDate : urlDate || getLocalDateString();
+      const dateParam = calendarDate || getLocalDateString();
 
       const response = await api.get('/registrar/queues/today', { params: { target_date: dateParam } }) as import('axios').AxiosResponse<Record<string, unknown>>;
 
@@ -398,6 +408,8 @@ export const useRegistrarWorklistData = ({
         return 'empty';
       }
     } catch (error: unknown) {
+      if (isCancel(error)) return 'superseded';
+
       if ((error as HttpApiError)?.response?.status === 429) {
         // REG-FE-020 (audit ledger 3803): cooldown принадлежит авторитетному
         // запросу — сменённый 429 не должен замораживать auto-refresh после
@@ -407,7 +419,7 @@ export const useRegistrarWorklistData = ({
           autoRefreshCooldownLoggedRef.current = false;
           logger.warn('⏳ Регистраторская очередь ограничена по частоте, включаем cooldown на 60с', {
             source: callSource,
-            dateParam: showCalendar && historyDate ? historyDate : getLocalDateString()
+            dateParam: calendarDate || getLocalDateString()
           });
           // REG-FE-007 (audit ledger 3803): 429 — явный сбой загрузки, а не
           // молчаливое «ничего»: primary → error + retry, refresh → строки
@@ -421,13 +433,13 @@ export const useRegistrarWorklistData = ({
 
       // Handle axios errors
       if ((error as HttpApiError)?.response?.status === 401) {
-        // Токен недействителен
-        logger.warn('Токен недействителен (401), очищаем и показываем ошибку');
-        sessionStorage.removeItem('auth_token');  // PR-39 / P0-2;
-        // QW-03 fix: show error state instead of demo data.
+        // The API client owns session invalidation. A worklist request id
+        // cannot establish that the currently stored token belongs to it.
         if (isSuperseded()) {
           return 'superseded';
         }
+        logger.warn('Сервер отклонил запрос списка регистратуры (401)');
+        // QW-03 fix: show error state instead of demo data.
         startTransition(() => {
           dispatch({ type: 'LOAD_FAILED', silent: Boolean(silent) });
         });
@@ -466,7 +478,7 @@ export const useRegistrarWorklistData = ({
     // the original RegistrarPanel closure semantics exactly (adding it would
     // change effect re-run behavior on language switch, e.g. an extra
     // calendar-date reload while the calendar is open on a non-today date).
-  }, [enrichAppointmentsWithPatientData, showCalendar, historyDate, searchParams, activeTab, appointmentsCount]);
+  }, [enrichAppointmentsWithPatientData, calendarDate, activeTab, appointmentsCount]);
 
   // Слушаем обновления отделений от админ-панели
   useEffect(() => {
@@ -507,7 +519,13 @@ export const useRegistrarWorklistData = ({
         logger.info('[RegistrarPanel] Детали события:', detail);
         // Увеличиваем задержку для гарантии сохранения данных в БД (особенно для новых записей)
         const delay = action === 'entryAdded' || action === 'refreshAll' ? 500 : 300;
-        setTimeout(() => {
+        // REGDATA-FE-001: a newer event supersedes the older delayed reload —
+        // clear any pending timer before scheduling the new one.
+        if (queueUpdateTimerRef.current !== null) {
+          clearTimeout(queueUpdateTimerRef.current);
+        }
+        queueUpdateTimerRef.current = setTimeout(() => {
+          queueUpdateTimerRef.current = null;
           logger.info('[RegistrarPanel] Выполняем обновление после задержки:', delay, 'ms');
           loadAppointments({ source: `queue_update_${action}`, silent: false });
         }, delay);
@@ -520,6 +538,14 @@ export const useRegistrarWorklistData = ({
 
     return () => {
       window.removeEventListener('queueUpdated', handleQueueUpdate);
+      // REGDATA-FE-001: a pending delayed refresh must not fire after the
+      // effect that scheduled it is torn down (calendar-date switch/unmount) —
+      // the stale closure would start an obsolete-date fetch that acquires
+      // the newest requestSeqRef id.
+      if (queueUpdateTimerRef.current !== null) {
+        clearTimeout(queueUpdateTimerRef.current);
+        queueUpdateTimerRef.current = null;
+      }
     };
   }, [loadAppointments]);
 
@@ -531,14 +557,13 @@ export const useRegistrarWorklistData = ({
     }
   }, [searchQuery, statusFilter]);
 
-  // Перезагружаем данные при изменении даты в календаре
+  // Back/forward, archive selection and returning to today all refresh.
+  // Visibility and unrelated query/filter changes keep the same sample.
   useEffect(() => {
-    if (showCalendar && historyDate && initialLoadRef.current) {
-      logger.info('📅 Дата календаря изменилась на:', historyDate);
-      logger.info('📅 Вызываем loadAppointments с параметрами:', { showCalendar, historyDate });
-      loadAppointments({ silent: false, source: 'calendar_date_change' });
-    }
-  }, [historyDate, showCalendar, loadAppointments]);
+    if (previousCalendarDate.current === calendarDate) return;
+    previousCalendarDate.current = calendarDate;
+    void loadAppointments({ silent: false, source: 'calendar_date_change' });
+  }, [calendarDate, loadAppointments]);
 
   // Автообновление очереди с возможностью паузы (в тихом режиме)
   const autoRefresh = true; // Новые состояния для интеграции с админ панелью
@@ -616,6 +641,7 @@ export const useRegistrarWorklistData = ({
     paginationInfo,
     stale,
     loadedDate,
+    selectedDate,
     loadAppointments,
     loadMoreAppointments,
   };

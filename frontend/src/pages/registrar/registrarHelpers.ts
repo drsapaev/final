@@ -30,10 +30,12 @@ export interface RegistrarRecordLike {
   grouped_records?: Array<Record<string, unknown>>;
   available_actions?: unknown[];
   can_mark_paid?: boolean;
+  blocks_group_payment?: boolean;
   can_start_visit?: boolean;
   can_print_ticket?: boolean;
   can_complete?: boolean;
   can_cancel?: boolean;
+  can_reschedule?: boolean;
   [k: string]: unknown;
 }
 
@@ -238,6 +240,10 @@ const hasOwn = (object: Record<string, unknown> | null | undefined, key: string)
 export const hasBackendAction = (record: RegistrarRecordLike | null | undefined, action: unknown): boolean => {
   if (!record) return false;
   const normalizedAction = String(action || '').trim();
+  const isPayment = normalizedAction.replace('-', '_') === 'mark_paid';
+  if (isPayment && record.blocks_group_payment === true) {
+    return false;
+  }
   const equivalentActions = new Set([
     normalizedAction,
     normalizedAction.replace('_', '-'),
@@ -247,9 +253,11 @@ export const hasBackendAction = (record: RegistrarRecordLike | null | undefined,
     const exposesAction = (groupedRecord: RegistrarRecordLike) => hasBackendAction(groupedRecord, normalizedAction);
     // The grouped payment command skips settled visits and receives money only
     // against debt. Keep every record ref; the server validates the group/snapshot.
-    return normalizedAction.replace('-', '_') === 'mark_paid'
-      ? record.grouped_records.some(exposesAction)
-      : record.grouped_records.every(exposesAction);
+    if (isPayment) {
+      return !record.grouped_records.some((row) => row.blocks_group_payment === true)
+        && record.grouped_records.some(exposesAction);
+    }
+    return record.grouped_records.every(exposesAction);
   }
   if (Array.isArray(record.available_actions)) {
     return record.available_actions.some((availableAction) =>
@@ -263,6 +271,7 @@ export const hasBackendAction = (record: RegistrarRecordLike | null | undefined,
     print_ticket: 'can_print_ticket',
     complete: 'can_complete',
     cancel: 'can_cancel',
+    reschedule: 'can_reschedule',
   };
   const flagName = actionFlagByName[normalizedAction.replace('-', '_')];
   if (flagName && record[flagName] !== undefined) {
@@ -329,6 +338,15 @@ export const formatPreviewList = (value: unknown) => {
   return value || '';
 };
 
+// Ticket IDs are display facts, not counters, cabinet labels or internal IDs.
+export const normalizeIssuedQueueTicket = (value: unknown): string | null => {
+  if (typeof value !== 'number' && typeof value !== 'string') return null;
+  const normalized = String(value).trim();
+  const match = /^(?:[A-ZА-Я]{1,4}-?)?(\d+)$/iu.exec(normalized);
+  const ordinal = match ? Number(match[1]) : 0;
+  return Number.isSafeInteger(ordinal) && ordinal > 0 ? normalized : null;
+};
+
 // REG-FE-083 (follow-up audit 2026-11-02): выделенный форматер НОМЕРОВ
 // ТАЛОНОВ очереди. Прежде «Очередь» в предпросмотре записи печаталась
 // через formatPreviewList — он выбирает name/service_name/code/queue_name/
@@ -345,9 +363,8 @@ export const formatPreviewQueueTickets = (value: unknown, unallocatedLabel: stri
       if (typeof item === 'string') return item;
       if (!item || typeof item !== 'object') return '';
       const label = item.queue_name || item.queue_tag || item.name || item.service_name || item.code || '';
-      const number = item.number;
-      const hasNumber = number !== null && number !== undefined && number !== '';
-      if (!hasNumber) {
+      const number = normalizeIssuedQueueTicket(item.number);
+      if (!number) {
         // Без номера — только метка очереди + честный плейсхолдер:
         // никакого выдуманного «№индекс».
         return label ? `${label} (${unallocatedLabel})` : `(${unallocatedLabel})`;
@@ -436,29 +453,51 @@ export const buildPostWizardPaymentRow = (wizardResult: Record<string, unknown> 
       .map((service) => service?.name || service?.code)
       .filter(Boolean)
   );
-  const queueNumbers = flattenWizardQueueNumbers(wizardResult.queue_numbers);
-  const firstQueueNumber = queueNumbers.find((queueItem) => (
-    queueItem?.queue_number !== null &&
-    queueItem?.queue_number !== undefined &&
-    queueItem?.queue_number !== ''
-  ));
-  const printTickets = (Array.isArray(wizardResult.print_tickets) ? (wizardResult.print_tickets as Array<Record<string, unknown>>) : [])
-    .map((ticket, index) => {
-      if (!ticket || typeof ticket !== 'object') return null;
-      const queueNumber = ticket.queue_number ??
-        ticket.number ??
-        ticket.ticket_number ??
-        queueNumbers[index]?.queue_number ??
-        queueNumbers[index]?.number ??
-        null;
-      if (queueNumber === null || queueNumber === undefined || queueNumber === '') return null;
-      return {
-        ...ticket,
-        queue_number: queueNumber,
-      };
-    })
-    .filter(Boolean);
-  const totalAmount = Number(wizardResult.total_amount ?? 0);
+  const visitDetails = new Map(createdVisits
+    .filter((visit) => hasQueueIdentityValue(visit.visit_id))
+    .map((visit) => [String(visit.visit_id), visit]));
+  const withVisitDetails = (ticket: Record<string, unknown>): Record<string, unknown> => {
+    const visit = visitDetails.get(String(ticket.visit_id));
+    return {
+      doctor_name: visit?.doctor_name,
+      department: visit?.department,
+      visit_date: visit?.visit_date,
+      visit_time: visit?.visit_time,
+      ...ticket,
+    };
+  };
+  const queueNumbers = flattenWizardQueueNumbers(wizardResult.queue_numbers)
+    .flatMap((assignment) => assignment ? [withVisitDetails(assignment)] : []);
+  const issuedAssignments = queueNumbers.filter((assignment) =>
+    normalizeIssuedQueueTicket(assignment.queue_number) !== null);
+  const firstQueueNumber = issuedAssignments[0];
+  const usedAssignments = new Set<Record<string, unknown>>();
+  const printTickets = (Array.isArray(wizardResult.print_tickets)
+    ? wizardResult.print_tickets as Array<Record<string, unknown>>
+    : []).flatMap((ticket) => {
+    if (!ticket || typeof ticket !== 'object') return [];
+    const explicitNumber = normalizeIssuedQueueTicket(ticket.queue_number ?? ticket.number ?? ticket.ticket_number);
+    const candidates = hasQueueIdentityValue(ticket.visit_id) ? issuedAssignments.filter((assignment) =>
+      String(assignment.visit_id) === String(ticket.visit_id) &&
+      (!hasQueueIdentityValue(ticket.queue_id) || String(assignment.queue_id) === String(ticket.queue_id)) &&
+      (!hasQueueIdentityValue(ticket.queue_tag) || String(assignment.queue_tag) === String(ticket.queue_tag)) &&
+      (!explicitNumber || normalizeIssuedQueueTicket(assignment.queue_number) === explicitNumber)
+    ) : [];
+    const assignment = candidates.length === 1 ? candidates[0] : undefined;
+    if (assignment) usedAssignments.add(assignment);
+    const queueNumber = explicitNumber ?? assignment?.queue_number;
+    // A partially shaped print item may only inherit from its own assignment.
+    if (!queueNumber) return [];
+    return [withVisitDetails({ ...assignment, ...ticket, queue_number: queueNumber })];
+  });
+  if (printTickets.length > 0) {
+    printTickets.push(...issuedAssignments.filter((assignment) => !usedAssignments.has(assignment)));
+  }
+  const rawTotal = wizardResult.total_amount;
+  const totalAmount = Number(rawTotal ?? 0);
+  const knownSingleVisitPrice = visitIds.length === 1
+    && (typeof rawTotal === 'number' || (typeof rawTotal === 'string' && /^\d+(?:\.\d+)?$/.test(rawTotal.trim())))
+    && Number.isFinite(totalAmount) && totalAmount >= 0;
 
   return {
     id: visitIds[0],
@@ -476,6 +515,7 @@ export const buildPostWizardPaymentRow = (wizardResult: Record<string, unknown> 
     queue_number: firstQueueNumber?.queue_number ?? null,
     number: firstQueueNumber?.queue_number ?? null,
     cost: totalAmount,
+    print_cost_known: knownSingleVisitPrice,
     payment_amount: totalAmount,
     payment_status: totalAmount > 0 ? 'pending' : 'paid',
     payment_type: null,
@@ -496,3 +536,50 @@ export const isMultiRecordAggregateRow = (row: Record<string, unknown>) => (
   hasMultipleRecordRefs(row?.grouped_records) ||
   hasMultipleRecordRefs(row?.aggregated_ids)
 );
+
+const getRegistrarActionRecords = (row: RegistrarRecordLike): RegistrarRecordLike[] => {
+  if (Array.isArray(row.grouped_records) && row.grouped_records.length) return row.grouped_records;
+  if (isMultiRecordAggregateRow(row) || hasMultipleRecordRefs(row.visit_ids)) return [];
+  return [row];
+};
+
+export const getRegistrarCancelTargets = (row: RegistrarRecordLike) => {
+  const targets = new Map<string, { key: string; ref: RegistrarRecordRef; record: RegistrarRecordLike }>();
+  for (const record of getRegistrarActionRecords(row)) {
+    if (record.can_cancel === false || !hasBackendAction(record, 'cancel')) continue;
+    const refs = record === row
+      ? getRegistrarRecordRefs(record)
+      : getRegistrarRecordRefs({ grouped_record_refs: [record.record_ref] });
+    if (refs.length !== 1) continue;
+    const [ref] = refs;
+    const key = `${ref.record_kind}:${ref.record_id}`;
+    if (!targets.has(key)) targets.set(key, { key, ref, record });
+  }
+  return [...targets.values()];
+};
+
+export const getRegistrarRescheduleVisitIds = (row: RegistrarRecordLike): number[] => {
+  const ids = new Set<number>();
+  for (const record of getRegistrarActionRecords(row)) {
+    if (record.can_reschedule === false || !hasBackendAction(record, 'reschedule')) continue;
+    const id = record.visit_id ?? record.visitId;
+    if (typeof id !== 'number' && typeof id !== 'string') continue;
+    const visitId = Number(id);
+    if (Number.isSafeInteger(visitId) && visitId > 0) ids.add(visitId);
+  }
+  return [...ids];
+};
+
+export const describeRegistrarRecord = (record: RegistrarRecordLike) => {
+  const services = Array.isArray(record.services) ? record.services : [];
+  const names = services.map((service: unknown) => {
+    if (typeof service === 'string') return service;
+    const details = service as { name?: string; code?: string } | null;
+    return details?.name ?? details?.code ?? '';
+  }).filter(Boolean).join(', ');
+  return [
+    record.doctor_name || record.specialist_name,
+    names,
+    [record.record_date || record.date, record.appointment_time || record.time].filter(Boolean).join(' '),
+  ].filter(Boolean).join(' · ');
+};

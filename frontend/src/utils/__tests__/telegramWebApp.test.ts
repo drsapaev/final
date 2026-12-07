@@ -40,7 +40,7 @@ describe('route-scoped Telegram WebApp SDK loader', () => {
     expect(first).toBe(second);
     const scripts = document.querySelectorAll<HTMLScriptElement>(sdkSelector);
     expect(scripts).toHaveLength(1);
-    expect(scripts[0].src).toBe('https://telegram.org/js/telegram-web-app.js?62');
+    expect(scripts[0].src).toBe('https://telegram.org/js/telegram-web-app.js?65');
     expect(scripts[0].crossOrigin).toBe('anonymous');
     expect(scripts[0].referrerPolicy).toBe('no-referrer');
     expect(scripts[0].async).toBe(true);

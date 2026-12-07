@@ -6,8 +6,11 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { cleanup, render, renderHook, screen } from '@testing-library/react';
 import type { Appointment } from '../../../types/domain/clinic';
 import type { AppointmentRow } from '../appointmentsTableContracts';
-import { useAppointmentsTableRenderers } from '../appointmentsTableColumns';
+import { buildAppointmentsTableColumns, useAppointmentsTableRenderers } from '../appointmentsTableColumns';
 import { getLocalDateString } from '../../../utils/dateUtils';
+import { generateCSV } from '../../../pages/registrar/registrarCsv';
+import { adaptQueueEntry } from '../../../pages/registrar/registrarQueueAdapter';
+import { computeRegistrarWorklistRows } from '../../../pages/registrar/registrarWorklistRows';
 
 afterEach(() => cleanup());
 
@@ -225,5 +228,79 @@ describe('REG-FE-057: badge status resolves by queue identity, not by number alo
     );
     const badge = document.querySelector('[data-queue-status]') as HTMLElement;
     expect(badge.getAttribute('data-queue-status')).toBe('waiting');
+  });
+});
+
+it('labels CSV row order separately from the backend ticket and excludes unassigned values', () => {
+  const [headers, issued, unallocated] = generateCSV([
+    { queue_number: 17, cabinet: '6' },
+    { queue_number: 0, cabinet: '6' },
+  ], { includeQueueNumber: true }).split('\n');
+  expect(headers).toMatch(/^№ строки,№ талона,/);
+  expect(issued).toMatch(/^"1","17",/);
+  expect(unallocated).toMatch(/^"2","",/);
+});
+
+it('selects issued tickets in an aggregate after an unnumbered visit', () => {
+  renderTicket({ id: 721, queue_number: 0, queue_numbers: [
+    { number: 0, queue_tag: 'procedures' },
+    { number: 7, queue_tag: 'ecg' },
+    { number: 9, queue_tag: 'lab' },
+  ] });
+  expect(screen.getByText('7')).toBeTruthy();
+  expect(screen.getByText('+1')).toBeTruthy();
+  expect(screen.queryByText('0')).toBeNull();
+});
+
+it('exports issued numbers from all departments, even when different queues both have ticket 1', () => {
+  const [header, row] = generateCSV([{ queue_numbers: [
+    { number: 0, queue_tag: 'procedures' },
+    { number: 1, queue_name: 'ЭКГ' },
+    { number: 1, queue_name: 'Лаборатория' },
+  ] }], { includeQueueNumber: true }).split('\n');
+  expect(header).toContain('№ талона');
+  expect(row).toMatch(/^"1","ЭКГ: 1; Лаборатория: 1",/);
+});
+
+
+describe('registrar online intake direction', () => {
+  it.each([null, 'cardiology'])('uses the display hint in tab %s without assigning it', (activeTab) => {
+    const row = adaptQueueEntry({
+      id: 501,
+      patient_name: 'SYNTHETIC-QR',
+      queue_entry_id: 501,
+      number: 1,
+      queue_position: 1,
+      queue_cabinet: '6',
+      online_direction_code: 'K01',
+      source: 'online',
+      services: [],
+      service_codes: [],
+      service_details: [],
+    }, { queue_tag: 'cardiology' }, {}, getLocalDateString(), 'unknown');
+    expect(row?.services).toEqual([]);
+    expect(row?.service_codes).toEqual([]);
+    expect(row?.service_details).toEqual([]);
+    const [visible] = computeRegistrarWorklistRows({
+      appointments: [row as unknown as Appointment],
+      activeTab,
+      statusFilter: null,
+      searchQuery: '',
+      queueProfiles: [],
+      services: {},
+      fallbackPatientLabel: 'unknown',
+    }) as unknown as AppointmentRow[];
+    const { result } = renderHook(() => useAppointmentsTableRenderers({
+      t, services: {}, data: [visible], preferCanonicalQueueNumber: true,
+    }));
+    const column = buildAppointmentsTableColumns({
+      t, isDoctorView: false, showCheckboxes: false, selectedRows: new Set(),
+      paginatedData: [visible], handleRowSelect: () => {}, handleSelectAll: () => {},
+      ...result.current, formatPhoneNumber: value => value, getDisplayAmount: () => 0,
+    }).find(item => item.key === 'services');
+    const cell = column?.render;
+    expect(cell).toBeDefined();
+    render(<div>{cell?.(null, visible, 0)}</div>);
+    expect(screen.getByText('K01')).toBeTruthy();
   });
 });

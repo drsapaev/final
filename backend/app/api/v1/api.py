@@ -64,6 +64,7 @@ from app.api.v1.endpoints import (
     emr_templates,
     emr_v2,
     emr_versioning_enhanced,
+    emr_workspace,
     fcm_notifications,
     feature_flags,
     file_system,
@@ -99,6 +100,7 @@ from app.api.v1.endpoints import (
     print_templates,
     public_booking_requests,
     public_site,
+    public_site_analytics,
     push_devices,
     qr_queue,
     queue_auto_close,
@@ -192,6 +194,7 @@ api_router.include_router(services.router, prefix="/services")
 api_router.include_router(
     public_site.router, prefix="/public-site", tags=["public-site"]
 )
+api_router.include_router(public_site_analytics.router, tags=["public-site-analytics"])
 api_router.include_router(
     public_booking_requests.router,
     prefix="/admin/public-booking-requests",
@@ -591,6 +594,7 @@ api_router.include_router(
 
 # EMR v2 - Production EMR with versioning and audit
 api_router.include_router(emr_v2.router, prefix="/v2", tags=["emr-v2"])
+api_router.include_router(emr_workspace.router, prefix="/v2", tags=["emr-v2"])
 
 # Mobile-contract alias (Android client): GET/POST /api/v1/emr/{visit_id} via
 # a NARROW alias router. Kept AFTER every static /emr/* router so those

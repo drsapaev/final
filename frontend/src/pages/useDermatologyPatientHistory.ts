@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../api/client';
 import logger from '../utils/logger';
 
@@ -20,6 +20,16 @@ export interface DermatologySkinExamination {
    * history read model (legacy rows stay null). */
   localization?: string | null;
   diagnosis?: string;
+  /** DERMAHIST-FE-004: detailed clinical findings the history union
+   * already sends — rendered behind the card's read-only disclosure,
+   * never persisted client-side (backend SSOT). */
+  lesions?: string | null;
+  distribution?: string | null;
+  symptoms?: string | null;
+  treatment_plan?: string | null;
+  /** History union markers: read-only source label + visit identity. */
+  source?: 'emr' | 'legacy';
+  visit_id?: number | null;
 }
 
 export interface DermatologyCosmeticProcedure {
@@ -28,6 +38,12 @@ export interface DermatologyCosmeticProcedure {
   total_cost?: number | string;
   procedure_type?: string;
   area_treated?: string;
+  /** DERMAHIST-FE-004: detailed procedure findings + union markers. */
+  products_used?: string | null;
+  results?: string | null;
+  follow_up?: string | null;
+  source?: 'emr' | 'legacy';
+  visit_id?: number | null;
 }
 
 /**
@@ -45,6 +61,7 @@ const HISTORY_PAGE_SIZE = 20;
 
 interface PatientHistorySnapshot {
   patientId: string | null;
+  requestGeneration: number;
   appointments: DermatologyAppointmentHistoryItem[];
   skinExaminations: DermatologySkinExamination[];
   skinExaminationsTotal: number;
@@ -55,11 +72,17 @@ interface PatientHistorySnapshot {
   loading: boolean;
   loadingMoreExaminations: boolean;
   loadingMoreProcedures: boolean;
+  /** DERMAHIST-FE-002: a rejected load-more request must be visible to
+   * the clinician, not just logged — the failed-page state is surfaced
+   * to the UI and cleared on a successful retry or reload. */
+  loadMoreExaminationsError: boolean;
+  loadMoreProceduresError: boolean;
   error: boolean;
 }
 
 const emptySnapshot: PatientHistorySnapshot = {
   patientId: null,
+  requestGeneration: 0,
   appointments: [],
   skinExaminations: [],
   skinExaminationsTotal: 0,
@@ -70,6 +93,8 @@ const emptySnapshot: PatientHistorySnapshot = {
   loading: false,
   loadingMoreExaminations: false,
   loadingMoreProcedures: false,
+  loadMoreExaminationsError: false,
+  loadMoreProceduresError: false,
   error: false,
 };
 
@@ -119,15 +144,21 @@ export function useDermatologyPatientHistory(patientId: string | number | null |
     : String(patientId);
   const [snapshot, setSnapshot] = useState<PatientHistorySnapshot>(emptySnapshot);
   const [reloadVersion, setReloadVersion] = useState(0);
+  const requestGenerationRef = useRef(0);
 
   useEffect(() => {
+    const generation = ++requestGenerationRef.current;
     if (!normalizedPatientId) {
       setSnapshot(emptySnapshot);
       return;
     }
 
-    let active = true;
-    setSnapshot({ ...emptySnapshot, patientId: normalizedPatientId, loading: true });
+    setSnapshot({
+      ...emptySnapshot,
+      patientId: normalizedPatientId,
+      requestGeneration: generation,
+      loading: true,
+    });
 
     void Promise.allSettled([
       api.get(`/patients/${encodeURIComponent(normalizedPatientId)}/appointments`),
@@ -138,7 +169,7 @@ export function useDermatologyPatientHistory(patientId: string | number | null |
         '/derma/procedures', normalizedPatientId, 1,
       ),
     ]).then(([appointmentsResult, examinationsResult, proceduresResult]) => {
-      if (!active) return;
+      if (requestGenerationRef.current !== generation) return;
 
       if (examinationsResult.status === 'rejected' || proceduresResult.status === 'rejected') {
         logger.warn(
@@ -160,6 +191,7 @@ export function useDermatologyPatientHistory(patientId: string | number | null |
       setSnapshot({
         ...emptySnapshot,
         patientId: normalizedPatientId,
+        requestGeneration: generation,
         appointments,
         skinExaminations: examinationsPage.items,
         skinExaminationsTotal: examinationsPage.total,
@@ -174,7 +206,7 @@ export function useDermatologyPatientHistory(patientId: string | number | null |
     });
 
     return () => {
-      active = false;
+      requestGenerationRef.current += 1;
     };
   }, [normalizedPatientId, reloadVersion]);
 
@@ -182,31 +214,36 @@ export function useDermatologyPatientHistory(patientId: string | number | null |
     if (
       snapshot.loading || snapshot.loadingMoreExaminations
       || snapshot.patientId !== normalizedPatientId
+      || snapshot.requestGeneration !== requestGenerationRef.current
       || snapshot.skinExaminations.length >= snapshot.skinExaminationsTotal
     ) return;
 
     const patientId = snapshot.patientId as string;
+    const generation = snapshot.requestGeneration;
     const nextPage = snapshot.skinExaminationsNextPage;
     setSnapshot((prev) => ({ ...prev, loadingMoreExaminations: true }));
     void fetchHistoryPage<DermatologySkinExamination>('/derma/examinations', patientId, nextPage)
       .then((page) => {
+        if (requestGenerationRef.current !== generation) return;
         setSnapshot((current) => (
-          current.patientId === patientId
+          current.requestGeneration === generation
             ? {
               ...current,
               skinExaminations: mergeById(current.skinExaminations, page.items),
               skinExaminationsTotal: page.total,
               skinExaminationsNextPage: nextPage + 1,
               loadingMoreExaminations: false,
+              loadMoreExaminationsError: false,
             }
             : current
         ));
       })
       .catch(() => {
+        if (requestGenerationRef.current !== generation) return;
         logger.warn('[DermaHistory] failed to load more examinations', { patientId });
         setSnapshot((current) => (
-          current.patientId === patientId
-            ? { ...current, loadingMoreExaminations: false }
+          current.requestGeneration === generation
+            ? { ...current, loadingMoreExaminations: false, loadMoreExaminationsError: true }
             : current
         ));
       });
@@ -216,37 +253,45 @@ export function useDermatologyPatientHistory(patientId: string | number | null |
     if (
       snapshot.loading || snapshot.loadingMoreProcedures
       || snapshot.patientId !== normalizedPatientId
+      || snapshot.requestGeneration !== requestGenerationRef.current
       || snapshot.cosmeticProcedures.length >= snapshot.cosmeticProceduresTotal
     ) return;
 
     const patientId = snapshot.patientId as string;
+    const generation = snapshot.requestGeneration;
     const nextPage = snapshot.cosmeticProceduresNextPage;
     setSnapshot((prev) => ({ ...prev, loadingMoreProcedures: true }));
     void fetchHistoryPage<DermatologyCosmeticProcedure>('/derma/procedures', patientId, nextPage)
       .then((page) => {
+        if (requestGenerationRef.current !== generation) return;
         setSnapshot((current) => (
-          current.patientId === patientId
+          current.requestGeneration === generation
             ? {
               ...current,
               cosmeticProcedures: mergeById(current.cosmeticProcedures, page.items),
               cosmeticProceduresTotal: page.total,
               cosmeticProceduresNextPage: nextPage + 1,
               loadingMoreProcedures: false,
+              loadMoreProceduresError: false,
             }
             : current
         ));
       })
       .catch(() => {
+        if (requestGenerationRef.current !== generation) return;
         logger.warn('[DermaHistory] failed to load more procedures', { patientId });
         setSnapshot((current) => (
-          current.patientId === patientId
-            ? { ...current, loadingMoreProcedures: false }
+          current.requestGeneration === generation
+            ? { ...current, loadingMoreProcedures: false, loadMoreProceduresError: true }
             : current
         ));
       });
   }, [snapshot, normalizedPatientId]);
 
-  const reload = useCallback(() => setReloadVersion((version) => version + 1), []);
+  const reload = useCallback(() => {
+    requestGenerationRef.current += 1;
+    setReloadVersion((version) => version + 1);
+  }, []);
   const isCurrentPatient = Boolean(normalizedPatientId && snapshot.patientId === normalizedPatientId);
 
   return {
@@ -261,6 +306,8 @@ export function useDermatologyPatientHistory(patientId: string | number | null |
       && snapshot.cosmeticProcedures.length < snapshot.cosmeticProceduresTotal,
     loadingMoreExaminations: isCurrentPatient && snapshot.loadingMoreExaminations,
     loadingMoreProcedures: isCurrentPatient && snapshot.loadingMoreProcedures,
+    loadMoreExaminationsError: isCurrentPatient && snapshot.loadMoreExaminationsError,
+    loadMoreProceduresError: isCurrentPatient && snapshot.loadMoreProceduresError,
     loadMoreExaminations,
     loadMoreProcedures,
     loading: Boolean(normalizedPatientId) && (!isCurrentPatient || snapshot.loading),

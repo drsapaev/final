@@ -22,32 +22,54 @@ pass. It does NOT prove:
 - arq worker actually processes jobs
 
 This runbook closes that gap with **concrete commands and expected outputs**.
-Run them. If any fails, the system is NOT working — fix it before claiming
-otherwise.
+Choose the scope below before running this checklist. If a required check
+fails or is blocked, do not claim the selected scope passed.
 
-**AI agents**: do not write "the system is working" or "deployment complete"
-in any commit message, PR description, or chat response unless you have
-executed the checks in this runbook AND they all passed. Hallucinating
-"it works" is worse than admitting "I haven't verified".
+## Choose verification by change impact
+
+| Change or task | Verification to run |
+| --- | --- |
+| Routine PR or unrelated update to `main` (for example, copy or CSS in one screen) | Run required CI and the relevant screen, behavior or contract tests. Do not start the full Docker staging stack or repeat live Sentry, Telegram or SMS checks solely because the SHA changed. |
+| Change that affects an integration | Recheck the affected integration and its relevant runtime path. Use local or synthetic checks first; use a protected, authorized live check when delivery or the external contract needs proving. |
+| Shared runtime or dependencies with uncertain impact | Include every integration the change may affect. Consider shared worker and notification routing, privacy and serialization, auth, DB, Docker/Compose, networking, and dependency or runtime changes. Do not infer “unrelated” only from a filename or PR label. |
+| Selected release candidate or explicitly requested full acceptance | Run the full isolated checklist on the exact candidate. Account for every required check and apply any stricter release or incident requirements. Do not use a routine PR result as release evidence. |
+
+For live integrations, record the last verified result with the tested SHA,
+date, staging environment label and safe evidence link or run ID. When the
+integration's code, relevant dependencies, test inputs, protected staging
+configuration and provider conditions are demonstrably unchanged since that
+result, report **not impacted; prior evidence** and link it. Check the
+cumulative diff since that verification, not just the latest commit. This is
+not a new PASS for the current SHA. Never record secret values or recipient
+identifiers. Missing evidence, relevant drift, an incident, or an explicit
+exact-candidate requirement means the prior result cannot satisfy the check.
+If verification is required but cannot run, report `NOT_RUN` and the blocker.
+
+This scope selection does not bypass required GitHub checks, PowerShell gate
+policy, protected staging approval, release criteria, or authorization for
+live sends. Report a scoped result as scoped; do not call the system verified
+or deployment complete unless the applicable release checklist is satisfied.
 
 ---
 
 ## Cloud staging integrations
 
-Use the published Codex Cloud environment **`final`** for isolated cloud
-validation. Start a fresh Cloud task after the configuration is published;
-open a fresh checkout of the exact requested SHA. Use only
-synthetic fixtures and owned loopback services, and record teardown. Never
-copy a clinic database, access the production bot, or reuse production
-credentials. These settings have separate storage in the two execution paths;
-neither path inherits the other's settings automatically.
+Run full pre-release staging in a fresh Codex Cloud task in the published
+**`final`** environment. Verify that the checkout matches the exact release
+SHA before running checks. This keeps full validation off the clinic
+computer. Use local WSL for a full run only with explicit operator approval.
+
+Use only synthetic fixtures and owned loopback services, and record teardown.
+Never copy a clinic database, access the production bot, or reuse production
+credentials. Codex Cloud and GitHub Actions store integration settings
+separately.
 
 | Purpose | Codex Cloud `final` | GitHub Actions |
 |---|---|---|
 | Frontend Sentry | `STAGING_VITE_SENTRY_DSN` → build argument `VITE_SENTRY_DSN` | Same staging input name as a variable scoped to protected Environment `staging-integrations` |
 | Backend Sentry | `STAGING_SENTRY_DSN` → backend runtime `SENTRY_DSN` | Same staging input name as a variable scoped to protected Environment `staging-integrations` |
 | Telegram token | `STAGING_TELEGRAM_BOT_TOKEN`, a host-only network secret for `api.telegram.org`; use the authorized proxy injection, not a raw token | Same name as an Actions secret scoped to protected Environment `staging-integrations` |
-| Telegram destination | `STAGING_TELEGRAM_CHAT_ID` is provisioned as a Personal Vault environment variable scoped to `final` for the verified private staging chat. Start a fresh task in the published environment and check that the input is available. | Not provisioned in `staging-integrations`; do not assume the Cloud input carries over or guess a default. |
+| Telegram destination | `STAGING_TELEGRAM_CHAT_ID` is provisioned as a Personal Vault environment variable scoped to `final` for the verified private staging chat. Start a fresh task in the published environment and check that the input is available. | `STAGING_TELEGRAM_CHAT_ID` is a separate secret in `staging-integrations` for approved native acceptance. Verify the configured bot and private destination before use. |
 
 Verify settings are available in the selected executor before asking for
 anything. If a specific input is missing, report its **name and scope**, not
@@ -65,6 +87,131 @@ build the frontend with `VITE_SENTRY_ENV=staging` and
 `VITE_APP_VERSION=<full SHA>`; run the backend with `SENTRY_ENV=staging`
 and `APP_VERSION=<full SHA>`. Pass both values through the supported build
 or runtime path.
+
+For a Compose build, set `APP_VERSION` to the verified checkout SHA before
+building the frontend. Compose passes it as `VITE_APP_VERSION` to the builder
+and as `APP_VERSION` to the backend and worker. Set
+`VERCEL_GIT_COMMIT_SHA` to the same SHA for the service worker and artifact
+source check.
+
+The GitHub staging frontend artifact workflow takes the dedicated frontend DSN
+from `staging-integrations`. It verifies the destination and checks the
+compiled release before publishing the artifact. Use an artifact from the
+exact release with these checks. Pulling an existing artifact into Compose
+keeps the Sentry release and destination that were compiled into it. The
+browser canary and Sentry project readback are still required.
+
+### Mini App pre-merge preflight and live acceptance
+
+Use the manual **Mini App PR staging preflight** as a credential-free check
+of the reviewed SHA. Once this workflow is merged into `main`, dispatch it
+from `main` with the `source-sha` input set to
+`33f35996a1f86726b17f8caa819d1ed99aa1729a` (PR #4118). The workflow
+runs from `main` but fetches and validates that exact PR commit in a
+detached checkout; the PR branch does not need this workflow file.
+The preflight checks Compose configuration with a
+synthetic marker and does not start containers or use GitHub Environment
+secrets, HTTPS or the Telegram API. It cannot produce native acceptance.
+
+The reviewed live job uses the protected GitHub Environment
+`staging-integrations`. Do not add or use a real token until the exact
+credential-consuming workflow, isolated runner and staging HTTPS endpoint
+have been reviewed. The host-only Codex Cloud Bot API secret cannot verify
+Mini App signatures locally. In a live run, supply the staging credential only
+to the isolated backend from the approved secret store. Do not start the
+worker: the base Compose file also maps `TELEGRAM_BOT_TOKEN` into that service.
+Use a fresh synthetic patient and record the exact tested SHA, native result
+and teardown. Do not reuse the reminder workflow or production credentials.
+
+For PR #4195, the reviewed **Mini App native staging acceptance**
+workflow can supplement an exact-SHA Cloud run that is otherwise complete.
+Dispatch from `main` with `acceptance=pr-4195-arq-reminder` and `source-sha`
+set to the full current PR #4195 head after it includes the current `main`.
+Before building, the job verifies the requested head and current base with
+GitHub, proves the app tree matches the SHA pinned by the reviewed workflow,
+and verifies the four workflow, helper and runbook files against trusted
+`main`. This keeps the app content fixed when the approved CI changes land
+on `main`, while the run attests the exact PR head. The existing protected
+environment, `miniapp-staging.finalclinic.fyi` hostname, and default
+`pr-4118-sessions` choice apply.
+
+For PR #4251, use `acceptance=pr-4251-arq-reminder` from protected `main`
+and pass the full current PR head as `source-sha`. It must match the open
+same-repository PR head and the remote `codex/laboratory-panel-v2` branch tip.
+The checkout verifies the live `refs/heads/main` against the workflow SHA.
+The PR's REST metadata identifies the base branch by name because its
+recorded `base.sha` can lag the live ref.
+The source SHA pinned for this acceptance is `4a36df33cb810f0eb265cd91fe5ac8767569d063`,
+the exact current head of open same-repository PR #4251. Its exact-head PR Review
+Quality Gate (run `45993439005`), Security scan (run `45993438786`), and Unified
+CI (run `45993438923`) succeeded. It descends from review base
+`11d4a5edd1979ed167ae4acb6b75e7d72eda9239`. The workflow also accepts an exact
+two-parent merge whose first parent is this pinned app and whose second parent
+is the verified current `main` that runs the workflow.
+For that merge, the current `main` must descend from the review base and may
+differ from it only in `.github/workflows/staging-miniapp-pr.yml`,
+`.github/workflows/staging-miniapp-native-live.yml` and this runbook.
+The merge must match current `main` at those three paths and match the reviewed
+app everywhere else. Verified current `main` also supplies the trusted ARQ
+helper. An app change requires review of its new SHA before updating the pin.
+Use the same `staging-integrations` environment and staging HTTPS hostname.
+Dispatch only with explicit authorization for the approved private test
+recipient and the single reminder. The result supplements the exact-SHA
+Cloud run with the Telegram evidence described below.
+
+For PR #4271 patient-menu acceptance, use the bounded
+`pr-4271-patient-menu` mode from the exact `codex/telegram-patient-menu` head.
+The workflow verifies that PR #4271 is open, Ready for review, same-repository,
+and at the dispatched SHA; it also verifies the feature head includes the
+current `main`. The protected `staging-integrations` environment currently
+allows `main` only. For this one run, add only `codex/telegram-patient-menu`
+alongside `main`, then remove that exact temporary branch policy and verify
+that `main` is the sole allowed branch again. Never replace the allowlist with
+`*`, a pattern, or a pull-request rule, and do not change repository branch
+protection. If the current environment policy cannot be read back or restored,
+stop before dispatch or report the failed restoration and keep the environment
+blocked.
+
+The native menu job builds only the exact PR SHA in a fresh synthetic stack.
+Startup failures report a fixed stage marker and only allowlisted Compose
+service, state, exit code, OOM and health fields plus a fixed `error_class` to
+the step log and summary. Error classes are `none`, `sysctl`, `permission`,
+`mount`, `network`, `address_conflict`, `missing_resource`, and `other`; raw
+Docker state errors are never emitted. The service allowlist is `postgres`,
+`redis`, `backend`, `frontend`, `telegram-relay`, and `menu-webhook-proxy`.
+Runtime logs and environment values are never collected.
+It checks the Telegram bot and approved private chat from the backend process,
+then reads getWebhookInfo; it stops unless the webhook URL is empty and the
+pending-update count is zero. The bot token remains in the backend container.
+No worker or polling process starts, and this check never calls getUpdates.
+The backend reaches only api.telegram.org:443 through the relay's private
+`api.telegram.org` service alias on the isolated internal Compose network; it
+checks that DNS resolves privately and verifies the Telegram TLS handshake.
+The relay itself connects to a pre-resolved Telegram address. The webhook
+proxy has no Telegram token or public port and forwards only
+allowlisted menu commands from the approved private chat. It replaces Telegram
+profile fields with a synthetic name and removes usernames before forwarding.
+Messages from any other chat, unsupported buttons, contacts and free text are
+not forwarded; the proxy returns a retryable error and cleanup preserves any
+pending updates. The public HTTPS route allows only the exact webhook POST.
+After the route is verified, the backend sets a task-owned webhook with
+allowed_updates limited to messages, one connection, and
+drop_pending_updates=false. The isolated database stores the matching secret.
+The operator sends /start in the approved private staging chat, verifies the
+Russian menu, opens Settings, changes language to Uzbek, verifies the Uzbek
+menu, and switches back to Russian. The workflow requires a newly recorded
+successful bot reply after each action and checks the synthetic profile's
+language transition. Do not share a phone number, contact, medical detail,
+free-text response, or real patient record. Telegram's pending queue must be
+empty; the visible menu labels still require the operator's confirmation.
+
+The test checks canonical linkage and a signed cabinet access audit, closes
+the HTTPS ingress, and processes one versioned synthetic reminder through
+ARQ. The worker can reach Telegram through the fixed TCP relay. Record the
+ARQ result, `reminder_sent_at`, a single receipt in the approved private
+chat, and teardown. Inspect any ambiguous delivery before a rerun. The
+Cloud evidence retains all its own checks and the native run only supplies
+the missing Telegram reminder evidence.
 
 ### Verify Sentry canaries without asking the owner
 
@@ -133,19 +280,24 @@ that do not send.
 
 Before running any check below:
 
-1. **Own isolated staging is up** — on the Windows clinic host, use the
-   launcher from the worktree containing the commit under test:
+1. **Own isolated staging is up.** For a full pre-release run, follow the
+   [Cloud staging instructions](#cloud-staging-integrations) and start the
+   owned project using [`ops/compose.staging.yml`](../../ops/compose.staging.yml).
+   Use an ignored env file with an explicit unique `COMPOSE_PROJECT_NAME`,
+   synthetic credentials, and free non-production ports.
+
+   For an explicitly approved WSL fallback on the Windows clinic host, use
+   the launcher from the worktree containing the commit under test:
 
    ```powershell
    .\ops\scripts\wsl_staging.ps1 -Action Preflight -EnvFile ops/staging.env
    .\ops\scripts\wsl_staging.ps1 -Action Start -EnvFile ops/staging.env
    ```
 
-   Its ignored env file must use an explicit unique `COMPOSE_PROJECT_NAME`,
-   synthetic credentials, and free non-production ports. For long validation,
-   run the whole validation script through `-Action Session -CommandArgs
-   @(...)`; `Start` keeps WSL alive only during startup. See
-   [WSL_STAGING_SESSION.md](WSL_STAGING_SESSION.md) for the complete recipe.
+   For long WSL validation, run the whole validation script through
+   `-Action Session -CommandArgs @(...)`. `Start` keeps WSL alive only during
+   startup. See [WSL_STAGING_SESSION.md](WSL_STAGING_SESSION.md) for the
+   complete recipe.
 2. **Migrations applied to that staging database** — the canonical staging
    backend entrypoint runs Alembic when `RUN_ALEMBIC_ON_START=1`. Confirm its
    successful readiness; do not run a host migration command with an implicit
@@ -767,6 +919,24 @@ Masked patient: {'first_name': 'S.', 'last_name': 'C.', 'phone': '•••000',
   browser surface, add it to `MEDICAL_PII_KEYS` in
   `frontend/src/services/sentry.ts`. The two lists are intentionally
   separate (frontend covers auth tokens + payment fields per BS-57).
+
+### Public-site analytics through Nginx
+
+Before enabling collection behind an Nginx config from this repo, run
+`bash scripts/smoke_test_public_site_analytics_proxy.sh` from the release
+checkout. Use an isolated Linux or WSL Docker environment with the
+`nginx:1.27-alpine` image already available.
+
+The probe checks successful forwarding and a controlled upstream failure
+using synthetic requests. The collector's normal, trailing slash, and
+encoded paths stay out of inherited access and error logs. The proxy
+preserves the 502 response. Nearby API routes still produce their ordinary
+access and upstream error entries.
+
+The Nginx error-log exclusion applies after the collector location is
+matched. Validate request parsing errors and external ingress separately.
+The clinic's Windows production API uses Cloudflare Tunnel, so its HTTP
+logging and monitoring settings require their own evidence.
 
 ---
 

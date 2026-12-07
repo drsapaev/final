@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import secrets
-from datetime import date
+from datetime import date, datetime, time
 from decimal import Decimal
 
 import pytest
 
 from app.core.security import get_password_hash
+from app.crud.clinic import clinic_today
 from app.models.appointment import Appointment
 from app.models.clinic import Doctor
 from app.models.emr_v2 import EMRRecord
@@ -54,8 +55,9 @@ def _create_doctor_queue_world(
     db_session.commit()
     db_session.refresh(doctor)
 
+    clinic_day = clinic_today(db_session)
     queue = DailyQueue(
-        day=date.today(),
+        day=clinic_day,
         specialist_id=doctor.id,
         queue_tag=specialty,
         active=True,
@@ -68,7 +70,7 @@ def _create_doctor_queue_world(
         id=visit_id,
         patient_id=test_patient.id,
         doctor_id=doctor.id,
-        visit_date=date.today(),
+        visit_date=clinic_day,
         status="in_progress",
     )
     db_session.add(visit)
@@ -110,7 +112,7 @@ class TestDoctorGeneralQueue:
         test_patient,
     ):
         queue = DailyQueue(
-            day=date.today(),
+            day=clinic_today(db_session),
             specialist_id=test_doctor_user.id,
             queue_tag="general",
             active=True,
@@ -181,7 +183,7 @@ class TestDoctorGeneralQueue:
         db_session.refresh(doctor)
 
         queue = DailyQueue(
-            day=date.today(),
+            day=clinic_today(db_session),
             specialist_id=doctor.id,
             queue_tag="general",
             active=True,
@@ -765,6 +767,108 @@ class TestDoctorGeneralQueue:
         assert unrelated_visit.visit_time == "08:00"
         assert unrelated_visit.notes == "do not touch"
 
+    @pytest.mark.parametrize(
+        ("notes_length", "expect_stamp"),
+        [
+            (None, True),
+            (64, True),
+            (512 - len("\nПрием начат в 00:00"), True),
+            (513 - len("\nПрием начат в 00:00"), False),
+            (512, False),
+        ],
+        ids=["empty", "existing", "exact-fit", "one-over", "full"],
+    )
+    def test_start_visit_preserves_pre_existing_visit_notes(
+        self,
+        client,
+        db_session,
+        test_doctor_user,
+        test_patient,
+        monkeypatch,
+        notes_length,
+        expect_stamp,
+    ):
+        """Preserve the full narrative even when the optional stamp cannot fit."""
+        notes = (
+            "SYNTHETIC заметка регистратора".ljust(notes_length, "я")
+            if notes_length is not None
+            else None
+        )
+        visit_day = clinic_today(db_session)
+        start_time = time(14, 27)
+        monkeypatch.setattr(
+            "app.api.v1.endpoints.doctor_integration._queue_ops._clinic_now",
+            lambda _db: datetime.combine(visit_day, start_time),
+        )
+        doctor = Doctor(
+            user_id=test_doctor_user.id,
+            specialty="general",
+            active=True,
+            cabinet="101",
+        )
+        db_session.add(doctor)
+        db_session.commit()
+        db_session.refresh(doctor)
+
+        pre_existing_visit = Visit(
+            patient_id=test_patient.id,
+            doctor_id=doctor.id,
+            visit_date=visit_day,
+            visit_time="08:00",
+            status="open",
+            notes=notes,
+            discount_mode="none",
+            source="desk",
+        )
+        queue = DailyQueue(
+            day=visit_day,
+            specialist_id=doctor.id,
+            queue_tag="general",
+            active=True,
+        )
+        db_session.add_all([pre_existing_visit, queue])
+        db_session.commit()
+        db_session.refresh(pre_existing_visit)
+        db_session.refresh(queue)
+
+        entry = OnlineQueueEntry(
+            queue_id=queue.id,
+            number=1,
+            patient_id=test_patient.id,
+            patient_name=test_patient.short_name(),
+            phone=test_patient.phone,
+            source="registrar",
+            status="called",
+            visit_id=pre_existing_visit.id,
+        )
+        db_session.add(entry)
+        db_session.commit()
+        db_session.refresh(entry)
+
+        login_response = client.post(
+            "/api/v1/authentication/login",
+            json={"username": test_doctor_user.username, "password": "doctor123"},
+        )
+        assert login_response.status_code == 200
+        headers = {"Authorization": f"Bearer {login_response.json()['access_token']}"}
+
+        response = client.post(
+            f"/api/v1/doctor/queue/{entry.id}/start-visit",
+            headers=headers,
+        )
+        assert response.status_code == 200, response.text
+
+        db_session.refresh(entry)
+        db_session.refresh(pre_existing_visit)
+        assert entry.status == "in_progress"
+        assert pre_existing_visit.status == "in_progress"
+        assert pre_existing_visit.visit_time == "14:27"
+        expected_notes = notes
+        if expect_stamp:
+            stamp = "Прием начат в 14:27"
+            expected_notes = f"{notes}\n{stamp}" if notes else stamp
+        assert pre_existing_visit.notes == expected_notes
+
     def test_general_queue_returns_empty_payload_without_configuration(
         self,
         client,
@@ -1105,13 +1209,44 @@ class TestDoctorGeneralQueue:
         assert unrelated_visit.status == "open"
         assert appointment.status == "completed"
 
-    def test_complete_queue_entry_with_matching_appointment_persists_visit_and_appointment(
+    @pytest.mark.parametrize(
+        ("scenario", "appointment_status"),
+        [
+            ("linked", "completed"),
+            ("linked_explicit", "completed"),
+            ("foreign_source", "paid"),
+            ("generated_slot", "paid"),
+            ("unpaired_move", "paid"),
+            ("paired_move", "completed"),
+        ],
+    )
+    def test_completion_updates_only_a_proven_appointment(
         self,
         client,
         db_session,
         test_doctor_user,
         test_patient,
+        monkeypatch,
+        scenario,
+        appointment_status,
     ):
+        from datetime import UTC, datetime, time, timedelta
+
+        from app.api.v1.endpoints.doctor_integration import _queue_ops
+        from app.crud.clinic import clinic_today
+
+        if scenario in {"linked_explicit", "foreign_source"} and not hasattr(
+            Appointment, "source_visit_id"
+        ):
+            pytest.skip("Appointment source ownership requires the newer schema")
+
+        day = clinic_today(db_session)
+        original_day = day - timedelta(days=1) if scenario.endswith("_move") else day
+        monkeypatch.setattr(
+            _queue_ops,
+            "_clinic_now",
+            lambda _db: datetime.combine(day, time(13), tzinfo=UTC),
+        )
         doctor = Doctor(
             user_id=test_doctor_user.id,
             specialty="general",
@@ -1123,7 +1258,7 @@ class TestDoctorGeneralQueue:
         db_session.refresh(doctor)
 
         queue = DailyQueue(
-            day=date.today(),
+            day=day,
             specialist_id=doctor.id,
             queue_tag="general",
             active=True,
@@ -1131,6 +1266,35 @@ class TestDoctorGeneralQueue:
         db_session.add(queue)
         db_session.commit()
         db_session.refresh(queue)
+
+        linked_visit = None
+        if scenario != "generated_slot":
+            linked_visit = Visit(
+                patient_id=test_patient.id,
+                doctor_id=doctor.id,
+                visit_date=original_day,
+                visit_time="13:00",
+                department="general",
+                status="open",
+            )
+            db_session.add(linked_visit)
+            db_session.flush()
+
+        appointment_source_id = None
+        if scenario == "linked_explicit":
+            appointment_source_id = linked_visit.id
+        elif scenario == "foreign_source":
+            foreign_visit = Visit(
+                patient_id=test_patient.id,
+                doctor_id=doctor.id,
+                visit_date=day - timedelta(days=1),
+                visit_time="12:00",
+                department="general",
+                status="open",
+            )
+            db_session.add(foreign_visit)
+            db_session.flush()
+            appointment_source_id = foreign_visit.id
 
         entry = OnlineQueueEntry(
             id=9004,
@@ -1141,18 +1305,21 @@ class TestDoctorGeneralQueue:
             phone=test_patient.phone,
             source="registrar",
             status="diagnostics",
+            visit_id=linked_visit.id if linked_visit is not None else None,
         )
         appointment = Appointment(
             id=9104,
             patient_id=test_patient.id,
             doctor_id=doctor.id,
-            appointment_date=date.today(),
+            appointment_date=original_day if scenario == "paired_move" else day,
             appointment_time="13:00",
             status="paid",
             visit_type="paid",
             payment_type="cash",
             services=["consultation"],
         )
+        if appointment_source_id is not None:
+            appointment.source_visit_id = appointment_source_id
         db_session.add_all([entry, appointment])
         db_session.commit()
 
@@ -1181,14 +1348,15 @@ class TestDoctorGeneralQueue:
             .filter(
                 Visit.patient_id == test_patient.id,
                 Visit.doctor_id == doctor.id,
-                Visit.visit_date == date.today(),
+                Visit.visit_date == day,
             )
             .one()
         )
 
         assert entry.status == "served"
         assert visit.status == "completed"
-        assert appointment.status == "completed"
+        assert appointment.appointment_date == day
+        assert appointment.status == appointment_status
 
     def test_cardiologist_role_can_complete_queue_entry(
         self,

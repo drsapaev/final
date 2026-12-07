@@ -14,12 +14,12 @@ import html  # noqa: F401
 import ipaddress  # noqa: F401
 import json  # noqa: F401
 import logging  # noqa: F401
+import re
 import secrets  # noqa: F401
-import socket  # noqa: F401
 from datetime import UTC, date, datetime, timedelta  # noqa: F401
 from decimal import Decimal  # noqa: F401
-from typing import Any, NoReturn  # noqa: F401
-from urllib.parse import urlsplit, urlunsplit  # noqa: F401
+from typing import Any, Literal, NoReturn  # noqa: F401
+from urllib.parse import urlsplit  # noqa: F401
 
 from fastapi import (  # noqa: F401
     APIRouter,
@@ -125,6 +125,7 @@ from app.models.webhook import (  # noqa: F401
     WebhookCallStatus,
     WebhookEvent,
 )
+from app.repositories.public_site_read_repository import PublicSiteReadRepository
 from app.schemas import appointment as appointment_schemas  # noqa: F401
 from app.schemas.patient_onboarding import (  # noqa: F401
     OnboardingAnalyticsSummaryResponse,
@@ -142,12 +143,14 @@ from app.schemas.patient_onboarding import (  # noqa: F401
 )
 from app.services.lab_report_pdf_service import lab_report_pdf_service  # noqa: F401
 from app.services.lab_reporting_service import LabReportingService  # noqa: F401
+from app.services.patient_onboarding._base import ONBOARDING_ACTIVE_STATUSES
 from app.services.patient_onboarding_service import (
     PatientOnboardingService,  # noqa: F401
 )
 from app.services.payment_reconciliation_api_service import (  # noqa: F401
     PaymentReconciliationApiService,
 )
+from app.services.public_site_read_service import PublicSiteReadService
 from app.services.telegram_bot import (  # noqa: F401
     get_telegram_bot_service,
     telegram_text_corruption_reason,
@@ -170,7 +173,6 @@ from app.services.visit_confirmation_service import (  # noqa: F401
     TELEGRAM_TICKET_QR_PREFIX,
     consume_telegram_ticket_start_token,
 )
-from app.utils.validators import normalize_phone_uz  # noqa: F401
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -237,10 +239,11 @@ TELEGRAM_TICKET_QR_LINKED_MESSAGE = (
     "Когда результаты будут готовы, откройте меню бота."
 )
 TELEGRAM_TICKET_QR_EXPIRED_MESSAGE = (
-    "Ссылка из чека истекла или уже использована. " "Обратитесь в регистратуру."
+    "Ссылка из чека истекла или уже использована. Обратитесь в регистратуру."
 )
 TELEGRAM_TICKET_QR_LINK_FAILED_MESSAGE = (
-    "Не удалось привязать Telegram к чеку. " "Попробуйте открыть QR еще раз."
+    "Не удалось привязать Telegram по QR из чека. "
+    "Попробуйте открыть QR ещё раз или обратитесь в регистратуру."
 )
 TELEGRAM_STAFF_LINKED_MESSAGE = (
     "Telegram привязан к учетной записи сотрудника. "
@@ -284,37 +287,32 @@ STAFF_COMMAND_DOMAIN_ITEM_KEYS = {
     "/summary": ("daily_summary", "revenue_summary"),
 }
 TELEGRAM_SHARE_CONTACT_MESSAGE = (
-    "Чтобы привязать Telegram к карте пациента, нажмите кнопку "
-    '"Поделиться номером". Номер должен совпадать с номером в регистратуре.'
+    "Откройте QR с чека или нажмите «Поделиться номером», чтобы получить ссылку "
+    "на заявку. Привязку по заявке подтверждает регистратура."
+)
+TELEGRAM_SHARE_CONTACT_MESSAGE_UZ = (
+    "Chekdagi QR kodni oching yoki ariza havolasini olish uchun "
+    "«Telefon raqamni ulashish» tugmasini bosing. "
+    "Ariza bo'yicha bog'lashni registratura tasdiqlaydi."
 )
 TELEGRAM_CONTACT_REJECTED_MESSAGE = (
     "Можно отправить только свой номер Telegram. "
     'Нажмите кнопку "Поделиться номером" в меню бота.'
 )
-TELEGRAM_PATIENT_NOT_FOUND_MESSAGE = (
-    "Пациент с этим номером не найден. Проверьте номер в регистратуре "
-    "или отсканируйте QR с чека."
-)
-TELEGRAM_CONTACT_LINKED_MESSAGE = (
-    "Telegram привязан к карте пациента. "
-    "Теперь бот сможет присылать уведомления клиники."
+TELEGRAM_CONTACT_VERIFICATION_REQUIRED_MESSAGE = (
+    "Для привязки Telegram откройте QR с чека или оставьте защищённую заявку "
+    "для проверки регистратурой. Если открыть заявку не получается, "
+    "обратитесь в регистратуру."
 )
 TELEGRAM_NEEDS_LINK_MESSAGE = (
-    "Telegram пока не привязан к пациенту. "
-    "Отсканируйте QR с чека или поделитесь номером телефона через кнопку меню."
+    "Telegram пока не привязан к карте пациента. "
+    "Откройте QR с чека или оставьте заявку для проверки регистратурой."
 )
 TELEGRAM_MAIN_MENU = {
     "keyboard": [
-        [{"text": "📱 Поделиться номером", "request_contact": True}],
-        [{"text": "🏥 Записаться на приём"}],
-        [{"text": "🎫 Моя очередь"}, {"text": "📅 Мои визиты"}],
-        [{"text": "💳 Оплаты и долг"}, {"text": "📄 Результаты"}],
-        [{"text": "📲 Онлайн-сервисы"}],
-        [{"text": "📋 Анкеты пациента"}, {"text": "🧾 Документы и чеки"}],
-        [{"text": "🧑‍⚕️ Врачи и расписание"}, {"text": "📲 Кабинет пациента"}],
-        [{"text": "👥 Режим сотрудника"}],
-        [{"text": "👤 Мой статус"}, {"text": "⚙️ Настройки"}],
-        [{"text": "☎️ Связаться с клиникой"}, {"text": "❓ Помощь"}],
+        [{"text": "🏥 Записаться"}, {"text": "📲 Мой кабинет"}],
+        [{"text": "📄 Результаты"}, {"text": "☎️ Клиника"}],
+        [{"text": "⚙️ Настройки"}],
     ],
     "resize_keyboard": True,
     "one_time_keyboard": False,
@@ -346,20 +344,21 @@ TELEGRAM_MAIN_MENUS = {
     TELEGRAM_LANGUAGE_RU: TELEGRAM_MAIN_MENU,
     TELEGRAM_LANGUAGE_UZ: {
         "keyboard": [
-            [{"text": "📱 Telefon raqamni ulashish", "request_contact": True}],
-            [{"text": "🏥 Qabulga yozilish"}],
-            [{"text": "🎫 Mening navbatim"}, {"text": "📅 Mening tashriflarim"}],
-            [{"text": "💳 To'lovlar va qarz"}, {"text": "📄 Natijalar"}],
-            [{"text": "📲 Onlayn xizmatlar"}],
-            [{"text": "📋 Bemor anketalari"}, {"text": "🧾 Hujjatlar va cheklar"}],
-            [{"text": "🧑‍⚕️ Shifokorlar jadvali"}, {"text": "📲 Bemor kabineti"}],
-            [{"text": "👥 Xodim rejimi"}],
-            [{"text": "👤 Mening holatim"}, {"text": "⚙️ Sozlamalar"}],
-            [{"text": "☎️ Klinikaga bog'lanish"}, {"text": "❓ Yordam"}],
+            [{"text": "🏥 Qabulga yozilish"}, {"text": "📲 Mening kabinetim"}],
+            [{"text": "📄 Natijalar"}, {"text": "☎️ Klinika"}],
+            [{"text": "⚙️ Sozlamalar"}],
         ],
         "resize_keyboard": True,
         "one_time_keyboard": False,
     },
+}
+TELEGRAM_ONBOARDING_MENU_LABELS = {
+    TELEGRAM_LANGUAGE_RU: ("📱 Поделиться номером", "📋 Статус заявки", "☎️ Клиника"),
+    TELEGRAM_LANGUAGE_UZ: (
+        "📱 Telefon raqamni ulashish",
+        "📋 Ariza holati",
+        "☎️ Klinika",
+    ),
 }
 TELEGRAM_PATIENT_SERVICES_MENUS = {
     TELEGRAM_LANGUAGE_RU: {
@@ -422,7 +421,7 @@ TELEGRAM_SETTINGS_STATUS_LABELS = {
         "notifications_on": "включены",
         "notifications_off": "отключены",
         "template": (
-            "\n\nТекущий язык: {language_label}\n" "Уведомления: {notification_label}"
+            "\n\nТекущий язык: {language_label}\nУведомления: {notification_label}"
         ),
     },
     TELEGRAM_LANGUAGE_UZ: {
@@ -433,11 +432,101 @@ TELEGRAM_SETTINGS_STATUS_LABELS = {
         "notifications_on": "yoqilgan",
         "notifications_off": "o'chirilgan",
         "template": (
-            "\n\nJoriy til: {language_label}\n" "Xabarnomalar: {notification_label}"
+            "\n\nJoriy til: {language_label}\nXabarnomalar: {notification_label}"
         ),
     },
 }
 TELEGRAM_LOCALIZED_TEXTS = {
+    "patient_menu_intro": {
+        TELEGRAM_LANGUAGE_RU: "Выберите действие в меню.",
+        TELEGRAM_LANGUAGE_UZ: "Menyudan kerakli amalni tanlang.",
+    },
+    "patient_link_unavailable": {
+        TELEGRAM_LANGUAGE_RU: "Кабинет недоступен. Обратитесь в регистратуру.",
+        TELEGRAM_LANGUAGE_UZ: "Kabinetni ochib bo'lmadi. Registraturaga murojaat qiling.",
+    },
+    "patient_link_prompt": {
+        TELEGRAM_LANGUAGE_RU: (
+            "Откройте QR-код с чека или поделитесь номером, "
+            "чтобы получить ссылку на защищённую заявку."
+        ),
+        TELEGRAM_LANGUAGE_UZ: (
+            "Chekdagi QR kodni oching yoki himoyalangan ariza havolasini "
+            "olish uchun telefon raqamingizni ulashing."
+        ),
+    },
+    "patient_app_unavailable": {
+        TELEGRAM_LANGUAGE_RU: "Приложение недоступно. Обратитесь в регистратуру.",
+        TELEGRAM_LANGUAGE_UZ: "Ilovani ochib bo'lmadi. Registraturaga murojaat qiling.",
+    },
+    "patient_open_cabinet": {
+        TELEGRAM_LANGUAGE_RU: "Откройте защищённый кабинет.",
+        TELEGRAM_LANGUAGE_UZ: "Himoyalangan kabinetni oching.",
+    },
+    "patient_open_results": {
+        TELEGRAM_LANGUAGE_RU: "Посмотреть результаты можно в защищённом кабинете.",
+        TELEGRAM_LANGUAGE_UZ: "Natijalarni himoyalangan kabinetda ko'rishingiz mumkin.",
+    },
+    "patient_open_visits": {
+        TELEGRAM_LANGUAGE_RU: "Посмотреть записи можно в защищённом кабинете.",
+        TELEGRAM_LANGUAGE_UZ: "Tashriflaringizni himoyalangan kabinetda ko'rishingiz mumkin.",
+    },
+    "patient_open_queue": {
+        TELEGRAM_LANGUAGE_RU: "Информация об очереди доступна в защищённом кабинете.",
+        TELEGRAM_LANGUAGE_UZ: "Navbat haqidagi ma'lumot himoyalangan kabinetda mavjud.",
+    },
+    "patient_open_payments": {
+        TELEGRAM_LANGUAGE_RU: "Информация об оплате доступна в защищённом кабинете.",
+        TELEGRAM_LANGUAGE_UZ: "To'lovlar haqidagi ma'lumot himoyalangan kabinetda mavjud.",
+    },
+    "patient_open_booking": {
+        TELEGRAM_LANGUAGE_RU: (
+            "В защищённом кабинете можно посмотреть варианты записи. "
+            "Чтобы записаться, обратитесь в регистратуру."
+        ),
+        TELEGRAM_LANGUAGE_UZ: (
+            "Qabul variantlarini himoyalangan kabinetda ko'rishingiz mumkin. "
+            "Qabulga yozilish uchun registraturaga murojaat qiling."
+        ),
+    },
+    "patient_open_onboarding": {
+        TELEGRAM_LANGUAGE_RU: "Откройте защищённую форму заявки для регистратуры.",
+        TELEGRAM_LANGUAGE_UZ: "Registratura uchun himoyalangan ariza shaklini oching.",
+    },
+    "patient_open_request_status": {
+        TELEGRAM_LANGUAGE_RU: "Статус заявки доступен в защищённом приложении.",
+        TELEGRAM_LANGUAGE_UZ: "Ariza holatini himoyalangan ilovada ko'rishingiz mumkin.",
+    },
+    "request_status_entry_button": {
+        TELEGRAM_LANGUAGE_RU: "Открыть статус заявки",
+        TELEGRAM_LANGUAGE_UZ: "Ariza holatini ochish",
+    },
+    "results_entry_button": {
+        TELEGRAM_LANGUAGE_RU: "Открыть результаты",
+        TELEGRAM_LANGUAGE_UZ: "Natijalarni ochish",
+    },
+    "clinic_title": {
+        TELEGRAM_LANGUAGE_RU: "Клиника",
+        TELEGRAM_LANGUAGE_UZ: "Klinika",
+    },
+    "clinic_phone_label": {
+        TELEGRAM_LANGUAGE_RU: "Телефон",
+        TELEGRAM_LANGUAGE_UZ: "Telefon",
+    },
+    "clinic_address_label": {
+        TELEGRAM_LANGUAGE_RU: "Адрес",
+        TELEGRAM_LANGUAGE_UZ: "Manzil",
+    },
+    "clinic_hours_label": {
+        TELEGRAM_LANGUAGE_RU: "Часы работы",
+        TELEGRAM_LANGUAGE_UZ: "Ish vaqti",
+    },
+    "clinic_contacts_unavailable": {
+        TELEGRAM_LANGUAGE_RU: "Уточните контакты и часы работы в регистратуре клиники.",
+        TELEGRAM_LANGUAGE_UZ: (
+            "Aloqa ma'lumotlari va ish vaqtini klinika registraturasidan aniqlang."
+        ),
+    },
     "language_prompt": {
         TELEGRAM_LANGUAGE_RU: "Выберите язык обслуживания.\n\nTilni tanlang.",
         TELEGRAM_LANGUAGE_UZ: "Tilni tanlang.\n\nВыберите язык обслуживания.",
@@ -459,15 +548,13 @@ TELEGRAM_LOCALIZED_TEXTS = {
     "ticket_qr_link_failed": {
         TELEGRAM_LANGUAGE_RU: TELEGRAM_TICKET_QR_LINK_FAILED_MESSAGE,
         TELEGRAM_LANGUAGE_UZ: (
-            "Telegramni chek bilan bog'lab bo'lmadi. " "QR kodni yana ochib ko'ring."
+            "Telegramni chekdagi QR kod orqali bog'lab bo'lmadi. "
+            "QR kodni yana ochib ko'ring yoki registraturaga murojaat qiling."
         ),
     },
     "share_contact": {
         TELEGRAM_LANGUAGE_RU: TELEGRAM_SHARE_CONTACT_MESSAGE,
-        TELEGRAM_LANGUAGE_UZ: (
-            "Telegramni bemor kartasi bilan bog'lash uchun "
-            '"Telefon raqamni ulashish" tugmasini bosing. Raqam registraturadagi raqam bilan mos bo\'lishi kerak.'
-        ),
+        TELEGRAM_LANGUAGE_UZ: TELEGRAM_SHARE_CONTACT_MESSAGE_UZ,
     },
     "contact_rejected": {
         TELEGRAM_LANGUAGE_RU: TELEGRAM_CONTACT_REJECTED_MESSAGE,
@@ -476,25 +563,19 @@ TELEGRAM_LOCALIZED_TEXTS = {
             'Bot menyusidagi "Telefon raqamni ulashish" tugmasini bosing.'
         ),
     },
-    "patient_not_found": {
-        TELEGRAM_LANGUAGE_RU: TELEGRAM_PATIENT_NOT_FOUND_MESSAGE,
+    "contact_verification_required": {
+        TELEGRAM_LANGUAGE_RU: TELEGRAM_CONTACT_VERIFICATION_REQUIRED_MESSAGE,
         TELEGRAM_LANGUAGE_UZ: (
-            "Bu raqam bilan bemor topilmadi. Raqamni registraturada tekshiring "
-            "yoki chekdagi QR kodni skaner qiling."
-        ),
-    },
-    "contact_linked": {
-        TELEGRAM_LANGUAGE_RU: TELEGRAM_CONTACT_LINKED_MESSAGE,
-        TELEGRAM_LANGUAGE_UZ: (
-            "Telegram bemor kartasi bilan bog'landi. "
-            "Endi bot klinika xabarnomalarini yubora oladi."
+            "Telegramni bog'lash uchun chekdagi QR kodni oching yoki registratura "
+            "tekshiruvi uchun himoyalangan ariza qoldiring. "
+            "Arizani ochish imkoni bo'lmasa, registraturaga murojaat qiling."
         ),
     },
     "needs_link": {
         TELEGRAM_LANGUAGE_RU: TELEGRAM_NEEDS_LINK_MESSAGE,
         TELEGRAM_LANGUAGE_UZ: (
-            "Telegram hali bemorga bog'lanmagan. "
-            "Chekdagi QR kodni skaner qiling yoki menyudagi telefon tugmasi orqali raqamingizni ulashing."
+            "Telegram hali bemor kartasiga bog'lanmagan. "
+            "Chekdagi QR kodni oching yoki registratura tekshiruvi uchun ariza qoldiring."
         ),
     },
     "welcome": {
@@ -539,19 +620,20 @@ TELEGRAM_LOCALIZED_TEXTS = {
         TELEGRAM_LANGUAGE_RU: "Уведомления отключены. Их можно включить позже через клинику.",
         TELEGRAM_LANGUAGE_UZ: "Xabarnomalar o'chirildi. Ularni keyin klinika orqali yoqish mumkin.",
     },
+    "private_start_hint": {
+        TELEGRAM_LANGUAGE_RU: "Откройте меню командой /start, чтобы выбрать нужный раздел.",
+        TELEGRAM_LANGUAGE_UZ: "Kerakli bo'limni tanlash uchun /start buyrug'i bilan menyuni oching.",
+    },
     "help": {
         TELEGRAM_LANGUAGE_RU: (
             "Kosmed Clinic bot\n\n"
             "Для пациента:\n"
-            "🏥 Записаться на приём - отправить заявку через защищенный Mini App.\n"
-            "🎫 Моя очередь - номер, кабинет, статус и позиция ожидания.\n"
-            "📅 Мои визиты - последние и сегодняшние визиты без медицинских деталей.\n"
-            "💳 Оплаты и долг - начислено, оплачено, долг и незавершенные платежи.\n"
-            "📄 Результаты - до 3 готовых PDF-отчетов, только после привязки.\n"
+            "🏥 Записаться - варианты записи в Mini App.\n"
+            "🎫 Очередь, визиты, оплаты и готовые результаты - в защищённом кабинете.\n"
             "📲 Онлайн-сервисы - карта подключенных и будущих защищенных функций.\n"
             "📋 Анкеты пациента - защищенное заполнение через Mini App.\n"
-            "🧾 Документы и чеки - безопасный вход к будущему кабинету документов.\n"
-            "🧑‍⚕️ Врачи и расписание - защищенный просмотр расписания.\n"
+            "🧾 Документы - переход к результатам в кабинете.\n"
+            "🧑‍⚕️ Врачи и расписание - переход к вариантам записи.\n"
             "📲 Кабинет пациента - защищенный вход без медданных в чате.\n"
             "👤 Мой статус - привязка Telegram к карте пациента.\n"
             "⚙️ Настройки - язык и уведомления.\n"
@@ -560,8 +642,7 @@ TELEGRAM_LOCALIZED_TEXTS = {
             "Команды: /start, /menu, /services, /book, /queue, /visits, /payments, /results, "
             "/forms, /documents, /doctors, /cabinet, /profile, /settings, /support, /staff, /help.\n\n"
             'Для записи откройте Mini App из кнопки под сообщением "Записаться на приём". '
-            "Для привязки отсканируйте QR с чека или нажмите "
-            '"Поделиться номером".\n\n'
+            f"{TELEGRAM_SHARE_CONTACT_MESSAGE}\n\n"
             "Для сотрудников: доступ отдельно через персональную ссылку администратора "
             "или /staff после привязки. В Telegram режим сотрудника только для просмотра; "
             "действия выполняются в приложении клиники."
@@ -569,15 +650,12 @@ TELEGRAM_LOCALIZED_TEXTS = {
         TELEGRAM_LANGUAGE_UZ: (
             "Kosmed Clinic bot\n\n"
             "Bemor uchun:\n"
-            "🏥 Qabulga yozilish - himoyalangan Mini App orqali so'rov yuborish.\n"
-            "🎫 Mening navbatim - raqam, kabinet, holat va kutishdagi o'rin.\n"
-            "📅 Mening tashriflarim - so'nggi va bugungi tashriflar, tibbiy tafsilotlarsiz.\n"
-            "💳 To'lovlar va qarz - hisoblangan, to'langan, qarz va yakunlanmagan to'lovlar.\n"
-            "📄 Natijalar - faqat bog'langan bemor uchun 3 tagacha tayyor PDF hisobot.\n"
+            "🏥 Qabulga yozilish - Mini App orqali mavjud imkoniyatlar.\n"
+            "🎫 Navbat, tashriflar, to'lovlar va tayyor natijalar himoyalangan kabinetda.\n"
             "📲 Onlayn xizmatlar - ulangan va kelajakdagi himoyalangan funksiyalar xaritasi.\n"
             "📋 Bemor anketalari - Mini App orqali himoyalangan to'ldirish.\n"
-            "🧾 Hujjatlar va cheklar - kelajakdagi himoyalangan hujjatlar kabineti kirishi.\n"
-            "🧑‍⚕️ Shifokorlar jadvali - himoyalangan jadval ko'rish.\n"
+            "🧾 Hujjatlar - kabinetdagi natijalarga o'tish.\n"
+            "🧑‍⚕️ Shifokorlar jadvali - yozilish imkoniyatlariga o'tish.\n"
             "📲 Bemor kabineti - chatda tibbiy ma'lumotsiz himoyalangan kirish.\n"
             "👤 Mening holatim - Telegram bemor kartasiga bog'langanini ko'rish.\n"
             "⚙️ Sozlamalar - til va xabarnomalar.\n"
@@ -586,8 +664,7 @@ TELEGRAM_LOCALIZED_TEXTS = {
             "Buyruqlar: /start, /menu, /services, /book, /queue, /visits, /payments, /results, "
             "/forms, /documents, /doctors, /cabinet, /profile, /settings, /support, /staff, /help.\n\n"
             'Yozilish uchun "Qabulga yozilish" xabari ostidagi Mini App tugmasini oching. '
-            "Bog'lash uchun chekdagi QR kodni skaner qiling yoki "
-            '"Telefon raqamni ulashish" tugmasini bosing.\n\n'
+            f"{TELEGRAM_SHARE_CONTACT_MESSAGE_UZ}\n\n"
             "Xodimlar uchun: kirish administrator bergan shaxsiy havola orqali "
             "yoki bog'langandan keyin /staff orqali. Telegramdagi xodim rejimi faqat "
             "ko'rish uchun; amallar klinika ilovasida bajariladi."
@@ -786,7 +863,7 @@ TELEGRAM_LOCALIZED_TEXTS = {
     },
     "lab_result_document_caption": {
         TELEGRAM_LANGUAGE_RU: (
-            "Результат анализа: {template_name}\n" "Отчет #{report_id} от {report_date}"
+            "Результат анализа: {template_name}\nОтчет #{report_id} от {report_date}"
         ),
         TELEGRAM_LANGUAGE_UZ: (
             "Tahlil natijasi: {template_name}\n"
@@ -849,10 +926,10 @@ TELEGRAM_LOCALIZED_TEXTS = {
     },
     "payments_empty": {
         TELEGRAM_LANGUAGE_RU: (
-            "Пациент: {patient}\n" "Активных начислений и оплат пока нет."
+            "Пациент: {patient}\nАктивных начислений и оплат пока нет."
         ),
         TELEGRAM_LANGUAGE_UZ: (
-            "Bemor: {patient}\n" "Hozircha faol hisob-kitoblar va to'lovlar yo'q."
+            "Bemor: {patient}\nHozircha faol hisob-kitoblar va to'lovlar yo'q."
         ),
     },
     "payments_patient": {
@@ -1345,58 +1422,68 @@ def _append_patient_mini_app_entry_token(entry_url: str, token: str) -> str:
     return f"{entry_url}{separator}entryToken={token}"
 
 
-def _detect_local_lan_ip() -> str | None:
-    try:
-        probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        probe.settimeout(0)
-        try:
-            probe.connect(("8.8.8.8", 80))
-            local_ip = probe.getsockname()[0]
-        finally:
-            probe.close()
-    except OSError:
-        try:
-            local_ip = socket.gethostbyname(socket.gethostname())
-        except OSError:
-            return None
-
-    try:
-        parsed_ip = ipaddress.ip_address(local_ip)
-    except ValueError:
-        return None
-    if parsed_ip.is_loopback or parsed_ip.is_unspecified:
-        return None
-    return local_ip
-
-
-def _is_local_frontend_host(hostname: str | None) -> bool:
-    host = str(hostname or "").strip().lower()
-    if host in {"localhost", "127.0.0.1", "::1"}:
+def _is_local_frontend_host(hostname: str) -> bool:
+    if hostname.removesuffix(".") == "localhost":
         return True
     try:
-        return ipaddress.ip_address(host).is_private
+        address = ipaddress.ip_address(hostname)
     except ValueError:
         return False
+    return address.is_private and not address.is_unspecified
+
+
+def _is_valid_frontend_host(hostname: str) -> bool:
+    try:
+        address = ipaddress.ip_address(hostname)
+    except ValueError:
+        try:
+            ascii_hostname = hostname.removesuffix(".").encode("idna").decode("ascii")
+        except UnicodeError:
+            return False
+        return len(ascii_hostname) <= 253 and all(
+            re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?", label)
+            for label in ascii_hostname.split(".")
+        )
+    return not (address.is_unspecified or address.is_multicast)
 
 
 def _telegram_patient_frontend_url() -> str | None:
     configured_url = str(getattr(settings, "FRONTEND_URL", "") or "").strip()
-    if not configured_url:
+    if not configured_url or any(
+        char.isspace() or ord(char) < 32 or ord(char) == 127 or char in "\\?#"
+        for char in configured_url
+    ):
         return None
 
-    parsed = urlsplit(configured_url)
-    if parsed.scheme != "http" or not _is_local_frontend_host(parsed.hostname):
+    try:
+        parsed = urlsplit(configured_url)
+        hostname = parsed.hostname
+        port = parsed.port
+    except ValueError:
+        return None
+    if (
+        not hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.netloc.endswith(":")
+        or "%" in parsed.netloc
+        or (
+            "[" in parsed.netloc
+            and not re.fullmatch(r"\[[^\[\]]+\](?::[0-9]+)?", parsed.netloc)
+        )
+        or port == 0
+        or not _is_valid_frontend_host(hostname)
+    ):
+        return None
+    if parsed.scheme == "https":
         return configured_url
-
-    local_ip = _detect_local_lan_ip()
-    if not local_ip:
+    if (
+        parsed.scheme == "http"
+        and settings.is_development
+        and _is_local_frontend_host(hostname)
+    ):
         return configured_url
-
-    port = parsed.port or 5173
-    netloc = f"{local_ip}:{port}"
-    return urlunsplit(
-        (parsed.scheme, netloc, parsed.path, parsed.query, parsed.fragment)
-    )
+    return None
 
 
 def _patient_entry_url(section: str | None = None) -> str | None:
@@ -1435,18 +1522,45 @@ def _patient_booking_entry_url() -> str | None:
     return _patient_entry_url("booking")
 
 
+def _telegram_patient_access(
+    db: Session, chat_id: int
+) -> tuple[TelegramUser | None, Literal["linked", "onboarding", "unavailable"]]:
+    telegram_user = crud_telegram.get_telegram_user_by_chat_id(db, chat_id)
+    if telegram_user is None:
+        return None, "onboarding"
+    if not telegram_user.active or telegram_user.blocked:
+        return telegram_user, "unavailable"
+    if telegram_user.patient_id is None:
+        return telegram_user, "onboarding"
+    patient_exists = (
+        db.query(Patient.id).filter(Patient.id == telegram_user.patient_id).scalar()
+        is not None
+    )
+    return telegram_user, "linked" if patient_exists else "unavailable"
+
+
+def _telegram_has_pending_onboarding(
+    db: Session, telegram_user: TelegramUser | None
+) -> bool:
+    if (
+        telegram_user is None
+        or not telegram_user.active
+        or telegram_user.blocked
+        or telegram_user.patient_id is not None
+    ):
+        return False
+    request = PatientOnboardingService(db).latest_for_telegram_user(telegram_user)
+    return request is not None and request.status in ONBOARDING_ACTIVE_STATUSES
+
+
 def _telegram_service_entry_markup(
     db: Session,
     chat_id: int,
     section: str,
     button_text_key: str,
 ) -> dict[str, Any] | None:
-    from app.api.v1.endpoints.telegram_webhook._staff_commands import (
-        _patient_for_telegram_chat,
-    )
-
-    telegram_user, _patient = _patient_for_telegram_chat(db, chat_id)
-    if not telegram_user or not telegram_user.patient_id:
+    telegram_user, access = _telegram_patient_access(db, chat_id)
+    if access != "linked":
         return None
 
     entry_url = _patient_entry_url(section)
@@ -1460,7 +1574,9 @@ def _telegram_service_entry_markup(
         )
         entry_url = _append_patient_mini_app_entry_token(entry_url, entry_token)
 
-    language = _telegram_chat_language(db, chat_id)
+    language = _normalize_patient_language(
+        getattr(telegram_user, "language_code", None)
+    )
     return {
         "inline_keyboard": [
             [
@@ -1474,8 +1590,11 @@ def _telegram_service_entry_markup(
 
 
 def _telegram_onboarding_entry_markup(
-    db: Session, chat_id: int
+    db: Session, chat_id: int, button_text_key: str = "onboarding_entry_button"
 ) -> dict[str, Any] | None:
+    telegram_user, access = _telegram_patient_access(db, chat_id)
+    if access != "onboarding":
+        return None
     entry_url = _patient_entry_url("booking")
     if not entry_url:
         return None
@@ -1487,12 +1606,14 @@ def _telegram_onboarding_entry_markup(
         )
         entry_url = _append_patient_mini_app_entry_token(entry_url, entry_token)
 
-    language = _telegram_chat_language(db, chat_id)
+    language = _normalize_patient_language(
+        getattr(telegram_user, "language_code", None)
+    )
     return {
         "inline_keyboard": [
             [
                 _telegram_entry_button(
-                    _localized_text("onboarding_entry_button", language),
+                    _localized_text(button_text_key, language),
                     entry_url,
                 )
             ]
@@ -1617,13 +1738,17 @@ def _localized_notification_consent_menu(language_code: Any) -> dict[str, Any]:
     )
 
 
-def _localized_settings_menu(language_code: Any) -> dict[str, Any]:
+def _localized_settings_menu(
+    language_code: Any, *, navigation_menu: dict[str, Any] | None = None
+) -> dict[str, Any]:
     language = _normalize_patient_language(language_code)
     settings_menu = TELEGRAM_SETTINGS_MENUS.get(
         language,
         TELEGRAM_SETTINGS_MENUS[TELEGRAM_LANGUAGE_RU],
     )
-    main_keyboard = _localized_main_menu(language).get("keyboard", [])
+    if navigation_menu is None:
+        navigation_menu = _localized_main_menu(language)
+    main_keyboard = navigation_menu.get("keyboard", [])
     settings_keyboard = settings_menu.get("keyboard", [])
     return {
         **settings_menu,
@@ -1641,7 +1766,43 @@ def _telegram_chat_text(db: Session, chat_id: int, key: str) -> str:
 
 
 def _telegram_chat_menu(db: Session, chat_id: int) -> dict[str, Any]:
-    return _localized_main_menu(_telegram_chat_language(db, chat_id))
+    telegram_user, access = _telegram_patient_access(db, chat_id)
+    language = _normalize_patient_language(
+        getattr(telegram_user, "language_code", None)
+    )
+    if access == "linked":
+        return _localized_main_menu(language)
+
+    contact_label, status_label, clinic_label = TELEGRAM_ONBOARDING_MENU_LABELS[
+        language
+    ]
+    keyboard: list[list[dict[str, Any]]] = []
+    if access == "onboarding":
+        keyboard.append([{"text": contact_label, "request_contact": True}])
+        if _telegram_has_pending_onboarding(db, telegram_user):
+            keyboard.append([{"text": status_label}])
+    keyboard.append([{"text": clinic_label}])
+    return {"keyboard": keyboard, "resize_keyboard": True, "one_time_keyboard": False}
+
+
+def _telegram_clinic_message(db: Session, chat_id: int) -> str:
+    language = _telegram_chat_language(db, chat_id)
+    clinic = PublicSiteReadService(PublicSiteReadRepository(db)).get_clinic()
+    details = []
+    if clinic.phone:
+        label = _localized_text("clinic_phone_label", language)
+        details.append(f"{label}: {html.escape(clinic.phone)}")
+    if clinic.address:
+        label = _localized_text("clinic_address_label", language)
+        details.append(f"{label}: {html.escape(clinic.address)}")
+    if clinic.working_hours_start is not None and clinic.working_hours_end is not None:
+        start = clinic.working_hours_start.strftime("%H:%M")
+        end = clinic.working_hours_end.strftime("%H:%M")
+        label = _localized_text("clinic_hours_label", language)
+        details.append(f"{label}: {start}–{end}")
+    if not details:
+        details.append(_localized_text("clinic_contacts_unavailable", language))
+    return f"{_localized_text('clinic_title', language)}\n\n" + "\n".join(details)
 
 
 def _telegram_settings_message(db: Session, chat_id: int) -> str:
@@ -1693,7 +1854,7 @@ TELEGRAM_PATIENT_BUTTON_ICON_PREFIXES = (
 
 def _normalize_patient_button_text(text: Any) -> str:
     value = " ".join(str(text or "").strip().lower().split())
-    value = value.replace("\ufe0f", "").strip()
+    value = value.replace("\ufe0f", "").translate(str.maketrans("ʻʼ‘’", "''''")).strip()
     for prefix in TELEGRAM_PATIENT_BUTTON_ICON_PREFIXES:
         if value.startswith(prefix):
             value = value[len(prefix) :].strip()

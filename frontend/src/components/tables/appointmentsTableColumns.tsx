@@ -20,7 +20,7 @@
  */
 
 import { useCallback } from 'react';
-import { Phone, Home, FileText, Eye, Edit, X, MoreHorizontal, CalendarClock, Calendar, Clock } from 'lucide-react';
+import { Phone, Home, FileText, Eye, Edit, X, MoreHorizontal, CalendarClock, Calendar, Clock, Layers } from 'lucide-react';
 import {
   CheckCircle,
   User,
@@ -35,7 +35,10 @@ import { getRegistrarTimestampDisplay } from '../../utils/dateUtils';
 import type { RegistrarTimestampRecord } from '../../utils/dateUtils';
 import { getLocalDateString } from '../../utils/dateUtils';
 import { getServiceDisplayName } from '../../utils/serviceCodeResolver';
+import { isAllFreeApprovalPending, PAYMENT_RECONCILIATION_REQUIRED } from '../../utils/registrarAggregation';
+import { getRegistrarCancelTargets, getRegistrarRescheduleVisitIds } from '../../pages/registrar/registrarHelpers';
 import type { Appointment, QueueNumberInfo } from '../../types/domain/clinic';
+import { normalizeIssuedQueueTicket } from '../../pages/registrar/registrarHelpers';
 import {
   type AppointmentRow,
   type AppointmentsTranslationFn,
@@ -246,6 +249,18 @@ export const useAppointmentsTableRenderers = ({ t, services, data, preferCanonic
         icon: CalendarClock,
         text: t('misc.eat_status_rescheduled'),
         emoji: '🔁'
+      },
+
+      // REGAGG-FE-002 (owner group100, 2026-11-16): агрегат «Все отделения»
+      // с разными per-record статусами — честная mixed-пометка, а не статус
+      // первой записи. Не клиническое состояние: состав статусов виден в
+      // grouped_record_statuses / grouped_records[].status.
+      mixed: {
+        color: 'var(--mac-accent-purple, rgb(175 82 222))',
+        bg: withOpacity('var(--mac-accent-purple, rgb(175 82 222))', 0.12),
+        icon: Layers,
+        text: t('misc.eat_status_mixed'),
+        emoji: '🧩'
       }
     };
 
@@ -509,6 +524,7 @@ export const useAppointmentsTableRenderers = ({ t, services, data, preferCanonic
       free: '🆓',
       approval_pending: '📝',
       pending_payment: '⌛',
+      [PAYMENT_RECONCILIATION_REQUIRED]: '⚠️',
       unknown_payment: '💰',
       mixed_payment: '🔀'
     };
@@ -520,6 +536,7 @@ export const useAppointmentsTableRenderers = ({ t, services, data, preferCanonic
       free: 'var(--mac-warning)',
       approval_pending: 'var(--mac-warning)',
       pending_payment: 'var(--mac-warning)',
+      [PAYMENT_RECONCILIATION_REQUIRED]: 'var(--mac-warning)',
       unknown_payment: 'var(--mac-text-secondary)',
       mixed_payment: 'var(--mac-text-secondary)'
     };
@@ -534,6 +551,7 @@ export const useAppointmentsTableRenderers = ({ t, services, data, preferCanonic
       free: t('misc.eat_payment_free'),
       approval_pending: t('misc.eat_approval_pending'),
       pending_payment: t('misc.eat_pending_payment'),
+      [PAYMENT_RECONCILIATION_REQUIRED]: t('misc.eat_payment_reconciliation_required'),
       unknown_payment: t('misc.eat_unknown_payment'),
       mixed_payment: t('misc.eat_mixed_payment')
     };
@@ -575,16 +593,10 @@ export const useAppointmentsTableRenderers = ({ t, services, data, preferCanonic
   const renderQueueNumbers = useCallback((row: Appointment) => {
     // Получаем текущую дату
     const today = getLocalDateString();
-    // The backend uses 0 as an ordinal fallback when there is no allocated ticket.
-    // In the registrar worklist, zero/blank must never masquerade as a ticket.
-    const isTicket = (value: unknown) => value !== null && value !== undefined && String(value).trim() !== '' && String(value).trim() !== '0';
-
-    // Helper для форматирования времени
-
-
-
-
-
+    const isTicket = (value: unknown) => normalizeIssuedQueueTicket(value) !== null;
+    const visibleQueueNumbers = Array.isArray(row.queue_numbers)
+      ? row.queue_numbers.filter((ticket) => !preferCanonicalQueueNumber || isTicket(ticket.number))
+      : [];
     // Если запись на текущий день - показываем номер в очереди
     if (preferCanonicalQueueNumber || row.date === today || row.appointment_date === today) {
       // ✅ ИСПРАВЛЕНО: Используем queue_number (уже выбран для текущей вкладки в RegistrarPanel)
@@ -683,7 +695,7 @@ export const useAppointmentsTableRenderers = ({ t, services, data, preferCanonic
           {/* UX Audit Registrar #8: показываем дополнительные queue numbers
               если у пациента несколько талонов (multi-service запись).
               Раньше показывался только первый номер — остальные игнорировались. */}
-          {Array.isArray(row.queue_numbers) && row.queue_numbers.length > 1 && (
+          {visibleQueueNumbers.length > 1 && (
             <span
               style={{
                 marginLeft: 'var(--mac-spacing-1)',
@@ -694,9 +706,9 @@ export const useAppointmentsTableRenderers = ({ t, services, data, preferCanonic
                 fontSize: 'var(--mac-font-size-xs)',
                 fontWeight: 'var(--mac-font-weight-semibold)',
               }}
-              title={row.queue_numbers.map((q: QueueNumberInfo) => t('misc.eat_queue_label', { queueName: q.queue_name || t('misc.eat_queue_default'), number: q.number })).join('\n')}
+              title={visibleQueueNumbers.map((q: QueueNumberInfo) => t('misc.eat_queue_label', { queueName: q.queue_name || t('misc.eat_queue_default'), number: q.number })).join('\n')}
             >
-              +{row.queue_numbers.length - 1}
+              +{visibleQueueNumbers.length - 1}
             </span>
           )}
           </>
@@ -704,8 +716,8 @@ export const useAppointmentsTableRenderers = ({ t, services, data, preferCanonic
       }
 
       // Fallback: Если есть номера очередей, но нет queue_number - показываем первый
-      if (row.queue_numbers && Array.isArray(row.queue_numbers) && row.queue_numbers.length > 0 && (!preferCanonicalQueueNumber || isTicket(row.queue_numbers[0].number))) {
-        const firstQueue = row.queue_numbers[0];
+      if (visibleQueueNumbers.length > 0) {
+        const firstQueue = visibleQueueNumbers[0];
         const queueStatusKey = firstQueue.status || 'unknown';
         const statusConfig = {
           waiting: {
@@ -763,7 +775,7 @@ export const useAppointmentsTableRenderers = ({ t, services, data, preferCanonic
           </span>
 
           {/* UX Audit Registrar #8: multi-badge  fallback . */}
-          {row.queue_numbers.length > 1 && (
+          {visibleQueueNumbers.length > 1 && (
             <span
               style={{
                 marginLeft: 'var(--mac-spacing-1)',
@@ -774,9 +786,9 @@ export const useAppointmentsTableRenderers = ({ t, services, data, preferCanonic
                 fontSize: 'var(--mac-font-size-xs)',
                 fontWeight: 'var(--mac-font-weight-semibold)',
               }}
-              title={row.queue_numbers.map((q: QueueNumberInfo) => t('misc.eat_queue_label', { queueName: q.queue_name || t('misc.eat_queue_default'), number: q.number })).join('\n')}
+              title={visibleQueueNumbers.map((q: QueueNumberInfo) => t('misc.eat_queue_label', { queueName: q.queue_name || t('misc.eat_queue_default'), number: q.number })).join('\n')}
             >
-              +{row.queue_numbers.length - 1}
+              +{visibleQueueNumbers.length - 1}
             </span>
           )}
           </>
@@ -973,7 +985,7 @@ export const buildAppointmentsTableColumns = ({
                   fontWeight: 'var(--mac-font-weight-semibold)',
                   whiteSpace: 'nowrap'
                 }}>
-                Manual
+                {t('terms.registrar')}
               </span>
             }
           </div>
@@ -1016,15 +1028,15 @@ export const buildAppointmentsTableColumns = ({
     )
   });
 
-  // Адрес (только registrar view, скрыт на mobile)
+  // Адрес доступен регистратору в прокручиваемой таблице и на узком экране.
   if (!isDoctorView) {
     columns.push({
       key: 'patient_address',
       sortable: false,
-      title: <div className="eat-th-content hide-on-mobile" style={{ minWidth: '140px' }}>{t('misc.eat_address')}</div>,
+      title: <div className="eat-th-content" style={{ minWidth: '140px' }}>{t('misc.eat_address')}</div>,
       render: (_value: unknown, row: AppointmentRow) => (
         <div
-          className="eat-cell eat-cell--primary hide-on-mobile"
+          className="eat-cell eat-cell--primary"
           style={{ minWidth: '140px', whiteSpace: 'normal', lineHeight: '1.4' }}
           title={String(row.address ?? '')}>
           {row.address ?
@@ -1085,6 +1097,15 @@ export const buildAppointmentsTableColumns = ({
             if (row.queue_numbers && row.queue_numbers.length > 0 && row.queue_numbers[0].service_name) {
               return [row.queue_numbers[0].service_name];
             }
+            const directionCodes = (row.queue_numbers ?? []).flatMap((ticket) => (
+              'online_direction_code' in ticket && typeof ticket.online_direction_code === 'string'
+                && ticket.online_direction_code.trim()
+                ? [ticket.online_direction_code]
+                : []
+            ));
+            if (directionCodes.length > 0) {
+              return [...new Set(directionCodes)];
+            }
             if (row.queue_numbers && row.queue_numbers.length > 0 && row.queue_numbers[0].specialty) {
               return [row.queue_numbers[0].specialty];
             }
@@ -1106,6 +1127,10 @@ export const buildAppointmentsTableColumns = ({
       <div className="eat-cell eat-cell--center" style={{ minWidth: isDoctorView ? '8%' : '100px' }}>
         {renderPaymentType(
           String((() => {
+            const paymentStatus = String(row.payment_status || '').toLowerCase();
+            if (paymentStatus === PAYMENT_RECONCILIATION_REQUIRED) {
+              return PAYMENT_RECONCILIATION_REQUIRED;
+            }
             if (row.payment_type === 'mixed_payment') {
               return 'mixed_payment';
             }
@@ -1116,10 +1141,9 @@ export const buildAppointmentsTableColumns = ({
               return 'free';
             }
             const discountMode = row.discount_mode;
-            const paymentStatus = (String(row.payment_status || '')).toLowerCase();
             const amount = getDisplayAmount(row as unknown as Appointment);
             const isApprovedAllFree = discountMode === 'all_free' && row.approval_status === 'approved';
-            const isPendingAllFree = discountMode === 'all_free' && row.approval_status !== 'approved';
+            const isPendingAllFree = isAllFreeApprovalPending(discountMode, row.approval_status);
             const isZeroCostDiscount = ['repeat', 'benefit'].includes(String(discountMode)) && amount <= 0 && paymentStatus !== 'paid';
 
             if (isPendingAllFree) {
@@ -1291,36 +1315,31 @@ export const buildAppointmentsTableColumns = ({
     key: 'cost',
     sortable: true,
     title: <div className="eat-th-content eat-cell--end" style={{ minWidth: isDoctorView ? '8%' : '90px' }}>{t('misc.eat_cost')}</div>,
-    render: (_value: unknown, row: AppointmentRow) => (
-      <span
-        className="eat-cell eat-cell--end"
-        style={{
-          minWidth: isDoctorView ? '8%' : '90px',
-          color: (() => {
-            if (row.cost_display === 'free') return 'var(--mac-warning)';
-            const discountMode = row.discount_mode;
-            const amount = getDisplayAmount(row as unknown as Appointment);
-            const isZeroCostRegistration = ['all_free', 'repeat', 'benefit', 'mixed'].includes(String(discountMode)) && amount <= 0;
-            if (isZeroCostRegistration) return 'var(--mac-warning)';
-            return amount > 0 ? 'var(--mac-success, #34c759)' : 'var(--mac-text-secondary)';
-          })(),
-          fontSize: 'var(--mac-font-size-base)',
-          fontWeight: 'var(--mac-font-weight-semibold)'
-        }}>
-        {(() => {
-          if (row.cost_display === 'free') {
-            return t('misc.eat_payment_free');
-          }
-          const discountMode = row.discount_mode;
-          const amount = getDisplayAmount(row as unknown as Appointment);
-          const isZeroCostRegistration = ['all_free', 'repeat', 'benefit', 'mixed'].includes(String(discountMode)) && amount <= 0;
-          if (isZeroCostRegistration) {
-            return t('misc.eat_payment_free');
-          }
-          return amount > 0 ? t('misc.eat_amount_with_currency', { amount: amount.toLocaleString() }) : '—';
-        })()}
-      </span>
-    )
+    render: (_value: unknown, row: AppointmentRow) => {
+      const amount = getDisplayAmount(row as unknown as Appointment);
+      const pendingApproval = isAllFreeApprovalPending(row.discount_mode, row.approval_status);
+      const zeroCostRegistration = amount <= 0 &&
+        ['all_free', 'repeat', 'benefit', 'mixed'].includes(String(row.discount_mode));
+      const showFree = !pendingApproval && (row.cost_display === 'free' || zeroCostRegistration);
+      const color = showFree
+        ? 'var(--mac-warning)'
+        : amount > 0 ? 'var(--mac-success, #34c759)' : 'var(--mac-text-secondary)';
+      const display = showFree
+        ? t('misc.eat_payment_free')
+        : amount > 0 ? t('misc.eat_amount_with_currency', { amount: amount.toLocaleString() }) : '—';
+      return (
+        <span
+          className="eat-cell eat-cell--end"
+          style={{
+            minWidth: isDoctorView ? '8%' : '90px',
+            color,
+            fontSize: 'var(--mac-font-size-base)',
+            fontWeight: 'var(--mac-font-weight-semibold)'
+          }}>
+          {display}
+        </span>
+      );
+    }
   });
 
   // Действия
@@ -1342,20 +1361,8 @@ export const buildAppointmentsTableColumns = ({
       const canComplete = isDoctorView && backendCanComplete === true;
       const canViewEmr = isDoctorView && backendCanViewEmr === true;
       const canScheduleNext = isDoctorView && backendCanScheduleNext === true;
-      // UX Audit Registrar #4: inline кнопки Cancel и Reschedule для registrar view.
-      // Раньше были доступны только через context menu (правый клик),
-      // что не работало на touch-устройствах (планшеты в регистратуре).
-      const canCancel = !isDoctorView && (
-        row?.status === 'waiting' ||
-        row?.status === 'called' ||
-        row?.status === 'pending' ||
-        row?.status === 'confirmed'
-      );
-      const canReschedule = !isDoctorView && (
-        row?.status === 'waiting' ||
-        row?.status === 'pending' ||
-        row?.status === 'confirmed'
-      );
+      const canCancel = !isDoctorView && getRegistrarCancelTargets(rowRecord).length > 0;
+      const canReschedule = !isDoctorView && getRegistrarRescheduleVisitIds(rowRecord).length > 0;
       return (
         <div
           className="eat-actions-cell"

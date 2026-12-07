@@ -6,8 +6,8 @@ import sqlalchemy as sa
 
 from alembic import op
 
-revision = "0103_telegram_mini_app_sessions"
-down_revision = "0102_visit_confirm_context"
+revision = "0168_telegram_mini_app_sessions"
+down_revision = "0167_emr_payhook_merge"
 branch_labels = None
 depends_on = None
 

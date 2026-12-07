@@ -1,7 +1,6 @@
 import React from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-
 import Modal from '../Modal';
 
 vi.mock('@/contexts/ThemeContext', () => ({ useTheme: () => ({}) }));
@@ -82,5 +81,19 @@ describe('macOS Modal focus lifecycle', () => {
 
     runFrame(1);
     expect(field).toHaveFocus();
+  });
+
+  it('restores focus to the opener when the modal closes', () => {
+    const modal = (isOpen: boolean, onClose: () => void) => (
+      <Modal isOpen={isOpen} title="Synthetic confirmation" onClose={onClose}>
+        <input aria-label="Synthetic confirmation field" />
+      </Modal>
+    );
+    const { rerender } = render(modal(true, () => {}));
+    runFrame(1);
+    screen.getByRole('textbox', { name: 'Synthetic confirmation field' }).focus();
+
+    rerender(modal(false, () => {}));
+    expect(trigger).toHaveFocus();
   });
 });

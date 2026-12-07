@@ -1,6 +1,6 @@
 # app/api/v1/endpoints/appointments.py
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -20,6 +20,10 @@ from app.repositories.public_booking_request_repository import (
     PublicBookingRequestRepository,
 )
 from app.schemas import appointment as appointment_schemas
+from app.services.appointment_calendar import (
+    CalendarRescheduledVisit,
+    list_rescheduled_calendar_visits,
+)
 from app.services.appointment_eligibility import (
     ensure_doctor_eligible_for_appointment as _ensure_appointment_doctor_eligible,
 )
@@ -29,7 +33,10 @@ from app.services.online_queue import (
     get_or_create_day,
     load_stats,
 )
-from app.services.patient_access_audit import log_patient_access
+from app.services.patient_access_audit import (
+    log_patient_access,
+    log_patient_access_many,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -444,6 +451,39 @@ def list_appointments(
     return result
 
 
+@router.get("/rescheduled-visits", response_model=list[CalendarRescheduledVisit])
+def read_rescheduled_calendar_visits(
+    request: Request,
+    day: date,
+    doctor_id: int | None = Query(None),
+    limit: int = Query(200, ge=1, le=500),
+    db: Session = Depends(deps.get_db),
+    current_user: User = Depends(deps.get_current_user),
+):
+    """List staff-moved visits not already represented by a calendar appointment."""
+    if (
+        not _has_broad_appointment_access(current_user)
+        and _normalized_role_value(current_user.role) not in APPOINTMENT_DOCTOR_ROLES
+    ):
+        raise HTTPException(status_code=403, detail="Access denied")
+    _, scoped_doctor_id = _scope_appointment_list_filters(
+        db, patient_id=None, doctor_id=doctor_id, current_user=current_user
+    )
+    rows = list_rescheduled_calendar_visits(
+        db, day=day, doctor_id=scoped_doctor_id, limit=limit
+    )
+    if rows:
+        log_patient_access_many(
+            db,
+            actor_user=current_user,
+            resource_entries=[(patient_id, str(row.visit_id)) for patient_id, row in rows],
+            resource_type="visit",
+            action="view",
+            request=request,
+        )
+    return [row for _, row in rows]
+
+
 @router.post("/", response_model=appointment_schemas.Appointment)
 def create_appointment(
     *,
@@ -476,8 +516,13 @@ def create_appointment(
             status_code=400, detail="Это время уже занято у выбранного врача"
         )
 
-    appointment = appointment_crud.create(db=db, obj_in=appointment_in)
-    return appointment
+    return appointment_crud.create(
+        db=db,
+        obj_in=appointment_in,
+        slot_conflict=HTTPException(
+            status_code=400, detail="Это время уже занято у выбранного врача"
+        ),
+    )
 
 
 @router.get(
@@ -749,50 +794,40 @@ def update_appointment(
     if not appointment:
         raise HTTPException(status_code=404, detail="Запись не найдена")
 
-    # Проверяем, не занято ли новое время у врача
     _ensure_appointment_record_access(db, appointment, current_user)
     _ensure_appointment_update_fields_allowed(appointment_in, current_user)
 
-    if (
-        appointment_in.appointment_date
-        or appointment_in.appointment_time
-        or appointment_in.doctor_id
-    ):
-        new_date = appointment_in.appointment_date or appointment.appointment_date
-        new_time = appointment_in.appointment_time or appointment.appointment_time
-        new_doctor_id = appointment_in.doctor_id or appointment.doctor_id
+    changes = appointment_in.model_dump(exclude_unset=True)
+    slot_fields = {"doctor_id", "appointment_date", "appointment_time", "service_ids"}
+    slot_conflict = None
+    if changes.keys() & (slot_fields | {"status"}):
+        # Both staff and mobile updates serialize their read of this
+        # appointment before taking the doctor lock for its destination.
+        appointment = appointment_crud.get_for_slot_change(
+            db, appointment_id=appointment_id
+        )
+        if appointment is None:
+            raise HTTPException(status_code=404, detail="Запись не найдена")
+        _ensure_appointment_record_access(db, appointment, current_user)
 
-        # Atomic slot reservation (Codex P1 round-7, ordering fixed round-8: the
-        # per-doctor FOR UPDATE lock is taken BEFORE eligibility so a concurrent
-        # deactivation must commit first and the eligibility read below sees the
-        # post-commit state) — concurrent same-slot writers (reschedules
-        # included) serialize.
-        lock_doctor_for_slot_reservation(db, new_doctor_id)
-
-        # Lifecycle eligibility (Codex P1-D consistency): validate a doctor
-        # REASSIGNMENT to an eligible doctor. A payload that keeps the current
-        # doctor_id (time-only reschedule of an existing row) is not a new
-        # booking and stays legal even if that doctor was deactivated later.
-        if (
-            appointment_in.doctor_id
-            and appointment_in.doctor_id != appointment.doctor_id
-        ):
-            _ensure_appointment_doctor_eligible(db, appointment_in.doctor_id)
-        if appointment_crud.is_time_slot_occupied(
-            db,
-            doctor_id=new_doctor_id,
-            appointment_date=new_date,
-            appointment_time=new_time,
-            exclude_appointment_id=appointment_id,
-        ):
-            raise HTTPException(
+        new_status = changes.get("status", appointment.status)
+        reopens_slot = (
+            appointment.status.strip().casefold() == "cancelled"
+            and isinstance(new_status, str)
+            and new_status.strip().casefold() != "cancelled"
+        )
+        new_doctor_id = changes.get("doctor_id", appointment.doctor_id)
+        if new_doctor_id is not None and (changes.keys() & slot_fields or reopens_slot):
+            lock_doctor_for_slot_reservation(db, new_doctor_id)
+            if new_doctor_id != appointment.doctor_id:
+                _ensure_appointment_doctor_eligible(db, new_doctor_id)
+            slot_conflict = HTTPException(
                 status_code=400, detail="Это время уже занято у выбранного врача"
             )
 
-    appointment = appointment_crud.update(
-        db=db, db_obj=appointment, obj_in=appointment_in
+    return appointment_crud.update(
+        db=db, db_obj=appointment, obj_in=appointment_in, slot_conflict=slot_conflict
     )
-    return appointment
 
 
 @router.delete("/{appointment_id}", response_model=dict[str, Any])
