@@ -26,6 +26,8 @@ const backendCartPath = path.resolve(
 const readWizardSource = () => fs.readFileSync(wizardPath, 'utf8');
 const readCartStepSource = () => fs.readFileSync(cartStepPath, 'utf8');
 const readBackendCartSource = () => fs.readFileSync(backendCartPath, 'utf8');
+const readNormalizedBackendCartSource = () =>
+  readBackendCartSource().replace(/\s+/g, ' ').trim();
 
 // =====================================================================
 // 1. buildCartQuoteRequest (real behavior)
@@ -132,9 +134,9 @@ describe('Fix D: trusted pricing contract', () => {
   });
 
   it('blocks completion while the quote is not ready (no untrustworthy totals)', () => {
-    expect(source).toContain("if (cartQuoteStatus !== 'ready' || !cartQuote) {");
-    expect(source).toContain("t('misc.aw_quote_calculating')");
-    expect(source).toContain("t('misc.aw_quote_error')");
+    expect(source).toContain('if (cartQuoteStatus !== \'ready\' || !cartQuote) {');
+    expect(source).toContain('t(\'misc.aw_quote_calculating\')');
+    expect(source).toContain('t(\'misc.aw_quote_error\')');
   });
 
   it('only the latest quote response is applied (stale responses discarded)', () => {
@@ -157,32 +159,36 @@ describe('Fix D: trusted pricing contract', () => {
   });
 
   it('CartStepV2 no longer zeroes repeat consultations (backend owns discounts)', () => {
-    expect(cartStep).not.toContain("itemPrice = 0;");
+    expect(cartStep).not.toContain('itemPrice = 0;');
     expect(cartStep).toContain('cartQuoteStatus');
     expect(cartStep).toContain('aw_quote_price_not_set');
   });
 
   it('shows pending approval status for All Free in the confirmation', () => {
-    expect(source).toContain("cartQuote.approval_status === 'pending' ? t('misc.aw_quote_pending_approval') : null");
+    expect(source).toContain('cartQuote.approval_status === \'pending\' ? t(\'misc.aw_quote_pending_approval\') : null');
   });
 
   it('backend quote endpoint reuses the save-path discount SSOT helpers', () => {
-    const backend = readBackendCartSource();
+    const backend = readNormalizedBackendCartSource();
     expect(backend).toContain('def quote_cart_prices(');
     // SSOT: те же настройки и тот же хелпер скидок, что и при сохранении
-    expect(backend).toContain('_load_registration_discount_settings(db)');
+    expect(backend).toContain(
+      '_load_registration_discount_settings( db, lock_rows=lock_pricing_rows )'
+    );
     expect(backend).toContain('_apply_service_discount(');
     // Отсутствие цены — не 0
     expect(backend).toContain('не указана цена');
   });
 
   it('quote items carry unit price, quantity, discount and final price', () => {
-    const backend = readBackendCartSource();
+    const backend = readNormalizedBackendCartSource();
     expect(backend).toContain('service_name=service.name');
     // Codex R6 PR 3095 (P2): edit_delta биллит дельту (priced_qty = billable),
     // cart/full_update — полное запрошенное количество
     expect(backend).toContain('quantity=priced_qty');
-    expect(backend).toContain('priced_qty = billable_qty if quote_req.pricing_mode == "edit_delta" else item_req.quantity');
+    expect(backend).toContain(
+      'priced_qty = ( billable_qty if quote_req.pricing_mode == "edit_delta" else item_req.quantity )'
+    );
     expect(backend).toContain('discount_percent=discount_percent');
     expect(backend).toContain('final_price=final_price');
   });
@@ -229,33 +235,46 @@ describe('Fix D Codex R2: quote contract follows the actual command route', () =
     // /queue/online-entry/{id}/full-update — квота обязана использовать
     // pricing_mode='full_update' и ПОЛНУЮ корзину, а не edit_delta.
     expect(source).toContain('const fullUpdateQuoteRoute = useMemo(() => {');
-    expect(source).toContain("recordKind === 'online_queue' && effectiveSource === 'online'");
+    expect(source).toContain('recordKind === \'online_queue\' && effectiveSource === \'online\'');
     expect(source).toContain('resolveOnlineQueueEntryId(initialData, recordKind, effectiveSource)');
     // выбор контракта: edit_delta только НЕ для full-update маршрута
-    expect(source).toContain("if (isEditModeQuote && !fullUpdateQuoteRoute) {");
-    expect(source).toContain("quotePricingMode = 'full_update';");
+    expect(source).toContain('if (isEditModeQuote && !fullUpdateQuoteRoute) {');
+    expect(source).toContain('quotePricingMode = \'full_update\';');
   });
 
   it('empty edit delta is a valid zero-cost quote, not a blocked idle state (Codex R2 P1)', () => {
     // Изменили только данные пациента / удалили услуги → квотировать нечего,
     // но сабмит обязан проходить: в edit-режиме ставится нулевая ready-квота.
-    expect(source).toContain("setCartQuote({ items: [], total_amount: 0, approval_status: 'approved' });");
+    expect(source).toContain('setCartQuote({ items: [], total_amount: 0, approval_status: \'approved\' });');
     expect(source).toContain('Codex R2 PR 3095 (P1): пустая дельта');
     // вне edit-режима поведение прежнее (idle)
-    expect(source).toContain("setCartQuoteStatus('idle');");
+    expect(source).toContain('setCartQuoteStatus(\'idle\');');
   });
 
   it('backend quote endpoint accepts full_update and mirrors the full-update route', () => {
-    const backend = readBackendCartSource();
+    const backend = readNormalizedBackendCartSource();
     // Ветка зеркалит _full_update_create_single_independent_entry
     expect(backend).toContain('elif quote_req.pricing_mode == "full_update":');
-    expect(backend).toContain('service.is_consultation and effective_discount_mode in ("repeat", "benefit")');
+    expect(backend).toContain(
+      'service.is_consultation and effective_discount_mode in ( "repeat", "benefit", )'
+    );
     // edit_delta → approved (команда пишет approved); full_update + all_free
     // → pending (Codex R3 #3095: _full_update_handle_all_free_visit пишет
     // approval_status="pending" и для нового, и для неоплаченного визита)
     expect(backend).toContain('if quote_req.pricing_mode == "edit_delta":');
     expect(backend).toContain('"pending" if effective_discount_mode == "all_free" else "approved"');
-    // cart-режим: custom_price спасает от 409 при пустом каталог-прайсе
-    expect(backend).toContain('if service.price is None and item_req.custom_price is None:');
+  });
+
+  it('requires a catalogue price for cart and pending QR All Free quotes', () => {
+    const backend = readBackendCartSource();
+    const start = backend.indexOf('if quote_req.pricing_mode == "cart" or qr_all_free:');
+    const end = backend.indexOf('elif service.price is None:', start);
+    expect(start).toBeGreaterThanOrEqual(0);
+    expect(end).toBeGreaterThan(start);
+    const cartPricing = backend.slice(start, end);
+    expect(cartPricing).toContain('if service.price is None:');
+    expect(cartPricing).toContain('не указана цена');
+    expect(cartPricing).toContain('item_req.custom_price != service.price');
+    expect(cartPricing).toContain('Изменение цены требует согласования');
   });
 });

@@ -239,7 +239,7 @@ TELEGRAM_TICKET_QR_LINKED_MESSAGE = (
     "Когда результаты будут готовы, откройте меню бота."
 )
 TELEGRAM_TICKET_QR_EXPIRED_MESSAGE = (
-    "Ссылка из чека истекла или уже использована. " "Обратитесь в регистратуру."
+    "Ссылка из чека истекла или уже использована. Обратитесь в регистратуру."
 )
 TELEGRAM_TICKET_QR_LINK_FAILED_MESSAGE = (
     "Не удалось привязать Telegram по QR из чека. "
@@ -421,7 +421,7 @@ TELEGRAM_SETTINGS_STATUS_LABELS = {
         "notifications_on": "включены",
         "notifications_off": "отключены",
         "template": (
-            "\n\nТекущий язык: {language_label}\n" "Уведомления: {notification_label}"
+            "\n\nТекущий язык: {language_label}\nУведомления: {notification_label}"
         ),
     },
     TELEGRAM_LANGUAGE_UZ: {
@@ -432,7 +432,7 @@ TELEGRAM_SETTINGS_STATUS_LABELS = {
         "notifications_on": "yoqilgan",
         "notifications_off": "o'chirilgan",
         "template": (
-            "\n\nJoriy til: {language_label}\n" "Xabarnomalar: {notification_label}"
+            "\n\nJoriy til: {language_label}\nXabarnomalar: {notification_label}"
         ),
     },
 }
@@ -863,7 +863,7 @@ TELEGRAM_LOCALIZED_TEXTS = {
     },
     "lab_result_document_caption": {
         TELEGRAM_LANGUAGE_RU: (
-            "Результат анализа: {template_name}\n" "Отчет #{report_id} от {report_date}"
+            "Результат анализа: {template_name}\nОтчет #{report_id} от {report_date}"
         ),
         TELEGRAM_LANGUAGE_UZ: (
             "Tahlil natijasi: {template_name}\n"
@@ -926,10 +926,10 @@ TELEGRAM_LOCALIZED_TEXTS = {
     },
     "payments_empty": {
         TELEGRAM_LANGUAGE_RU: (
-            "Пациент: {patient}\n" "Активных начислений и оплат пока нет."
+            "Пациент: {patient}\nАктивных начислений и оплат пока нет."
         ),
         TELEGRAM_LANGUAGE_UZ: (
-            "Bemor: {patient}\n" "Hozircha faol hisob-kitoblar va to'lovlar yo'q."
+            "Bemor: {patient}\nHozircha faol hisob-kitoblar va to'lovlar yo'q."
         ),
     },
     "payments_patient": {

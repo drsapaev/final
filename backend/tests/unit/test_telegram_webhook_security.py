@@ -2888,7 +2888,7 @@ class TestMiniAppClinicCalendarDateValidation:
             "update_id": 106,
             "message": {
                 "message_id": 1,
-                "chat": {"id": 7010},
+                "chat": {"id": 7010, "type": "private"},
                 "from": {
                     "id": 7010,
                     "username": "staff_chat",
@@ -2962,7 +2962,7 @@ class TestMiniAppClinicCalendarDateValidation:
             "update_id": 107,
             "message": {
                 "message_id": 1,
-                "chat": {"id": 7011},
+                "chat": {"id": 7011, "type": "private"},
                 "from": {"id": 7011, "first_name": "Staff"},
                 "text": f"/start {token}",
             },
@@ -3006,7 +3006,7 @@ class TestMiniAppClinicCalendarDateValidation:
             "update_id": 109,
             "message": {
                 "message_id": 1,
-                "chat": {"id": 7013},
+                "chat": {"id": 7013, "type": "private"},
                 "from": {"id": 7013, "first_name": "Staff"},
                 "text": "/start stl_invalid",
             },
@@ -3046,7 +3046,7 @@ class TestMiniAppClinicCalendarDateValidation:
             "update_id": 110,
             "message": {
                 "message_id": 1,
-                "chat": {"id": 7012},
+                "chat": {"id": 7012, "type": "private"},
                 "from": {"id": 7012},
                 "text": "/start stl_test",
             },

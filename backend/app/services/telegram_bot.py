@@ -15,6 +15,7 @@ import httpx
 import requests  # noqa: F401
 from sqlalchemy.orm import Session
 
+from app.core.logging_config import protect_telegram_preview_logs
 from app.crud import (
     appointment as crud_appointment,
 )
@@ -162,9 +163,7 @@ async def dispatch_patient_bot_update(
     from app.api.v1.endpoints.telegram_webhook._helpers import (
         _normalize_patient_button_text,
     )
-    from app.api.v1.endpoints.telegram_webhook._staff_commands import (
-        _private_patient_chat_id,
-    )
+    from app.services.telegram_private_chat import is_private_patient_message
 
     message = update.get("message")
     if "message" in update:
@@ -179,17 +178,17 @@ async def dispatch_patient_bot_update(
 
     if await staff_start_handler(update, db, bot_service):
         return True
-    # A linked staff member's ordinary menu can also handle /start.
-    if await ticket_start_handler(update, db, bot_service):
-        return True
+    # Staff handlers keep their own contract; patient routes are private-chat only.
     if staff_menu_handler and await staff_menu_handler(update, db, bot_service):
         return True
 
     if message is None:
         return False
 
-    chat_id = _private_patient_chat_id(message)
-    if chat_id is None:
+    if not is_private_patient_message(message):
+        return True
+    chat_id = message["chat"]["id"]
+    if await ticket_start_handler(update, db, bot_service):
         return True
     if await contact_handler(message, db, bot_service):
         return True
@@ -469,6 +468,12 @@ class TelegramBotService:
                             "inline_keyboard": [
                                 [
                                     {
+                                        "text": "Открыть визит",
+                                        "url": preview["view_url"],
+                                    }
+                                ],
+                                [
+                                    {
                                         "text": "✅ Подтвердить",
                                         "callback_data": f"confirm_visit:{preview['action_token']}",
                                     }
@@ -483,15 +488,16 @@ class TelegramBotService:
                         }
                         # Revocation can race after the final DB check and
                         # before provider delivery; no lock is held over I/O.
-                        response = await self._httpx_post(
-                            f"https://api.telegram.org/bot{self.bot_token}/sendMessage",
-                            json={
-                                "chat_id": chat_id,
-                                "text": preview["text"],
-                                "reply_markup": keyboard,
-                            },
-                            timeout=5,
-                        )
+                        with protect_telegram_preview_logs():
+                            response = await self._httpx_post(
+                                f"https://api.telegram.org/bot{self.bot_token}/sendMessage",
+                                json={
+                                    "chat_id": chat_id,
+                                    "text": preview["text"],
+                                    "reply_markup": keyboard,
+                                },
+                                timeout=5,
+                            )
                         sent = response.status_code == 200 and response.json().get(
                             "ok", False
                         )
