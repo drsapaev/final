@@ -480,3 +480,58 @@ async def test_help_points_to_protected_results_without_promising_pdfs(
         for line in message.casefold().splitlines()
     )
     assert "pdf" not in message.casefold()
+
+
+@pytest.mark.parametrize(
+    ("command", "configured_name", "legacy_name", "topic", "should_reply"),
+    [
+        ("/start", "clinic_bot", None, None, True),
+        ("/start@CLINIC_BOT", "clinic_bot", "outside_bot", 9, True),
+        ("/start@CLINIC_BOT", None, "clinic_bot", 9, True),
+        ("/start@clinic_bot", None, None, None, False),
+        ("/start@outside_bot", "clinic_bot", None, None, False),
+        ("/start token", "clinic_bot", None, None, False),
+        ("O'zbekcha", "clinic_bot", None, None, False),
+    ],
+)
+async def test_group_start_only_clears_requesters_keyboard(
+    db_session,
+    bot,
+    monkeypatch,
+    command,
+    configured_name,
+    legacy_name,
+    topic,
+    should_reply,
+):
+    from app.crud import clinic as crud_clinic
+
+    original_lookup = crud_clinic.get_setting_by_key
+
+    def lookup(db, key):
+        if key == "bot_username":
+            return SimpleNamespace(value=legacy_name) if legacy_name else None
+        return original_lookup(db, key)
+
+    monkeypatch.setattr(crud_clinic, "get_setting_by_key", lookup)
+    bot.bot_username = configured_name
+    group_id = -370024
+    update = _update(
+        command, chat_id=group_id, sender_id=370024, chat_type="supergroup"
+    )
+    update["message"]["message_id"] = 8
+    expected = {"reply_to_message_id": 8}
+    if topic is not None:
+        update["message"].update(is_topic_message=True, message_thread_id=topic)
+        expected["topic_id"] = topic
+
+    assert await telegram_webhook._handle_clinic_bot_update(update, db_session, bot)
+    assert db_session.query(TelegramUser).filter_by(chat_id=group_id).first() is None
+    if should_reply:
+        bot._send_message.assert_awaited_once()
+        chat, hint, markup = bot._send_message.await_args.args
+        assert chat == group_id and "https://t.me/clinic_bot" in hint
+        assert markup == {"remove_keyboard": True, "selective": True}
+        assert bot._send_message.await_args.kwargs == expected
+    else:
+        bot._send_message.assert_not_awaited()

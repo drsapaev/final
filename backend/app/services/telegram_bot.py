@@ -26,7 +26,10 @@ from app.crud import (
     user as crud_user,
 )
 from app.models.telegram_config import TelegramUser
-from app.services.telegram_token_store import resolve_patient_bot_token
+from app.services.telegram_token_store import (
+    PATIENT_BOT_USERNAME_SETTING_KEY,
+    resolve_patient_bot_token,
+)
 
 logger = logging.getLogger(__name__)
 MAX_TELEGRAM_DOCUMENT_BYTES = 20 * 1024 * 1024
@@ -146,6 +149,74 @@ def telegram_text_corruption_reason(text: Any) -> str | None:
     return None
 
 
+def _normalized_bot_username(raw_username: Any) -> str:
+    username = (
+        raw_username.strip().removeprefix("@") if isinstance(raw_username, str) else ""
+    )
+    if (
+        username.isascii()
+        and 5 <= len(username) <= 32
+        and username.replace("_", "").isalnum()
+    ):
+        return username
+    return ""
+
+
+async def _send_group_start_hint(
+    bot_service: Any, message: dict[str, Any], db: Session
+) -> None:
+    chat = message["chat"]
+    sender = message.get("from")
+    raw_text = message.get("text")
+    message_id = message.get("message_id")
+    if (
+        chat.get("type") not in {"group", "supergroup"}
+        or chat["id"] >= 0
+        or not isinstance(sender, dict)
+        or type(sender.get("id")) is not int
+        or sender["id"] <= 0
+        or type(message_id) is not int
+        or message_id <= 0
+        or not isinstance(raw_text, str)
+    ):
+        return
+
+    command, separator, target = raw_text.strip().lower().partition("@")
+    if command != "/start" or (separator and not _normalized_bot_username(target)):
+        return
+
+    username = _normalized_bot_username(getattr(bot_service, "bot_username", None))
+    if not username:
+        from app.crud import clinic as crud_clinic
+
+        # Older configurations store this public identity in ClinicSettings.
+        setting = crud_clinic.get_setting_by_key(db, PATIENT_BOT_USERNAME_SETTING_KEY)
+        username = _normalized_bot_username(getattr(setting, "value", None))
+    if separator and (not username or target != username.lower()):
+        return
+
+    hint = (
+        "Чтобы выбрать язык, откройте личный чат с ботом.\n"
+        "Tilni tanlash uchun botni shaxsiy chatda oching."
+    )
+    if username:
+        hint += f"\nhttps://t.me/{username}"
+    reply_kwargs = {"reply_to_message_id": message_id}
+    topic_id = message.get("message_thread_id")
+    if (
+        message.get("is_topic_message") is True
+        and type(topic_id) is int
+        and topic_id > 0
+    ):
+        reply_kwargs["topic_id"] = topic_id
+    await bot_service._send_message(
+        chat["id"],
+        hint,
+        {"remove_keyboard": True, "selective": True},
+        **reply_kwargs,
+    )
+
+
 async def dispatch_patient_bot_update(
     bot_service: Any,
     update: dict[str, Any],
@@ -186,6 +257,7 @@ async def dispatch_patient_bot_update(
         return False
 
     if not is_private_patient_message(message):
+        await _send_group_start_hint(bot_service, message, db)
         return True
     chat_id = message["chat"]["id"]
     if await ticket_start_handler(update, db, bot_service):
@@ -800,7 +872,13 @@ class TelegramBotService:
             return response
 
     async def _send_message(
-        self, chat_id: int, text: str, reply_markup: dict | None = None
+        self,
+        chat_id: int,
+        text: str,
+        reply_markup: dict | None = None,
+        *,
+        reply_to_message_id: int | None = None,
+        topic_id: int | None = None,
     ):
         """Отправка сообщения в Telegram"""
         try:
@@ -820,6 +898,13 @@ class TelegramBotService:
             url = f"https://api.telegram.org/bot{self.bot_token}/sendMessage"
 
             data = {"chat_id": chat_id, "text": text, "parse_mode": "HTML"}
+            if reply_to_message_id is not None:
+                data["reply_parameters"] = {
+                    "message_id": reply_to_message_id,
+                    "allow_sending_without_reply": False,
+                }
+            if topic_id is not None:
+                data["message_thread_id"] = topic_id
 
             if reply_markup:
                 data["reply_markup"] = json.dumps(reply_markup)
