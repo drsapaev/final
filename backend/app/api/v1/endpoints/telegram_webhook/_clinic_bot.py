@@ -1048,6 +1048,14 @@ def _resolve_mini_app_onboarding_scope_from_init_data(
     init_data_payload: str,
 ) -> TelegramMiniAppSessionScope:
     telegram_user = _telegram_user_from_mini_app_init_data(db, init_data_payload)
+    from app.services.telegram_mini_app_jwt import init_data_already_exchanged
+
+    if init_data_already_exchanged(db, init_data_payload):
+        raise HTTPException(
+            status_code=401,
+            detail={"reason": "session_invalid"},
+            headers={"WWW-Authenticate": "Bearer"},
+        )
     return _onboarding_scope_for_telegram_user(telegram_user)
 
 

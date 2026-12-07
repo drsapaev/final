@@ -12,7 +12,7 @@ from app.api.v1.endpoints.telegram_webhook._helpers import (
 from app.main import app
 from app.models.authentication import TokenBlacklist
 from app.models.patient_access_audit import PatientAccessAuditLog
-from app.models.telegram_config import TelegramConfig
+from app.models.telegram_config import TelegramConfig, TelegramUser
 from app.services.authentication_service import authentication_service
 from app.services.telegram_mini_app_jwt import (
     exchange_init_data_for_jwt,
@@ -66,6 +66,65 @@ def test_exchange_accepts_json_and_sets_no_store(client, linked):
     )
     assert rotated.status_code == 200, rotated.text
     assert rotated.json()["refresh_token"] != pair["refresh_token"]
+
+
+def test_consumed_init_data_cannot_access_onboarding_status_after_logout(
+    client, linked
+):
+    launch = signed_init_data()
+    exchanged = client.post(
+        PREFIX + "/auth/exchange",
+        json={"init_data": launch},
+    )
+    assert exchanged.status_code == 200, exchanged.text
+
+    pair = exchanged.json()
+    logout = client.post(
+        PREFIX + "/auth/logout",
+        json={},
+        headers={"Authorization": f"Bearer {pair['access_token']}"},
+    )
+    assert logout.status_code == 200, logout.text
+
+    response = client.post(
+        PREFIX + "/onboarding/status",
+        json={"initData": launch, "section": "appointments"},
+    )
+    assert response.status_code == 401, response.text
+    assert response.json()["detail"]["reason"] == "session_invalid"
+
+
+def test_unexchanged_unlinked_init_data_can_still_read_onboarding_status(
+    client, db_session, monkeypatch
+):
+    monkeypatch.setattr(
+        admin_telegram, "_get_configured_bot_token", lambda db: BOT_TOKEN
+    )
+    db_session.add(TelegramConfig(bot_token=BOT_TOKEN, active=True))
+    db_session.add(
+        TelegramUser(
+            chat_id=730002,
+            username="onboarding_730002",
+            first_name="Synthetic",
+            language_code="ru",
+            notifications_enabled=False,
+            appointment_reminders=False,
+            lab_notifications=False,
+            active=True,
+            blocked=False,
+        )
+    )
+    db_session.commit()
+
+    response = client.post(
+        PREFIX + "/onboarding/status",
+        json={
+            "initData": signed_init_data(chat_id=730002),
+            "section": "appointments",
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["request"] is None
 
 
 def test_session_management_requires_jwt_not_init_data(client, linked):
