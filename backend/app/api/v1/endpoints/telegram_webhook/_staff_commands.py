@@ -327,7 +327,7 @@ async def _handle_ticket_qr_start(
         await bot_service._send_message(
             chat_id,
             _localized_text("ticket_qr_link_failed", language),
-            _telegram_chat_menu(db, chat_id),
+            _localized_main_menu(language),
         )
         return True
 
@@ -337,7 +337,7 @@ async def _handle_ticket_qr_start(
         await bot_service._send_message(
             chat_id,
             _localized_text("ticket_qr_expired", language),
-            _telegram_chat_menu(db, chat_id),
+            _localized_main_menu(language),
         )
         return True
 
