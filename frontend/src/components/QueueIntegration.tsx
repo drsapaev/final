@@ -2,34 +2,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import ModernQueueManager, { type ModernQueueManagerDoctor } from './queue/ModernQueueManager';
 import React from 'react';
-// ADR-0015: use useQueueApi hook instead of importing api/queue directly.
-import { useQueueApi } from '../hooks/useQueueApi';
 import auth from '../stores/auth';
-import logger from '../utils/logger';
-import type { QueueActionResponse, QueueSpecialist } from '../types/domain/queue';
-
-const QUEUE_SPECIALTY_ALIASES = {
-  cardiology: ['cardiology', 'cardio'],
-  cardio: ['cardiology', 'cardio'],
-  dermatology: ['dermatology', 'derma'],
-  derma: ['dermatology', 'derma'],
-  dentistry: ['dentistry', 'dental', 'dentist', 'stomatology'],
-  dental: ['dentistry', 'dental', 'dentist', 'stomatology'],
-  dentist: ['dentistry', 'dental', 'dentist', 'stomatology'],
-};
-
-function normalizeQueueSpecialty(value: unknown) {
-  return String(value || '').trim().toLowerCase();
-}
-
-function matchesQueueSpecialty(item: { specialty?: string; department?: string } | null | undefined, requestedSpecialty: unknown) {
-  const normalizedRequested = normalizeQueueSpecialty(requestedSpecialty);
-  if (!normalizedRequested) return false;
-
-  const aliases = (QUEUE_SPECIALTY_ALIASES as Record<string, string[]>)[normalizedRequested] || [normalizedRequested];
-  const itemSpecialty = normalizeQueueSpecialty(item?.specialty || item?.department);
-  return aliases.includes(itemSpecialty);
-}
+import type { QueueActionResponse } from '../types/domain/queue';
 
 /**
  * Легкий адаптер, который подключает макос-панели к новому ModernQueueManager.
@@ -46,34 +20,7 @@ const QueueIntegration = ({
   specialty = '',
   onStartVisit,
 }: QueueIntegrationProps): React.JSX.Element | null => {
-  // ADR-0015: queue API accessed via hook.
-  const { fetchAvailableSpecialists } = useQueueApi();
-  const [availableSpecialists, setAvailableSpecialists] = useState<QueueSpecialist[]>([]);
   const [authProfile, setAuthProfile] = useState(auth.getState().profile);
-
-  useEffect(() => {
-    let cancelled = false;
-
-    const loadSpecialists = async () => {
-      try {
-        const specialists = await fetchAvailableSpecialists();
-        if (!cancelled) {
-          setAvailableSpecialists(Array.isArray(specialists) ? specialists : []);
-        }
-      } catch (error) {
-        logger.error('[QueueIntegration] Failed to load specialists:', error);
-        if (!cancelled) {
-          setAvailableSpecialists([]);
-        }
-      }
-    };
-
-    loadSpecialists();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [fetchAvailableSpecialists]);
 
   useEffect(() => {
     const unsubscribe = auth.subscribe((state) => {
@@ -84,51 +31,33 @@ const QueueIntegration = ({
   }, []);
 
   const resolvedSpecialist = useMemo(() => {
-    if (availableSpecialists.length === 0) {
+    // The QR catalog contains only bookable doctors. It must not choose the
+    // owner of an authenticated doctor's queue, even by matching specialty.
+    const doctorId = authProfile?.doctor_id || specialistId;
+    if ((typeof doctorId !== 'number' && typeof doctorId !== 'string') || !String(doctorId).trim()) {
       return null;
     }
 
-    const canonicalSpecialistId = specialistId || authProfile?.doctor_id || authProfile?.specialist_id;
-    if (canonicalSpecialistId) {
-      const matchedById = availableSpecialists.find(
-        (item) => String(item.id) === String(canonicalSpecialistId)
-      );
-      if (matchedById) {
-        return matchedById;
-      }
-    }
+    const doctorName = authProfile?.full_name || authProfile?.name;
+    const doctorSpecialty = specialty || authProfile?.specialty;
+    return {
+      id: doctorId,
+      specialty: doctorSpecialty,
+      department: doctorSpecialty,
+      full_name: doctorName,
+      name: doctorName,
+    } satisfies ModernQueueManagerDoctor;
+  }, [authProfile?.doctor_id, authProfile?.full_name, authProfile?.name, authProfile?.specialty, specialistId, specialty]);
 
-    if (specialty) {
-      const matchedBySpecialty = availableSpecialists.find((item) =>
-        matchesQueueSpecialty(item, specialty)
-      );
-      if (matchedBySpecialty) {
-        return matchedBySpecialty;
-      }
-    }
-
-    return availableSpecialists[0] || null;
-  }, [availableSpecialists, authProfile?.doctor_id, authProfile?.specialist_id, specialistId, specialty]);
-
-  const queueDoctors = useMemo<ModernQueueManagerDoctor[]>(() => (
-    availableSpecialists.map((item) => ({
-      id: item.id,
-      specialty: item.specialty,
-      department: item.specialty,
-      full_name: item.doctor_name || item.specialty_display || null,
-      name: item.doctor_name || item.specialty_display || null,
-      cabinet: item.cabinet,
-      active: true,
-      user: {
-        full_name: item.doctor_name,
-        is_active: true,
-      },
-    })) as unknown as ModernQueueManagerDoctor[]
-  ), [availableSpecialists]);
+  const queueDoctors = useMemo<ModernQueueManagerDoctor[]>(
+    () => (resolvedSpecialist ? [resolvedSpecialist] : []),
+    [resolvedSpecialist],
+  );
 
   return (
     <ModernQueueManager
       mode="doctor"
+      doctorQueueSpecialty={specialty}
       selectedDoctor={resolvedSpecialist?.id ? String(resolvedSpecialist.id) : ''}
       doctors={queueDoctors}
       onStartVisit={onStartVisit}
