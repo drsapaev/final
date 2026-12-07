@@ -729,10 +729,12 @@ jobs:
       !inputs.native-rehearsal &&
       (!inputs.native-lab-arq || inputs.native-arq) &&
       (!(inputs.native-live || inputs.native-arq) ||
-       (github.workflow_ref == 'drsapaev/final/.github/workflows/staging-miniapp-native-live.yml@refs/heads/main' &&
-        !inputs.native-protected &&
-        ((inputs.native-live && !inputs.native-arq && inputs.source-sha == '33f35996a1f86726b17f8caa819d1ed99aa1729a') ||
-         (inputs.native-arq && !inputs.native-live)))) &&
+       (!inputs.native-protected &&
+        ((inputs.native-live && !inputs.native-arq && inputs.source-sha != '' &&
+          (github.workflow_ref == 'drsapaev/final/.github/workflows/staging-miniapp-native-live.yml@refs/heads/main' ||
+           (github.workflow_ref == 'drsapaev/final/.github/workflows/staging-miniapp-native-live.yml@refs/heads/codex/telegram-miniapp-sessions-20261116' && inputs.source-sha == github.sha))) ||
+         (inputs.native-arq && !inputs.native-live &&
+          github.workflow_ref == 'drsapaev/final/.github/workflows/staging-miniapp-native-live.yml@refs/heads/main')))) &&
       (!inputs.native-menu ||
        (github.workflow_ref == 'drsapaev/final/.github/workflows/staging-miniapp-native-live.yml@refs/heads/codex/telegram-patient-menu' &&
         !inputs.native-protected && !inputs.native-live && !inputs.native-arq &&
@@ -743,13 +745,67 @@ jobs:
     permissions:
       pull-requests: read
     env:
-      REVIEWED_SHA: ${{ (inputs.native-arq || inputs.native-menu) && inputs.source-sha || '33f35996a1f86726b17f8caa819d1ed99aa1729a' }}
+      REVIEWED_SHA: ${{ (inputs.native-live || inputs.native-arq || inputs.native-menu) && inputs.source-sha || '33f35996a1f86726b17f8caa819d1ed99aa1729a' }}
+      RUN_LIVE_ACCEPTANCE: ${{ inputs.native-live }}
       RUN_ARQ_ACCEPTANCE: ${{ inputs.native-arq }}
       RUN_LAB_ARQ_ACCEPTANCE: ${{ inputs.native-lab-arq }}
       CLEAR_STAGING_MENU_QUEUE: ${{ inputs.native-menu && inputs.clear-staging-menu-queue }}
       RUN_MENU_ACCEPTANCE: ${{ inputs.native-menu }}
       WORKFLOW_SHA: ${{ github.workflow_sha }}
+      WORKFLOW_REF: ${{ github.workflow_ref }}
     steps:
+      - name: Verify exact approved PR 4118 head
+        if: env.RUN_LIVE_ACCEPTANCE == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api --hostname github.com repos/drsapaev/final/pulls/4118 > "$RUNNER_TEMP/pr-4118.json"
+          gh api --hostname github.com --paginate --slurp repos/drsapaev/final/pulls/4118/reviews > "$RUNNER_TEMP/pr-4118-reviews.json"
+          python3 - "$REVIEWED_SHA" "$WORKFLOW_SHA" "$WORKFLOW_REF" "$RUNNER_TEMP/pr-4118.json" "$RUNNER_TEMP/pr-4118-reviews.json" <<'PY'
+          import json
+          import re
+          import sys
+
+          reviewed_sha, workflow_sha, workflow_ref, pr_path, reviews_path = sys.argv[1:]
+          if not re.fullmatch(r"[a-f0-9]{40}", reviewed_sha):
+              raise SystemExit("PR #4118 source-sha must be a full commit SHA.")
+          main_ref = "drsapaev/final/.github/workflows/staging-miniapp-native-live.yml@refs/heads/main"
+          branch_ref = "drsapaev/final/.github/workflows/staging-miniapp-native-live.yml@refs/heads/codex/telegram-miniapp-sessions-20261116"
+          if workflow_ref not in {main_ref, branch_ref}:
+              raise SystemExit("Native session acceptance must use the trusted main or exact PR #4118 workflow ref.")
+          if workflow_ref == branch_ref and workflow_sha != reviewed_sha:
+              raise SystemExit("PR branch workflow SHA must equal the reviewed app SHA.")
+
+          with open(pr_path, encoding="utf-8") as source:
+              pr = json.load(source)
+          head, base = pr["head"], pr["base"]
+          if not (
+              pr["number"] == 4118
+              and pr["state"] == "open"
+              and pr["draft"] is False
+              and pr["mergeable"] is True
+              and head["repo"]["full_name"] == base["repo"]["full_name"] == "drsapaev/final"
+              and head["ref"] == "codex/telegram-miniapp-sessions-20261116"
+              and base["ref"] == "main"
+              and head["sha"] == reviewed_sha
+          ):
+              raise SystemExit("PR #4118 must be open, Ready, mergeable, same-repository, and at the exact requested head.")
+
+          with open(reviews_path, encoding="utf-8") as source:
+              pages = json.load(source)
+          reviews = [review for page in pages for review in (page if isinstance(page, list) else [page])]
+          if not any(
+              review.get("state") == "APPROVED"
+              and review.get("commit_id") == reviewed_sha
+              and review.get("user", {}).get("login") == "drsapaev-final-codex-pr[bot]"
+              for review in reviews
+          ):
+              raise SystemExit("PR #4118 lacks the Codex PR App approval on the exact requested head.")
+          print(f"PR #4118 exact-head approval verified: {reviewed_sha}")
+          PY
+
       - name: Verify the exact ready PR 4271 menu head
         if: env.RUN_MENU_ACCEPTANCE == 'true'
         shell: bash
@@ -866,6 +922,36 @@ jobs:
               exit 1
             fi
             printf 'PR #4271 source verification: PASS at exact ready head %s on current main %s.\n' \
+              "$sha" "$main_sha" >> "$GITHUB_STEP_SUMMARY"
+          elif [[ "$RUN_LIVE_ACCEPTANCE" == true ]]; then
+            for revision in "$sha" "$WORKFLOW_SHA"; do
+              if [[ ! "$revision" =~ ^[a-f0-9]{40}$ ]]; then
+                echo '::error::PR #4118 acceptance requires full app and workflow SHAs.'
+                exit 1
+              fi
+            done
+            git -C "$source" fetch -q --no-tags --depth=64 "$origin" \
+              refs/heads/main:refs/remotes/origin/main \
+              refs/heads/codex/telegram-miniapp-sessions-20261116:refs/remotes/origin/pr-4118-branch \
+              refs/pull/4118/head:refs/remotes/origin/pr-4118
+            main_sha="$(git -C "$source" rev-parse refs/remotes/origin/main)"
+            if [[ "$(git -C "$source" rev-parse refs/remotes/origin/pr-4118-branch)" != "$sha" ||
+                  "$(git -C "$source" rev-parse refs/remotes/origin/pr-4118)" != "$sha" ]] ||
+              ! git -C "$source" merge-base --is-ancestor "$main_sha" "$sha"; then
+              echo '::error::PR #4118 head or main changed, or the requested candidate does not include current main.'
+              exit 1
+            fi
+            if [[ "$WORKFLOW_REF" == 'drsapaev/final/.github/workflows/staging-miniapp-native-live.yml@refs/heads/main' ]]; then
+              if [[ "$main_sha" != "$WORKFLOW_SHA" ]]; then
+                echo '::error::The main workflow changed after dispatch; rerun from current main.'
+                exit 1
+              fi
+            elif [[ "$WORKFLOW_SHA" != "$sha" ]]; then
+              echo '::error::The PR branch workflow must be the exact reviewed app candidate.'
+              exit 1
+            fi
+            printf 'CURRENT_MAIN_SHA=%s\n' "$main_sha" >> "$GITHUB_ENV"
+            printf 'PR #4118 source verification: PASS at exact approved head %s on current main %s.\n' \
               "$sha" "$main_sha" >> "$GITHUB_STEP_SUMMARY"
           elif [[ "$RUN_LAB_ARQ_ACCEPTANCE" == true ]]; then
             # One reviewed integration commit; it must also be the live PR head.
@@ -2145,13 +2231,67 @@ jobs:
             evidence="$(timeout 10s "$d/compose" exec -T postgres psql -XAt \
               --set ON_ERROR_STOP=on -U miniapp_synthetic -d miniapp_synthetic -c "$query" 2>/dev/null)"
             if [[ "$evidence" == t ]]; then
-              printf 'Session audit PASS for 33f35996: two logins, refresh after 15 minutes, one other session revoked, current session logged out. Operator confirmation of the Telegram UI is recorded separately.\n' >> "$GITHUB_STEP_SUMMARY"
+              printf 'Session audit PASS for `%s`: two logins, refresh after 15 minutes, one other session revoked, current session logged out. Operator confirmation of the Telegram UI is recorded separately.\n' "$REVIEWED_SHA" >> "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
             sleep 5
           done
           printf 'Native acceptance incomplete. Expected session evidence was missing at timeout.\n' >> "$GITHUB_STEP_SUMMARY"
           exit 1
+
+      - name: Recheck PR 4118 head and approval after live acceptance
+        if: inputs.native-live && success()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test -n "${CURRENT_MAIN_SHA:-}"
+          d="$RUNNER_TEMP/pr-4118-final-check"
+          mkdir -p "$d"
+          git init -q "$d/source"
+          git -C "$d/source" remote add origin https://github.com/drsapaev/final.git
+          git -C "$d/source" fetch -q --no-tags --depth=64 origin \
+            refs/heads/main:refs/remotes/origin/main \
+            refs/heads/codex/telegram-miniapp-sessions-20261116:refs/remotes/origin/pr-4118-branch \
+            refs/pull/4118/head:refs/remotes/origin/pr-4118
+          test "$(git -C "$d/source" rev-parse refs/remotes/origin/main)" = "$CURRENT_MAIN_SHA"
+          test "$(git -C "$d/source" rev-parse refs/remotes/origin/pr-4118-branch)" = "$REVIEWED_SHA"
+          test "$(git -C "$d/source" rev-parse refs/remotes/origin/pr-4118)" = "$REVIEWED_SHA"
+          gh api --hostname github.com repos/drsapaev/final/pulls/4118 > "$d/pr.json"
+          gh api --hostname github.com --paginate --slurp repos/drsapaev/final/pulls/4118/reviews > "$d/reviews.json"
+          python3 - "$REVIEWED_SHA" "$d/pr.json" "$d/reviews.json" <<'PY'
+          import json
+          import sys
+
+          reviewed_sha, pr_path, reviews_path = sys.argv[1:]
+          with open(pr_path, encoding="utf-8") as source:
+              pr = json.load(source)
+          head, base = pr["head"], pr["base"]
+          if not (
+              pr["number"] == 4118
+              and pr["state"] == "open"
+              and pr["draft"] is False
+              and pr["mergeable"] is True
+              and head["repo"]["full_name"] == base["repo"]["full_name"] == "drsapaev/final"
+              and head["ref"] == "codex/telegram-miniapp-sessions-20261116"
+              and base["ref"] == "main"
+              and head["sha"] == reviewed_sha
+          ):
+              raise SystemExit("PR #4118 changed or is no longer Ready and mergeable after the session test.")
+          with open(reviews_path, encoding="utf-8") as source:
+              pages = json.load(source)
+          reviews = [review for page in pages for review in (page if isinstance(page, list) else [page])]
+          if not any(
+              review.get("state") == "APPROVED"
+              and review.get("commit_id") == reviewed_sha
+              and review.get("user", {}).get("login") == "drsapaev-final-codex-pr[bot]"
+              for review in reviews
+          ):
+              raise SystemExit("PR #4118 no longer has the Codex PR App approval on the tested SHA.")
+          print(f"PR #4118 exact-head approval still valid after acceptance: {reviewed_sha}")
+          PY
+          printf 'PR #4118 remains at the tested approved head `%s` after live acceptance.\n' "$REVIEWED_SHA" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Process one versioned visit reminder through ARQ and Telegram
         if: env.RUN_ARQ_ACCEPTANCE == 'true'
