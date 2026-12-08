@@ -912,7 +912,13 @@ class TelegramBotService:
             # Используем ``requests.post`` (синхронный), чтобы тесты могли
             # monkeypatch-ить ``telegram_bot.requests.post`` и подменять
             # исходящий HTTP-запрос к Telegram API.
-            response = requests.post(url, json=data, timeout=10)
+            if chat_id < 0 and reply_to_message_id is not None:
+                # Only the HTTP call leaves the event loop; session work stays here.
+                response = await asyncio.to_thread(
+                    requests.post, url, json=data, timeout=10
+                )
+            else:
+                response = requests.post(url, json=data, timeout=10)
 
             if response.status_code == 200:
                 result = response.json()
