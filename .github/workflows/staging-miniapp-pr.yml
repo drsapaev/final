@@ -724,7 +724,9 @@ jobs:
       github.repository == 'drsapaev/final' &&
       github.event_name == 'workflow_dispatch' &&
       ((github.ref == 'refs/heads/main' && !inputs.native-menu) ||
-       (github.ref == 'refs/heads/codex/telegram-patient-menu' && inputs.native-menu)) &&
+       (github.ref == 'refs/heads/codex/telegram-patient-menu' && inputs.native-menu) ||
+       (github.ref == 'refs/heads/codex/telegram-miniapp-sessions-20261116' &&
+        inputs.native-live && inputs.source-sha == github.sha)) &&
       (inputs.native-protected || inputs.native-live || inputs.native-arq || inputs.native-menu) &&
       !inputs.native-rehearsal &&
       (!inputs.native-lab-arq || inputs.native-arq) &&
@@ -1465,7 +1467,9 @@ jobs:
         if: >-
           github.event_name == 'workflow_dispatch' &&
           ((github.ref == 'refs/heads/main' && !inputs.native-menu) ||
-           (github.ref == 'refs/heads/codex/telegram-patient-menu' && inputs.native-menu)) &&
+           (github.ref == 'refs/heads/codex/telegram-patient-menu' && inputs.native-menu) ||
+           (github.ref == 'refs/heads/codex/telegram-miniapp-sessions-20261116' &&
+            inputs.native-live && inputs.source-sha == github.sha)) &&
           (inputs.native-protected || inputs.native-live || inputs.native-arq || inputs.native-menu)
         shell: bash
         env:
