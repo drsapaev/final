@@ -112,15 +112,15 @@ describe('autosave delay tooltip', () => {
   it('shows the numeric delay when there are unsaved changes', () => {
     const { container } = render(<EMRStatusIndicator isDirty autosaveConfig={autosaveConfig} />);
     expect(container.firstElementChild?.getAttribute('title'))
-      .toBe('Автосохранение через 4 сек. после последнего изменения');
+      .toBe('Задержка автосохранения: 4 сек.');
   });
 
-  it('shows the delay after an autosave without implying periodic saves', () => {
+  it('describes the configured delay after a save without promising exact timing', () => {
     const { container } = render(
       <EMRStatusIndicator lastAutosave="2026-11-10T12:00:00Z" autosaveConfig={autosaveConfig} />,
     );
     expect(container.firstElementChild?.getAttribute('title'))
-      .toMatch(/ \(автосохранение через 4 сек\. после последнего изменения\)$/);
+      .toMatch(/ \(задержка автосохранения: 4 сек\.\)$/);
   });
 
   it.each(LOCALES)('%s uses the same numeric placeholder for both tooltips', (loc) => {
