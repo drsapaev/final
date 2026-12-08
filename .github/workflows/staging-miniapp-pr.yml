@@ -2638,6 +2638,33 @@ jobs:
             fi
           done
           if docker image inspect "$project-backend" >/dev/null 2>&1; then result=FAIL; fi
+          state="$d/menu-button-restore.json"
+          if [[ -s "$state" ]]; then
+            result=FAIL
+            echo '::error::Temporary Telegram menu restoration remains incomplete.'
+            # The runner directory must still be removed. Only the two closed
+            # button enums may survive, never the raw record or credentials.
+            if ! python3 - "$state" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null <<'PY'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as record:
+              raw = record.read(513)
+          if len(raw) > 512:
+              raise SystemExit(1)
+          state = json.loads(raw)
+          if type(state) is not dict or set(state) != {"prior_default", "prior_chat"}:
+              raise SystemExit(1)
+          default, chat = state["prior_default"], state["prior_chat"]
+          allowed = ({"type": "default"}, {"type": "commands"})
+          if default not in allowed or chat not in ({"type": "default"}, default):
+              raise SystemExit(1)
+          print(f'Manual staging menu recovery required. Prior default: {default["type"]}; prior chat: {chat["type"]}.')
+          PY
+            then
+              printf 'Manual staging menu recovery required; the saved states could not be verified.\n' >> "$GITHUB_STEP_SUMMARY" || true
+            fi
+          fi
           rm -rf -- "$d" || result=FAIL
           printf 'Isolated Mini App teardown: %s.\n' "$result" >> "$GITHUB_STEP_SUMMARY"
           test "$result" = PASS
