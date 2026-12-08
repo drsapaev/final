@@ -73,9 +73,13 @@ the other security headers. Test a real SDK request instead of injecting
 Before release, complete `STAGING_VALIDATION.md` and record each result.
 With synthetic patient data, check two Telegram launches/devices: current
 marker, refresh, revoke-one, revoke-others preserving the caller, and logout.
-Confirm revoked JWTs and consumed initData are refused; confirm a staff login
-in the browser remains intact. Check unknown-user onboarding and scoped
-entry links separately.
+After logging out A, relaunch the Mini App on A and leave that fresh third
+session open. The protected native workflow waits for this sequence, then
+changes the Telegram link only in its disposable synthetic database. Reload
+the old third-session tab and confirm access is denied and no patient data is
+shown. The workflow records only a boolean database result; record the visual
+Telegram WebView result separately, without patient, session, chat, or token
+identifiers. Check unknown-user onboarding and scoped entry links separately.
 
 For real CSRF acceptance, set `CSRF_ENABLED=1` in the owned ephemeral staging
 environment before startup. Compose forwards it only to the API; the default
@@ -84,6 +88,13 @@ launch is consumed, then test successful exchange and the client's bounded
 bootstrap/retry. A bootstrap response alone does not prove enforcement.
 Verify staff continuity with a real synthetic Admin login and mandatory TOTP
 enrollment, not fabricated storage values or directly minted staff credentials.
+The protected native workflow uses the disposable stack's bootstrap Admin,
+completes password login, TOTP enrollment, and a second TOTP login through the
+normal API, then confirms that the staff session remains valid after patient
+session actions. Same-SHA frontend CI also checks that patient-session cleanup
+does not clear staff credentials in client storage. Neither check emits
+credentials or tokens; the native workflow deletes its temporary stack and
+test files during unconditional cleanup.
 
 Browser shims do not prove Telegram WebView behavior. An existing bot can send
 one private inline `web_app` button to a verified operator test chat pointing

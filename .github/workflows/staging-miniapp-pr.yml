@@ -2192,7 +2192,124 @@ jobs:
             printf 'Native signed onboarding, canonical linkage and cabinet access: PASS on `%s`.\n' "$REVIEWED_SHA" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          printf 'Staging ready at https://%s%s?section=cabinet. Open the verified staging-bot Mini App under the same allowed Telegram account on both devices. Open the session list on A, wait 15 minutes after login without closing A, then refresh the session list on A, revoke B, verify B loses access, and log out on A. The window is 25 minutes.\n' "$host" "$patient"
+          admin_credentials=()
+          mapfile -t admin_credentials < <(
+            awk -F= '$1 == "ADMIN_USERNAME" || $1 == "ADMIN_PASSWORD" { print substr($0, index($0, "=") + 1) }' \
+              "$d/runtime.env"
+          )
+          if [[ "${#admin_credentials[@]}" != 2 ]]; then
+            echo '::error::The isolated synthetic Admin credentials are unavailable.'
+            exit 1
+          fi
+          staff_login_helper=$(cat <<'PY'
+          import http.client
+          import json
+          import sys
+
+          from app.services.two_factor_service import TwoFactorService
+
+          credentials = sys.stdin.read().splitlines()
+          if len(credentials) != 2 or not all(credentials):
+              raise SystemExit("Synthetic Admin authentication failed.")
+          username, password = credentials
+          csrf_token = None
+          csrf_cookie = None
+
+          def request(method, path, payload=None, token=None):
+              connection = http.client.HTTPConnection("127.0.0.1", 18000, timeout=10)
+              headers = {}
+              body = None
+              if csrf_token and csrf_cookie:
+                  headers["Cookie"] = csrf_cookie
+                  headers["X-CSRF-Token"] = csrf_token
+              if payload is not None:
+                  headers["Content-Type"] = "application/json"
+                  body = json.dumps(payload).encode()
+              if token:
+                  headers["Authorization"] = f"Bearer {token}"
+              connection.request(method, path, body=body, headers=headers)
+              response = connection.getresponse()
+              status = response.status
+              raw = response.read(1_000_000)
+              connection.close()
+              if status != 200:
+                  raise SystemExit("Synthetic Admin authentication failed.")
+              return json.loads(raw)
+
+          base = "/api/v1"
+          connection = http.client.HTTPConnection("127.0.0.1", 18000, timeout=10)
+          connection.request("GET", f"{base}/auth/csrf-token")
+          csrf_response = connection.getresponse()
+          csrf_status = csrf_response.status
+          csrf_headers = csrf_response.getheaders()
+          csrf_payload = json.loads(csrf_response.read(1_000_000))
+          connection.close()
+          csrf_header = next((value for name, value in csrf_headers if name.lower() == "set-cookie"), "")
+          csrf_cookie = csrf_header.split(";", 1)[0]
+          csrf_token = csrf_payload.get("csrf_token")
+          if (
+              csrf_status != 200
+              or not csrf_cookie.startswith("csrf_token=")
+              or csrf_cookie.split("=", 1)[1] != csrf_token
+          ):
+              raise SystemExit("Synthetic Admin CSRF bootstrap failed.")
+          first = request("POST", f"{base}/authentication/login", {
+              "username": username, "password": password,
+          })
+          enrollment = first.get("enrollment_token")
+          if first.get("requires_2fa_setup") is not True or not enrollment:
+              raise SystemExit("Mandatory synthetic Admin TOTP enrollment was not required.")
+
+          setup = request("POST", f"{base}/2fa/setup", {
+              "enrollment_token": enrollment,
+              "device_name": "Synthetic native acceptance",
+              "device_type": "desktop",
+          })
+          secret = setup.get("secret_key")
+          if not secret:
+              raise SystemExit("Synthetic Admin TOTP enrollment failed.")
+          totp = TwoFactorService()
+          code = totp.generate_totp_code(secret)
+          setup_result = request("POST", f"{base}/2fa/verify-setup", {
+              "enrollment_token": enrollment, "totp_code": code,
+          })
+          if setup_result.get("success") is not True:
+              raise SystemExit("Synthetic Admin TOTP enrollment failed.")
+
+          second = request("POST", f"{base}/authentication/login", {
+              "username": username, "password": password,
+          })
+          pending = second.get("pending_2fa_token")
+          if second.get("requires_2fa") is not True or not pending:
+              raise SystemExit("Synthetic Admin TOTP login was not required.")
+          verified = request("POST", f"{base}/2fa/verify", {
+              "pending_2fa_token": pending,
+              "totp_code": totp.generate_totp_code(secret),
+          })
+          access_token = verified.get("access_token")
+          if verified.get("success") is not True or not access_token:
+              raise SystemExit("Synthetic Admin TOTP login failed.")
+          profile = request("GET", f"{base}/auth/me", token=access_token)
+          if profile.get("role") != "Admin" or profile.get("is_active") is not True:
+              raise SystemExit("Synthetic Admin profile verification failed.")
+          print(access_token)
+          PY
+          )
+          if ! staff_access_token="$(
+            printf '%s\n%s\n' "${admin_credentials[0]}" "${admin_credentials[1]}" |
+              "$d/compose" exec -T backend python -c "$staff_login_helper" 2>/dev/null
+          )" || [[ ! "$staff_access_token" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo '::error::Synthetic Admin login and mandatory TOTP verification failed.'
+            exit 1
+          fi
+          unset admin_credentials
+          printf 'Synthetic Admin password login, mandatory TOTP enrollment, and TOTP login: PASS. Credentials remain on the isolated runner.\n' >> "$GITHUB_STEP_SUMMARY"
+
+          printf 'Staging ready at https://%s%s?section=cabinet.\n' "$host" "$patient" >> "$GITHUB_STEP_SUMMARY"
+          cat >> "$GITHUB_STEP_SUMMARY" <<'TEXT'
+          Open the verified staging-bot Mini App under the same allowed Telegram account on devices A and B. On A, wait 15 minutes after login without closing it, then refresh the session list, revoke B, verify B loses patient access, and log out on A. Reopen A and sign in as a fresh third session C; leave C open. The workflow will change the Telegram link only in this disposable synthetic database, then ask you to reload C and confirm access is denied with no patient data shown. Window: 25 minutes for A/B/C, followed by 10 minutes for the old-tab check.
+          TEXT
+          printf 'Synthetic Admin TOTP is active; waiting for A/B refresh, revoke, logout, and fresh session C.\n'
 
           # Only a boolean leaves the database, with no patient, session or request data.
           query=$(cat <<'SQL'
@@ -2204,11 +2321,18 @@ jobs:
             JOIN patient_access_audit_logs second
               ON second.subject_patient_id = login.subject_patient_id
               AND second.session_id <> login.session_id
+            JOIN patient_access_audit_logs third
+              ON third.subject_patient_id = login.subject_patient_id
+              AND third.session_id <> login.session_id
+              AND third.session_id <> second.session_id
             JOIN telegram_mini_app_sessions victim ON victim.id::text = second.session_id
+            JOIN telegram_mini_app_sessions current_tab ON current_tab.id::text = third.session_id
             WHERE login.resource_type = 'session_management' AND login.action = 'login'
               AND login.outcome = 'success'
               AND second.resource_type = 'session_management' AND second.action = 'login'
               AND second.outcome = 'success' AND second.timestamp < revoke.timestamp
+              AND third.resource_type = 'session_management' AND third.action = 'login'
+              AND third.outcome = 'success' AND third.timestamp > logout.timestamp
               AND refresh.resource_type = 'session_management' AND refresh.action = 'refresh'
               AND refresh.outcome = 'success'
               AND refresh.timestamp >= login.timestamp + interval '15 minutes'
@@ -2216,12 +2340,18 @@ jobs:
               AND revoke.outcome = 'success' AND revoke.extra_data->>'revoked_count' = '1'
               AND revoke.timestamp >= refresh.timestamp
               AND (SELECT count(*) FROM telegram_mini_app_sessions sessions
-                   WHERE sessions.patient_id = login.subject_patient_id) = 2
+                   WHERE sessions.patient_id = login.subject_patient_id) = 3
               AND victim.patient_id = login.subject_patient_id
               AND victim.revoked_at BETWEEN refresh.timestamp AND revoke.timestamp
               AND logout.resource_type = 'session_management' AND logout.action = 'logout'
               AND logout.outcome = 'success' AND logout.extra_data->>'revoked_count' = '1'
               AND logout.timestamp > revoke.timestamp
+              AND current_tab.patient_id = login.subject_patient_id
+              AND current_tab.revoked_at IS NULL
+              AND current_tab.patient_link_epoch = (
+                SELECT linked.patient_link_epoch FROM telegram_users linked
+                WHERE linked.id = current_tab.telegram_user_id
+              )
           );
           SQL
           )
@@ -2231,7 +2361,105 @@ jobs:
             evidence="$(timeout 10s "$d/compose" exec -T postgres psql -XAt \
               --set ON_ERROR_STOP=on -U miniapp_synthetic -d miniapp_synthetic -c "$query" 2>/dev/null)"
             if [[ "$evidence" == t ]]; then
-              printf 'Session audit PASS for `%s`: two logins, refresh after 15 minutes, one other session revoked, current session logged out. Operator confirmation of the Telegram UI is recorded separately.\n' "$REVIEWED_SHA" >> "$GITHUB_STEP_SUMMARY"
+              link_change_helper=$(cat <<'PY'
+          import os
+          import secrets
+
+          from sqlalchemy import func, select, text, update
+
+          from app.db.session import SessionLocal
+          from app.models.telegram_config import TelegramUser
+          from app.models.telegram_mini_app_session import TelegramMiniAppSession
+
+          with SessionLocal() as db:
+              bind = db.get_bind()
+              if (
+                  os.environ.get("ENV") != "staging"
+                  or bind.url.host != "postgres"
+                  or db.execute(text("select current_database(), current_user")).one()
+                  != ("miniapp_synthetic", "miniapp_synthetic")
+              ):
+                  raise SystemExit("Synthetic link-change target is not isolated.")
+              links = TelegramUser.__table__
+              link = db.execute(select(TelegramUser).with_for_update()).scalar_one()
+              if link.patient_id is None:
+                  raise SystemExit("Synthetic Telegram patient link is missing.")
+              old_epoch = link.patient_link_epoch
+              active_epochs = list(db.scalars(
+                  select(TelegramMiniAppSession.patient_link_epoch).where(
+                      TelegramMiniAppSession.patient_id == link.patient_id,
+                      TelegramMiniAppSession.revoked_at.is_(None),
+                  )
+              ))
+              if active_epochs != [old_epoch]:
+                  raise SystemExit("Expected one active third session before link change.")
+              candidate = secrets.randbelow((1 << 52) - 1) + 1
+              while db.scalar(select(TelegramUser.id).where(TelegramUser.chat_id == candidate)) is not None:
+                  candidate = secrets.randbelow((1 << 52) - 1) + 1
+              new_epoch = db.execute(
+                  update(links)
+                  .where(links.c.id == link.id)
+                  .values(chat_id=candidate)
+                  .returning(links.c.patient_link_epoch)
+              ).scalar_one()
+              db.commit()
+              stale_count = db.scalar(
+                  select(func.count()).select_from(TelegramMiniAppSession).where(
+                      TelegramMiniAppSession.patient_id == link.patient_id,
+                      TelegramMiniAppSession.patient_link_epoch == old_epoch,
+                      TelegramMiniAppSession.revoked_at.is_(None),
+                  )
+              )
+              if new_epoch == old_epoch or stale_count != 1:
+                  raise SystemExit("PostgreSQL did not fence the old synthetic session.")
+          print("PASS")
+          PY
+              )
+              if ! "$d/compose" exec -T backend python -c "$link_change_helper" \
+                  >"$d/link-change.log" 2>&1 || ! grep -Fxq 'PASS' "$d/link-change.log"; then
+                echo '::error::Synthetic Telegram-link change did not fence the active session.'
+                exit 1
+              fi
+              printf 'Session lifecycle audit PASS on `%s`: A/B logins, refresh after 15 minutes, B revoked, A logged out, and fresh C login.\n' "$REVIEWED_SHA" >> "$GITHUB_STEP_SUMMARY"
+              printf 'PostgreSQL synthetic-link epoch fence: PASS. Reload the existing C tab now; it must be denied and show no patient data. The link change exists only in this disposable database. Operator visual confirmation is recorded separately; window: 10 minutes.\n' >> "$GITHUB_STEP_SUMMARY"
+              link_deadline=$((SECONDS + 600))
+              while (( SECONDS < link_deadline )); do
+                kill -0 "$connector" 2>/dev/null || exit 1
+                sleep 5
+              done
+              staff_check_helper=$(cat <<'PY'
+          import http.client
+          import json
+          import sys
+
+          token = sys.stdin.readline().strip()
+          if not token:
+              raise SystemExit("Synthetic Admin session continuity check failed.")
+          connection = http.client.HTTPConnection("127.0.0.1", 18000, timeout=10)
+          connection.request(
+              "GET",
+              "/api/v1/auth/me",
+              headers={"Authorization": f"Bearer {token}"},
+          )
+          response = connection.getresponse()
+          status = response.status
+          raw = response.read(1_000_000)
+          connection.close()
+          if status != 200:
+              raise SystemExit("Synthetic Admin session continuity check failed.")
+          profile = json.loads(raw)
+          if profile.get("role") != "Admin" or profile.get("is_active") is not True:
+              raise SystemExit("Synthetic Admin session continuity check failed.")
+          print("PASS")
+          PY
+              )
+              if ! printf '%s\n' "$staff_access_token" |
+                  "$d/compose" exec -T backend python -c "$staff_check_helper" >/dev/null 2>&1; then
+                echo '::error::Synthetic Admin session did not remain valid after patient-session actions.'
+                exit 1
+              fi
+              unset staff_access_token
+              printf 'Synthetic Admin session remains valid after patient link change, refresh, revocation, and logout: PASS. Frontend staff-token storage isolation is covered by the same-SHA CI test.\n' >> "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
             sleep 5
