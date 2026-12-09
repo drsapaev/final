@@ -206,8 +206,17 @@ def test_today_queues_exposes_actual_owner_for_each_entry(
         headers=auth_headers,
     )
     assert response.status_code == 200, response.text
-    all_rows = [row for queue in response.json()["queues"] for row in queue["entries"]]
+    queues = response.json()["queues"]
+    all_rows = [row for queue in queues for row in queue["entries"]]
     rows = {(row["record_kind"], row["id"]): row for row in all_rows}
+
+    # Migration 0055 defines the ЭКГ profile as key='echokg', tags=['ecg'].
+    # The UI matches the row's queue_tag before the legacy bucket specialty.
+    ecg_bucket = next(queue for queue in queues if queue["specialty"] == "echokg")
+    ecg_row = rows[("online_queue", entries[2].id)]
+    assert ecg_row in ecg_bucket["entries"]
+    assert ecg_row["queue_tag"] == "ecg"
+    assert rows[("online_queue", entries[0].id)].get("queue_tag") != "ecg"
     owner_keys = {"queue_owner_kind", "queue_owner_id", "daily_queue_id"}
     assert all(owner_keys <= row.keys() for row in all_rows)
 
@@ -293,6 +302,52 @@ def test_today_queues_exposes_actual_owner_for_each_entry(
     )
 
 
+def test_today_queues_projects_actions_from_the_linked_visit(
+    client, db_session, registrar_auth_headers, test_patient, test_doctor, test_service
+):
+    today = clinic_today(db_session)
+    visits = [
+        Visit(
+            patient_id=test_patient.id,
+            doctor_id=test_doctor.id,
+            visit_date=today,
+            department="cardiology",
+            status=status,
+        )
+        for status in ("pending_confirmation", "confirmed", "completed", "closed", "in_progress")
+    ]
+    db_session.add_all(visits)
+    db_session.flush()
+    db_session.add_all([
+        VisitService(visit_id=visit.id, service_id=test_service.id, name="SYNTHETIC", price=0)
+        for visit in visits
+    ])
+    db_session.commit()
+
+    response = client.get(
+        "/api/v1/registrar/queues/today",
+        params={"target_date": today.isoformat()},
+        headers=registrar_auth_headers,
+    )
+    assert response.status_code == 200, response.text
+    rows = {row["visit_id"]: row for queue in response.json()["queues"] for row in queue["entries"]}
+    for visit in visits[:2]:
+        assert rows[visit.id]["can_reschedule"] and rows[visit.id]["can_cancel"]
+        assert {"reschedule", "cancel"} <= set(rows[visit.id]["available_actions"])
+    for visit in visits[2:4]:
+        assert not rows[visit.id]["can_reschedule"]
+        assert not rows[visit.id]["can_cancel"]
+    assert not rows[visits[4].id]["can_reschedule"]
+
+    doctor_view = get_today_queues_page(
+        db=db_session, current_user=SimpleNamespace(role="Doctor"),
+        target_date=today.isoformat(), department=None, limit=100, offset=0,
+    )
+    doctor_rows = [row for queue in doctor_view["queues"] for row in queue["entries"]]
+    assert doctor_rows
+    assert all(not row["can_reschedule"] for row in doctor_rows)
+
+
 def test_owner_resolver_rejects_duplicate_service_names_and_inactive_resources(
     db_session,
 ):
@@ -332,3 +387,86 @@ def test_owner_resolver_rejects_duplicate_service_names_and_inactive_resources(
         entry_data=inactive_resource,
         service_details=[],
     ) == ("doctor", 42, None)
+
+
+def test_online_intake_direction_code_is_display_only(
+    client, db_session, auth_headers, test_doctor
+):
+    today = clinic_today(db_session)
+    test_doctor.cabinet = "6"
+    queue = DailyQueue(day=today, specialist_id=test_doctor.id, queue_tag="cardiology")
+    db_session.add(queue)
+    db_session.flush()
+    ticket = OnlineQueueEntry(
+        queue_id=queue.id, number=1, patient_name="SYNTHETIC-QR",
+        source="online", status="waiting",
+    )
+    desk = OnlineQueueEntry(
+        queue_id=queue.id, number=2, patient_name="SYNTHETIC-DESK",
+        source="desk", status="waiting",
+    )
+    procedure = Service(
+        name="SYNTHETIC procedure", queue_tag="cardiology",
+        service_code="K02", active=True, is_consultation=False,
+    )
+    consultation = Service(
+        name="SYNTHETIC consultation", queue_tag="cardiology",
+        service_code="K01", active=False, is_consultation=True,
+    )
+    other_consultation = Service(
+        name="SYNTHETIC other consultation", queue_tag="cardiology",
+        service_code="K03", active=False, is_consultation=True,
+    )
+    db_session.add_all([ticket, desk, procedure, consultation, other_consultation])
+    db_session.commit()
+
+    def fetch():
+        response = client.get(
+            f"/api/v1/registrar/queues/today?target_date={today.isoformat()}",
+            headers=auth_headers,
+        )
+        assert response.status_code == 200
+        return {
+            row["id"]: row
+            for group in response.json()["queues"]
+            for row in group["entries"]
+            if row["record_kind"] == "online_queue"
+        }
+
+    assert fetch()[ticket.id]["online_direction_code"] is None
+
+    consultation.active = True
+    db_session.commit()
+    rows = fetch()
+    assert rows[desk.id]["online_direction_code"] is None
+    row = rows[ticket.id]
+    assert row["online_direction_code"] == "K01"
+    assert row["number"] == row["queue_position"] == 1
+    assert row["queue_cabinet"] == "6"
+    assert row["services"] == row["service_codes"] == row["service_details"] == []
+    assert row["cost"] == 0
+
+    other_consultation.active = True
+    db_session.commit()
+    assert fetch()[ticket.id]["online_direction_code"] is None
+
+    other_consultation.active = False
+    patient = Patient(first_name="SYNTHETIC", last_name="QR")
+    db_session.add(patient)
+    db_session.flush()
+    visit = Visit(patient_id=patient.id, doctor_id=test_doctor.id, visit_date=today)
+    db_session.add(visit)
+    db_session.flush()
+    db_session.add(VisitService(
+        visit_id=visit.id, service_id=procedure.id, name=procedure.name, price=20,
+    ))
+    ticket.patient_id = patient.id
+    ticket.visit_id = visit.id
+    db_session.commit()
+    assert fetch()[ticket.id]["online_direction_code"] is None
+
+    ticket.services = [{"code": "K02", "name": "SYNTHETIC procedure", "price": 20}]
+    db_session.commit()
+    row = fetch()[ticket.id]
+    assert row["online_direction_code"] is None
+    assert "K02" in row["service_codes"]

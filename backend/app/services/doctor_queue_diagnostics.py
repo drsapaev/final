@@ -32,9 +32,31 @@ def lock_active_doctor_visit(
     db: Session,
     entry: OnlineQueueEntry,
     queue: DailyQueue | None,
+    *,
+    queue_row_already_locked: bool = False,
 ) -> Visit | None:
+    """Lock the visit after the queue row in the same transaction.
+
+    Skip the extra queue query only when the caller refreshed and locked this
+    exact entry with FOR UPDATE in the current transaction.
+    """
     if entry.visit_id is None:
         return None
+    if not queue_row_already_locked:
+        # Do not rebind a stale request to a different visit while locking.
+        locked_entry_id = (
+            db.query(OnlineQueueEntry.id)
+            .filter(
+                OnlineQueueEntry.id == entry.id,
+                OnlineQueueEntry.queue_id == entry.queue_id,
+                OnlineQueueEntry.visit_id == entry.visit_id,
+                OnlineQueueEntry.patient_id == entry.patient_id,
+            )
+            .with_for_update(of=OnlineQueueEntry)
+            .scalar()
+        )
+        if locked_entry_id is None:
+            return None
     visit = (
         db.query(Visit)
         .filter(Visit.id == entry.visit_id)

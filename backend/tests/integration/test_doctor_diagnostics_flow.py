@@ -4,6 +4,7 @@ import secrets
 from datetime import date
 
 import pytest
+from sqlalchemy import event
 
 from app.core.security import get_password_hash
 from app.models.clinic import Doctor
@@ -178,14 +179,21 @@ def test_same_specialty_doctor_cannot_resume_another_doctors_visit(
 
 
 def test_incomplete_cannot_strand_a_paused_doctor_visit(
-    client, db_session, test_doctor_user, test_patient,
+    client,
+    db_session,
+    test_doctor_user,
+    test_patient,
 ):
     db = db_session
     entry, visit, headers = _fixture(client, db, test_doctor_user, test_patient)
     target_visit_id = visit.id
-    assert client.post(
-        f"/api/v1/queue/entry/{entry.id}/diagnostics", headers=headers,
-    ).status_code == 200
+    assert (
+        client.post(
+            f"/api/v1/queue/entry/{entry.id}/diagnostics",
+            headers=headers,
+        ).status_code
+        == 200
+    )
     db.refresh(entry)
     diagnostic_start = entry.diagnostics_started_at
 
@@ -203,18 +211,26 @@ def test_incomplete_cannot_strand_a_paused_doctor_visit(
     assert visit.status == "in_progress"
 
     resume = client.post(
-        f"/api/v1/doctor/queue/{entry.id}/start-visit", headers=headers,
+        f"/api/v1/doctor/queue/{entry.id}/start-visit",
+        headers=headers,
     )
     assert resume.status_code == 200
     assert resume.json()["visit_id"] == target_visit_id
 
 
 def test_only_exact_active_diagnostics_omits_queue_only_incomplete_action(
-    client, db_session, test_doctor_user, test_patient,
+    client,
+    db_session,
+    test_doctor_user,
+    test_patient,
 ):
     db = db_session
     entry, _, headers = _fixture(
-        client, db, test_doctor_user, test_patient, entry_status="diagnostics",
+        client,
+        db,
+        test_doctor_user,
+        test_patient,
+        entry_status="diagnostics",
     )
     url = "/api/v1/doctor/general/queue/today"
     exact = client.get(url, headers=headers).json()["entries"][0]
@@ -235,3 +251,51 @@ def test_only_exact_active_diagnostics_omits_queue_only_incomplete_action(
     )
     assert response.status_code == 200
     assert response.json()["new_status"] == "incomplete"
+
+
+def test_pause_and_resume_lock_queue_before_visit(
+    client,
+    db_session,
+    test_doctor_user,
+    test_patient,
+):
+    entry, visit, headers = _fixture(
+        client,
+        db_session,
+        test_doctor_user,
+        test_patient,
+    )
+    entry_id, visit_id = entry.id, visit.id
+
+    def locked_tables():
+        tables = []
+
+        def capture(_, __, ___, ____, context, _____):
+            compiled = getattr(context, "compiled", None)
+            lock = getattr(
+                getattr(compiled, "statement", None), "_for_update_arg", None
+            )
+            if lock is not None:
+                tables.extend(table.name for table in lock.of or ())
+
+        return tables, capture
+
+    bind = db_session.get_bind()
+    for url in (
+        f"/api/v1/queue/entry/{entry_id}/diagnostics",
+        f"/api/v1/doctor/queue/{entry_id}/start-visit",
+    ):
+        tables, capture = locked_tables()
+        event.listen(bind, "before_cursor_execute", capture)
+        try:
+            response = client.post(url, headers=headers)
+        finally:
+            event.remove(bind, "before_cursor_execute", capture)
+        assert response.status_code == 200, response.text
+        # SQLite omits the rendered FOR UPDATE clause, so inspect the actual
+        # SQLAlchemy statement issued by the HTTP path instead of SQL text.
+        assert tables[:2] == [OnlineQueueEntry.__tablename__, Visit.__tablename__]
+
+    db_session.expire_all()
+    assert db_session.get(OnlineQueueEntry, entry_id).visit_id == visit_id
+    assert db_session.get(OnlineQueueEntry, entry_id).status == "in_progress"
