@@ -1,5 +1,5 @@
 import { useTranslation } from '../../i18n/useTranslation';
-import { api } from '../../api/client';
+import { buildApiUrl } from '../../api/runtime';
 import { useEffect, useMemo, useState } from 'react';
 import type { CSSProperties } from 'react';
 import {
@@ -191,7 +191,7 @@ const EmailSMSManager = () => {
   const loadStatistics = async () => {
     try {
       setLoading(true);
-      const response = await fetch('/email-sms/statistics', {
+      const response = await fetch(buildApiUrl('/email-sms/statistics'), {
         headers: { Authorization: `Bearer ${tokenManager.getAccessToken()}` }
       });
       const data = await response.json();
@@ -207,7 +207,7 @@ const EmailSMSManager = () => {
 
   const loadTemplates = async () => {
     try {
-      const response = await fetch('/email-sms/templates', {
+      const response = await fetch(buildApiUrl('/email-sms/templates'), {
         headers: { Authorization: `Bearer ${tokenManager.getAccessToken()}` }
       });
       const data = await response.json();
@@ -222,7 +222,7 @@ const EmailSMSManager = () => {
   const sendTestEmail = async () => {
     try {
       setLoading(true);
-      const response = await fetch('/email-sms/test-email', {
+      const response = await fetch(buildApiUrl('/email-sms/test-email'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -247,7 +247,7 @@ const EmailSMSManager = () => {
   const sendTestSMS = async () => {
     try {
       setLoading(true);
-      const response = await fetch('/email-sms/test-sms', {
+      const response = await fetch(buildApiUrl('/email-sms/test-sms'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -272,7 +272,7 @@ const EmailSMSManager = () => {
     try {
       setLoading(true);
       const endpoint = bulkForm.type === 'email' ? 'send-bulk-email' : 'send-bulk-sms';
-      const response = await fetch(`/email-sms/${endpoint}`, {
+      const response = await fetch(buildApiUrl(`/email-sms/${endpoint}`), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -300,7 +300,7 @@ const EmailSMSManager = () => {
   const resetStatistics = async () => {
     try {
       setLoading(true);
-      const response = await fetch('/email-sms/reset-statistics', {
+      const response = await fetch(buildApiUrl('/email-sms/reset-statistics'), {
         method: 'POST',
         headers: { Authorization: `Bearer ${tokenManager.getAccessToken()}` }
       });
