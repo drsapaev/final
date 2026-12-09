@@ -64,6 +64,45 @@ def test_real_missing_table_task_remains_strict_migration() -> None:
     assert "execution_prompt" in payload
 
 
+def test_backend_api_route_mention_does_not_select_frontend_route_registry() -> None:
+    endpoint = "backend/app/api/v1/endpoints/payment_webhooks.py"
+    regression_test = "backend/tests/integration/test_payment_webhook_body_limits.py"
+    payload = run_gate(
+        "Keep the unfinished Click receipt helper outside the live /click route "
+        "until the phase reducer and settlement reconciliation are complete.",
+        "--known-root-cause",
+        endpoint,
+        "--scope",
+        endpoint,
+        "--scope",
+        regression_test,
+    )
+
+    assert payload["result"] == "gate_ok"
+    assert payload["gate_misroute"] is False
+    assert payload["override_used"] is False
+    assert payload["first_touch_files"] == [endpoint, regression_test]
+
+
+def test_frontend_route_registry_task_keeps_frontend_owner() -> None:
+    registry = "frontend/src/routing/routeRegistry.ts"
+    selectors = "frontend/src/routing/routeSelectors.ts"
+    payload = run_gate(
+        "Fix frontend route aliases and canonical route registry selection.",
+        "--known-root-cause",
+        registry,
+        "--scope",
+        registry,
+        "--scope",
+        selectors,
+    )
+
+    assert payload["result"] == "gate_ok"
+    assert payload["gate_misroute"] is False
+    assert payload["override_used"] is False
+    assert payload["first_touch_files"] == [registry, selectors]
+
+
 def test_narrow_known_root_cause_uses_compact_same_agent_contract() -> None:
     payload = run_gate(
         "Refine deterministic gate output",
