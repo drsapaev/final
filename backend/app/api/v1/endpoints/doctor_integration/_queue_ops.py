@@ -44,6 +44,7 @@ from app.schemas.doctor_queue import (
     DoctorQueueStartVisitResponse,
     DoctorQueueTodayResponse,
 )
+from app.services.display_board_state import utc_timestamp
 from app.services.display_websocket import schedule_display_queue_refresh
 from app.services.emr_completion_policy import (
     EMR_REQUIRED_DETAIL,
@@ -746,7 +747,7 @@ def call_patient(
                 "id": queue_entry.id,
                 "number": queue_entry.number,
                 "status": queue_entry.status,
-                "called_at": queue_entry.called_at.isoformat(),
+                "called_at": utc_timestamp(queue_entry.called_at),
                 "updated_at": (
                     queue_entry.updated_at.isoformat()
                     if queue_entry.updated_at
