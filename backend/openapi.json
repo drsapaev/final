@@ -87788,7 +87788,14 @@
       "DepartmentInfoResponse": {
         "properties": {
           "id": {
-            "type": "integer",
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Id"
           },
           "name": {
@@ -87841,14 +87848,13 @@
           },
           "is_active": {
             "type": "boolean",
-            "title": "Is Active"
+            "title": "Is Active",
+            "default": true
           }
         },
         "type": "object",
         "required": [
-          "id",
-          "name",
-          "is_active"
+          "name"
         ],
         "title": "DepartmentInfoResponse",
         "description": "Схема ответа с информацией об отделении"
