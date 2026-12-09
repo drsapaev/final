@@ -6,12 +6,13 @@
 import logging
 from typing import Any
 
-from sqlalchemy import and_, or_
+from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session
 
 from app.core.specialties import specialty_variants
 from app.models.appointment import Appointment
 from app.models.clinic import Doctor
+from app.models.department import Department
 from app.models.visit import Visit
 
 logger = logging.getLogger(__name__)
@@ -60,7 +61,13 @@ class DoctorInfoService:
                 }
 
             # Получаем информацию об отделении по специальности
-            department_info = self.get_department_info(doctor.specialty)
+            # NOTIFYDOCDEPARTMENTFK-BE-001: the configured Department row is
+            # the source of truth; specialty derivation is only the fallback.
+            department_info = None
+            if doctor.department_id:
+                department_info = self.get_department_info_by_id(doctor.department_id)
+            if department_info is None:
+                department_info = self.get_department_info(doctor.specialty)
 
             return {
                 "id": doctor.id,
@@ -69,6 +76,7 @@ class DoctorInfoService:
                 "department": (
                     department_info["name"] if department_info else "Общее отделение"
                 ),
+                "department_id": doctor.department_id,
                 "specialty": doctor.specialty,
                 "experience_years": doctor.experience_years,
                 "cabinet": {"number": doctor.cabinet, "floor": None, "building": None},
@@ -139,6 +147,38 @@ class DoctorInfoService:
 
     # ===================== ИНФОРМАЦИЯ ОБ ОТДЕЛЕНИЯХ =====================
 
+    def _serialize_department(self, department: Department) -> dict[str, Any]:
+        """Serialize a Department registry row into the API DTO shape.
+
+        NOTIFYDOCDEPTDTO-BE-001: DepartmentInfoResponse requires ``id`` and
+        ``is_active``; specialty-derived dictionaries cannot supply either.
+        """
+        active_doctors = [d for d in (department.doctors or []) if d.active]
+        return {
+            "id": department.id,
+            "name": department.name_ru,
+            "description": department.description,
+            "is_active": bool(department.active),
+            "specialty": department.key,
+            "doctors_count": len(active_doctors),
+            "active_doctors": [d.id for d in active_doctors],
+            "cabinets": sorted({d.cabinet for d in active_doctors if d.cabinet}),
+        }
+
+    def get_department_info_by_id(self, department_id: int) -> dict[str, Any] | None:
+        """Resolve a department by its real Department.id.
+
+        NOTIFYDOCDEPTID-BE-001: the endpoint used to pass this integer into
+        ``get_department_info(specialty: str)``, where ``specialty_variants``
+        raised on ``.strip()`` and the service swallowed it into a 404.
+        """
+        department = (
+            self.db.query(Department).filter(Department.id == department_id).first()
+        )
+        if department is None:
+            return None
+        return self._serialize_department(department)
+
     def get_department_info(self, specialty: str) -> dict[str, Any] | None:
         """Получает информацию об отделении по специальности"""
         try:
@@ -176,8 +216,10 @@ class DoctorInfoService:
             }
 
             return {
+                "id": None,
                 "specialty": specialty,
                 "name": department_names.get(specialty, specialty.title()),
+                "is_active": bool(doctors),
                 "doctors_count": len(doctors),
                 "active_doctors": [d.id for d in doctors if d.active],
                 "cabinets": list({d.cabinet for d in doctors if d.cabinet}),
@@ -189,9 +231,30 @@ class DoctorInfoService:
             return None
 
     def get_department_by_name(self, name: str) -> dict[str, Any] | None:
-        """Получает отделение по названию"""
+        """Получает отделение по названию из реестра Department."""
         try:
-            # Маппинг названий на специальности
+            normalized = (name or "").strip()
+            if not normalized:
+                return None
+            lowered = normalized.lower()
+
+            # NOTIFYDOCDYNDEPT-BE-001: dynamically persisted departments are
+            # the source of truth; the legacy six-label map is only a fallback
+            # for specialty strings that have no Department row yet.
+            department = (
+                self.db.query(Department)
+                .filter(
+                    or_(
+                        func.lower(Department.name_ru) == lowered,
+                        func.lower(Department.name_uz) == lowered,
+                        func.lower(Department.key) == lowered,
+                    )
+                )
+                .first()
+            )
+            if department is not None:
+                return self._serialize_department(department)
+
             name_to_specialty = {
                 "кардиология": "cardiology",
                 "дерматология": "dermatology",
@@ -201,7 +264,7 @@ class DoctorInfoService:
                 "педиатрия": "pediatrics",
             }
 
-            specialty = name_to_specialty.get(name.lower())
+            specialty = name_to_specialty.get(lowered)
             if specialty:
                 return self.get_department_info(specialty)
             return None
@@ -210,24 +273,17 @@ class DoctorInfoService:
             return None
 
     def get_all_departments(self) -> list[dict[str, Any]]:
-        """Получает список всех отделений"""
+        """Получает список всех отделений из реестра Department."""
         try:
-            # Получаем уникальные специальности
-            specialties = (
-                self.db.query(Doctor.specialty)
-                .filter(Doctor.active == True)
-                .distinct()
+            # NOTIFYDOCDEPTSOURCE-BE-001: the registry owns the list, so
+            # doctorless configured departments are included and no synthetic
+            # 'general' specialty department is invented from active doctors.
+            departments = (
+                self.db.query(Department)
+                .order_by(Department.display_order.asc(), Department.id.asc())
                 .all()
             )
-            departments = []
-
-            for (specialty,) in specialties:
-                if specialty:
-                    dept_info = self.get_department_info(specialty)
-                    if dept_info:
-                        departments.append(dept_info)
-
-            return departments
+            return [self._serialize_department(d) for d in departments]
         except Exception as e:
             logger.error(f"Ошибка получения списка отделений: {e}")
             return []
@@ -261,15 +317,23 @@ class DoctorInfoService:
                 }
 
             doctor_info = self.get_doctor_full_info(appointment.doctor_id)
-            department_info = (
-                self.get_department_info(doctor_info["specialty"])
-                if doctor_info["specialty"]
-                else None
-            )
+            department_info = None
+            appointment_department_id = getattr(appointment, "department_id", None)
+            if appointment_department_id:
+                department_info = self.get_department_info_by_id(
+                    appointment_department_id
+                )
+            if department_info is None and doctor_info.get("department_id"):
+                department_info = self.get_department_info_by_id(
+                    doctor_info["department_id"]
+                )
+            if department_info is None and doctor_info["specialty"]:
+                department_info = self.get_department_info(doctor_info["specialty"])
 
             return {
                 "doctor": doctor_info,
-                "department": department_info or {"name": "Неизвестно"},
+                "department": department_info
+                or {"name": "Неизвестно", "is_active": False},
             }
 
         except Exception as e:
@@ -293,7 +357,24 @@ class DoctorInfoService:
             if not department:
                 return []
 
-            # Затем находим врачей этой специальности
+            # Registry rows link doctors by department_id; specialty matching
+            # remains the fallback for legacy rows without the FK.
+            department_id = department.get("id")
+            if department_id is not None:
+                doctors = (
+                    self.db.query(Doctor)
+                    .filter(
+                        and_(
+                            Doctor.department_id == department_id,
+                            Doctor.active == True,
+                        )
+                    )
+                    .order_by(Doctor.id.asc())
+                    .all()
+                )
+                if doctors:
+                    return [self.get_doctor_full_info(d.id) for d in doctors]
+
             return self.get_doctors_by_specialization(department["specialty"])
 
         except Exception as e:
