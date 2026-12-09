@@ -544,7 +544,7 @@ describe('DisplayBoardUnified audit-3961 frontend plane', () => {
     },
   );
 
-  it('recovers Uzbek voice after a temporary locale load failure without replaying the old call', async () => {
+  it('voices Uzbek calls while the locale is unavailable and does not replay expired calls', async () => {
     const locale = 'uz-Latn';
     const connector = i18n.services.backendConnector as unknown as {
       state: Record<string, number>;
@@ -582,18 +582,24 @@ describe('DisplayBoardUnified audit-3961 frontend plane', () => {
         queue_number: 21, cabinet: '701', expires_at: new Date(Date.now() + 5000).toISOString(),
       } });
       expect(screen.getByText(/№\s*21/)).toBeInTheDocument();
-      expect(speak).not.toHaveBeenCalled();
+      expect(i18n.hasResourceBundle(locale, 'translation')).toBe(false);
+      await waitFor(() => expect(speak).toHaveBeenCalledTimes(1));
+      expect(speak).toHaveBeenNthCalledWith(1, expect.objectContaining({
+        text: expect.stringMatching(/21-raqamli talon.*701/),
+        lang: 'uz-UZ',
+        volume: 0.5,
+      }));
 
       networkAvailable = true;
       await act(async () => { await vi.advanceTimersByTimeAsync(60000); });
       await waitFor(() => expect(i18n.hasResourceBundle(locale, 'translation')).toBe(true));
-      expect(speak).not.toHaveBeenCalled();
+      expect(speak).toHaveBeenCalledTimes(1);
       push({ type: 'patient_call', data: {
         event_id: 'recovered-call', issued_at: new Date().toISOString(),
         queue_number: 22, cabinet: '702', expires_at: new Date(Date.now() + 5000).toISOString(),
       } });
-      await waitFor(() => expect(speak).toHaveBeenCalledTimes(1));
-      expect(speak).toHaveBeenCalledWith(expect.objectContaining({ text: expect.stringMatching(/22-raqamli talon.*702/) }));
+      await waitFor(() => expect(speak).toHaveBeenCalledTimes(2));
+      expect(speak).toHaveBeenNthCalledWith(2, expect.objectContaining({ text: expect.stringMatching(/22-raqamli talon.*702/) }));
     } finally {
       read.mockRestore();
       i18n.removeResourceBundle(locale, 'translation');

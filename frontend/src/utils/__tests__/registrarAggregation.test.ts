@@ -1,6 +1,7 @@
 
 import { describe, expect, it } from 'vitest';
 
+import { hasBackendAction } from '../../pages/registrar/registrarHelpers';
 import {
   adaptTimeFields,
   aggregatePatientsForAllDepartments,
@@ -50,6 +51,7 @@ const makeAppointment = (overrides: Record<string, unknown> = {}) => ({
   approval_status: overrides.approval_status ?? null,
   available_actions: overrides.available_actions ?? [],
   can_mark_paid: overrides.can_mark_paid ?? false,
+  blocks_group_payment: overrides.blocks_group_payment ?? false,
   can_start_visit: overrides.can_start_visit ?? false,
   can_cancel: overrides.can_cancel ?? false,
   can_print_ticket: overrides.can_print_ticket ?? false,
@@ -58,6 +60,28 @@ const makeAppointment = (overrides: Record<string, unknown> = {}) => ({
 });
 
 describe('aggregatePatientsForAllDepartments', () => {
+  it('retains recorded birth year and address when the first row of the same linked patient is incomplete', () => {
+    const first = { ...makeAppointment({ id: 181, patient_id: 11 }), patient_birth_year: null, address: '' };
+    const later = makeAppointment({ id: 182, patient_id: 11, patient_birth_year: 1987, address: 'SYNTHETIC-ADDRESS' });
+
+    const result = aggregatePatientsForAllDepartments([first, later]);
+
+    expect(result).toHaveLength(1);
+    expect(result[0]).toMatchObject({ patient_birth_year: 1987, address: 'SYNTHETIC-ADDRESS' });
+  });
+
+  it('does not replace filled values or import an address from a name-only identity group', () => {
+    const linked = makeAppointment({ id: 181, patient_id: 11, patient_birth_year: 1987, address: 'SYNTHETIC-PRIMARY' });
+    const duplicate = makeAppointment({ id: 182, patient_id: 11, patient_birth_year: 1980, address: 'SYNTHETIC-OTHER' });
+    const unlinked = { ...makeAppointment({ id: 183 }), patient_id: null, address: '' };
+    const loose = { ...makeAppointment({ id: 184 }), patient_id: null, address: 'SYNTHETIC-DO-NOT-COPY' };
+
+    expect(aggregatePatientsForAllDepartments([linked, duplicate])[0]).toMatchObject({
+      patient_birth_year: 1987, address: 'SYNTHETIC-PRIMARY',
+    });
+    expect(aggregatePatientsForAllDepartments([unlinked, loose])[0].address).toBe('');
+  });
+
   it('keeps a single registration type when all grouped rows match', () => {
     const result = aggregatePatientsForAllDepartments([
       makeAppointment({ id: 1, cost: 0, discount_mode: 'repeat' }),
@@ -101,11 +125,21 @@ describe('aggregatePatientsForAllDepartments', () => {
 
     expect(result[0].discount_mode).toBe('all_free');
     expect(result[0].payment_type).toBe('approval_pending');
-    expect(result[0].cost_display).toBe('free');
+    expect(result[0].cost_display).toBeNull();
     expect(result[0]).not.toHaveProperty('can_mark_paid');
     expect(result[0]).not.toHaveProperty('can_start_visit');
     expect(result[0]).not.toHaveProperty('can_cancel');
     expect(result[0]).not.toHaveProperty('can_print_ticket');
+  });
+
+  it('shows the ordinary amount due after an All Free rejection', () => {
+    const result = aggregatePatientsForAllDepartments([
+      makeAppointment({ id: 1, cost: 200000.50, discount_mode: 'all_free', approval_status: 'rejected' }),
+    ]);
+
+    expect(result[0].payment_type).toBe('pending_payment');
+    expect(result[0].cost).toBe(200000.50);
+    expect(result[0].cost_display).toBeNull();
   });
 
   it('shows mixed payment for groups with mixed statuses or methods', () => {
@@ -134,6 +168,24 @@ describe('aggregatePatientsForAllDepartments', () => {
     expect(result[0]).not.toHaveProperty('can_start_visit');
     expect(result[0]).not.toHaveProperty('can_cancel');
     expect(result[0]).not.toHaveProperty('can_print_ticket');
+  });
+
+  it('keeps reconciliation visible and prevents payment on an affected group only', () => {
+    const payable = { cost: 50000, payment_status: 'pending', available_actions: ['mark_paid'], can_mark_paid: true };
+    const [affected, unrelated] = aggregatePatientsForAllDepartments([
+      makeAppointment({ id: 1, payment_status: 'reconciliation_required', payment_type: null, cost: 100000, blocks_group_payment: true }),
+      makeAppointment({ id: 2, ...payable }),
+      makeAppointment({ id: 3, patient_id: 20, ...payable }),
+    ]);
+
+    expect(affected.payment_status).toBe('reconciliation_required');
+    expect(affected.payment_type).toBeNull();
+    expect(affected.grouped_records).toEqual(expect.arrayContaining([
+      expect.objectContaining({ payment_status: 'reconciliation_required', blocks_group_payment: true }),
+    ]));
+    expect(hasBackendAction(affected, 'mark_paid')).toBe(false);
+    expect(hasBackendAction(unrelated, 'mark_paid')).toBe(true);
+    expect(hasBackendAction({ payment_status: 'reconciliation_required', available_actions: ['mark_paid'] }, 'mark_paid')).toBe(true);
   });
 
   it('preserves backend command availability only inside grouped records', () => {
@@ -825,5 +877,110 @@ describe('Codex R12 PR 3118 (P1): per-detail queue entry identity through aggreg
     const items = normalizeServicesFromInitialData(aggregated as Record<string, unknown>, catalog);
     expect(items.find((i) => i.service_id === 3)?.original_queue_id).toBe(501);
     expect(items.find((i) => i.service_id === 4)?.original_queue_id).toBe(502);
+  });
+});
+
+// REGAGG-FE-001/002 (owner group100, 2026-11-16): unverified identity collision
+// and truthful mixed per-record status in «Все отделения» aggregation.
+describe('REGAGG group100 — registrar aggregation integrity', () => {
+  const makeUnknownEntry = (overrides: Record<string, unknown> = {}) => ({
+    ...makeAppointment({
+      id: overrides.id,
+      record_type: overrides.record_type ?? 'online_queue',
+      canonical_record_id: overrides.canonical_record_id,
+      queue_entry_id: overrides.queue_entry_id ?? overrides.id,
+      patient_fio: overrides.patient_fio ?? 'Неизвестный пациент',
+      patient_phone: overrides.patient_phone ?? 'Не указан',
+      patient_birth_year: overrides.patient_birth_year ?? null,
+    }),
+    // makeAppointment coalesces null ?? 10, so explicit re-stamp after spread:
+    patient_id: null,
+    status: overrides.status ?? 'waiting',
+    queue_time: overrides.queue_time ?? '2026-04-15T09:45:00+05:00',
+  });
+
+  it('REGAGG-FE-001: two distinct unknown-identity entries stay separate cards', () => {
+    const result = aggregatePatientsForAllDepartments([
+      makeUnknownEntry({ id: 101, canonical_record_id: 101 }),
+      makeUnknownEntry({ id: 202, canonical_record_id: 202 }),
+    ]);
+
+    expect(result).toHaveLength(2);
+    expect(result.map((row) => row.grouped_record_refs)).toEqual([
+      [{ record_kind: 'online_queue', record_id: 101 }],
+      [{ record_kind: 'online_queue', record_id: 202 }],
+    ]);
+  });
+
+  it('REGAGG-FE-001: same real-looking FIO/shared phone without patient_id does not infer a link', () => {
+    const result = aggregatePatientsForAllDepartments([
+      makeUnknownEntry({ id: 11, patient_fio: 'Каримов Алишер', patient_phone: '+998901234567', canonical_record_id: 11 }),
+      makeUnknownEntry({ id: 22, patient_fio: 'Каримов Алишер', patient_phone: '+998901234567', canonical_record_id: 22 }),
+    ]);
+
+    expect(result).toHaveLength(2);
+    expect(result.map((row) => row.patient_id)).toEqual([null, null]);
+  });
+
+  it('REGAGG-FE-001: same verified patient_id across services still aggregates into one card', () => {
+    const result = aggregatePatientsForAllDepartments([
+      makeAppointment({ id: 1, patient_id: 77, canonical_record_id: 301, record_type: 'visit', visit_id: 301, appointment_id: null }),
+      makeAppointment({ id: 2, patient_id: 77, canonical_record_id: 402, record_type: 'online_queue', visit_id: null, appointment_id: null, queue_entry_id: 402 }),
+    ]);
+
+    expect(result).toHaveLength(1);
+    expect(result[0].patient_id).toBe(77);
+    expect(result[0].grouped_record_refs).toEqual([
+      { record_kind: 'visit', record_id: 301 },
+      { record_kind: 'online_queue', record_id: 402 },
+    ]);
+  });
+
+  it('REGAGG-FE-002: mixed done/waiting statuses surface as mixed regardless of input order', () => {
+    const first = aggregatePatientsForAllDepartments([
+      makeAppointment({ id: 1, patient_id: 77, canonical_record_id: 301, record_type: 'visit', visit_id: 301, appointment_id: null, status: 'done' }),
+      makeAppointment({ id: 2, patient_id: 77, canonical_record_id: 402, record_type: 'online_queue', visit_id: null, appointment_id: null, queue_entry_id: 402, status: 'waiting' }),
+    ]);
+    const second = aggregatePatientsForAllDepartments([
+      makeAppointment({ id: 2, patient_id: 77, canonical_record_id: 402, record_type: 'online_queue', visit_id: null, appointment_id: null, queue_entry_id: 402, status: 'waiting' }),
+      makeAppointment({ id: 1, patient_id: 77, canonical_record_id: 301, record_type: 'visit', visit_id: 301, appointment_id: null, status: 'done' }),
+    ]);
+
+    for (const result of [first, second]) {
+      expect(result).toHaveLength(1);
+      expect(result[0].status).toBe('mixed');
+      expect(new Set(result[0].grouped_record_statuses as string[])).toEqual(new Set(['done', 'waiting']));
+    }
+  });
+
+  it('REGAGG-FE-002: uniform status group keeps its canonical status', () => {
+    const result = aggregatePatientsForAllDepartments([
+      makeAppointment({ id: 1, patient_id: 77, canonical_record_id: 301, record_type: 'visit', visit_id: 301, appointment_id: null, status: 'waiting' }),
+      makeAppointment({ id: 2, patient_id: 77, canonical_record_id: 402, record_type: 'online_queue', visit_id: null, appointment_id: null, queue_entry_id: 402, status: 'waiting' }),
+    ]);
+
+    expect(result).toHaveLength(1);
+    expect(result[0].status).toBe('waiting');
+    expect(result[0].grouped_record_statuses).toEqual(['waiting', 'waiting']);
+  });
+
+  it('REGAGG-FE-002: no_show plus waiting is mixed, not silently completed', () => {
+    const result = aggregatePatientsForAllDepartments([
+      makeAppointment({ id: 1, patient_id: 77, canonical_record_id: 301, record_type: 'visit', visit_id: 301, appointment_id: null, status: 'no_show' }),
+      makeAppointment({ id: 2, patient_id: 77, canonical_record_id: 402, record_type: 'online_queue', visit_id: null, appointment_id: null, queue_entry_id: 402, status: 'waiting' }),
+    ]);
+
+    expect(result).toHaveLength(1);
+    expect(result[0].status).toBe('mixed');
+  });
+
+  it('REGAGG-FE-002: grouped_records carry per-record status breakdown', () => {
+    const result = aggregatePatientsForAllDepartments([
+      makeAppointment({ id: 1, patient_id: 77, canonical_record_id: 301, record_type: 'visit', visit_id: 301, appointment_id: null, status: 'done' }),
+      makeAppointment({ id: 2, patient_id: 77, canonical_record_id: 402, record_type: 'online_queue', visit_id: null, appointment_id: null, queue_entry_id: 402, status: 'waiting' }),
+    ]);
+
+    const records = result[0].grouped_records as Array<Record<string, unknown>>;
+    expect(records.map((r) => r.status)).toEqual(['done', 'waiting']);
   });
 });

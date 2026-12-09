@@ -144,7 +144,21 @@ RULES: tuple[Rule, ...] = (
         "dependency security ownership",
     ),
     Rule(
-        r"\b(route|routing|alias|route registry|router)\b",
+        r"\bclick\b.*\b(webhook|callback|route|endpoint|receipt|signature|protocol)\b|"
+        r"\b(webhook|callback|route|endpoint|receipt|signature|protocol)\b.*\bclick\b",
+        (
+            "backend/app/api/v1/endpoints/payment_webhooks.py",
+            "backend/app/services/click_webhook_protocol.py",
+            "backend/app/services/click_receipt_service.py",
+            "backend/tests/integration/test_payment_webhook_body_limits.py",
+            "backend/tests/unit/test_click_webhook_protocol.py",
+        ),
+        "Click payment webhook and signature ownership",
+    ),
+    Rule(
+        r"\b(frontend\s+(?:route|routing|alias|router)|route[- ]registry|"
+        r"route[- ]selector|canonical\s+route|route\s+canonicalization|"
+        r"route\s+aliases?)\b",
         (
             "frontend/src/routing/routeRegistry.ts",
             "frontend/src/routing/routeSelectors.ts",

@@ -14,7 +14,11 @@ from sqlalchemy.orm import Session
 from app.api import deps
 from app.core.audit import extract_model_changes
 from app.core.config import settings
-from app.core.roles import DOCTOR_FAMILY_GATE_ROLES, DOCTOR_ROLE_SPELLINGS, is_doctor_role_spelling
+from app.core.roles import (
+    DOCTOR_FAMILY_GATE_ROLES,
+    DOCTOR_ROLE_SPELLINGS,
+    is_doctor_role_spelling,
+)
 from app.crud import emr as crud_emr
 from app.crud.appointment import appointment as crud_appointment
 from app.models.clinic import Doctor
@@ -26,7 +30,6 @@ from app.schemas.emr import (
     EMRCreate,
     Prescription,
     PrescriptionCreate,
-    PrescriptionUpdate,
 )
 from app.services.appointment_flow_api_service import (
     AppointmentFlowApiDomainError,
@@ -120,6 +123,59 @@ def _ensure_appointment_doctor_access(
     raise HTTPException(status_code=403, detail="Access denied")
 
 
+def _prepare_visit_doctor_access(db: Session, hint: Any, actor: User):
+    """Lock actor and doctor first; recheck the Visit after acquiring its lock."""
+    expected = (actor.role, actor.is_superuser, actor.auth_epoch)
+    doctor_id = hint.doctor_id
+    locked_actor = (
+        db.query(User)
+        .filter(User.id == actor.id)
+        .with_for_update(of=User)
+        .populate_existing()
+        .first()
+    )
+    if (
+        locked_actor is None
+        or not locked_actor.is_active
+        or (locked_actor.role, locked_actor.is_superuser, locked_actor.auth_epoch)
+        != expected
+    ):
+        raise HTTPException(status_code=403, detail="Access denied")
+
+    if is_doctor_role_spelling(locked_actor.role) and not locked_actor.is_superuser:
+        from sqlalchemy import or_
+
+        doctors = (
+            db.query(Doctor)
+            .filter(or_(Doctor.user_id == locked_actor.id, Doctor.id == doctor_id))
+            .order_by(Doctor.id)
+            .with_for_update(of=Doctor)
+            .populate_existing()
+            .all()
+        )
+        active = next(
+            (
+                doctor
+                for doctor in doctors
+                if doctor.user_id == locked_actor.id and doctor.active
+            ),
+            None,
+        )
+        assigned = next((doctor for doctor in doctors if doctor.id == doctor_id), None)
+        if active is None or not (
+            doctor_id == active.id
+            or (assigned is not None and assigned.user_id == locked_actor.id)
+            or (assigned is None and doctor_id == locked_actor.id)
+        ):
+            raise HTTPException(status_code=403, detail="Access denied")
+
+    def check_locked_visit(visit: Any) -> None:
+        if visit.doctor_id != doctor_id:
+            raise HTTPException(status_code=409, detail="Контекст визита изменился")
+
+    return check_locked_visit
+
+
 def _resolve_appointment_and_visit(
     db: Session,
     appointment_id: int,
@@ -132,9 +188,20 @@ def _resolve_appointment_and_visit(
 
     if not appointment and allow_visit_fallback:
         try:
-            appointment, _visit = appointment_flow_api_service.resolve_appointment_from_visit(
-                appointment_id=appointment_id,
-                emr_data=SimpleNamespace(appointment_id=appointment_id),
+            appointment, _visit = (
+                appointment_flow_api_service.resolve_appointment_from_visit(
+                    appointment_id=appointment_id,
+                    emr_data=SimpleNamespace(appointment_id=appointment_id),
+                    prepare_visit=(
+                        (
+                            lambda visit: _prepare_visit_doctor_access(
+                                db, visit, current_user
+                            )
+                        )
+                        if current_user is not None
+                        else None
+                    ),
+                )
             )
         except AppointmentFlowApiDomainError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
@@ -169,7 +236,9 @@ def _canonical_emr_ready(canonical_emr: Any | None) -> bool:
 def start_visit(
     appointment_id: int,
     db: Session = Depends(deps.get_db),
-    current_user: User = Depends(deps.require_roles("Admin", *DOCTOR_FAMILY_GATE_ROLES, "Registrar")),
+    current_user: User = Depends(
+        deps.require_roles("Admin", *DOCTOR_FAMILY_GATE_ROLES, "Registrar")
+    ),
 ) -> Any:
     """
     Начать прием (переход paid -> in_visit)
@@ -187,11 +256,11 @@ def start_visit(
         AppointmentStatus.PAID,
     ]
     if appointment.status not in allowed_start_statuses and status_str not in [
-        'paid',
-        'called',
-        'calling',
-        'waiting',
-        'queued',
+        "paid",
+        "called",
+        "calling",
+        "waiting",
+        "queued",
     ]:
         raise HTTPException(
             status_code=400,
@@ -250,6 +319,7 @@ def create_or_update_emr(
     patient_birth_date = None
     if appointment and appointment.patient_id:
         from app.crud import patient as crud_patient
+
         patient = crud_patient.get(db, id=appointment.patient_id)
         if patient:
             patient_birth_date = patient.birth_date
@@ -258,19 +328,24 @@ def create_or_update_emr(
     emr_dict = emr_data.model_dump(exclude_unset=True)
 
     # Validate medical record
-    is_valid, errors = validation_service.validate_medical_record(emr_dict, patient_birth_date)
+    is_valid, errors = validation_service.validate_medical_record(
+        emr_dict, patient_birth_date
+    )
     if not is_valid:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=f"Medical record validation errors: {'; '.join(errors)}",
         )
 
-    appointment, visit_id, appointment_flow_api_service = _resolve_appointment_and_visit(
-        db,
-        appointment_id,
-        allow_visit_fallback=False,
-        current_user=current_user,
+    appointment, visit_id, appointment_flow_api_service = (
+        _resolve_appointment_and_visit(
+            db,
+            appointment_id,
+            allow_visit_fallback=False,
+            current_user=current_user,
+        )
     )
+    expected_patient_id = appointment.patient_id
 
     # Проверяем статус записи
     # Разрешаем сохранение EMR если статус: in_visit, in_progress, completed, или called (вызван врачом)
@@ -282,18 +357,18 @@ def create_or_update_emr(
     status_str = str(appointment.status).lower()
 
     if appointment.status not in allowed_statuses and status_str not in [
-        'in_visit',
-        'in_progress',
-        'completed',
-        'called',
-        'calling',
-        'paid',
-        'waiting',
-        'queued',
+        "in_visit",
+        "in_progress",
+        "completed",
+        "called",
+        "calling",
+        "paid",
+        "waiting",
+        "queued",
     ]:
         # Если статус не подходит, но это called/calling/paid/waiting/queued, обновляем статус на in_visit
         # Это позволяет начать сохранение EMR для вызванных или оплаченных пациентов
-        if status_str in ['called', 'calling', 'paid', 'waiting', 'queued']:
+        if status_str in ["called", "calling", "paid", "waiting", "queued"]:
             appointment_flow_api_service.promote_appointment_to_in_visit(
                 appointment=appointment
             )
@@ -327,6 +402,7 @@ def create_or_update_emr(
             row_version=row_version,
             client_session_id=f"legacy-appointment-flow:{current_user.id}",
             is_draft=emr_data.is_draft,
+            expected_patient_id=expected_patient_id,
         )
         if canonical_emr is None:
             logger.info(
@@ -365,7 +441,9 @@ def save_emr(
     appointment_id: int,
     request: Request,
     db: Session = Depends(deps.get_db),
-    current_user: User = Depends(deps.require_roles("Admin", *DOCTOR_FAMILY_GATE_ROLES)),
+    current_user: User = Depends(
+        deps.require_roles("Admin", *DOCTOR_FAMILY_GATE_ROLES)
+    ),
 ) -> Any:
     """
     Сохранить EMR (перевести из черновика)
@@ -373,12 +451,15 @@ def save_emr(
     Также индексирует фразы для Doctor History Autocomplete.
     """
     _maybe_raise_legacy_write_freeze()
-    appointment, visit_id, appointment_flow_api_service = _resolve_appointment_and_visit(
-        db,
-        appointment_id,
-        allow_visit_fallback=False,
-        current_user=current_user,
+    appointment, visit_id, appointment_flow_api_service = (
+        _resolve_appointment_and_visit(
+            db,
+            appointment_id,
+            allow_visit_fallback=False,
+            current_user=current_user,
+        )
     )
+    expected_patient_id = appointment.patient_id
     canonical_emr = emr_v2_service.get_by_visit(db, visit_id)
     if not canonical_emr:
         raise HTTPException(status_code=404, detail="EMR не найдена")
@@ -396,6 +477,7 @@ def save_emr(
         row_version=canonical_emr.row_version,
         client_session_id=f"legacy-appointment-flow:{current_user.id}",
         is_draft=False,
+        expected_patient_id=expected_patient_id,
     )
     logger.info(
         "[FIX:EMR_AUDIT] Logging UPDATE user audit for saved EMR %d on appointment %d",
@@ -412,11 +494,17 @@ def save_emr(
     return _legacy_emr_response(saved_emr, appointment_id=appointment.id)
 
 
-@router.get("/{appointment_id}/emr", response_model=Optional[EMR])  # noqa: UP045  # manual-review: complex type expression — manual conversion needed
+# manual-review: complex type expression — manual conversion needed
+@router.get(
+    "/{appointment_id}/emr",
+    response_model=Optional[EMR],  # noqa: UP007, UP045
+)
 def get_emr(
     appointment_id: int,
     db: Session = Depends(deps.get_db),
-    current_user: User = Depends(deps.require_roles("Admin", *DOCTOR_FAMILY_GATE_ROLES, "Registrar")),
+    current_user: User = Depends(
+        deps.require_roles("Admin", *DOCTOR_FAMILY_GATE_ROLES, "Registrar")
+    ),
 ) -> Any:
     """
     Получить EMR по записи
@@ -437,7 +525,9 @@ def create_or_update_prescription(
     appointment_id: int,
     prescription_data: PrescriptionCreate,
     db: Session = Depends(deps.get_db),
-    current_user: User = Depends(deps.require_roles("Admin", *DOCTOR_FAMILY_GATE_ROLES)),
+    current_user: User = Depends(
+        deps.require_roles("Admin", *DOCTOR_FAMILY_GATE_ROLES)
+    ),
 ) -> Any:
     """
     Создать или обновить рецепт
@@ -467,47 +557,28 @@ def create_or_update_prescription(
             detail=f"Рецепт доступен только во время приема. Текущий статус: {appointment.status}",
         )
 
-    # Проверяем, есть ли уже рецепт
-    existing_prescription = crud_emr.prescription.get_by_visit(
-        db, visit_id=visit_id
+    item = crud_emr.prescription.store_for_visit(
+        db,
+        appointment_id=appointment.id,
+        visit_id=visit_id,
+        emr_record_id=canonical_emr.id,
+        emr_revision_id=None,
+        values=prescription_data.model_dump(
+            include={"medications", "instructions", "doctor_notes", "is_draft"}
+        ),
     )
-    if not existing_prescription:
-        existing_prescription = crud_emr.prescription.get_by_appointment(
-            db, appointment_id=appointment.id
-        )
-
-    if existing_prescription:
-        # Обновляем существующий рецепт
-        prescription_update = PrescriptionUpdate(
-            **prescription_data.dict(
-                exclude={"appointment_id", "visit_id", "emr_id", "emr_record_id"}
-            )
-        )
-        updated_prescription = crud_emr.prescription.update(
-            db, db_obj=existing_prescription, obj_in=prescription_update
-        )
-        updated_prescription.appointment_id = appointment.id
-        updated_prescription.visit_id = visit_id
-        updated_prescription.emr_record_id = canonical_emr.id
-        db.add(updated_prescription)
-        db.commit()
-        db.refresh(updated_prescription)
-        return updated_prescription
-    else:
-        # Создаем новый рецепт
-        prescription_data.appointment_id = appointment.id
-        prescription_data.visit_id = visit_id
-        prescription_data.emr_id = None
-        prescription_data.emr_record_id = canonical_emr.id
-        new_prescription = crud_emr.prescription.create(db, obj_in=prescription_data)
-        return new_prescription
+    db.commit()
+    db.refresh(item)
+    return item
 
 
 @router.post("/{appointment_id}/prescription/save", response_model=Prescription)
 def save_prescription(
     appointment_id: int,
     db: Session = Depends(deps.get_db),
-    current_user: User = Depends(deps.require_roles("Admin", *DOCTOR_FAMILY_GATE_ROLES)),
+    current_user: User = Depends(
+        deps.require_roles("Admin", *DOCTOR_FAMILY_GATE_ROLES)
+    ),
 ) -> Any:
     """
     Сохранить рецепт (перевести из черновика)
@@ -535,11 +606,17 @@ def save_prescription(
     return saved_prescription
 
 
-@router.get("/{appointment_id}/prescription", response_model=Optional[Prescription])  # noqa: UP045  # manual-review: complex type expression — manual conversion needed
+# manual-review: complex type expression — manual conversion needed
+@router.get(
+    "/{appointment_id}/prescription",
+    response_model=Optional[Prescription],  # noqa: UP007, UP045
+)
 def get_prescription(
     appointment_id: int,
     db: Session = Depends(deps.get_db),
-    current_user: User = Depends(deps.require_roles("Admin", *DOCTOR_FAMILY_GATE_ROLES, "Registrar")),
+    current_user: User = Depends(
+        deps.require_roles("Admin", *DOCTOR_FAMILY_GATE_ROLES, "Registrar")
+    ),
 ) -> Any:
     """
     Получить рецепт по записи
@@ -554,6 +631,12 @@ def get_prescription(
         prescription = crud_emr.prescription.get_by_appointment(
             db, appointment_id=appointment.id
         )
+    if prescription is not None and prescription.appointment_id is None:
+        # Keep this appointment-based response compatible for prescriptions
+        # issued directly from the canonical visit.
+        result = {key: getattr(prescription, key) for key in Prescription.model_fields}
+        result["appointment_id"] = appointment.id
+        return result
     return prescription
 
 
@@ -561,7 +644,9 @@ def get_prescription(
 def complete_visit(
     appointment_id: int,
     db: Session = Depends(deps.get_db),
-    current_user: User = Depends(deps.require_roles("Admin", *DOCTOR_FAMILY_GATE_ROLES)),
+    current_user: User = Depends(
+        deps.require_roles("Admin", *DOCTOR_FAMILY_GATE_ROLES)
+    ),
 ) -> Any:
     """
     Завершить прием (переход in_visit -> completed)
@@ -651,8 +736,7 @@ def get_appointment_status(
         "can_create_emr": appointment.status
         in [AppointmentStatus.IN_VISIT, AppointmentStatus.COMPLETED],
         "can_create_prescription": emr_ready,
-        "can_complete": appointment.status == AppointmentStatus.IN_VISIT
-        and emr_ready,
+        "can_complete": appointment.status == AppointmentStatus.IN_VISIT and emr_ready,
     }
 
 

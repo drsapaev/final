@@ -30,6 +30,7 @@ import logger from '../utils/logger';
 import { formatRegistrarTime } from '../utils/dateUtils';
 import './displayboard.css';
 import { useTranslation } from '../i18n/useTranslation';
+import { uzLatnBoardVoice } from '../i18n/locales/uz-Latn-board-voice';
 import { safeJsonParse } from '../utils/safeJsonParse';
 import { tokenManager } from '../utils/tokenManager';
 
@@ -922,6 +923,11 @@ export default function DisplayBoardUnified({
   }
 
   function callText(call: CurrentCall, voiceLanguage: VoiceLanguage) {
+    if (voiceLanguage === 'uz') {
+      const template = call.cabinet ? uzLatnBoardVoice.dbu_voice_patient_call : uzLatnBoardVoice.dbu_voice_call_no_cabinet;
+      return template.replace(/\{(number|cabinet)\}/g, (_, key) =>
+        String(key === 'number' ? call.queue_number : (call.cabinet ?? '')));
+    }
     return t(call.cabinet ? 'misc.dbu_voice_patient_call' : 'misc.dbu_voice_call_no_cabinet', {
       lng: voiceLocale(voiceLanguage), number: call.queue_number, cabinet: call.cabinet,
     });
@@ -976,7 +982,9 @@ export default function DisplayBoardUnified({
     const locale = voiceLocale(profile.voiceLanguage);
     if (!i18n.hasResourceBundle(locale, 'translation')) {
       await profile.voiceReady;
-      if (!i18n.hasResourceBundle(locale, 'translation')) return 'unavailable';
+      // Uzbek voice copy ships with the board, even if the browser has cached
+      // a failed import of the full locale until the tab is reloaded.
+      if (profile.voiceLanguage !== 'uz' && !i18n.hasResourceBundle(locale, 'translation')) return 'unavailable';
     }
     if (signal === 'started') await new Promise((resolve) => setTimeout(resolve, 250));
     if (sequence !== audioSequenceRef.current) return 'unavailable';
@@ -1029,7 +1037,9 @@ export default function DisplayBoardUnified({
     const call = test.call;
     return playBoardAudio(call
       ? (language) => callText(call, language)
-      : (language) => t('misc.dbu_test_announcement', { lng: voiceLocale(language) }));
+      : (language) => language === 'uz'
+        ? uzLatnBoardVoice.dbu_test_announcement
+        : t('misc.dbu_test_announcement', { lng: voiceLocale(language) }));
   };
 
   useEffect(() => {
