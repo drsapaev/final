@@ -6,9 +6,11 @@ Telegram Bot сервис для клиники
 import asyncio
 import json
 import logging
+import re
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime
 from html import escape
+from time import monotonic
 from typing import Any
 
 import httpx
@@ -26,10 +28,8 @@ from app.crud import (
     user as crud_user,
 )
 from app.models.telegram_config import TelegramUser
-from app.services.telegram_token_store import (
-    PATIENT_BOT_USERNAME_SETTING_KEY,
-    resolve_patient_bot_token,
-)
+from app.services.telegram_token_store import resolve_patient_bot_token
+from app.services.telegram_webhook_dedup import ledger_bot_identity
 
 logger = logging.getLogger(__name__)
 MAX_TELEGRAM_DOCUMENT_BYTES = 20 * 1024 * 1024
@@ -162,9 +162,54 @@ def _normalized_bot_username(raw_username: Any) -> str:
     return ""
 
 
-async def _send_group_start_hint(
-    bot_service: Any, message: dict[str, Any], db: Session
-) -> None:
+_GROUP_BOT_TOKEN = re.compile(r"[0-9]+:[A-Za-z0-9_-]{20,}")
+_GROUP_USERNAME_TTL = 60.0
+_GROUP_USERNAME_RETRY = 5.0
+
+
+async def _fetch_group_bot_username(token: str) -> str:
+    """Verify this public name with the current Telegram credential."""
+    try:
+        # The existing dedup module installs credential redaction in HTTP logs.
+        async with httpx.AsyncClient(timeout=2.0, follow_redirects=False) as client:
+            response = await client.get(f"https://api.telegram.org/bot{token}/getMe")
+        if response.status_code != 200:
+            return ""
+        payload = response.json()
+        result = payload.get("result")
+        if (
+            payload.get("ok") is True
+            and isinstance(result, dict)
+            and result.get("is_bot") is True
+            and type(result.get("id")) is int
+            and str(result["id"]) == token.partition(":")[0]
+        ):
+            return _normalized_bot_username(result.get("username"))
+    except (httpx.RequestError, ValueError, AttributeError):
+        # Never log a request URL or exception, which may contain the token.
+        return ""
+    return ""
+
+
+async def _resolve_group_bot_username(bot_service: Any, token: Any) -> str:
+    if not isinstance(token, str) or not _GROUP_BOT_TOKEN.fullmatch(token):
+        return ""
+    identity = ledger_bot_identity(token)
+    assert identity is not None
+    lock = getattr(bot_service, "_group_bot_username_lock", None)
+    if lock is None:
+        return ""
+    async with lock:
+        cached = bot_service._group_bot_username_cache
+        if cached is not None and cached[0] == identity and cached[1] > monotonic():
+            return cached[2]
+        username = await _fetch_group_bot_username(token)
+        ttl = _GROUP_USERNAME_TTL if username else _GROUP_USERNAME_RETRY
+        bot_service._group_bot_username_cache = (identity, monotonic() + ttl, username)
+        return username
+
+
+async def _send_group_start_hint(bot_service: Any, message: dict[str, Any]) -> None:
     chat = message["chat"]
     sender = message.get("from")
     raw_text = message.get("text")
@@ -185,13 +230,10 @@ async def _send_group_start_hint(
     if command != "/start" or (separator and not _normalized_bot_username(target)):
         return
 
-    username = _normalized_bot_username(getattr(bot_service, "bot_username", None))
-    if not username:
-        from app.crud import clinic as crud_clinic
-
-        # Older configurations store this public identity in ClinicSettings.
-        setting = crud_clinic.get_setting_by_key(db, PATIENT_BOT_USERNAME_SETTING_KEY)
-        username = _normalized_bot_username(getattr(setting, "value", None))
+    token = getattr(bot_service, "bot_token", None)
+    username = await _resolve_group_bot_username(bot_service, token)
+    if token != getattr(bot_service, "bot_token", None):
+        return
     if separator and (not username or target != username.lower()):
         return
 
@@ -257,7 +299,7 @@ async def dispatch_patient_bot_update(
         return False
 
     if not is_private_patient_message(message):
-        await _send_group_start_hint(bot_service, message, db)
+        await _send_group_start_hint(bot_service, message)
         return True
     chat_id = message["chat"]["id"]
     if await ticket_start_handler(update, db, bot_service):
@@ -298,6 +340,8 @@ class TelegramBotService:
     def __init__(self):
         self.bot_token = None
         self.bot_username = None
+        self._group_bot_username_cache: tuple[str, float, str] | None = None
+        self._group_bot_username_lock = asyncio.Lock()
         self.webhook_url = None
         self.active = False
 

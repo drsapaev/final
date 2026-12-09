@@ -213,7 +213,8 @@ def test_group_start_does_not_block_webhook_loop(client, monkeypatch, bot):
 
     loop_progress = threading.Event()
     observed = {}
-    bot.bot_username = "synthetic_clinic_bot"
+    verified_username = AsyncMock(return_value="synthetic_clinic_bot")
+    monkeypatch.setattr(telegram_bot, "_resolve_group_bot_username", verified_username)
     original_send = TelegramBotService._send_message
 
     async def observe_send(*args, **kwargs):
@@ -244,6 +245,7 @@ def test_group_start_does_not_block_webhook_loop(client, monkeypatch, bot):
     )
 
     assert response.status_code == 200
+    verified_username.assert_awaited_once_with(bot, bot.bot_token)
     assert observed["loop_progress_during_http"]
     assert observed["timeout"] == 10
     data = observed["data"]
