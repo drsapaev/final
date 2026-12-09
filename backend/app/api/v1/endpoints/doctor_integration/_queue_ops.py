@@ -29,6 +29,7 @@ from app.api.v1.endpoints.doctor_integration._helpers import (  # noqa: F401
     _visit_filter_doctor_id,
     router,
 )
+from app.core.roles import is_doctor_role_spelling
 from app.crud.visit_appointment_pairing import (
     AmbiguousAppointmentPairingError,
     capture_started_appointment,
@@ -74,6 +75,58 @@ def _stage_locked_appointment_completion(appointment) -> None:
     if not can_transition_status(current, AppointmentStatus.COMPLETED):
         raise HTTPException(status_code=409, detail="Завершение записи недоступно")
     appointment.status = AppointmentStatus.COMPLETED.value
+
+
+_LEGACY_VISIT_NOTE_FIELDS: tuple[tuple[str, str], ...] = (
+    ("diagnosis", "\u0414\u0438\u0430\u0433\u043d\u043e\u0437"),
+    ("treatment", "\u041b\u0435\u0447\u0435\u043d\u0438\u0435"),
+    (
+        "recommendations",
+        "\u0420\u0435\u043a\u043e\u043c\u0435\u043d\u0434\u0430\u0446\u0438\u0438",
+    ),
+    (
+        "next_visit",
+        "\u0421\u043b\u0435\u0434\u0443\u044e\u0449\u0438\u0439 \u0432\u0438\u0437\u0438\u0442",
+    ),
+)
+
+
+def _apply_legacy_visit_medical_data(
+    visit: Visit, visit_data: dict[str, Any] | None
+) -> None:
+    """Attach the legacy completion payload to ``visit.notes`` atomically.
+
+    DOCCOMP-BE-001: ``crud_visit.complete_visit()`` was removed in
+    431cf2382, but this endpoint still called it AFTER committing the
+    clinical transition. A non-empty payload therefore raised
+    ``AttributeError`` with the status already durable (and the queue
+    branch swallowed the error while returning success).
+
+    Apply the payload BEFORE the single completion commit and reject a
+    payload that cannot fit the notes column, so a legacy client either
+    gets the same durable note content as before or a 422 with no partial
+    state. Unknown keys (routing-only ``patient_id``, arbitrary ``notes``)
+    are ignored exactly like the removed CRUD helper.
+    """
+    if not visit_data:
+        return
+
+    notes = visit.notes or ""
+    for key, label in _LEGACY_VISIT_NOTE_FIELDS:
+        if key in visit_data:
+            notes += f"\n{label}: {visit_data[key]}"
+    notes += f"\nПрием завершен в {datetime.now().strftime('%H:%M')}"
+
+    max_length = Visit.__table__.c.notes.type.length
+    if max_length is not None and len(notes) > max_length:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=(
+                "visit_data is too large for the legacy visit notes field; "
+                "save the clinical record through the EMR endpoint and retry"
+            ),
+        )
+    visit.notes = notes
 
 
 @router.get(
@@ -150,10 +203,31 @@ def get_doctor_queue_today(
 
         today = clinic_today(db)
 
+        # DOCGENERAL-BE-001: DailyQueue.specialist_id is doctors.id. The
+        # legacy general-queue rows created before a Doctor profile existed
+        # carry the caller's User.id, but that fallback is only safe for a
+        # clinician whose User.id is not occupied by an unrelated Doctor row.
+        # Staff roles (Admin/Registrar/Cashier/Lab) fail closed instead of
+        # exposing another doctor's worklist through an id collision.
+        legacy_general_owner_id: int | None = None
+        if normalized_specialty == "general" and not doctor:
+            doctor_id_collision = (
+                db.query(Doctor.id).filter(Doctor.id == current_user.id).first()
+            )
+            if (
+                is_doctor_role_spelling(current_user.role)
+                and doctor_id_collision is None
+            ):
+                legacy_general_owner_id = current_user.id
+
         candidate_specialist_ids = (
             {doctor.id}
             if doctor
-            else ({current_user.id} if normalized_specialty == "general" else set())
+            else (
+                {legacy_general_owner_id}
+                if legacy_general_owner_id is not None
+                else set()
+            )
         )
 
         daily_queue_query = db.query(DailyQueue).filter(
@@ -1137,19 +1211,18 @@ def complete_patient_visit(
             visit = VisitLifecycleService(db).complete_visit(
                 visit_id=visit.id,
                 current_user=current_user,
+                commit=False,
             )
+            # DOCCOMP-BE-001: attach the legacy payload inside the same
+            # transaction as the status transition. A payload that cannot
+            # be persisted aborts before anything becomes durable.
+            try:
+                _apply_legacy_visit_medical_data(visit, visit_data)
+            except HTTPException:
+                db.rollback()
+                raise
             visit.updated_at = datetime.now(UTC)
             db.commit()
-
-            # Завершаем визит с медицинскими данными
-            # NOTE: crud_visit.complete_visit() (site #13, legacy CRUD)
-            # sets visit.status = "closed" directly — this is a valid
-            # completed → closed transition but bypasses the service.
-            # Tracked as LEGACY-DEPRECATED in Gate A/B/C audit.
-            if visit_data:
-                crud_visit.complete_visit(
-                    db=db, visit_id=visit.id, medical_data=visit_data
-                )
 
             return {
                 "success": True,
@@ -1398,6 +1471,15 @@ def complete_patient_visit(
                 ):
                     appointment.payment_processed_at = payment.paid_at or changed_at
 
+            # DOCCOMP-BE-001: the medical payload belongs to the atomic
+            # completion unit, not the swallowed post-commit tail below.
+            # A payload that cannot be persisted aborts the whole unit.
+            try:
+                _apply_legacy_visit_medical_data(resolved_visit, visit_data)
+            except HTTPException:
+                db.rollback()
+                raise
+
             # Stage the queue transition only after the EMR check
             # and visit lifecycle validation have both succeeded.
             queue_entry.status = "served"
@@ -1414,8 +1496,8 @@ def complete_patient_visit(
             try:
                 # QD-2C (Codex round-34 P2) + Codex round-43 P2: департамент,
                 # сам визит и lifecycle РАЗРЕШЕНЫ ДО served-коммита выше (см.
-                # комментарий у resolved_visit): здесь остаётся только
-                # платёжная/медицинская запись и статус appointment.
+                # комментарий у resolved_visit): здесь остаются только
+                # платёжные маркеры и статус appointment.
                 visit = resolved_visit
                 visit.updated_at = changed_at
 
@@ -1446,12 +1528,6 @@ def complete_patient_visit(
                         visit.payment_processed_at = payment.paid_at or datetime.now(
                             UTC
                         )
-                if visit_data:
-                    # Сохраняем медицинские данные, если переданы
-                    crud_visit.complete_visit(
-                        db=db, visit_id=visit.id, medical_data=visit_data
-                    )
-
                 # ✅ Коммитим все изменения (Visit и Appointment)
                 db.commit()
                 db.refresh(visit)

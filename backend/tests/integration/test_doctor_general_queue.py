@@ -1952,3 +1952,302 @@ class TestDoctorGeneralQueue:
         payload = response.json()
         assert payload["doctor"]["cabinet"] == "101"
         assert payload["stats"]["total_patients"] >= 1
+
+    def test_complete_visit_record_persists_medical_payload(
+        self,
+        client,
+        db_session,
+        test_doctor_user,
+        test_patient,
+    ):
+        """DOCCOMP-BE-001: a non-empty payload must persist, not 500."""
+        doctor = Doctor(
+            user_id=test_doctor_user.id,
+            specialty="general",
+            active=True,
+            cabinet="101",
+        )
+        db_session.add(doctor)
+        db_session.commit()
+        db_session.refresh(doctor)
+
+        visit = Visit(
+            patient_id=test_patient.id,
+            doctor_id=doctor.id,
+            visit_date=date.today(),
+            status="in_progress",
+            discount_mode="none",
+        )
+        db_session.add(visit)
+        db_session.commit()
+        db_session.refresh(visit)
+
+        login_response = client.post(
+            "/api/v1/authentication/login",
+            json={"username": test_doctor_user.username, "password": "doctor123"},
+        )
+        assert login_response.status_code == 200
+        headers = {"Authorization": f"Bearer {login_response.json()['access_token']}"}
+
+        response = client.post(
+            f"/api/v1/doctor/queue/{visit.id}/complete",
+            headers=headers,
+            json={
+                "diagnosis": "J06.9",
+                "treatment": "rest and fluids",
+                "recommendations": "follow-up in 5 days",
+                "next_visit": "2026-12-20",
+            },
+        )
+
+        assert response.status_code == 200, response.text
+        db_session.refresh(visit)
+        assert visit.status == "completed"
+        assert "\u0414\u0438\u0430\u0433\u043d\u043e\u0437: J06.9" in (
+            visit.notes or ""
+        )
+        assert "\u041b\u0435\u0447\u0435\u043d\u0438\u0435: rest and fluids" in (
+            visit.notes or ""
+        )
+        assert (
+            "\u0420\u0435\u043a\u043e\u043c\u0435\u043d\u0434\u0430\u0446\u0438\u0438: follow-up in 5 days"
+            in (visit.notes or "")
+        )
+        assert (
+            "\u0421\u043b\u0435\u0434\u0443\u044e\u0449\u0438\u0439 \u0432\u0438\u0437\u0438\u0442: 2026-12-20"
+            in (visit.notes or "")
+        )
+
+    def test_complete_visit_record_rejects_oversized_medical_payload_atomically(
+        self,
+        client,
+        db_session,
+        test_doctor_user,
+        test_patient,
+    ):
+        """DOCCOMP-BE-001: an unpresentable payload must not complete first."""
+        doctor = Doctor(
+            user_id=test_doctor_user.id,
+            specialty="general",
+            active=True,
+            cabinet="101",
+        )
+        db_session.add(doctor)
+        db_session.commit()
+        db_session.refresh(doctor)
+
+        visit = Visit(
+            patient_id=test_patient.id,
+            doctor_id=doctor.id,
+            visit_date=date.today(),
+            status="in_progress",
+            discount_mode="none",
+            notes="n" * 500,
+        )
+        db_session.add(visit)
+        db_session.commit()
+        db_session.refresh(visit)
+
+        login_response = client.post(
+            "/api/v1/authentication/login",
+            json={"username": test_doctor_user.username, "password": "doctor123"},
+        )
+        assert login_response.status_code == 200
+        headers = {"Authorization": f"Bearer {login_response.json()['access_token']}"}
+
+        response = client.post(
+            f"/api/v1/doctor/queue/{visit.id}/complete",
+            headers=headers,
+            json={"diagnosis": "D" * 100},
+        )
+
+        assert response.status_code == 422, response.text
+        db_session.refresh(visit)
+        assert visit.status == "in_progress"
+        assert visit.notes == "n" * 500
+
+    def test_complete_queue_entry_persists_medical_payload(
+        self,
+        client,
+        db_session,
+        test_patient,
+    ):
+        """DOCCOMP-BE-001: the queue branch must not silently drop the payload."""
+        user, entry, visit, password = _create_doctor_queue_world(
+            db_session,
+            test_patient,
+            suffix="complete_payload",
+            emr_status=None,
+            specialty="general",
+        )
+        login_response = client.post(
+            "/api/v1/authentication/login",
+            json={"username": user.username, "password": password},
+        )
+        assert login_response.status_code == 200
+        headers = {"Authorization": f"Bearer {login_response.json()['access_token']}"}
+
+        response = client.post(
+            f"/api/v1/doctor/queue/{entry.id}/complete",
+            headers=headers,
+            json={"diagnosis": "J06.9", "treatment": "rest and fluids"},
+        )
+
+        assert response.status_code == 200, response.text
+        db_session.refresh(entry)
+        db_session.refresh(visit)
+        assert entry.status == "served"
+        assert visit.status == "completed"
+        assert "\u0414\u0438\u0430\u0433\u043d\u043e\u0437: J06.9" in (
+            visit.notes or ""
+        )
+        assert "\u041b\u0435\u0447\u0435\u043d\u0438\u0435: rest and fluids" in (
+            visit.notes or ""
+        )
+
+    def test_general_queue_fails_closed_for_staff_user_id_collision(
+        self,
+        client,
+        db_session,
+        registrar_user,
+        test_patient,
+    ):
+        """DOCGENERAL-BE-001: a staff User.id must never select a Doctor queue."""
+        owner = User(
+            username="general_owner_doctor",
+            email="general.owner.doctor@example.test",
+            full_name="General Owner Doctor",
+            hashed_password=get_password_hash(secrets.token_urlsafe(24)),
+            role="Doctor",
+            is_active=True,
+            is_superuser=False,
+        )
+        db_session.add(owner)
+        db_session.commit()
+        db_session.refresh(owner)
+
+        # Historical collision: Doctor.id equals an unrelated Registrar User.id.
+        colliding_doctor = Doctor(
+            id=registrar_user.id,
+            user_id=owner.id,
+            specialty="general",
+            active=True,
+            cabinet="777",
+        )
+        db_session.add(colliding_doctor)
+        db_session.commit()
+        db_session.refresh(colliding_doctor)
+
+        queue = DailyQueue(
+            day=clinic_today(db_session),
+            specialist_id=colliding_doctor.id,
+            queue_tag="general",
+            active=True,
+        )
+        db_session.add(queue)
+        db_session.commit()
+        db_session.refresh(queue)
+
+        entry = OnlineQueueEntry(
+            queue_id=queue.id,
+            number=1,
+            patient_id=test_patient.id,
+            patient_name=test_patient.short_name(),
+            phone=test_patient.phone,
+            source="registrar",
+            status="waiting",
+        )
+        db_session.add(entry)
+        db_session.commit()
+
+        login_response = client.post(
+            "/api/v1/authentication/login",
+            json={"username": registrar_user.username, "password": "registrar123"},
+        )
+        assert login_response.status_code == 200
+        headers = {"Authorization": f"Bearer {login_response.json()['access_token']}"}
+
+        response = client.get("/api/v1/doctor/general/queue/today", headers=headers)
+
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload["queue_exists"] is False
+        assert payload["entries"] == []
+        assert payload["stats"]["total"] == 0
+
+    def test_general_queue_fails_closed_for_doctor_user_id_collision(
+        self,
+        client,
+        db_session,
+        test_patient,
+    ):
+        """DOCGENERAL-BE-001: even a doctor cannot inherit a colliding queue."""
+        doctor_user = User(
+            username="colliding_general_doctor",
+            email="colliding.general.doctor@example.test",
+            full_name="Colliding General Doctor",
+            hashed_password=get_password_hash("colliding123"),
+            role="Doctor",
+            is_active=True,
+            is_superuser=False,
+        )
+        owner = User(
+            username="collision_queue_owner",
+            email="collision.queue.owner@example.test",
+            full_name="Collision Queue Owner",
+            hashed_password=get_password_hash(secrets.token_urlsafe(24)),
+            role="Doctor",
+            is_active=True,
+            is_superuser=False,
+        )
+        db_session.add_all([doctor_user, owner])
+        db_session.commit()
+        db_session.refresh(doctor_user)
+        db_session.refresh(owner)
+
+        colliding_doctor = Doctor(
+            id=doctor_user.id,
+            user_id=owner.id,
+            specialty="general",
+            active=True,
+            cabinet="778",
+        )
+        db_session.add(colliding_doctor)
+        db_session.commit()
+        db_session.refresh(colliding_doctor)
+
+        queue = DailyQueue(
+            day=clinic_today(db_session),
+            specialist_id=colliding_doctor.id,
+            queue_tag="general",
+            active=True,
+        )
+        db_session.add(queue)
+        db_session.commit()
+        db_session.refresh(queue)
+
+        entry = OnlineQueueEntry(
+            queue_id=queue.id,
+            number=1,
+            patient_id=test_patient.id,
+            patient_name=test_patient.short_name(),
+            phone=test_patient.phone,
+            source="registrar",
+            status="waiting",
+        )
+        db_session.add(entry)
+        db_session.commit()
+
+        login_response = client.post(
+            "/api/v1/authentication/login",
+            json={"username": doctor_user.username, "password": "colliding123"},
+        )
+        assert login_response.status_code == 200
+        headers = {"Authorization": f"Bearer {login_response.json()['access_token']}"}
+
+        response = client.get("/api/v1/doctor/general/queue/today", headers=headers)
+
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload["queue_exists"] is False
+        assert payload["entries"] == []
