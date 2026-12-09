@@ -505,12 +505,11 @@ class ClinicTelegramBot:
     async def _handle_queue_callback(self, callback: types.CallbackQuery, data: str):
         """Обработка выбора специалиста для очереди"""
         specialist_map = {
-            # P3: hardcoded specialist IDs — should query DB (Specialty table)
-            "queue_therapist": {"name": "Терапевт", "id": 1},
-            "queue_cardiologist": {"name": "Кардиолог", "id": 2},
-            "queue_dermatologist": {"name": "Дерматолог", "id": 3},
-            "queue_dentist": {"name": "Стоматолог", "id": 4},
-            "queue_lab": {"name": "Лаборатория", "id": 5},
+            "queue_therapist": "Терапевт",
+            "queue_cardiologist": "Кардиолог",
+            "queue_dermatologist": "Дерматолог",
+            "queue_dentist": "Стоматолог",
+            "queue_lab": "Лаборатория",
         }
 
         specialist = specialist_map.get(data)
@@ -518,38 +517,15 @@ class ClinicTelegramBot:
             await callback.message.answer("❌ Неизвестный специалист")
             return
 
-        user_id = callback.from_user.id
-        phone = callback.from_user.username or str(user_id)
-
-        try:
-            # Пытаемся встать в очередь
-            result = await self.queue_service.join_queue(
-                specialist_id=specialist["id"],
-                phone=phone,
-                telegram_id=user_id,
-                patient_name=callback.from_user.first_name,
-            )
-
-            if result.get("success"):
-                queue_number = result.get("queue_number", "?")
-                estimated_time = result.get("estimated_time", "неизвестно")
-
-                await callback.message.answer(
-                    f"✅ Вы записаны в очередь!\n\n"
-                    f"👨‍⚕️ Специалист: {specialist['name']}\n"
-                    f"🎫 Ваш номер: {queue_number}\n"
-                    f"⏰ Примерное время: {estimated_time}\n\n"
-                    f"📱 Следите за очередью в приложении или ждите уведомления."
-                )
-            else:
-                error_msg = result.get("message", "Неизвестная ошибка")
-                await callback.message.answer(
-                    f"❌ Не удалось встать в очередь:\n{error_msg}"
-                )
-
-        except Exception:
-            logger.error("Internal error")
-            await callback.message.answer("❌ Произошла ошибка. Попробуйте позже.")
+        # NOTIFYTGBOTJOIN-BE-001: QueueBusinessService exposes no join_queue;
+        # the canonical join_queue_with_token flow needs a QR token. Never
+        # pretend to enroll a patient the backend cannot enroll.
+        await callback.message.answer(
+            "ℹ️ Запись в очередь через Telegram-бота пока недоступна.\n\n"
+            f"Специалист: {specialist}\n"
+            "Чтобы взять талон, откройте Mini App "
+            "или отсканируйте QR-код в клинике."
+        )
 
     async def _handle_my_appointments(self, callback: types.CallbackQuery):
         """Показать записи пользователя"""
