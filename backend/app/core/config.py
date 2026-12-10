@@ -61,6 +61,12 @@ class Settings(BaseSettings):
     TRUSTED_DB_SCHEMA_OWNER: str | None = None
     TRUSTED_DB_RUNTIME_ROLE: str | None = None
     TRUSTED_DB_OWNER_MEMBERS: tuple[str, ...] = ()
+    # Explicit allowlist of non-superuser login roles that may be members of the
+    # NOLOGIN schema owner used by capability migrations (0107/0112/0120). The
+    # migrations still validate every name and membership and fail closed; this
+    # only lets the sanctioned deploy path supply the reviewed list without
+    # shell-quoting the alembic -x argument. Empty keeps the previous behaviour.
+    TRUSTED_CAPABILITY_OWNER_MEMBERS: tuple[str, ...] = ()
     TRUSTED_AUTH_TABLE_OWNER: str | None = None
     TRUSTED_AUTH_OWNER_MEMBERS: tuple[str, ...] = ()
     TRUSTED_AUTH_READ_ROLES: tuple[str, ...] = ()
