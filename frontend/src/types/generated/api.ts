@@ -28518,7 +28518,7 @@ export type components = {
          */
         DepartmentInfoResponse: {
             /** Id */
-            id: number;
+            id?: number | null;
             /** Name */
             name: string;
             /** Description */
@@ -28529,7 +28529,10 @@ export type components = {
             phone?: string | null;
             /** Location */
             location?: string | null;
-            /** Is Active */
+            /**
+             * Is Active
+             * @default true
+             */
             is_active: boolean;
         };
         /**

@@ -1,14 +1,14 @@
 
 /**
  * EMRStatusIndicator - Psychological anchor for the doctor
- * 
+ *
  * States:
  * - Saving... (animated)
  * - Unsaved (warning)
  * - Saved X min ago
  * - Conflict (critical)
  * - Error (with 401/403 distinction)
- * 
+ *
  * Rules:
  * - NEVER show "Saved" if isDirty = true
  * - Shows "Last autosave at..." with tooltip
@@ -59,7 +59,7 @@ function formatAbsoluteTime(date: string | number | Date | null | undefined) {
 
 /**
  * EMRStatusIndicator Component
- * 
+ *
  * @param {Object} props
  * @param {string} props.status - Current status: idle | saving | conflict | error
  * @param {boolean} props.isDirty - Has unsaved changes
@@ -174,7 +174,7 @@ export function EMRStatusIndicator({
 
         // Show when next autosave will happen
         if (autosaveConfig?.enabled) {
-            tooltip = t('misc.esi_avtosohranenie_cherez_math_r', { debounceMs: Math.round(autosaveConfig.debounceMs / 1000) });
+            tooltip = t('misc.esi_avtosohranenie_cherez_math_r', { delaySeconds: Math.round(autosaveConfig.debounceMs / 1000) });
         } else {
             tooltip = t('misc.esi_ne_zabudte_sohranit');
         }
@@ -191,7 +191,7 @@ export function EMRStatusIndicator({
         tooltip = t('misc.esi_sohraneno_v_absolutetime', { absoluteTime: absoluteTime });
 
         if (lastAutosave && autosaveConfig?.enabled) {
-            tooltip += t('misc.esi_avtosohranenie_kazhdye_math_', { debounceMs: Math.round(autosaveConfig.debounceMs / 1000) });
+            tooltip += t('misc.esi_avtosohranenie_kazhdye_math_', { delaySeconds: Math.round(autosaveConfig.debounceMs / 1000) });
         }
         className += ' emr-status-indicator--saved';
     }

@@ -869,8 +869,8 @@ jobs:
               "$sha" "$main_sha" >> "$GITHUB_STEP_SUMMARY"
           elif [[ "$RUN_LAB_ARQ_ACCEPTANCE" == true ]]; then
             # One reviewed integration commit; it must also be the live PR head.
-            pinned_app=55370b79336c22afca0273e8d99ac9b5c95fa0af
-            review_base=2bfabb18efbae8f7e6daa54f883e13af510a28ed
+            pinned_app=fcf54e33c1012840a0a75cbce9067791a236eb6f
+            review_base=c80c0972c2a56cf11ab2f8d82c94ecaca560f8e3
             for revision in "$sha" "$WORKFLOW_SHA"; do
               if [[ ! "$revision" =~ ^[a-f0-9]{40}$ ]]; then
                 echo '::error::Full PR #4251 app and workflow commit SHAs are required.'
