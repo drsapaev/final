@@ -233,8 +233,8 @@ def test_queue_closes_during_continuous_traffic_when_database_stalls(monkeypatch
     monkeypatch.setattr(websocket_auth, "ws_manager", manager)
     monkeypatch.setattr(websocket_auth, "_handle_authenticated_message", AsyncMock())
     monkeypatch.setattr(websocket_auth.websocket_rate_limiter, "check_rate_limit", lambda _ip: (True, ""))
-    monkeypatch.setattr(websocket_auth.websocket_rate_limiter, "record_connection", lambda _ip: None)
-    monkeypatch.setattr(websocket_auth.websocket_rate_limiter, "remove_connection", lambda _ip: None)
+    monkeypatch.setattr(websocket_auth.websocket_rate_limiter, "record_connection", lambda _ip: 1)
+    monkeypatch.setattr(websocket_auth.websocket_rate_limiter, "remove_connection", lambda _ip, _token=None: None)
     monkeypatch.setattr("app.api.v1.endpoints.ws_token.extract_ws_token", lambda _socket: "synthetic")
     monkeypatch.setattr("app.api.v1.endpoints.ws_token.accept_echoing_subprotocol", AsyncMock())
 

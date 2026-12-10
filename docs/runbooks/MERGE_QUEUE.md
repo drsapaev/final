@@ -67,7 +67,7 @@ to the owner without reducing required checks or granting general bypass. Before
 - [ ] A changed head or unexpected `main` advance cannot reuse stale approval or evidence.
 - [ ] A timeout, cancelled run or uncertain merge has a safe, duplicate-free recovery.
 - [ ] Shared staging evidence is from the reviewed revision; ordinary CI has no dependency on the merge slot.
-- [ ] Existing required checks, exact App review and applicable gate all remain enforced.
+- [ ] Existing required checks, exact-head technical review and applicable gate all remain enforced.
 
 ## Opt-in coordinator for `final`
 
@@ -78,7 +78,7 @@ submission interface. Until the owner turns on the repository Actions variable
 When enabled:
 
 1. After preliminary review and branch CI, submit `operation=merge` from
-   `main` with the PR number and its **current full head SHA**. Do not
+   `main` with the PR number, its **current full reviewed head SHA**, and the technical review summary. Do not
    repeatedly sync a waiting PR and do not submit it again while a run exists.
    Submit dependencies first and wait for their verified merge before
    submitting dependants. The run queues by arrival at the shared Actions slot.
@@ -86,16 +86,14 @@ When enabled:
    `main`. If necessary, it asks GitHub to update a same-repository PR branch
    once, with a lease on the submitted SHA. A changed head while waiting,
    external fork, conflict, or unverified sync stops that run without merging.
-3. Read **Prepare the active slot** in the run summary. If the head changed,
-   review the resulting exact diff, run required repository gate checks on the
-   exact head and record evidence in the PR. Submit `operation=approve` at
-   that SHA. Approval has a separate slot, so it can run while the merge waits.
-   A run never auto-approves or treats an older gate or review as current.
-4. The slot waits for GitHub to mark the PR clean and for the exact dedicated
-   App approval, then performs the existing exact-head protected squash merge.
-   Ordinary CI still runs independently. A canceled/failed/expired request is
-   a visible terminal Actions run. Inspect the failure, correct the PR and
-   requeue explicitly. A main change outside the slot invalidates that run.
+3. If synchronization changed the SHA, the request ends without merging.
+   Review the resulting exact diff, run required gate and validation on the new
+   head, then resubmit it with fresh technical review evidence.
+4. The slot waits for GitHub to mark the exact reviewed PR clean, then performs
+   the protected squash merge. No standalone App approval is required; a blocking
+   or withdrawn App review still stops the request. Ordinary CI runs independently.
+   Inspect a canceled, failed or expired request before requeuing. A main change
+   outside the slot invalidates that run.
 5. Dependabot keeps its existing allowlist when the variable is off. When on,
    it no longer arms native auto-merge and verifies existing auto-merge is
    disarmed when the PR event is processed. An agent reviews and submits an
@@ -119,5 +117,5 @@ requests, reconcile or cancel waiting runs and finish or cancel the active
 one; do not rerun old workflow attempts across the cutover. A full queue
 (up to 100 pending in Actions) rejects new runs visibly; check the terminal
 result and resubmit once space returns. The built-in slot stops after 75
-minutes waiting for approval/checks; cancel a known failed run sooner to
+minutes waiting for required checks; cancel a known failed run sooner to
 unblock independent work.
