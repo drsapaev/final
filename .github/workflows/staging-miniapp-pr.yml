@@ -869,8 +869,8 @@ jobs:
               "$sha" "$main_sha" >> "$GITHUB_STEP_SUMMARY"
           elif [[ "$RUN_LAB_ARQ_ACCEPTANCE" == true ]]; then
             # One reviewed integration commit; it must also be the live PR head.
-            pinned_app=fcf54e33c1012840a0a75cbce9067791a236eb6f
-            review_base=c80c0972c2a56cf11ab2f8d82c94ecaca560f8e3
+            pinned_app=c151e709ceb3d5249d9c6de26e1d1da3ec125cde
+            review_base=c43400e35bc9efbf770d59212acea523d0bb967a
             for revision in "$sha" "$WORKFLOW_SHA"; do
               if [[ ! "$revision" =~ ^[a-f0-9]{40}$ ]]; then
                 echo '::error::Full PR #4251 app and workflow commit SHAs are required.'
@@ -1043,7 +1043,7 @@ jobs:
             -f "$d/native.yml")
           if [[ "$RUN_MENU_ACCEPTANCE" == true ]]; then
             args+=(-f "$d/menu.yml")
-          elif [[ "$RUN_ARQ_ACCEPTANCE" == true ]]; then
+          elif [[ "$RUN_LAB_ARQ_ACCEPTANCE" == true ]]; then
             args+=(-f "$d/lab-telegram.yml")
           fi
           exec docker compose "${args[@]}" "$@"
@@ -1323,7 +1323,7 @@ jobs:
           YAML
             chmod 600 "$d/menu.yml"
           fi
-          if [[ "$RUN_ARQ_ACCEPTANCE" == true ]]; then
+          if [[ "$RUN_LAB_ARQ_ACCEPTANCE" == true ]]; then
             upstream=$(getent ahostsv4 api.telegram.org | awk '$2 == "STREAM" && !seen++ {print $1}')
             python3 -c 'import ipaddress, sys; assert ipaddress.IPv4Address(sys.argv[1]).is_global' "$upstream"
             cat > "$d/lab-telegram-relay.py" <<'PY'
@@ -1457,7 +1457,7 @@ jobs:
               if not menu:
                   assert all("synthetic-marker" not in json.dumps(v) for k, v in s.items() if k != "backend")
           print("PASS: loopback gateway only; token remains backend-only.")
-          ' "$RUN_MENU_ACCEPTANCE" "$RUN_ARQ_ACCEPTANCE"
+          ' "$RUN_MENU_ACCEPTANCE" "$RUN_LAB_ARQ_ACCEPTANCE"
           "$d/compose" pull postgres redis
           "$d/compose" build backend frontend
       - name: Start protected synthetic stack with token only in sealed backend
@@ -1559,7 +1559,7 @@ jobs:
               emit_startup_failure telegram_tls
               exit 1
             fi
-          elif [[ "$RUN_ARQ_ACCEPTANCE" == true ]]; then
+          elif [[ "$RUN_LAB_ARQ_ACCEPTANCE" == true ]]; then
             if ! "$d/compose" up -d --no-deps --no-build --pull never telegram-relay >/dev/null 2>&1; then
               echo '::error::Protected laboratory Telegram relay failed to start; runtime logs were not collected.'
               emit_startup_failure menu_services
@@ -1702,7 +1702,7 @@ jobs:
           expected_services=$'backend\nfrontend\ngateway\npostgres\nredis'
           if [[ "$RUN_MENU_ACCEPTANCE" == true ]]; then
             expected_services=$'backend\nfrontend\ngateway\nmenu-webhook-proxy\npostgres\nredis\ntelegram-relay'
-          elif [[ "$RUN_ARQ_ACCEPTANCE" == true ]]; then
+          elif [[ "$RUN_LAB_ARQ_ACCEPTANCE" == true ]]; then
             expected_services=$'backend\nfrontend\ngateway\npostgres\nredis\ntelegram-relay'
           fi
           test "$("$d/compose" ps --services --status running | sort)" = "$expected_services"
@@ -1712,6 +1712,7 @@ jobs:
         shell: bash
         env:
           STAGING_TELEGRAM_CHAT_ID: ${{ secrets.STAGING_TELEGRAM_CHAT_ID }}
+          STAGING_TELEGRAM_BOT_TOKEN: ${{ inputs.native-arq && !inputs.native-lab-arq && secrets.STAGING_TELEGRAM_BOT_TOKEN || '' }}
         run: |
           set -euo pipefail
           d="$RUNNER_TEMP/miniapp-native-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
@@ -1719,7 +1720,7 @@ jobs:
             echo '::error::A verified private STAGING_TELEGRAM_CHAT_ID is required in staging-integrations.'
             exit 1
           fi
-          if [[ "$RUN_ARQ_ACCEPTANCE" == true ]]; then
+          if [[ "$RUN_LAB_ARQ_ACCEPTANCE" == true ]]; then
             verify_bot=$(cat <<'PY'
           import asyncio
           import sys
@@ -1759,6 +1760,44 @@ jobs:
               echo '::error::Protected staging bot or private chat verification failed in the backend.'
               exit 1
             fi
+            if ! printf '%s\n' "$STAGING_TELEGRAM_CHAT_ID" | "$d/compose" exec -T backend \
+              python -c "$(cat "$d/arq-check.py")" seed "$REVIEWED_SHA" >/dev/null 2>&1; then
+              echo '::error::The reviewed synthetic reminder fixture could not be seeded.'
+              exit 1
+            fi
+            exit 0
+          elif [[ "$RUN_ARQ_ACCEPTANCE" == true ]]; then
+            python3 - <<'PY'
+          import http.client
+          import json
+          import os
+          from urllib.parse import urlencode
+
+          try:
+              token = os.environ["STAGING_TELEGRAM_BOT_TOKEN"]
+              chat_id = int(os.environ["STAGING_TELEGRAM_CHAT_ID"])
+              assert token and 0 < chat_id < 2**52
+              for method, data in (("getMe", {}), ("getChat", {"chat_id": chat_id})):
+                  conn = http.client.HTTPSConnection("api.telegram.org", timeout=8)
+                  try:
+                      conn.request("POST", f"/bot{token}/{method}", urlencode(data),
+                                   {"Content-Type": "application/x-www-form-urlencoded"})
+                      response = conn.getresponse()
+                      assert response.status == 200
+                      payload = json.loads(response.read(65536))
+                      assert payload["ok"] is True
+                      result = payload["result"]
+                      if method == "getMe":
+                          assert result["is_bot"] is True and result["username"].lower() == "kosmed_staging_bot"
+                      else:
+                          assert result["type"] == "private" and result["id"] == chat_id
+                  finally:
+                      conn.close()
+          except Exception:
+              raise SystemExit("Protected staging bot or approved private chat verification failed.") from None
+          print("PASS: verified staging bot and private test chat; no message sent.")
+          PY
+            unset STAGING_TELEGRAM_BOT_TOKEN
             if ! printf '%s\n' "$STAGING_TELEGRAM_CHAT_ID" | "$d/compose" exec -T backend \
               python -c "$(cat "$d/arq-check.py")" seed "$REVIEWED_SHA" >/dev/null 2>&1; then
               echo '::error::The reviewed synthetic reminder fixture could not be seeded.'
@@ -1808,10 +1847,200 @@ jobs:
             exit 1
           fi
 
+      - name: Snapshot the approved Lab menu without changing it
+        id: lab-menu-snapshot
+        if: env.RUN_LAB_ARQ_ACCEPTANCE == 'true'
+        shell: bash
+        env:
+          STAGING_TELEGRAM_CHAT_ID: ${{ secrets.STAGING_TELEGRAM_CHAT_ID }}
+        run: |
+          set -euo pipefail
+          umask 077
+          d="$RUNNER_TEMP/miniapp-native-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,18}$ && "$GITHUB_RUN_ATTEMPT" =~ ^[1-9][0-9]{0,5}$ ]]
+          [[ "$STAGING_TELEGRAM_CHAT_ID" =~ ^[1-9][0-9]{0,15}$ ]]
+          state="$d/menu-button-restore.json"
+          [[ ! -e "$state" && ! -e "$d/menu-install-armed" ]]
+          cat > "$d/chat-menu.py" <<'PY'
+          import asyncio
+          import hmac
+          import json
+          import re
+          import sys
+
+          from aiogram.types import MenuButtonCommands, MenuButtonDefault, MenuButtonWebApp, WebAppInfo
+          from app.services.telegram.bot import telegram_bot
+
+          expected_url = "https://miniapp-staging.finalclinic.fyi/telegram/mini-app/patient?section=appointments"
+
+          def fail():
+              raise SystemExit("Staging Telegram menu operation failed.")
+
+          def as_dict(menu):
+              return menu.model_dump(mode="json", exclude_none=True, by_alias=True)
+
+          def previous_button(value):
+              if value == {"type": "default"}:
+                  return MenuButtonDefault()
+              if value == {"type": "commands"}:
+                  return MenuButtonCommands()
+              fail()
+
+          def identity_binding(token, bot_id, chat_id, run, attempt):
+              if (type(bot_id) is not int or not 0 < bot_id < 2**52
+                      or type(chat_id) is not int or not 0 < chat_id < 2**52
+                      or not isinstance(token, str)
+                      or not re.fullmatch(r"[0-9]{3,20}:[A-Za-z0-9_-]{20,100}", token)
+                      or not isinstance(run, str) or not re.fullmatch(r"[1-9][0-9]{0,18}", run)
+                      or not isinstance(attempt, str) or not re.fullmatch(r"[1-9][0-9]{0,5}", attempt)):
+                  raise ValueError("invalid canonical staging identity")
+              message = f"kosmed/lab-menu-receipt/identity/v2\n{bot_id}\n{chat_id}\n{run}\n{attempt}\n"
+              return hmac.new(token.encode("ascii"), message.encode("ascii"), "sha256").hexdigest()
+
+          async def run():
+              bot = telegram_bot.bot
+              if bot is None:
+                  fail()
+              try:
+                  payload = json.load(sys.stdin)
+                  action = payload.get("action")
+                  raw_chat_id = payload.get("chat_id")
+                  if not isinstance(raw_chat_id, str) or not raw_chat_id.isdecimal():
+                      fail()
+                  chat_id = int(raw_chat_id)
+                  if not 0 < chat_id < 2**52:
+                      fail()
+                  me = await bot.get_me()
+                  chat = await bot.get_chat(chat_id)
+                  chat_type = getattr(chat.type, "value", str(chat.type))
+                  if (not me.is_bot or not me.username or me.username.lower() != "kosmed_staging_bot"
+                          or int(chat.id) != chat_id or chat_type != "private"):
+                      fail()
+
+                  default_menu = await bot.get_chat_menu_button()
+                  default_state = as_dict(default_menu)
+                  current_menu = await bot.get_chat_menu_button(chat_id=chat_id)
+                  current_state = as_dict(current_menu)
+                  if default_state not in ({"type": "default"}, {"type": "commands"}):
+                      fail()
+
+                  rid, attempt = payload.get("run"), payload.get("attempt")
+                  if (not isinstance(rid, str) or not re.fullmatch(r"[1-9][0-9]{0,18}", rid)
+                          or not isinstance(attempt, str) or not re.fullmatch(r"[1-9][0-9]{0,5}", attempt)):
+                      fail()
+                  binding = identity_binding(bot.token, me.id, chat_id, rid, attempt)
+                  label = f"Mini App [{rid}.{attempt}]"
+                  safe_chat = ({"type": "default"}, default_state)
+                  if action == "snapshot":
+                      if current_state not in safe_chat:
+                          fail()
+                      state = {"v": 2, "run": rid, "attempt": attempt,
+                               "prior_default": default_state["type"], "prior_chat": current_state["type"],
+                               "identity_binding": binding}
+                      print(json.dumps(state, separators=(",", ":")), flush=True)
+                      return
+
+                  if action not in ("install", "restore"):
+                      fail()
+                  state = payload.get("state")
+                  if (type(state) is not dict or set(state) != {"v", "run", "attempt", "prior_default", "prior_chat", "identity_binding"}
+                          or type(state["v"]) is not int or state["v"] != 2
+                          or state["run"] != rid or state["attempt"] != attempt
+                          or not isinstance(state["identity_binding"], str)
+                          or not re.fullmatch(r"[a-f0-9]{64}", state["identity_binding"])
+                          or not hmac.compare_digest(binding, state["identity_binding"])):
+                      fail()
+                  prior_default = {"type": state["prior_default"]}
+                  prior_chat = {"type": state["prior_chat"]}
+                  if prior_default != default_state or prior_chat not in safe_chat:
+                      fail()
+                  button = MenuButtonWebApp(text=label, web_app=WebAppInfo(url=expected_url))
+                  if action == "install":
+                      if payload.get("url") != expected_url or current_state != prior_chat:
+                          fail()
+                      if not await bot.set_chat_menu_button(chat_id=chat_id, menu_button=button):
+                          fail()
+                      if (as_dict(await bot.get_chat_menu_button()) != prior_default
+                              or as_dict(await bot.get_chat_menu_button(chat_id=chat_id)) != as_dict(button)):
+                          fail()
+                      return
+
+                  if current_state == as_dict(button):
+                      if not await bot.set_chat_menu_button(chat_id=chat_id, menu_button=previous_button(prior_chat)):
+                          fail()
+                  elif current_state != prior_chat:
+                      fail()
+                  if (as_dict(await bot.get_chat_menu_button()) != prior_default
+                          or as_dict(await bot.get_chat_menu_button(chat_id=chat_id)) != prior_chat):
+                      fail()
+                  return
+
+                  fail()
+              except SystemExit:
+                  raise
+              except Exception:
+                  fail()
+              finally:
+                  await bot.session.close()
+
+          asyncio.run(run())
+          PY
+          chmod 700 "$d/chat-menu.py"
+          payload=$(python3 - <<'PY'
+          import json
+          import os
+          print(json.dumps({"action": "snapshot", "chat_id": os.environ["STAGING_TELEGRAM_CHAT_ID"],
+                            "run": os.environ["GITHUB_RUN_ID"], "attempt": os.environ["GITHUB_RUN_ATTEMPT"]}))
+          PY
+          )
+          if ! printf '%s\n' "$payload" | "$d/compose" exec -T backend \
+              python -c "$(cat "$d/chat-menu.py")" > "$state" 2>/dev/null; then
+            echo '::error::No verified menu snapshot; nothing may be installed.'
+            exit 1
+          fi
+          unset payload
+          python3 - "$state" <<'PY'
+          import hashlib
+          import json
+          import os
+          import re
+          import sys
+          from pathlib import Path
+
+          data = Path(sys.argv[1]).read_bytes()
+          if len(data) > 512:
+              raise SystemExit("Invalid Lab menu receipt.")
+          r = json.loads(data)
+          if (type(r) is not dict or set(r) != {"v", "run", "attempt", "prior_default", "prior_chat", "identity_binding"}
+              or type(r["v"]) is not int or r["v"] != 2
+              or not isinstance(r["identity_binding"], str)
+              or not re.fullmatch(r"[a-f0-9]{64}", r["identity_binding"])
+              or r["run"] != os.environ["GITHUB_RUN_ID"] or r["attempt"] != os.environ["GITHUB_RUN_ATTEMPT"]
+              or r["prior_default"] not in ("default", "commands")
+              or r["prior_chat"] not in ("default", r["prior_default"])):
+              raise SystemExit("Invalid Lab menu receipt.")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              print(f"sha={hashlib.sha256(data).hexdigest()}", file=out)
+          PY
+
+      - name: Secure the immutable Lab menu recovery receipt
+        id: lab-menu-receipt
+        if: env.RUN_LAB_ARQ_ACCEPTANCE == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: lab-menu-receipt-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/miniapp-native-${{ github.run_id }}-${{ github.run_attempt }}/menu-button-restore.json
+          if-no-files-found: error
+          overwrite: false
+          retention-days: 7
+
       - name: Expose only the verified Mini App gateway and await session evidence
         if: inputs.native-live || inputs.native-arq || inputs.native-menu
         shell: bash
         env:
+          MENU_RECEIPT_ID: ${{ steps.lab-menu-receipt.outputs.artifact-id }}
+          MENU_RECEIPT_DIGEST: ${{ steps.lab-menu-receipt.outputs.artifact-digest }}
+          MENU_SNAPSHOT_SHA: ${{ steps.lab-menu-snapshot.outputs.sha }}
           TUNNEL_TOKEN: ${{ secrets.STAGING_MINIAPP_TUNNEL_TOKEN }}
           STAGING_TELEGRAM_CHAT_ID: ${{ (inputs.native-menu || inputs.native-lab-arq) && secrets.STAGING_TELEGRAM_CHAT_ID || '' }}
         run: |
@@ -1847,108 +2076,6 @@ jobs:
               echo '::error::A verified private STAGING_TELEGRAM_CHAT_ID is required in staging-integrations.'
               exit 1
             fi
-            cat > "$d/chat-menu.py" <<'PY'
-          import asyncio
-          import json
-          import sys
-
-          from aiogram.types import MenuButtonCommands, MenuButtonDefault, MenuButtonWebApp, WebAppInfo
-          from app.services.telegram.bot import telegram_bot
-
-          expected_url = "https://miniapp-staging.finalclinic.fyi/telegram/mini-app/patient?section=appointments"
-
-          def fail():
-              raise SystemExit("Staging Telegram menu operation failed.")
-
-          def as_dict(menu):
-              return menu.model_dump(mode="json", exclude_none=True, by_alias=True)
-
-          def previous_button(value):
-              if value == {"type": "default"}:
-                  return MenuButtonDefault()
-              if value == {"type": "commands"}:
-                  return MenuButtonCommands()
-              fail()
-
-          async def run():
-              bot = telegram_bot.bot
-              if bot is None:
-                  fail()
-              try:
-                  payload = json.load(sys.stdin)
-                  action = payload.get("action")
-                  raw_chat_id = payload.get("chat_id")
-                  if not isinstance(raw_chat_id, str) or not raw_chat_id.isdecimal():
-                      fail()
-                  chat_id = int(raw_chat_id)
-                  if not 0 < chat_id < 2**52:
-                      fail()
-                  me = await bot.get_me()
-                  chat = await bot.get_chat(chat_id)
-                  chat_type = getattr(chat.type, "value", str(chat.type))
-                  if (not me.is_bot or not me.username or me.username.lower() != "kosmed_staging_bot"
-                          or int(chat.id) != chat_id or chat_type != "private"):
-                      fail()
-
-                  default_menu = await bot.get_chat_menu_button()
-                  default_state = as_dict(default_menu)
-                  current_menu = await bot.get_chat_menu_button(chat_id=chat_id)
-                  current_state = as_dict(current_menu)
-                  if default_state not in ({"type": "default"}, {"type": "commands"}):
-                      fail()
-
-                  if action == "install":
-                      if payload.get("url") != expected_url:
-                          fail()
-                      if current_state not in ({"type": "default"}, default_state):
-                          fail()
-                      state = {"prior_default": default_state, "prior_chat": current_state}
-                      print(json.dumps(state, separators=(",", ":")), flush=True)
-                      button = MenuButtonWebApp(
-                          text="Открыть Mini App", web_app=WebAppInfo(url=expected_url)
-                      )
-                      await bot.set_chat_menu_button(chat_id=chat_id, menu_button=button)
-                      if as_dict(await bot.get_chat_menu_button(chat_id=chat_id)) != as_dict(button):
-                          fail()
-                      return
-
-                  if action == "restore":
-                      state = payload.get("state")
-                      if not isinstance(state, dict):
-                          fail()
-                      prior_default = state.get("prior_default")
-                      prior_chat = state.get("prior_chat")
-                      if (prior_default not in ({"type": "default"}, {"type": "commands"})
-                              or prior_chat not in ({"type": "default"}, prior_default)):
-                          fail()
-                      installed = {
-                          "type": "web_app",
-                          "text": "Открыть Mini App",
-                          "web_app": {"url": expected_url},
-                      }
-                      if current_state == installed:
-                          await bot.set_chat_menu_button(
-                              chat_id=chat_id, menu_button=previous_button(prior_chat)
-                          )
-                      elif current_state != prior_chat:
-                          fail()
-                      restored_default = as_dict(await bot.get_chat_menu_button())
-                      restored_chat = as_dict(await bot.get_chat_menu_button(chat_id=chat_id))
-                      if restored_default != prior_default or restored_chat != prior_chat:
-                          fail()
-                      return
-
-                  fail()
-              except SystemExit:
-                  raise
-              except Exception:
-                  fail()
-              finally:
-                  await bot.session.close()
-
-          asyncio.run(run())
-          PY
-            chmod 700 "$d/chat-menu.py"
             menu_payload() {
               MENU_ACTION="$1" STAGING_TELEGRAM_CHAT_ID="$STAGING_TELEGRAM_CHAT_ID" \
                 STAGING_MENU_URL="$origin$patient?section=appointments" \
@@ -1957,48 +2084,46 @@ jobs:
           import os
 
           action = os.environ["MENU_ACTION"]
-          payload = {"action": action, "chat_id": os.environ["STAGING_TELEGRAM_CHAT_ID"]}
+          payload = {"action": action, "chat_id": os.environ["STAGING_TELEGRAM_CHAT_ID"],
+                     "run": os.environ["GITHUB_RUN_ID"], "attempt": os.environ["GITHUB_RUN_ATTEMPT"]}
+          if action not in ("install", "restore"):
+              raise SystemExit("unknown local menu action")
+          with open(os.environ["STAGING_MENU_STATE"], encoding="utf-8") as saved:
+              payload["state"] = json.load(saved)
           if action == "install":
               payload["url"] = os.environ["STAGING_MENU_URL"]
-          elif action == "restore":
-              with open(os.environ["STAGING_MENU_STATE"], encoding="utf-8") as saved:
-                  payload["state"] = json.load(saved)
-          else:
-              raise SystemExit("unknown local menu action")
           print(json.dumps(payload, separators=(",", ":")))
           PY
             }
             install_chat_menu() {
               local state="$d/menu-button-restore.json"
-              [[ ! -e "$state" ]] || { echo '::error::A Telegram menu restore record already exists.'; return 1; }
+              [[ -s "$state" && -x "$d/chat-menu.py" && ! -e "$d/menu-install-armed" ]] || return 1
+              [[ "$MENU_RECEIPT_ID" =~ ^[1-9][0-9]{0,18}$ &&
+                 "$MENU_RECEIPT_DIGEST" =~ ^(sha256:)?[a-f0-9]{64}$ &&
+                 "$MENU_SNAPSHOT_SHA" =~ ^[a-f0-9]{64}$ ]] || {
+                echo '::error::Immutable Lab recovery receipt was not confirmed.'
+                return 1
+              }
+              printf '%s  %s\n' "$MENU_SNAPSHOT_SHA" "$state" | sha256sum --check --strict --status || return 1
+              # Once armed, always attempt recovery even if Telegram times out.
+              touch "$d/menu-install-armed"
               if ! menu_payload install | \
-                "$d/compose" exec -T backend python -c "$(cat "$d/chat-menu.py")" >"$state" 2>/dev/null; then
-                if [[ ! -s "$state" ]]; then rm -f -- "$state"; fi
-                echo '::error::Temporary Telegram Mini App button could not be installed in the isolated backend.'
+                "$d/compose" exec -T backend python -c "$(cat "$d/chat-menu.py")" >/dev/null 2>&1; then
+                echo '::error::Temporary Lab menu installation failed; receipt retained.'
                 return 1
               fi
-              chmod 600 "$state"
-              python3 - "$state" <<'PY'
-          import json
-          import sys
-          from pathlib import Path
-
-          state = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
-          assert set(state) == {"prior_default", "prior_chat"}
-          assert state["prior_default"] in ({"type": "default"}, {"type": "commands"})
-          assert state["prior_chat"] in ({"type": "default"}, state["prior_default"])
-          PY
               printf 'Temporary Telegram menu button installed in the backend for the verified private staging chat.\n' >> "$GITHUB_STEP_SUMMARY"
             }
             restore_chat_menu() {
               local state="$d/menu-button-restore.json"
-              [[ -s "$state" ]] || return 0
+              [[ -e "$d/menu-install-armed" ]] || return 0
+              [[ -s "$state" ]] || return 1
               if ! menu_payload restore | \
                 "$d/compose" exec -T backend python -c "$(cat "$d/chat-menu.py")" >/dev/null 2>&1; then
                 echo '::error::Temporary Telegram Mini App button could not be restored in the isolated backend.'
                 return 1
               fi
-              rm -f -- "$state"
+              rm -f -- "$state" "$d/menu-install-armed"
               printf 'Temporary Telegram menu button restored and verified in the backend.\n' >> "$GITHUB_STEP_SUMMARY"
             }
           fi
@@ -2237,7 +2362,7 @@ jobs:
           cleanup_connector() {
             local result=$? stopped=false
             trap - EXIT
-            if [[ "$RUN_LAB_ARQ_ACCEPTANCE" == true && -s "$d/menu-button-restore.json" ]]; then
+            if [[ "$RUN_LAB_ARQ_ACCEPTANCE" == true && -e "$d/menu-install-armed" ]]; then
               if ! restore_chat_menu; then result=1; fi
             fi
             cleanup_menu_webhook || result=1
@@ -2443,12 +2568,12 @@ jobs:
           set -euo pipefail
           d="$RUNNER_TEMP/miniapp-native-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           state="$d/menu-button-restore.json"
-          if [[ ! -s "$state" ]]; then
+          if [[ ! -e "$d/menu-install-armed" ]]; then
             rm -f -- "$state"
             printf 'Temporary Telegram menu restoration: already complete or no menu change was made.\n' >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          if [[ ! -x "$d/chat-menu.py" ]]; then
+          if [[ ! -s "$state" || ! -x "$d/chat-menu.py" ]]; then
             echo '::error::Telegram menu recovery helper is missing while restore state remains.'
             exit 1
           fi
@@ -2460,6 +2585,8 @@ jobs:
               "action": "restore",
               "chat_id": os.environ["STAGING_TELEGRAM_CHAT_ID"],
               "state": json.load(open(os.environ["STAGING_MENU_STATE"], encoding="utf-8")),
+              "run": os.environ["GITHUB_RUN_ID"],
+              "attempt": os.environ["GITHUB_RUN_ATTEMPT"],
           }
           print(json.dumps(payload, separators=(",", ":")))
           PY
@@ -2469,7 +2596,7 @@ jobs:
             echo '::error::Temporary Telegram Mini App button recovery failed in the isolated backend.'
             exit 1
           fi
-          rm -f -- "$state"
+          rm -f -- "$state" "$d/menu-install-armed"
           printf 'Temporary Telegram menu recovery retry: PASS.\n' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Process one versioned visit reminder through ARQ and Telegram
@@ -2488,7 +2615,11 @@ jobs:
 
           # The preceding step verified the public connector shut down. Stop
           # the local ingress too before granting the isolated worker egress.
-          "$d/compose" stop gateway telegram-relay >/dev/null
+          if [[ "$RUN_LAB_ARQ_ACCEPTANCE" == true ]]; then
+            "$d/compose" stop gateway telegram-relay >/dev/null
+          else
+            "$d/compose" stop gateway >/dev/null
+          fi
           test "$("$d/compose" ps --services --status running | sort)" = $'backend\nfrontend\npostgres\nredis'
           test "$(docker image inspect --format '{{.Id}}' "$project-backend")" = \
             "$(docker inspect --format '{{.Image}}' "$("$d/compose" ps -q backend)")"
@@ -2578,7 +2709,7 @@ jobs:
           assert relay["volumes"][0]["read_only"] is True
           assert worker["environment"]["TELEGRAM_BOT_TOKEN"] == "arq-synthetic-marker"
           assert all("arq-synthetic-marker" not in json.dumps(v) for k, v in s.items() if k != "worker")
-          ' "$RUN_ARQ_ACCEPTANCE"
+          ' "$RUN_LAB_ARQ_ACCEPTANCE"
 
           "$d/compose" -f "$d/arq.yml" up -d --no-deps --no-build --pull never telegram-relay
           run_worker=("$d/compose" -f "$d/arq.yml" run --rm --no-deps --pull never -T --entrypoint python worker)
@@ -2639,31 +2770,9 @@ jobs:
           done
           if docker image inspect "$project-backend" >/dev/null 2>&1; then result=FAIL; fi
           state="$d/menu-button-restore.json"
-          if [[ -s "$state" ]]; then
+          if [[ -e "$d/menu-install-armed" ]]; then
             result=FAIL
-            echo '::error::Temporary Telegram menu restoration remains incomplete.'
-            # The runner directory must still be removed. Only the two closed
-            # button enums may survive, never the raw record or credentials.
-            if ! python3 - "$state" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null <<'PY'
-          import json
-          import sys
-
-          with open(sys.argv[1], encoding="utf-8") as record:
-              raw = record.read(513)
-          if len(raw) > 512:
-              raise SystemExit(1)
-          state = json.loads(raw)
-          if type(state) is not dict or set(state) != {"prior_default", "prior_chat"}:
-              raise SystemExit(1)
-          default, chat = state["prior_default"], state["prior_chat"]
-          allowed = ({"type": "default"}, {"type": "commands"})
-          if default not in allowed or chat not in ({"type": "default"}, default):
-              raise SystemExit(1)
-          print(f'Manual staging menu recovery required. Prior default: {default["type"]}; prior chat: {chat["type"]}.')
-          PY
-            then
-              printf 'Manual staging menu recovery required; the saved states could not be verified.\n' >> "$GITHUB_STEP_SUMMARY" || true
-            fi
+            echo '::error::Lab menu restoration remains incomplete; use the owner-approved recovery workflow with the source run and attempt.'
           fi
           rm -rf -- "$d" || result=FAIL
           printf 'Isolated Mini App teardown: %s.\n' "$result" >> "$GITHUB_STEP_SUMMARY"
