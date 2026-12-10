@@ -365,6 +365,21 @@ class TestVisitConfirmationAPI:
         assert test_visit.status == "pending_confirmation"
         assert test_visit.confirmation_token == token
 
+    def test_confirm_visit_pwa_is_rate_limited_by_ip(self, client):
+        for attempt in range(5):
+            response = client.post(
+                "/api/v1/patient/visits/confirm",
+                json={"token": f"invalid-token-{attempt}"},
+            )
+            assert response.status_code == 404
+
+        blocked = client.post(
+            "/api/v1/patient/visits/confirm",
+            json={"token": "invalid-token-final"},
+        )
+        assert blocked.status_code == 429
+        assert blocked.json()["detail"]
+
     def test_confirm_visit_pwa_success(self, client, db_session, test_visit, test_daily_queue):
         """Тест успешного подтверждения визита через PWA"""
         test_visit.confirmation_channel = "pwa"
