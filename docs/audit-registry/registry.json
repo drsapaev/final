@@ -1544,26 +1544,34 @@
       "merge_sha": null
     },
     {
-      "checked": false,
+      "checked": true,
       "id": "DOCAPPT-BE-001",
       "priority": "P1/P2",
       "source": "#3892 follow-up review comments, rounds 6–28",
       "evidence": "https://github.com/drsapaev/final/pull/3892#issuecomment-6732302508",
-      "status": "CONFIRMED_OPEN",
-      "fix_pr": null,
-      "merge_sha": null,
-      "root_cause": "CONFIRMED on current main 2026-11-15: the Appointment-ID completion fallback checks doctor access/EMR-presence only for EMR-required specialties and then unconditionally sets appointment.status='completed' (_queue_ops.py:1015) with no allowed-prior-state guard — cancelled/no_show appointments in EMR-optional specialties are directly revivable, while CanonicalVisitService and the standard start route both fail-closed on terminal states"
+      "status": "FIXED_VERIFIED_ON_MAIN",
+      "fix_pr": "#4076",
+      "merge_sha": "a7e13fcb5c0693563af53bee4e7edff69a7ebec7",
+      "root_cause": "CONFIRMED on 2026-11-15: the Appointment-ID completion fallback set appointment.status='completed' with no allowed-prior-state guard, so cancelled/no_show appointments in EMR-optional specialties were directly revivable. FIXED by #4076: _stage_locked_appointment_completion validates the refreshed locked status against the canonical transition map (paid->in_visit->completed; confirmed/in_visit/completed accepted; cancelled/no_show/terminal rejected with 409) and rolls back, on both the Appointment fallback and the paired-appointment sync paths.",
+      "test_before": "RED on pre-fix main: completing a cancelled or no_show Appointment by id unconditionally wrote status='completed' and returned success.",
+      "test_after": "#4076 adds test_telegram_appointment_callback_pg.py::test_doctor_completion_rechecks_cancelled_state_under_lock (cancelled set while completion holds the row lock -> 409, appointment unchanged). Exact-main re-verification 5f77a4d5b (2026-12-10): 70/70 across test_2fa_attempt_lockout.py, test_doctor_general_queue.py, test_queue_day_fallbacks.py, test_notification_legacy_request_fence.py, and test_notification_subject_transfer_sqlite.py.",
+      "reviewer": "audit4063 remediation cycle 2026-12-10 (fixing agent exact-main verification on 5f77a4d5b: 70/70 backend across five suites plus 1/1 frontend)",
+      "date": "2026-12-10"
     },
     {
-      "checked": false,
+      "checked": true,
       "id": "DOCAPPT-BE-002",
       "priority": "P1/P2",
       "source": "#3892 follow-up review comments, rounds 6–28",
       "evidence": "https://github.com/drsapaev/final/pull/3892#issuecomment-6732302508",
-      "status": "CONFIRMED_OPEN",
-      "fix_pr": null,
-      "merge_sha": null,
-      "root_cause": "CONFIRMED on current main 2026-11-15: the post-completion Appointment linkage filters only patient_id/appointment_date/doctor_id and takes .first() (_queue_ops.py:1195-1205) — visit_time/department/status pairing ignored, so a patient with two same-day appointments for the same doctor can have the WRONG one completed; the canonical pairing resolver (crud/visit_appointment_pairing.py:75-181) already demonstrates the fail-closed exact-identity policy this path bypasses"
+      "status": "FIXED_VERIFIED_ON_MAIN",
+      "fix_pr": "#4116",
+      "merge_sha": "ca1eef596928c9cf937d4be24b990d3487ee6fca",
+      "root_cause": "CONFIRMED on 2026-11-15: the post-completion Appointment linkage filtered only patient/date/doctor and took .first(), so a patient with two same-day appointments for one doctor could complete or move the wrong row; the canonical pairing resolver already encoded fail-closed exact identity. FIXED by #4116: the completion sync now calls lock_paired_appointment (exact patient/date/time/doctor/department identity, include_terminal=True) and turns AmbiguousAppointmentPairingError into 409 before any completion write; legacy dateless visits skip the sync instead of completing an unproven same-day row.",
+      "test_before": "RED on pre-fix main: the patient+date+doctor .first() linkage could complete or move an unrelated same-day appointment and had no ambiguity failure.",
+      "test_after": "PR #4116 adds test_completion_updates_only_a_proven_appointment (6 scenarios including foreign source, generated slot, paired and unpaired move) and test_appointment_completion_uses_the_original_visit_date. Exact-main re-verification 5f77a4d5b (2026-12-10): test_doctor_general_queue.py and test_queue_day_fallbacks.py GREEN in the 70/70 five-suite batch.",
+      "reviewer": "audit4063 remediation cycle 2026-12-10 (fixing agent exact-main verification on 5f77a4d5b: 70/70 backend across five suites plus 1/1 frontend)",
+      "date": "2026-12-10"
     },
     {
       "checked": false,
@@ -2725,18 +2733,19 @@
       "root_cause": "STILL OPEN: test-email interpolates the raw message query string into the HTML body f-string (endpoint L825-850) — unescaped markup/links, admin-only but still injectable"
     },
     {
-      "checked": false,
+      "checked": true,
       "id": "NOTIFYEMAILSMSURL-FE-001",
       "priority": "P1 conditional",
       "source": "Issue #4063 checklist expansion (2026-11-14, notification audit planes merged in)",
       "evidence": "mounted EmailSMSManager fetches browser-root /email-sms paths rather than configured backend origin /api/v1/email-sms; all admin channels may fail on split-origin setup",
-      "status": "CONFIRMED_OPEN",
-      "fix_pr": null,
-      "merge_sha": null,
-      "test_after": "STILL OPEN: manager fetches browser-root-relative '/email-sms/...' at six sites (EmailSMSManager.tsx L194-303) without the configured backend origin or /api/v1 prefix — fails on split-origin setups; registry-agent cycle-29 triage 2026-11-23: direct source read on origin/main 63d06517b (endpoint/service/schemas/models cross-checked); FIXED claims attributed to owner PR #4076 (a7e13fcb5) whose diff introduces the verified patterns (+17 pinned-pattern hits, +2 dedicated suites)",
-      "reviewer": "registry-agent cycle-29 triage 2026-11-23: direct source read on origin/main 63d06517b (endpoint/service/schemas/models cross-checked); FIXED claims attributed to owner PR #4076 (a7e13fcb5) whose diff introduces the verified patterns (+17 pinned-pattern hits, +2 dedicated suites)",
-      "date": "2026-11-23",
-      "root_cause": "STILL OPEN: manager fetches browser-root-relative '/email-sms/...' at six sites (EmailSMSManager.tsx L194-303) without the configured backend origin or /api/v1 prefix — fails on split-origin setups"
+      "status": "FIXED_VERIFIED_ON_MAIN",
+      "fix_pr": "#4367",
+      "merge_sha": "5f77a4d5b18259b5f22b2f77c66bfbc3b98a2dc2",
+      "test_after": "Exact-main re-verification 5f77a4d5b (2026-12-10): EmailSMSManager.apiOrigin.test.tsx 1/1 GREEN asserts https://api.example.test/api/v1/email-sms/* for statistics and templates; frontend type-check and production build passed in the #4367 CI run.",
+      "reviewer": "audit4063 remediation cycle 2026-12-10 (fixing agent exact-main verification on 5f77a4d5b: 70/70 backend across five suites plus 1/1 frontend)",
+      "date": "2026-12-10",
+      "root_cause": "CONFIRMED on main through 6001a02f6: EmailSMSManager issued six raw fetch('/email-sms/*') calls against the browser origin, so split-origin deployments with VITE_API_BASE_URL 404ed on the SPA origin instead of reaching the backend. FIXED by #4367: all six calls resolve through buildApiUrl(), preserving same-origin and Vite-proxy behavior while adding the configured API origin and /api/v1 prefix for split-origin deployments.",
+      "test_before": "RED on pre-fix: EmailSMSManager.apiOrigin.test.tsx received '/email-sms/statistics' and '/email-sms/templates' (browser-root) with VITE_API_BASE_URL=https://api.example.test."
     },
     {
       "checked": false,
@@ -3072,18 +3081,19 @@
       "date": "2026-11-16"
     },
     {
-      "checked": false,
+      "checked": true,
       "id": "NOTIFYPAYCLAIM-BE-001",
       "priority": "P1 conditional",
       "source": "Issue #4063 checklist expansion (2026-11-14, notification audit planes merged in)",
       "evidence": "mounted Admin/Doctor /notifications/send-payment-notification uses caller-supplied amount/currency and only checks Visit/Patient existence, then sends official paid-confirmation wording without verifying any canonical Payment/settlement",
-      "status": "CONFIRMED_OPEN",
-      "fix_pr": null,
-      "merge_sha": null,
-      "root_cause": "S",
-      "test_after": "S; registry-agent cycle-30 triage 2026-11-23: direct source read on origin/main 63d06517b (outbox service L25-171, tasks/worker.py L823-846, notifications.py L419-460, registrar_notification_service.py L92-130)",
-      "reviewer": "registry-agent cycle-30 triage 2026-11-23: direct source read on origin/main 63d06517b (outbox service L25-171, tasks/worker.py L823-846, notifications.py L419-460, registrar_notification_service.py L92-130)",
-      "date": "2026-11-23"
+      "status": "FIXED_VERIFIED_ON_MAIN",
+      "fix_pr": "#4081",
+      "merge_sha": "f25395ab5f0561f39630a911d38ebf0f0e8e3103",
+      "root_cause": "CONFIRMED on 2026-11-23: /notifications/send-payment-notification accepted caller-supplied amount/currency, checked only Visit/Patient existence, and emitted paid-confirmation wording without a canonical payment. FIXED by #4081: the endpoint discards caller amount/currency, requires payment_id, and create_patient_notification_intent -> _paid_payment verifies the Payment exists, belongs to the Visit, is paid/completed, and is not fully refunded; the payment is re-validated under lock at dispatch.",
+      "test_after": "Exact-main re-verification 5f77a4d5b (2026-12-10): test_notification_legacy_request_fence.py 2/2 and test_notification_subject_transfer_sqlite.py 10/10 GREEN in the 70/70 batch; #4081 introduced the payment-verification path and its legacy-fence and subject-transfer proofs.",
+      "reviewer": "audit4063 remediation cycle 2026-12-10 (fixing agent exact-main verification on 5f77a4d5b: 70/70 backend across five suites plus 1/1 frontend)",
+      "date": "2026-12-10",
+      "test_before": "RED/confirmed on pre-fix main 63d06517b: the mounted Admin/Doctor route could queue a payment notification from caller-supplied amount/currency with no canonical Payment row."
     },
     {
       "checked": false,
@@ -4846,18 +4856,22 @@
       "root_cause": "VERIFIED: bot.py:535-546 outbound JSON is only {token, channel:'telegram'} — trusted callback.from_user.id is silently dropped; public /telegram/visits/confirm treats telegram_user_id as optional body data and records it as confirmation_telegram_id, so audit attribution is spoofable by anyone holding the (bearer) token; token itself remains the capability"
     },
     {
-      "checked": false,
+      "checked": true,
       "id": "TWOFACTOR-BE-001",
       "priority": "P1/P2",
       "source": "Extra outside the old 306 core count — #3892 authentication/security group 33",
       "evidence": "https://github.com/drsapaev/final/pull/3892#issuecomment-6759909490",
-      "status": "CONFIRMED_OPEN",
-      "fix_pr": "https://github.com/drsapaev/final/pull/4067",
-      "merge_sha": null,
-      "root_cause": "no @limiter.limit on /verify-setup /verify /recovery/verify /verify-code; verify_two_factor counts no attempts, no lockout (soft failure) — unlimited 6-digit guesses with password-only bootstrap; middleware bounds noted: /2fa/verify, /2fa/verify-setup and /2fa/verify-code share the 2fa_verify bucket 10/300 via '/2fa/verify' substring match, /2fa/recovery/verify falls to the api bucket 5000/3600 — the confirmed core is the absent service-side attempt cap/lockout in verify_two_factor; fix PR #4067 opened 2026-11-14 (head 127a667aa, off main 94d140f83): alembic 0093 adds two_factor_auth.failed_attempts (INT NOT NULL default 0) + locked_until (nullable ts); TwoFactorService.verify_two_factor now gates on lock before any code check, increments on failure (>=5 consecutive -> 15-minute lock, even correct code rejected with 200+success:false+lock message), resets on success, self-clears expired locks; endpoint contract unchanged (no new status codes, no remaining-attempt disclosure). RED 3 failed (6th attempt with correct code succeeded) -> GREEN 3 passed, neighborhood 64 passed; pyotp was removed from the project, test fixtures use the service's own generate_totp_code (wrong code = hour-ago window)",
+      "status": "FIXED_VERIFIED_ON_MAIN",
+      "fix_pr": "#4067",
+      "merge_sha": "a3c41ac07d8610c15e10960d54c7cf19f2c78ef5",
+      "root_cause": "CONFIRMED: TwoFactorService.verify_two_factor had no service-side attempt cap or lockout, allowing unlimited 6-digit TOTP/backup/recovery guesses after password-only bootstrap. FIXED by #4067: two_factor_auth.failed_attempts and locked_until persist a 5-attempt/15-minute lock enforced before any code check, reset on success, and self-clear after expiry; concurrent failures serialize on the 2FA row and a correct code during the lock is still rejected.",
       "verified_main": "94d140f83",
       "verified_date": "2026-11-13",
-      "fix_pr_head": "127a667aa"
+      "fix_pr_head": "127a667aa",
+      "test_before": "RED on pre-fix: the 6th attempt with a correct code still succeeded after five wrong codes.",
+      "test_after": "PR #4067's test_2fa_attempt_lockout.py (4 cases: lock before verification, correct code during lock rejected, success reset, expired lock self-clear) passed 4/4 on exact main 5f77a4d5b (2026-12-10) in the 70/70 batch.",
+      "reviewer": "audit4063 remediation cycle 2026-12-10 (fixing agent exact-main verification on 5f77a4d5b: 70/70 backend across five suites plus 1/1 frontend)",
+      "date": "2026-12-10"
     },
     {
       "checked": false,
