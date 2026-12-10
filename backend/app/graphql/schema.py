@@ -6,7 +6,9 @@ import strawberry
 from fastapi import Depends, Request
 from strawberry.fastapi import BaseContext, GraphQLRouter
 
-from app.api.deps import require_roles
+from app.core.config import settings
+from app.core.roles import Roles
+from app.core.security import require_active_roles
 from app.graphql.mutations import Mutation
 from app.graphql.resolvers import Query
 
@@ -32,7 +34,7 @@ class GraphQLContext(BaseContext):
 def _depth_limit_handler(next_func, source, info, **kwargs):
     """Limit query depth to prevent resource exhaustion."""
     max_depth = 10
-    current_depth = getattr(info.context, '_query_depth', 0) if info.context else 0
+    current_depth = getattr(info.context, "_query_depth", 0) if info.context else 0
     if current_depth >= max_depth:
         raise Exception(f"Query depth exceeds maximum ({max_depth})")
     return next_func(source, info, **kwargs)
@@ -43,7 +45,7 @@ schema = strawberry.Schema(
     mutation=Mutation,
     # process_cookies enables depth tracking
 )
-graphql_admin_required = require_roles("Admin")
+graphql_admin_required = require_active_roles(Roles.ADMIN)
 
 
 async def get_graphql_context(
@@ -56,10 +58,14 @@ async def get_graphql_context(
 
 
 # Создаем GraphQL роутер для FastAPI
-graphql_router = GraphQLRouter(
-    schema,
-    graphql_ide="graphiql",
-    path="/graphql",
-    context_getter=get_graphql_context,
-    dependencies=[Depends(graphql_admin_required)],
-)
+def _build_graphql_router(*, development: bool) -> GraphQLRouter:
+    return GraphQLRouter(
+        schema,
+        graphql_ide="graphiql" if development else None,
+        path="/graphql",
+        context_getter=get_graphql_context,
+        dependencies=[Depends(graphql_admin_required)],
+    )
+
+
+graphql_router = _build_graphql_router(development=settings.is_development)
