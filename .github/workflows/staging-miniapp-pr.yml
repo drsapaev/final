@@ -2488,7 +2488,7 @@ jobs:
             done
             if [[ "$RUN_LAB_ARQ_ACCEPTANCE" == true ]]; then
               install_chat_menu
-              printf '### Native onboarding ready\n\nIn the verified private chat with `@kosmed_staging_bot`, tap **Открыть Mini App** beside the message field. The temporary chat-only button opens the exact staging Appointments screen inside Telegram; no setup message is sent. Submit the synthetic contact SYNTHETIC staging with phone +998000000000, tomorrow’s date and the default 09:30 time. Return to Cabinet after the request is linked. The temporary button is restored during cleanup. Window: 25 minutes.\n' >> "$GITHUB_STEP_SUMMARY"
+              printf '### Native onboarding ready\n\nIn the verified private chat with `@kosmed_staging_bot`, tap **Mini App [%s.%s]** beside the message field. The temporary chat-only button opens the exact staging Appointments screen inside Telegram; no setup message is sent. Submit the synthetic contact SYNTHETIC staging with phone +998000000000, tomorrow’s date and the default 09:30 time. Return to Cabinet after the request is linked. The temporary button is restored during cleanup. Window: 25 minutes.\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_STEP_SUMMARY"
             else
               printf '### Native onboarding ready\n\nOpen the approved staging bot Mini App in Telegram. In Appointments submit the synthetic contact SYNTHETIC staging with phone +998000000000, tomorrow’s date and the default 09:30 time. Return to Cabinet after the request is linked. Window: 25 minutes.\n' >> "$GITHUB_STEP_SUMMARY"
             fi
