@@ -7,6 +7,7 @@ import pytest
 from sqlalchemy import event
 
 from app.core.security import get_password_hash
+from app.crud import clinic
 from app.models.clinic import Doctor
 from app.models.online_queue import DailyQueue, OnlineQueueEntry
 from app.models.user import User
@@ -28,8 +29,9 @@ def _fixture(
     doctor = Doctor(user_id=doctor_user.id, active=True, specialty="general")
     db.add(doctor)
     db.flush()
+    today = clinic.clinic_today(db)
     queue = DailyQueue(
-        day=date.today(),
+        day=today,
         specialist_id=doctor.id,
         queue_tag="general",
         active=True,
@@ -39,7 +41,7 @@ def _fixture(
     visit = Visit(
         patient_id=patient.id,
         doctor_id=doctor.id if exact else None,
-        visit_date=date.today(),
+        visit_date=today,
         status=visit_status,
         visit_time="09:15",
         notes="SYNTHETIC UNCHANGED NOTE",
@@ -64,6 +66,29 @@ def _fixture(
     return entry, visit, {"Authorization": f"Bearer {login.json()['access_token']}"}
 
 
+def _queue_row(client, url, headers, entry_id):
+    response = client.get(url, headers=headers)
+    assert response.status_code == 200
+    rows = [row for row in response.json()["entries"] if row["id"] == entry_id]
+    assert len(rows) == 1, "Expected exactly one seeded queue entry"
+    return rows[0]
+
+
+@pytest.mark.parametrize("clinic_day", [date(2026, 12, 10), date(2026, 12, 11)])
+def test_fixture_uses_clinic_day_for_queue_and_visit(
+    client, db_session, test_doctor_user, test_patient, monkeypatch, clinic_day
+):
+    monkeypatch.setattr(clinic, "clinic_today", lambda _db: clinic_day)
+    entry, visit, headers = _fixture(client, db_session, test_doctor_user, test_patient)
+    assert entry.queue.day == visit.visit_date == clinic_day
+    assert (
+        _queue_row(client, "/api/v1/doctor/general/queue/today", headers, entry.id)[
+            "can_send_to_diagnostics"
+        ]
+        is True
+    )
+
+
 def test_started_visit_can_pause_and_resume_without_restarting(
     client,
     db_session,
@@ -77,7 +102,7 @@ def test_started_visit_can_pause_and_resume_without_restarting(
     original_visit_updated_at = visit.updated_at
 
     queue_url = "/api/v1/doctor/general/queue/today"
-    row = client.get(queue_url, headers=headers).json()["entries"][0]
+    row = _queue_row(client, queue_url, headers, entry.id)
     assert row["can_send_to_diagnostics"] is True
 
     pause = client.post(f"/api/v1/queue/entry/{entry.id}/diagnostics", headers=headers)
@@ -85,7 +110,7 @@ def test_started_visit_can_pause_and_resume_without_restarting(
     assert pause.json()["new_status"] == "diagnostics"
     db.refresh(entry)
     assert entry.diagnostics_started_at is not None
-    row = client.get(queue_url, headers=headers).json()["entries"][0]
+    row = _queue_row(client, queue_url, headers, entry.id)
     assert row["can_start_visit"] is True
     assert row["visit_id"] == id_pair[1]
 
@@ -127,9 +152,7 @@ def test_bad_or_terminal_visit_is_not_offered_or_resumed(
         visit_status=visit_status,
         entry_status="diagnostics",
     )
-    row = client.get("/api/v1/doctor/general/queue/today", headers=headers).json()[
-        "entries"
-    ][0]
+    row = _queue_row(client, "/api/v1/doctor/general/queue/today", headers, entry.id)
     assert row["can_start_visit"] is False
     old_count = db.query(Visit).count()
     response = client.post(
@@ -233,7 +256,7 @@ def test_only_exact_active_diagnostics_omits_queue_only_incomplete_action(
         entry_status="diagnostics",
     )
     url = "/api/v1/doctor/general/queue/today"
-    exact = client.get(url, headers=headers).json()["entries"][0]
+    exact = _queue_row(client, url, headers, entry.id)
     assert exact["can_mark_incomplete"] is False
     assert "mark_incomplete" not in exact["available_actions"]
     assert exact["can_start_visit"] is True
@@ -241,7 +264,7 @@ def test_only_exact_active_diagnostics_omits_queue_only_incomplete_action(
 
     entry.visit_id = None
     db.commit()
-    legacy = client.get(url, headers=headers).json()["entries"][0]
+    legacy = _queue_row(client, url, headers, entry.id)
     assert legacy["can_mark_incomplete"] is True
     assert legacy["can_start_visit"] is False
     response = client.post(
