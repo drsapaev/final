@@ -363,8 +363,11 @@ const DermatologistPanelUnified = () => {
   }, []);
 
   // Deferred #2: keyboard shortcuts for tab switching, refresh, clear selection.
+  // DERMAHOTKEY-FE-002: useDoctorPanelState is declared below this hook, so
+  // the hotkey handler reads the latest URL-syncing callback through a ref.
+  const hotkeyTabChangeRef = useRef<(tab: string) => void>(() => {});
   useDermaHotkeys({
-    handleTabChange: (tab: string) => {},
+    handleTabChange: (tab: string) => hotkeyTabChangeRef.current(tab),
     refreshData: () => loadDermatologyAppointments(true),
     clearSelection: () => {
       if (hasPendingOperations) {
@@ -422,6 +425,9 @@ const DermatologistPanelUnified = () => {
     selectedPatient: DermatologyPatient | null;
     setSelectedPatient: (patient: DermatologyPatient | null) => void;
   };
+  useEffect(() => {
+    hotkeyTabChangeRef.current = handleTabChange;
+  }, [handleTabChange]);
   const [visitData, setVisitData] = useState({
     complaint: '',
     diagnosis: '',
