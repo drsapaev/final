@@ -14,6 +14,7 @@ from aiogram.webhook.aiohttp_server import SimpleRequestHandler
 from starlette.concurrency import run_in_threadpool
 
 from ...core.config import settings
+from ...core.logging_config import protect_telegram_preview_logs
 from ...db.session import SessionLocal
 from ..appointment_rsvp import (
     apply_appointment_decision,
@@ -57,7 +58,9 @@ def _run_appointment_decision(callback_data: str, chat_id: int) -> str:
 
 def _run_appointment_preview(callback_data: str, chat_id: int) -> dict | None:
     with SessionLocal() as db:
-        return preview_appointment_decision(db, callback_data=callback_data, chat_id=chat_id)
+        return preview_appointment_decision(
+            db, callback_data=callback_data, chat_id=chat_id
+        )
 
 
 def _run_visit_preview(token: str, actor: int) -> dict | None:
@@ -65,7 +68,9 @@ def _run_visit_preview(token: str, actor: int) -> dict | None:
 
     with SessionLocal() as db:
         try:
-            return VisitConfirmationService(db).preview_by_telegram(token=token, telegram_user_id=str(actor))
+            return VisitConfirmationService(db).preview_by_telegram(
+                token=token, telegram_user_id=str(actor)
+            )
         finally:
             db.rollback()
 
@@ -79,7 +84,10 @@ def _run_visit_decision(token: str, actor: int, confirm: bool) -> dict[str, Any]
         service = VisitConfirmationService(db)
         method = service.confirm_by_telegram if confirm else service.cancel_by_telegram
         return method(
-            token=token, telegram_user_id=str(actor), source_ip=None, user_agent="telegram"
+            token=token,
+            telegram_user_id=str(actor),
+            source_ip=None,
+            user_agent="telegram",
         )
 
 
@@ -87,6 +95,8 @@ def _run_visit_decision(token: str, actor: int, confirm: bool) -> dict[str, Any]
 Use services/telegram_bot.py:TelegramBotService for the STAFF bot
 (httpx-based, DB-stored token). Do not confuse the two.
 """
+
+
 class ClinicTelegramBot:
     """Telegram бот клиники"""
 
@@ -352,7 +362,9 @@ class ClinicTelegramBot:
 
             if data.startswith("confirm_") or data.startswith("cancel_"):
                 # Previous buttons were unbound to a specific occurrence.
-                await callback.answer("Напоминание устарело; запросите новое", show_alert=True)
+                await callback.answer(
+                    "Напоминание устарело; запросите новое", show_alert=True
+                )
                 return
 
             if data.startswith("queue_"):
@@ -376,7 +388,9 @@ class ClinicTelegramBot:
             except Exception:
                 pass
 
-    async def _handle_appointment_decision(self, callback: types.CallbackQuery, data: str) -> None:
+    async def _handle_appointment_decision(
+        self, callback: types.CallbackQuery, data: str
+    ) -> None:
         """Persist one authenticated RSVP, then acknowledge exactly once."""
         actor = _private_callback_actor(callback)
         parsed = parse_appointment_callback(data) if actor is not None else None
@@ -386,11 +400,11 @@ class ClinicTelegramBot:
         result = "unavailable"
         if parsed is not None:
             try:
-                result = await run_in_threadpool(
-                    _run_appointment_decision, data, actor
-                )
+                result = await run_in_threadpool(_run_appointment_decision, data, actor)
             except Exception as exc:
-                logger.error("Appointment callback failed error_type=%s", type(exc).__name__)
+                logger.error(
+                    "Appointment callback failed error_type=%s", type(exc).__name__
+                )
         if result in {"confirmed", "already_confirmed", "cancelled"}:
             message = {
                 "confirmed": "✅ Запись подтверждена",
@@ -403,29 +417,46 @@ class ClinicTelegramBot:
             except Exception as exc:
                 # The commit already happened; do not misreport a UI edit as
                 # a failed decision or retry the mutation.
-                logger.warning("Appointment callback edit failed error_type=%s", type(exc).__name__)
+                logger.warning(
+                    "Appointment callback edit failed error_type=%s", type(exc).__name__
+                )
             try:
                 await callback.answer(message)
             except Exception:
                 logger.warning("Appointment callback acknowledgement failed")
             return
-        message = "Напоминание устарело; запросите новое" if result == "stale" else "Действие недоступно"
+        message = (
+            "Напоминание устарело; запросите новое"
+            if result == "stale"
+            else "Действие недоступно"
+        )
         try:
             await callback.answer(message, show_alert=True)
         except Exception:
             logger.warning("Appointment callback acknowledgement failed")
 
-    async def _handle_appointment_preview(self, callback, data: str, actor: int) -> None:
+    async def _handle_appointment_preview(
+        self, callback, data: str, actor: int
+    ) -> None:
         try:
             preview = await run_in_threadpool(_run_appointment_preview, data, actor)
             if not preview:
                 await callback.answer("Запись недоступна", show_alert=True)
                 return
-            buttons = [InlineKeyboardButton(text="✅ Подтвердить", callback_data=preview["confirm_data"])]
+            buttons = [
+                InlineKeyboardButton(
+                    text="✅ Подтвердить", callback_data=preview["confirm_data"]
+                )
+            ]
             if preview["cancel_data"]:
-                buttons.append(InlineKeyboardButton(text="❌ Отменить", callback_data=preview["cancel_data"]))
+                buttons.append(
+                    InlineKeyboardButton(
+                        text="❌ Отменить", callback_data=preview["cancel_data"]
+                    )
+                )
             await callback.message.answer(
-                text=preview["text"], parse_mode=None,
+                text=preview["text"],
+                parse_mode=None,
                 reply_markup=InlineKeyboardMarkup(inline_keyboard=[buttons]),
             )
             await callback.answer()
@@ -443,11 +474,29 @@ class ClinicTelegramBot:
             if not preview:
                 await callback.answer("Визит недоступен", show_alert=True)
                 return
-            keyboard = InlineKeyboardMarkup(inline_keyboard=[[
-                InlineKeyboardButton(text="✅ Подтвердить", callback_data=f"confirm_visit:{preview['action_token']}"),
-                InlineKeyboardButton(text="❌ Отменить", callback_data=f"cancel_visit:{preview['action_token']}"),
-            ]])
-            await callback.message.answer(text=preview["text"], parse_mode=None, reply_markup=keyboard)
+            keyboard = InlineKeyboardMarkup(
+                inline_keyboard=[
+                    [
+                        InlineKeyboardButton(
+                            text="Открыть визит", url=preview["view_url"]
+                        )
+                    ],
+                    [
+                        InlineKeyboardButton(
+                            text="✅ Подтвердить",
+                            callback_data=f"confirm_visit:{preview['action_token']}",
+                        ),
+                        InlineKeyboardButton(
+                            text="❌ Отменить",
+                            callback_data=f"cancel_visit:{preview['action_token']}",
+                        ),
+                    ],
+                ]
+            )
+            with protect_telegram_preview_logs():
+                await callback.message.answer(
+                    text=preview["text"], parse_mode=None, reply_markup=keyboard
+                )
             await callback.answer()
         except Exception as exc:
             logger.error("Visit preview failed error_type=%s", type(exc).__name__)
@@ -456,12 +505,11 @@ class ClinicTelegramBot:
     async def _handle_queue_callback(self, callback: types.CallbackQuery, data: str):
         """Обработка выбора специалиста для очереди"""
         specialist_map = {
-            # P3: hardcoded specialist IDs — should query DB (Specialty table)
-            "queue_therapist": {"name": "Терапевт", "id": 1},
-            "queue_cardiologist": {"name": "Кардиолог", "id": 2},
-            "queue_dermatologist": {"name": "Дерматолог", "id": 3},
-            "queue_dentist": {"name": "Стоматолог", "id": 4},
-            "queue_lab": {"name": "Лаборатория", "id": 5},
+            "queue_therapist": "Терапевт",
+            "queue_cardiologist": "Кардиолог",
+            "queue_dermatologist": "Дерматолог",
+            "queue_dentist": "Стоматолог",
+            "queue_lab": "Лаборатория",
         }
 
         specialist = specialist_map.get(data)
@@ -469,38 +517,15 @@ class ClinicTelegramBot:
             await callback.message.answer("❌ Неизвестный специалист")
             return
 
-        user_id = callback.from_user.id
-        phone = callback.from_user.username or str(user_id)
-
-        try:
-            # Пытаемся встать в очередь
-            result = await self.queue_service.join_queue(
-                specialist_id=specialist["id"],
-                phone=phone,
-                telegram_id=user_id,
-                patient_name=callback.from_user.first_name,
-            )
-
-            if result.get("success"):
-                queue_number = result.get("queue_number", "?")
-                estimated_time = result.get("estimated_time", "неизвестно")
-
-                await callback.message.answer(
-                    f"✅ Вы записаны в очередь!\n\n"
-                    f"👨‍⚕️ Специалист: {specialist['name']}\n"
-                    f"🎫 Ваш номер: {queue_number}\n"
-                    f"⏰ Примерное время: {estimated_time}\n\n"
-                    f"📱 Следите за очередью в приложении или ждите уведомления."
-                )
-            else:
-                error_msg = result.get("message", "Неизвестная ошибка")
-                await callback.message.answer(
-                    f"❌ Не удалось встать в очередь:\n{error_msg}"
-                )
-
-        except Exception:
-            logger.error("Internal error")
-            await callback.message.answer("❌ Произошла ошибка. Попробуйте позже.")
+        # NOTIFYTGBOTJOIN-BE-001: QueueBusinessService exposes no join_queue;
+        # the canonical join_queue_with_token flow needs a QR token. Never
+        # pretend to enroll a patient the backend cannot enroll.
+        await callback.message.answer(
+            "ℹ️ Запись в очередь через Telegram-бота пока недоступна.\n\n"
+            f"Специалист: {specialist}\n"
+            "Чтобы взять талон, откройте Mini App "
+            "или отсканируйте QR-код в клинике."
+        )
 
     async def _handle_my_appointments(self, callback: types.CallbackQuery):
         """Показать записи пользователя"""
@@ -554,7 +579,9 @@ class ClinicTelegramBot:
             revision = appointment_data["occurrence_revision"]
             link_id = appointment_data["telegram_link_id"]
             link_epoch = appointment_data["patient_link_epoch"]
-            view_data = make_appointment_callback("v", appointment_id, revision, user_id, link_id, link_epoch)
+            view_data = make_appointment_callback(
+                "v", appointment_id, revision, user_id, link_id, link_epoch
+            )
         except (KeyError, TypeError, ValueError):
             logger.warning("Appointment reminder missing a valid occurrence")
             return False
@@ -629,7 +656,9 @@ class ClinicTelegramBot:
         if not self.bot or not self.dp or not secret_token:
             return None
 
-        return SimpleRequestHandler(dispatcher=self.dp, bot=self.bot, secret_token=secret_token)
+        return SimpleRequestHandler(
+            dispatcher=self.dp, bot=self.bot, secret_token=secret_token
+        )
 
     async def _handle_visit_confirmation(
         self, callback: types.CallbackQuery, token: str, confirm: bool
@@ -733,7 +762,9 @@ class ClinicTelegramBot:
     ) -> dict[str, Any]:
         """Use the internal service, not an unauthenticated identity claim."""
         try:
-            return await run_in_threadpool(_run_visit_decision, token, telegram_user_id, True)
+            return await run_in_threadpool(
+                _run_visit_decision, token, telegram_user_id, True
+            )
         except Exception as e:
             logger.error("Visit confirmation failed error_type=%s", type(e).__name__)
             return {"success": False, "message": "Подтверждение временно недоступно"}
@@ -743,7 +774,9 @@ class ClinicTelegramBot:
     ) -> dict[str, Any]:
         """Use the internal service with a Telegram-authenticated identity."""
         try:
-            return await run_in_threadpool(_run_visit_decision, token, telegram_user_id, False)
+            return await run_in_threadpool(
+                _run_visit_decision, token, telegram_user_id, False
+            )
         except Exception as e:
             logger.error("Visit cancellation failed error_type=%s", type(e).__name__)
             return {"success": False, "message": "Отмена временно недоступна"}
