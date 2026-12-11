@@ -34,16 +34,36 @@ fails or is blocked, do not claim the selected scope passed.
 | Shared runtime or dependencies with uncertain impact | Include every integration the change may affect. Consider shared worker and notification routing, privacy and serialization, auth, DB, Docker/Compose, networking, and dependency or runtime changes. Do not infer “unrelated” only from a filename or PR label. |
 | Selected release candidate or explicitly requested full acceptance | Run the full isolated checklist on the exact candidate. Account for every required check and apply any stricter release or incident requirements. Do not use a routine PR result as release evidence. |
 
-For live integrations, record the last verified result with the tested SHA,
-date, staging environment label and safe evidence link or run ID. When the
-integration's code, relevant dependencies, test inputs, protected staging
-configuration and provider conditions are demonstrably unchanged since that
-result, report **not impacted; prior evidence** and link it. Check the
-cumulative diff since that verification, not just the latest commit. This is
-not a new PASS for the current SHA. Never record secret values or recipient
-identifiers. Missing evidence, relevant drift, an incident, or an explicit
-exact-candidate requirement means the prior result cannot satisfy the check.
-If verification is required but cannot run, report `NOT_RUN` and the blocker.
+### Carry forward passed checks after a revision change
+
+When the candidate or its base changes, assess each completed check separately.
+Compare the cumulative tree diff from the tested revision to the new candidate.
+Carry forward a passed result when its evidence is traceable and all inputs
+that can affect the result are demonstrably unchanged. Check the relevant code
+and shared dependencies, schema and fixtures, test or workflow, build and
+environment configuration, permissions, feature flags, and provider or runtime
+state. A path name or a label alone does not establish that a change is unrelated.
+
+Record the check, original result and evidence link, tested SHA, new SHA,
+cumulative delta, and why the check is unaffected. For live checks, also record
+the date and environment label. Mark the result **prior PASS, unchanged inputs**.
+If an independently recorded scenario passed before a later revision freshness
+check failed, carry forward only the passed scenario after reconciling the
+revision difference. Keep the original workflow's outcome. Never record secret
+values or recipient identifiers.
+
+Repeat checks when relevant inputs changed, their identity is uncertain,
+the evidence is no longer current, or an incident calls the result into question.
+For example, a change only to `.gitleaksignore` requires the current secret scan.
+It leaves a previously passed Mini App session scenario applicable when its app,
+environment and test inputs are unchanged.
+
+Run mandatory CI, applicable DevBrain gates and review on the revision each
+requires. Carry-forward evidence does not replace protected environment
+approval or a required exact-candidate acceptance. Apply any explicit
+repository-owner exception only within its stated scope and only when required
+technical checks and branch protection still pass. If a required verification
+cannot run, record `NOT_RUN` and the blocker.
 
 This scope selection does not bypass required GitHub checks, PowerShell gate
 policy, protected staging approval, release criteria, or authorization for
