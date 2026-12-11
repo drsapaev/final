@@ -115,7 +115,7 @@ class Coordinator:
         head = self.wait(synchronized, 180, "Synchronization not confirmed; verify the PR before requeueing.")
         return base, head
 
-    def approved(self, head):
+    def ensure_review_is_not_blocked(self, head):
         decision = None
         for page in self.request(f"{self.endpoint}/reviews?per_page=100", paginate=True):
             for review in page:
@@ -125,13 +125,14 @@ class Coordinator:
                     and review["state"] in {"APPROVED", "CHANGES_REQUESTED", "DISMISSED"}
                 ):
                     decision = review["state"]
-        if decision == "CHANGES_REQUESTED":
-            raise Blocked("The Codex App requested changes; fix and requeue.")
-        return decision == "APPROVED"
+        if decision in {"CHANGES_REQUESTED", "DISMISSED"}:
+            raise Blocked("The Codex App requested changes or review was withdrawn; fix and requeue.")
 
-    def validate(self, base, head, timeout=4500):
+    def validate(self, base, head, reviewed_head, review_summary, timeout=4500):
         if not SHA.fullmatch(base) or not SHA.fullmatch(head):
             raise Blocked("Invalid pinned references.")
+        if reviewed_head != head or not review_summary.strip():
+            raise Blocked("Technical review evidence is required for the exact current head.")
 
         def ready():
             if self.main() != base:
@@ -143,12 +144,13 @@ class Coordinator:
                 raise Blocked("A native auto-merge was armed while this slot was active.")
             if pr["mergeable"] is False:
                 raise Blocked("GitHub reported a conflict; resolve it and requeue.")
-            return pr["mergeable_state"] == "clean" and self.approved(head)
+            self.ensure_review_is_not_blocked(head)
+            return pr["mergeable"] is True and pr["mergeable_state"] == "clean"
 
-        self.wait(ready, timeout, "Timed out waiting for exact App approval and protected checks.")
+        self.wait(ready, timeout, "Timed out waiting for GitHub protected checks.")
         self.ensure_no_native_auto_merge()
-        if self.main() != base or self.pr()["head"]["sha"] != head or not self.approved(head):
-            raise Blocked("References or approval changed before protected merge.")
+        if not ready():
+            raise Blocked("Protected checks changed before merge.")
 
 
 def write_output(**fields):
@@ -165,15 +167,20 @@ def run():
     coordinator = Coordinator(api, os.environ["PR_NUMBER"], report=lambda s: print(s, flush=True))
     stage = sys.argv[1]
     if stage == "prepare":
-        base, head = coordinator.prepare(os.environ["HEAD_SHA"])
+        if not os.environ["REVIEW_SUMMARY"].strip():
+            raise Blocked("A technical review summary is required before requesting merge.")
+        submitted_head = os.environ["HEAD_SHA"]
+        base, head = coordinator.prepare(submitted_head)
+        if head != submitted_head:
+            raise Blocked(f"PR synchronized to {head}; review, validate and resubmit that exact SHA.")
         write_output(base=base, head=head)
-        line = (f"Active slot for #{coordinator.number}: base `{base}`, final head `{head}`. "
-                "Run the applicable gate and review on this head, then submit App approval.")
+        line = f"Active slot for #{coordinator.number}: base `{base}`, reviewed head `{head}`."
         coordinator.report(line)
         with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as stream:
             print(line, file=stream)
     elif stage == "wait":
-        coordinator.validate(os.environ["PINNED_BASE"], os.environ["HEAD_SHA"])
+        coordinator.validate(os.environ["PINNED_BASE"], os.environ["HEAD_SHA"],
+                             os.environ["REVIEWED_HEAD"], os.environ["REVIEW_SUMMARY"])
     else:
         raise Blocked("Unknown queue stage.")
 

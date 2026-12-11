@@ -615,11 +615,23 @@ def _clear_replay_cache():
         cache_manager.clear()
     except Exception:
         pass
+    try:
+        from app.services.confirmation_security import confirmation_rate_limit_store
+
+        confirmation_rate_limit_store.clear()
+    except Exception:
+        pass
     yield
     try:
         from app.core.cache import cache_manager
 
         cache_manager.clear()
+    except Exception:
+        pass
+    try:
+        from app.services.confirmation_security import confirmation_rate_limit_store
+
+        confirmation_rate_limit_store.clear()
     except Exception:
         pass
 

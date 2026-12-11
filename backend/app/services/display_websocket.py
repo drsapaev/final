@@ -41,6 +41,9 @@ logger = logging.getLogger(__name__)
 # invalidation still clears entries immediately; resolver failures are never
 # cached and resolve fail-closed to 'none' (DISPLAYPRIVACY-BE-002).
 NAME_FORMAT_CACHE_TTL_SECONDS = 30.0
+DISPLAY_SOCKET_SEND_TIMEOUT_SECONDS = 1.0
+DISPLAY_CALL_TARGET_TIMEOUT_SECONDS = 2.0
+DISPLAY_CONTROL_ROLLBACK_TIMEOUT_SECONDS = 0.25
 DISPLAY_TEST_TIMEOUT_SECONDS = 5
 
 
@@ -89,7 +92,12 @@ class DisplayWebSocketManager:
         self._redis_handlers: dict[str, Any] = {}
 
     async def connect(
-        self, websocket: WebSocket, board_id: str, user=None, *, device_id: int | None = None
+        self,
+        websocket: WebSocket,
+        board_id: str,
+        user=None,
+        *,
+        device_id: int | None = None,
     ) -> None:
         """Подключение нового WebSocket с опциональной аутентификацией"""
         try:
@@ -163,20 +171,25 @@ class DisplayWebSocketManager:
         # broadcast-путей — кэш-записи без подписки не должны терять
         # control-сообщения инвалидации).
         await self._ensure_nameformat_ctl_subscription()
+        had_local_targets = bool(self.connections.get(board_id))
         try:
             sent = await self._broadcast_to_board_local(board_id, message)
             if not isinstance(sent, int):
                 sent = int(sent or 0)
         except Exception as e:
-            logger.error("Display local send failed: %s", type(e).__name__)
+            logger.warning("Display local broadcast failed: %s", type(e).__name__)
             return "failed"
         try:
-            await self._pubsub.publish(self._board_channel(board_id), message)
+            published = await self._pubsub.publish(
+                self._board_channel(board_id), message
+            )
         except Exception as e:
-            logger.error("Display publish failed: %s", type(e).__name__)
+            logger.warning("Display relay publish failed: %s", type(e).__name__)
             return "failed"
         if sent > 0:
             return "delivered_local"
+        if had_local_targets and not published:
+            return "failed"
         return "published_only"
 
     def _board_channel(self, board_id: str) -> str:
@@ -203,7 +216,9 @@ class DisplayWebSocketManager:
         if subscribed:
             self._redis_handlers[board_id] = _handler
         else:
-            logger.warning("Display Redis subscription failed; retry on next connection")
+            logger.warning(
+                "Display Redis subscription failed; retry on next connection"
+            )
 
     async def _remove_redis_subscription(self, board_id: str) -> None:
         handler = self._redis_handlers.pop(board_id, None)
@@ -241,33 +256,39 @@ class DisplayWebSocketManager:
                 "last_update": datetime.now(UTC).isoformat(),
             }
 
-        # Отправляем всем подключенным
-        disconnected = set()
-        sent = 0
-        serialized = json.dumps(outgoing, ensure_ascii=False)
-        for websocket in sockets:
+        payload = json.dumps(outgoing, ensure_ascii=False)
+
+        async def send_one(websocket: WebSocket) -> bool:
             if is_test:
                 pending = self._sent_display_tests.get(websocket, {})
                 self._sent_display_tests[websocket] = {
-                    **{key: deadline for key, deadline in pending.items() if deadline > now},
+                    **{
+                        key: deadline
+                        for key, deadline in pending.items()
+                        if deadline > now
+                    },
                     test_data["test_id"]: expires_at,
                 }
             try:
-                await websocket.send_text(serialized)
-                sent += 1
+                async with asyncio.timeout(DISPLAY_SOCKET_SEND_TIMEOUT_SECONDS):
+                    await websocket.send_text(payload)
+                return True
+            except TimeoutError:
+                # Do not retry an ambiguous send. A later event may use
+                # the same socket if it recovered without disconnecting.
+                return False
             except WebSocketDisconnect:
-                disconnected.add(websocket)
-            except Exception as e:
-                logger.error(f"Ошибка отправки WebSocket сообщения: {e}")
-                disconnected.add(websocket)
+                pass
+            except Exception as exc:
+                logger.warning("Display socket send failed: %s", type(exc).__name__)
+            self._device_ids.pop(websocket, None)
+            self._sent_display_tests.pop(websocket, None)
+            room = self.connections.get(board_id)
+            if room is not None:
+                room.discard(websocket)
+            return False
 
-        # Удаляем отключенные соединения
-        for ws in disconnected:
-            await self.disconnect(ws, board_id)
-
-        if disconnected:
-            logger.info(f"Удалено {len(disconnected)} отключенных соединений")
-        return sent
+        return sum(await asyncio.gather(*(send_one(ws) for ws in sockets)))
 
     def _complete_display_test(
         self, board_id: str, device_id: int, ack: DisplayTestAck
@@ -299,10 +320,16 @@ class DisplayWebSocketManager:
         try:
             await self._pubsub.publish(
                 f"test_ack:{ack.test_id}",
-                {"board_id": board_id, "device_id": device_id, "ack": ack.model_dump(mode="json")},
+                {
+                    "board_id": board_id,
+                    "device_id": device_id,
+                    "ack": ack.model_dump(mode="json"),
+                },
             )
         except Exception as exc:
-            logger.warning("Display test acknowledgment relay failed: %s", type(exc).__name__)
+            logger.warning(
+                "Display test acknowledgment relay failed: %s", type(exc).__name__
+            )
 
     async def test_device(
         self, board_id: str, device_id: int, test_type: str
@@ -317,7 +344,9 @@ class DisplayWebSocketManager:
 
         async def receive_ack(payload: dict[str, Any]) -> None:
             self._complete_display_test(
-                payload["board_id"], payload["device_id"], DisplayTestAck.model_validate(payload["ack"])
+                payload["board_id"],
+                payload["device_id"],
+                DisplayTestAck.model_validate(payload["ack"]),
             )
 
         try:
@@ -331,17 +360,25 @@ class DisplayWebSocketManager:
                         "test_id": str(test_id),
                         "test_type": test_type,
                         "expires_at": utc_timestamp(expires_at),
-                        **({"queue_number": "T007", "cabinet": "101"} if test_type == "call" else {}),
+                        **(
+                            {"queue_number": "T007", "cabinet": "101"}
+                            if test_type == "call"
+                            else {}
+                        ),
                     },
                 }
                 sent = await self._broadcast_to_board_local(board_id, message)
                 if not sent:
                     if not relay_enabled:
-                        return DisplayTestResponse(test_id=test_id, status="unconfirmed")
+                        return DisplayTestResponse(
+                            test_id=test_id, status="unconfirmed"
+                        )
                     if not subscribed or not await self._pubsub.publish(
                         self._board_channel(board_id), message
                     ):
-                        return DisplayTestResponse(test_id=test_id, status="dispatch_failed")
+                        return DisplayTestResponse(
+                            test_id=test_id, status="dispatch_failed"
+                        )
                 return await confirmation
         except TimeoutError:
             return DisplayTestResponse(test_id=test_id, status="unconfirmed")
@@ -481,7 +518,9 @@ class DisplayWebSocketManager:
     def _queue_update_board_ids(self) -> list[str]:
         # The department stream shares this manager. Keep its local
         # rooms and reach registered TV profiles on other workers.
-        return list(dict.fromkeys([*self.connections, *self._resolve_untargeted_board_ids()]))
+        return list(
+            dict.fromkeys([*self.connections, *self._resolve_untargeted_board_ids()])
+        )
 
     def prepare_patient_call(
         self,
@@ -500,7 +539,10 @@ class DisplayWebSocketManager:
         if board_ids is None:
             board_ids = self._resolve_untargeted_board_ids()
         message = self.build_patient_call_message(
-            queue_entry, doctor_name, cabinet, board_ids=board_ids,
+            queue_entry,
+            doctor_name,
+            cabinet,
+            board_ids=board_ids,
             preserve_cabinet=preserve_cabinet,
         )
         return message, board_ids
@@ -526,55 +568,74 @@ class DisplayWebSocketManager:
             if board_ids is None:
                 board_ids = self._resolve_untargeted_board_ids()
 
-            if not board_ids:
+            targets = list(dict.fromkeys(board_ids))
+            if not targets:
                 return statuses
 
-            data = call_message["data"]
-            # Older in-process producers can finish a rollout with their
-            # existing payload. Only complete invitations are recoverable.
-            if "issued_at" not in data:
-                for board_id in board_ids:
-                    statuses[board_id] = await self.broadcast_to_board(board_id, call_message)
-                return statuses
-
-            durations = self._call_durations(board_ids)
-            issued_at = datetime.fromisoformat(data["issued_at"])
-            for board_id in board_ids:
-                duration = durations.get(board_id, DEFAULT_CALL_DURATION)
-                expires_at = utc_timestamp(issued_at + timedelta(seconds=duration))
-                ref = DisplayCallReference(
-                    event_id=data["event_id"],
-                    issued_at=data["issued_at"],
-                    expires_at=expires_at,
-                    queue_id=data["queue_id"],
-                    queue_entry_id=data["queue_entry_id"],
-                    called_at=data["called_at"],
-                    preserve_cabinet=call_message.get("_preserve_cabinet") is True,
-                    cabinet=data.get("cabinet"),
-                )
-                try:
-                    if not await self._call_store.remember(board_id, ref):
-                        continue
-                except Exception as exc:
-                    # The committed clinical transition can still be
-                    # displayed live if the state store is unavailable.
-                    logger.warning("Display call state write failed: %s", type(exc).__name__)
-                statuses[board_id] = await self.broadcast_to_board(
-                    board_id,
-                    {
-                        **{key: value for key, value in call_message.items() if key != "_preserve_cabinet"},
-                        "data": {**data, "expires_at": expires_at},
-                        "display_duration": duration,
-                    },
-                )
-
-            logger.info(
-                f"Вызов пациента #{call_message['data']['queue_number']} "
-                f"отправлен на {len(board_ids)} табло"
+            data = call_message.get("data") or {}
+            recoverable = "issued_at" in data
+            durations = self._call_durations(targets) if recoverable else {}
+            issued_at = (
+                datetime.fromisoformat(data["issued_at"]) if recoverable else None
             )
 
+            async def deliver(board_id: str) -> str | None:
+                try:
+                    async with asyncio.timeout(DISPLAY_CALL_TARGET_TIMEOUT_SECONDS):
+                        outgoing = call_message
+                        if issued_at is not None:
+                            duration = durations.get(board_id, DEFAULT_CALL_DURATION)
+                            expires_at = utc_timestamp(
+                                issued_at + timedelta(seconds=duration)
+                            )
+                            ref = DisplayCallReference(
+                                event_id=data["event_id"],
+                                issued_at=data["issued_at"],
+                                expires_at=expires_at,
+                                queue_id=data["queue_id"],
+                                queue_entry_id=data["queue_entry_id"],
+                                called_at=data["called_at"],
+                                preserve_cabinet=call_message.get("_preserve_cabinet")
+                                is True,
+                                cabinet=data.get("cabinet"),
+                            )
+                            try:
+                                if not await self._call_store.remember(board_id, ref):
+                                    return None
+                            except Exception as exc:
+                                # A definite state-store failure does not undo the clinical commit.
+                                logger.warning(
+                                    "Display call state write failed: %s",
+                                    type(exc).__name__,
+                                )
+                            outgoing = {
+                                **{
+                                    key: value
+                                    for key, value in call_message.items()
+                                    if key != "_preserve_cabinet"
+                                },
+                                "data": {**data, "expires_at": expires_at},
+                                "display_duration": duration,
+                            }
+                        return await self.broadcast_to_board(board_id, outgoing)
+                except Exception as exc:
+                    # No retry: delivery may already have reached a socket.
+                    logger.warning(
+                        "Display call target unconfirmed: %s", type(exc).__name__
+                    )
+                    return "failed"
+
+            outcomes = await asyncio.gather(
+                *(deliver(board_id) for board_id in targets)
+            )
+            statuses = {
+                board_id: outcome
+                for board_id, outcome in zip(targets, outcomes, strict=True)
+                if outcome is not None
+            }
+
         except Exception as e:
-            logger.error(f"Ошибка трансляции вызова пациента: {e}")
+            logger.warning("Display call broadcast failed: %s", type(e).__name__)
         return statuses
 
     async def broadcast_patient_call(
@@ -595,7 +656,10 @@ class DisplayWebSocketManager:
         statuses: dict[str, str] = {}
         try:
             call_message, board_ids = self.prepare_patient_call(
-                queue_entry, doctor_name, cabinet, board_ids=board_ids,
+                queue_entry,
+                doctor_name,
+                cabinet,
+                board_ids=board_ids,
                 preserve_cabinet=preserve_cabinet,
             )
             statuses = await self.broadcast_patient_call_data(
@@ -684,7 +748,9 @@ class DisplayWebSocketManager:
                         f"{row_exc}"
                     )
 
-            display_owner, display_cabinet, specialty_label = display_destination(daily_queue)
+            display_owner, display_cabinet, specialty_label = display_destination(
+                daily_queue
+            )
 
             update_message = {
                 "type": "queue_update",
@@ -725,22 +791,33 @@ class DisplayWebSocketManager:
                 try:
                     ref = await self._call_store.latest(board_id)
                 except Exception as exc:
-                    logger.warning("Display call state read failed: %s", type(exc).__name__)
+                    logger.warning(
+                        "Display call state read failed: %s", type(exc).__name__
+                    )
                     ref = None
                 if ref is not None and ref.queue_id == daily_queue.id:
                     current_entry = next(
-                        (entry for entry in queue_entries if ref.matches(daily_queue.id, entry, datetime.now(UTC))),
+                        (
+                            entry
+                            for entry in queue_entries
+                            if ref.matches(daily_queue.id, entry, datetime.now(UTC))
+                        ),
                         None,
                     )
                     if current_entry is not None:
-                        cabinet = ref.cabinet if ref.preserve_cabinet else display_cabinet
+                        cabinet = (
+                            ref.cabinet if ref.preserve_cabinet else display_cabinet
+                        )
                         board_message = {
                             **update_message,
                             "data": {
                                 **update_message["data"],
                                 "queue_entries": [
-                                    {**entry, "cabinet": cabinet}
-                                    if entry["id"] == current_entry.id else entry
+                                    (
+                                        {**entry, "cabinet": cabinet}
+                                        if entry["id"] == current_entry.id
+                                        else entry
+                                    )
                                     for entry in queue_data
                                 ],
                             },
@@ -857,15 +934,26 @@ class DisplayWebSocketManager:
 
                     owner_label, cabinet, specialty = display_destination(queue)
                     for entry in entries:
-                        is_current = ref is not None and ref.matches(queue.id, entry, datetime.now(UTC))
+                        is_current = ref is not None and ref.matches(
+                            queue.id, entry, datetime.now(UTC)
+                        )
                         entry_cabinet = cabinet
-                        if queue.queue_resource_id is not None and entry.status == "called":
+                        if (
+                            queue.queue_resource_id is not None
+                            and entry.status == "called"
+                        ):
                             entry_cabinet = None
                         if is_current:
-                            entry_cabinet = ref.cabinet if ref.preserve_cabinet else cabinet
+                            entry_cabinet = (
+                                ref.cabinet if ref.preserve_cabinet else cabinet
+                            )
                             current_call = {
                                 **self._call_details(
-                                    entry, name_format, owner_label, entry_cabinet, specialty
+                                    entry,
+                                    name_format,
+                                    owner_label,
+                                    entry_cabinet,
+                                    specialty,
                                 ),
                                 "event_id": ref.event_id,
                                 "issued_at": ref.issued_at,
@@ -988,7 +1076,10 @@ class DisplayWebSocketManager:
                         # TTL-bounded revalidation: a lost nameformat_invalidate
                         # control message can hold a stale entry only until the
                         # TTL elapses, then the registry row is re-read.
-                        if time.monotonic() - cached_at <= NAME_FORMAT_CACHE_TTL_SECONDS:
+                        if (
+                            time.monotonic() - cached_at
+                            <= NAME_FORMAT_CACHE_TTL_SECONDS
+                        ):
                             cached = fmt
                     if cached is None:
                         row = (
@@ -1093,28 +1184,42 @@ class DisplayWebSocketManager:
         """
         if getattr(self, "_nameformat_ctl_ok", False):
             return
-        handler = getattr(self, "_nameformat_ctl_handler", None)
-        if handler is None:
-            handler = self._handle_nameformat_ctl
-            self._nameformat_ctl_handler = handler
-        try:
-            ok = bool(
-                await self._pubsub.subscribe(self.NAMEFORMAT_CTL_CHANNEL, handler)
-            )
-        except Exception as e:
-            logger.error(
-                "DISPLAYPRIVACY-BE-001: подписка control-канала формата "
-                f"имён не удалась: {e}"
-            )
+        lock = getattr(self, "_nameformat_ctl_lock", None)
+        if lock is None:
+            lock = self._nameformat_ctl_lock = asyncio.Lock()
+        async with lock:
+            if getattr(self, "_nameformat_ctl_ok", False):
+                return
+            handler = getattr(self, "_nameformat_ctl_handler", None)
+            if handler is None:
+                handler = self._handle_nameformat_ctl
+                self._nameformat_ctl_handler = handler
             ok = False
-        if not ok:
-            # Откат bridge-level регистрации (если мост не сделал это сам):
-            # без него повторная попытка того же обработчика — ложный успех.
             try:
-                await self._pubsub.unsubscribe(self.NAMEFORMAT_CTL_CHANNEL, handler)
-            except Exception:
-                pass
-        self._nameformat_ctl_ok = ok
+                ok = bool(
+                    await self._pubsub.subscribe(self.NAMEFORMAT_CTL_CHANNEL, handler)
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Display privacy control subscribe failed: %s", type(exc).__name__
+                )
+            finally:
+                if not ok:
+                    # subscribe() can register the handler before its first
+                    # network await. Roll it back before a waiter may retry.
+                    try:
+                        async with asyncio.timeout(
+                            DISPLAY_CONTROL_ROLLBACK_TIMEOUT_SECONDS
+                        ):
+                            await self._pubsub.unsubscribe(
+                                self.NAMEFORMAT_CTL_CHANNEL, handler
+                            )
+                    except Exception as exc:
+                        logger.warning(
+                            "Display privacy control rollback failed: %s",
+                            type(exc).__name__,
+                        )
+            self._nameformat_ctl_ok = ok
 
     async def _handle_nameformat_ctl(self, payload: dict) -> None:
         """Обработчик control-сообщений инвалидации кэша формата имён."""
@@ -1284,7 +1389,9 @@ async def broadcast_display_queue_state_for_entry(entry_id: int) -> None:
     db = None
     try:
         db = SessionLocal()
-        entry = db.query(OnlineQueueEntry).filter(OnlineQueueEntry.id == entry_id).first()
+        entry = (
+            db.query(OnlineQueueEntry).filter(OnlineQueueEntry.id == entry_id).first()
+        )
         if entry is not None and entry.queue is not None:
             await get_display_manager().broadcast_daily_queue_state(
                 entry.queue, event_type="queue.updated"
@@ -1306,7 +1413,9 @@ def schedule_display_queue_refresh(background_tasks: Any, entry_id: int) -> None
     try:
         background_tasks.add_task(broadcast_display_queue_state_for_entry, entry_id)
     except Exception as exc:
-        logger.warning("Display queue refresh could not be scheduled: %s", type(exc).__name__)
+        logger.warning(
+            "Display queue refresh could not be scheduled: %s", type(exc).__name__
+        )
 
 
 def dispatch_async(coro) -> None:

@@ -847,10 +847,14 @@ async def run_public_booking_request_notification_outbox(ctx) -> None:
             result["deferred"],
         )
     except Exception as exc:
-        logger.warning(
+        # NOTIFYPBROUTWORKERFAIL-BE-001: a batch-wide failure must surface as a
+        # failed ARQ job so task-status monitoring sees it; swallowing the
+        # exception into a warning made a dead outbox sweep look healthy.
+        logger.exception(
             "job.public_booking_notification_outbox failed error_type=%s",
             type(exc).__name__,
         )
+        raise
 
 
 async def generate_scheduled_report(
