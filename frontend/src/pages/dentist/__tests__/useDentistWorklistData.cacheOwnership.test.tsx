@@ -46,6 +46,15 @@ const queueResponseFor = (patientId: number) => ({
   },
 });
 
+const doctorQueueResponseFor = (doctorId: number) => ({
+  status: 200,
+  data: {
+    doctor: { id: doctorId, name: 'SYNTHETIC Dentist' },
+    date: '2026-12-04',
+    entries: [],
+  },
+});
+
 const deferred = <T,>() => {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((res) => { resolve = res; });
@@ -60,22 +69,28 @@ beforeEach(() => {
 describe('useDentistWorklistData cache ownership (DENTCACHE-FE-001, audit 3892 round 3)', () => {
   it('a stale worklist response cannot repopulate the cache after invalidation', async () => {
     const a = deferred<{ status: number; data: unknown }>();
-    vi.mocked(apiClient.get)
-      .mockReturnValueOnce(a.promise as never)
-      .mockResolvedValueOnce(queueResponseFor(9) as never);
+    let registrarLoads = 0;
+    vi.mocked(apiClient.get).mockImplementation((path) => {
+      if (path === '/doctor/dentistry/queue/today') {
+        return Promise.resolve(doctorQueueResponseFor(91)) as never;
+      }
+      registrarLoads += 1;
+      return registrarLoads === 1
+        ? a.promise as never
+        : Promise.resolve(queueResponseFor(9)) as never;
+    });
 
     const { result } = renderHook(() => useDentistWorklistData({ tI18n: t, activeTab: 'appointments' }));
 
     // A's request is pending when the context switch invalidates the caches.
-    await waitFor(() => expect(apiClient.get).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(apiClient.get).toHaveBeenCalledTimes(2));
     act(() => {
       invalidateDentistPanelCaches();
     });
 
     // B's fresh request resolves first and owns the cache.
     await act(async () => {
-      void result.current.loadDentistryAppointments();
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await result.current.loadDentistryAppointments();
     });
     expect(dentistCache.appointments).toEqual([
       expect.objectContaining({ patient_id: 9 }),
@@ -99,11 +114,15 @@ describe('useDentistWorklistData cache ownership (DENTCACHE-FE-001, audit 3892 r
 
   it('an unmount-time invalidation also revokes the in-flight loader', async () => {
     const a = deferred<{ status: number; data: unknown }>();
-    vi.mocked(apiClient.get).mockReturnValueOnce(a.promise as never);
+    vi.mocked(apiClient.get).mockImplementation((path) => (
+      path === '/doctor/dentistry/queue/today'
+        ? Promise.resolve(doctorQueueResponseFor(91)) as never
+        : a.promise as never
+    ));
 
     const { unmount } = renderHook(() =>
       useDentistWorklistData({ tI18n: t, activeTab: 'appointments' }));
-    await waitFor(() => expect(apiClient.get).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(apiClient.get).toHaveBeenCalledTimes(2));
 
     // Unmount (logout/navigation) triggers the panel's cache invalidation.
     act(() => {

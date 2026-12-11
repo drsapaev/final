@@ -3,12 +3,19 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_db, require_roles
+from app.api.deps import get_db, require_active_roles, require_roles
+from app.core.roles import (
+    DOCTOR_FAMILY_GATE_ROLES,
+    is_doctor_role_spelling,
+    normalize_role_value,
+)
 from app.models.clinic import Doctor
 from app.models.lab import FINAL_INSTANCE_STATUSES
+from app.models.patient import Patient
+from app.models.user import User
 from app.models.visit import Visit
 from app.schemas.lab_reporting import (
     LabCatalogAnalyteOut,
@@ -39,8 +46,13 @@ from app.services.lab_reporting_service import (
     LabReportingDomainError,
     LabReportingService,
 )
+from app.services.patient_access_audit import log_patient_access
 
 router = APIRouter(prefix="/lab", tags=["lab-reporting"])
+
+require_lab_workspace_staff = require_active_roles(
+    "Admin", "Lab", *DOCTOR_FAMILY_GATE_ROLES
+)
 
 
 def _handle_domain_error(exc: LabReportingDomainError) -> None:
@@ -70,7 +82,9 @@ def _doctor_allowed_visit_ids(
     query = db.query(Visit.id).filter(Visit.doctor_id.in_(allowed_doctor_ids))
     if requested_visit_ids:
         requested_ids = {int(visit_id) for visit_id in requested_visit_ids}
-        allowed_ids = {row[0] for row in query.filter(Visit.id.in_(requested_ids)).all()}
+        allowed_ids = {
+            row[0] for row in query.filter(Visit.id.in_(requested_ids)).all()
+        }
         if allowed_ids != requested_ids:
             raise HTTPException(status_code=403, detail="Access denied")
         return sorted(allowed_ids)
@@ -99,7 +113,9 @@ def _ensure_doctor_can_read_lab_instance(db: Session, instance, current_user) ->
 
 
 def _template_summary_out(template) -> LabReportTemplateSummaryOut:
-    latest_version = max(template.versions, key=lambda item: item.version_no, default=None)
+    latest_version = max(
+        template.versions, key=lambda item: item.version_no, default=None
+    )
     draft = max(
         (version for version in template.versions if version.status == "DRAFT"),
         key=lambda item: item.version_no,
@@ -246,7 +262,9 @@ def list_lab_orders(
     user=Depends(require_roles("Admin", "Lab", "Doctor", "Registrar", "Cashier")),
 ):
     service = LabReportingService(db)
-    return service.list_orders(status=status, patient_id=patient_id, limit=limit, offset=offset)
+    return service.list_orders(
+        status=status, patient_id=patient_id, limit=limit, offset=offset
+    )
 
 
 # P-03 fix: lab-specific façade для очереди лаборатории.
@@ -270,9 +288,12 @@ def list_lab_orders(
 # Возвращает плоский массив записей (а не nested queues[]) — это
 # упрощает frontend и убирает промежуточную нормализацию.
 @router.get("/queue/today", response_model=dict[str, Any])
-def list_lab_queue_today(    limit: int = Query(default=100, ge=1, le=500, description="Количество записей"),
+def list_lab_queue_today(
+    limit: int = Query(default=100, ge=1, le=500, description="Количество записей"),
     offset: int = Query(default=0, ge=0, description="Смещение"),
-target_date: str | None = Query(default=None, description="Дата (YYYY-MM-DD), по умолчанию сегодня"),
+    target_date: str | None = Query(
+        default=None, description="Дата (YYYY-MM-DD), по умолчанию сегодня"
+    ),
     db: Session = Depends(get_db),
     user=Depends(require_roles("Admin", "Lab", "Doctor")),
 ):
@@ -312,45 +333,67 @@ target_date: str | None = Query(default=None, description="Дата (YYYY-MM-DD)
             # /lab/report-instances?patient_id=... при выборе записи.
             latest_lab_report = entry.get("latest_lab_report")
 
-            flat_entries.append({
-                # Идентификаторы
-                "id": entry.get("id"),
-                "appointment_id": entry.get("appointment_id"),
-                "visit_id": entry.get("visit_id"),
-                "patient_id": entry.get("patient_id"),
-                # Пациент
-                "patient_fio": entry.get("patient_name")
+            flat_entries.append(
+                {
+                    # Идентификаторы
+                    "id": entry.get("id"),
+                    "appointment_id": entry.get("appointment_id"),
+                    "visit_id": entry.get("visit_id"),
+                    "patient_id": entry.get("patient_id"),
+                    # Пациент
+                    "patient_fio": entry.get("patient_name")
                     or entry.get("patient_fio")
                     or "",
-                "patient_phone": entry.get("phone", ""),
-                "patient_birth_year": entry.get("patient_birth_year", ""),
-                "address": entry.get("address", ""),
-                # Услуги
-                "services": entry.get("services", []),
-                "service_codes": entry.get("service_codes", []),
-                "service_details": entry.get("service_details", []),
-                "service_name": entry.get("service_name", ""),
-                "service_id": entry.get("service_id"),
-                # Статусы
-                "status": entry.get("status"),
-                "queue_status": entry.get("status"),
-                "status_source": "queue",
-                "specialty": queue_specialty,
-                "payment_status": entry.get("payment_status"),
-                # Время
-                "appointment_time": entry.get("visit_time", "")
+                    "patient_phone": entry.get("phone", ""),
+                    "patient_birth_year": entry.get("patient_birth_year", ""),
+                    "address": entry.get("address", ""),
+                    # Услуги
+                    "services": entry.get("services", []),
+                    "service_codes": entry.get("service_codes", []),
+                    "service_details": entry.get("service_details", []),
+                    "service_name": entry.get("service_name", ""),
+                    "service_id": entry.get("service_id"),
+                    # Статусы
+                    "status": entry.get("status"),
+                    "queue_status": entry.get("status"),
+                    "status_source": "queue",
+                    "specialty": queue_specialty,
+                    "payment_status": entry.get("payment_status"),
+                    # Время
+                    "appointment_time": entry.get("visit_time", "")
                     or entry.get("appointment_time", ""),
-                "created_at": entry.get("created_at"),
-                # Лабораторный бланк (если registrar его отдал)
-                "latest_lab_report": latest_lab_report,
-                "lab_report_status": latest_lab_report.get("status") if latest_lab_report else None,
-                "report_status_source": "lab-report" if latest_lab_report else None,
-                "report_instance_id": latest_lab_report.get("id") if latest_lab_report else None,
-                "report_template_name": latest_lab_report.get("template_name", "") if latest_lab_report else "",
-                "flagged_findings_count": latest_lab_report.get("flagged_findings_count", 0) if latest_lab_report else 0,
-                "critical_findings_count": latest_lab_report.get("critical_findings_count", 0) if latest_lab_report else 0,
-                "max_flag_severity": latest_lab_report.get("max_flag_severity") if latest_lab_report else None,
-            })
+                    "created_at": entry.get("created_at"),
+                    # Лабораторный бланк (если registrar его отдал)
+                    "latest_lab_report": latest_lab_report,
+                    "lab_report_status": (
+                        latest_lab_report.get("status") if latest_lab_report else None
+                    ),
+                    "report_status_source": "lab-report" if latest_lab_report else None,
+                    "report_instance_id": (
+                        latest_lab_report.get("id") if latest_lab_report else None
+                    ),
+                    "report_template_name": (
+                        latest_lab_report.get("template_name", "")
+                        if latest_lab_report
+                        else ""
+                    ),
+                    "flagged_findings_count": (
+                        latest_lab_report.get("flagged_findings_count", 0)
+                        if latest_lab_report
+                        else 0
+                    ),
+                    "critical_findings_count": (
+                        latest_lab_report.get("critical_findings_count", 0)
+                        if latest_lab_report
+                        else 0
+                    ),
+                    "max_flag_severity": (
+                        latest_lab_report.get("max_flag_severity")
+                        if latest_lab_report
+                        else None
+                    ),
+                }
+            )
 
     return {
         "entries": flat_entries,
@@ -361,9 +404,10 @@ target_date: str | None = Query(default=None, description="Дата (YYYY-MM-DD)
 
 
 @router.get("/catalog/units", response_model=list[LabCatalogUnitOut])
-def list_lab_catalog_units(    limit: int = Query(default=100, ge=1, le=500, description="Количество записей"),
+def list_lab_catalog_units(
+    limit: int = Query(default=100, ge=1, le=500, description="Количество записей"),
     offset: int = Query(default=0, ge=0, description="Смещение"),
-db: Session = Depends(get_db),
+    db: Session = Depends(get_db),
     user=Depends(require_roles("Admin", "Lab", "Doctor")),
 ):
     service = LabReportingService(db)
@@ -371,9 +415,10 @@ db: Session = Depends(get_db),
 
 
 @router.get("/catalog/analytes", response_model=list[LabCatalogAnalyteOut])
-def list_lab_catalog_analytes(    limit: int = Query(default=100, ge=1, le=500, description="Количество записей"),
+def list_lab_catalog_analytes(
+    limit: int = Query(default=100, ge=1, le=500, description="Количество записей"),
     offset: int = Query(default=0, ge=0, description="Смещение"),
-category: str | None = Query(default=None, max_length=64),
+    category: str | None = Query(default=None, max_length=64),
     db: Session = Depends(get_db),
     user=Depends(require_roles("Admin", "Lab", "Doctor")),
 ):
@@ -385,9 +430,10 @@ category: str | None = Query(default=None, max_length=64),
     "/catalog/reference-ranges",
     response_model=list[LabCatalogReferenceRangeOut],
 )
-def list_lab_catalog_reference_ranges(    limit: int = Query(default=100, ge=1, le=500, description="Количество записей"),
+def list_lab_catalog_reference_ranges(
+    limit: int = Query(default=100, ge=1, le=500, description="Количество записей"),
     offset: int = Query(default=0, ge=0, description="Смещение"),
-analyte_code: str | None = Query(default=None, max_length=64),
+    analyte_code: str | None = Query(default=None, max_length=64),
     db: Session = Depends(get_db),
     user=Depends(require_roles("Admin", "Lab", "Doctor")),
 ):
@@ -396,10 +442,11 @@ analyte_code: str | None = Query(default=None, max_length=64),
 
 
 @router.get("/templates", response_model=list[LabReportTemplateSummaryOut])
-def list_lab_templates(    limit: int = Query(default=100, ge=1, le=500, description="Количество записей"),
+def list_lab_templates(
+    limit: int = Query(default=100, ge=1, le=500, description="Количество записей"),
     offset: int = Query(default=0, ge=0, description="Смещение"),
-db: Session = Depends(get_db),
-    user=Depends(require_roles("Admin", "Lab", "Doctor")),
+    db: Session = Depends(get_db),
+    user=Depends(require_lab_workspace_staff),
 ):
     service = LabReportingService(db)
     return [_template_summary_out(template) for template in service.list_templates()]
@@ -463,7 +510,9 @@ def get_lab_template(
         _handle_domain_error(exc)
 
 
-@router.post("/templates/{template_id}/versions", response_model=LabReportTemplateVersionOut)
+@router.post(
+    "/templates/{template_id}/versions", response_model=LabReportTemplateVersionOut
+)
 def create_lab_template_version(
     template_id: int,
     payload: LabReportTemplateVersionCreate,
@@ -472,13 +521,17 @@ def create_lab_template_version(
 ):
     service = LabReportingService(db)
     try:
-        version = service.create_template_version(template_id, payload.source_version_id)
+        version = service.create_template_version(
+            template_id, payload.source_version_id
+        )
         return _version_out(service, version)
     except LabReportingDomainError as exc:
         _handle_domain_error(exc)
 
 
-@router.get("/template-versions/{version_id}", response_model=LabReportTemplateVersionOut)
+@router.get(
+    "/template-versions/{version_id}", response_model=LabReportTemplateVersionOut
+)
 def get_lab_template_version(
     version_id: int,
     db: Session = Depends(get_db),
@@ -494,7 +547,9 @@ def get_lab_template_version(
         _handle_domain_error(exc)
 
 
-@router.put("/template-versions/{version_id}", response_model=LabReportTemplateVersionOut)
+@router.put(
+    "/template-versions/{version_id}", response_model=LabReportTemplateVersionOut
+)
 def update_lab_template_version(
     version_id: int,
     payload: LabReportTemplateVersionPayload,
@@ -509,7 +564,10 @@ def update_lab_template_version(
         _handle_domain_error(exc)
 
 
-@router.post("/template-versions/{version_id}/publish", response_model=LabReportTemplateVersionOut)
+@router.post(
+    "/template-versions/{version_id}/publish",
+    response_model=LabReportTemplateVersionOut,
+)
 def publish_lab_template_version(
     version_id: int,
     db: Session = Depends(get_db),
@@ -522,7 +580,10 @@ def publish_lab_template_version(
         _handle_domain_error(exc)
 
 
-@router.post("/template-versions/{version_id}/archive", response_model=LabReportTemplateVersionOut)
+@router.post(
+    "/template-versions/{version_id}/archive",
+    response_model=LabReportTemplateVersionOut,
+)
 def archive_lab_template_version(
     version_id: int,
     db: Session = Depends(get_db),
@@ -556,13 +617,11 @@ def list_lab_report_instances(
     limit: int = Query(default=100, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
-    user=Depends(require_roles("Admin", "Lab", "Doctor")),
+    user=Depends(require_lab_workspace_staff),
 ):
     service = LabReportingService(db)
     scoped_visit_ids = visit_ids
-    if getattr(user, "role", None) == "Doctor" and not getattr(
-        user, "is_superuser", False
-    ):
+    if is_doctor_role_spelling(user.role) and not getattr(user, "is_superuser", False):
         scoped_visit_ids = _doctor_allowed_visit_ids(
             db,
             user,
@@ -599,6 +658,64 @@ def create_lab_report_instance(
         _handle_domain_error(exc)
 
 
+def can_replay_lab_report_creation(
+    db: Session,
+    *,
+    record_id: int,
+    response_body: bytes,
+    actor: User,
+    request: Request,
+) -> bool:
+    if not actor.is_superuser and normalize_role_value(actor.role) not in {
+        "admin",
+        "lab",
+    }:
+        return False
+
+    service = LabReportingService(db)
+    instance = service.repository.get_instance(record_id)
+    if (
+        instance is None
+        or db.query(Patient.id)
+        .filter(
+            Patient.id == instance.patient_id,
+            Patient.is_deleted.is_(False),
+        )
+        .first()
+        is None
+    ):
+        return False
+    if (
+        instance.visit_id is not None
+        and db.query(Visit.id)
+        .filter(
+            Visit.id == instance.visit_id,
+            Visit.patient_id == instance.patient_id,
+        )
+        .first()
+        is None
+    ):
+        return False
+
+    current_body = (
+        _instance_out(service, instance).model_dump_json(by_alias=True).encode()
+    )
+    if current_body != response_body:
+        return False
+
+    log_patient_access(
+        db,
+        actor_user=actor,
+        subject_patient_id=instance.patient_id,
+        resource_type="lab_report",
+        resource_id=str(instance.id),
+        action="view",
+        request=request,
+        extra_data={"operation": "lab_report_create_replay"},
+    )
+    return True
+
+
 @router.get("/report-instances/{instance_id}", response_model=LabReportInstanceOut)
 def get_lab_report_instance(
     instance_id: int,
@@ -625,14 +742,22 @@ def update_lab_report_instance(
 ):
     service = LabReportingService(db)
     try:
-        return _instance_out(service, service.update_instance(
-            instance_id, payload.model_dump(), expected_updated_at=expected_updated_at
-        ))
+        return _instance_out(
+            service,
+            service.update_instance(
+                instance_id,
+                payload.model_dump(),
+                expected_updated_at=expected_updated_at,
+            ),
+        )
     except LabReportingDomainError as exc:
         _handle_domain_error(exc)
 
 
-@router.post("/report-instances/{instance_id}/bulk-values", response_model=LabReportBulkSaveResponse)
+@router.post(
+    "/report-instances/{instance_id}/bulk-values",
+    response_model=LabReportBulkSaveResponse,
+)
 def bulk_save_lab_report_values(
     instance_id: int,
     payload: list[LabReportValueIn],
@@ -662,7 +787,9 @@ def bulk_save_lab_report_values(
 # stopped calling this endpoint. The implementation was dead code.
 
 
-@router.post("/report-instances/{instance_id}/finalize", response_model=LabReportInstanceOut)
+@router.post(
+    "/report-instances/{instance_id}/finalize", response_model=LabReportInstanceOut
+)
 def finalize_lab_report(
     instance_id: int,
     db: Session = Depends(get_db),
@@ -675,7 +802,9 @@ def finalize_lab_report(
         _handle_domain_error(exc)
 
 
-@router.post("/report-instances/{instance_id}/revise", response_model=LabReportInstanceOut)
+@router.post(
+    "/report-instances/{instance_id}/revise", response_model=LabReportInstanceOut
+)
 def revise_lab_report(
     instance_id: int,
     db: Session = Depends(get_db),
@@ -688,7 +817,9 @@ def revise_lab_report(
         _handle_domain_error(exc)
 
 
-@router.post("/report-instances/{instance_id}/mark-printed", response_model=LabReportInstanceOut)
+@router.post(
+    "/report-instances/{instance_id}/mark-printed", response_model=LabReportInstanceOut
+)
 def mark_lab_report_printed(
     instance_id: int,
     db: Session = Depends(get_db),
@@ -705,14 +836,16 @@ def mark_lab_report_printed(
 def download_lab_report_pdf(
     instance_id: int,
     db: Session = Depends(get_db),
-    user=Depends(require_roles("Admin", "Lab", "Doctor")),
+    user=Depends(require_lab_workspace_staff),
 ):
     service = LabReportingService(db)
     try:
         instance = service.get_instance(instance_id)
         _ensure_doctor_can_read_lab_instance(db, instance, user)
         if instance.status not in {"FINALIZED", "PRINTED"}:
-            raise LabReportingDomainError(409, "Only finalized reports can be exported to PDF")
+            raise LabReportingDomainError(
+                409, "Only finalized reports can be exported to PDF"
+            )
         materialized_sections = service.materialize_instance(instance)
         critical_findings = service.summarize_critical_findings(materialized_sections)
         pdf_bytes = lab_report_pdf_service.render_report(
@@ -863,6 +996,7 @@ from pydantic import BaseModel as PydBaseModel
 
 class LabOrderCreate(PydBaseModel):
     """Doctor-initiated lab order request."""
+
     template_id: int
     patient_id: int
     visit_id: int | None = None
@@ -871,6 +1005,7 @@ class LabOrderCreate(PydBaseModel):
 
 class LabOrderResponse(PydBaseModel):
     """Response after creating a lab order."""
+
     instance_id: int
     template_name: str
     patient_id: int
@@ -883,7 +1018,7 @@ class LabOrderResponse(PydBaseModel):
 def create_lab_order(
     payload: LabOrderCreate,
     db: Session = Depends(get_db),
-    user=Depends(require_roles("Admin", "Doctor", "Lab")),
+    user=Depends(require_lab_workspace_staff),
 ):
     """
     Create a lab order from a doctor panel.
@@ -898,13 +1033,33 @@ def create_lab_order(
         if not template:
             raise HTTPException(status_code=404, detail="Шаблон не найден")
 
-        if user.role not in ("Admin", "Lab") and payload.visit_id:
-            visit = db.query(Visit).filter(Visit.id == payload.visit_id).first()
+        if is_doctor_role_spelling(user.role):
+            if payload.visit_id is None:
+                raise HTTPException(
+                    status_code=422, detail="Для назначения анализа требуется визит"
+                )
+            doctor = (
+                db.query(Doctor)
+                .filter(Doctor.user_id == user.id, Doctor.active.is_(True))
+                .first()
+            )
+            if not doctor:
+                raise HTTPException(
+                    status_code=403, detail="Нет доступа к этому визиту"
+                )
+            visit = (
+                db.query(Visit)
+                .filter(Visit.id == payload.visit_id)
+                .populate_existing()
+                .with_for_update(of=Visit)
+                .one_or_none()
+            )
             if not visit:
                 raise HTTPException(status_code=404, detail="Визит не найден")
-            doctor = db.query(Doctor).filter(Doctor.user_id == user.id).first()
-            if doctor and visit.doctor_id != doctor.id:
-                raise HTTPException(status_code=403, detail="Нет доступа к этому визиту")
+            if visit.doctor_id != doctor.id:
+                raise HTTPException(
+                    status_code=403, detail="Нет доступа к этому визиту"
+                )
 
         # LabReportTemplate has no stored published_version_id attribute;
         # resolve it from versions exactly like _template_summary_out does.

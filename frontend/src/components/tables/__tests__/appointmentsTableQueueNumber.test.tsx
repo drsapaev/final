@@ -6,9 +6,11 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { cleanup, render, renderHook, screen } from '@testing-library/react';
 import type { Appointment } from '../../../types/domain/clinic';
 import type { AppointmentRow } from '../appointmentsTableContracts';
-import { useAppointmentsTableRenderers } from '../appointmentsTableColumns';
+import { buildAppointmentsTableColumns, useAppointmentsTableRenderers } from '../appointmentsTableColumns';
 import { getLocalDateString } from '../../../utils/dateUtils';
 import { generateCSV } from '../../../pages/registrar/registrarCsv';
+import { adaptQueueEntry } from '../../../pages/registrar/registrarQueueAdapter';
+import { computeRegistrarWorklistRows } from '../../../pages/registrar/registrarWorklistRows';
 
 afterEach(() => cleanup());
 
@@ -258,4 +260,47 @@ it('exports issued numbers from all departments, even when different queues both
   ] }], { includeQueueNumber: true }).split('\n');
   expect(header).toContain('№ талона');
   expect(row).toMatch(/^"1","ЭКГ: 1; Лаборатория: 1",/);
+});
+
+
+describe('registrar online intake direction', () => {
+  it.each([null, 'cardiology'])('uses the display hint in tab %s without assigning it', (activeTab) => {
+    const row = adaptQueueEntry({
+      id: 501,
+      patient_name: 'SYNTHETIC-QR',
+      queue_entry_id: 501,
+      number: 1,
+      queue_position: 1,
+      queue_cabinet: '6',
+      online_direction_code: 'K01',
+      source: 'online',
+      services: [],
+      service_codes: [],
+      service_details: [],
+    }, { queue_tag: 'cardiology' }, {}, getLocalDateString(), 'unknown');
+    expect(row?.services).toEqual([]);
+    expect(row?.service_codes).toEqual([]);
+    expect(row?.service_details).toEqual([]);
+    const [visible] = computeRegistrarWorklistRows({
+      appointments: [row as unknown as Appointment],
+      activeTab,
+      statusFilter: null,
+      searchQuery: '',
+      queueProfiles: [],
+      services: {},
+      fallbackPatientLabel: 'unknown',
+    }) as unknown as AppointmentRow[];
+    const { result } = renderHook(() => useAppointmentsTableRenderers({
+      t, services: {}, data: [visible], preferCanonicalQueueNumber: true,
+    }));
+    const column = buildAppointmentsTableColumns({
+      t, isDoctorView: false, showCheckboxes: false, selectedRows: new Set(),
+      paginatedData: [visible], handleRowSelect: () => {}, handleSelectAll: () => {},
+      ...result.current, formatPhoneNumber: value => value, getDisplayAmount: () => 0,
+    }).find(item => item.key === 'services');
+    const cell = column?.render;
+    expect(cell).toBeDefined();
+    render(<div>{cell?.(null, visible, 0)}</div>);
+    expect(screen.getByText('K01')).toBeTruthy();
+  });
 });

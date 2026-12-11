@@ -49,6 +49,7 @@ import {
   normalizeNumericId,
   SPECIALTY_KEYS,
 } from '../utils/doctorPanelShared';
+import { mergeCompletedDoctorQueueEntries } from '../utils/doctorQueueAppointments';
 import { useVisitLifecycle } from '../hooks/useVisitLifecycle';
 import { subscribe as subscribeAuth } from '../stores/auth';
 import { useDermaQueueVisit } from './useDermaQueueVisit';
@@ -362,8 +363,11 @@ const DermatologistPanelUnified = () => {
   }, []);
 
   // Deferred #2: keyboard shortcuts for tab switching, refresh, clear selection.
+  // DERMAHOTKEY-FE-002: useDoctorPanelState is declared below this hook, so
+  // the hotkey handler reads the latest URL-syncing callback through a ref.
+  const hotkeyTabChangeRef = useRef<(tab: string) => void>(() => {});
   useDermaHotkeys({
-    handleTabChange: (tab: string) => {},
+    handleTabChange: (tab: string) => hotkeyTabChangeRef.current(tab),
     refreshData: () => loadDermatologyAppointments(true),
     clearSelection: () => {
       if (hasPendingOperations) {
@@ -421,6 +425,9 @@ const DermatologistPanelUnified = () => {
     selectedPatient: DermatologyPatient | null;
     setSelectedPatient: (patient: DermatologyPatient | null) => void;
   };
+  useEffect(() => {
+    hotkeyTabChangeRef.current = handleTabChange;
+  }, [handleTabChange]);
   const [visitData, setVisitData] = useState({
     complaint: '',
     diagnosis: '',
@@ -585,7 +592,10 @@ const DermatologistPanelUnified = () => {
         // Используем комбинированный подход: получаем данные из queues для услуг и из БД для payment_status
         // PR-47: removed unused `today` variable
         // 1. Получаем очереди для информации об услугах
-        const queuesResponse = (await api.get('/registrar/queues/today')) as AxiosResponse<Record<string, unknown>>;
+        const [queuesResponse, doctorQueueResponse] = await Promise.all([
+          api.get('/registrar/queues/today') as Promise<AxiosResponse<Record<string, unknown>>>,
+          api.get('/doctor/dermatology/queue/today').catch(() => null),
+        ]);
 
         // Self-review (audit 3892 wave 2): stale continuation guard — the
         // principal changed while this response was in flight; do not let
@@ -654,9 +664,14 @@ const DermatologistPanelUnified = () => {
         const appointmentsData = allAppointments.filter((apt: DermatologyAppointment) =>
         apt.specialty === 'derma' || apt.specialty === 'dermatology'
         );
+        const appointmentsWithCompletedQueueEntries = mergeCompletedDoctorQueueEntries(
+          appointmentsData,
+          doctorQueueResponse?.data,
+          'dermatology',
+        );
 
         // Добавляем информацию о всех услугах пациента
-        const enrichedAppointmentsData = appointmentsData.map((apt: DermatologyAppointment) => {
+        const enrichedAppointmentsData = appointmentsWithCompletedQueueEntries.map((apt: DermatologyAppointment) => {
           const allPatientServices = getAllPatientServicesCb(apt.patient_id, allAppointments);
           return {
             ...apt,
@@ -871,7 +886,10 @@ const DermatologistPanelUnified = () => {
     null
   ), [currentAppointment?.patient_id, selectedPatient]);
 
-  const patientHistory = useDermatologyPatientHistory(getSelectedPatientId());
+  const historyPatientId = getSelectedPatientId();
+  const historyPatientIdRef = useRef(historyPatientId);
+  historyPatientIdRef.current = historyPatientId;
+  const patientHistory = useDermatologyPatientHistory(historyPatientId);
   const {
     appointments: patientAppointmentsHistory,
     skinExaminations,
@@ -1733,15 +1751,11 @@ const DermatologistPanelUnified = () => {
                   patientId={(currentAppointment?.patient_id ?? undefined) as string | number | null | undefined}
                   specialty="dermatology"
                   onPersisted={async () => {
-                    // DERMAHIST-FE-003: a persisted EMR must also refresh the
-                    // same-patient history — returning to Patients/History
-                    // without re-selecting the patient must show the new
-                    // examination/procedure, not the stale snapshot. The
-                    // hook's request-generation guard makes the refetch safe;
-                    // EMRContainerV2 fires onPersisted only on successful
-                    // writes, so a failed save retains the prior snapshot.
+                    const savedPatientId = String(currentAppointment.patient_id ?? '');
                     await refreshCanonicalStatus(currentVisitContext, true);
-                    patientHistory.reload();
+                    if (savedPatientId && savedPatientId === String(historyPatientIdRef.current ?? '')) {
+                      patientHistory.reload();
+                    }
                   }} />
 
                 </div>
