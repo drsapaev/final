@@ -5,6 +5,7 @@ Split from doctor_integration.py (1900 LOC god file → modular).
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from functools import partial
 
 from anyio import from_thread
@@ -29,9 +30,11 @@ from app.api.v1.endpoints.doctor_integration._helpers import (  # noqa: F401
     _visit_filter_doctor_id,
     router,
 )
+from app.core.roles import is_doctor_role_spelling
 from app.crud.queue_call_order import waiting_call_order
 from app.crud.visit_appointment_pairing import (
     AmbiguousAppointmentPairingError,
+    lock_paired_appointment,
     move_paired_appointment_to_day,
 )
 from app.models.enums import (
@@ -73,6 +76,58 @@ def _stage_locked_appointment_completion(appointment) -> None:
     if not can_transition_status(current, AppointmentStatus.COMPLETED):
         raise HTTPException(status_code=409, detail="Завершение записи недоступно")
     appointment.status = AppointmentStatus.COMPLETED.value
+
+
+_LEGACY_VISIT_NOTE_FIELDS: tuple[tuple[str, str], ...] = (
+    ("diagnosis", "\u0414\u0438\u0430\u0433\u043d\u043e\u0437"),
+    ("treatment", "\u041b\u0435\u0447\u0435\u043d\u0438\u0435"),
+    (
+        "recommendations",
+        "\u0420\u0435\u043a\u043e\u043c\u0435\u043d\u0434\u0430\u0446\u0438\u0438",
+    ),
+    (
+        "next_visit",
+        "\u0421\u043b\u0435\u0434\u0443\u044e\u0449\u0438\u0439 \u0432\u0438\u0437\u0438\u0442",
+    ),
+)
+
+
+def _apply_legacy_visit_medical_data(
+    visit: Visit, visit_data: dict[str, Any] | None
+) -> None:
+    """Attach the legacy completion payload to ``visit.notes`` atomically.
+
+    DOCCOMP-BE-001: ``crud_visit.complete_visit()`` was removed in
+    431cf2382, but this endpoint still called it AFTER committing the
+    clinical transition. A non-empty payload therefore raised
+    ``AttributeError`` with the status already durable (and the queue
+    branch swallowed the error while returning success).
+
+    Apply the payload BEFORE the single completion commit and reject a
+    payload that cannot fit the notes column, so a legacy client either
+    gets the same durable note content as before or a 422 with no partial
+    state. Unknown keys (routing-only ``patient_id``, arbitrary ``notes``)
+    are ignored exactly like the removed CRUD helper.
+    """
+    if not visit_data:
+        return
+
+    notes = visit.notes or ""
+    for key, label in _LEGACY_VISIT_NOTE_FIELDS:
+        if key in visit_data:
+            notes += f"\n{label}: {visit_data[key]}"
+    notes += f"\nПрием завершен в {datetime.now().strftime('%H:%M')}"
+
+    max_length = Visit.__table__.c.notes.type.length
+    if max_length is not None and len(notes) > max_length:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=(
+                "visit_data is too large for the legacy visit notes field; "
+                "save the clinical record through the EMR endpoint and retry"
+            ),
+        )
+    visit.notes = notes
 
 
 @router.get(
@@ -149,10 +204,31 @@ def get_doctor_queue_today(
 
         today = clinic_today(db)
 
+        # DOCGENERAL-BE-001: DailyQueue.specialist_id is doctors.id. The
+        # legacy general-queue rows created before a Doctor profile existed
+        # carry the caller's User.id, but that fallback is only safe for a
+        # clinician whose User.id is not occupied by an unrelated Doctor row.
+        # Staff roles (Admin/Registrar/Cashier/Lab) fail closed instead of
+        # exposing another doctor's worklist through an id collision.
+        legacy_general_owner_id: int | None = None
+        if normalized_specialty == "general" and not doctor:
+            doctor_id_collision = (
+                db.query(Doctor.id).filter(Doctor.id == current_user.id).first()
+            )
+            if (
+                is_doctor_role_spelling(current_user.role)
+                and doctor_id_collision is None
+            ):
+                legacy_general_owner_id = current_user.id
+
         candidate_specialist_ids = (
             {doctor.id}
             if doctor
-            else ({current_user.id} if normalized_specialty == "general" else set())
+            else (
+                {legacy_general_owner_id}
+                if legacy_general_owner_id is not None
+                else set()
+            )
         )
 
         daily_queue_query = db.query(DailyQueue).filter(
@@ -256,7 +332,9 @@ def get_doctor_queue_today(
                 ]
                 action_flags["can_complete"] = False
             if entry.queue_id not in callable_queue_ids:
-                available_actions = [action for action in available_actions if action != "call"]
+                available_actions = [
+                    action for action in available_actions if action != "call"
+                ]
                 action_flags["can_call"] = False
 
             patient_data = None
@@ -373,7 +451,16 @@ def _clinic_now(db: Session) -> datetime:
     return datetime.now(ZoneInfo(tz_name))
 
 
-def _resolve_entry_visit(db: Session, queue_entry, doctor, department: str):
+@dataclass(frozen=True)
+class _QueueVisitResolution:
+    visit: Visit
+    original_date: date | None
+    moved_appointment: Appointment | None = None
+
+
+def _resolve_entry_visit(
+    db: Session, queue_entry, doctor, department: str
+) -> _QueueVisitResolution:
     """Визит командной поверхности доктора привязан к САМОЙ записи очереди.
 
     visit_id-first: подтверждённый визит записи (OnlineQueueEntry.visit_id)
@@ -420,7 +507,7 @@ def _resolve_entry_visit(db: Session, queue_entry, doctor, department: str):
             # резолвит свежий визит дня очереди ниже.
             queue_day = getattr(queue_entry.queue, "day", None)
             if queue_day is None or visit.visit_date == queue_day:
-                return visit
+                return _QueueVisitResolution(visit, visit.visit_date)
             shared = (
                 db.query(OnlineQueueEntry.id)
                 .join(DailyQueue, OnlineQueueEntry.queue_id == DailyQueue.id)
@@ -443,14 +530,8 @@ def _resolve_entry_visit(db: Session, queue_entry, doctor, department: str):
                 is not None
             )
             if not shared:
-                # Codex round-43 P2: парный appointment следует за
-                # перештампованным визитом — completion ищет аппойнтмент
-                # по НОВОЙ visit_date, а канонический паринг бьёт по
-                # patient/date/time/doctor: визит, переехавший без
-                # своего аппойнтмента, оставляет его запланированным на
-                # старом дне (и канонический резолв может родить под
-                # него второй визит). Паринг — тот же, что у
-                # CanonicalVisitRepository (время — оба написания).
+                # Переносим парный appointment с исходного дня под lock.
+                # Completion использует ту же строку после смены даты.
                 # Corrective follow-up (вердикт владельца по смерженному
                 # рантайму, P1): паринг сужается департаментом визита,
                 # берётся под lock, переносится РОВНО ОДНА строка, при
@@ -458,8 +539,11 @@ def _resolve_entry_visit(db: Session, queue_entry, doctor, department: str):
                 # UPDATE сдвигал ОБА doctorless-аппойнтмента пациента
                 # того же дня (лабораторию вместе с процедурным
                 # переносом).
+                original_date = visit.visit_date
                 try:
-                    move_paired_appointment_to_day(db, visit=visit, new_day=queue_day)
+                    moved_appointment = move_paired_appointment_to_day(
+                        db, visit=visit, new_day=queue_day
+                    )
                 except AmbiguousAppointmentPairingError as exc:
                     raise HTTPException(
                         status_code=status.HTTP_409_CONFLICT,
@@ -470,7 +554,7 @@ def _resolve_entry_visit(db: Session, queue_entry, doctor, department: str):
                         ),
                     ) from exc
                 visit.visit_date = queue_day
-                return visit
+                return _QueueVisitResolution(visit, original_date, moved_appointment)
             # shared by live same-day tickets: fall through to the
             # branch-specific resolution below (fresh visit + relink)
 
@@ -493,6 +577,7 @@ def _resolve_entry_visit(db: Session, queue_entry, doctor, department: str):
             )
             .first()
         )
+        original_date = visit.visit_date if visit is not None else None
         if visit is None:
             # Owner round-3 P2 (PR #3367): commit=False — the visit
             # INSERT joins the CALLER's transaction. Both callers of
@@ -548,6 +633,7 @@ def _resolve_entry_visit(db: Session, queue_entry, doctor, department: str):
             )
             .first()
         )
+        original_date = visit.visit_date if visit is not None else None
         if visit is None:
             # Owner round-3 P2 (PR #3367): commit=False here too — the
             # doctor-branch creation is the same mid-composition INSERT
@@ -567,7 +653,7 @@ def _resolve_entry_visit(db: Session, queue_entry, doctor, department: str):
 
     if queue_entry.visit_id != visit.id:
         queue_entry.visit_id = visit.id
-    return visit
+    return _QueueVisitResolution(visit, original_date)
 
 
 @router.post("/doctor/queue/{entry_id}/call", response_model=dict[str, Any])
@@ -727,7 +813,9 @@ def call_patient(
             # Reuse the persisted representation used by the board payload.
             # Legacy database columns may return timezone-naive UTC values.
             called_at_iso = (
-                queue_entry.called_at.isoformat() if queue_entry.called_at else called_at_iso
+                queue_entry.called_at.isoformat()
+                if queue_entry.called_at
+                else called_at_iso
             )
             updated_at_iso = (
                 queue_entry.updated_at.isoformat() if queue_entry.updated_at else None
@@ -752,7 +840,9 @@ def call_patient(
             )
             statuses = from_thread.run(
                 partial(
-                    manager.broadcast_patient_call_data, call_message, board_ids=board_ids
+                    manager.broadcast_patient_call_data,
+                    call_message,
+                    board_ids=board_ids,
                 )
             )
             target_outcomes = {statuses.get(board) for board in board_ids}
@@ -907,7 +997,7 @@ def start_patient_visit(
             queue_entry,
             doctor,
             getattr(daily_queue, "queue_tag", None) or "general",
-        )
+        ).visit
 
         # BUG 3 fix (Codex P1): transition visit open→in_progress when starting
         # the visit. Without this, visit stays in "open" and complete_visit()
@@ -1060,19 +1150,18 @@ def complete_patient_visit(
             visit = VisitLifecycleService(db).complete_visit(
                 visit_id=visit.id,
                 current_user=current_user,
+                commit=False,
             )
+            # DOCCOMP-BE-001: attach the legacy payload inside the same
+            # transaction as the status transition. A payload that cannot
+            # be persisted aborts before anything becomes durable.
+            try:
+                _apply_legacy_visit_medical_data(visit, visit_data)
+            except HTTPException:
+                db.rollback()
+                raise
             visit.updated_at = datetime.now(UTC)
             db.commit()
-
-            # Завершаем визит с медицинскими данными
-            # NOTE: crud_visit.complete_visit() (site #13, legacy CRUD)
-            # sets visit.status = "closed" directly — this is a valid
-            # completed → closed transition but bypasses the service.
-            # Tracked as LEGACY-DEPRECATED in Gate A/B/C audit.
-            if visit_data:
-                crud_visit.complete_visit(
-                    db=db, visit_id=visit.id, medical_data=visit_data
-                )
 
             return {
                 "success": True,
@@ -1222,9 +1311,9 @@ def complete_patient_visit(
             department_hint = resource_department or (
                 getattr(daily_queue, "queue_tag", None) or "general"
             )
-            resolved_visit = _resolve_entry_visit(
-                db, queue_entry, doctor, department_hint
-            )
+            was_linked = queue_entry.visit_id is not None
+            resolution = _resolve_entry_visit(db, queue_entry, doctor, department_hint)
+            resolved_visit = resolution.visit
 
             completion_specialty = (
                 doctor.specialty if doctor else getattr(daily_queue, "queue_tag", None)
@@ -1266,23 +1355,33 @@ def complete_patient_visit(
             )
             resolved_visit.updated_at = changed_at
 
-            # The pairing path above may have staged an appointment date move.
-            # Flush it before refreshing under the lock, so populate_existing
-            # cannot silently discard the staged move. Nothing is committed yet.
+            # The resolver may have staged a move of the existing pair.
             db.flush()
-            appointment = (
-                db.query(Appointment)
-                .filter(
-                    Appointment.patient_id == queue_entry.patient_id,
-                    Appointment.appointment_date
-                    == (resolved_visit.visit_date or date.today()),
-                    Appointment.doctor_id == resolved_visit.doctor_id,
+            appointment = resolution.moved_appointment
+            if was_linked and resolution.original_date is None:
+                logger.warning(
+                    "complete_patient_visit: entry %d visit %d has no original appointment date; appointment sync skipped",
+                    queue_entry.id,
+                    resolved_visit.id,
                 )
-                .with_for_update(of=Appointment)
-                .populate_existing()
-                .first()
-            )
+            elif (
+                resolution.original_date is not None
+                and resolution.original_date == resolved_visit.visit_date
+            ):
+                try:
+                    appointment = lock_paired_appointment(
+                        db,
+                        visit=resolved_visit,
+                        include_terminal=True,
+                    )
+                except AmbiguousAppointmentPairingError as exc:
+                    db.rollback()
+                    raise HTTPException(
+                        status_code=409,
+                        detail="Не удалось однозначно определить запись для визита",
+                    ) from exc
             if appointment is not None:
+                db.refresh(appointment)
                 try:
                     _stage_locked_appointment_completion(appointment)
                 except HTTPException:
@@ -1307,6 +1406,15 @@ def complete_patient_visit(
                 ):
                     appointment.payment_processed_at = payment.paid_at or changed_at
 
+            # DOCCOMP-BE-001: the medical payload belongs to the atomic
+            # completion unit, not the swallowed post-commit tail below.
+            # A payload that cannot be persisted aborts the whole unit.
+            try:
+                _apply_legacy_visit_medical_data(resolved_visit, visit_data)
+            except HTTPException:
+                db.rollback()
+                raise
+
             # Stage the queue transition only after the EMR check
             # and visit lifecycle validation have both succeeded.
             queue_entry.status = "served"
@@ -1323,8 +1431,8 @@ def complete_patient_visit(
             try:
                 # QD-2C (Codex round-34 P2) + Codex round-43 P2: департамент,
                 # сам визит и lifecycle РАЗРЕШЕНЫ ДО served-коммита выше (см.
-                # комментарий у resolved_visit): здесь остаётся только
-                # платёжная/медицинская запись и статус appointment.
+                # комментарий у resolved_visit): здесь остаются только
+                # платёжные маркеры и статус appointment.
                 visit = resolved_visit
                 visit.updated_at = changed_at
 
@@ -1355,12 +1463,6 @@ def complete_patient_visit(
                         visit.payment_processed_at = payment.paid_at or datetime.now(
                             UTC
                         )
-                if visit_data:
-                    # Сохраняем медицинские данные, если переданы
-                    crud_visit.complete_visit(
-                        db=db, visit_id=visit.id, medical_data=visit_data
-                    )
-
                 # ✅ Коммитим все изменения (Visit и Appointment)
                 db.commit()
                 db.refresh(visit)
