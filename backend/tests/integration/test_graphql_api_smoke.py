@@ -71,3 +71,34 @@ def test_graphql_ide_is_served_only_in_development(development, expected_status)
     if development:
         assert "text/html" in response.headers["content-type"]
         assert "graphiql" in response.text.lower()
+
+
+@pytest.mark.parametrize(
+    ("role", "is_active", "is_superuser"),
+    [
+        pytest.param(Roles.ADMIN, False, False, id="inactive-admin"),
+        pytest.param(Roles.ADMIN, False, True, id="inactive-superuser"),
+        pytest.param(Roles.DOCTOR, True, False, id="active-non-admin"),
+    ],
+)
+def test_graphql_http_rejects_disallowed_synthetic_user(
+    role, is_active, is_superuser, monkeypatch
+):
+    app = _app_with_graphql(_build_graphql_router(development=False))
+    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(
+        id=1,
+        role=role,
+        is_active=is_active,
+        is_superuser=is_superuser,
+    )
+    app.dependency_overrides[get_db] = lambda: SimpleNamespace(commit=lambda: None)
+    # Keep the real route guard; replace only external audit persistence.
+    monkeypatch.setattr("app.core.audit.log_audit_event", lambda **_: None)
+    monkeypatch.setattr("app.core.audit.log_critical_change", lambda **_: None)
+
+    response = TestClient(app).post(
+        "/api/graphql",
+        json={"query": "{ __typename }"},
+    )
+
+    assert response.status_code == 403
