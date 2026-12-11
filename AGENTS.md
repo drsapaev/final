@@ -118,17 +118,16 @@ For local Python use `scripts/run_python.ps1`; for backend pytest use `scripts/r
 
 ## Codex PR review and merge
 
-For authorized PRs in `drsapaev/final`, Codex agents carry out review, formal approval, and squash merge
-without a human reviewer or separate routine confirmation. Follow the [cyclic workflow](docs/runbooks/AGENT_CYCLIC_WORKFLOW.md#codex-review-and-merge).
+For authorized PRs in `drsapaev/final`, a Codex agent performs the technical review without waiting for a second or independent Approve. Follow the [cyclic workflow](docs/runbooks/AGENT_CYCLIC_WORKFLOW.md#codex-review-and-merge).
 
-1. A Codex agent reviews the current PR head against the task scope, diff, and validation evidence.
-   Resolve blocking findings and record the review verdict and full commit SHA.
-2. Use authorized owner access to dispatch the [Codex PR App workflow](.github/workflows/codex-pr-app.yml)
-   from `main` with `operation=approve`, the PR number, the reviewed SHA, and the review summary.
-   Confirm the formal GitHub **Approve** is recorded as `APPROVED` from `drsapaev-final-codex-pr[bot]` on that SHA.
-3. Confirm that the reviewed SHA is still the PR head and all required CI, gate, and applicable smoke checks
-   have passed. Dispatch `operation=merge` through the same workflow for that SHA and verify that the App bot
-   performed the squash merge. If the PR head changes, repeat review, validation, and approval for the new SHA.
+1. Review the current PR head against the task scope, diff, and validation evidence.
+   Resolve blocking findings and record the verdict and full reviewed commit SHA.
+2. Confirm that SHA is still the PR head and that required CI, gate and applicable smoke checks passed.
+   Use authorized owner access to dispatch the [Codex PR App workflow](.github/workflows/codex-pr-app.yml)
+   from `main` with `operation=merge`, the PR number, reviewed SHA and technical review summary.
+   Verify that the App bot performed the protected squash merge.
+3. An optional formal `operation=approve` is not a merge prerequisite. Do not override a blocking
+   review or separate release admission. If the head changes, repeat review and validation and resubmit.
 
 GitHub branch rules, explicit task limits, and existing publication and production authorization still apply.
 
