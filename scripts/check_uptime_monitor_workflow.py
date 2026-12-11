@@ -142,8 +142,8 @@ while [ "$#" -gt 0 ]; do
 done
 case "$url" in
     */health/detailed)
-        printf '%s' '{"checks":{"backup":{"status":"ok","age_hours":2}}}' > "$out"
-        printf '200'
+        printf '%s' "$MOCK_DETAIL_BODY" > "$out"
+        printf '%s' "$MOCK_DETAIL_STATUS"
         ;;
     */health)
         printf '%s' "$MOCK_HEALTH_BODY" > "$out"
@@ -166,7 +166,21 @@ def health_probe_checks(probe_run: str) -> None:
         ("non-object response", "200", '[]', False),
         ("non-200 response", "503", '{"ok":true,"db":"ok"}', False),
     ]
-    for name, code, body, healthy in cases:
+    ok_detail = '{"checks":{"backup":{"status":"ok","age_hours":2}}}'
+    stale_detail = '{"checks":{"backup":{"status":"stale","age_hours":31}}}'
+    cases = [
+        (name, code, body, healthy, "200", ok_detail,
+         ("ok", "2") if healthy else (None, None))
+        for name, code, body, healthy in cases
+    ] + [
+        ("successful stale backup report", "200", '{"ok":true,"db":"ok"}',
+         True, "200", stale_detail, ("stale", "31")),
+        ("detailed upstream failure", "200", '{"ok":true,"db":"ok"}',
+         True, "502", "<upstream-error>", (None, None)),
+        ("detailed unavailable despite healthy JSON", "200", '{"ok":true,"db":"ok"}',
+         True, "503", ok_detail, (None, None)),
+    ]
+    for name, code, body, healthy, detail_code, detail_body, expected_backup in cases:
         with tempfile.TemporaryDirectory(prefix="uptime-guard-") as tmp:
             root = Path(tmp)
             curl = root / "curl"
@@ -181,6 +195,8 @@ def health_probe_checks(probe_run: str) -> None:
                 "GITHUB_OUTPUT": str(output),
                 "MOCK_HEALTH_BODY": body,
                 "MOCK_HEALTH_STATUS": code,
+                "MOCK_DETAIL_BODY": detail_body,
+                "MOCK_DETAIL_STATUS": detail_code,
             }
             isolated_run = probe_run.replace("/tmp/body", str(root / "body")).replace(
                 "/tmp/detailed", str(root / "detailed")
@@ -199,7 +215,7 @@ def health_probe_checks(probe_run: str) -> None:
                 f"health probe: {name}",
                 outputs.get("status") == code and outputs.get("result") == expected
                 and (proc.returncode == (0 if healthy else 1))
-                and backup == (("ok", "2") if healthy else (None, None)),
+                and backup == expected_backup,
                 f"exit={proc.returncode}, outputs={outputs!r}, stderr={proc.stderr!r}",
             )
 

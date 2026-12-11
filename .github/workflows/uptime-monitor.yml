@@ -60,6 +60,11 @@ jobs:
           # the newest backup file exposed via /health/detailed.
           code2=$(curl -s -o /tmp/detailed -w '%{http_code}' \
             -A "$UPTIME_UA" -m 20 "$HEALTH_URL/detailed") || code2=000
+          # A failed detailed probe is no evidence about backup freshness.
+          if [ "$code2" != "200" ]; then
+            echo "detailed status=$code2; no backup verdict"
+            exit 0
+          fi
           backup_status=$(python3 -c "import json;d=json.load(open('/tmp/detailed'));b=d.get('checks',{}).get('backup',{});print(b.get('status','unknown'))" 2>/dev/null || echo unknown)
           backup_age=$(python3 -c "import json;d=json.load(open('/tmp/detailed'));b=d.get('checks',{}).get('backup',{});print(b.get('age_hours','?'))" 2>/dev/null || echo '?')
           echo "backup_status=$backup_status" >> "$GITHUB_OUTPUT"
