@@ -39,13 +39,15 @@ class DoctorInfoResponse(BaseModel):
 class DepartmentInfoResponse(BaseModel):
     """Схема ответа с информацией об отделении"""
 
-    id: int
+    # NOTIFYDOCDEPTDTO-BE-001: specialty-derived fallbacks have no Department
+    # row; registry-backed responses always carry the real id.
+    id: int | None = None
     name: str
     description: str | None = None
     head_doctor: str | None = None
     phone: str | None = None
     location: str | None = None
-    is_active: bool
+    is_active: bool = True
 
 
 class DoctorListResponse(BaseModel):
@@ -168,7 +170,7 @@ async def get_department_info(
     """Получить информацию об отделении"""
     try:
         service = get_doctor_info_service(db)
-        department_info = service.get_department_info(department_id)
+        department_info = service.get_department_info_by_id(department_id)
 
         if not department_info:
             raise HTTPException(
@@ -276,7 +278,9 @@ async def get_formatted_doctor_info(
         )
 
 
-@router.get("/departments/{department_id}/formatted-info", response_model=dict[str, Any])
+@router.get(
+    "/departments/{department_id}/formatted-info", response_model=dict[str, Any]
+)
 async def get_formatted_department_info(
     department_id: int,
     db: Session = Depends(get_db),
@@ -285,7 +289,7 @@ async def get_formatted_department_info(
     """Получить отформатированную информацию об отделении для уведомлений"""
     try:
         service = get_doctor_info_service(db)
-        department_info = service.get_department_info(department_id)
+        department_info = service.get_department_info_by_id(department_id)
 
         if not department_info:
             raise HTTPException(

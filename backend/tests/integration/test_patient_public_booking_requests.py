@@ -37,6 +37,7 @@ from app.schemas.public_booking_request import (
 )
 from app.services.public_booking_availability import PUBLIC_BOOKING_TIMEZONE
 from app.services.public_booking_request_notification_outbox import (
+    OutboxClaim,
     PublicBookingRequestNotificationOutboxService,
 )
 from app.services.public_booking_request_service import (
@@ -45,6 +46,8 @@ from app.services.public_booking_request_service import (
 )
 from app.services.registrar_notification_service import RegistrarNotificationService
 from tests.conftest import mint_access_token
+
+pytestmark = pytest.mark.usefixtures("patient_ownership_epochs")
 
 PATIENT_REQUESTS = "/api/v1/patients/booking-requests"
 PATIENT_CONFIRMED_APPOINTMENTS = "/api/v1/patients/public-booking/appointments"
@@ -976,12 +979,12 @@ async def test_booking_notification_outbox_recovers_after_inbox_commit_before_ac
     )
     acknowledgements = 0
 
-    def fail_first_ack(self, outbox_id: int):
+    def fail_first_ack(self, claim: OutboxClaim):
         nonlocal acknowledgements
         acknowledgements += 1
         if acknowledgements == 1:
             raise RuntimeError("synthetic acknowledgement outage")
-        original_mark_completed(self, outbox_id)
+        return original_mark_completed(self, claim)
 
     monkeypatch.setattr(
         PublicBookingRequestNotificationOutboxService,
@@ -1064,6 +1067,75 @@ async def test_booking_notification_outbox_recovers_after_inbox_commit_before_ac
         .count()
         == 1
     )
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_stale_worker_cannot_clear_reclaimed_outbox_lease(
+    client: TestClient,
+    db_session: Session,
+    public_booking_case,
+):
+    case = public_booking_case
+    response = client.post(
+        PATIENT_REQUESTS,
+        headers={
+            **case["patient_headers"],
+            "Idempotency-Key": uuid4().hex,
+        },
+        json=_create_body(case),
+    )
+    assert response.status_code == 201, response.text
+    request_id = UUID(response.json()["id"])
+    outbox_item = (
+        db_session.query(PublicBookingRequestNotificationOutbox)
+        .filter(PublicBookingRequestNotificationOutbox.request_id == request_id)
+        .one()
+    )
+
+    first_worker = PublicBookingRequestNotificationOutboxService(db_session)
+    first_claims = first_worker._claim_due(
+        limit=1,
+        request_id=request_id,
+        request_version=1,
+    )
+    assert len(first_claims) == 1
+    stale_claim = first_claims[0]
+
+    # Model the first worker pausing past its lease while a second worker
+    # re-claims the row: attempt_count becomes the claim generation.
+    outbox_item.next_attempt_at = datetime.now(UTC) - timedelta(seconds=1)
+    outbox_item.lease_expires_at = datetime.now(UTC) - timedelta(seconds=1)
+    db_session.commit()
+
+    second_worker = PublicBookingRequestNotificationOutboxService(db_session)
+    second_claims = second_worker._claim_due(
+        limit=1,
+        request_id=request_id,
+        request_version=1,
+    )
+    assert len(second_claims) == 1
+    fresh_claim = second_claims[0]
+    assert fresh_claim.attempt_count == stale_claim.attempt_count + 1
+
+    # A stale deferral must not release the second worker's live lease.
+    assert first_worker._defer(stale_claim, error_code="stale_worker") is False
+    db_session.refresh(outbox_item)
+    assert outbox_item.completed_at is None
+    assert outbox_item.lease_expires_at is not None
+    assert outbox_item.last_error_code is None
+
+    # Nor may a stale completion acknowledge the re-claimed row.
+    assert first_worker._mark_completed(stale_claim) is False
+    db_session.refresh(outbox_item)
+    assert outbox_item.completed_at is None
+    assert outbox_item.lease_expires_at is not None
+
+    # The current lease owner can still complete.
+    assert second_worker._mark_completed(fresh_claim) is True
+    db_session.refresh(outbox_item)
+    assert outbox_item.completed_at is not None
+    assert outbox_item.lease_expires_at is None
 
 
 @pytest.mark.integration

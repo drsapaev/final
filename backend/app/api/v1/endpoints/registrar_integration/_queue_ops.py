@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from decimal import Decimal
 from typing import Any
 
 from app.api.v1.endpoints.registrar_integration._helpers import *  # noqa
@@ -9,6 +10,10 @@ from app.api.v1.endpoints.registrar_integration._helpers import (
 )  # noqa: F401
 from app.crud import queue_resource_routing  # QD-2C (round-17 P1)
 from app.crud.clinic import clinic_today
+from app.models.online_queue import OnlineQueueEntry
+from app.models.visit import Visit
+from app.services.all_free_approval import awaits_all_free_decision
+from app.services.payment_invariant_service import PAYMENT_RECONCILIATION_REQUIRED
 from app.services.queue_service import queue_service  # noqa: F401
 
 _REGISTRAR_QUEUE_CACHE_KEY = "_registrar_queue_read_cache"
@@ -32,7 +37,6 @@ def _prime_registrar_queue_read_cache(
     from app.models.clinic import Doctor
     from app.models.online_queue import DailyQueue, OnlineQueueEntry, QueueResource
     from app.models.patient import Patient
-    from app.models.payment import Payment
     from app.models.service import Service
     from app.models.visit import Visit
     from app.services.payment_invariant_service import PaymentInvariantService
@@ -131,9 +135,7 @@ def _prime_registrar_queue_read_cache(
     services.extend(
         service for service in name_services if service.id not in services_by_id
     )
-    resource_tags = {
-        service.queue_tag for service in services if service.queue_tag
-    }
+    resource_tags = {service.queue_tag for service in services if service.queue_tag}
     active_resources = (
         db.query(QueueResource)
         .filter(
@@ -247,26 +249,10 @@ def _prime_registrar_queue_read_cache(
             if len(candidates) == 1 and appointments_per_key.get(key, 0) == 1:
                 appointment_queue_metadata[key] = candidates[0]
 
-    payment_truth_by_visit: dict[int, dict[str, Any]] = {}
     payment_checked_visit_ids = set(all_visits)
-    if all_visits:
-        payment_visit_ids = {
-            visit_id
-            for (visit_id,) in db.query(Payment.visit_id)
-            .filter(Payment.visit_id.in_(payment_checked_visit_ids))
-            .distinct()
-            .all()
-        }
-        if payment_visit_ids:
-            payment_visits = [
-                visit
-                for visit_id, visit in all_visits.items()
-                if visit_id in payment_visit_ids
-            ]
-            summary = PaymentInvariantService(db).summarize_visits(payment_visits)
-            payment_truth_by_visit = {
-                row["visit_id"]: row for row in summary["visits"]
-            }
+    payment_truth_by_visit = PaymentInvariantService(db).recorded_payment_states(
+        list(all_visits.values())
+    )
 
     return {
         "patients": patients_by_id,
@@ -281,6 +267,7 @@ def _prime_registrar_queue_read_cache(
             resource.queue_tag: resource.id for resource in active_resources
         },
         "visit_services": visit_services_by_id,
+        "visits_by_id": all_visits,
         "visits": all_visits,
         "daily_queues": daily_queues_by_id,
         "daily_queue_ids_checked": queue_ids,
@@ -605,7 +592,9 @@ def generate_qr_for_registrar(
         }
 
     except ValueError:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Internal server error")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="Internal server error"
+        )
     except Exception:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -835,7 +824,6 @@ def start_queue_visit(
         )
 
 
-
 # ===================== HELPERS ДЛЯ get_today_queues (R-22 decomposition) =====================
 
 
@@ -852,9 +840,10 @@ def _parse_queue_target_date(target_date: str | None, db=None) -> date:
 
     if target_date:
         import re
-        if re.match(r'^\d{4}-\d{2}-\d{2}$', target_date):
+
+        if re.match(r"^\d{4}-\d{2}-\d{2}$", target_date):
             try:
-                return datetime.strptime(target_date, '%Y-%m-%d').date()
+                return datetime.strptime(target_date, "%Y-%m-%d").date()
             except (ValueError, TypeError):
                 pass
     if db is not None:
@@ -934,8 +923,6 @@ def _load_queue_data_for_date(db: Session, target_day: date) -> tuple:
     return visits, appointments, online_entries
 
 
-
-
 def _detect_ecg_services(services: list) -> tuple[bool, int, int]:
     """R-22: Detect ECG services in a visit's service list.
 
@@ -953,19 +940,19 @@ def _detect_ecg_services(services: list) -> tuple[bool, int, int]:
         is_ecg = False
 
         # Check by queue_tag
-        if service.queue_tag == 'ecg':
+        if service.queue_tag == "ecg":
             is_ecg = True
 
         # Check by service name
         elif service.name:
             name_lower = str(service.name).lower()
-            if 'экг' in name_lower or 'ecg' in name_lower:
+            if "экг" in name_lower or "ecg" in name_lower:
                 is_ecg = True
 
         # Check by service code
         if not is_ecg and service.service_code:
             code_upper = str(service.service_code).upper()
-            if 'ECG' in code_upper or 'ЭКГ' in code_upper:
+            if "ECG" in code_upper or "ЭКГ" in code_upper:
                 is_ecg = True
 
         if is_ecg:
@@ -1015,9 +1002,7 @@ def _register_bucket_doctor(bucket: dict, doctor: Any) -> None:
     }
 
 
-def _get_visit_queue_time(
-    db: Session, visit: Any
-) -> Any:
+def _get_visit_queue_time(db: Session, visit: Any) -> Any:
     """R-22: Get queue_time from linked OnlineQueueEntry for a visit."""
     cache = db.info.get(_REGISTRAR_QUEUE_CACHE_KEY)
     if cache is not None and cache.get("visit_queue_entries_ready"):
@@ -1025,6 +1010,7 @@ def _get_visit_queue_time(
         return queue_entry.queue_time if queue_entry else None
 
     from app.models.online_queue import OnlineQueueEntry
+
     try:
         queue_entry = (
             db.query(OnlineQueueEntry)
@@ -1044,10 +1030,9 @@ def _get_visit_queue_time(
 
 def _get_visit_created_at(visit: Any) -> Any:
     """R-22: Get created_at from visit, preferring confirmed_at if available."""
-    if hasattr(visit, 'confirmed_at') and visit.confirmed_at:
+    if hasattr(visit, "confirmed_at") and visit.confirmed_at:
         return visit.confirmed_at
     return visit.created_at
-
 
 
 # ===================== R-22 Phase 3: Online entries + Appointment processing =====================
@@ -1083,7 +1068,7 @@ def _process_online_queue_entries(
             continue
 
         if not online_entry.visit_id and online_entry.patient_id:
-            is_qr_entry = online_entry.source in ('online', 'confirmation')
+            is_qr_entry = online_entry.source in ("online", "confirmation")
             if not is_qr_entry:
                 patient_has_visit = any(
                     v.patient_id == online_entry.patient_id for v in visits
@@ -1094,7 +1079,10 @@ def _process_online_queue_entries(
         cache = db.info.get(_REGISTRAR_QUEUE_CACHE_KEY)
         if cache is not None and online_entry.queue_id in cache["daily_queues"]:
             daily_queue = cache["daily_queues"][online_entry.queue_id]
-        elif cache is not None and online_entry.queue_id in cache["daily_queue_ids_checked"]:
+        elif (
+            cache is not None
+            and online_entry.queue_id in cache["daily_queue_ids_checked"]
+        ):
             daily_queue = None
         else:
             daily_queue = (
@@ -1108,9 +1096,7 @@ def _process_online_queue_entries(
         doctor = getattr(daily_queue, "specialist", None)
         if doctor is None and daily_queue.specialist_id is not None:
             doctor = (
-                db.query(Doctor)
-                .filter(Doctor.id == daily_queue.specialist_id)
-                .first()
+                db.query(Doctor).filter(Doctor.id == daily_queue.specialist_id).first()
             )
         integrity_warnings: list[str] = []
         # QD-2C (Codex round-12 P2): ресурсная очередь (queue_resource_id)
@@ -1147,7 +1133,11 @@ def _process_online_queue_entries(
                 w for w in integrity_warnings if w != "doctor_cabinet_missing"
             ]
 
-        _ensure_specialty_queue(queues_by_specialty, specialty, doctor.id if doctor else daily_queue.specialist_id)
+        _ensure_specialty_queue(
+            queues_by_specialty,
+            specialty,
+            doctor.id if doctor else daily_queue.specialist_id,
+        )
         bucket = queues_by_specialty[specialty]
         bucket.setdefault("integrity_warnings", [])
         for warning in integrity_warnings:
@@ -1190,13 +1180,17 @@ def _process_online_queue_entries(
         entry_time = (
             online_entry.queue_time
             if online_entry.queue_time
-            else (online_entry.created_at if online_entry.created_at else datetime.now())
+            else (
+                online_entry.created_at if online_entry.created_at else datetime.now()
+            )
         )
 
         entry = {
             "type": "online_queue",
             "data": online_entry,
-            "created_at": online_entry.created_at if online_entry.created_at else datetime.now(),
+            "created_at": (
+                online_entry.created_at if online_entry.created_at else datetime.now()
+            ),
             "queue_time": entry_time,
         }
         # Keep the legacy echokg bucket for existing consumers, but expose
@@ -1222,14 +1216,14 @@ def _process_legacy_appointments(
         seen_appointment_ids.add(appointment.id)
 
         specialty = None
-        appointment_date = getattr(appointment, 'appointment_date', today)
-        patient_id = getattr(appointment, 'patient_id', None)
+        appointment_date = getattr(appointment, "appointment_date", today)
+        patient_id = getattr(appointment, "patient_id", None)
 
-        if hasattr(appointment, 'services') and appointment.services:
+        if hasattr(appointment, "services") and appointment.services:
             for service_item in appointment.services:
                 service = None
                 if isinstance(service_item, dict):
-                    service_id = service_item.get('id')
+                    service_id = service_item.get("id")
                     if service_id:
                         service = _cached_service_by_id(db, service_id)
                 elif isinstance(service_item, int):
@@ -1241,10 +1235,10 @@ def _process_legacy_appointments(
                     break
 
         if not specialty:
-            specialty = getattr(appointment, 'department', None) or "general"
+            specialty = getattr(appointment, "department", None) or "general"
 
         visit_exists = False
-        doctor_id = getattr(appointment, 'doctor_id', None)
+        doctor_id = getattr(appointment, "doctor_id", None)
         if patient_id and appointment_date:
             try:
                 visit_filters = [
@@ -1257,9 +1251,13 @@ def _process_legacy_appointments(
                     visit_filters.append(Visit.doctor_id.is_(None))
                 cache = db.info.get(_REGISTRAR_QUEUE_CACHE_KEY)
                 if cache is not None and cache.get("legacy_visit_keys_ready"):
-                    existing_visit = (patient_id, doctor_id) in cache["legacy_visit_keys"]
+                    existing_visit = (patient_id, doctor_id) in cache[
+                        "legacy_visit_keys"
+                    ]
                 else:
-                    existing_visit = db.query(Visit).filter(and_(*visit_filters)).first()
+                    existing_visit = (
+                        db.query(Visit).filter(and_(*visit_filters)).first()
+                    )
                 if existing_visit:
                     visit_exists = True
             except Exception:
@@ -1280,7 +1278,8 @@ def _process_legacy_appointments(
                     )
                 else:
                     queue_entry_row = db.execute(
-                        text("""
+                        text(
+                            """
                         SELECT qe.queue_time
                         FROM queue_entries qe
                         JOIN daily_queues dq ON qe.queue_id = dq.id
@@ -1290,7 +1289,8 @@ def _process_legacy_appointments(
                           AND dq.specialist_id = :doctor_id
                         ORDER BY qe.created_at DESC
                         LIMIT 1
-                    """),
+                    """
+                        ),
                         {
                             "patient_id": patient_id,
                             "appointment_date": appointment_date,
@@ -1302,19 +1302,22 @@ def _process_legacy_appointments(
         except Exception:
             pass
 
-        queues_by_specialty[specialty]["entries"].append({
-            "type": "appointment",
-            "data": appointment,
-            "created_at": appointment.created_at,
-            "queue_time": appointment_queue_time,
-        })
+        queues_by_specialty[specialty]["entries"].append(
+            {
+                "type": "appointment",
+                "data": appointment,
+                "created_at": appointment.created_at,
+                "queue_time": appointment_queue_time,
+            }
+        )
 
         if not queues_by_specialty[specialty]["doctor"]:
-            appointment_doctor = getattr(appointment, 'doctor', None)
+            appointment_doctor = getattr(appointment, "doctor", None)
             if appointment_doctor:
                 queues_by_specialty[specialty]["doctor"] = appointment_doctor
-        _register_bucket_doctor(queues_by_specialty[specialty], getattr(appointment, 'doctor', None))
-
+        _register_bucket_doctor(
+            queues_by_specialty[specialty], getattr(appointment, "doctor", None)
+        )
 
 
 # ===================== R-22 Phase 4: Entry serialization + queue payload =====================
@@ -1387,6 +1390,7 @@ def _serialize_queue_entry(
         "cost": total_cost,
         "payment_status": payment_status,
         "payment_type": payment_type,
+        "blocks_group_payment": payment_status == PAYMENT_RECONCILIATION_REQUIRED,
         "can_mark_paid": can_mark_paid,
         "can_start_visit": can_start_visit,
         "can_print_ticket": can_print_ticket,
@@ -1410,12 +1414,18 @@ def _serialize_queue_entry(
         "called_at": None,
         "visit_time": visit_time,
         "discount_mode": discount_mode,
-        "approval_status": getattr(entry_data, "approval_status", None),
+        "approval_status": entry_wrapper.get(
+            "approval_status", getattr(entry_data, "approval_status", None)
+        ),
         "latest_lab_report": latest_lab_report,
         "type": entry_type,
         "record_type": entry_type,
         "queue_entry_id": entry_wrapper.get("queue_entry_id"),
-        **({"queue_tag": entry_wrapper["queue_tag"]} if "queue_tag" in entry_wrapper else {}),
+        **(
+            {"queue_tag": entry_wrapper["queue_tag"]}
+            if "queue_tag" in entry_wrapper
+            else {}
+        ),
         "queue_owner_kind": queue_owner_kind,
         "queue_owner_id": queue_owner_id,
         "daily_queue_id": daily_queue_id,
@@ -1425,7 +1435,7 @@ def _serialize_queue_entry(
         "record_date": record_date.isoformat() if record_date else None,
         "department_key": entry_department_key,
         "department": entry_department,
-        "session_id": getattr(entry_data, 'session_id', None),
+        "session_id": getattr(entry_data, "session_id", None),
     }
 
 
@@ -1466,9 +1476,9 @@ def _build_queue_payload(
             else (
                 queue_data["doctor"].user.full_name
                 if queue_data.get("doctor") and queue_data["doctor"].user
+                # QD-2C (Codex round-12 P2): resource-ось — display_name
+                # реестра вместо «Специалист #None»
                 else (
-                    # QD-2C (Codex round-12 P2): resource-ось — display_name
-                    # реестра вместо «Специалист #None»
                     queue_data.get("resource_display_name")
                     or f"Специалист #{queue_data['doctor_id']}"
                 )
@@ -1478,13 +1488,10 @@ def _build_queue_payload(
         "specialty": specialty,
         "timezone": "Asia/Tashkent",
         "cabinet": (
-            (
-                # QD-2C (Codex round-31 P2): кабинет ресурсной поверхности
-                # — из оси ресурса (кабинет очереди/реестра), не из
-                # удержанного синтета без кабинета
-                queue_data.get("resource_cabinet")
-                or "N/A"
-            )
+            # QD-2C (Codex round-31 P2): кабинет ресурсной поверхности
+            # — из оси ресурса (кабинет очереди/реестра), не из
+            # удержанного синтета без кабинета
+            queue_data.get("resource_cabinet") or "N/A"
             if queue_data.get("queue_resource_id") is not None
             else (
                 queue_data["doctor"].cabinet
@@ -1492,7 +1499,9 @@ def _build_queue_payload(
                 else (queue_data.get("resource_cabinet") or "N/A")
             )
         ),
-        "integrity_warnings": list(dict.fromkeys(queue_data.get("integrity_warnings", []))),
+        "integrity_warnings": list(
+            dict.fromkeys(queue_data.get("integrity_warnings", []))
+        ),
         "has_integrity_warnings": bool(queue_data.get("integrity_warnings")),
         "opened_at": datetime.now(UTC).isoformat(),
         "entries": entries,
@@ -1501,12 +1510,9 @@ def _build_queue_payload(
             "waiting": len([e for e in entries if e.get("status") == "waiting"]),
             "called": len([e for e in entries if e.get("status") == "called"]),
             "served": len([e for e in entries if e.get("status") == "served"]),
-            "online_entries": len(
-                [e for e in entries if e.get("source") == "online"]
-            ),
+            "online_entries": len([e for e in entries if e.get("source") == "online"]),
         },
     }
-
 
 
 # ===================== R-22 Phase 5: Queue entry lookup =====================
@@ -1522,6 +1528,7 @@ def _same_patient_queue_entry_for_visit_id(
     Returns None if either id is None or no entry is found.
     """
     from app.models.online_queue import OnlineQueueEntry
+
     if visit_id is None or patient_id is None:
         return None
     cache = db.info.get(_REGISTRAR_QUEUE_CACHE_KEY)
@@ -1584,7 +1591,9 @@ def _resolve_queue_entry_metadata(
     try:
         if entry_type == "online_queue":
             # entry_data may be Visit (for QR-visits) or OnlineQueueEntry
-            is_visit_object = hasattr(entry_data, 'visit_date') and not hasattr(entry_data, 'queue_id')
+            is_visit_object = hasattr(entry_data, "visit_date") and not hasattr(
+                entry_data, "queue_id"
+            )
 
             if is_visit_object:
                 queue_entry_number = entry_wrapper.get("oqe_number") or None
@@ -1593,15 +1602,15 @@ def _resolve_queue_entry_metadata(
             else:
                 queue_entry_number = (
                     entry_data.number
-                    if hasattr(entry_data, 'number') and entry_data.number is not None
+                    if hasattr(entry_data, "number") and entry_data.number is not None
                     else None
                 )
                 queue_entry_time = (
                     entry_data.queue_time
-                    if hasattr(entry_data, 'queue_time') and entry_data.queue_time
+                    if hasattr(entry_data, "queue_time") and entry_data.queue_time
                     else None
                 )
-                queue_entry_updated_at = getattr(entry_data, 'updated_at', None)
+                queue_entry_updated_at = getattr(entry_data, "updated_at", None)
         elif entry_type == "visit":
             queue_entry_row = _same_patient_queue_entry_for_visit_id(
                 db,
@@ -1651,11 +1660,11 @@ def _resolve_queue_entry_metadata(
                       AND dq.specialist_id = :doctor_id
                     ORDER BY qe.created_at DESC
                     """
-                ),
+                    ),
                     {
-                    "patient_id": patient_id,
-                    "appointment_date": appointment_date,
-                    "doctor_id": doctor_id,
+                        "patient_id": patient_id,
+                        "appointment_date": appointment_date,
+                        "doctor_id": doctor_id,
                     },
                 ).all()
                 from sqlalchemy import func as sa_func
@@ -1668,9 +1677,9 @@ def _resolve_queue_entry_metadata(
                         Appointment.patient_id == patient_id,
                         Appointment.appointment_date == appointment_date,
                         Appointment.doctor_id == doctor_id,
-                        ~sa_func.lower(
-                            sa_func.coalesce(Appointment.status, "")
-                        ).in_(REGISTRAR_HIDDEN_QUEUE_STATUSES),
+                        ~sa_func.lower(sa_func.coalesce(Appointment.status, "")).in_(
+                            REGISTRAR_HIDDEN_QUEUE_STATUSES
+                        ),
                     )
                     .count()
                 )
@@ -1684,12 +1693,9 @@ def _resolve_queue_entry_metadata(
                 queue_entry_time = queue_entry_row.queue_time
                 queue_entry_updated_at = queue_entry_row.updated_at
     except Exception as e:
-        logger.debug(
-            "get_today_queues: Ошибка получения queue_time: %s", str(e)
-        )
+        logger.debug("get_today_queues: Ошибка получения queue_time: %s", str(e))
 
     return queue_entry_number, queue_entry_time, queue_entry_updated_at
-
 
 
 # ===================== R-22 Phase 6: Per-type entry processing =====================
@@ -1728,11 +1734,11 @@ def _process_appointment_entry(
     appointment = entry_data
     record_id = appointment.id
     patient_id = appointment.patient_id
-    appointment_date = getattr(appointment, 'appointment_date', today)
-    doctor_id = getattr(appointment, 'doctor_id', None)
+    appointment_date = getattr(appointment, "appointment_date", today)
+    doctor_id = getattr(appointment, "doctor_id", None)
     visit_time = (
         str(appointment.appointment_time)
-        if hasattr(appointment, 'appointment_time')
+        if hasattr(appointment, "appointment_time")
         else None
     )
 
@@ -1762,23 +1768,16 @@ def _process_appointment_entry(
 
     services: list = []
     service_codes: list = []
-    if hasattr(appointment, 'services') and appointment.services:
+    if hasattr(appointment, "services") and appointment.services:
         if isinstance(appointment.services, list):
             services = appointment.services
             for service in services:
                 if isinstance(service, str):
-                    if (
-                        len(service) <= 10
-                        or '-' in service
-                        or service.isalnum()
-                    ):
+                    if len(service) <= 10 or "-" in service or service.isalnum():
                         service_codes.append(service)
 
     total_cost = 0.0
-    if (
-        hasattr(appointment, 'payment_amount')
-        and appointment.payment_amount
-    ):
+    if hasattr(appointment, "payment_amount") and appointment.payment_amount:
         total_cost = float(appointment.payment_amount)
 
     entry_status = _APPOINTMENT_STATUS_MAPPING.get(appointment.status, "waiting")
@@ -1788,9 +1787,7 @@ def _process_appointment_entry(
     source = "desk"  # Appointment обычно создается регистратором
 
     try:
-        entry_wrapper["visit_id"] = CanonicalVisitService(
-            db
-        ).resolve_canonical_visit(
+        entry_wrapper["visit_id"] = CanonicalVisitService(db).resolve_canonical_visit(
             appointment.id,
             create_if_missing=False,
         )
@@ -1822,6 +1819,27 @@ def _process_appointment_entry(
     }
 
 
+def _linked_all_free_visit_for_ticket(
+    db: Session, entry: OnlineQueueEntry
+) -> Visit | None:
+    """Read the canonical decision only for the exact ticket subject."""
+    if entry.visit_id is None or entry.encounter_id is None:
+        return None
+    cache = db.info.get(_REGISTRAR_QUEUE_CACHE_KEY)
+    visit = (
+        cache["visits_by_id"].get(entry.visit_id)
+        if cache is not None
+        else db.get(Visit, entry.visit_id)
+    )
+    if (
+        visit is None
+        or visit.patient_id != entry.patient_id
+        or visit.encounter_id != entry.encounter_id
+        or visit.discount_mode != "all_free"
+    ):
+        return None
+    return visit
+
 
 def _process_online_queue_entry(
     *,
@@ -1841,15 +1859,20 @@ def _process_online_queue_entry(
         return None
 
     # entry_data может быть OnlineQueueEntry или Visit (для QR-визитов)
-    is_visit_object = hasattr(entry_data, 'visit_date') and not hasattr(entry_data, 'queue_id')
+    is_visit_object = hasattr(entry_data, "visit_date") and not hasattr(
+        entry_data, "queue_id"
+    )
 
     services: list = []
     service_codes: list = []
     service_details: list = []
+    all_free_visit = None
 
     if is_visit_object:
         # entry_data это Visit с source='online'
         visit = entry_data
+        if visit.discount_mode == "all_free":
+            all_free_visit = visit
         queue_entry_for_visit = _same_patient_queue_entry_for_visit(db, visit)
         if queue_entry_for_visit:
             record_id = queue_entry_for_visit.id
@@ -1860,12 +1883,18 @@ def _process_online_queue_entry(
         else:
             record_id = visit.id
         entry_wrapper["visit_id"] = visit.id
-        entry_wrapper["queue_entry_id"] = queue_entry_for_visit.id if queue_entry_for_visit else None
+        entry_wrapper["queue_entry_id"] = (
+            queue_entry_for_visit.id if queue_entry_for_visit else None
+        )
         patient_id = visit.patient_id
         entry_status = visit.status or "waiting"
         source = visit.source or "online"
         discount_mode = visit.discount_mode or "none"
-        visit_time = str(visit.visit_time) if hasattr(visit, 'visit_time') and visit.visit_time else None
+        visit_time = (
+            str(visit.visit_time)
+            if hasattr(visit, "visit_time") and visit.visit_time
+            else None
+        )
 
         patient = _cached_patient(db, visit.patient_id)
         if patient:
@@ -1885,13 +1914,15 @@ def _process_online_queue_entry(
             svc = _cached_service_by_id(db, vs.service_id)
             if svc:
                 service_codes.append(svc.service_code or svc.code or "")
-                services.append({
-                    "service_id": svc.id,
-                    "name": svc.name,
-                    "code": svc.service_code or svc.code,
-                    "price": float(vs.price) if vs.price else 0,
-                    "quantity": vs.qty or 1,
-                })
+                services.append(
+                    {
+                        "service_id": svc.id,
+                        "name": svc.name,
+                        "code": svc.service_code or svc.code,
+                        "price": float(vs.price) if vs.price else 0,
+                        "quantity": vs.qty or 1,
+                    }
+                )
     else:
         # entry_data это OnlineQueueEntry (обычный случай)
         online_entry = entry_data
@@ -1906,16 +1937,19 @@ def _process_online_queue_entry(
         # Never resolve a different card by name or phone.
         patient = _cached_patient(db, patient_id) if patient_id is not None else None
         patient_birth_year = (
-            patient.birth_date.year if patient and patient.birth_date else online_entry.birth_year
+            patient.birth_date.year
+            if patient and patient.birth_date
+            else online_entry.birth_year
         )
         address = patient.address if patient is not None else online_entry.address
         entry_status = online_entry.status
         source = online_entry.source or "online"
         discount_mode = online_entry.discount_mode or "none"
+        all_free_visit = _linked_all_free_visit_for_ticket(db, online_entry)
         visit_time = None
 
         # Услуги из online_entry.services (list или JSON string)
-        if hasattr(online_entry, 'services') and online_entry.services:
+        if hasattr(online_entry, "services") and online_entry.services:
             if isinstance(online_entry.services, list):
                 services = online_entry.services
                 for service in services:
@@ -1928,6 +1962,7 @@ def _process_online_queue_entry(
                         service_codes.append(service)
             elif isinstance(online_entry.services, str):
                 import json
+
                 try:
                     services = json.loads(online_entry.services)
                     if isinstance(services, list):
@@ -1956,11 +1991,12 @@ def _process_online_queue_entry(
     entry_wrapper["service_name"] = service_name
 
     # service_codes из entry_data.service_codes (дополнительно)
-    if hasattr(entry_data, 'service_codes') and entry_data.service_codes:
+    if hasattr(entry_data, "service_codes") and entry_data.service_codes:
         if isinstance(entry_data.service_codes, list):
             service_codes.extend(entry_data.service_codes)
         elif isinstance(entry_data.service_codes, str):
             import json
+
             try:
                 parsed = json.loads(entry_data.service_codes)
                 if isinstance(parsed, list):
@@ -1968,10 +2004,50 @@ def _process_online_queue_entry(
             except Exception:
                 pass
 
-    # total_cost: приоритет oqe_total_amount > entry_data.total_amount > VisitService SUM
-    total_cost = entry_wrapper.get("oqe_total_amount") or getattr(entry_data, 'total_amount', 0) or 0
-    if total_cost == 0:
-        linked_visit_id = getattr(entry_data, 'visit_id', None) or entry_wrapper.get("visit_id")
+    total_cost = (
+        entry_wrapper.get("oqe_total_amount")
+        or getattr(entry_data, "total_amount", 0)
+        or 0
+    )
+    if all_free_visit is not None:
+        discount_mode = all_free_visit.discount_mode
+        entry_wrapper["approval_status"] = all_free_visit.approval_status
+        entry_wrapper["awaits_all_free_decision"] = awaits_all_free_decision(
+            all_free_visit
+        )
+        lines = {
+            line.service_id: line
+            for line in _cached_visit_services(db, all_free_visit.id)
+        }
+        assigned_service_ids = set(lines) if is_visit_object else set()
+        priced_services = []
+        for service in services:
+            if isinstance(service, dict) and not service.get("cancelled"):
+                line = lines.get(service.get("service_id") or service.get("id"))
+                if line is not None:
+                    assigned_service_ids.add(line.service_id)
+                    service = {
+                        **service,
+                        "quantity": line.qty,
+                        "price": float(line.price or 0),
+                    }
+            priced_services.append(service)
+        services = priced_services
+        assigned_lines = (lines[service_id] for service_id in assigned_service_ids)
+        total_cost = float(
+            sum(
+                (
+                    line.price * line.qty
+                    for line in assigned_lines
+                    if line.price is not None
+                ),
+                Decimal("0.00"),
+            )
+        )
+    elif total_cost == 0:
+        linked_visit_id = getattr(entry_data, "visit_id", None) or entry_wrapper.get(
+            "visit_id"
+        )
         if linked_visit_id:
             try:
                 cache = db.info.get(_REGISTRAR_QUEUE_CACHE_KEY)
@@ -1986,8 +2062,10 @@ def _process_online_queue_entry(
                         total_cost = float(service_total)
                 else:
                     cost_row = db.execute(
-                        text("SELECT SUM(price * qty) as total FROM visit_services WHERE visit_id = :vid"),
-                        {"vid": linked_visit_id}
+                        text(
+                            "SELECT SUM(price * qty) as total FROM visit_services WHERE visit_id = :vid"
+                        ),
+                        {"vid": linked_visit_id},
                     ).first()
                     if cost_row and cost_row.total:
                         total_cost = float(cost_row.total)
@@ -1995,10 +2073,15 @@ def _process_online_queue_entry(
                 pass  # Fallback на 0
 
     # service_details из entry_data.services
-    if hasattr(entry_data, 'services') and entry_data.services:
-        parsed_services = entry_data.services
+    parsed_services = (
+        services
+        if all_free_visit is not None
+        else getattr(entry_data, "services", None)
+    )
+    if parsed_services:
         if isinstance(parsed_services, str):
             import json
+
             try:
                 parsed_services = json.loads(parsed_services)
             except Exception:
@@ -2007,22 +2090,28 @@ def _process_online_queue_entry(
         if isinstance(parsed_services, list):
             for svc in parsed_services:
                 if isinstance(svc, dict):
-                    service_details.append({
-                        "id": svc.get("id") or svc.get("service_id"),
-                        "code": svc.get("code") or svc.get("service_code"),
-                        "name": svc.get("name") or svc.get("service_name"),
-                        "price": float(svc.get("price", 0)) if svc.get("price") else 0,
-                        # W2-PR1: исходное количество позиции из payload записи
-                        "quantity": svc.get("quantity") or svc.get("qty") or 1,
-                    })
+                    service_details.append(
+                        {
+                            "id": svc.get("id") or svc.get("service_id"),
+                            "code": svc.get("code") or svc.get("service_code"),
+                            "name": svc.get("name") or svc.get("service_name"),
+                            "price": (
+                                float(svc.get("price", 0)) if svc.get("price") else 0
+                            ),
+                            # W2-PR1: исходное количество позиции из payload записи
+                            "quantity": svc.get("quantity") or svc.get("qty") or 1,
+                        }
+                    )
                 elif isinstance(svc, str):
-                    service_details.append({
-                        "id": None,
-                        "code": None,
-                        "name": svc,
-                        "price": 0,
-                        "quantity": 1,
-                    })
+                    service_details.append(
+                        {
+                            "id": None,
+                            "code": None,
+                            "name": svc,
+                            "price": 0,
+                            "quantity": 1,
+                        }
+                    )
         # Codex R12 PR 3118 (P1): слои LIFO одной услуги показываются как
         # ОДНА строка read-модели (мастер edit-режима строит корзину из
         # service_details: дубли услуги сломали бы целевое состояние).
@@ -2036,7 +2125,10 @@ def _process_online_queue_entry(
         and not services
         and not service_codes
         and not service_details
-        and (not entry_data.visit_id or not _cached_visit_services(db, entry_data.visit_id))
+        and (
+            not entry_data.visit_id
+            or not _cached_visit_services(db, entry_data.visit_id)
+        )
     ):
         entry_wrapper["online_direction_code"] = _cached_online_direction_code(
             db, specialty
@@ -2060,7 +2152,6 @@ def _process_online_queue_entry(
     }
 
 
-
 def _merge_service_detail_layers(details: list) -> list:
     """Codex R12 PR 3118 (P1): слои LIFO одной услуги — ОДНА строка read-модели.
 
@@ -2080,12 +2171,14 @@ def _merge_service_detail_layers(details: list) -> list:
         key_id = detail.get("id") or detail.get("service_id")
         key_code = detail.get("code") or detail.get("service_code")
         key_name = detail.get("name") or detail.get("service_name")
-        key = (
-            f"id:{key_id}" if key_id not in (None, "")
-            else f"code:{str(key_code).upper()}" if key_code
-            else f"name:{str(key_name).lower()}" if key_name
-            else None
-        )
+        if key_id not in (None, ""):
+            key = f"id:{key_id}"
+        elif key_code:
+            key = f"code:{str(key_code).upper()}"
+        elif key_name:
+            key = f"name:{str(key_name).lower()}"
+        else:
+            key = None
         if key is None or key not in index_by_key:
             if key is not None:
                 index_by_key[key] = len(merged)
@@ -2178,9 +2271,9 @@ def _process_visit_entry(
     if ecg_only_flag:
         # Показываем только ЭКГ услуги (для очереди echokg)
         for vs in all_visit_services:
-            if hasattr(vs, 'service_id') and vs.service_id:
+            if hasattr(vs, "service_id") and vs.service_id:
                 service = _cached_service_by_id(db, vs.service_id)
-                if service and service.queue_tag == 'ecg':
+                if service and service.queue_tag == "ecg":
                     visit_services.append(vs)
         if not visit_services:
             logger.warning(
@@ -2191,9 +2284,9 @@ def _process_visit_entry(
     else:
         # Исключаем ЭКГ услуги (для очереди cardiology)
         for vs in all_visit_services:
-            if hasattr(vs, 'service_id') and vs.service_id:
+            if hasattr(vs, "service_id") and vs.service_id:
                 service = _cached_service_by_id(db, vs.service_id)
-                if service and service.queue_tag != 'ecg':
+                if service and service.queue_tag != "ecg":
                     visit_services.append(vs)
         if not visit_services:
             logger.debug(
@@ -2215,12 +2308,12 @@ def _process_visit_entry(
     for vs in visit_services:
         service_code_to_use = None
         svc = None
-        if hasattr(vs, 'service_id') and vs.service_id:
+        if hasattr(vs, "service_id") and vs.service_id:
             svc = _cached_service_by_id(db, vs.service_id)
             if svc:
                 service_code_to_use = get_service_code(
                     {
-                        'service_code': getattr(svc, 'service_code', None),
+                        "service_code": getattr(svc, "service_code", None),
                     }
                 )
 
@@ -2231,16 +2324,18 @@ def _process_visit_entry(
             services.append(vs.name)
 
         if svc:
-            service_details.append({
-                "id": svc.id,
-                "code": service_code_to_use or svc.code,
-                "name": svc.name,
-                "price": float(svc.price) if svc.price else 0,
-                # W2-PR1: исходное количество позиции — без него мастер в
-                # edit-режиме считает исходное количество равным 1 и не может
-                # ни показать, ни детектировать изменение количества.
-                "quantity": vs.qty or 1,
-            })
+            service_details.append(
+                {
+                    "id": svc.id,
+                    "code": service_code_to_use or svc.code,
+                    "name": svc.name,
+                    "price": float(svc.price) if svc.price else 0,
+                    # W2-PR1: исходное количество позиции — без него мастер в
+                    # edit-режиме считает исходное количество равным 1 и не может
+                    # ни показать, ни детектировать изменение количества.
+                    "quantity": vs.qty or 1,
+                }
+            )
 
         if vs.price:
             total_cost += float(vs.price) * (vs.qty or 1)
@@ -2248,12 +2343,12 @@ def _process_visit_entry(
     # Codex R12 PR 3118 (P1): слои LIFO одной услуги — одна строка read-модели.
     service_details = _merge_service_detail_layers(service_details)
 
-    source = getattr(visit, 'source', None) or 'desk'
+    source = getattr(visit, "source", None) or "desk"
     entry_status = _VISIT_STATUS_MAPPING.get(visit.status, "waiting")
     discount_mode = _normalize_registration_discount_mode(
         getattr(visit, "discount_mode", None)
     )
-    visit_department = getattr(visit, 'department', None)
+    visit_department = getattr(visit, "department", None)
 
     return {
         "record_id": record_id,
@@ -2272,7 +2367,6 @@ def _process_visit_entry(
         "source": source,
         "visit_department": visit_department,
     }
-
 
 
 # ===================== ТЕКУЩИЕ ОЧЕРЕДИ =====================
