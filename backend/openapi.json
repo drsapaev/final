@@ -53076,11 +53076,13 @@
             "required": false,
             "schema": {
               "type": "integer",
-              "description": "Размер батча",
+              "maximum": 500,
+              "minimum": 1,
+              "description": "Размер батча (1-500)",
               "default": 50,
               "title": "Batch Size"
             },
-            "description": "Размер батча"
+            "description": "Размер батча (1-500)"
           },
           {
             "name": "delay_between_batches",
@@ -53088,11 +53090,13 @@
             "required": false,
             "schema": {
               "type": "number",
-              "description": "Задержка между батчами (сек)",
+              "maximum": 60,
+              "minimum": 0,
+              "description": "Задержка между батчами, сек (0-60)",
               "default": 1.0,
               "title": "Delay Between Batches"
             },
-            "description": "Задержка между батчами (сек)"
+            "description": "Задержка между батчами, сек (0-60)"
           }
         ],
         "requestBody": {
@@ -53151,11 +53155,13 @@
             "required": false,
             "schema": {
               "type": "integer",
-              "description": "Размер батча",
+              "maximum": 500,
+              "minimum": 1,
+              "description": "Размер батча (1-500)",
               "default": 100,
               "title": "Batch Size"
             },
-            "description": "Размер батча"
+            "description": "Размер батча (1-500)"
           },
           {
             "name": "delay_between_batches",
@@ -53163,11 +53169,13 @@
             "required": false,
             "schema": {
               "type": "number",
-              "description": "Задержка между батчами (сек)",
+              "maximum": 60,
+              "minimum": 0,
+              "description": "Задержка между батчами, сек (0-60)",
               "default": 0.5,
               "title": "Delay Between Batches"
             },
-            "description": "Задержка между батчами (сек)"
+            "description": "Задержка между батчами, сек (0-60)"
           }
         ],
         "requestBody": {
@@ -53214,34 +53222,15 @@
         "summary": "Send Custom Email",
         "description": "Отправка кастомного email",
         "operationId": "send_custom_email_api_v1_email_sms_send_custom_email_post",
-        "security": [
-          {
-            "OAuth2PasswordBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "priority",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "description": "Приоритет: normal, high",
-              "default": "normal",
-              "title": "Priority"
-            },
-            "description": "Приоритет: normal, high"
-          }
-        ],
         "requestBody": {
-          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/SendCustomEmailRequest"
               }
             }
-          }
+          },
+          "required": true
         },
         "responses": {
           "200": {
@@ -53249,8 +53238,8 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
                   "additionalProperties": true,
+                  "type": "object",
                   "title": "Response Send Custom Email Api V1 Email Sms Send Custom Email Post"
                 }
               }
@@ -53276,7 +53265,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
       }
     },
     "/api/v1/email-sms/send-custom-sms": {
@@ -53287,34 +53281,15 @@
         "summary": "Send Custom Sms",
         "description": "Отправка кастомного SMS",
         "operationId": "send_custom_sms_api_v1_email_sms_send_custom_sms_post",
-        "security": [
-          {
-            "OAuth2PasswordBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "priority",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "description": "Приоритет: normal, high",
-              "default": "normal",
-              "title": "Priority"
-            },
-            "description": "Приоритет: normal, high"
-          }
-        ],
         "requestBody": {
-          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/SendCustomSmsRequest"
               }
             }
-          }
+          },
+          "required": true
         },
         "responses": {
           "200": {
@@ -53322,8 +53297,8 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
                   "additionalProperties": true,
+                  "type": "object",
                   "title": "Response Send Custom Sms Api V1 Email Sms Send Custom Sms Post"
                 }
               }
@@ -53349,7 +53324,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
       }
     },
     "/api/v1/email-sms/statistics": {
@@ -53498,50 +53478,24 @@
         "summary": "Test Email Sending",
         "description": "Тестирование отправки email",
         "operationId": "test_email_sending_api_v1_email_sms_test_email_post",
-        "security": [
-          {
-            "OAuth2PasswordBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "to_email",
-            "in": "query",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "To Email"
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SendTestEmailRequest"
+              }
             }
           },
-          {
-            "name": "subject",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "default": "Тестовое письмо",
-              "title": "Subject"
-            }
-          },
-          {
-            "name": "message",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "default": "Это тестовое письмо от Programma Clinic",
-              "title": "Message"
-            }
-          }
-        ],
+          "required": true
+        },
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
                   "additionalProperties": true,
+                  "type": "object",
                   "title": "Response Test Email Sending Api V1 Email Sms Test Email Post"
                 }
               }
@@ -53557,7 +53511,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
       }
     },
     "/api/v1/email-sms/test-sms": {
@@ -53568,40 +53527,24 @@
         "summary": "Test Sms Sending",
         "description": "Тестирование отправки SMS",
         "operationId": "test_sms_sending_api_v1_email_sms_test_sms_post",
-        "security": [
-          {
-            "OAuth2PasswordBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "phone",
-            "in": "query",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Phone"
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SendTestSmsRequest"
+              }
             }
           },
-          {
-            "name": "message",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "default": "Тестовое SMS от Programma Clinic",
-              "title": "Message"
-            }
-          }
-        ],
+          "required": true
+        },
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
                   "additionalProperties": true,
+                  "type": "object",
                   "title": "Response Test Sms Sending Api V1 Email Sms Test Sms Post"
                 }
               }
@@ -53617,7 +53560,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
       }
     },
     "/api/v1/files/test": {
@@ -122313,6 +122261,56 @@
         ],
         "title": "SendTelegramNotificationRequest",
         "description": "Request body for POST /telegram/bot/send-notification."
+      },
+      "SendTestEmailRequest": {
+        "properties": {
+          "to_email": {
+            "type": "string",
+            "format": "email",
+            "title": "To Email"
+          },
+          "subject": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Subject",
+            "default": "Тестовое письмо"
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 10000,
+            "title": "Message",
+            "default": "Это тестовое письмо от Programma Clinic"
+          }
+        },
+        "type": "object",
+        "required": [
+          "to_email"
+        ],
+        "title": "SendTestEmailRequest",
+        "description": "Request body for POST /email-sms/test-email."
+      },
+      "SendTestSmsRequest": {
+        "properties": {
+          "phone": {
+            "type": "string",
+            "maxLength": 30,
+            "minLength": 3,
+            "title": "Phone"
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 1000,
+            "title": "Message",
+            "default": "Тестовое SMS от Programma Clinic"
+          }
+        },
+        "type": "object",
+        "required": [
+          "phone"
+        ],
+        "title": "SendTestSmsRequest",
+        "description": "Request body for POST /email-sms/test-sms."
       },
       "SendVerificationCodeRequest": {
         "properties": {

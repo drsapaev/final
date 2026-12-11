@@ -41495,6 +41495,40 @@ export type components = {
             message: string;
         };
         /**
+         * SendTestEmailRequest
+         * @description Request body for POST /email-sms/test-email.
+         */
+        SendTestEmailRequest: {
+            /**
+             * To Email
+             * Format: email
+             */
+            to_email: string;
+            /**
+             * Subject
+             * @default Тестовое письмо
+             */
+            subject: string;
+            /**
+             * Message
+             * @default Это тестовое письмо от Programma Clinic
+             */
+            message: string;
+        };
+        /**
+         * SendTestSmsRequest
+         * @description Request body for POST /email-sms/test-sms.
+         */
+        SendTestSmsRequest: {
+            /** Phone */
+            phone: string;
+            /**
+             * Message
+             * @default Тестовое SMS от Programma Clinic
+             */
+            message: string;
+        };
+        /**
          * SendVerificationCodeRequest
          * @description Запрос на отправку кода верификации
          */
@@ -79148,9 +79182,9 @@ export interface operations {
     send_bulk_email_api_v1_email_sms_send_bulk_email_post: {
         parameters: {
             query?: {
-                /** @description Размер батча */
+                /** @description Размер батча (1-500) */
                 batch_size?: number;
-                /** @description Задержка между батчами (сек) */
+                /** @description Задержка между батчами, сек (0-60) */
                 delay_between_batches?: number;
             };
             header?: never;
@@ -79188,9 +79222,9 @@ export interface operations {
     send_bulk_sms_api_v1_email_sms_send_bulk_sms_post: {
         parameters: {
             query?: {
-                /** @description Размер батча */
+                /** @description Размер батча (1-500) */
                 batch_size?: number;
-                /** @description Задержка между батчами (сек) */
+                /** @description Задержка между батчами, сек (0-60) */
                 delay_between_batches?: number;
             };
             header?: never;
@@ -79227,10 +79261,7 @@ export interface operations {
     };
     send_custom_email_api_v1_email_sms_send_custom_email_post: {
         parameters: {
-            query?: {
-                /** @description Приоритет: normal, high */
-                priority?: string;
-            };
+            query?: never;
             header?: never;
             path?: never;
             cookie?: never;
@@ -79274,10 +79305,7 @@ export interface operations {
     };
     send_custom_sms_api_v1_email_sms_send_custom_sms_post: {
         parameters: {
-            query?: {
-                /** @description Приоритет: normal, high */
-                priority?: string;
-            };
+            query?: never;
             header?: never;
             path?: never;
             cookie?: never;
@@ -79403,16 +79431,16 @@ export interface operations {
     };
     test_email_sending_api_v1_email_sms_test_email_post: {
         parameters: {
-            query: {
-                to_email: string;
-                subject?: string;
-                message?: string;
-            };
+            query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SendTestEmailRequest"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -79438,15 +79466,16 @@ export interface operations {
     };
     test_sms_sending_api_v1_email_sms_test_sms_post: {
         parameters: {
-            query: {
-                phone: string;
-                message?: string;
-            };
+            query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SendTestSmsRequest"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
