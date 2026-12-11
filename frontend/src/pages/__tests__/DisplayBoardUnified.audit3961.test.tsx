@@ -372,8 +372,8 @@ describe('DisplayBoardUnified audit-3961 frontend plane', () => {
     expect(speak).toHaveBeenCalledWith(expect.objectContaining({ text: expect.stringMatching(/8.*507/) }));
   });
 
-  it('announces the updated room when it changes while the voice locale is loading', async () => {
-    const locale = 'uz-Latn';
+  it('announces the updated room when it changes while the non-bundled voice locale is loading', async () => {
+    const locale = 'en';
     const connector = i18n.services.backendConnector as unknown as {
       state: Record<string, number>;
       backend: { read: (language: string, namespace: string, callback: (error: Error | null, data: object | null) => void) => void };
@@ -388,11 +388,11 @@ describe('DisplayBoardUnified audit-3961 frontend plane', () => {
       finishLocale = callback;
     });
     const speak = vi.fn((utterance: { onstart?: () => void }) => utterance.onstart?.());
-    vi.stubGlobal('speechSynthesis', { getVoices: () => [{ lang: 'uz-UZ' }], speak, cancel: vi.fn() });
+    vi.stubGlobal('speechSynthesis', { getVoices: () => [{ lang: 'en-US' }], speak, cancel: vi.fn() });
     vi.stubGlobal('SpeechSynthesisUtterance', class { constructor(public text: string) {} });
     try {
       const { push } = await renderBoard({}, {
-        sound_enabled: true, voice_announcements: true, voice_language: 'uz', volume_level: 50,
+        sound_enabled: true, voice_announcements: true, voice_language: 'en', volume_level: 50,
       });
       await waitFor(() => expect(read).toHaveBeenCalled());
       push({ type: 'patient_call', data: {
@@ -403,9 +403,56 @@ describe('DisplayBoardUnified audit-3961 frontend plane', () => {
         { id: 9, queue_id: 1, number: 9, status: 'called', cabinet: '602' },
       ] } });
       expect(speak).not.toHaveBeenCalled();
-      await act(async () => finishLocale(null, { misc: { dbu_voice_patient_call: '{number}-raqamli talon, {cabinet}-xonaga oʻting' } }));
+      await act(async () => finishLocale(null, { misc: { dbu_voice_patient_call: 'Ticket {number}, room {cabinet}' } }));
       await waitFor(() => expect(speak).toHaveBeenCalledTimes(1));
-      expect(speak).toHaveBeenCalledWith(expect.objectContaining({ text: expect.stringMatching(/9-raqamli talon.*602/) }));
+      expect(speak).toHaveBeenCalledWith(expect.objectContaining({ text: expect.stringMatching(/Ticket 9, room 602/) }));
+    } finally {
+      read.mockRestore();
+      i18n.removeResourceBundle(locale, 'translation');
+      if (previousBundle) i18n.addResourceBundle(locale, 'translation', previousBundle);
+      if (previousState === undefined) delete connector.state[stateKey];
+      else connector.state[stateKey] = previousState;
+    }
+  });
+
+  it('speaks bundled Uzbek before the locale reload settles, without replay', async () => {
+    const locale = 'uz-Latn';
+    const connector = i18n.services.backendConnector as unknown as {
+      state: Record<string, number>;
+      backend: { read: (language: string, namespace: string, callback: (error: Error | null, data: object | null) => void) => void };
+    };
+    const stateKey = `${locale}|translation`;
+    const previousState = connector.state[stateKey];
+    const previousBundle = i18n.getResourceBundle(locale, 'translation');
+    i18n.removeResourceBundle(locale, 'translation');
+    connector.state[stateKey] = -1;
+    let finishLocale!: (error: Error | null, data: object | null) => void;
+    const read = vi.spyOn(connector.backend, 'read').mockImplementation((_language, _namespace, callback) => {
+      finishLocale = callback;
+    });
+    let settled = false;
+    const speak = vi.fn((utterance: { onstart?: () => void }) => utterance.onstart?.());
+    vi.stubGlobal('speechSynthesis', { getVoices: () => [{ lang: 'uz-UZ' }], speak, cancel: vi.fn() });
+    vi.stubGlobal('SpeechSynthesisUtterance', class { constructor(public text: string) {} });
+    try {
+      const { push } = await renderBoard({}, {
+        sound_enabled: true, voice_announcements: true, voice_language: 'uz', volume_level: 50,
+      });
+      await waitFor(() => expect(read).toHaveBeenCalled());
+      push({ type: 'patient_call', data: {
+        event_id: 'bundled-uzbek-before-locale', queue_id: 1, queue_entry_id: 9,
+        queue_number: 9, cabinet: '601',
+      } });
+      await waitFor(() => expect(speak).toHaveBeenCalledTimes(1));
+      expect(settled).toBe(false);
+      expect(i18n.hasResourceBundle(locale, 'translation')).toBe(false);
+      expect(speak).toHaveBeenCalledWith(expect.objectContaining({ text: expect.stringMatching(/9-raqamli talon.*601/), lang: 'uz-UZ' }));
+      await act(async () => {
+        settled = true;
+        finishLocale(null, { misc: { dbu_voice_patient_call: 'Downloaded {number}, room {cabinet}' } });
+      });
+      expect(i18n.hasResourceBundle(locale, 'translation')).toBe(true);
+      expect(speak).toHaveBeenCalledTimes(1);
     } finally {
       read.mockRestore();
       i18n.removeResourceBundle(locale, 'translation');

@@ -231,7 +231,7 @@ function sameCall(a: CurrentCall | null, b: CurrentCall) {
 /**
  * Объединенное табло очереди с полным функционалом
  * Объединяет функции из DisplayBoard.jsx и QueueBoard.jsx
- * 
+ *
  * Поддерживает:
  * - WebSocket подключение (новое)
  * - Многоязычность ru/uz/en (старое)
@@ -979,12 +979,14 @@ export default function DisplayBoardUnified({
     if (!synth || !window.SpeechSynthesisUtterance) return 'unavailable';
     const voice = synth.getVoices().find((candidate) => candidate.lang.split(/[-_]/)[0].toLowerCase() === profile.voiceLanguage);
     if (!voice) return 'unavailable';
-    const locale = voiceLocale(profile.voiceLanguage);
-    if (!i18n.hasResourceBundle(locale, 'translation')) {
-      await profile.voiceReady;
-      // Uzbek voice copy ships with the board, even if the browser has cached
-      // a failed import of the full locale until the tab is reloaded.
-      if (profile.voiceLanguage !== 'uz' && !i18n.hasResourceBundle(locale, 'translation')) return 'unavailable';
+    // Uzbek voice copy is bundled: a pending UI locale retry must not
+    // delay a live call until its display window expires.
+    if (profile.voiceLanguage !== 'uz') {
+      const locale = voiceLocale(profile.voiceLanguage);
+      if (!i18n.hasResourceBundle(locale, 'translation')) {
+        await profile.voiceReady;
+        if (!i18n.hasResourceBundle(locale, 'translation')) return 'unavailable';
+      }
     }
     if (signal === 'started') await new Promise((resolve) => setTimeout(resolve, 250));
     if (sequence !== audioSequenceRef.current) return 'unavailable';
@@ -1418,7 +1420,7 @@ export default function DisplayBoardUnified({
               className="displayboard-btn"
               title={t('misc.dbu_title_fullscreen')}
               aria-label={document.fullscreenElement ? t('misc.dbu_aria_exit_fullscreen') : t('misc.dbu_aria_enter_fullscreen')}>
-              
+
               {document.fullscreenElement ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
             </button>
 
@@ -1427,7 +1429,7 @@ export default function DisplayBoardUnified({
               className="displayboard-btn"
               title={boardSettings.soundEnabled ? t('misc.dbu_title_sound_off') : t('misc.dbu_title_sound_on')}
               aria-label={boardSettings.soundEnabled ? t('misc.dbu_title_sound_off') : t('misc.dbu_title_sound_on')}>
-              
+
               {boardSettings.soundEnabled ? <Volume2 size={16} /> : <VolumeX size={16} />}
             </button>
 
@@ -1436,7 +1438,7 @@ export default function DisplayBoardUnified({
               className="displayboard-btn"
               title={t('misc.dbu_title_contrast')}
               aria-label={boardSettings.contrastMode ? t('misc.dbu_aria_contrast_off') : t('misc.dbu_aria_contrast_on')}>
-              
+
               {boardSettings.contrastMode ? <EyeOff size={16} /> : <Eye size={16} />}
             </button>
 
@@ -1444,7 +1446,7 @@ export default function DisplayBoardUnified({
               onClick={toggleLanguage}
               className="displayboard-btn"
               title={t('misc.dbu_title_switch_lang')}>
-              
+
               <Globe size={16} />
               {boardSettings.language.toUpperCase()}
             </button>
@@ -1548,7 +1550,7 @@ export default function DisplayBoardUnified({
           key={announcement.created_at}
           className="displayboard-announcement"
           data-announcement-type={announcement.announcement_type}>
-          
+
               📢 {announcement.text}
             </div>
         )}
@@ -1562,11 +1564,11 @@ export default function DisplayBoardUnified({
           key={resolveBoardEntryKey(entry, entryIndex)}
           className="displayboard-queue-card"
           data-status={entry.status}>
-          
+
             <div className="displayboard-queue-number">
               {entry.number}
             </div>
-            
+
             {/* RQ-24.a.2: владелец/кабинет отличают одинаковые номера разных очередей. */}
             {(entry.doctor_name || entry.specialist_name) &&
           <div className="displayboard-queue-owner">
