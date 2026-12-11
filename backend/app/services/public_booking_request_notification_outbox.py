@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
 from app.models.public_booking_request import (
@@ -20,6 +21,20 @@ OUTBOX_BATCH_SIZE = 25
 OUTBOX_LEASE = timedelta(minutes=10)
 OUTBOX_BASE_RETRY_SECONDS = 60
 OUTBOX_MAX_RETRY_SECONDS = 60 * 60
+
+
+@dataclass(frozen=True)
+class OutboxClaim:
+    """A claimed outbox row plus the attempt generation that owns its lease.
+
+    The attempt counter is incremented atomically with the lease acquisition,
+    so completion/deferral can be fenced on it: a worker whose lease expired
+    and was re-claimed by another worker has an older counter and loses the
+    write instead of clearing the live lease.
+    """
+
+    outbox_id: int
+    attempt_count: int
 
 
 def retry_delay_seconds(attempt_count: int) -> int:
@@ -46,18 +61,25 @@ class PublicBookingRequestNotificationOutboxService:
         request_id: UUID | None = None,
         request_version: int | None = None,
     ) -> dict[str, int]:
-        claimed_ids = self._claim_due(
+        claims = self._claim_due(
             limit=limit,
             request_id=request_id,
             request_version=request_version,
         )
-        result = {"claimed": len(claimed_ids), "delivered": 0, "deferred": 0}
+        result = {"claimed": len(claims), "delivered": 0, "deferred": 0}
 
-        for outbox_id in claimed_ids:
-            item = self.db.get(PublicBookingRequestNotificationOutbox, outbox_id)
-            if item is None:
-                continue
+        for claim in claims:
+            # NOTIFYPBROUTBATCHABORT-BE-001: the post-claim read belongs to the
+            # same per-item failure boundary as delivery. If it raises (for
+            # example a transient connection error after the claim commit), the
+            # remaining already-leased items must still be processed instead of
+            # waiting out the whole batch's lease.
             try:
+                item = self.db.get(
+                    PublicBookingRequestNotificationOutbox, claim.outbox_id
+                )
+                if item is None:
+                    continue
                 delivered = await RegistrarNotificationService(
                     self.db
                 ).notify_public_booking_request(
@@ -80,7 +102,7 @@ class PublicBookingRequestNotificationOutboxService:
 
             if delivered:
                 try:
-                    self._mark_completed(outbox_id)
+                    completed = self._mark_completed(claim)
                 except Exception as exc:
                     self.db.rollback()
                     logger.warning(
@@ -89,16 +111,29 @@ class PublicBookingRequestNotificationOutboxService:
                     )
                     result["deferred"] += 1
                     continue
+                if not completed:
+                    logger.warning(
+                        "public booking notification outbox completion lost its lease",
+                        extra={"outbox_id": claim.outbox_id},
+                    )
+                    result["deferred"] += 1
+                    continue
                 result["delivered"] += 1
             else:
                 try:
-                    self._defer(outbox_id, error_code=error_code)
+                    deferred = self._defer(claim, error_code=error_code)
                 except Exception as exc:
                     self.db.rollback()
                     logger.warning(
                         "public booking notification outbox retry scheduling failed",
                         extra={"error_type": type(exc).__name__},
                     )
+                else:
+                    if not deferred:
+                        logger.warning(
+                            "public booking notification outbox deferral lost its lease",
+                            extra={"outbox_id": claim.outbox_id},
+                        )
                 result["deferred"] += 1
 
         return result
@@ -109,7 +144,7 @@ class PublicBookingRequestNotificationOutboxService:
         limit: int,
         request_id: UUID | None,
         request_version: int | None,
-    ) -> list[int]:
+    ) -> list[OutboxClaim]:
         if limit < 1:
             return []
         now = datetime.now(UTC)
@@ -140,32 +175,56 @@ class PublicBookingRequestNotificationOutboxService:
                 .with_for_update(skip_locked=True)
             )
         )
+        claims: list[OutboxClaim] = []
         for outbox_id in ids:
             item = self.db.get(PublicBookingRequestNotificationOutbox, outbox_id)
             if item is None:
                 continue
             item.attempt_count += 1
             item.lease_expires_at = now + OUTBOX_LEASE
+            claims.append(
+                OutboxClaim(
+                    outbox_id=outbox_id,
+                    attempt_count=item.attempt_count,
+                )
+            )
         self.db.commit()
-        return ids
+        return claims
 
-    def _mark_completed(self, outbox_id: int) -> None:
-        item = self.db.get(PublicBookingRequestNotificationOutbox, outbox_id)
-        if item is None or item.completed_at is not None:
-            return
-        item.completed_at = datetime.now(UTC)
-        item.lease_expires_at = None
-        item.last_error_code = None
-        self.db.commit()
-
-    def _defer(self, outbox_id: int, *, error_code: str) -> None:
-        item = self.db.get(PublicBookingRequestNotificationOutbox, outbox_id)
-        if item is None or item.completed_at is not None:
-            return
-        now = datetime.now(UTC)
-        item.next_attempt_at = now + timedelta(
-            seconds=retry_delay_seconds(item.attempt_count)
+    def _mark_completed(self, claim: OutboxClaim) -> bool:
+        result = self.db.execute(
+            update(PublicBookingRequestNotificationOutbox)
+            .where(
+                PublicBookingRequestNotificationOutbox.id == claim.outbox_id,
+                PublicBookingRequestNotificationOutbox.completed_at.is_(None),
+                PublicBookingRequestNotificationOutbox.attempt_count
+                == claim.attempt_count,
+            )
+            .values(
+                completed_at=datetime.now(UTC),
+                lease_expires_at=None,
+                last_error_code=None,
+            )
         )
-        item.lease_expires_at = None
-        item.last_error_code = error_code[:80]
         self.db.commit()
+        return bool(result.rowcount)
+
+    def _defer(self, claim: OutboxClaim, *, error_code: str) -> bool:
+        now = datetime.now(UTC)
+        result = self.db.execute(
+            update(PublicBookingRequestNotificationOutbox)
+            .where(
+                PublicBookingRequestNotificationOutbox.id == claim.outbox_id,
+                PublicBookingRequestNotificationOutbox.completed_at.is_(None),
+                PublicBookingRequestNotificationOutbox.attempt_count
+                == claim.attempt_count,
+            )
+            .values(
+                next_attempt_at=now
+                + timedelta(seconds=retry_delay_seconds(claim.attempt_count)),
+                lease_expires_at=None,
+                last_error_code=error_code[:80],
+            )
+        )
+        self.db.commit()
+        return bool(result.rowcount)

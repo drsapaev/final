@@ -13,6 +13,7 @@ from app.models.clinic import Doctor
 from app.models.emr import EMR
 from app.models.lab import LabOrder, LabReportInstance, LabResult
 from app.models.patient import Patient
+from app.models.patient_access_audit import PatientAccessAuditLog
 from app.models.service import Service
 from app.models.user import User
 from app.models.visit import Visit, VisitService
@@ -38,14 +39,16 @@ def _mint_access_token(user) -> str:
     )
 
 
-def _create_doctor_user(db_session, *, label: str) -> tuple[User, Doctor]:
+def _create_doctor_user(
+    db_session, *, label: str, role: str = "Doctor"
+) -> tuple[User, Doctor]:
     suffix = _suffix()
     user = User(
         username=f"lab_report_{label}_{suffix}",
         email=f"lab-report-{label}-{suffix}@test.local",
         full_name=f"Lab Report {label}",
         hashed_password=get_password_hash("doctor123"),
-        role="Doctor",
+        role=role,
         is_active=True,
         is_superuser=False,
     )
@@ -130,7 +133,9 @@ def _create_lab_report_instance(
     templates_response = client.get("/api/v1/lab/templates", headers=auth_headers)
     assert templates_response.status_code == 200
     cbc_template = next(
-        template for template in templates_response.json() if template["code"] == "cbc_oak"
+        template
+        for template in templates_response.json()
+        if template["code"] == "cbc_oak"
     )
     response = client.post(
         "/api/v1/lab/report-instances",
@@ -216,7 +221,9 @@ def test_lab_template_version_actions_are_backend_owned(client, auth_headers):
     templates_response = client.get("/api/v1/lab/templates", headers=auth_headers)
     assert templates_response.status_code == 200
     cbc_template = next(
-        template for template in templates_response.json() if template["code"] == "cbc_oak"
+        template
+        for template in templates_response.json()
+        if template["code"] == "cbc_oak"
     )
 
     detail_response = client.get(
@@ -271,7 +278,9 @@ def test_lab_template_version_actions_are_backend_owned(client, auth_headers):
 
 
 @pytest.mark.integration
-def test_lab_reporting_api_flow(client, auth_headers, db_session, test_patient, test_visit):
+def test_lab_reporting_api_flow(
+    client, auth_headers, db_session, test_patient, test_visit
+):
     test_patient.sex = "M"
     test_patient.birth_date = date(1990, 1, 1)
     db_session.commit()
@@ -279,9 +288,13 @@ def test_lab_reporting_api_flow(client, auth_headers, db_session, test_patient, 
     templates_response = client.get("/api/v1/lab/templates", headers=auth_headers)
     assert templates_response.status_code == 200
     templates = templates_response.json()
-    cbc_template = next(template for template in templates if template["code"] == "cbc_oak")
+    cbc_template = next(
+        template for template in templates if template["code"] == "cbc_oak"
+    )
     assert any(template["code"] == "urinalysis_oam" for template in templates)
-    ige_template = next(template for template in templates if template["code"] == "ige_total")
+    ige_template = next(
+        template for template in templates if template["code"] == "ige_total"
+    )
     assert any(template["code"] == "vitamin_d_panel" for template in templates)
     assert any(template["code"] == "hba1c_panel" for template in templates)
     assert any(template["code"] == "testosterone_panel" for template in templates)
@@ -462,7 +475,9 @@ def test_lab_reporting_api_flow(client, auth_headers, db_session, test_patient, 
 # beforeunload, retry после reload) — без ключа каждый ретрай коммитил
 # НОВЫЙ LabReportInstance. Ниже — серверная половина exactly-once-контракта
 # (IdempotencyMiddleware + endpoint через полный стек приложения).
-def _lab_create_instance_payload(client, auth_headers, test_patient, test_visit) -> dict:
+def _lab_create_instance_payload(
+    client, auth_headers, test_patient, test_visit
+) -> dict:
     templates_response = client.get("/api/v1/lab/templates", headers=auth_headers)
     assert templates_response.status_code == 200
     cbc_template = next(
@@ -478,13 +493,25 @@ def _lab_create_instance_payload(client, auth_headers, test_patient, test_visit)
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize("role", ("Admin", "Lab"))
 def test_lab_report_create_same_idempotency_key_replays_committed_instance(
-    client, auth_headers, db_session, test_patient, test_visit
+    client,
+    auth_headers,
+    db_session,
+    admin_user,
+    test_patient,
+    test_visit,
+    role,
 ) -> None:
     """Повторный POST с тем же Idempotency-Key возвращает закоммиченный
     instance_id и не создаёт второй бланк (lost-response retry)."""
-    payload = _lab_create_instance_payload(client, auth_headers, test_patient, test_visit)
-    headers = auth_headers | {"Idempotency-Key": "pr3351-r9-create-key-1"}
+    admin_user.is_superuser = False
+    admin_user.role = role
+    db_session.commit()
+    payload = _lab_create_instance_payload(
+        client, auth_headers, test_patient, test_visit
+    )
+    headers = auth_headers | {"Idempotency-Key": f"synthetic-lab-create-replay-{role}"}
 
     first = client.post("/api/v1/lab/report-instances", headers=headers, json=payload)
     assert first.status_code == 200, first.text
@@ -494,9 +521,9 @@ def test_lab_report_create_same_idempotency_key_replays_committed_instance(
     # получил (502 proxy / crash) и повторяет ту же отправку с тем же ключом.
     second = client.post("/api/v1/lab/report-instances", headers=headers, json=payload)
     assert second.status_code == 200, second.text
-    assert second.json()["id"] == first_instance_id, (
-        "повтор с тем же ключом должен вернуть исходный instance_id"
-    )
+    assert (
+        second.json()["id"] == first_instance_id
+    ), "повтор с тем же ключом должен вернуть исходный instance_id"
 
     count = (
         db_session.query(LabReportInstance)
@@ -504,6 +531,63 @@ def test_lab_report_create_same_idempotency_key_replays_committed_instance(
         .count()
     )
     assert count == 1, "две отправки с одним ключом создали второй бланк"
+    audit = (
+        db_session.query(PatientAccessAuditLog)
+        .filter_by(
+            subject_patient_id=test_patient.id,
+            actor_staff_user_id=admin_user.id,
+            resource_type="lab_report",
+            resource_id=str(first_instance_id),
+            action="view",
+        )
+        .one()
+    )
+    assert audit.outcome == "success"
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "change", ("report_updated", "patient_deleted", "visit_moved", "role_changed")
+)
+def test_lab_report_create_replay_refuses_stale_results(
+    client,
+    auth_headers,
+    db_session,
+    admin_user,
+    test_patient,
+    test_visit,
+    change,
+) -> None:
+    admin_user.is_superuser = False
+    db_session.commit()
+    payload = _lab_create_instance_payload(
+        client, auth_headers, test_patient, test_visit
+    )
+    headers = auth_headers | {"Idempotency-Key": f"synthetic-lab-create-{change}"}
+    first = client.post("/api/v1/lab/report-instances", headers=headers, json=payload)
+    assert first.status_code == 200, first.text
+    original_id = first.json()["id"]
+
+    if change == "report_updated":
+        db_session.get(LabReportInstance, original_id).signer_snapshot = {
+            "label": "SYNTHETIC-UPDATED"
+        }
+    elif change == "patient_deleted":
+        test_patient.is_deleted = True
+    elif change == "visit_moved":
+        other = _create_patient(db_session)
+        test_visit.patient_id = other.id
+    else:
+        admin_user.role = "Registrar"
+    db_session.commit()
+
+    rejected = client.post(
+        "/api/v1/lab/report-instances", headers=headers, json=payload
+    )
+    assert rejected.status_code == 409, rejected.text
+    assert rejected.json()["code"] == "idempotency_reconciliation_required"
+    assert "patient_snapshot" not in rejected.json()
+    assert db_session.query(LabReportInstance.id).all() == [(original_id,)]
 
 
 @pytest.mark.integration
@@ -512,7 +596,9 @@ def test_lab_report_create_new_idempotency_key_creates_new_blank(
 ) -> None:
     """Новый Idempotency-Key — новая операция: создаётся новый, легитимно
     отдельный бланк (несколько бланков одного пациента и шаблона легитимны)."""
-    payload = _lab_create_instance_payload(client, auth_headers, test_patient, test_visit)
+    payload = _lab_create_instance_payload(
+        client, auth_headers, test_patient, test_visit
+    )
 
     first = client.post(
         "/api/v1/lab/report-instances",
@@ -527,9 +613,9 @@ def test_lab_report_create_new_idempotency_key_creates_new_blank(
         json=payload,
     )
     assert second.status_code == 200, second.text
-    assert second.json()["id"] != first.json()["id"], (
-        "новый ключ обязан создавать отдельный бланк"
-    )
+    assert (
+        second.json()["id"] != first.json()["id"]
+    ), "новый ключ обязан создавать отдельный бланк"
 
     count = (
         db_session.query(LabReportInstance)
@@ -546,7 +632,9 @@ def test_lab_report_create_idempotency_key_survives_token_refresh_same_user(
     """A retry after refresh replays the response for the same user ID."""
     from app.services.authentication_service import authentication_service
 
-    payload = _lab_create_instance_payload(client, auth_headers, test_patient, test_visit)
+    payload = _lab_create_instance_payload(
+        client, auth_headers, test_patient, test_visit
+    )
     key = "pr3351-r9-create-key-4"
 
     login_shaped_token = authentication_service.create_access_token(
@@ -554,7 +642,10 @@ def test_lab_report_create_idempotency_key_survives_token_refresh_same_user(
     )
     first = client.post(
         "/api/v1/lab/report-instances",
-        headers={"Authorization": f"Bearer {login_shaped_token}", "Idempotency-Key": key},
+        headers={
+            "Authorization": f"Bearer {login_shaped_token}",
+            "Idempotency-Key": key,
+        },
         json=payload,
     )
     assert first.status_code == 200, first.text
@@ -568,9 +659,9 @@ def test_lab_report_create_idempotency_key_survives_token_refresh_same_user(
         json=payload,
     )
     assert second.status_code == 200, second.text
-    assert second.json()["id"] == first_instance_id, (
-        "дрейф namespace после refresh создал бы второй бланк"
-    )
+    assert (
+        second.json()["id"] == first_instance_id
+    ), "дрейф namespace после refresh создал бы второй бланк"
 
     count = (
         db_session.query(LabReportInstance)
@@ -647,6 +738,127 @@ def test_doctor_lab_report_reads_are_limited_to_own_visits(
         headers=doctor_headers,
     )
     assert other_pdf.status_code == 403
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "role", ["cardio", "derma", "dentist", "Cardiologist", "Dermatologist", "dentistry"]
+)
+def test_doctor_family_uses_owned_workspace_lab_transports(
+    client,
+    auth_headers,
+    db_session,
+    monkeypatch,
+    role,
+) -> None:
+    user, doctor = _create_doctor_user(db_session, label="workspace", role=role)
+    own_patient = _create_patient(db_session)
+    own_visit = _create_visit(
+        db_session, patient_id=own_patient.id, doctor_id=doctor.id
+    )
+    _other_user, other_doctor = _create_doctor_user(db_session, label="colleague")
+    other_patient = _create_patient(db_session)
+    other_visit = _create_visit(
+        db_session, patient_id=other_patient.id, doctor_id=other_doctor.id
+    )
+    other_report = _create_lab_report_instance(
+        client,
+        auth_headers=auth_headers,
+        patient_id=other_patient.id,
+        visit_id=other_visit.id,
+    )
+    headers = {"Authorization": f"Bearer {_mint_access_token(user)}"}
+
+    templates = client.get("/api/v1/lab/templates", headers=headers)
+    assert templates.status_code == 200, templates.text
+    template = next(item for item in templates.json() if item["code"] == "cbc_oak")
+    order = client.post(
+        "/api/v1/lab/orders",
+        headers=headers,
+        json={
+            "template_id": template["id"],
+            "patient_id": own_patient.id,
+            "visit_id": own_visit.id,
+        },
+    )
+    assert order.status_code == 200, order.text
+    ordered = order.json()
+    report_id = ordered["instance_id"]
+    assert (ordered["patient_id"], ordered["visit_id"], ordered["status"]) == (
+        own_patient.id,
+        own_visit.id,
+        "DRAFT",
+    )
+
+    listed = client.get("/api/v1/lab/report-instances", headers=headers)
+    assert listed.status_code == 200, listed.text
+    assert {item["id"] for item in listed.json()} == {report_id}
+    assert other_report["id"] != report_id
+
+    report = db_session.get(LabReportInstance, report_id)
+    report.status = "FINALIZED"
+    report.finalized_at = datetime.now(UTC)
+    db_session.commit()
+    finalized = client.get(
+        "/api/v1/lab/report-instances",
+        headers=headers,
+        params={
+            "visit_ids": [own_visit.id],
+            "patient_id": own_patient.id,
+            "status": "FINALIZED",
+        },
+    )
+    assert finalized.status_code == 200, finalized.text
+    assert [item["id"] for item in finalized.json()] == [report_id]
+
+    pdf_bytes = b"%PDF-1.4\n% SYNTHETIC workspace report\n%%EOF\n"
+    monkeypatch.setattr(
+        "app.api.v1.endpoints.lab_reporting.lab_report_pdf_service.render_report",
+        lambda _report: pdf_bytes,
+    )
+    pdf = client.get(f"/api/v1/lab/report-instances/{report_id}/pdf", headers=headers)
+    assert pdf.status_code == 200, pdf.text
+    assert pdf.headers["content-type"] == "application/pdf"
+    assert pdf.content == pdf_bytes
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("role", ["Doctor", "cardio"])
+def test_clinician_lab_orders_require_an_assigned_visit_and_an_active_doctor(
+    client,
+    db_session,
+    role,
+) -> None:
+    user, doctor = _create_doctor_user(db_session, label="order_scope", role=role)
+    patient = _create_patient(db_session)
+    visit = _create_visit(db_session, patient_id=patient.id, doctor_id=doctor.id)
+    headers = {"Authorization": f"Bearer {_mint_access_token(user)}"}
+    templates = client.get("/api/v1/lab/templates", headers=headers)
+    assert templates.status_code == 200, templates.text
+    template = next(item for item in templates.json() if item["code"] == "cbc_oak")
+    payload = {"template_id": template["id"], "patient_id": patient.id}
+    no_visit = client.post("/api/v1/lab/orders", headers=headers, json=payload)
+    assert no_visit.status_code == 422, no_visit.text
+
+    visit.doctor_id = None
+    db_session.commit()
+    unassigned = client.post(
+        "/api/v1/lab/orders", headers=headers, json={**payload, "visit_id": visit.id}
+    )
+    assert unassigned.status_code == 403, unassigned.text
+
+    visit.doctor_id = doctor.id
+    doctor.active = False
+    db_session.commit()
+    inactive = client.post(
+        "/api/v1/lab/orders", headers=headers, json={**payload, "visit_id": visit.id}
+    )
+    assert inactive.status_code == 403, inactive.text
+    assert db_session.query(LabOrder).filter_by(patient_id=patient.id).count() == 0
+
+    user.is_active = False
+    db_session.commit()
+    assert client.get("/api/v1/lab/templates", headers=headers).status_code == 403
 
 
 @pytest.mark.integration
@@ -1055,7 +1267,9 @@ def test_lab_template_resolution_api_restricts_template_choices(
     templates_response = client.get("/api/v1/lab/templates", headers=auth_headers)
     assert templates_response.status_code == 200
     templates = templates_response.json()
-    cbc_template = next(template for template in templates if template["code"] == "cbc_oak")
+    cbc_template = next(
+        template for template in templates if template["code"] == "cbc_oak"
+    )
     oam_template = next(
         template for template in templates if template["code"] == "urinalysis_oam"
     )
@@ -1224,8 +1438,13 @@ def test_legacy_lab_contract_is_not_published(client, auth_headers):
         assert response.status_code == 404
 
 
+@pytest.mark.parametrize("role", ["Admin", "Lab"])
 def test_create_lab_order_endpoint_resolves_published_version(
-    client, auth_headers, db_session, test_patient
+    client,
+    auth_headers,
+    db_session,
+    test_patient,
+    role,
 ):
     """Regression: POST /api/v1/lab/orders used to 500 on two ghost lookups.
 
@@ -1234,7 +1453,11 @@ def test_create_lab_order_endpoint_resolves_published_version(
     not exist on LabReportingService). Published-version resolution must go
     through template.versions, and the version fetch through the repository.
     """
-    templates_response = client.get("/api/v1/lab/templates", headers=auth_headers)
+    headers = auth_headers
+    if role == "Lab":
+        lab_user = _create_lab_user(db_session, label="workspace_order")
+        headers = {"Authorization": f"Bearer {_mint_access_token(lab_user)}"}
+    templates_response = client.get("/api/v1/lab/templates", headers=headers)
     assert templates_response.status_code == 200
     cbc_template = next(
         template
@@ -1244,7 +1467,7 @@ def test_create_lab_order_endpoint_resolves_published_version(
 
     response = client.post(
         "/api/v1/lab/orders",
-        headers=auth_headers,
+        headers=headers,
         json={
             "template_id": cbc_template["id"],
             "patient_id": test_patient.id,
@@ -1254,6 +1477,7 @@ def test_create_lab_order_endpoint_resolves_published_version(
     body = response.json()
     assert body["instance_id"] > 0
     assert body["patient_id"] == test_patient.id
+    assert body["visit_id"] is None
     assert body["template_name"]
     assert body["status"]
 
@@ -1347,9 +1571,9 @@ def test_bulk_values_optimistic_locking_bumps_token_and_rejects_stale(
         for field in section["fields"]
         if field["field_key"] == "wbc"
     )
-    assert wbc_field["value_text"] == "5.4", (
-        "stale or malformed saves must not overwrite the accepted value"
-    )
+    assert (
+        wbc_field["value_text"] == "5.4"
+    ), "stale or malformed saves must not overwrite the accepted value"
 
 
 @pytest.mark.integration
@@ -1476,9 +1700,7 @@ def test_registrar_lab_queue_page_bounds_enrichment_after_global_dedup(monkeypat
         code="ecg",
     )
     page_ecg_services_count, page_non_ecg_services_count = (
-        today_queues._count_serializer_visible_visit_services(
-            [ecg_by_legacy_name_only]
-        )
+        today_queues._count_serializer_visible_visit_services([ecg_by_legacy_name_only])
     )
     assert (page_ecg_services_count, page_non_ecg_services_count) == (0, 1)
     current_cardiology_branch_is_serializable = (
@@ -1600,7 +1822,7 @@ def test_registrar_lab_queue_page_bounds_enrichment_after_global_dedup(monkeypat
     )
 
     result, total = today_queues._build_queue_result_page(
-        db=object(),
+        db=SimpleNamespace(info={}),
         current_user=SimpleNamespace(role="Lab", roles=[]),
         queues_by_specialty=queues_by_specialty,
         department_filter={"lab", "laboratory"},
@@ -1697,9 +1919,10 @@ def test_draft_report_preview_renders_saved_values_inline_for_lab(
     assert preview_response.status_code == 200, preview_response.text
     assert preview_response.headers["content-type"] == "application/pdf"
     assert "inline" in preview_response.headers["content-disposition"]
-    assert f"lab-report-{instance['id']}-preview.pdf" in preview_response.headers[
-        "content-disposition"
-    ]
+    assert (
+        f"lab-report-{instance['id']}-preview.pdf"
+        in preview_response.headers["content-disposition"]
+    )
     assert preview_response.headers.get("cache-control") == "private, no-store"
     assert preview_response.content.startswith(b"%PDF")
 
@@ -1820,8 +2043,6 @@ def test_draft_report_preview_denied_for_doctor_and_registrar(
         headers=registrar_headers,
     )
     assert registrar_preview.status_code == 403
-
-
 
 
 @pytest.mark.integration

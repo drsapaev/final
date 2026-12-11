@@ -23,7 +23,7 @@ import {
   NurseDrainingCard,
   NurseWorkplacePicker,
 } from './NurseWorkplacePicker';
-import { NurseStationBoard } from './NurseStationBoard';
+import { canFinishStartedEntry, NurseStationBoard } from './NurseStationBoard';
 import { useNurseServingBoard } from './useNurseServingBoard';
 import './nurseTablet.css';
 
@@ -35,6 +35,7 @@ export default function NurseTabletPage() {
     mode: 'execution' | 'entry';
     executionId?: number;
     entryId?: number;
+    started?: true;
   } | null>(null);
 
   const isPending = (key: string) => board.pending.has(key);
@@ -102,6 +103,9 @@ export default function NurseTabletPage() {
 
   const nextWaiting = stationBoard?.waiting?.[0] ?? null;
   const waitingCount = stationBoard?.counts?.waiting ?? 0;
+  const lateWork = (stationBoard?.late_pending ?? [])
+    .map((entry) => ({ entry, pending: (entry.services ?? []).filter((service) => service.pending === true) }))
+    .filter(({ pending }) => pending.length > 0);
 
   const stationLabel =
     selectedWorkplace?.resource_display_name ||
@@ -134,7 +138,9 @@ export default function NurseTabletPage() {
     if (dialog.mode === 'entry') {
       const entryLive =
         stationBoard != null &&
-        (stationBoard.active ?? []).some((entry) => entry.id === dialog.entryId);
+        (stationBoard.active ?? []).some((entry) =>
+          entry.id === dialog.entryId && (!dialog.started || canFinishStartedEntry(entry)),
+        );
       if (!entryLive) {
         setDialog(null);
       }
@@ -172,18 +178,22 @@ export default function NurseTabletPage() {
   // terminal incomplete mutation used to fire TWICE per submit.
   const handleDialogSubmit = useCallback(
     (reason: string) => {
-      const current = dialogRef.current;
-      if (current == null) {
+      const subject = dialogRef.current;
+      if (subject == null) {
         return;
       }
-      if (current.mode === 'execution' && current.executionId != null) {
-        void board.incompleteExecution(current.executionId, reason);
-      } else if (current.mode === 'entry' && current.entryId != null) {
-        void board.entryIncomplete(current.entryId, reason);
+      if (subject.mode === 'execution' && subject.executionId != null) {
+        void board.incompleteExecution(subject.executionId, reason);
+      } else if (subject.mode === 'entry' && subject.entryId != null) {
+        const canFinishCurrent = current?.id === subject.entryId && canFinishStartedEntry(current)
+          && !(current.services ?? []).some((service) => board.pending.has(`execution:${service.visit_service_id}`));
+        if (!subject.started || canFinishCurrent) {
+          void board.entryIncomplete(subject.entryId, reason);
+        }
       }
       setDialog(null);
     },
-    [board],
+    [board, current],
   );
 
   return (
@@ -317,8 +327,8 @@ export default function NurseTabletPage() {
               onCallNext={() => void board.callNext()}
               onStart={(entryId) => void board.start(entryId)}
               onNoShow={(entryId) => void board.noShow(entryId)}
-              onEntryIncomplete={(entryId) =>
-                setDialog({ mode: 'entry', entryId })
+              onEntryIncomplete={(entryId, started) =>
+                setDialog({ mode: 'entry', entryId, started })
               }
               onStartExecution={(visitServiceId, queueEntryId) =>
                 void board.startExecution(visitServiceId, queueEntryId)
@@ -330,6 +340,33 @@ export default function NurseTabletPage() {
                 setDialog({ mode: 'execution', executionId })
               }
             />
+          )}
+          {lateWork.length > 0 && (
+            <section className="nurse-card nurse-card--others" aria-labelledby="nurse-late-work-title">
+              <h2 className="nurse-card__caption" id="nurse-late-work-title">
+                {t('nurse.late_work_title')}
+              </h2>
+              <p className="nurse-hint">{t('nurse.late_work_hint')}</p>
+              <ul className="nurse-others__list">
+                {lateWork.map(({ entry, pending }) => (
+                  <li key={entry.id}>
+                    <div className="nurse-others__row">
+                      <span className="nurse-next__number">
+                        {t('nurse.queue_number', { number: String(entry.number) })}
+                      </span>
+                      <span className="nurse-next__name">
+                        {entry.patient_name || t('nurse.patient_unnamed')}
+                      </span>
+                    </div>
+                    <ul>
+                      {pending.map((service) => (
+                        <li key={service.visit_service_id}>{service.name}</li>
+                      ))}
+                    </ul>
+                  </li>
+                ))}
+              </ul>
+            </section>
           )}
           {board.boardLoading && stationBoard == null && (
             <p className="nurse-hint" aria-live="polite">
