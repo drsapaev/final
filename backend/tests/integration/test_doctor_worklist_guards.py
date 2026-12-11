@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import date
+from datetime import UTC, date
 from unittest.mock import AsyncMock, Mock
 
 from sqlalchemy import event
@@ -155,12 +155,12 @@ class TestDoctorWorklistGuards:
             db_session, doctor, test_patient, clinic_day, active=False
         )
         sender = AsyncMock()
-        monkeypatch.setattr(get_display_manager(), "broadcast_patient_call_data", sender)
+        monkeypatch.setattr(
+            get_display_manager(), "broadcast_patient_call_data", sender
+        )
 
         headers = _login(client, test_doctor_user)
-        response = client.post(
-            f"/api/v1/doctor/queue/{entry.id}/call", headers=headers
-        )
+        response = client.post(f"/api/v1/doctor/queue/{entry.id}/call", headers=headers)
 
         assert response.status_code == 409, response.text
         db_session.refresh(entry)
@@ -194,7 +194,9 @@ class TestDoctorWorklistGuards:
         manager = get_display_manager()
         boards = ["synthetic-hall", "synthetic-mask-names"]
         name_format = Mock(return_value="none")
-        monkeypatch.setattr(manager, "_resolve_untargeted_board_ids", Mock(return_value=boards))
+        monkeypatch.setattr(
+            manager, "_resolve_untargeted_board_ids", Mock(return_value=boards)
+        )
         monkeypatch.setattr(manager, "_resolve_name_format", name_format)
         effects = []
 
@@ -210,7 +212,9 @@ class TestDoctorWorklistGuards:
         monkeypatch.setattr(manager, "broadcast_patient_call_data", sender)
         event.listen(db_session, "after_commit", record_commit)
         try:
-            response = client.post(f"/api/v1/doctor/queue/{entry.id}/call", headers=headers)
+            response = client.post(
+                f"/api/v1/doctor/queue/{entry.id}/call", headers=headers
+            )
         finally:
             event.remove(db_session, "after_commit", record_commit)
 
@@ -222,10 +226,15 @@ class TestDoctorWorklistGuards:
         assert response.json()["display_delivery"] == "published_only"
         name_format.assert_called_once_with(boards)
         assert sender.await_count == 1
-        message, = sender.await_args.args
+        (message,) = sender.await_args.args
         assert sender.await_args.kwargs == {"board_ids": boards}
         assert message["data"]["queue_entry_id"] == entry.id
         assert message["data"]["called_at"] == response.json()["entry"]["called_at"]
-        assert message["data"]["called_at"] == entry.called_at.isoformat()
+        persisted_call = entry.called_at
+        if persisted_call.tzinfo is None:
+            persisted_call = persisted_call.replace(tzinfo=UTC)
+        assert message["data"]["called_at"] == persisted_call.astimezone(UTC).isoformat(
+            timespec="microseconds"
+        )
         assert message["data"]["patient_name"] == "Пациент"
         assert message["data"]["cabinet"] == doctor.cabinet

@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from functools import partial
 
 from anyio import from_thread
+from fastapi import BackgroundTasks
 
 from app.api.v1.endpoints.doctor_integration._helpers import *  # noqa: F401, F403
 from app.api.v1.endpoints.doctor_integration._helpers import (  # noqa: F401
