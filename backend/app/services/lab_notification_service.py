@@ -2,6 +2,7 @@
 Lab Results Auto-Notification Service
 Сервис автоматических уведомлений о готовности анализов
 """
+
 import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
@@ -61,6 +62,7 @@ class LabNotificationService:
         "platelets": {"low": 50, "high": 1000, "unit": "10^9/L"},
         "inr": {"low": 0.5, "high": 5.0, "unit": ""},
     }
+    CRITICAL_TEST_CODE_ALIASES = {"hgb": "hemoglobin"}
 
     def __init__(self, db: Session):
         self.db = db
@@ -124,7 +126,9 @@ class LabNotificationService:
         try:
             # Existing inbox/SMS history records are the durable dedup markers;
             # this scheduler can safely revisit completed orders after retries.
-            ready_orders = self.db.query(LabOrder).filter(LabOrder.status == "completed").all()
+            ready_orders = (
+                self.db.query(LabOrder).filter(LabOrder.status == "completed").all()
+            )
 
             notifications_sent = 0
             errors = []
@@ -218,11 +222,14 @@ class LabNotificationService:
                     )
 
         # SMS если есть телефон
-        sms_opted_in = patient.phone and notification_sender_service._patient_channel_opted_in(
-            db=self.db,
-            patient_id=patient.id,
-            channel="sms",
-            event_type="lab_results",
+        sms_opted_in = (
+            patient.phone
+            and notification_sender_service._patient_channel_opted_in(
+                db=self.db,
+                patient_id=patient.id,
+                channel="sms",
+                event_type="lab_results",
+            )
         )
         sms_already_delivered = bool(
             patient.phone
@@ -232,7 +239,9 @@ class LabNotificationService:
             )
         )
         if sms_opted_in:
-            _short_message = f"Ваши анализы готовы! Заказ #{order.id}. Просмотр в личном кабинете."
+            _short_message = (
+                f"Ваши анализы готовы! Заказ #{order.id}. Просмотр в личном кабинете."
+            )
             if sms_already_delivered:
                 logger.debug(
                     "Lab result SMS delivery already exists for order %s",
@@ -322,26 +331,36 @@ class LabNotificationService:
                     continue
                 # Проверяем на критические значения
                 test_name = result.test_name.lower() if result.test_name else ""
+                test_code = (result.test_code or "").strip().lower()
+                test_code = self.CRITICAL_TEST_CODE_ALIASES.get(test_code, test_code)
 
                 for marker, thresholds in self.CRITICAL_VALUES.items():
-                    if marker in test_name:
+                    if marker in test_name or marker == test_code:
                         try:
                             value = float(result.value)
                             if value < thresholds["low"] or value > thresholds["high"]:
-                                order = self.db.query(LabOrder).filter(LabOrder.id == result.order_id).first()
+                                order = (
+                                    self.db.query(LabOrder)
+                                    .filter(LabOrder.id == result.order_id)
+                                    .first()
+                                )
                                 patient_id = order.patient_id if order else None
-                                critical_found.append({
-                                    "result_id": result.id,
-                                    "patient_id": patient_id,
-                                    "test_name": result.test_name,
-                                    "value": value,
-                                    "unit": thresholds["unit"],
-                                    "is_low": value < thresholds["low"],
-                                    "is_high": value > thresholds["high"],
-                                })
+                                critical_found.append(
+                                    {
+                                        "result_id": result.id,
+                                        "patient_id": patient_id,
+                                        "test_name": result.test_name,
+                                        "value": value,
+                                        "unit": thresholds["unit"],
+                                        "is_low": value < thresholds["low"],
+                                        "is_high": value > thresholds["high"],
+                                    }
+                                )
 
                                 # Уведомляем врача
-                                await self._notify_doctor_critical_value(result, value, thresholds)
+                                await self._notify_doctor_critical_value(
+                                    result, value, thresholds
+                                )
                                 # Never hold projection locks across different samples,
                                 # even when both notices had already been delivered.
                                 self.db.commit()

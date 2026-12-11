@@ -6,6 +6,7 @@ Regression for the production warning fired every 5 minutes:
 the module-level orchestrator run_lab_notifications(db) is the canonical
 entrypoint. This test pins the orchestrator's contract.
 """
+
 from __future__ import annotations
 
 import pytest
@@ -66,6 +67,80 @@ def test_scheduler_module_exposes_orchestrator_not_the_ghost_method():
     # Защита от регрессии вызова: оркестратор существует, «призрак» — нет.
     assert hasattr(mod, "run_lab_notifications")
     assert not hasattr(mod.LabNotificationService, "run_all_notifications")
+
+
+@pytest.mark.asyncio
+async def test_critical_scan_matches_projected_test_codes_and_legacy_names(monkeypatch):
+    from types import SimpleNamespace
+
+    results = [
+        SimpleNamespace(
+            id=1,
+            order_id=10,
+            test_name="Глюкоза",
+            test_code="glucose",
+            value="21",
+        ),
+        SimpleNamespace(
+            id=2,
+            order_id=10,
+            test_name="Гемоглобин концентрацияси (HGB)",
+            test_code="hgb",
+            value="65",
+        ),
+        SimpleNamespace(
+            id=3,
+            order_id=10,
+            test_name="Glucose blood",
+            test_code=None,
+            value="2",
+        ),
+    ]
+    order = SimpleNamespace(patient_id=77)
+
+    class _Query:
+        def __init__(self, rows=(), first=None):
+            self.rows = rows
+            self.first_row = first
+
+        def filter(self, *_criteria):
+            return self
+
+        def all(self):
+            return self.rows
+
+        def first(self):
+            return self.first_row
+
+    class _FakeDB:
+        def __init__(self):
+            self.commits = 0
+
+        def query(self, model):
+            if model is mod.LabResult:
+                return _Query(rows=results)
+            if model is mod.LabOrder:
+                return _Query(first=order)
+            pytest.fail(f"Unexpected query model: {model}")
+
+        def commit(self):
+            self.commits += 1
+
+    sent = []
+
+    async def capture_notification(result, value, thresholds):
+        sent.append((result.id, value, thresholds["low"], thresholds["high"]))
+
+    db = _FakeDB()
+    service = mod.LabNotificationService(db)  # type: ignore[arg-type]
+    monkeypatch.setattr(service, "_notify_doctor_critical_value", capture_notification)
+
+    summary = await service.check_critical_values()
+
+    assert summary["checked"] == 3
+    assert summary["critical_found"] == 3
+    assert [item["patient_id"] for item in summary["critical_results"]] == [77] * 3
+    assert sent == [(1, 21.0, 3.0, 20.0), (2, 65.0, 70, 200), (3, 2.0, 3.0, 20.0)]
 
 
 def test_finalize_enqueues_only_successful_report(
