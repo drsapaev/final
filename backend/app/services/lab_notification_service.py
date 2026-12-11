@@ -2,12 +2,15 @@
 Lab Results Auto-Notification Service
 Сервис автоматических уведомлений о готовности анализов
 """
+
+import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy.orm import Session
 
+from app.db.session import SessionLocal
 from app.models.clinic import Doctor
 from app.models.lab import LabOrder, LabResult
 from app.models.notification import (
@@ -59,6 +62,7 @@ class LabNotificationService:
         "platelets": {"low": 50, "high": 1000, "unit": "10^9/L"},
         "inr": {"low": 0.5, "high": 5.0, "unit": ""},
     }
+    CRITICAL_TEST_CODE_ALIASES = {"hgb": "hemoglobin"}
 
     def __init__(self, db: Session):
         self.db = db
@@ -122,7 +126,9 @@ class LabNotificationService:
         try:
             # Existing inbox/SMS history records are the durable dedup markers;
             # this scheduler can safely revisit completed orders after retries.
-            ready_orders = self.db.query(LabOrder).filter(LabOrder.status == "completed").all()
+            ready_orders = (
+                self.db.query(LabOrder).filter(LabOrder.status == "completed").all()
+            )
 
             notifications_sent = 0
             errors = []
@@ -216,11 +222,14 @@ class LabNotificationService:
                     )
 
         # SMS если есть телефон
-        sms_opted_in = patient.phone and notification_sender_service._patient_channel_opted_in(
-            db=self.db,
-            patient_id=patient.id,
-            channel="sms",
-            event_type="lab_results",
+        sms_opted_in = (
+            patient.phone
+            and notification_sender_service._patient_channel_opted_in(
+                db=self.db,
+                patient_id=patient.id,
+                channel="sms",
+                event_type="lab_results",
+            )
         )
         sms_already_delivered = bool(
             patient.phone
@@ -230,7 +239,9 @@ class LabNotificationService:
             )
         )
         if sms_opted_in:
-            _short_message = f"Ваши анализы готовы! Заказ #{order.id}. Просмотр в личном кабинете."
+            _short_message = (
+                f"Ваши анализы готовы! Заказ #{order.id}. Просмотр в личном кабинете."
+            )
             if sms_already_delivered:
                 logger.debug(
                     "Lab result SMS delivery already exists for order %s",
@@ -291,7 +302,9 @@ class LabNotificationService:
             )
         return newly_delivered
 
-    async def check_critical_values(self) -> dict[str, Any]:
+    async def check_critical_values(
+        self, *, report_instance_id: int | None = None
+    ) -> dict[str, Any]:
         """
         Проверяет результаты на критические значения и уведомляет врачей
 
@@ -299,36 +312,61 @@ class LabNotificationService:
             Список критических результатов
         """
         try:
-            # Находим результаты за последние 24 часа
-            yesterday = datetime.now(UTC) - timedelta(hours=24)
-
-            recent_results = self.db.query(LabResult).filter(LabResult.created_at >= yesterday).all()
+            query = self.db.query(LabResult)
+            if report_instance_id is None:
+                # Bound the periodic scan to recent rows. Report-scoped scans
+                # must include the current projection even when a later revision
+                # preserves created_at from an older result.
+                yesterday = datetime.now(UTC) - timedelta(hours=24)
+                query = query.filter(LabResult.created_at >= yesterday)
+            else:
+                query = query.filter(LabResult.source_instance_id == report_instance_id)
+            recent_results = query.all()
 
             critical_found = []
 
             for result in recent_results:
+                # A prior send may have committed and expired ORM rows.
+                if (
+                    report_instance_id is not None
+                    and result.source_instance_id != report_instance_id
+                ):
+                    continue
                 # Проверяем на критические значения
                 test_name = result.test_name.lower() if result.test_name else ""
+                test_code = (result.test_code or "").strip().lower()
+                test_code = self.CRITICAL_TEST_CODE_ALIASES.get(test_code, test_code)
 
                 for marker, thresholds in self.CRITICAL_VALUES.items():
-                    if marker in test_name:
+                    if marker in test_name or marker == test_code:
                         try:
                             value = float(result.value)
                             if value < thresholds["low"] or value > thresholds["high"]:
-                                order = self.db.query(LabOrder).filter(LabOrder.id == result.order_id).first()
+                                order = (
+                                    self.db.query(LabOrder)
+                                    .filter(LabOrder.id == result.order_id)
+                                    .first()
+                                )
                                 patient_id = order.patient_id if order else None
-                                critical_found.append({
-                                    "result_id": result.id,
-                                    "patient_id": patient_id,
-                                    "test_name": result.test_name,
-                                    "value": value,
-                                    "unit": thresholds["unit"],
-                                    "is_low": value < thresholds["low"],
-                                    "is_high": value > thresholds["high"],
-                                })
+                                critical_found.append(
+                                    {
+                                        "result_id": result.id,
+                                        "patient_id": patient_id,
+                                        "test_name": result.test_name,
+                                        "value": value,
+                                        "unit": thresholds["unit"],
+                                        "is_low": value < thresholds["low"],
+                                        "is_high": value > thresholds["high"],
+                                    }
+                                )
 
                                 # Уведомляем врача
-                                await self._notify_doctor_critical_value(result, value, thresholds)
+                                await self._notify_doctor_critical_value(
+                                    result, value, thresholds
+                                )
+                                # Never hold projection locks across different samples,
+                                # even when both notices had already been delivered.
+                                self.db.commit()
                         except (ValueError, TypeError):
                             pass
 
@@ -343,6 +381,29 @@ class LabNotificationService:
         except Exception as e:
             logger.error(f"Error checking critical values: {e}")
             return {"error": str(e)}
+
+    def _lock_current_critical_sample(
+        self, *, result_id: int, value: str | None, report_instance_id: int | None
+    ) -> bool:
+        """Serialize the check/send window with the periodic scanner.
+
+        The inbox writer commits before broadcasting. Call again for the
+        companion event: it needs a new lock and the projection may already
+        have been replaced by a correction. Legacy rows may lack a report ID.
+        """
+        if self.db.get_bind().dialect.name != "postgresql":
+            return True
+        row = (
+            self.db.query(LabResult.id)
+            .filter(
+                LabResult.id == result_id,
+                LabResult.value == value,
+                LabResult.source_instance_id == report_instance_id,
+            )
+            .with_for_update(of=LabResult)
+            .first()
+        )
+        return row is not None
 
     async def _notify_doctor_critical_value(
         self,
@@ -385,6 +446,13 @@ class LabNotificationService:
             "critical_high": thresholds["high"],
             "is_critical": True,
         }
+        result_id = result.id
+        projected_value = result.value
+        source_id = result.source_instance_id
+        if not self._lock_current_critical_sample(
+            result_id=result_id, value=projected_value, report_instance_id=source_id
+        ):
+            return
         canonical_recorded = self._lab_inbox_delivery_exists(
             event_type="lab_critical_result",
             recipient_id=doctor_user.id,
@@ -418,6 +486,10 @@ class LabNotificationService:
             )
             return
 
+        if not self._lock_current_critical_sample(
+            result_id=result_id, value=projected_value, report_instance_id=source_id
+        ):
+            return
         finding_recorded = self._lab_inbox_delivery_exists(
             event_type="lab_critical_finding",
             recipient_id=doctor_user.id,
@@ -471,6 +543,19 @@ class LabNotificationService:
             "(LabOrder.follow_up_date does not exist)"
         )
         return {"skipped": "LabOrder.follow_up_date column does not exist"}
+
+
+def run_legacy_report_critical_scan(report_instance_id: int) -> None:
+    """Best-effort immediate scan; the periodic scanner remains the fallback."""
+    try:
+        with SessionLocal() as db:
+            asyncio.run(
+                LabNotificationService(db).check_critical_values(
+                    report_instance_id=report_instance_id,
+                )
+            )
+    except Exception as exc:
+        logger.warning("Immediate lab critical scan failed: %s", type(exc).__name__)
 
 
 async def run_lab_notifications(db: Session) -> dict[str, Any]:
