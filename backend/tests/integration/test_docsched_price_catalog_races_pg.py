@@ -151,7 +151,7 @@ def catalog_schedule_pg():
             temporary_url,
             runtime,
             capability,
-            expected_revision="0167_emr_payhook_merge",
+            expected_revision="0168_lab_release_heads_merge",
             apply_post_0117_migrations=False,
         ) as profile:
             yield profile

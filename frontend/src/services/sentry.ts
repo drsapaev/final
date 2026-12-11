@@ -45,6 +45,7 @@ const MEDICAL_PII_KEYS = [
   'clinical_entries', 'clinical_details', 'legacy_allergies', 'legacy_conditions',
   'follow_up', 'transferred_fields', 'next_action', 'laboratory',
   'medical_history', 'symptoms', 'treatment', 'lab_results', 'blood_type',
+  'barcode', 'specimen_barcode', 'specimen_barcodes', 'latest_reason', 'absence_reason',
   // Visit
   'visit_reason', 'patient_name', 'patient_id', 'doctor_notes',
   // Auth tokens (defence-in-depth: Sentry SDK auto-scrubs these, but the
