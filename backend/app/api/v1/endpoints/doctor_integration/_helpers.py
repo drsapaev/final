@@ -135,7 +135,11 @@ def _serialize_queue_doctor(doctor: Doctor | None, current_user: User, specialty
 # ===================== МОДЕЛИ ДАННЫХ =====================
 
 
-def _doctor_queue_available_actions(entry: OnlineQueueEntry) -> list[str]:
+def _doctor_queue_available_actions(
+    entry: OnlineQueueEntry,
+    *,
+    exact_diagnostic_visit: bool = False,
+) -> list[str]:
     status_value = (entry.status or "").strip().lower()
     actions_by_status = {
         "waiting": ["call", "no_show"],
@@ -148,11 +152,30 @@ def _doctor_queue_available_actions(entry: OnlineQueueEntry) -> list[str]:
         ],
         "no_show": ["restore_next"],
     }
-    return actions_by_status.get(status_value, [])
+    actions = actions_by_status.get(status_value, [])
+    if exact_diagnostic_visit:
+        if status_value == "in_progress":
+            return [*actions, "send_to_diagnostics"]
+        if status_value == "diagnostics":
+            # A live clinical visit must not be stranded by legacy queue-only closure.
+            return [
+                *(action for action in actions if action != "mark_incomplete"),
+                "start_visit",
+            ]
+    return actions
 
 
-def _doctor_queue_action_flags(entry: OnlineQueueEntry) -> dict[str, bool]:
-    actions = set(_doctor_queue_available_actions(entry))
+def _doctor_queue_action_flags(
+    entry: OnlineQueueEntry,
+    *,
+    exact_diagnostic_visit: bool = False,
+) -> dict[str, bool]:
+    actions = set(
+        _doctor_queue_available_actions(
+            entry,
+            exact_diagnostic_visit=exact_diagnostic_visit,
+        )
+    )
     return {
         "can_call": "call" in actions,
         "can_start_visit": "start_visit" in actions,
@@ -294,14 +317,18 @@ def _probe_schedule_next_patient_evidence(
     visit_id = (
         db.query(Visit.id)
         .filter(Visit.patient_id == patient_id, Visit.doctor_id == doctor.id)
-        .order_by(Visit.id).first()
+        .order_by(Visit.id)
+        .first()
     )
     if visit_id is not None:
         return ("visit", visit_id[0])
     appointment_id = (
         db.query(Appointment.id)
-        .filter(Appointment.patient_id == patient_id, Appointment.doctor_id == doctor.id)
-        .order_by(Appointment.id).first()
+        .filter(
+            Appointment.patient_id == patient_id, Appointment.doctor_id == doctor.id
+        )
+        .order_by(Appointment.id)
+        .first()
     )
     if appointment_id is not None:
         return ("appointment", appointment_id[0])
@@ -319,17 +346,27 @@ def _lock_schedule_next_patient_evidence(
     """
     kind, row_id = candidate
     if kind == "visit":
-        row = (db.query(Visit).filter(Visit.id == row_id)
-               .with_for_update(nowait=True).populate_existing().first())
+        row = (
+            db.query(Visit)
+            .filter(Visit.id == row_id)
+            .with_for_update(nowait=True)
+            .populate_existing()
+            .first()
+        )
     elif kind == "appointment":
-        query = db.query(Appointment).filter(Appointment.id == row_id).populate_existing()
+        query = (
+            db.query(Appointment).filter(Appointment.id == row_id).populate_existing()
+        )
         if db.get_bind().dialect.name == "postgresql":
             query = query.with_for_update(nowait=True)
         row = query.first()
     else:
         row = None
     if row is None or row.patient_id != patient_id or row.doctor_id != doctor.id:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Назначение пациента изменилось; повторите запрос")
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Назначение пациента изменилось; повторите запрос",
+        )
 
 
 class ScheduleNextVisitService(BaseModel):
