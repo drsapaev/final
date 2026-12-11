@@ -179,6 +179,24 @@ def health_probe_checks(probe_run: str) -> None:
          True, "502", "<upstream-error>", (None, None)),
         ("detailed unavailable despite healthy JSON", "200", '{"ok":true,"db":"ok"}',
          True, "503", ok_detail, (None, None)),
+        ("detailed malformed JSON", "200", '{"ok":true,"db":"ok"}',
+         True, "200", "{broken", (None, None)),
+        ("detailed missing backup check", "200", '{"ok":true,"db":"ok"}',
+         True, "200", '{"checks":{}}', (None, None)),
+        ("detailed missing status", "200", '{"ok":true,"db":"ok"}',
+         True, "200", '{"checks":{"backup":{"age_hours":3}}}', (None, None)),
+        ("detailed null status", "200", '{"ok":true,"db":"ok"}',
+         True, "200", '{"checks":{"backup":{"status":null}}}', (None, None)),
+        ("detailed unrecognized status", "200", '{"ok":true,"db":"ok"}',
+         True, "200", '{"checks":{"backup":{"status":"unexpected"}}}', (None, None)),
+        ("explicit unknown with invalid age", "200", '{"ok":true,"db":"ok"}',
+         True, "200", '{"checks":{"backup":{"status":"unknown","age_hours":"invalid"}}}',
+         ("unknown", "?")),
+    ] + [
+        (f"explicit backup status {detail_status}", "200", '{"ok":true,"db":"ok"}',
+         True, "200", '{"checks":{"backup":{"status":"%s"}}}' % detail_status,
+         (detail_status, "?"))
+        for detail_status in ("none", "incomplete", "archive_missing", "hash_mismatch")
     ]
     for name, code, body, healthy, detail_code, detail_body, expected_backup in cases:
         with tempfile.TemporaryDirectory(prefix="uptime-guard-") as tmp:
