@@ -39,11 +39,13 @@ COPY index.html /app/index.html
 COPY vite.config.ts /app/vite.config.ts
 COPY sw.template.js /app/sw.template.js
 
-# An explicit build SHA requires the same full revision for the Sentry release.
-RUN if [ -n "$VERCEL_GIT_COMMIT_SHA" ]; then \
-        printf '%s\n' "$VITE_APP_VERSION" | grep -Eq '^[0-9a-f]{40}$' \
-        && test "$VITE_APP_VERSION" = "$VERCEL_GIT_COMMIT_SHA" || exit 1; \
-    fi; npm run build
+# Both values are full SHAs, but the Sentry release may differ from the worker source SHA.
+RUN set -eu; \
+    if [ -n "$VERCEL_GIT_COMMIT_SHA" ]; then \
+        printf '%s\n' "$VERCEL_GIT_COMMIT_SHA" | grep -Eq '^[0-9a-f]{40}$'; \
+        printf '%s\n' "$VITE_APP_VERSION" | grep -Eq '^[0-9a-f]{40}$'; \
+    fi; \
+    npm run build
 
 FROM nginx:1.27-alpine AS artifact-runtime
 
