@@ -143,6 +143,98 @@ async def test_critical_scan_matches_projected_test_codes_and_legacy_names(monke
     assert sent == [(1, 21.0, 3.0, 20.0), (2, 65.0, 70, 200), (3, 2.0, 3.0, 20.0)]
 
 
+@pytest.mark.asyncio
+async def test_report_scoped_scan_includes_old_projection_but_periodic_scan_stays_bounded(
+    monkeypatch,
+):
+    from datetime import UTC, datetime, timedelta
+    from types import SimpleNamespace
+
+    result = SimpleNamespace(
+        id=41,
+        order_id=10,
+        test_name="Гемоглобин (HGB)",
+        test_code="hgb",
+        value="65",
+        source_instance_id=901,
+        created_at=datetime.now(UTC) - timedelta(days=30),
+    )
+    order = SimpleNamespace(patient_id=77)
+
+    class _Query:
+        def __init__(self, rows=(), first=None):
+            self.rows = list(rows)
+            self.first_row = first
+            self.filters = []
+
+        def filter(self, *criteria):
+            self.filters.extend(criteria)
+            for criterion in criteria:
+                column = getattr(criterion.left, "key", None)
+                expected = getattr(criterion.right, "value", None)
+                if column == "created_at":
+                    self.rows = [row for row in self.rows if row.created_at >= expected]
+                elif column == "source_instance_id":
+                    self.rows = [
+                        row for row in self.rows if row.source_instance_id == expected
+                    ]
+            return self
+
+        def all(self):
+            return self.rows
+
+        def first(self):
+            return self.first_row
+
+    class _FakeDB:
+        def __init__(self):
+            self.result_query = _Query(rows=[result])
+            self.commits = 0
+
+        def query(self, model):
+            if model is mod.LabResult:
+                return self.result_query
+            if model is mod.LabOrder:
+                return _Query(first=order)
+            pytest.fail(f"Unexpected query model: {model}")
+
+        def commit(self):
+            self.commits += 1
+
+    sent = []
+
+    async def capture_notification(result, value, thresholds):
+        sent.append((result.id, value))
+
+    scoped_db = _FakeDB()
+    scoped_service = mod.LabNotificationService(scoped_db)  # type: ignore[arg-type]
+    monkeypatch.setattr(
+        scoped_service, "_notify_doctor_critical_value", capture_notification
+    )
+    scoped = await scoped_service.check_critical_values(report_instance_id=901)
+
+    assert scoped["checked"] == 1
+    assert scoped["critical_found"] == 1
+    assert sent == [(41, 65.0)]
+    assert [item.left.key for item in scoped_db.result_query.filters] == [
+        "source_instance_id"
+    ]
+
+    periodic_db = _FakeDB()
+    periodic_service = mod.LabNotificationService(periodic_db)  # type: ignore[arg-type]
+    monkeypatch.setattr(
+        periodic_service, "_notify_doctor_critical_value", capture_notification
+    )
+    periodic = await periodic_service.check_critical_values()
+
+    assert periodic["checked"] == 0
+    assert periodic["critical_found"] == 0
+    assert sent == [(41, 65.0)]
+    assert [item.left.key for item in periodic_db.result_query.filters] == [
+        "created_at"
+    ]
+
+
 def test_finalize_enqueues_only_successful_report(
     client, auth_headers, test_patient, test_visit, monkeypatch
 ):

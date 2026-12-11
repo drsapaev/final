@@ -312,11 +312,14 @@ class LabNotificationService:
             Список критических результатов
         """
         try:
-            # Находим результаты за последние 24 часа
-            yesterday = datetime.now(UTC) - timedelta(hours=24)
-
-            query = self.db.query(LabResult).filter(LabResult.created_at >= yesterday)
-            if report_instance_id is not None:
+            query = self.db.query(LabResult)
+            if report_instance_id is None:
+                # Bound the periodic scan to recent rows. Report-scoped scans
+                # must include the current projection even when a later revision
+                # preserves created_at from an older result.
+                yesterday = datetime.now(UTC) - timedelta(hours=24)
+                query = query.filter(LabResult.created_at >= yesterday)
+            else:
                 query = query.filter(LabResult.source_instance_id == report_instance_id)
             recent_results = query.all()
 
