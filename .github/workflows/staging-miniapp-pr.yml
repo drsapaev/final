@@ -68,6 +68,7 @@ jobs:
     if: >-
       github.repository == 'drsapaev/final' &&
       !inputs.native-arq &&
+      !inputs.native-live &&
       ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
        (github.event_name == 'pull_request' &&
         github.event.pull_request.head.repo.full_name == 'drsapaev/final' &&
@@ -2807,35 +2808,56 @@ jobs:
             }
             launch_helper=$(cat <<'PY'
           import asyncio
+          import logging
+          import re
           import sys
           from urllib.parse import urlsplit
 
-          from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
-          from app.services.telegram.bot import telegram_bot
+          stage = "imports"
+
+          def fail(stage_name, error_type="StateCheck"):
+              safe_type = re.sub(r"[^A-Za-z0-9_]", "_", error_type)[:64] or "UnknownError"
+              print(f"staging_miniapp_launch_failed:{stage_name}:{safe_type}", file=sys.stderr)
+              raise SystemExit(1)
+
+          try:
+              logging.disable(logging.CRITICAL)
+              from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
+              from app.services.telegram.bot import telegram_bot
+          except Exception as exc:
+              fail(stage, type(exc).__name__)
 
           async def run():
+              global stage
+              stage = "bot-client"
               bot = telegram_bot.bot
               if bot is None:
-                  raise SystemExit("staging backend bot is unavailable")
+                  fail(stage, "Unavailable")
+              stage = "input-validation"
               raw_chat_id = sys.stdin.readline().strip()
               launch_url = sys.stdin.readline().strip()
               if not raw_chat_id.isdecimal() or not 0 < int(raw_chat_id) < 2**52:
-                  raise SystemExit("approved private staging chat is invalid")
+                  fail(stage, "InvalidChatId")
               parsed = urlsplit(launch_url)
               if (parsed.scheme != "https" or parsed.netloc != "miniapp-staging.finalclinic.fyi"
                       or parsed.path != "/telegram/mini-app/patient"
                       or parsed.query != "section=cabinet" or parsed.fragment or parsed.username):
-                  raise SystemExit("staging Mini App launch URL is invalid")
+                  fail(stage, "InvalidLaunchUrl")
               chat_id = int(raw_chat_id)
               try:
+                  stage = "get-me"
                   me = await bot.get_me()
+                  if not me.is_bot or not me.username or me.username.lower() != "kosmed_staging_bot":
+                      fail("bot-identity")
+                  stage = "get-chat"
                   chat = await bot.get_chat(chat_id)
+                  if int(chat.id) != chat_id or getattr(chat.type, "value", str(chat.type)) != "private":
+                      fail("private-chat")
+                  stage = "webhook-preflight"
                   before = await bot.get_webhook_info()
-                  chat_type = getattr(chat.type, "value", str(chat.type))
-                  if (not me.is_bot or not me.username or me.username.lower() != "kosmed_staging_bot"
-                          or int(chat.id) != chat_id or chat_type != "private"
-                          or int(before.pending_update_count or 0) != 0):
-                      raise SystemExit("staging bot, private chat or pending-update preflight failed")
+                  if int(before.pending_update_count or 0) != 0:
+                      fail("empty-update-queue")
+                  stage = "send-message"
                   message = await bot.send_message(
                       chat_id=chat_id,
                       text="SYNTHETIC · Проверка Telegram Mini App. Откройте кабинет только на тестовых устройствах.",
@@ -2847,23 +2869,34 @@ jobs:
                       ]]),
                   )
                   if int(message.chat.id) != chat_id:
-                      raise SystemExit("staging launch message was sent to an unexpected chat")
+                      fail("send-destination")
                   sys.stdout.write(str(message.message_id))
                   sys.stdout.flush()
+                  stage = "webhook-postflight"
                   after = await bot.get_webhook_info()
-                  if (after.url != before.url
-                          or int(after.pending_update_count or 0) != 0):
-                      raise SystemExit("webhook or Telegram pending-update state changed during launch send")
+                  if after.url != before.url:
+                      fail("webhook-unchanged")
+                  if int(after.pending_update_count or 0) != 0:
+                      fail("empty-update-queue-postflight")
               finally:
-                  await bot.session.close()
+                  stage = "close-session"
+                  try:
+                      await bot.session.close()
+                  except Exception as exc:
+                      fail(stage, type(exc).__name__)
 
-          asyncio.run(run())
+          try:
+              asyncio.run(run())
+          except SystemExit:
+              raise
+          except Exception as exc:
+              fail(stage, type(exc).__name__)
           PY
             )
             set +e
             launch_message_id="$(printf '%s\n%s\n' "$STAGING_TELEGRAM_CHAT_ID" \
               "$origin$patient?section=cabinet" | "$d/compose" exec -T backend \
-              python -c "$launch_helper" 2>/dev/null)"
+              python -c "$launch_helper")"
             launch_status=$?
             set -e
             if [[ "$launch_message_id" =~ ^[1-9][0-9]{0,15}$ ]]; then
