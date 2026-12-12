@@ -69,10 +69,17 @@ class PublicBookingRequestNotificationOutboxService:
         result = {"claimed": len(claims), "delivered": 0, "deferred": 0}
 
         for claim in claims:
-            item = self.db.get(PublicBookingRequestNotificationOutbox, claim.outbox_id)
-            if item is None:
-                continue
+            # NOTIFYPBROUTBATCHABORT-BE-001: the post-claim read belongs to the
+            # same per-item failure boundary as delivery. If it raises (for
+            # example a transient connection error after the claim commit), the
+            # remaining already-leased items must still be processed instead of
+            # waiting out the whole batch's lease.
             try:
+                item = self.db.get(
+                    PublicBookingRequestNotificationOutbox, claim.outbox_id
+                )
+                if item is None:
+                    continue
                 delivered = await RegistrarNotificationService(
                     self.db
                 ).notify_public_booking_request(

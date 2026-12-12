@@ -158,7 +158,10 @@ from .lab import (
     LabResultReview,  # noqa: F401  # manual-review: model registry re-export
     LabTemplateServiceBinding,
 )
-from .lab_critical_communication import LabCriticalCommunication, LabCriticalCommunicationEvent
+from .lab_critical_communication import (
+    LabCriticalCommunication,
+    LabCriticalCommunicationEvent,
+)
 from .lab_import import LabImportReceipt
 from .lab_release import LabReportWorkflowEvent
 from .lab_specimen import LabSpecimen, LabSpecimenAssignment, LabSpecimenEvent
@@ -249,6 +252,7 @@ from .telegram_config import (
     TelegramTemplate,
     TelegramUser,
 )
+from .telegram_mini_app_session import TelegramMiniAppSession
 from .telegram_webhook_dedup import TelegramWebhookDedup  # noqa: F401
 from .two_factor_auth import (
     TwoFactorAuth,
@@ -464,6 +468,7 @@ __all__ = [
     "AIPromptTemplate",
     "AIProvider",
     "AIUsageLog",
+    "TelegramMiniAppSession",
     "VisitInvitationDelivery",
     "VisitInvitationIssuerAuth",
     "VisitInvitationPriceApprovalAuth",

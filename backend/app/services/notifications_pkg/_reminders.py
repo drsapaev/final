@@ -31,22 +31,35 @@ class RemindersMixin(NotificationSenderMixinBase):
         try:
             # Never reuse the worker's potentially stale identity-map row:
             # a transfer may have changed both owner and bearer token.
-            visit = db.query(Visit).filter(Visit.id == visit_id).populate_existing().first()
+            visit = (
+                db.query(Visit).filter(Visit.id == visit_id).populate_existing().first()
+            )
             if not visit:
                 return {"success": False, "error": "Визит не найден"}
 
             def matches_expected(current: Any) -> bool:
                 if expected_context is None:
                     return True
-                keys = ("patient_id", "confirmation_context_epoch", "reminder_generation",
-                        "reminder_claimed_at", "confirmation_token")
+                keys = (
+                    "patient_id",
+                    "confirmation_context_epoch",
+                    "reminder_generation",
+                    "reminder_claimed_at",
+                    "confirmation_token",
+                )
                 if set(expected_context) != set(keys):
                     return False
                 for key in keys:
                     actual = getattr(current, key)
                     expected = expected_context[key]
-                    if key == "reminder_claimed_at" and actual is not None and expected is not None:
-                        actual, expected = actual.replace(tzinfo=None), expected.replace(tzinfo=None)
+                    if (
+                        key == "reminder_claimed_at"
+                        and actual is not None
+                        and expected is not None
+                    ):
+                        actual, expected = actual.replace(
+                            tzinfo=None
+                        ), expected.replace(tzinfo=None)
                     if actual != expected:
                         return False
                 return True
@@ -55,7 +68,12 @@ class RemindersMixin(NotificationSenderMixinBase):
                 db.rollback()
                 return {"success": False, "error": "Контекст визита изменился"}
 
-            patient = db.query(Patient).filter(Patient.id == visit.patient_id).populate_existing().first()
+            patient = (
+                db.query(Patient)
+                .filter(Patient.id == visit.patient_id)
+                .populate_existing()
+                .first()
+            )
             if not patient:
                 return {"success": False, "error": "Пациент не найден"}
 
@@ -66,9 +84,15 @@ class RemindersMixin(NotificationSenderMixinBase):
             notification_data = self._prepare_notification_data(db, visit, patient)
             notification_data["is_reminder"] = True
             notification_data["hours_before"] = hours_before
-            snapshot = (visit.patient_id, visit.confirmation_context_epoch,
-                        visit.confirmation_token, visit.reminder_generation,
-                        visit.confirmation_channel, visit.status, visit.reminder_claimed_at)
+            snapshot = (
+                visit.patient_id,
+                visit.confirmation_context_epoch,
+                visit.confirmation_token,
+                visit.reminder_generation,
+                visit.confirmation_channel,
+                visit.status,
+                visit.reminder_claimed_at,
+            )
             sms_opted_in = True
 
             # Resolve patient preferences while the read transaction is
@@ -123,19 +147,35 @@ class RemindersMixin(NotificationSenderMixinBase):
                 )
 
                 telegram_capability = build_telegram_visit_action_token(
-                    visit_id=visit.id, confirmation_token=visit.confirmation_token,
-                    link_id=link_id, chat_id=chat_id, patient_id=patient.id,
-                    link_epoch=link_epoch, visit_context_epoch=visit.confirmation_context_epoch,
+                    visit_id=visit.id,
+                    confirmation_token=visit.confirmation_token,
+                    link_id=link_id,
+                    chat_id=chat_id,
+                    patient_id=patient.id,
+                    link_epoch=link_epoch,
+                    visit_context_epoch=visit.confirmation_context_epoch,
                     purpose="view",
                 )
             db.commit()
 
-            current = db.query(
-                Visit.patient_id, Visit.confirmation_context_epoch,
-                Visit.confirmation_token, Visit.reminder_generation,
-                Visit.confirmation_channel, Visit.status, Visit.reminder_claimed_at,
-            ).filter(Visit.id == visit_id).first()
-            if current is None or tuple(current) != snapshot or not matches_expected(current):
+            current = (
+                db.query(
+                    Visit.patient_id,
+                    Visit.confirmation_context_epoch,
+                    Visit.confirmation_token,
+                    Visit.reminder_generation,
+                    Visit.confirmation_channel,
+                    Visit.status,
+                    Visit.reminder_claimed_at,
+                )
+                .filter(Visit.id == visit_id)
+                .first()
+            )
+            if (
+                current is None
+                or tuple(current) != snapshot
+                or not matches_expected(current)
+            ):
                 db.rollback()
                 return {"success": False, "error": "Контекст визита изменился"}
 
@@ -143,29 +183,42 @@ class RemindersMixin(NotificationSenderMixinBase):
                 # Recheck immediately before dispatch. A provider call cannot
                 # be recalled, so its text contains no patient or visit data.
                 current_link = (
-                    db.query(TelegramUser).filter(
-                        TelegramUser.id == link_id, TelegramUser.patient_id == linked_patient_id,
+                    db.query(TelegramUser)
+                    .filter(
+                        TelegramUser.id == link_id,
+                        TelegramUser.patient_id == linked_patient_id,
                         TelegramUser.chat_id == chat_id,
                         TelegramUser.patient_link_epoch == link_epoch,
-                        TelegramUser.active.is_(True), TelegramUser.blocked.is_(False),
+                        TelegramUser.active.is_(True),
+                        TelegramUser.blocked.is_(False),
                         TelegramUser.notifications_enabled.is_(True),
                         TelegramUser.appointment_reminders.is_(True),
-                    ).populate_existing().first()
+                    )
+                    .populate_existing()
+                    .first()
                 )
                 db.commit()
                 if current_link is None:
                     return {"success": False, "error": "Пациент не привязал Telegram"}
                 message = "У вас новое уведомление."
-                keyboard = self._create_telegram_keyboard(
-                    telegram_capability
-                )
+                keyboard = self._create_telegram_keyboard(telegram_capability)
                 result = await self.telegram_bot.send_confirmation_invitation(
-                    chat_id=chat_id, message=message, keyboard=keyboard
+                    chat_id=chat_id,
+                    message=message,
+                    keyboard=keyboard,
+                    db=db,
                 )
-                return {"success": result.get("success"), "error": None if result.get("success") else "Ошибка отправки Telegram"}
+                return {
+                    "success": result.get("success"),
+                    "error": (
+                        None if result.get("success") else "Ошибка отправки Telegram"
+                    ),
+                }
             elif channel == "pwa":
                 sms_opted_in = self._patient_channel_opted_in(
-                    db=db, patient_id=snapshot[0], channel="sms",
+                    db=db,
+                    patient_id=snapshot[0],
+                    channel="sms",
                     event_type="appointment_confirmation",
                 )
                 db.commit()
