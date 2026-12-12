@@ -4048,18 +4048,22 @@
       "date": "2026-11-16"
     },
     {
-      "checked": false,
+      "checked": true,
       "id": "NOTIFYTGBOTCONFIG-BE-001",
       "priority": "P2 conditional/architecture",
       "source": "Issue #4063 checklist expansion (2026-11-14, notification audit planes merged in)",
       "evidence": "mounted legacy aiogram bot reads startup env token only and is independent of DB-configured canonical patient bot token",
-      "status": "CONFIRMED_OPEN",
-      "fix_pr": null,
-      "merge_sha": null,
-      "root_cause": "STILL OPEN: the legacy aiogram bot reads the startup env token only (bot.py L94: self.token = settings.TELEGRAM_BOT_TOKEN) and is independent of the DB-configured canonical patient bot token SSOT (store_patient_bot_token in admin_telegram/_settings.py)",
-      "test_after": "STILL OPEN: the legacy aiogram bot reads the startup env token only (bot.py L94: self.token = settings.TELEGRAM_BOT_TOKEN) and is independent of the DB-configured canonical patient bot token SSOT (store_patient_bot_token in admin_telegram/_settings.py); registry-agent cycle-32 triage 2026-11-24: direct source read on origin/main be42ec561 (services/telegram/bot.py, api/v1/endpoints/telegram_notifications.py, services/telegram_delivery_authorization.py, api/v1/endpoints/admin_telegram/_settings.py, services/queue_svc/_operations.py, models/lab.py)",
-      "reviewer": "registry-agent cycle-32 triage 2026-11-24: direct source read on origin/main be42ec561 (services/telegram/bot.py, api/v1/endpoints/telegram_notifications.py, services/telegram_delivery_authorization.py, api/v1/endpoints/admin_telegram/_settings.py, services/queue_svc/_operations.py, models/lab.py)",
-      "date": "2026-11-24"
+      "status": "FIXED_VERIFIED_ON_MAIN",
+      "fix_pr": "#4396",
+      "merge_sha": "9aaebfc4cd2f577de77c5ad62472bed862f706a6",
+      "root_cause": "VERIFIED: the legacy aiogram bot reads the startup env token only (bot.py L94: self.token = settings.TELEGRAM_BOT_TOKEN) and is independent of the DB-configured canonical patient bot token SSOT (store_patient_bot_token in admin_telegram/_settings.py)",
+      "test_after": "The bot now re-syncs the canonical patient-bot-token SSOT on webhook and send paths, rebuilds the aiogram Bot, closes the superseded session and keeps runtime state when the store is empty; notification senders pass the active DB session. Token tests and the 502/502 wider batch green.",
+      "reviewer": "audit4063 remediation cycle 2026-12-12 (fixing agent exact-main verification)",
+      "date": "2026-12-12",
+      "test_before": "RED on pre-fix main 9eff09628: ClinicTelegramBot read TELEGRAM_BOT_TOKEN only and had no refresh_from_canonical_store, so admin rotations in the canonical SSOT never reached the running aiogram bot.",
+      "fix_pr_head": "12723964d8fdfd57acc5485856b5345cdc083f66",
+      "verified_main": "9aaebfc4cd2f577de77c5ad62472bed862f706a6",
+      "verified_date": "2026-12-12"
     },
     {
       "checked": true,
@@ -4077,18 +4081,22 @@
       "test_before": "RED on pre-fix main: each queue_* callback raised AttributeError on the missing join_queue method, and without TELEGRAM_BOT_TOKEN the bot did not even initialize queue_service; no behavioral regression existed."
     },
     {
-      "checked": false,
+      "checked": true,
       "id": "NOTIFYTGBOTLINKS-BE-001",
       "priority": "P2",
       "source": "Issue #4063 checklist expansion (2026-11-14, notification audit planes merged in)",
       "evidence": "bot WebAppInfo has unknown patient URLs and staff-only /appointments alias",
-      "status": "CONFIRMED_OPEN",
-      "fix_pr": null,
-      "merge_sha": null,
-      "root_cause": "STILL OPEN: the patient bot's 'Мои записи' handler is a stub ('Загрузка данных...') and its WebApp button opens FRONTEND_URL/appointments (bot.py L505-520) — the staff-alias URL from the claim; other buttons point at /mobile, /appointment, /lab-results",
-      "test_after": "STILL OPEN: the patient bot's 'Мои записи' handler is a stub ('Загрузка данных...') and its WebApp button opens FRONTEND_URL/appointments (bot.py L505-520) — the staff-alias URL from the claim; other buttons point at /mobile, /appointment, /lab-results; registry-agent cycle-32 triage 2026-11-24: direct source read on origin/main be42ec561 (services/telegram/bot.py, api/v1/endpoints/telegram_notifications.py, services/telegram_delivery_authorization.py, api/v1/endpoints/admin_telegram/_settings.py, services/queue_svc/_operations.py, models/lab.py)",
-      "reviewer": "registry-agent cycle-32 triage 2026-11-24: direct source read on origin/main be42ec561 (services/telegram/bot.py, api/v1/endpoints/telegram_notifications.py, services/telegram_delivery_authorization.py, api/v1/endpoints/admin_telegram/_settings.py, services/queue_svc/_operations.py, models/lab.py)",
-      "date": "2026-11-24"
+      "status": "FIXED_VERIFIED_ON_MAIN",
+      "fix_pr": "#4396",
+      "merge_sha": "9aaebfc4cd2f577de77c5ad62472bed862f706a6",
+      "root_cause": "VERIFIED: the patient bot's 'Мои записи' handler is a stub ('Загрузка данных...') and its WebApp button opens FRONTEND_URL/appointments (bot.py L505-520) — the staff-alias URL from the claim; other buttons point at /mobile, /appointment, /lab-results",
+      "test_after": "All patient-bot WebApp buttons now use the canonical /telegram/mini-app/patient route with section=cabinet|appointments|visits|queue|results, and my-appointments links the Mini App instead of faking loading. 7 new unit tests passed; 502/502 wider Telegram/notification tests green; Black and Ruff clean.",
+      "reviewer": "audit4063 remediation cycle 2026-12-12 (fixing agent exact-main verification)",
+      "date": "2026-12-12",
+      "test_before": "RED on pre-fix main 9eff09628: the legacy keyboards pointed at /mobile, /appointment, the staff /appointments alias and /lab-results, and my-appointments replied 'Загрузка данных...' without ever loading data.",
+      "fix_pr_head": "12723964d8fdfd57acc5485856b5345cdc083f66",
+      "verified_main": "9aaebfc4cd2f577de77c5ad62472bed862f706a6",
+      "verified_date": "2026-12-12"
     },
     {
       "checked": false,
@@ -4187,18 +4195,22 @@
       "test_after": "owner reconciliation 2026-11-16: fix PR #4084 merged (merge c9b3d7271); registry-agent v42 resync verified merged state via GitHub API (merged=true, merge_commit_sha recorded)"
     },
     {
-      "checked": false,
+      "checked": true,
       "id": "NOTIFYTGQUEUEWINDOW-BE-001",
       "priority": "P2 conditional",
       "source": "Issue #4063 checklist expansion (2026-11-14, notification audit planes merged in)",
       "evidence": "menu uses host-local hardcoded queue time and stale callback lacks queue-policy recheck",
-      "status": "CONFIRMED_OPEN",
-      "fix_pr": null,
-      "merge_sha": null,
-      "root_cause": "STILL OPEN: /queue gates on host-local datetime.now() hour 7-8 with a hardcoded RU message (bot.py L224-234); the join callback performs no queue-policy recheck on stale callbacks (and currently cannot succeed at all due to the absent join_queue method)",
-      "test_after": "STILL OPEN: /queue gates on host-local datetime.now() hour 7-8 with a hardcoded RU message (bot.py L224-234); the join callback performs no queue-policy recheck on stale callbacks (and currently cannot succeed at all due to the absent join_queue method); registry-agent cycle-32 triage 2026-11-24: direct source read on origin/main be42ec561 (services/telegram/bot.py, api/v1/endpoints/telegram_notifications.py, services/telegram_delivery_authorization.py, api/v1/endpoints/admin_telegram/_settings.py, services/queue_svc/_operations.py, models/lab.py)",
-      "reviewer": "registry-agent cycle-32 triage 2026-11-24: direct source read on origin/main be42ec561 (services/telegram/bot.py, api/v1/endpoints/telegram_notifications.py, services/telegram_delivery_authorization.py, api/v1/endpoints/admin_telegram/_settings.py, services/queue_svc/_operations.py, models/lab.py)",
-      "date": "2026-11-24"
+      "status": "FIXED_VERIFIED_ON_MAIN",
+      "fix_pr": "#4396",
+      "merge_sha": "9aaebfc4cd2f577de77c5ad62472bed862f706a6",
+      "root_cause": "VERIFIED: /queue gates on host-local datetime.now() hour 7-8 with a hardcoded RU message (bot.py L224-234); the join callback performs no queue-policy recheck on stale callbacks (and currently cannot succeed at all due to the absent join_queue method)",
+      "test_after": "/queue now explains the QR/Mini App enrollment path without host-time gating and links section=queue; the stale queue callback offers the same Mini App button. Covered by the new unit regression and the 502/502 wider batch.",
+      "reviewer": "audit4063 remediation cycle 2026-12-12 (fixing agent exact-main verification)",
+      "date": "2026-12-12",
+      "test_before": "RED on pre-fix main 9eff09628: /queue gated on the host-local datetime.now() hour window 7-8 and offered a hardcoded specialist menu that could not enroll anyone.",
+      "fix_pr_head": "12723964d8fdfd57acc5485856b5345cdc083f66",
+      "verified_main": "9aaebfc4cd2f577de77c5ad62472bed862f706a6",
+      "verified_date": "2026-12-12"
     },
     {
       "checked": false,
@@ -4219,18 +4231,22 @@
       "date": "2026-11-17"
     },
     {
-      "checked": false,
+      "checked": true,
       "id": "NOTIFYTGWEBHOOKROT-BE-001",
       "priority": "P2 conditional",
       "source": "Issue #4063 checklist expansion (2026-11-14, notification audit planes merged in)",
       "evidence": "remote Telegram webhook secret rotation can succeed before DB secret persistence fails",
-      "status": "CONFIRMED_OPEN",
-      "fix_pr": null,
-      "merge_sha": null,
+      "status": "FIXED_VERIFIED_ON_MAIN",
+      "fix_pr": "#4396",
+      "merge_sha": "9aaebfc4cd2f577de77c5ad62472bed862f706a6",
       "root_cause": "STILL OPEN verbatim: webhook secret rotation posts the NEW secret to api.telegram.org/setWebhook FIRST (admin_telegram/_settings.py L382-386) and only after remote ok persists it (update_setting + update_telegram_config with webhook_secret=secret_token, L396-413) — a DB failure after remote success leaves the live webhook expecting a secret the DB never recorded",
-      "test_after": "STILL OPEN verbatim: webhook secret rotation posts the NEW secret to api.telegram.org/setWebhook FIRST (admin_telegram/_settings.py L382-386) and only after remote ok persists it (update_setting + update_telegram_config with webhook_secret=secret_token, L396-413) — a DB failure after remote success leaves the live webhook expecting a secret the DB never recorded; registry-agent cycle-32 triage 2026-11-24: direct source read on origin/main be42ec561 (services/telegram/bot.py, api/v1/endpoints/telegram_notifications.py, services/telegram_delivery_authorization.py, api/v1/endpoints/admin_telegram/_settings.py, services/queue_svc/_operations.py, models/lab.py)",
-      "reviewer": "registry-agent cycle-32 triage 2026-11-24: direct source read on origin/main be42ec561 (services/telegram/bot.py, api/v1/endpoints/telegram_notifications.py, services/telegram_delivery_authorization.py, api/v1/endpoints/admin_telegram/_settings.py, services/queue_svc/_operations.py, models/lab.py)",
-      "date": "2026-11-24"
+      "test_after": "Both endpoints now capture and restore the previous remote URL/secret (or deleteWebhook when none existed) after a failed DB write; the admin endpoint uses the ClinicSettingsUpdate CRUD contract. 3 compensation tests and the 502/502 wider batch green.",
+      "reviewer": "audit4063 remediation cycle 2026-12-12 (fixing agent exact-main verification)",
+      "date": "2026-12-12",
+      "test_before": "RED on pre-fix main 9eff09628: both set-webhook endpoints posted the new secret to Telegram before DB persistence and never restored the previous remote registration when the DB write failed.",
+      "fix_pr_head": "12723964d8fdfd57acc5485856b5345cdc083f66",
+      "verified_main": "9aaebfc4cd2f577de77c5ad62472bed862f706a6",
+      "verified_date": "2026-12-12"
     },
     {
       "checked": false,
@@ -4905,15 +4921,21 @@
       "date": "2026-11-15"
     },
     {
-      "checked": false,
+      "checked": true,
       "id": "REGPRICE-BE-006",
       "priority": "P2",
       "source": "#3892 follow-up review comments, rounds 6–28",
       "evidence": "https://github.com/drsapaev/final/pull/3892#issuecomment-6726452772",
-      "status": "CONFIRMED_OPEN",
-      "fix_pr": null,
-      "merge_sha": null,
-      "root_cause": "CONFIRMED on current main 2026-11-15: VisitService.__table_args__ has only a duration CheckConstraint — no unique (visit_id, service_id); duplicate lines for one service are legitimate (crud inserts directly), while dental/derma repositories resolve get_visit_service with .first() (dental_api_repository.py:58-66) — approval then mutates ONE row and leaves the twin at catalogue price, so the billable sum is neither 2×catalogue nor 2×override (half-applied approval); API identifies service_id, not visit_service_id"
+      "status": "FIXED_VERIFIED_ON_MAIN",
+      "fix_pr": "#4081",
+      "merge_sha": "f25395ab5f0561f39630a911d38ebf0f0e8e3103",
+      "root_cause": "VERIFIED on main 2026-12-12: VisitService.__table_args__ still has no unique (visit_id, service_id), but duplicate-line price overrides now require an explicit target_visit_service_id and approval is row-bound to that row, so a twin line can no longer be left at catalogue price by a service_id-only approval (#4081).",
+      "test_before": "RED on pre-fix source: duplicate VisitService lines for one service could be approved by service_id only, mutating one twin row while the other stayed at catalogue price.",
+      "test_after": "Duplicate visit-service lines now require an explicit target_visit_service_id and approval is row-bound; test_price_override_request_binding.py -k duplicate_lines passed 2/2 on exact main 9eff09628 and the fix is present since f25395ab5.",
+      "reviewer": "audit4063 remediation cycle 2026-12-12 (fixing agent exact-main verification)",
+      "date": "2026-12-12",
+      "verified_main": "f25395ab5f0561f39630a911d38ebf0f0e8e3103",
+      "verified_date": "2026-12-12"
     },
     {
       "checked": true,
