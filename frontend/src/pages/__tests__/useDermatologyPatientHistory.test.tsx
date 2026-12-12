@@ -254,4 +254,96 @@ describe('useDermatologyPatientHistory', () => {
       { id: 23, procedure_date: '2026-01-02', procedure_type: 'SYNTHETIC-Procedure-2' },
     ]);
   });
+
+  it.each([
+    {
+      endpoint: '/derma/examinations',
+      loadMore: 'loadMoreExaminations',
+      items: 'skinExaminations',
+      total: 'skinExaminationsTotal',
+    },
+    {
+      endpoint: '/derma/procedures',
+      loadMore: 'loadMoreProcedures',
+      items: 'cosmeticProcedures',
+      total: 'cosmeticProceduresTotal',
+    },
+  ] as const)('discards an older $endpoint page after reloading the same patient', async ({
+    endpoint, loadMore, items, total,
+  }) => {
+    const oldPage = deferred<never>();
+    let firstPageCalls = 0;
+    mockedGet.mockImplementation(async (url: unknown, config?: unknown) => {
+      if (url === '/patients/42/appointments') return response([]);
+      if (url !== endpoint) return envelope([], 0, 1, 0);
+      if (paramsOf(config).page === 2) return oldPage.promise;
+      firstPageCalls += 1;
+      return firstPageCalls === 1
+        ? envelope([{ id: 'before-save' }], 2, 1, 2)
+        : envelope([{ id: 'after-save' }], 1, 1, 1);
+    });
+
+    const { result } = renderHook(() => useDermatologyPatientHistory(42));
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    act(() => result.current[loadMore]());
+    expect(mockedGet).toHaveBeenCalledWith(endpoint, expect.objectContaining({
+      params: { patient_id: '42', page: 2, size: 20 },
+    }));
+
+    act(() => result.current.reload());
+    await waitFor(() => expect(result.current[items]).toEqual([{ id: 'after-save' }]));
+    await act(async () => {
+      oldPage.resolve(envelope([{ id: 'older-page' }], 2, 2, 2));
+    });
+
+    expect(result.current[items]).toEqual([{ id: 'after-save' }]);
+    expect(result.current[total]).toBe(1);
+  });
+
+  it('drops a stale same-patient page-2 response after A -> B -> A (DERMAHIST-FE-001)', async () => {
+    const oldPage = deferred<never>();
+    mockedGet.mockImplementation(async (url: unknown, config?: unknown) => {
+      if (url === '/patients/42/appointments') return response([]);
+      if (url === '/patients/43/appointments') return response([]);
+      if (url === '/derma/procedures') return envelope([], 0, 1, 0);
+      if (url !== '/derma/examinations') throw new Error(`unexpected GET ${String(url)}`);
+      const patientId = paramsOf(config).patient_id;
+      if (patientId === '43') return envelope([], 0, 1, 0);
+      if (paramsOf(config).page === 2) return oldPage.promise;
+      return envelope([
+        { id: 'emr-epoch-1', examination_date: '2026-09-25' },
+        { id: 'emr-epoch-2', examination_date: '2026-09-24' },
+      ], 3, 1, 2);
+    });
+
+    const { result, rerender } = renderHook(
+      ({ patientId }: { patientId: number }) => useDermatologyPatientHistory(patientId),
+      { initialProps: { patientId: 42 } },
+    );
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    act(() => result.current.loadMoreExaminations());
+    await waitFor(() => expect(result.current.loadingMoreExaminations).toBe(true));
+
+    rerender({ patientId: 43 });
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    expect(result.current.skinExaminations).toEqual([]);
+
+    rerender({ patientId: 42 });
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    expect(result.current.skinExaminations.map((row) => row.id)).toEqual([
+      'emr-epoch-1',
+      'emr-epoch-2',
+    ]);
+
+    await act(async () => {
+      oldPage.resolve(envelope([{ id: 'stale-page-3' }], 3, 2, 2));
+    });
+
+    expect(result.current.skinExaminations.map((row) => row.id)).toEqual([
+      'emr-epoch-1',
+      'emr-epoch-2',
+    ]);
+    expect(result.current.skinExaminationsTotal).toBe(3);
+    expect(result.current.loadingMoreExaminations).toBe(false);
+  });
 });

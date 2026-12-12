@@ -51,6 +51,7 @@ export type PatientProfileOutDto = Schemas['PatientProfileOut'];
 export type PatientSearchResultDto = Schemas['PatientSearchResult'];
 
 export type AppointmentDto = Schemas['Appointment'];
+export type CalendarRescheduledVisitDto = Schemas['CalendarRescheduledVisit'];
 export type AppointmentCreateDto = Schemas['AppointmentCreate'];
 export type AppointmentUpdateDto = Schemas['AppointmentUpdate'];
 export type AppointmentUpcomingOutDto = Schemas['AppointmentUpcomingOut'];
@@ -191,7 +192,10 @@ export type QueueJoinResponse = Schemas['app__api__v1__endpoints__queue__QueueJo
 // ============================================================================
 
 export type PaymentHistoryItem = Schemas['PaymentHistoryItem'];
+export type BillingPaymentListItem = Schemas['BillingPaymentListItem'];
 export type PaymentInvoiceCreateDto = Schemas['PaymentInvoiceCreateRequest'];
+export type RegistrarBenefitApprovalDto = Schemas['ApproveRegistrarBenefitRequest'];
+export type RegistrarBenefitDecisionDto = Schemas['EncounterBenefitDecision'];
 export type PaymentInitRequest = Schemas['PaymentInitRequest'];
 export type PaymentInitResponse = Schemas['PaymentInitResponse'];
 export type PaymentStatusResponse = Schemas['PaymentStatusResponse'];
@@ -257,3 +261,7 @@ export type NurseServingExecutionCreateRequestDto = Schemas['NurseServingExecuti
 export type NurseServingReasonRequestDto = Schemas['NurseServingExecutionIncompleteRequest'];
 export type NurseServingDrainingExecutionItemDto = Schemas['NurseServingDrainingExecutionItem'];
 export type NurseServingDrainingExecutionListDto = Schemas['NurseServingDrainingExecutionListResponse'];
+
+export type TelegramMiniAppTokenResponseDto = Schemas['TelegramMiniAppTokenResponse'];
+export type TelegramMiniAppSessionItemDto = Schemas['TelegramMiniAppSessionItem'];
+export type TelegramMiniAppSessionListResponseDto = Schemas['TelegramMiniAppSessionListResponse'];
