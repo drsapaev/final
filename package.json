@@ -7,10 +7,10 @@
     "doc": "docs"
   },
   "dependencies": {
-    "@babel/parser": "^7.29.14",
-    "@babel/traverse": "^7.29.14",
+    "@babel/parser": "^7.29.17",
+    "@babel/traverse": "^7.29.17",
     "@babel/types": "^7.29.7",
-    "glob": "^14.0.6"
+    "glob": "^14.0.7"
   },
   "scripts": {
     "dev": "cd frontend && npm run dev",
