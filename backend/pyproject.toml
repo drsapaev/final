@@ -104,7 +104,7 @@ dependencies = [
 
   # HTTP clients
   "requests>=2.34.2,<3.0",
-  "httpx>=0.25,<0.29",
+  "httpx>=0.25,<0.30",
 
   # Hardware
   "pyserial>=3.5,<4.0",
