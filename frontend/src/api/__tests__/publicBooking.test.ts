@@ -31,7 +31,7 @@ describe('publicBooking API adapter', () => {
     clearPendingPublicBookingSelection();
   });
 
-  it('uses the existing public options and no-cache availability contracts', async () => {
+  it('reads options and availability without adding headers outside the API CORS allowlist', async () => {
     mockedApi.get.mockResolvedValueOnce({ data: { settings_version: 3 } });
     mockedApi.get.mockResolvedValueOnce({ data: { date: '2026-10-28', timezone: 'Asia/Tashkent', settings_version: 3, slots: ['09:00:00'] } });
 
@@ -40,12 +40,10 @@ describe('publicBooking API adapter', () => {
 
     expect(mockedApi.get).toHaveBeenNthCalledWith(1, '/public-site/booking-options', {
       params: { locale: 'ru' },
-      headers: { 'Cache-Control': 'no-cache' },
       signal: undefined,
     });
     expect(mockedApi.get).toHaveBeenNthCalledWith(2, '/public-site/availability', {
       params: { service_slug: 'cardiology', doctor_slug: 'doctor-one', date: '2026-10-28' },
-      headers: { 'Cache-Control': 'no-cache' },
       signal: undefined,
     });
   });
@@ -96,7 +94,7 @@ describe('publicBooking API adapter', () => {
     expect(body).not.toHaveProperty('patient_id');
   });
 
-  it('loads only the authenticated patient booking request list without caching', async () => {
+  it('leaves authenticated list headers to the shared client', async () => {
     mockedApi.get.mockResolvedValueOnce({ data: { items: [{ id: 'request-1' }] } });
 
     const result = await listPatientPublicBookingRequests({ limit: 20, offset: 10 });
@@ -104,7 +102,23 @@ describe('publicBooking API adapter', () => {
     expect(result).toEqual([{ id: 'request-1' }]);
     expect(mockedApi.get).toHaveBeenCalledWith('/patients/booking-requests', {
       params: { limit: 20, offset: 10 },
-      headers: { 'Cache-Control': 'no-cache' },
+    });
+  });
+
+  it('fetches the latest slots again on retry without a Cache-Control preflight', async () => {
+    const selection = { serviceSlug: 'cardiology', doctorSlug: 'doctor-one', date: '2026-10-28' };
+    const { signal } = new AbortController();
+    mockedApi.get.mockResolvedValueOnce({ data: { slots: ['09:00:00'] } });
+    mockedApi.get.mockResolvedValueOnce({ data: { slots: [] } });
+
+    await getPublicBookingAvailability(selection);
+    const refreshed = await getPublicBookingAvailability({ ...selection, signal });
+
+    expect(refreshed.slots).toEqual([]);
+    expect(mockedApi.get).toHaveBeenCalledTimes(2);
+    expect(mockedApi.get).toHaveBeenLastCalledWith('/public-site/availability', {
+      params: { service_slug: selection.serviceSlug, doctor_slug: selection.doctorSlug, date: selection.date },
+      signal,
     });
   });
 

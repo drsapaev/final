@@ -68,6 +68,8 @@ export function getPublicBookingResubmitHandoffLocale(state: unknown): PublicBoo
   return isLocale(candidate.publicBookingLocale) ? candidate.publicBookingLocale : null;
 }
 
+// Booking GET responses are no-store. Adding Cache-Control to the request
+// would fail the API's CORS preflight on the public site.
 const optionsPath = '/public-site/booking-options';
 const availabilityPath = '/public-site/availability';
 const patientRequestsPath = '/patients/booking-requests';
@@ -82,7 +84,6 @@ export async function listPatientPublicBookingRequests(input: {
 } = {}): Promise<PatientPublicBookingRequest[]> {
   const response = await api.get<PublicBookingRequestListOutDto>(patientRequestsPath, {
     params: { limit: input.limit ?? 50, offset: input.offset ?? 0 },
-    headers: { 'Cache-Control': 'no-cache' },
   });
   return response.data.items;
 }
@@ -174,7 +175,6 @@ export async function getPublicBookingOptions(
 ): Promise<PublicBookingOptions> {
   const response = await api.get<PublicBookingOptions>(optionsPath, {
     params: { locale },
-    headers: { 'Cache-Control': 'no-cache' },
     signal,
   });
   return response.data;
@@ -192,7 +192,6 @@ export async function getPublicBookingAvailability(input: {
       doctor_slug: input.doctorSlug,
       date: input.date,
     },
-    headers: { 'Cache-Control': 'no-cache' },
     signal: input.signal,
   });
   return response.data;

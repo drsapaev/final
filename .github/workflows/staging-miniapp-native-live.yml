@@ -8,6 +8,7 @@ on:
         type: choice
         options:
           - pr-4118-sessions
+          - pr-4118-merged-sessions
           - pr-4195-arq-reminder
           - pr-4251-arq-reminder
           - pr-4271-patient-menu
@@ -17,7 +18,7 @@ on:
         type: boolean
         default: false
       source-sha:
-        description: Full reviewed PR HEAD SHA for the selected acceptance
+        description: Full reviewed PR head or merged PR SHA required by the selected acceptance
         type: string
         required: true
 
@@ -40,7 +41,8 @@ jobs:
     uses: ./.github/workflows/staging-miniapp-pr.yml
     with:
       source-sha: ${{ inputs.source-sha }}
-      native-live: ${{ inputs.acceptance == 'pr-4118-sessions' }}
+      native-live: ${{ inputs.acceptance == 'pr-4118-sessions' || inputs.acceptance == 'pr-4118-merged-sessions' }}
+      native-live-merged: ${{ inputs.acceptance == 'pr-4118-merged-sessions' }}
       native-arq: ${{ inputs.acceptance == 'pr-4195-arq-reminder' || inputs.acceptance == 'pr-4251-arq-reminder' }}
       native-lab-arq: ${{ inputs.acceptance == 'pr-4251-arq-reminder' }}
       native-menu: ${{ inputs.acceptance == 'pr-4271-patient-menu' }}
