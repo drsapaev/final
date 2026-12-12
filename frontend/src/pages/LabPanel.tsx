@@ -1925,6 +1925,7 @@ export default function LabPanel() {
           loadingMore={loadingMore}
           queueTotal={queueTotal}
           worklist={worklistPage}
+          worklistQuery={worklistQueryRef.current}
           scanned={Boolean(worklistQueryRef.current.barcode)}
           error={appointmentsError}
           onQueryChange={changeWorklistQuery}

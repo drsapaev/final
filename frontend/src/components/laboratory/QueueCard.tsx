@@ -62,6 +62,72 @@ function QueueCard({ appointment, isSelected = false, onOpenAppointment }: Queue
     total_reports?: number; released_reports?: number;
   } | undefined;
   const dueAt = typeof appointment.due_at === 'string' ? new Date(appointment.due_at) : null;
+  if (worklist) {
+    const priority = appointment.priority === 'urgent';
+    const dueLabel = dueAt && Number.isFinite(dueAt.getTime())
+      ? new Intl.DateTimeFormat(language, { dateStyle: 'short', timeStyle: 'short', timeZone: 'Asia/Tashkent' }).format(dueAt)
+      : t('labWorkspace.noDeadline');
+    const progressLabel = progress?.ordered_tests != null
+      ? t('labWorkspace.progressTests', {
+          released: progress.released_tests ?? 0,
+          total: progress.ordered_tests,
+          canceled: progress.canceled_tests ?? 0,
+        })
+      : progress?.total_reports != null && progress.total_reports > 0
+        ? t('labWorkspace.progressReports', {
+            released: progress.released_reports ?? 0,
+            total: progress.total_reports,
+          })
+        : '';
+    return (
+      <article className={`lqw-queue-card lqw-worklist-card ${isSelected ? 'lqw-queue-card-selected' : ''}`}>
+        <button
+          type="button"
+          className="lqw-worklist-row"
+          aria-label={t('labWorkspace.openOrder') + ': ' + (appointment.patient_fio || t('queue.patient_no_name'))}
+          aria-current={isSelected || undefined}
+          onClick={() => onOpenAppointment(appointment)}
+        >
+          <span className="lqw-worklist-patient">
+            <strong>{appointment.patient_fio || t('queue.patient_no_name')}</strong>
+            <span>
+              {appointment.order_id != null
+                ? `${t('labWorkspace.orderId')} #${String(appointment.order_id)}`
+                : `${t('queue.visit')} #${String(appointment.visit_id ?? appointment.appointment_id ?? '')}`}
+              {appointment.patient_birth_year != null && ` · ${String(appointment.patient_birth_year)}`}
+            </span>
+          </span>
+          <span className="lqw-worklist-study">
+            {formatServices(appointment)}
+            {typeof appointment.hold_reason === 'string' && (
+              <span className="lqw-worklist-hold">{t(`labWorkspace.hold_${String(appointment.hold_reason)}`)}</span>
+            )}
+          </span>
+          <span className="lqw-worklist-status">
+            <Badge variant={worklistStatuses[worklistStatus] ?? 'default'}>
+              {t(`labWorkspace.work_${worklistStatus}`)}
+            </Badge>
+            {appointment.report_instance_id && <span className="lqw-worklist-report">{t('queue.report_exists')}</span>}
+          </span>
+          <span className="lqw-worklist-progress">
+            <span>{dueLabel}</span>
+            {progressLabel && <span>{progressLabel}</span>}
+          </span>
+          <span className="lqw-worklist-priority">
+            {priority ? <Badge variant="danger">{t('labWorkspace.urgent')}</Badge> : t('labWorkspace.routine')}
+          </span>
+          <span className="lqw-worklist-open">{t('labWorkspace.openOrder')}</span>
+        </button>
+        {appointment.patient_id != null && (
+          <details className="lqw-worklist-patient-id">
+            <summary aria-label={t('queue.patient_id_aria')}>{t('queue.patient_id_label')} ▸</summary>
+            <span>{String(appointment.patient_id)}</span>
+          </details>
+        )}
+      </article>
+    );
+  }
+
   return (
     <div
       role="button"

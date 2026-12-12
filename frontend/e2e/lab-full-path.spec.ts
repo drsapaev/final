@@ -988,6 +988,7 @@ test.describe('Lab full-path (final gate, mocked)', () => {
     // ── Фаза 2: создать ────────────────────────────────────────────────
     await page.getByRole('button', { name: 'Создать отчёт' }).click();
     await expect.poll(() => createPostCount).toBe(1);
+    await reportsPanel.locator('.lab-order-identity-details > summary').click();
     await expect(reportsPanel.getByText(`Отчёт #${CREATED_INSTANCE_ID}`).first()).toBeVisible();
     await expect.poll(() => new URL(page.url()).searchParams.get('instance')).toBe(String(CREATED_INSTANCE_ID));
 
@@ -1066,6 +1067,9 @@ test.describe('Lab full-path (final gate, mocked)', () => {
       .toBeGreaterThanOrEqual(2);
 
     // ── Фаза 7: печать (PDF-fallback) ──────────────────────────────────
+    await page.setViewportSize({ width: 375, height: 812 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+    await expect(page.getByRole('button', { name: 'Печать результата' })).toBeVisible();
     await page.getByRole('button', { name: 'Печать результата' }).click();
     // Прямой канал печати отвергнут (явный success:false) -> PDF-маршрут
     // -> blob-вкладка. LABPRINT-FE-002 (audit 3886, round 14): открытая
@@ -1079,6 +1083,8 @@ test.describe('Lab full-path (final gate, mocked)', () => {
     // явный второй клик «Открыть PDF для печати» (новая user activation),
     // и только тогда появляется LABPRINT-FE-002-подтверждение.
     await page.getByRole('button', { name: 'Открыть PDF для печати' }).click();
+    await expect(page.getByRole('button', { name: 'Отметить как напечатанное' })).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
     // До подтверждения статус не меняется: mark-printed не вызывался.
     expect(markPrintedPostCount).toBe(0);
     await page.getByRole('button', { name: 'Отметить как напечатанное' }).click();
@@ -1142,6 +1148,7 @@ test.describe('Lab full-path (final gate, mocked)', () => {
     await expect(page.getByRole('button', { name: /Исправленная версия/ })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Печать результата' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Сохранить черновик' })).toHaveCount(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
 
     // Контроль ровно-один-раз по всем мутациям жизненного цикла:
     // бланк создан один раз, финализирован один, напечатан один,

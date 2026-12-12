@@ -17,7 +17,7 @@ import LabWorklistFilters from './LabWorklistFilters';
 import type { LabWorklistPage, LabWorklistQuery } from '../../types/features/labWorkspace';
 import { useTranslation } from '../../i18n/useTranslation';
 import i18n from '../../i18n';
-import React from "react";
+import React from 'react';
 import { Eye, EyeOff, History, RotateCw, Search, TestTube2 } from 'lucide-react';
 const t18 = i18n.t as unknown as (key: string, options?: Record<string, unknown>) => string;
 
@@ -157,6 +157,7 @@ interface LabQueueWorkbenchProps {
   loadingMore?: boolean;
   queueTotal?: number;
   worklist?: LabWorklistPage | null;
+  worklistQuery?: LabWorklistQuery;
   scanned?: boolean;
   error?: boolean;
   onQueryChange?: (query: LabWorklistQuery) => void;
@@ -177,6 +178,7 @@ export default function LabQueueWorkbench({
   loadingMore = false,
   queueTotal = 0,
   worklist,
+  worklistQuery,
   scanned = false,
   error = false,
   onQueryChange,
@@ -337,6 +339,21 @@ export default function LabQueueWorkbench({
           )}
           </>)}
         </CardHeader>
+        {worklist && scanned && appointments.length > 0 && (
+          <div className="lab-worklist-scan-match" role="status">
+            <div>
+              <strong>{appointments.length === 1 ? t('labWorkspace.barcodeMatch') : t('labWorkspace.barcodeMultipleMatches')}</strong>
+              {appointments.length === 1 && (
+                <span>{appointments[0].patient_fio} · {t('labWorkspace.orderId')} #{String(appointments[0].order_id ?? appointments[0].visit_id ?? '')}</span>
+              )}
+            </div>
+            {appointments.length === 1 && (
+              <Button type="button" variant="primary" onClick={() => onOpenAppointment(appointments[0])}>
+                {t('labWorkspace.openOrder')}
+              </Button>
+            )}
+          </div>
+        )}
         <CardContent className="lqw-card-content" aria-busy={loading}>
           {loading && appointments.length === 0 ? (
             // QW-3 fix: skeleton-загрузка вместо текста «Загрузка…».
@@ -364,11 +381,29 @@ export default function LabQueueWorkbench({
           ) : filteredAppointments.length === 0 ? (
             <>
               {!error && (
-                <Alert severity="info">
-                  {scanned ? t('labWorkspace.barcodeNotFound') : appointments.length === 0
-                    ? t18('queue.no_entries')
-                    : t18('queue.no_matches')}
-                </Alert>
+                <div className="lab-worklist-empty-state">
+                  <Alert severity="info">
+                    {worklist
+                      ? scanned
+                        ? t('labWorkspace.barcodeNotFound')
+                        : worklistQuery?.q
+                          ? t('labWorkspace.searchNoMatches')
+                          : worklistQuery?.view === 'overdue'
+                            ? t('labWorkspace.empty_overdue')
+                            : worklistQuery?.view === 'awaiting_specimen'
+                              ? t('labWorkspace.empty_awaitingSpecimen')
+                              : worklistQuery?.view === 'in_review'
+                                ? t('labWorkspace.empty_inReview')
+                                : worklistQuery?.view === 'ready'
+                                  ? t('labWorkspace.empty_ready')
+                                  : worklistQuery?.fromDate || worklistQuery?.toDate
+                                    ? t('labWorkspace.empty_dateRange')
+                                    : t('labWorkspace.empty_actionable')
+                      : appointments.length === 0
+                        ? t18('queue.no_entries')
+                        : t18('queue.no_matches')}
+                  </Alert>
+                </div>
               )}
               {hasMore && onLoadMore && (
                 <div className="lqw-load-more">
@@ -390,6 +425,7 @@ export default function LabQueueWorkbench({
               hasMore={hasMore}
               loadingMore={loadingMore}
               queueTotal={queueTotal}
+              worklist={Boolean(worklist)}
             />
           )}
         </CardContent>
@@ -422,7 +458,7 @@ export default function LabQueueWorkbench({
                       <Badge variant={getLabStatusVariant(item.status)}>
                         {formatLabStatus(item.status, t)}
                       </Badge>
-                      <Badge variant={historySeverityBadge(item).variant as unknown as "default" | "primary" | "secondary" | "success" | "warning" | "danger" | "info" | "outline"}>
+                      <Badge variant={historySeverityBadge(item).variant as unknown as 'default' | 'primary' | 'secondary' | 'success' | 'warning' | 'danger' | 'info' | 'outline'}>
                         {formatSeverityLabel(historySeverityBadge(item).label)}
                       </Badge>
                       {item.flagged_findings_count > 0 && <Badge variant="info">{item.flagged_findings_count} {t18('queue.history_flags')}</Badge>}
@@ -438,4 +474,3 @@ export default function LabQueueWorkbench({
     </div>
   );
 }
-

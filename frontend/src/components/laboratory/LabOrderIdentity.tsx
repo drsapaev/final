@@ -30,18 +30,23 @@ export default function LabOrderIdentity({ appointment, report, orderId }: Props
   return (
     <header className="lab-order-identity" aria-labelledby="lab-order-title">
       <h2 id="lab-order-title" tabIndex={-1}>{String(name)}</h2>
-      <dl className="lab-order-identifiers">
-        <div><dt>{t('labWorkspace.patientId')}</dt><dd>{patientId != null ? `#${String(patientId)}` : '—'}</dd></div>
-        <div><dt>{t('labWorkspace.birthDate')}</dt><dd>{formattedBirthDate != null ? String(formattedBirthDate) : '—'}</dd></div>
-        {formattedAge && <div><dt>{t('labWorkspace.age')}</dt><dd>{formattedAge}</dd></div>}
-        <div><dt>{t('queue.visit')}</dt><dd>{visits != null ? `#${String(visits)}` : '—'}</dd></div>
-        <div><dt>{t('labWorkspace.orderId')}</dt><dd>{orderId != null ? `#${orderId}` : '—'}</dd></div>
-        {report?.id != null && <div>
-          <dt className="sr-only">{t('labWorkspace.reportId')}</dt>
-          <dd>{t('labWorkspace.reportId')} #{String(report.id)}</dd>
-        </div>}
-        {barcodes.length > 0 && <div><dt>{t('labWorkspace.specimens')}</dt><dd>{barcodes.join(', ')}</dd></div>}
-      </dl>
+      <div className="lab-order-identity-key-facts">
+        <span>{t('labWorkspace.patientId')} <strong>{patientId != null ? '#' + String(patientId) : '—'}</strong></span>
+        <span>{t('labWorkspace.orderId')} <strong>{orderId != null ? '#' + orderId : '—'}</strong></span>
+      </div>
+      <details className="lab-order-identity-details">
+        <summary>{t('labWorkspace.identityDetails')}</summary>
+        <dl className="lab-order-identifiers">
+          <div><dt>{t('labWorkspace.birthDate')}</dt><dd>{formattedBirthDate != null ? String(formattedBirthDate) : '—'}</dd></div>
+          {formattedAge && <div><dt>{t('labWorkspace.age')}</dt><dd>{formattedAge}</dd></div>}
+          <div><dt>{t('queue.visit')}</dt><dd>{visits != null ? '#' + String(visits) : '—'}</dd></div>
+          {report?.id != null && <div>
+            <dt className="sr-only">{t('labWorkspace.reportId')}</dt>
+            <dd>{t('labWorkspace.reportId')} #{String(report.id)}</dd>
+          </div>}
+          {barcodes.length > 0 && <div><dt>{t('labWorkspace.specimens')}</dt><dd>{barcodes.join(', ')}</dd></div>}
+        </dl>
+      </details>
       {typeof report?.status === 'string' && (
         <Badge variant={getLabStatusVariant(report.status)}>{formatLabStatus(report.status, t)}</Badge>
       )}
