@@ -6,11 +6,12 @@ payloads must carry the owning daily_queue.id (envelope + per entry) so a
 multi-queue board can merge scoped updates instead of destroying rows of
 untouched queues. Synthetic fixtures only — no real patients/staff.
 """
+
 import asyncio
 import json
 import os
 from collections import defaultdict
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -75,7 +76,10 @@ class _FakeQuery:
         # value on the right side of the binary expression.
         for cond in args:
             value = getattr(getattr(cond, "right", None), "value", None)
-            if isinstance(value, (list, tuple, set)) and set(value) == {"waiting", "called"}:
+            if isinstance(value, (list, tuple, set)) and set(value) == {
+                "waiting",
+                "called",
+            }:
                 self._all = [e for e in self._all if e.status in ("waiting", "called")]
         return self
 
@@ -148,7 +152,9 @@ async def test_post_commit_refresh_broadcasts_current_entry_state(monkeypatch):
     queue = _synthetic_queue(101)
     entry = _synthetic_entry(9001, 7, "in_progress")
     entry.queue = queue
-    session = _FakeSession({OnlineQueueEntry: _FakeQuery(result_all=[entry], result_first=entry)})
+    session = _FakeSession(
+        {OnlineQueueEntry: _FakeQuery(result_all=[entry], result_first=entry)}
+    )
     monkeypatch.setattr(display_websocket, "SessionLocal", lambda: session)
     manager = DisplayWebSocketManager(pubsub=_FakePubSubBridge())
     manager._queue_update_board_ids = lambda: ["main_board"]
@@ -192,9 +198,7 @@ async def test_broadcast_daily_queue_state_carries_queue_scope(monkeypatch):
             DisplayBoard: _FakeQuery(result_first=None),
         }
     )
-    monkeypatch.setattr(
-        "app.services.display_websocket.SessionLocal", lambda: session
-    )
+    monkeypatch.setattr("app.services.display_websocket.SessionLocal", lambda: session)
 
     manager = DisplayWebSocketManager(pubsub=_FakePubSubBridge())
 
@@ -244,9 +248,7 @@ async def test_send_current_state_entries_carry_queue_scope(monkeypatch):
             Setting: _FakeQuery(result_all=[]),
         }
     )
-    monkeypatch.setattr(
-        "app.services.display_websocket.SessionLocal", lambda: session
-    )
+    monkeypatch.setattr("app.services.display_websocket.SessionLocal", lambda: session)
 
     manager = DisplayWebSocketManager(pubsub=_FakePubSubBridge())
     ws = _FakeWebSocket()
@@ -275,9 +277,7 @@ async def test_broadcast_without_scope_still_single_queue_contract(monkeypatch):
             DisplayBoard: _FakeQuery(result_first=None),
         }
     )
-    monkeypatch.setattr(
-        "app.services.display_websocket.SessionLocal", lambda: session
-    )
+    monkeypatch.setattr("app.services.display_websocket.SessionLocal", lambda: session)
 
     manager = DisplayWebSocketManager(pubsub=_FakePubSubBridge())
 
@@ -309,38 +309,52 @@ async def test_broadcast_without_scope_still_single_queue_contract(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("resource_owned", [False, True])
-async def test_current_call_recovers_only_on_its_target_profile(monkeypatch, resource_owned):
+async def test_current_call_recovers_only_on_its_target_profile(
+    monkeypatch, resource_owned
+):
     queue = _synthetic_queue(505)
     queue.cabinet_number = "302"
     queue.specialist = SimpleNamespace(
-        cabinet="208", user=None, specialty="cardiology",
+        cabinet="208",
+        user=None,
+        specialty="cardiology",
     )
     if resource_owned:
         queue.queue_resource_id = 33
-        queue.queue_resource = SimpleNamespace(display_name="Synthetic procedure", default_cabinet="109")
+        queue.queue_resource = SimpleNamespace(
+            display_name="Synthetic procedure", default_cabinet="109"
+        )
         queue.specialist = None
     entry = _synthetic_entry(5501, 8, "called")
     entry.queue = queue
     entry.queue_id = queue.id
-    session = _FakeSession({
-        DailyQueue: _FakeQuery(result_all=[queue]),
-        OnlineQueueEntry: _FakeQuery(result_all=[entry]),
-        DisplayBoard: _FakeQuery(result_first=SimpleNamespace(show_patient_names="none")),
-        Setting: _FakeQuery(result_all=[]),
-    })
+    session = _FakeSession(
+        {
+            DailyQueue: _FakeQuery(result_all=[queue]),
+            OnlineQueueEntry: _FakeQuery(result_all=[entry]),
+            DisplayBoard: _FakeQuery(
+                result_first=SimpleNamespace(show_patient_names="none")
+            ),
+            Setting: _FakeQuery(result_all=[]),
+        }
+    )
     monkeypatch.setattr("app.services.display_websocket.SessionLocal", lambda: session)
 
     redis_url = os.getenv("TEST_DISPLAY_REDIS_URL")
     store = DisplayCallStore(redis_url)
     reconnect_store = DisplayCallStore(redis_url) if redis_url else store
     sender = DisplayWebSocketManager(pubsub=_FakePubSubBridge(), call_store=store)
-    receiver = DisplayWebSocketManager(pubsub=_FakePubSubBridge(), call_store=reconnect_store)
+    receiver = DisplayWebSocketManager(
+        pubsub=_FakePubSubBridge(), call_store=reconnect_store
+    )
     board_name = f"synthetic-{uuid4()}"
     monkeypatch.setattr(sender, "_call_durations", lambda _: {board_name: 11})
     ws = _FakeWebSocket()
     sender.connections[board_name] = {ws}
 
-    older = sender.build_patient_call_message(entry, "Synthetic owner", "999", [board_name])
+    older = sender.build_patient_call_message(
+        entry, "Synthetic owner", "999", [board_name]
+    )
     await sender.broadcast_patient_call(entry, "Synthetic owner", "999", [board_name])
     live = ws.messages[-1]
     assert live["data"]["queue_id"] == queue.id
@@ -354,6 +368,18 @@ async def test_current_call_recovers_only_on_its_target_profile(monkeypatch, res
 
     await sender.broadcast_patient_call_data(older, [board_name])
     assert len(ws.messages) == 1
+
+    # At clock resolution ties the delayed duplicate's UUID may sort later.
+    replay = {
+        **older,
+        "data": {
+            **older["data"],
+            "event_id": "ffffffff-ffff-4fff-bfff-ffffffffffff",
+            "issued_at": live["data"]["issued_at"],
+        },
+    }
+    await sender.broadcast_patient_call_data(replay, [board_name])
+    assert len(ws.messages) == 1
     queue.cabinet_number = "303"
     await receiver._send_current_state(ws, board_name)
     snapshot = ws.messages[-1]["data"]
@@ -362,6 +388,23 @@ async def test_current_call_recovers_only_on_its_target_profile(monkeypatch, res
     assert snapshot["current_call"]["event_id"] == live["data"]["event_id"]
     assert snapshot["current_call"]["expires_at"] == live["data"]["expires_at"]
     assert snapshot["current_call"]["patient_name"] == "Пациент"
+
+    # A fresh reannouncement may refer to the same underlying call.
+    repeat = {
+        **replay,
+        "data": {
+            **replay["data"],
+            "event_id": "00000000-0000-4000-8000-000000000001",
+            "issued_at": (
+                datetime.fromisoformat(live["data"]["issued_at"])
+                + timedelta(microseconds=10)
+            ).isoformat(timespec="microseconds"),
+        },
+    }
+    before_repeat = len(ws.messages)
+    await sender.broadcast_patient_call_data(repeat, [board_name])
+    assert len(ws.messages) == before_repeat + 1
+    assert ws.messages[-1]["data"]["event_id"] == repeat["data"]["event_id"]
 
     await receiver._send_current_state(ws, "synthetic-other-display")
     assert ws.messages[-1]["data"]["current_call"] is None
@@ -376,10 +419,14 @@ async def test_current_call_recovers_only_on_its_target_profile(monkeypatch, res
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("station_cabinet", ["505", None])
-async def test_nurse_station_cabinet_survives_live_updates_and_reconnect(monkeypatch, station_cabinet):
+async def test_nurse_station_cabinet_survives_live_updates_and_reconnect(
+    monkeypatch, station_cabinet
+):
     queue = _synthetic_queue(606)
     queue.queue_resource_id = 44
-    queue.queue_resource = SimpleNamespace(display_name="SYNTHETIC station", default_cabinet="101")
+    queue.queue_resource = SimpleNamespace(
+        display_name="SYNTHETIC station", default_cabinet="101"
+    )
     queue.cabinet_number = "102"
     entry = _synthetic_entry(6601, 5, "called")
     entry.queue = queue
@@ -387,26 +434,35 @@ async def test_nurse_station_cabinet_survives_live_updates_and_reconnect(monkeyp
     other_entry = _synthetic_entry(6602, 6, "called")
     other_entry.queue = queue
     other_entry.queue_id = queue.id
-    session = _FakeSession({
-        DailyQueue: _FakeQuery(result_all=[queue]),
-        OnlineQueueEntry: _FakeQuery(result_all=[entry, other_entry]),
-        DisplayBoard: _FakeQuery(result_first=SimpleNamespace(show_patient_names="none")),
-        Setting: _FakeQuery(result_all=[]),
-    })
+    session = _FakeSession(
+        {
+            DailyQueue: _FakeQuery(result_all=[queue]),
+            OnlineQueueEntry: _FakeQuery(result_all=[entry, other_entry]),
+            DisplayBoard: _FakeQuery(
+                result_first=SimpleNamespace(show_patient_names="none")
+            ),
+            Setting: _FakeQuery(result_all=[]),
+        }
+    )
     monkeypatch.setattr("app.services.display_websocket.SessionLocal", lambda: session)
     redis_url = os.getenv("TEST_DISPLAY_REDIS_URL")
     store = DisplayCallStore(redis_url)
     reconnect_store = DisplayCallStore(redis_url) if redis_url else store
     manager = DisplayWebSocketManager(pubsub=_FakePubSubBridge(), call_store=store)
-    receiver = DisplayWebSocketManager(pubsub=_FakePubSubBridge(), call_store=reconnect_store)
+    receiver = DisplayWebSocketManager(
+        pubsub=_FakePubSubBridge(), call_store=reconnect_store
+    )
     board_name = f"synthetic-nurse-{uuid4()}"
     monkeypatch.setattr(manager, "_call_durations", lambda _: {board_name: 30})
     websocket = _FakeWebSocket()
     manager.connections[board_name] = {websocket}
 
     await manager.broadcast_patient_call(
-        entry, "SYNTHETIC station", station_cabinet,
-        board_ids=[board_name], preserve_cabinet=True,
+        entry,
+        "SYNTHETIC station",
+        station_cabinet,
+        board_ids=[board_name],
+        preserve_cabinet=True,
     )
     assert websocket.messages[-1]["data"]["cabinet"] == station_cabinet
     assert "_preserve_cabinet" not in websocket.messages[-1]

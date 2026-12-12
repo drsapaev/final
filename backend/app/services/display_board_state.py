@@ -71,7 +71,12 @@ local previous = redis.call('GET', KEYS[1])
 local incoming = cjson.decode(ARGV[1])
 if previous then
     local saved = cjson.decode(previous)
-    if saved.issued_at > incoming.issued_at or
+    local same_instant_and_call =
+        saved.issued_at == incoming.issued_at and
+        saved.queue_id == incoming.queue_id and
+        saved.queue_entry_id == incoming.queue_entry_id and
+        saved.called_at == incoming.called_at
+    if same_instant_and_call or saved.issued_at > incoming.issued_at or
         (saved.issued_at == incoming.issued_at and saved.event_id >= incoming.event_id) then
         return 0
     end
@@ -123,8 +128,17 @@ class DisplayCallStore:
             ):
                 self._local.pop(name)
         previous = self._local.get(board_name)
-        if previous is not None and previous.order >= call.order:
-            return False
+        if previous is not None:
+            # Distinct random UUIDs cannot order replays of the same call
+            # generated in the same clock tick. Keep the displayed event.
+            same_instant_and_call = (
+                previous.issued_at == call.issued_at
+                and previous.queue_id == call.queue_id
+                and previous.queue_entry_id == call.queue_entry_id
+                and previous.called_at == call.called_at
+            )
+            if same_instant_and_call or previous.order >= call.order:
+                return False
         self._local[board_name] = call
         return True
 
