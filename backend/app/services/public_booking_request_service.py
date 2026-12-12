@@ -103,7 +103,7 @@ class PublicBookingRequestService:
         self,
         *,
         patient_id: int,
-        actor_user_id: int,
+        actor_user_id: int | None,
         service_slug: str,
         doctor_slug: str,
         appointment_date: date,
@@ -727,7 +727,9 @@ class PublicBookingRequestService:
         try:
             patient = self.repository.lock_patient_for_booking(patient_id=patient_id)
         except PatientSubjectLockError as exc:
-            raise PublicBookingRequestError(exc.status_code, "public_booking_unavailable") from None
+            raise PublicBookingRequestError(
+                exc.status_code, "public_booking_unavailable"
+            ) from None
         if patient is None or patient.is_deleted:
             raise PublicBookingRequestError(409, "public_booking_unavailable")
 
@@ -866,7 +868,7 @@ class PublicBookingRequestService:
         self,
         *,
         request: PublicBookingRequest,
-        actor_user_id: int,
+        actor_user_id: int | None,
         event_type: str,
         from_status: str | None,
         to_status: str,

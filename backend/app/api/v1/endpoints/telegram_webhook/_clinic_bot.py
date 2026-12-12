@@ -998,6 +998,41 @@ def _resolve_mini_app_patient_scope_from_auth(
     raise TelegramMiniAppInitDataError("init_data_required")
 
 
+def _require_active_mini_app_patient_session(
+    db: Session,
+    session_token: str,
+):
+    """Require the revocable patient JWT; never fall back to initData or a User JWT."""
+    token = str(session_token or "").strip()
+    if not token or len(token) > 4096:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail={"reason": "session_invalid"},
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    from app.services.telegram_mini_app_jwt import (
+        TelegramMiniAppAuthExchangeError,
+        authenticate_patient_session,
+    )
+
+    try:
+        auth = authenticate_patient_session(db, token)
+    except TelegramMiniAppAuthExchangeError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail={"reason": "session_invalid"},
+            headers={"WWW-Authenticate": "Bearer"},
+        ) from exc
+
+    if auth.scope.scope_type != "patient" or auth.scope.patient_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"reason": "patient_scope_required"},
+        )
+    return auth
+
+
 def _telegram_user_from_mini_app_init_data(
     db: Session,
     init_data_payload: str,

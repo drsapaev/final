@@ -30,7 +30,9 @@ def test_openapi_schema_not_fallback_and_has_paths(client: TestClient) -> None:
     assert len(schema["paths"]) >= 100
 
 
-def test_openapi_cashier_refund_requires_a_durable_operation_id(client: TestClient) -> None:
+def test_openapi_cashier_refund_requires_a_durable_operation_id(
+    client: TestClient,
+) -> None:
     schema = _get_openapi_schema(client)
     operation = schema["paths"]["/api/v1/cashier/payments/{payment_id}/refund"]["post"]
     body_ref = operation["requestBody"]["content"]["application/json"]["schema"]["$ref"]
@@ -39,27 +41,38 @@ def test_openapi_cashier_refund_requires_a_durable_operation_id(client: TestClie
     assert request["properties"]["client_request_id"]["format"] == "uuid"
 
 
-def test_openapi_legacy_qr_service_cancellation_documents_conflict(client: TestClient) -> None:
+def test_openapi_legacy_qr_service_cancellation_documents_conflict(
+    client: TestClient,
+) -> None:
     schema = _get_openapi_schema(client)
-    operation = schema["paths"]["/api/v1/queue/online-entry/{entry_id}/cancel-service"]["post"]
+    operation = schema["paths"]["/api/v1/queue/online-entry/{entry_id}/cancel-service"][
+        "post"
+    ]
     response = operation["responses"]["409"]["content"]["application/json"]["schema"]
     assert response["required"] == ["detail"]
     assert response["properties"]["detail"] == {"type": "string"}
 
 
-def test_openapi_legacy_billing_payment_requires_a_durable_operation_id(client: TestClient) -> None:
+def test_openapi_legacy_billing_payment_requires_a_durable_operation_id(
+    client: TestClient,
+) -> None:
     schema = _get_openapi_schema(client)
     operation = schema["paths"]["/api/v1/billing/payments"]["post"]
     body_ref = operation["requestBody"]["content"]["application/json"]["schema"]["$ref"]
     request = schema["components"]["schemas"][body_ref.rsplit("/", 1)[1]]
     assert "client_request_id" in request["required"]
     assert request["properties"]["client_request_id"]["format"] == "uuid"
-    assert {value["type"] for value in request["properties"]["amount"]["anyOf"]} == {"number", "string"}
+    assert {value["type"] for value in request["properties"]["amount"]["anyOf"]} == {
+        "number",
+        "string",
+    }
     assert "409" in operation["responses"]
 
 
 @pytest.mark.parametrize("action", ("add", "use"))
-def test_openapi_manual_deposit_requires_a_durable_operation_id(client: TestClient, action: str) -> None:
+def test_openapi_manual_deposit_requires_a_durable_operation_id(
+    client: TestClient, action: str
+) -> None:
     schema = _get_openapi_schema(client)
     operation = schema["paths"][f"/api/v1/force-majeure/deposits/{action}"]["post"]
     body_ref = operation["requestBody"]["content"]["application/json"]["schema"]["$ref"]
@@ -69,17 +82,29 @@ def test_openapi_manual_deposit_requires_a_durable_operation_id(client: TestClie
     assert "409" in operation["responses"]
 
 
-def test_openapi_registrar_benefit_approval_takes_identifiers_and_returns_exact_money(client: TestClient) -> None:
+def test_openapi_registrar_benefit_approval_takes_identifiers_and_returns_exact_money(
+    client: TestClient,
+) -> None:
     schema = _get_openapi_schema(client)
-    operation = schema["paths"]["/api/v1/discount-benefits/benefits/encounter/apply"]["post"]
+    operation = schema["paths"]["/api/v1/discount-benefits/benefits/encounter/apply"][
+        "post"
+    ]
     components = schema["components"]["schemas"]
-    request_ref = operation["requestBody"]["content"]["application/json"]["schema"]["$ref"]
+    request_ref = operation["requestBody"]["content"]["application/json"]["schema"][
+        "$ref"
+    ]
     request = components[request_ref.rsplit("/", 1)[1]]
-    assert set(request["required"]) == set(request["properties"]) == {"invoice_id", "patient_benefit_id"}
+    assert (
+        set(request["required"])
+        == set(request["properties"])
+        == {"invoice_id", "patient_benefit_id"}
+    )
     assert request["additionalProperties"] is False
     assert operation["security"]
     assert set(operation["responses"]) == {"200", "401", "403", "409", "422", "503"}
-    response_ref = operation["responses"]["200"]["content"]["application/json"]["schema"]["$ref"]
+    response_ref = operation["responses"]["200"]["content"]["application/json"][
+        "schema"
+    ]["$ref"]
     response = components[response_ref.rsplit("/", 1)[1]]
     for field in ("gross_total", "benefit_total", "total_amount"):
         assert response["properties"][field]["type"] == "string"
@@ -99,9 +124,13 @@ def test_openapi_notification_templates_document_error_and_update_contract(
         assert conflict["properties"]["detail"]["type"] == "string"
 
     assert "404" in update["responses"]
-    create_validation = create["responses"]["422"]["content"]["application/json"]["schema"]
+    create_validation = create["responses"]["422"]["content"]["application/json"][
+        "schema"
+    ]
     assert create_validation["properties"]["detail"]["type"] == "array"
-    update_validation = update["responses"]["422"]["content"]["application/json"]["schema"]
+    update_validation = update["responses"]["422"]["content"]["application/json"][
+        "schema"
+    ]
     assert len(update_validation["oneOf"]) == 2
 
     update_schema = schema["components"]["schemas"]["NotificationTemplateUpdate"]
@@ -110,7 +139,9 @@ def test_openapi_notification_templates_document_error_and_update_contract(
         assert update_schema["properties"][field]["type"] != "null"
         assert "anyOf" not in update_schema["properties"][field]
         assert "default" not in update_schema["properties"][field]
-    assert {option["type"] for option in update_schema["properties"]["subject"]["anyOf"]} == {
+    assert {
+        option["type"] for option in update_schema["properties"]["subject"]["anyOf"]
+    } == {
         "string",
         "null",
     }
@@ -176,7 +207,7 @@ def test_openapi_patient_booking_service_allowlist_contract(client: TestClient) 
         assert error_schema["$ref"].rsplit("/", 1)[-1] == "PublicBookingServiceErrorOut"
 
 
-def test_openapi_patient_booking_preview_create_share_service_selection_errors(
+def test_openapi_patient_booking_preview_service_selection_errors(
     client: TestClient,
 ) -> None:
     schema = _get_openapi_schema(client)
@@ -184,7 +215,6 @@ def test_openapi_patient_booking_preview_create_share_service_selection_errors(
         "/api/v1/patients/booking/preview",
         "/api/v1/patients/booking",
         "/api/v1/telegram/mini-app/appointments/preview",
-        "/api/v1/telegram/mini-app/appointments",
     )
 
     def refs(value: object) -> set[str]:
@@ -218,6 +248,48 @@ def test_openapi_patient_booking_preview_create_share_service_selection_errors(
         "department_not_found",
         "service_incompatible_with_department",
     }
+
+
+def test_openapi_telegram_mini_app_booking_requests_are_patient_scoped_and_private(
+    client: TestClient,
+) -> None:
+    schema = _get_openapi_schema(client)
+    paths = schema["paths"]
+    create = paths["/api/v1/telegram/mini-app/booking-requests"]["post"]
+    list_requests = paths["/api/v1/telegram/mini-app/booking-requests/list"]["post"]
+
+    assert create["operationId"] == "telegram_mini_app_create_booking_request"
+    assert {"201", "401", "403", "409", "422", "429"}.issubset(create["responses"])
+    assert create.get("security")
+    body_schema = create["requestBody"]["content"]["application/json"]["schema"]
+    assert body_schema["$ref"].rsplit("/", 1)[-1] == "PublicBookingRequestCreate"
+    idempotency = next(
+        parameter
+        for parameter in create["parameters"]
+        if parameter.get("name") == "Idempotency-Key"
+    )
+    assert idempotency["in"] == "header"
+    assert idempotency["required"] is True
+
+    create_response = create["responses"]["201"]["content"]["application/json"][
+        "schema"
+    ]
+    assert (
+        create_response["$ref"].rsplit("/", 1)[-1] == "PublicBookingRequestMiniAppOut"
+    )
+    output_fields = schema["components"]["schemas"]["PublicBookingRequestMiniAppOut"][
+        "properties"
+    ]
+    assert not {"id", "patient_id", "appointment_id"}.intersection(output_fields)
+
+    assert list_requests["operationId"] == "telegram_mini_app_list_booking_requests"
+    assert list_requests.get("security")
+    list_response = list_requests["responses"]["200"]["content"]["application/json"][
+        "schema"
+    ]
+    assert (
+        list_response["$ref"].rsplit("/", 1)[-1] == "PublicBookingRequestMiniAppListOut"
+    )
 
 
 def test_doctor_experience_is_published_in_admin_and_doctor_info_contracts(

@@ -35,6 +35,7 @@ from app.schemas.public_booking_request import (
     PublicBookingRequestCreate,
     PublicBookingRequestResubmit,
 )
+from app.services import telegram_mini_app_jwt
 from app.services.public_booking_availability import PUBLIC_BOOKING_TIMEZONE
 from app.services.public_booking_request_notification_outbox import (
     OutboxClaim,
@@ -45,6 +46,7 @@ from app.services.public_booking_request_service import (
     PublicBookingRequestService,
 )
 from app.services.registrar_notification_service import RegistrarNotificationService
+from app.services.telegram_mini_app_init_data import TelegramMiniAppSessionScope
 from tests.conftest import mint_access_token
 
 pytestmark = pytest.mark.usefixtures("patient_ownership_epochs")
@@ -52,6 +54,7 @@ pytestmark = pytest.mark.usefixtures("patient_ownership_epochs")
 PATIENT_REQUESTS = "/api/v1/patients/booking-requests"
 PATIENT_CONFIRMED_APPOINTMENTS = "/api/v1/patients/public-booking/appointments"
 STAFF_REQUESTS = "/api/v1/admin/public-booking-requests"
+MINI_APP_REQUESTS = "/api/v1/telegram/mini-app/booking-requests"
 
 
 @pytest.fixture
@@ -445,6 +448,141 @@ async def test_patient_submission_is_idempotent_and_never_creates_appointment(
     patient_list = client.get(PATIENT_REQUESTS, headers=case["patient_headers"])
     assert patient_list.status_code == 200
     assert [item["id"] for item in patient_list.json()["items"]] == [first.json()["id"]]
+
+
+@pytest.mark.integration
+def test_telegram_mini_app_booking_request_is_patient_scoped_and_registrar_reviewed(
+    client: TestClient,
+    db_session: Session,
+    public_booking_case,
+    registrar_user,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    case = public_booking_case
+    auth = SimpleNamespace(
+        scope=TelegramMiniAppSessionScope(
+            scope_type="patient",
+            patient_id=case["patient"].id,
+            telegram_user_id=7001,
+            telegram_chat_id=7001,
+        )
+    )
+    monkeypatch.setattr(
+        telegram_mini_app_jwt,
+        "authenticate_patient_session",
+        lambda _db, _token: auth,
+    )
+    headers = {"Authorization": "Bearer synthetic-patient-session"}
+    initial_appointments = db_session.query(Appointment).count()
+    idempotency_key = uuid4().hex
+    body = _create_body(case)
+
+    created = client.post(
+        MINI_APP_REQUESTS,
+        headers={**headers, "Idempotency-Key": idempotency_key},
+        json=body,
+    )
+    replay = client.post(
+        MINI_APP_REQUESTS,
+        headers={**headers, "Idempotency-Key": idempotency_key},
+        json=body,
+    )
+
+    assert created.status_code == replay.status_code == 201
+    assert created.headers["cache-control"] == "no-store"
+    assert created.json()["status"] == "pending"
+    assert replay.json() == created.json()
+    assert not {"id", "patient_id", "appointment_id"}.intersection(created.json())
+    assert db_session.query(PublicBookingRequest).count() == 1
+    assert db_session.query(PublicBookingRequestEvent).count() == 1
+    request_row = db_session.query(PublicBookingRequest).one()
+    event = db_session.query(PublicBookingRequestEvent).one()
+    assert event.actor_user_id is None
+    assert db_session.query(PublicBookingRequestNotificationOutbox).count() == 1
+    assert db_session.query(Appointment).count() == initial_appointments
+
+    patient_list = client.post(f"{MINI_APP_REQUESTS}/list", headers=headers, json={})
+    assert patient_list.status_code == 200, patient_list.text
+    assert len(patient_list.json()["items"]) == 1
+    item = patient_list.json()["items"][0]
+    assert item["status"] == "pending"
+    assert item["service_name_ru"] == case["service"].name
+    assert item["doctor_display_name"] == "Синтетический врач"
+    assert not {"id", "patient_id", "appointment_id"}.intersection(item)
+
+    registrar_token = mint_access_token(registrar_user)
+    staff_list = client.get(
+        STAFF_REQUESTS,
+        headers={"Authorization": f"Bearer {registrar_token}"},
+    )
+    assert staff_list.status_code == 200, staff_list.text
+    assert any(
+        entry["service_slug"] == case["service"].slug
+        for entry in staff_list.json()["items"]
+    )
+
+    confirmed = _confirm_request(client, str(request_row.id), registrar_token)
+    assert confirmed.status_code == 200, confirmed.text
+    assert confirmed.json()["status"] == "confirmed"
+    assert db_session.query(Appointment).count() == initial_appointments + 1
+
+    refreshed_list = client.post(f"{MINI_APP_REQUESTS}/list", headers=headers, json={})
+    assert refreshed_list.status_code == 200
+    assert refreshed_list.json()["items"][0]["status"] == "confirmed"
+    assert "appointment_id" not in refreshed_list.json()["items"][0]
+
+    monkeypatch.setattr(
+        telegram_mini_app_jwt,
+        "authenticate_patient_session",
+        lambda _db, _token: SimpleNamespace(
+            scope=TelegramMiniAppSessionScope(
+                scope_type="patient",
+                patient_id=case["patient"].id + 1_000_000,
+                telegram_user_id=7002,
+                telegram_chat_id=7002,
+            )
+        ),
+    )
+    other_patient_list = client.post(
+        f"{MINI_APP_REQUESTS}/list", headers=headers, json={}
+    )
+    assert other_patient_list.status_code == 200
+    assert other_patient_list.json() == {"items": []}
+
+
+@pytest.mark.integration
+def test_telegram_booking_request_requires_active_patient_bearer_and_disables_legacy_write(
+    client: TestClient,
+    db_session: Session,
+    public_booking_case,
+):
+    case = public_booking_case
+    initial_appointments = db_session.query(Appointment).count()
+    missing_auth = client.post(
+        MINI_APP_REQUESTS,
+        headers={"Idempotency-Key": uuid4().hex},
+        json=_create_body(case),
+    )
+    assert missing_auth.status_code == 401
+
+    forged_init_data = client.post(
+        MINI_APP_REQUESTS,
+        headers={
+            "Idempotency-Key": uuid4().hex,
+            "Authorization": "Bearer synthetic-patient-session",
+        },
+        json={**_create_body(case), "initData": "untrusted"},
+    )
+    assert forged_init_data.status_code == 422
+
+    legacy = client.post(
+        "/api/v1/telegram/mini-app/appointments",
+        json={"initData": "untrusted", **_create_body(case)},
+    )
+    assert legacy.status_code == 410
+    assert legacy.json()["detail"]["reason"] == "registrar_review_required"
+    assert db_session.query(PublicBookingRequest).count() == 0
+    assert db_session.query(Appointment).count() == initial_appointments
 
 
 @pytest.mark.integration
