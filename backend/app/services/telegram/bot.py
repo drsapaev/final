@@ -4,7 +4,6 @@ Telegram бот для системы клиники
 
 import logging
 import re
-from datetime import datetime
 from typing import Any
 
 from aiogram import Bot, Dispatcher, types
@@ -25,6 +24,16 @@ from ..appointment_rsvp import (
 from ..queue_service import QueueBusinessService
 
 logger = logging.getLogger(__name__)
+
+PATIENT_MINI_APP_ROUTE = "/telegram/mini-app/patient"
+
+
+def _patient_mini_app_url(section: str | None = None) -> str:
+    """Canonical patient Mini App URL (never the staff route aliases)."""
+    base = f"{settings.FRONTEND_URL.rstrip('/')}{PATIENT_MINI_APP_ROUTE}"
+    if section:
+        return f"{base}?section={section}"
+    return base
 
 
 def _markdown_escape(value: object) -> str:
@@ -91,7 +100,9 @@ def _run_visit_decision(token: str, actor: int, confirm: bool) -> dict[str, Any]
         )
 
 
-"""P1-18: This is the PATIENT bot (aiogram-based, env-var token).
+"""P1-18: the patient bot (aiogram). The credential bootstraps from the env
+token, but webhook and send paths re-sync it from the canonical patient bot
+token SSOT (telegram_configs -> clinic settings -> env).
 Use services/telegram_bot.py:TelegramBotService for the STAFF bot
 (httpx-based, DB-stored token). Do not confuse the two.
 """
@@ -102,22 +113,68 @@ class ClinicTelegramBot:
 
     def __init__(self):
         self.token = settings.TELEGRAM_BOT_TOKEN
+        self.bot = None
+        self.dp = None
+        self.queue_service = QueueBusinessService()
         if not self.token:
             logger.warning("TELEGRAM_BOT_TOKEN not set. Telegram bot disabled.")
-            self.bot = None
-            self.dp = None
             return
 
-        self.bot = Bot(token=self.token)
-        self.dp = Dispatcher()
-        self.queue_service = QueueBusinessService()
-        self._setup_handlers()
+        self._install_token(self.token)
+
+    def _install_token(self, token: str) -> None:
+        self.token = token
+        self.bot = Bot(token=token)
+        if self.dp is None:
+            self.dp = Dispatcher()
+            self._setup_handlers()
+
+    async def _discard_bot(self) -> None:
+        bot = self.bot
+        self.bot = None
+        if bot is None:
+            return
+        session = getattr(bot, "session", None)
+        close = getattr(session, "close", None)
+        if close is None:
+            return
+        try:
+            await close()
+        except Exception as exc:  # pragma: no cover - transport teardown
+            logger.warning(
+                "Telegram bot session close failed error_type=%s",
+                type(exc).__name__,
+            )
+
+    async def refresh_from_canonical_store(self, db=None) -> None:
+        """Adopt the DB-configured patient bot token when it changed.
+
+        The startup env token is only a bootstrap fallback: admin rotations
+        and revocations live in the canonical store, and a stale in-process
+        aiogram bot would otherwise keep sending with the superseded token.
+        """
+        from ..telegram_token_store import resolve_patient_bot_token
+
+        if db is None:
+            with SessionLocal() as session:
+                canonical = resolve_patient_bot_token(session)
+        else:
+            canonical = resolve_patient_bot_token(db)
+        if not canonical:
+            # No credential exists anywhere in the SSOT chain; keep the
+            # runtime state instead of tearing a working env bot down.
+            return
+        if canonical == self.token and self.bot is not None:
+            return
+        await self._discard_bot()
+        self._install_token(canonical)
 
     async def send_confirmation_invitation(
-        self, chat_id: int, message: str, keyboard: list
+        self, chat_id: int, message: str, keyboard: list, *, db=None
     ) -> dict[str, Any]:
         """Отправляет приглашение на подтверждение визита"""
         try:
+            await self.refresh_from_canonical_store(db)
             if not self.bot:
                 return {"success": False, "error": "Telegram bot не инициализирован"}
 
@@ -194,20 +251,23 @@ class ClinicTelegramBot:
                 [
                     InlineKeyboardButton(
                         text="📱 Открыть веб-приложение",
-                        web_app=WebAppInfo(url=f"{settings.FRONTEND_URL}/mobile"),
+                        web_app=WebAppInfo(url=_patient_mini_app_url()),
                     )
                 ],
                 [
                     InlineKeyboardButton(
-                        text="🏥 Утренняя очередь", callback_data="queue"
+                        text="🏥 Утренняя очередь",
+                        web_app=WebAppInfo(url=_patient_mini_app_url("queue")),
                     ),
                     InlineKeyboardButton(
-                        text="📅 Записаться на прием", callback_data="appointment"
+                        text="📅 Записаться на прием",
+                        web_app=WebAppInfo(url=_patient_mini_app_url("appointments")),
                     ),
                 ],
                 [
                     InlineKeyboardButton(
-                        text="📋 Мои записи", callback_data="my_appointments"
+                        text="📋 Мои записи",
+                        web_app=WebAppInfo(url=_patient_mini_app_url("appointments")),
                     ),
                     InlineKeyboardButton(text="ℹ️ Помощь", callback_data="help"),
                 ],
@@ -220,7 +280,7 @@ class ClinicTelegramBot:
 Привет, {first_name}!
 
 Я помогу вам:
-• 🏥 Встать в утреннюю очередь (с 07:00)
+• 🏥 Открыть утреннюю очередь в приложении
 • 📅 Записаться на прием к врачу
 • 📋 Посмотреть ваши записи
 • 📄 Получить результаты анализов
@@ -233,46 +293,23 @@ class ClinicTelegramBot:
 
     async def handle_queue(self, message: types.Message):
         """Обработка команды /queue"""
-        # Проверяем время (07:00 - 08:00)
-        current_time = datetime.now()
-        if current_time.hour < 7 or current_time.hour >= 8:
-            await message.answer(
-                "⏰ Утренняя очередь доступна только с 07:00 до 08:00!\n"
-                f"Сейчас: {current_time.strftime('%H:%M')}"
-            )
-            return
-
-        # Показываем доступных специалистов
-        keyboard = InlineKeyboardMarkup(
-            inline_keyboard=[
-                [
-                    InlineKeyboardButton(
-                        text="👨‍⚕️ Терапевт", callback_data="queue_therapist"
-                    ),
-                    InlineKeyboardButton(
-                        text="❤️ Кардиолог", callback_data="queue_cardiologist"
-                    ),
-                ],
-                [
-                    InlineKeyboardButton(
-                        text="👩‍⚕️ Дерматолог", callback_data="queue_dermatologist"
-                    ),
-                    InlineKeyboardButton(
-                        text="🦷 Стоматолог", callback_data="queue_dentist"
-                    ),
-                ],
-                [
-                    InlineKeyboardButton(
-                        text="🔬 Лаборатория", callback_data="queue_lab"
-                    )
-                ],
-            ]
-        )
-
+        # NOTIFYTGQUEUEWINDOW-BE-001: queue enrollment needs the clinic QR /
+        # Mini App; the bot must not gate on host-local time or fake a
+        # specialist menu it cannot enroll into.
         await message.answer(
-            "🏥 Выберите специалиста для утренней очереди:\n\n"
-            "⚠️ Внимание: очередь закрывается в 08:00!",
-            reply_markup=keyboard,
+            "🏥 Утренняя очередь\n\n"
+            "Запись в очередь через Telegram-бота недоступна: нужен QR-код клиники.\n"
+            "Откройте мини-приложение или отсканируйте QR-код на ресепшене.",
+            reply_markup=InlineKeyboardMarkup(
+                inline_keyboard=[
+                    [
+                        InlineKeyboardButton(
+                            text="📱 Открыть очередь",
+                            web_app=WebAppInfo(url=_patient_mini_app_url("queue")),
+                        )
+                    ]
+                ]
+            ),
         )
 
     async def handle_appointment(self, message: types.Message):
@@ -283,7 +320,7 @@ class ClinicTelegramBot:
                 [
                     InlineKeyboardButton(
                         text="📅 Записаться на прием",
-                        web_app=WebAppInfo(url=f"{settings.FRONTEND_URL}/appointment"),
+                        web_app=WebAppInfo(url=_patient_mini_app_url("appointments")),
                     )
                 ],
                 [
@@ -306,15 +343,15 @@ class ClinicTelegramBot:
 
 **Доступные команды:**
 • `/start` - Главное меню
-• `/queue` - Утренняя очередь (07:00-08:00)
+• `/queue` - Утренняя очередь
 • `/appointment` - Запись на прием
 • `/help` - Эта справка
 
 **Функции бота:**
 🏥 **Утренняя очередь**
-- Доступна с 07:00 до 08:00
-- Выберите специалиста
-- Получите номер очереди
+- Открывается в мини-приложении
+- Требуется QR-код клиники
+- Номер очереди выдаётся в приложении
 
 📅 **Запись на прием**
 - Выберите врача и время
@@ -523,24 +560,33 @@ class ClinicTelegramBot:
         await callback.message.answer(
             "ℹ️ Запись в очередь через Telegram-бота пока недоступна.\n\n"
             f"Специалист: {specialist}\n"
-            "Чтобы взять талон, откройте Mini App "
-            "или отсканируйте QR-код в клинике."
+            "Чтобы взять талон, откройте мини-приложение "
+            "или отсканируйте QR-код в клинике.",
+            reply_markup=InlineKeyboardMarkup(
+                inline_keyboard=[
+                    [
+                        InlineKeyboardButton(
+                            text="📱 Открыть очередь",
+                            web_app=WebAppInfo(url=_patient_mini_app_url("queue")),
+                        )
+                    ]
+                ]
+            ),
         )
 
     async def _handle_my_appointments(self, callback: types.CallbackQuery):
         """Показать записи пользователя"""
-        # В реальном приложении здесь будет запрос к БД
+        # NOTIFYTGBOTLINKS-BE-001: never claim data is loading and never
+        # point at the staff /appointments alias; the Mini App owns the data.
         await callback.message.answer(
-            "📋 Ваши записи:\n\n"
-            "🔄 Загрузка данных...\n\n"
-            "Для полной информации используйте веб-приложение.",
+            "📋 Ваши записи доступны в мини-приложении.",
             reply_markup=InlineKeyboardMarkup(
                 inline_keyboard=[
                     [
                         InlineKeyboardButton(
                             text="📱 Открыть приложение",
                             web_app=WebAppInfo(
-                                url=f"{settings.FRONTEND_URL}/appointments"
+                                url=_patient_mini_app_url("appointments")
                             ),
                         )
                     ]
@@ -614,7 +660,7 @@ class ClinicTelegramBot:
                 [
                     InlineKeyboardButton(
                         text="📄 Посмотреть результаты",
-                        web_app=WebAppInfo(url=f"{settings.FRONTEND_URL}/lab-results"),
+                        web_app=WebAppInfo(url=_patient_mini_app_url("results")),
                     )
                 ]
             ]
@@ -793,10 +839,12 @@ class TelegramBotService:
         self.bot = telegram_bot
 
     async def send_confirmation_invitation(
-        self, chat_id: int, message: str, keyboard: list
+        self, chat_id: int, message: str, keyboard: list, *, db=None
     ) -> dict[str, Any]:
         """Отправляет приглашение на подтверждение визита"""
         if not self.bot or not self.bot.bot:
             return {"success": False, "error": "Telegram bot не доступен"}
 
-        return await self.bot.send_confirmation_invitation(chat_id, message, keyboard)
+        return await self.bot.send_confirmation_invitation(
+            chat_id, message, keyboard, db=db
+        )
