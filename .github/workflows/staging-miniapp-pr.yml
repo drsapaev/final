@@ -1177,6 +1177,8 @@ jobs:
             args+=(-f "$d/menu.yml")
           elif [[ "$RUN_LAB_ARQ_ACCEPTANCE" == true ]]; then
             args+=(-f "$d/lab-telegram.yml")
+          elif [[ "$RUN_MERGED_LIVE_ACCEPTANCE" == true ]]; then
+            args+=(-f "$d/merged-live-telegram.yml")
           fi
           exec docker compose "${args[@]}" "$@"
           SH
@@ -1521,21 +1523,100 @@ jobs:
           YAML
             chmod 600 "$d/lab-telegram.yml"
           fi
+          if [[ "$RUN_MERGED_LIVE_ACCEPTANCE" == true ]]; then
+            upstream=$(getent ahostsv4 api.telegram.org | awk '$2 == "STREAM" && !seen++ {print $1}')
+            python3 -c 'import ipaddress, sys; assert ipaddress.IPv4Address(sys.argv[1]).is_global' "$upstream"
+            cat > "$d/merged-live-telegram-relay.py" <<'PY'
+          import selectors
+          import socket
+          import socketserver
+          import sys
+
+          bind, upstream = sys.argv[1:]
+
+          class Relay(socketserver.BaseRequestHandler):
+              def handle(self):
+                  try:
+                      with socket.create_connection((upstream, 443), timeout=8) as remote, selectors.DefaultSelector() as selector:
+                          self.request.settimeout(30)
+                          selector.register(self.request, selectors.EVENT_READ, remote)
+                          selector.register(remote, selectors.EVENT_READ, self.request)
+                          while events := selector.select(timeout=30):
+                              for key, _ in events:
+                                  data = key.fileobj.recv(65536)
+                                  if not data:
+                                      return
+                                  key.data.sendall(data)
+                  except OSError:
+                      return
+
+          class Server(socketserver.ThreadingTCPServer):
+              allow_reuse_address = True
+              daemon_threads = True
+
+          with Server((bind, 443), Relay) as server:
+              server.serve_forever()
+          PY
+            chmod 444 "$d/merged-live-telegram-relay.py"
+            cat > "$d/merged-live-telegram.yml" <<YAML
+          services:
+            backend:
+              networks:
+                default: {}
+                telegram-egress: {}
+            telegram-relay:
+              image: $project-backend
+              build: !reset null
+              entrypoint: [python, /telegram-relay.py, 0.0.0.0, "$upstream"]
+              command: []
+              user: "65534:65534"
+              read_only: true
+              environment:
+                PYTHONDONTWRITEBYTECODE: "1"
+              volumes:
+                - $d/merged-live-telegram-relay.py:/telegram-relay.py:ro
+              cap_drop: [ALL]
+              security_opt: [no-new-privileges:true]
+              sysctls:
+                net.ipv4.ip_unprivileged_port_start: 443
+              networks:
+                telegram-egress:
+                  aliases: [api.telegram.org]
+                ingress: {}
+          networks:
+            telegram-egress:
+              internal: true
+          YAML
+            chmod 600 "$d/merged-live-telegram.yml"
+          fi
           touch "$d/ingress.conf"
           TELEGRAM_BOT_TOKEN=synthetic-marker "$d/compose" config --format json | python3 -c '
           import json, sys
           c = json.load(sys.stdin)
           s = c["services"]
           menu = sys.argv[1] == "true"
-          relay = sys.argv[2] == "true"
-          assert not (menu and relay)
-          networks = {"default", "ingress", "menu-egress"} if menu else ({"default", "ingress", "lab-egress"} if relay else {"default", "ingress"})
+          lab_relay = sys.argv[2] == "true"
+          merged_live = sys.argv[3] == "true"
+          assert sum((menu, lab_relay, merged_live)) <= 1
+          if menu:
+              networks = {"default", "ingress", "menu-egress"}
+          elif lab_relay:
+              networks = {"default", "ingress", "lab-egress"}
+          elif merged_live:
+              networks = {"default", "ingress", "telegram-egress"}
+          else:
+              networks = {"default", "ingress"}
           assert set(c["networks"]) == networks
           assert c["networks"]["default"]["internal"] is True
           if menu:
               assert c["networks"]["menu-egress"]["internal"] is True
-          if relay:
+          if lab_relay:
               assert c["networks"]["lab-egress"]["internal"] is True
+          if merged_live:
+              assert c["networks"]["telegram-egress"]["internal"] is True
+              assert set(s["worker"]["networks"]) == {"default"}
+              assert not s["worker"].get("ports")
+              assert "menu-webhook-proxy" not in s
           assert not any(x.get("external") for x in c["networks"].values())
           assert all(not v.get("network_mode") and not v.get("privileged") for v in s.values())
           assert s["backend"]["environment"]["TELEGRAM_BOT_TOKEN"] == "synthetic-marker"
@@ -1549,7 +1630,12 @@ jobs:
           assert s["gateway"]["volumes"][0]["target"] == "/etc/nginx/conf.d/default.conf"
           for name in {"backend", "frontend", "redis", "postgres"}:
               assert not s[name].get("ports")
-              expected = ({"default", "menu-egress"} if menu else {"default", "lab-egress"} if relay else {"default"}) if name == "backend" else {"default"}
+              if name == "backend":
+                  expected = ({"default", "menu-egress"} if menu else
+                              {"default", "lab-egress"} if lab_relay else
+                              {"default", "telegram-egress"} if merged_live else {"default"})
+              else:
+                  expected = {"default"}
               assert set(s[name]["networks"]) == expected
               assert all(v["type"] == "volume" for v in s[name].get("volumes", []))
           if menu:
@@ -1573,23 +1659,28 @@ jobs:
               assert "TELEGRAM_BOT_TOKEN" not in proxy.get("environment", {})
               assert s["worker"]["environment"]["TELEGRAM_BOT_TOKEN"] == ""
               assert all("synthetic-marker" not in json.dumps(v) for k, v in s.items() if k != "backend")
-          if relay:
-              relay = s["telegram-relay"]
-              assert set(s["backend"]["networks"]) == {"default", "lab-egress"}
-              assert not relay.get("ports") and not relay.get("privileged")
-              assert set(relay["networks"]) == {"lab-egress", "ingress"}
-              assert relay["networks"]["lab-egress"].get("aliases") == ["api.telegram.org"]
-              assert relay["read_only"] is True and relay["cap_drop"] == ["ALL"]
-              assert relay["security_opt"] == ["no-new-privileges:true"]
-              assert all(v["read_only"] is True for v in relay["volumes"])
-              assert "TELEGRAM_BOT_TOKEN" not in relay.get("environment", {})
+          if lab_relay or merged_live:
+              relay_service = s["telegram-relay"]
+              egress_network = "lab-egress" if lab_relay else "telegram-egress"
+              assert set(s["backend"]["networks"]) == {"default", egress_network}
+              assert not s["backend"].get("extra_hosts")
+              assert not relay_service.get("build")
+              assert not relay_service.get("ports") and not relay_service.get("privileged")
+              assert relay_service.get("user") == "65534:65534"
+              assert str(relay_service.get("sysctls", {}).get("net.ipv4.ip_unprivileged_port_start")) == "443"
+              assert set(relay_service["networks"]) == {egress_network, "ingress"}
+              assert relay_service["networks"][egress_network].get("aliases") == ["api.telegram.org"]
+              assert relay_service["read_only"] is True and relay_service["cap_drop"] == ["ALL"]
+              assert relay_service["security_opt"] == ["no-new-privileges:true"]
+              assert all(v["read_only"] is True for v in relay_service["volumes"])
+              assert "TELEGRAM_BOT_TOKEN" not in relay_service.get("environment", {})
               assert s["worker"]["environment"]["TELEGRAM_BOT_TOKEN"] == ""
               assert all("synthetic-marker" not in json.dumps(v) for k, v in s.items() if k != "backend")
           else:
               if not menu:
                   assert all("synthetic-marker" not in json.dumps(v) for k, v in s.items() if k != "backend")
           print("PASS: loopback gateway only; token remains backend-only.")
-          ' "$RUN_MENU_ACCEPTANCE" "$RUN_LAB_ARQ_ACCEPTANCE"
+          ' "$RUN_MENU_ACCEPTANCE" "$RUN_LAB_ARQ_ACCEPTANCE" "$RUN_MERGED_LIVE_ACCEPTANCE"
           "$d/compose" pull postgres redis
           "$d/compose" build backend frontend
       - name: Start protected synthetic stack with token only in sealed backend
@@ -1611,7 +1702,7 @@ jobs:
           emit_startup_failure() {
             local stage="$1"
             case "$stage" in
-              credentials|approved_chat|base_services|menu_services|telegram_tls|backend_token) ;;
+              credentials|approved_chat|base_services|menu_services|telegram_services|telegram_tls|backend_token) ;;
               *) stage=unknown ;;
             esac
             printf 'startup_stage=%s result=failed\n' "$stage" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -1708,6 +1799,24 @@ jobs:
                   if attempt == 7: raise
                   time.sleep(1)' >/dev/null 2>&1; then
               echo '::error::Protected backend Telegram relay TLS probe failed; runtime logs were not collected.'
+              emit_startup_failure telegram_tls
+              exit 1
+            fi
+          elif [[ "$RUN_MERGED_LIVE_ACCEPTANCE" == true ]]; then
+            if ! "$d/compose" up -d --no-deps --no-build --pull never telegram-relay >/dev/null 2>&1; then
+              echo '::error::Protected merged-live Telegram relay failed to start; runtime logs were not collected.'
+              emit_startup_failure telegram_services
+              exit 1
+            fi
+            if ! "$d/compose" exec -T backend python -c 'import ipaddress,socket,ssl,time; address=socket.gethostbyname("api.telegram.org"); assert ipaddress.ip_address(address).is_private; context=ssl.create_default_context();
+          for attempt in range(8):
+              try:
+                  with socket.create_connection(("api.telegram.org",443),timeout=5) as tcp:
+                      with context.wrap_socket(tcp,server_hostname="api.telegram.org"): break
+              except OSError:
+                  if attempt == 7: raise
+                  time.sleep(1)' >/dev/null 2>&1; then
+              echo '::error::Protected merged-live backend Telegram TLS probe failed; runtime logs were not collected.'
               emit_startup_failure telegram_tls
               exit 1
             fi
@@ -1837,6 +1946,8 @@ jobs:
           if [[ "$RUN_MENU_ACCEPTANCE" == true ]]; then
             expected_services=$'backend\nfrontend\ngateway\nmenu-webhook-proxy\npostgres\nredis\ntelegram-relay'
           elif [[ "$RUN_LAB_ARQ_ACCEPTANCE" == true ]]; then
+            expected_services=$'backend\nfrontend\ngateway\npostgres\nredis\ntelegram-relay'
+          elif [[ "$RUN_MERGED_LIVE_ACCEPTANCE" == true ]]; then
             expected_services=$'backend\nfrontend\ngateway\npostgres\nredis\ntelegram-relay'
           fi
           test "$("$d/compose" ps --services --status running | sort)" = "$expected_services"
