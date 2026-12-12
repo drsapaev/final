@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import AppointmentWizardV2 from '../AppointmentWizardV2';
+import { getLocalDateString } from '../../../utils/dateUtils';
 import { useRegistrarWizard } from '../../../pages/registrar/useRegistrarWizard';
 
 const mocks = vi.hoisted(() => ({
@@ -51,8 +52,18 @@ vi.mock('../PatientStepV2', () => ({
   ),
 }));
 vi.mock('../CartStepV2', () => ({
-  default: ({ onUpdateCart }: { onUpdateCart: (field: string, value: unknown) => void }) => (
+  default: ({ onUpdateCart, onAddToCart, servicesData }: {
+    servicesData: Array<{ id: string | number }>;
+    onUpdateCart: (field: string, value: unknown) => void;
+    onAddToCart: (service: { id: number; name: string }) => void;
+  }) => (
     <>
+      <button
+        disabled={!servicesData.some((service) => Number(service.id) === 4)}
+        onClick={() => onAddToCart({ id: 4, name: 'Synthetic laboratory test' })}
+      >
+        Add service through catalog
+      </button>
       <button onClick={() => onUpdateCart('items', [{ service_id: 4, quantity: 1, service_price: 120 }])}>
         Add test service
       </button>
@@ -142,6 +153,38 @@ describe('registrar benefit review and payment handoff', () => {
       { id: 24, benefit: { name: 'Unverified benefit' }, is_active: true, verified: false },
     ] } });
     mocks.post.mockImplementation(postWithoutDecision);
+  });
+
+  it('retries the add-today cart for the linked QR patient with the same idempotency key', async () => {
+    mocks.role = 'Registrar';
+    mocks.createCart.mockRejectedValueOnce(new Error('Synthetic response loss'));
+    render(
+      <AppointmentWizardV2
+        isOpen
+        initialData={{ add_service_today: true, patient_id: 18, patient_fio: 'SYNTHETIC-4317' }}
+      />,
+    );
+    expect(await screen.findByRole('dialog', { name: 'misc.acm_add_service_today' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Select test patient' })).toBeNull();
+    const selectService = screen.getByRole('button', { name: 'Add service through catalog' });
+    await waitFor(() => expect(selectService).toBeEnabled());
+    fireEvent.click(selectService);
+    await waitFor(() => expect(mocks.post).toHaveBeenCalledWith(quotePath, expect.any(Object)));
+    const finish = screen.getByRole('button', { name: 'misc.aw_finish' });
+    await act(async () => { fireEvent.click(finish); });
+    expect(mocks.createCart).toHaveBeenCalledTimes(1);
+    await act(async () => { fireEvent.click(finish); });
+    expect(mocks.createCart).toHaveBeenCalledTimes(2);
+
+    const [body, options] = mocks.createCart.mock.calls[0];
+    expect(body).toMatchObject({
+      patient_id: 18,
+      today_only: true,
+      visits: [{ visit_date: getLocalDateString(), services: [{ service_id: 4, quantity: 1 }] }],
+    });
+    expect(options).toEqual({ idempotencyKey: expect.any(String) });
+    expect(mocks.createCart.mock.calls[1]).toEqual([body, options]);
+    expect(mocks.getPatient).not.toHaveBeenCalled();
   });
 
   it('persists the ordinary cart, then approves one selected assignment and opens payment at the server total', async () => {

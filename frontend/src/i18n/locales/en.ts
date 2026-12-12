@@ -10627,6 +10627,7 @@ const en = {
     // AppointmentContextMenu.jsx (acm_)
     acm_prosmotr: 'Просмотр',
     acm_redaktirovat: 'Редактировать',
+    acm_add_service_today: 'Add a service for today',
     acm_v_kabinet: 'В кабинет',
     acm_vyzvat: 'Вызвать',
     acm_zavershit: 'Завершить',
