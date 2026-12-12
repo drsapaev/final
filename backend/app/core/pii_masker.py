@@ -57,10 +57,20 @@ PII_FIELD_PATTERNS = [
     "examination",
     "prescription",
     "prescriptions",
+    "instructions",
+    "reviewed_text",
+    "review_token",
     "medications",
     "medication",
     "allergies",
     "allergy",
+    "clinical_entries",
+    "clinical_details",
+    "legacy_conditions",
+    "follow_up",
+    "transferred_fields",
+    "next_action",
+    "laboratory",
     # Visit
     "visit_reason",
     "patient_name",
@@ -163,7 +173,7 @@ IIN_REGEX = re.compile(r"\b(\d{4})\d{6}(\d{4})\b")
 # non-backslash vs backslash), so the scan stays linear (no ReDoS).
 JSON_CREDENTIAL_REGEX = re.compile(
     r'("(?:token|reset[_-]token|x[_-]reset[_-]token|password|new[_-]password|previous_token|device_token|fcm_token|push_token'
-    r"|web_push_subscription|vapid_private_key|verification[_-]?code"
+    r"|web_push_subscription|vapid_private_key|init_data|initData|verification[_-]?code"
     r'|otp[_-]?code|totp[_-]?code|backup[_-]?code|otp|totp)"\s*:\s*")((?:[^"\\]|\\.)*)(")',
     re.IGNORECASE,
 )
@@ -174,7 +184,7 @@ JSON_CREDENTIAL_REGEX = re.compile(
 # cannot see them. Conservative: only credential-looking keys, never prose.
 FORM_CREDENTIAL_REGEX = re.compile(
     r"\b(token|reset[_-]token|x[_-]reset[_-]token|password|new[_-]password|previous_token|device_token|fcm_token|push_token"
-    r"|web_push_subscription|vapid_private_key|verification[_-]?code"
+    r"|web_push_subscription|vapid_private_key|init_data|initData|verification[_-]?code"
     r"|otp[_-]?code|totp[_-]?code|backup[_-]?code|otp|totp)=([^\s&]+)",
     re.IGNORECASE,
 )
@@ -234,6 +244,8 @@ _CREDENTIAL_KEYWORDS = (
     "backupcode",
     "otp",
     "totp",
+    "init_data",
+    "initdata",
 )
 _CREDENTIAL_FIELD_WINDOW = 130  # keyword→'=' distance cap (≈6× the longest key)
 
@@ -332,6 +344,8 @@ _PYREPR_DQ_CREDENTIAL_REGEX = re.compile(
 # key redaction, same style as full_redact_patterns in _mask_key_value.
 # ---------------------------------------------------------------------------
 SECRET_FIELD_PATTERNS = (
+    "init_data",
+    "initdata",
     # push device registry credentials (PR-6) — request bodies of
     # /api/v1/push/devices/* attach to Sentry events on unhandled 5xx
     "token",
@@ -398,9 +412,40 @@ def is_sensitive_verification_path(value: object) -> bool:
     )
 
 
+def is_sensitive_payment_evidence_path(value: object) -> bool:
+    """Recognize Click evidence and force-majeure refund routes."""
+    if not isinstance(value, str) or not value:
+        return False
+    if re.match(r"^(?:GET|POST|PUT|PATCH|DELETE) ", value, flags=re.IGNORECASE):
+        value = value.split(" ", 1)[1]
+    try:
+        path = unquote(urlsplit(value).path).lower().rstrip("/")
+    except ValueError:
+        return False
+    refund_path = "/api/v1/force-majeure/refund-requests"
+    if path == refund_path or path.startswith(refund_path + "/"):
+        return True
+    return bool(
+        re.fullmatch(
+            r"/api/v1/payments/(?:webhook/click|reconcile/click/receipts/(?:[0-9]+|\{receipt_id(?::int)?\})/(?:review|attest))",
+            path,
+        )
+    )
+
+
 # ---------------------------------------------------------------------------
 # Per-field maskers
 # ---------------------------------------------------------------------------
+
+
+def mask_card_number(number: str | None) -> str | None:
+    """Return only a masked suffix for a stored payment card identifier."""
+    if not number:
+        return None
+    last_four = number.replace(" ", "").replace("-", "")[-4:]
+    if len(last_four) != 4 or not last_four.isascii() or not last_four.isdecimal():
+        return None
+    return "****" + last_four
 
 
 def mask_phone(phone: str | None) -> str | None:
@@ -582,6 +627,9 @@ def _mask_key_value(key: str, value: Any) -> Any:
         "examination",
         "prescription",
         "prescriptions",
+        "instructions",
+        "reviewed_text",
+        "review_token",
         "medications",
         "medication",
         "allergies",

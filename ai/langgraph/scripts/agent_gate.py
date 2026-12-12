@@ -30,9 +30,15 @@ MODEL_ALIASES = {
 }
 
 
+# Consume quoted rooted paths first so spaces cannot expose a relative suffix.
 EXPLICIT_PATH_RE = re.compile(
-    r"(?P<path>(?:[A-Za-z0-9_.-]+[\\/])+[A-Za-z0-9_.-]+\."
-    r"(?:tsx|jsx|json|yaml|yml|toml|ps1|bat|sh|md|txt|ts|js|py)"
+    r"""(?<!\w)(?P<quote>["'`])(?:[\\/]|[A-Za-z]:(?=\S))"""
+    r"(?:(?!(?P=quote))[^\r\n])*(?P=quote)|"
+    r"(?<![A-Za-z0-9_.\\/-])(?<!\b[A-Za-z]:)"
+    r"(?P<path>(?:[A-Za-z0-9_.-]+[\\/])+(?:"
+    r"[A-Za-z0-9_.-]+\.(?:tsx|jsx|json|yaml|yml|toml|css|ps1|bat|sh|md|txt|ts|js|py)|"
+    r"Dockerfile(?:\.[A-Za-z0-9_-]+)?"
+    r")"
     r"(?![A-Za-z0-9_-])(?!\.[A-Za-z0-9]))"
 )
 
@@ -140,7 +146,21 @@ RULES: tuple[Rule, ...] = (
         "dependency security ownership",
     ),
     Rule(
-        r"\b(route|routing|alias|route registry|router)\b",
+        r"\bclick\b.*\b(webhook|callback|route|endpoint|receipt|signature|protocol)\b|"
+        r"\b(webhook|callback|route|endpoint|receipt|signature|protocol)\b.*\bclick\b",
+        (
+            "backend/app/api/v1/endpoints/payment_webhooks.py",
+            "backend/app/services/click_webhook_protocol.py",
+            "backend/app/services/click_receipt_service.py",
+            "backend/tests/integration/test_payment_webhook_body_limits.py",
+            "backend/tests/unit/test_click_webhook_protocol.py",
+        ),
+        "Click payment webhook and signature ownership",
+    ),
+    Rule(
+        r"\b(frontend\s+(?:route|routing|alias|router)|route[- ]registry|"
+        r"route[- ]selector|canonical\s+route|route\s+canonicalization|"
+        r"route\s+aliases?)\b",
         (
             "frontend/src/routing/routeRegistry.ts",
             "frontend/src/routing/routeSelectors.ts",
@@ -285,12 +305,13 @@ def unique_paths(paths: list[str]) -> list[str]:
 
 
 def explicit_paths(task: str, repo_root: Path, tracked: set[str]) -> list[str]:
-    candidates = list(EXPLICIT_PATH_RE.finditer(task))
     seen: set[str] = set()
     result: list[str] = []
-    for match in candidates:
-        path = match.group("path").rstrip(".,;:!?)\\]}\"")
-        rel = normalize_rel_path(path)
+    for match in EXPLICIT_PATH_RE.finditer(task):
+        path = match.group("path")
+        if path is None:
+            continue
+        rel = normalize_rel_path(path.rstrip(".,;:!?)\\]}\""))
         if rel in seen:
             continue
         if not is_safe_repo_relative_path(repo_root, rel):

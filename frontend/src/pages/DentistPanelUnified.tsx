@@ -474,7 +474,7 @@ const DentistPanelUnified = () => {
       case 'queue':
         return (
           <QueueIntegration
-            specialistId={String(user?.doctor_id || user?.specialist_id || '')}
+            specialistId={String(user?.doctor_id || '')}
             specialty="dentistry"
             onStartVisit={handleStartQueueVisit} />);
 
