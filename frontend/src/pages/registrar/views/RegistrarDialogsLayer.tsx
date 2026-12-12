@@ -24,6 +24,7 @@ import { describeRegistrarRecord, getRegistrarCancelTargets } from '../registrar
 import type { Appointment } from '../../../types/domain/clinic';
 import type { RegistrarPaymentInput, RegistrarPaymentSummary } from '../../../api/registrarPayments';
 import RecordPreview from './RecordPreview';
+import RegistrarInvitationTask from './RegistrarInvitationTask';
 import RescheduleSlots from './RescheduleSlots';
 import type { RegistrarWorklistLoadOutcome } from '../useRegistrarWorklistData';
 import type {
@@ -137,6 +138,7 @@ const RegistrarDialogsLayer = ({
 
   return (
   <>
+    <RegistrarInvitationTask />
     <RecordPreview
       isOpen={recordPreviewDialog.open}
       row={recordPreviewDialog.row}

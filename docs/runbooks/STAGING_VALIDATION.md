@@ -34,16 +34,36 @@ fails or is blocked, do not claim the selected scope passed.
 | Shared runtime or dependencies with uncertain impact | Include every integration the change may affect. Consider shared worker and notification routing, privacy and serialization, auth, DB, Docker/Compose, networking, and dependency or runtime changes. Do not infer “unrelated” only from a filename or PR label. |
 | Selected release candidate or explicitly requested full acceptance | Run the full isolated checklist on the exact candidate. Account for every required check and apply any stricter release or incident requirements. Do not use a routine PR result as release evidence. |
 
-For live integrations, record the last verified result with the tested SHA,
-date, staging environment label and safe evidence link or run ID. When the
-integration's code, relevant dependencies, test inputs, protected staging
-configuration and provider conditions are demonstrably unchanged since that
-result, report **not impacted; prior evidence** and link it. Check the
-cumulative diff since that verification, not just the latest commit. This is
-not a new PASS for the current SHA. Never record secret values or recipient
-identifiers. Missing evidence, relevant drift, an incident, or an explicit
-exact-candidate requirement means the prior result cannot satisfy the check.
-If verification is required but cannot run, report `NOT_RUN` and the blocker.
+### Carry forward passed checks after a revision change
+
+When the candidate or its base changes, assess each completed check separately.
+Compare the cumulative tree diff from the tested revision to the new candidate.
+Carry forward a passed result when its evidence is traceable and all inputs
+that can affect the result are demonstrably unchanged. Check the relevant code
+and shared dependencies, schema and fixtures, test or workflow, build and
+environment configuration, permissions, feature flags, and provider or runtime
+state. A path name or a label alone does not establish that a change is unrelated.
+
+Record the check, original result and evidence link, tested SHA, new SHA,
+cumulative delta, and why the check is unaffected. For live checks, also record
+the date and environment label. Mark the result **prior PASS, unchanged inputs**.
+If an independently recorded scenario passed before a later revision freshness
+check failed, carry forward only the passed scenario after reconciling the
+revision difference. Keep the original workflow's outcome. Never record secret
+values or recipient identifiers.
+
+Repeat checks when relevant inputs changed, their identity is uncertain,
+the evidence is no longer current, or an incident calls the result into question.
+For example, a change only to `.gitleaksignore` requires the current secret scan.
+It leaves a previously passed Mini App session scenario applicable when its app,
+environment and test inputs are unchanged.
+
+Run mandatory CI, applicable DevBrain gates and review on the revision each
+requires. Carry-forward evidence does not replace protected environment
+approval or a required exact-candidate acceptance. Apply any explicit
+repository-owner exception only within its stated scope and only when required
+technical checks and branch protection still pass. If a required verification
+cannot run, record `NOT_RUN` and the blocker.
 
 This scope selection does not bypass required GitHub checks, PowerShell gate
 policy, protected staging approval, release criteria, or authorization for
@@ -113,16 +133,15 @@ The preflight checks Compose configuration with a
 synthetic marker and does not start containers or use GitHub Environment
 secrets, HTTPS or the Telegram API. It cannot produce native acceptance.
 
-The separate GitHub Environment `staging-miniapp-pr` is for a future
-reviewed live job scoped to the explicitly allowed branch. Do not add or
-use a real token until the exact credential-consuming workflow, isolated
-runner and staging HTTPS endpoint have been reviewed. The host-only Codex
-Cloud Bot API secret cannot verify Mini App signatures locally. In a live
-run, supply the staging credential only to the isolated backend from the
-approved secret store. Do not start the worker: the base Compose file
-also maps `TELEGRAM_BOT_TOKEN` into that service. Use a fresh synthetic
-patient and record the exact tested SHA, native result and teardown.
-Do not reuse the reminder workflow or production credentials.
+The reviewed live job uses the protected GitHub Environment
+`staging-integrations`. Do not add or use a real token until the exact
+credential-consuming workflow, isolated runner and staging HTTPS endpoint
+have been reviewed. The host-only Codex Cloud Bot API secret cannot verify
+Mini App signatures locally. In a live run, supply the staging credential only
+to the isolated backend from the approved secret store. Do not start the
+worker: the base Compose file also maps `TELEGRAM_BOT_TOKEN` into that service.
+Use a fresh synthetic patient and record the exact tested SHA, native result
+and teardown. Do not reuse the reminder workflow or production credentials.
 
 For PR #4195, the reviewed **Mini App native staging acceptance**
 workflow can supplement an exact-SHA Cloud run that is otherwise complete.
@@ -160,13 +179,51 @@ Dispatch only with explicit authorization for the approved private test
 recipient and the single reminder. The result supplements the exact-SHA
 Cloud run with the Telegram evidence described below.
 
-When the run summary says native onboarding is ready, use the approved
-Telegram identity in the staging bot's Mini App. In Appointments submit the
-synthetic contact `SYNTHETIC staging`, phone `+998000000000` and tomorrow's
-date with the default `09:30` time. Leave the other optional fields empty.
-Once the review links the synthetic patient, return to Cabinet in the same
-Mini App and confirm it renders. Do not submit real patient information or
-paste Telegram authentication data.
+For PR #4271 patient-menu acceptance, use the bounded
+`pr-4271-patient-menu` mode from the exact `codex/telegram-patient-menu` head.
+The workflow verifies that PR #4271 is open, Ready for review, same-repository,
+and at the dispatched SHA; it also verifies the feature head includes the
+current `main`. The protected `staging-integrations` environment currently
+allows `main` only. For this one run, add only `codex/telegram-patient-menu`
+alongside `main`, then remove that exact temporary branch policy and verify
+that `main` is the sole allowed branch again. Never replace the allowlist with
+`*`, a pattern, or a pull-request rule, and do not change repository branch
+protection. If the current environment policy cannot be read back or restored,
+stop before dispatch or report the failed restoration and keep the environment
+blocked.
+
+The native menu job builds only the exact PR SHA in a fresh synthetic stack.
+Startup failures report a fixed stage marker and only allowlisted Compose
+service, state, exit code, OOM and health fields plus a fixed `error_class` to
+the step log and summary. Error classes are `none`, `sysctl`, `permission`,
+`mount`, `network`, `address_conflict`, `missing_resource`, and `other`; raw
+Docker state errors are never emitted. The service allowlist is `postgres`,
+`redis`, `backend`, `frontend`, `telegram-relay`, and `menu-webhook-proxy`.
+Runtime logs and environment values are never collected.
+It checks the Telegram bot and approved private chat from the backend process,
+then reads getWebhookInfo; it stops unless the webhook URL is empty and the
+pending-update count is zero. The bot token remains in the backend container.
+No worker or polling process starts, and this check never calls getUpdates.
+The backend reaches only api.telegram.org:443 through the relay's private
+`api.telegram.org` service alias on the isolated internal Compose network; it
+checks that DNS resolves privately and verifies the Telegram TLS handshake.
+The relay itself connects to a pre-resolved Telegram address. The webhook
+proxy has no Telegram token or public port and forwards only
+allowlisted menu commands from the approved private chat. It replaces Telegram
+profile fields with a synthetic name and removes usernames before forwarding.
+Messages from any other chat, unsupported buttons, contacts and free text are
+not forwarded; the proxy returns a retryable error and cleanup preserves any
+pending updates. The public HTTPS route allows only the exact webhook POST.
+After the route is verified, the backend sets a task-owned webhook with
+allowed_updates limited to messages, one connection, and
+drop_pending_updates=false. The isolated database stores the matching secret.
+The operator sends /start in the approved private staging chat, verifies the
+Russian menu, opens Settings, changes language to Uzbek, verifies the Uzbek
+menu, and switches back to Russian. The workflow requires a newly recorded
+successful bot reply after each action and checks the synthetic profile's
+language transition. Do not share a phone number, contact, medical detail,
+free-text response, or real patient record. Telegram's pending queue must be
+empty; the visible menu labels still require the operator's confirmation.
 
 The test checks canonical linkage and a signed cabinet access audit, closes
 the HTTPS ingress, and processes one versioned synthetic reminder through
@@ -841,24 +898,24 @@ python -c "
 from app.core.pii_masker import mask_pii, mask_phone, mask_email, mask_name
 
 # Test per-field maskers
-assert mask_phone('+998901234567') == '•••567', mask_phone('+998901234567')
-assert mask_email('john@example.com').startswith('j'), mask_email('john@example.com')
-assert mask_name('Иван Иванов') == 'И.И.', mask_name('Иван Иванов')
+assert mask_phone('+000000000000') == '•••000', mask_phone('+000000000000')
+assert mask_email('synthetic@example.invalid').startswith('s'), mask_email('synthetic@example.invalid')
+assert mask_name('SYNTHETIC CHECK') == 'S.C.', mask_name('SYNTHETIC CHECK')
 
 # Test recursive mask_pii
 patient = {
-    'first_name': 'Akmal',
-    'last_name': 'Karimov',
-    'phone': '+998901234567',
-    'iin': '12345678901234',
-    'diagnosis': 'I10 Essential hypertension',
+    'first_name': 'SYNTHETIC',
+    'last_name': 'CHECK',
+    'phone': '+000000000000',
+    'iin': '00000000000000',
+    'diagnosis': 'SYNTHETIC',
     'id': 42,
 }
 masked = mask_pii(patient)
 print('Masked patient:', masked)
-assert masked['first_name'] == 'A.'
-assert masked['last_name'] == 'K.'
-assert masked['phone'] == '•••567'
+assert masked['first_name'] == 'S.'
+assert masked['last_name'] == 'C.'
+assert masked['phone'] == '•••000'
 assert masked['iin'] == '[REDACTED]'
 assert masked['diagnosis'] == '[REDACTED]'
 assert masked['id'] == 42  # untouched
@@ -870,7 +927,7 @@ print('✅ All PII scrubbing tests passed.')
 ### Expected
 
 ```
-Masked patient: {'first_name': 'A.', 'last_name': 'K.', 'phone': '•••567', 'iin': '[REDACTED]', 'diagnosis': '[REDACTED]', 'id': 42}
+Masked patient: {'first_name': 'S.', 'last_name': 'C.', 'phone': '•••000', 'iin': '[REDACTED]', 'diagnosis': '[REDACTED]', 'id': 42}
 ✅ All PII scrubbing tests passed.
 ```
 

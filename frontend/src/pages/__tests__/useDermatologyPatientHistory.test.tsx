@@ -299,4 +299,51 @@ describe('useDermatologyPatientHistory', () => {
     expect(result.current[items]).toEqual([{ id: 'after-save' }]);
     expect(result.current[total]).toBe(1);
   });
+
+  it('drops a stale same-patient page-2 response after A -> B -> A (DERMAHIST-FE-001)', async () => {
+    const oldPage = deferred<never>();
+    mockedGet.mockImplementation(async (url: unknown, config?: unknown) => {
+      if (url === '/patients/42/appointments') return response([]);
+      if (url === '/patients/43/appointments') return response([]);
+      if (url === '/derma/procedures') return envelope([], 0, 1, 0);
+      if (url !== '/derma/examinations') throw new Error(`unexpected GET ${String(url)}`);
+      const patientId = paramsOf(config).patient_id;
+      if (patientId === '43') return envelope([], 0, 1, 0);
+      if (paramsOf(config).page === 2) return oldPage.promise;
+      return envelope([
+        { id: 'emr-epoch-1', examination_date: '2026-09-25' },
+        { id: 'emr-epoch-2', examination_date: '2026-09-24' },
+      ], 3, 1, 2);
+    });
+
+    const { result, rerender } = renderHook(
+      ({ patientId }: { patientId: number }) => useDermatologyPatientHistory(patientId),
+      { initialProps: { patientId: 42 } },
+    );
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    act(() => result.current.loadMoreExaminations());
+    await waitFor(() => expect(result.current.loadingMoreExaminations).toBe(true));
+
+    rerender({ patientId: 43 });
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    expect(result.current.skinExaminations).toEqual([]);
+
+    rerender({ patientId: 42 });
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    expect(result.current.skinExaminations.map((row) => row.id)).toEqual([
+      'emr-epoch-1',
+      'emr-epoch-2',
+    ]);
+
+    await act(async () => {
+      oldPage.resolve(envelope([{ id: 'stale-page-3' }], 3, 2, 2));
+    });
+
+    expect(result.current.skinExaminations.map((row) => row.id)).toEqual([
+      'emr-epoch-1',
+      'emr-epoch-2',
+    ]);
+    expect(result.current.skinExaminationsTotal).toBe(3);
+    expect(result.current.loadingMoreExaminations).toBe(false);
+  });
 });

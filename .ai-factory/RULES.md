@@ -18,3 +18,4 @@
 - Shared singletons and providers must import `frontend/src/api/client.js` statically rather than through dynamic `import()` to avoid Vite chunking warnings and keep the API client singleton stable.
 - Reuse the user's accepted decisions and permissions; resolve routine reversible implementation choices autonomously and ask only for consequential missing decisions or explicit approval requirements under `AGENTS.md`.
 - Continue authorized isolated work from fresh `origin/main` when production-main synchronization or deployment is blocked; preserve foreign files and retain all mandatory gates, hooks and production guards.
+- After a revision change, reuse passed verification only when its inputs are demonstrably unchanged. Follow [change impact and evidence reuse](../docs/runbooks/STAGING_VALIDATION.md#carry-forward-passed-checks-after-a-revision-change) and run the required revision-specific checks.

@@ -10,11 +10,16 @@ on:
           - pr-4118-sessions
           - pr-4195-arq-reminder
           - pr-4251-arq-reminder
+          - pr-4271-patient-menu
         default: pr-4118-sessions
+      clear-staging-menu-queue:
+        description: Clear pending updates on the verified staging bot only
+        type: boolean
+        default: false
       source-sha:
-        description: Full reviewed PR HEAD SHA for the selected ARQ acceptance
+        description: Full reviewed PR HEAD SHA for the selected acceptance
         type: string
-        required: false
+        required: true
 
 permissions: {}
 
@@ -24,15 +29,22 @@ concurrency:
 
 jobs:
   native-acceptance:
-    if: github.repository == 'drsapaev/final' && github.ref == 'refs/heads/main'
+    if: >-
+      github.repository == 'drsapaev/final' &&
+      ((github.ref == 'refs/heads/main' && inputs.acceptance != 'pr-4271-patient-menu') ||
+       (github.ref == 'refs/heads/codex/telegram-miniapp-sessions-20261116' &&
+        inputs.acceptance == 'pr-4118-sessions' && inputs.source-sha == github.sha) ||
+       (github.ref == 'refs/heads/codex/telegram-patient-menu' && inputs.acceptance == 'pr-4271-patient-menu'))
     permissions:
       pull-requests: read
     uses: ./.github/workflows/staging-miniapp-pr.yml
     with:
-      source-sha: ${{ inputs.acceptance == 'pr-4118-sessions' && '33f35996a1f86726b17f8caa819d1ed99aa1729a' || inputs.source-sha }}
+      source-sha: ${{ inputs.source-sha }}
       native-live: ${{ inputs.acceptance == 'pr-4118-sessions' }}
       native-arq: ${{ inputs.acceptance == 'pr-4195-arq-reminder' || inputs.acceptance == 'pr-4251-arq-reminder' }}
       native-lab-arq: ${{ inputs.acceptance == 'pr-4251-arq-reminder' }}
+      native-menu: ${{ inputs.acceptance == 'pr-4271-patient-menu' }}
+      clear-staging-menu-queue: ${{ inputs.acceptance == 'pr-4271-patient-menu' && inputs.clear-staging-menu-queue }}
     secrets:
       STAGING_TELEGRAM_BOT_TOKEN: ${{ secrets.STAGING_TELEGRAM_BOT_TOKEN }}
       STAGING_TELEGRAM_CHAT_ID: ${{ secrets.STAGING_TELEGRAM_CHAT_ID }}
