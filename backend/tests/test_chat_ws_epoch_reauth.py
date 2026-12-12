@@ -174,8 +174,8 @@ async def test_idle_chat_socket_is_closed_on_revocation(ws_identity, monkeypatch
     monkeypatch.setattr(chat_ws.chat_manager, "_ensure_redis_bridge", AsyncMock())
     remove = []
     monkeypatch.setattr(chat_ws, "websocket_rate_limiter", SimpleNamespace(
-        check_rate_limit=lambda _: (True, ""), record_connection=lambda _: None,
-        remove_connection=lambda ip: remove.append(ip),
+        check_rate_limit=lambda _: (True, ""), record_connection=lambda _: 7,
+        remove_connection=lambda ip, token=None: remove.append(ip),
     ))
     ws = _ChatSocket(token)
     task = asyncio.create_task(chat_ws.chat_websocket_handler(ws))
@@ -197,8 +197,8 @@ async def test_chat_watchdog_fails_closed_when_db_check_stalls(ws_identity, monk
     monkeypatch.setattr(chat_ws.chat_manager, "active_connections", {})
     monkeypatch.setattr(chat_ws.chat_manager, "_ensure_redis_bridge", AsyncMock())
     monkeypatch.setattr(chat_ws, "websocket_rate_limiter", SimpleNamespace(
-        check_rate_limit=lambda _: (True, ""), record_connection=lambda _: None,
-        remove_connection=lambda _: None,
+        check_rate_limit=lambda _: (True, ""), record_connection=lambda _: 7,
+        remove_connection=lambda ip, token=None: None,
     ))
     ws = _ChatSocket(token)
     task = asyncio.create_task(chat_ws.chat_websocket_handler(ws))
@@ -220,8 +220,8 @@ async def test_idle_chat_socket_closes_when_token_expires(ws_identity, monkeypat
     monkeypatch.setattr(chat_ws.chat_manager, "active_connections", {})
     monkeypatch.setattr(chat_ws.chat_manager, "_ensure_redis_bridge", AsyncMock())
     monkeypatch.setattr(chat_ws, "websocket_rate_limiter", SimpleNamespace(
-        check_rate_limit=lambda _: (True, ""), record_connection=lambda _: None,
-        remove_connection=lambda _: None,
+        check_rate_limit=lambda _: (True, ""), record_connection=lambda _: 7,
+        remove_connection=lambda ip, token=None: None,
     ))
     ws = _ChatSocket(token)
     task = asyncio.create_task(chat_ws.chat_websocket_handler(ws))

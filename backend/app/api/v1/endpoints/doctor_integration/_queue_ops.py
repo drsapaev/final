@@ -6,8 +6,9 @@ Split from doctor_integration.py (1900 LOC god file → modular).
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import partial
 
-from fastapi import BackgroundTasks
+from anyio import from_thread
 
 from app.api.v1.endpoints.doctor_integration._helpers import *  # noqa: F401, F403
 from app.api.v1.endpoints.doctor_integration._helpers import (  # noqa: F401
@@ -29,6 +30,8 @@ from app.api.v1.endpoints.doctor_integration._helpers import (  # noqa: F401
     _visit_filter_doctor_id,
     router,
 )
+from app.core.roles import is_doctor_role_spelling
+from app.crud.queue_call_order import waiting_call_order
 from app.crud.visit_appointment_pairing import (
     AmbiguousAppointmentPairingError,
     lock_paired_appointment,
@@ -73,6 +76,58 @@ def _stage_locked_appointment_completion(appointment) -> None:
     if not can_transition_status(current, AppointmentStatus.COMPLETED):
         raise HTTPException(status_code=409, detail="Завершение записи недоступно")
     appointment.status = AppointmentStatus.COMPLETED.value
+
+
+_LEGACY_VISIT_NOTE_FIELDS: tuple[tuple[str, str], ...] = (
+    ("diagnosis", "\u0414\u0438\u0430\u0433\u043d\u043e\u0437"),
+    ("treatment", "\u041b\u0435\u0447\u0435\u043d\u0438\u0435"),
+    (
+        "recommendations",
+        "\u0420\u0435\u043a\u043e\u043c\u0435\u043d\u0434\u0430\u0446\u0438\u0438",
+    ),
+    (
+        "next_visit",
+        "\u0421\u043b\u0435\u0434\u0443\u044e\u0449\u0438\u0439 \u0432\u0438\u0437\u0438\u0442",
+    ),
+)
+
+
+def _apply_legacy_visit_medical_data(
+    visit: Visit, visit_data: dict[str, Any] | None
+) -> None:
+    """Attach the legacy completion payload to ``visit.notes`` atomically.
+
+    DOCCOMP-BE-001: ``crud_visit.complete_visit()`` was removed in
+    431cf2382, but this endpoint still called it AFTER committing the
+    clinical transition. A non-empty payload therefore raised
+    ``AttributeError`` with the status already durable (and the queue
+    branch swallowed the error while returning success).
+
+    Apply the payload BEFORE the single completion commit and reject a
+    payload that cannot fit the notes column, so a legacy client either
+    gets the same durable note content as before or a 422 with no partial
+    state. Unknown keys (routing-only ``patient_id``, arbitrary ``notes``)
+    are ignored exactly like the removed CRUD helper.
+    """
+    if not visit_data:
+        return
+
+    notes = visit.notes or ""
+    for key, label in _LEGACY_VISIT_NOTE_FIELDS:
+        if key in visit_data:
+            notes += f"\n{label}: {visit_data[key]}"
+    notes += f"\nПрием завершен в {datetime.now().strftime('%H:%M')}"
+
+    max_length = Visit.__table__.c.notes.type.length
+    if max_length is not None and len(notes) > max_length:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=(
+                "visit_data is too large for the legacy visit notes field; "
+                "save the clinical record through the EMR endpoint and retry"
+            ),
+        )
+    visit.notes = notes
 
 
 @router.get(
@@ -149,10 +204,31 @@ def get_doctor_queue_today(
 
         today = clinic_today(db)
 
+        # DOCGENERAL-BE-001: DailyQueue.specialist_id is doctors.id. The
+        # legacy general-queue rows created before a Doctor profile existed
+        # carry the caller's User.id, but that fallback is only safe for a
+        # clinician whose User.id is not occupied by an unrelated Doctor row.
+        # Staff roles (Admin/Registrar/Cashier/Lab) fail closed instead of
+        # exposing another doctor's worklist through an id collision.
+        legacy_general_owner_id: int | None = None
+        if normalized_specialty == "general" and not doctor:
+            doctor_id_collision = (
+                db.query(Doctor.id).filter(Doctor.id == current_user.id).first()
+            )
+            if (
+                is_doctor_role_spelling(current_user.role)
+                and doctor_id_collision is None
+            ):
+                legacy_general_owner_id = current_user.id
+
         candidate_specialist_ids = (
             {doctor.id}
             if doctor
-            else ({current_user.id} if normalized_specialty == "general" else set())
+            else (
+                {legacy_general_owner_id}
+                if legacy_general_owner_id is not None
+                else set()
+            )
         )
 
         daily_queue_query = db.query(DailyQueue).filter(
@@ -210,14 +286,25 @@ def get_doctor_queue_today(
                 "next_call_entry_id": None,
             }
 
-        # Получаем записи очереди
         queue_ids = [queue.id for queue in daily_queues]
+        callable_queue_ids = {queue.id for queue in daily_queues if queue.active}
         entries = (
             db.query(OnlineQueueEntry)
             .filter(OnlineQueueEntry.queue_id.in_(queue_ids))
-            .order_by(OnlineQueueEntry.queue_id.asc(), OnlineQueueEntry.number.asc())
+            .order_by(*waiting_call_order())
             .all()
         )
+        # The candidate belongs to the same snapshot as the entries. Keep
+        # the visible table grouped by queue and printed ticket as before.
+        next_call_entry_id = next(
+            (
+                entry.id
+                for entry in entries
+                if entry.status == "waiting" and entry.queue_id in callable_queue_ids
+            ),
+            None,
+        )
+        entries.sort(key=lambda entry: (entry.queue_id, entry.number, entry.id))
 
         requires_emr = requires_saved_emr(normalized_specialty)
         saved_emr_pairs: set[tuple[int, int]] = set()
@@ -232,9 +319,7 @@ def get_doctor_queue_today(
             )
 
         # Формируем данные для врача
-        active_queue_ids = {queue.id for queue in daily_queues if queue.active}
         queue_entries = []
-        next_call_entry_id = None
         for entry in entries:
             available_actions = _doctor_queue_available_actions(entry)
             action_flags = _doctor_queue_action_flags(entry)
@@ -246,13 +331,11 @@ def get_doctor_queue_today(
                     action for action in available_actions if action != "complete"
                 ]
                 action_flags["can_complete"] = False
-            if entry.queue_id not in active_queue_ids:
+            if entry.queue_id not in callable_queue_ids:
                 available_actions = [
                     action for action in available_actions if action != "call"
                 ]
                 action_flags["can_call"] = False
-            if next_call_entry_id is None and action_flags["can_call"]:
-                next_call_entry_id = entry.id
 
             patient_data = None
             if entry.patient:
@@ -591,8 +674,6 @@ def call_patient(
             "Lab",
         )
     ),
-    *,
-    background_tasks: BackgroundTasks = None,
 ):
     """
     Вызвать пациента в кабинет
@@ -683,7 +764,6 @@ def call_patient(
                 detail="Очередь неактивна — вызов недоступен",
             )
 
-        # Обновляем статус на "вызван"
         if "call" not in _doctor_queue_available_actions(queue_entry):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -691,66 +771,108 @@ def call_patient(
             )
 
         changed_at = datetime.now(UTC)
-        queue_entry.status = "called"
-        queue_entry.called_at = changed_at
-        # QF-1 (operator attribution): the doctor-panel call surface keeps
-        # the caller identity, same as the canonical call-next service.
-        queue_entry.called_by_user_id = current_user.id
-        queue_entry.updated_at = changed_at
-
+        ticket_number = queue_entry.number
+        # A read-then-write is not enough: two workers may both see waiting.
+        # Compete atomically before any announcement or successful reply.
+        changed = (
+            db.query(OnlineQueueEntry)
+            .filter(
+                OnlineQueueEntry.id == entry_id,
+                OnlineQueueEntry.queue_id == daily_queue.id,
+                OnlineQueueEntry.status == "waiting",
+                OnlineQueueEntry.queue.has(DailyQueue.active.is_(True)),
+            )
+            .update(
+                {
+                    OnlineQueueEntry.status: "called",
+                    OnlineQueueEntry.called_at: changed_at,
+                    OnlineQueueEntry.called_by_user_id: current_user.id,
+                    OnlineQueueEntry.updated_at: changed_at,
+                },
+                synchronize_session=False,
+            )
+        )
+        if changed != 1:
+            db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Состояние очереди уже изменилось",
+            )
         db.commit()
-        db.refresh(queue_entry)
 
-        # FastAPI supplies the task runner for HTTP requests.
-        if background_tasks is not None:
-            try:
-                from app.services.display_websocket import get_display_manager
+        # FastAPI runs this sync endpoint in an AnyIO worker. Build the
+        # masked payload while ORM data and board policy are readable here,
+        # then cross to the app event loop with only the plain payload.
+        display_delivery = "unconfirmed"
+        called_at_iso = changed_at.isoformat()
+        updated_at_iso = called_at_iso
+        try:
+            from app.services.display_websocket import get_display_manager
 
-                manager = get_display_manager()
-                if doctor is not None:
-                    doctor_name = (
-                        doctor.user.full_name if doctor.user else f"Врач #{doctor.id}"
-                    )
-                    cabinet = doctor.cabinet
+            db.refresh(queue_entry)
+            # Reuse the persisted representation used by the board payload.
+            # Legacy database columns may return timezone-naive UTC values.
+            called_at_iso = (
+                queue_entry.called_at.isoformat()
+                if queue_entry.called_at
+                else called_at_iso
+            )
+            updated_at_iso = (
+                queue_entry.updated_at.isoformat() if queue_entry.updated_at else None
+            )
+            manager = get_display_manager()
+            if doctor is not None:
+                doctor_name = (
+                    doctor.user.full_name if doctor.user else f"Врач #{doctor.id}"
+                )
+                cabinet = doctor.cabinet
+            else:
+                resource = daily_queue.queue_resource
+                doctor_name = (
+                    resource.display_name if resource is not None else "Ресурс очереди"
+                )
+                cabinet = daily_queue.cabinet_number or (
+                    resource.default_cabinet if resource is not None else None
+                )
+
+            call_message, board_ids = manager.prepare_patient_call(
+                queue_entry, doctor_name, cabinet
+            )
+            statuses = from_thread.run(
+                partial(
+                    manager.broadcast_patient_call_data,
+                    call_message,
+                    board_ids=board_ids,
+                )
+            )
+            target_outcomes = {statuses.get(board) for board in board_ids}
+            accepted = {"delivered_local", "published_only"}
+            if target_outcomes & accepted:
+                if target_outcomes - accepted:
+                    display_delivery = "partial"
+                elif "delivered_local" in target_outcomes:
+                    # At least one local socket accepted it; no screen ACK.
+                    display_delivery = "delivered_local"
                 else:
-                    # Resource-owned queues use the registry name and cabinet.
-                    resource = daily_queue.queue_resource
-                    doctor_name = (
-                        resource.display_name
-                        if resource is not None
-                        else "Ресурс очереди"
-                    )
-                    cabinet = daily_queue.cabinet_number or (
-                        resource.default_cabinet if resource is not None else None
-                    )
-
-                # Load queue relations while the request session is still open.
-                message, board_ids = manager.prepare_patient_call(
-                    queue_entry, doctor_name, cabinet
-                )
-                background_tasks.add_task(
-                    manager.broadcast_patient_call_data, message, board_ids=board_ids
-                )
-
-            except Exception as ws_error:
-                logger.warning(
-                    "Не удалось подготовить вызов для табло, тип ошибки %s",
-                    type(ws_error).__name__,
-                )
+                    display_delivery = "published_only"
+        except Exception as ws_error:
+            # A failed announcement never reverses the committed call or
+            # invites an unsafe retry. Do not log patient or board details.
+            logger.warning(
+                "Doctor queue display announcement unconfirmed (%s)",
+                type(ws_error).__name__,
+            )
 
         return {
             "success": True,
-            "message": f"Пациент #{queue_entry.number} вызван в кабинет",
+            "message": f"Пациент #{ticket_number} вызван в кабинет",
+            "display_delivery": display_delivery,
             "entry": {
-                "id": queue_entry.id,
-                "number": queue_entry.number,
-                "status": queue_entry.status,
-                "called_at": queue_entry.called_at.isoformat(),
-                "updated_at": (
-                    queue_entry.updated_at.isoformat()
-                    if queue_entry.updated_at
-                    else None
-                ),
+                "id": entry_id,
+                "number": ticket_number,
+                "status": "called",
+                "called_at": called_at_iso,
+                "updated_at": updated_at_iso,
             },
         }
 
@@ -1028,19 +1150,18 @@ def complete_patient_visit(
             visit = VisitLifecycleService(db).complete_visit(
                 visit_id=visit.id,
                 current_user=current_user,
+                commit=False,
             )
+            # DOCCOMP-BE-001: attach the legacy payload inside the same
+            # transaction as the status transition. A payload that cannot
+            # be persisted aborts before anything becomes durable.
+            try:
+                _apply_legacy_visit_medical_data(visit, visit_data)
+            except HTTPException:
+                db.rollback()
+                raise
             visit.updated_at = datetime.now(UTC)
             db.commit()
-
-            # Завершаем визит с медицинскими данными
-            # NOTE: crud_visit.complete_visit() (site #13, legacy CRUD)
-            # sets visit.status = "closed" directly — this is a valid
-            # completed → closed transition but bypasses the service.
-            # Tracked as LEGACY-DEPRECATED in Gate A/B/C audit.
-            if visit_data:
-                crud_visit.complete_visit(
-                    db=db, visit_id=visit.id, medical_data=visit_data
-                )
 
             return {
                 "success": True,
@@ -1285,6 +1406,15 @@ def complete_patient_visit(
                 ):
                     appointment.payment_processed_at = payment.paid_at or changed_at
 
+            # DOCCOMP-BE-001: the medical payload belongs to the atomic
+            # completion unit, not the swallowed post-commit tail below.
+            # A payload that cannot be persisted aborts the whole unit.
+            try:
+                _apply_legacy_visit_medical_data(resolved_visit, visit_data)
+            except HTTPException:
+                db.rollback()
+                raise
+
             # Stage the queue transition only after the EMR check
             # and visit lifecycle validation have both succeeded.
             queue_entry.status = "served"
@@ -1301,8 +1431,8 @@ def complete_patient_visit(
             try:
                 # QD-2C (Codex round-34 P2) + Codex round-43 P2: департамент,
                 # сам визит и lifecycle РАЗРЕШЕНЫ ДО served-коммита выше (см.
-                # комментарий у resolved_visit): здесь остаётся только
-                # платёжная/медицинская запись и статус appointment.
+                # комментарий у resolved_visit): здесь остаются только
+                # платёжные маркеры и статус appointment.
                 visit = resolved_visit
                 visit.updated_at = changed_at
 
@@ -1333,12 +1463,6 @@ def complete_patient_visit(
                         visit.payment_processed_at = payment.paid_at or datetime.now(
                             UTC
                         )
-                if visit_data:
-                    # Сохраняем медицинские данные, если переданы
-                    crud_visit.complete_visit(
-                        db=db, visit_id=visit.id, medical_data=visit_data
-                    )
-
                 # ✅ Коммитим все изменения (Visit и Appointment)
                 db.commit()
                 db.refresh(visit)
