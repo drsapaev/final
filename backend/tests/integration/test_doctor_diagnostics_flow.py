@@ -4,8 +4,9 @@ import secrets
 from datetime import date
 
 import pytest
-from sqlalchemy import event
+from sqlalchemy import event, update
 
+from app.api.v1.endpoints.qr_queue import _entries
 from app.core.security import get_password_hash
 from app.crud import clinic
 from app.models.clinic import Doctor
@@ -322,3 +323,41 @@ def test_pause_and_resume_lock_queue_before_visit(
     db_session.expire_all()
     assert db_session.get(OnlineQueueEntry, entry_id).visit_id == visit_id
     assert db_session.get(OnlineQueueEntry, entry_id).status == "in_progress"
+
+
+@pytest.mark.parametrize("stale", [False, True], ids=["ordinary", "stale"])
+def test_legacy_diagnostics_does_not_overwrite_newer_queue_status(
+    client, db_session, test_doctor_user, test_patient, monkeypatch, stale
+):
+    entry, visit, headers = _fixture(
+        client, db_session, test_doctor_user, test_patient, entry_status="called"
+    )
+    entry_id = entry.id
+    visit_id = visit.id
+    original_authorize = _entries._ensure_doctor_can_mutate_queue_entry
+
+    def authorize_and_change_queue(db, *, entry, current_user):
+        original_authorize(db, entry=entry, current_user=current_user)
+        if stale:
+            # Make the persisted state newer than the request's ORM snapshot.
+            db.execute(
+                update(OnlineQueueEntry)
+                .where(OnlineQueueEntry.id == entry_id)
+                .values(status="served")
+                .execution_options(synchronize_session=False)
+            )
+            assert entry.status == "called"
+
+    monkeypatch.setattr(
+        _entries, "_ensure_doctor_can_mutate_queue_entry", authorize_and_change_queue
+    )
+    response = client.post(
+        f"/api/v1/queue/entry/{entry_id}/diagnostics", headers=headers
+    )
+    assert response.status_code == (409 if stale else 200), response.text
+    db_session.expire_all()
+    row = db_session.get(OnlineQueueEntry, entry_id)
+    assert row.status == ("served" if stale else "diagnostics")
+    assert (row.diagnostics_started_at is None) is stale
+    assert row.visit_id == visit_id
+    assert db_session.get(Visit, visit_id).notes == "SYNTHETIC UNCHANGED NOTE"

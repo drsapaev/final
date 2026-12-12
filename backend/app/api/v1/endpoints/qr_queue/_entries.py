@@ -1,5 +1,5 @@
-"""Split from qr_queue.py.
-"""
+"""Split from qr_queue.py."""
+
 from __future__ import annotations
 
 from app.api.v1.endpoints.qr_queue._helpers import *  # noqa: F401, F403
@@ -33,8 +33,7 @@ async def restore_entry_to_next(
     entry = db.query(OnlineQueueEntry).filter(OnlineQueueEntry.id == entry_id).first()
     if not entry:
         raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Запись в очереди не найдена"
+            status_code=status.HTTP_404_NOT_FOUND, detail="Запись в очереди не найдена"
         )
 
     _ensure_doctor_can_mutate_queue_entry(
@@ -46,7 +45,7 @@ async def restore_entry_to_next(
     if entry.status not in ["no_show", "cancelled"]:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Можно восстановить только записи со статусом no_show или cancelled, текущий: {entry.status}"
+            detail=f"Можно восстановить только записи со статусом no_show или cancelled, текущий: {entry.status}",
         )
 
     # QRRESTORE-BE-001 (audit #3892 group 26): the canonical
@@ -62,9 +61,7 @@ async def restore_entry_to_next(
     if entry.status == "cancelled" and entry.visit_id:
         from app.models.visit import Visit as _Visit
 
-        linked_visit = (
-            db.query(_Visit).filter(_Visit.id == entry.visit_id).first()
-        )
+        linked_visit = db.query(_Visit).filter(_Visit.id == entry.visit_id).first()
         if linked_visit is not None and linked_visit.status == "canceled":
             logger.warning(
                 "[restore_entry_to_next] Отказано: запись %d отменена вместе "
@@ -89,14 +86,17 @@ async def restore_entry_to_next(
     logger.info(
         "[restore_entry_to_next] Запись %d возвращена в очередь с приоритетом по запросу пользователя %d",
         entry_id,
-        current_user.id
+        current_user.id,
     )
 
     # --- Display Notification ---
     try:
         from app.services.display_websocket import get_display_manager
+
         manager = get_display_manager()
-        await manager.broadcast_queue_update(queue_entry=entry, event_type="queue.restored")
+        await manager.broadcast_queue_update(
+            queue_entry=entry, event_type="queue.restored"
+        )
     except Exception as e:
         logger.warning(f"Failed to update display for entry {entry_id}: {e}")
 
@@ -105,7 +105,12 @@ async def restore_entry_to_next(
         from datetime import date as _date
 
         from app.ws.queue_ws import broadcast_queue_update, queue_update_departments
-        _date_str = entry.queue.day.strftime("%Y-%m-%d") if hasattr(entry.queue, "day") and entry.queue.day else _date.today().strftime("%Y-%m-%d")
+
+        _date_str = (
+            entry.queue.day.strftime("%Y-%m-%d")
+            if hasattr(entry.queue, "day") and entry.queue.day
+            else _date.today().strftime("%Y-%m-%d")
+        )
         # QD-2C (Codex round-17/18 P2): комната — маршрутизирующая
         # идентичность (specialist_None не слушает никто)
         for _dept in queue_update_departments(db, getattr(entry, "queue", None)):
@@ -124,7 +129,7 @@ async def restore_entry_to_next(
         "message": "Пациент возвращён в очередь с приоритетом",
         "entry_id": entry_id,
         "new_status": "waiting",
-        "priority": 1
+        "priority": 1,
     }
 
 
@@ -142,8 +147,7 @@ async def mark_entry_no_show(
     entry = db.query(OnlineQueueEntry).filter(OnlineQueueEntry.id == entry_id).first()
     if not entry:
         raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Запись в очереди не найдена"
+            status_code=status.HTTP_404_NOT_FOUND, detail="Запись в очереди не найдена"
         )
 
     _ensure_doctor_can_mutate_queue_entry(
@@ -155,7 +159,7 @@ async def mark_entry_no_show(
     if entry.status not in ["waiting", "called"]:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Неявку можно отметить только для waiting или called, текущий: {entry.status}"
+            detail=f"Неявку можно отметить только для waiting или called, текущий: {entry.status}",
         )
 
     entry.status = "no_show"
@@ -164,14 +168,17 @@ async def mark_entry_no_show(
     logger.info(
         "[mark_entry_no_show] Запись %d отмечена как no_show пользователем %d",
         entry_id,
-        current_user.id
+        current_user.id,
     )
 
     # --- Display Notification ---
     try:
         from app.services.display_websocket import get_display_manager
+
         manager = get_display_manager()
-        await manager.broadcast_queue_update(queue_entry=entry, event_type="queue.updated")
+        await manager.broadcast_queue_update(
+            queue_entry=entry, event_type="queue.updated"
+        )
         # Also clean up from "Called" section if it was there
     except Exception as e:
         logger.warning(f"Failed to update display for entry {entry_id}: {e}")
@@ -181,7 +188,12 @@ async def mark_entry_no_show(
         from datetime import date as _date
 
         from app.ws.queue_ws import broadcast_queue_update, queue_update_departments
-        _date_str = entry.queue.day.strftime("%Y-%m-%d") if hasattr(entry.queue, "day") and entry.queue.day else _date.today().strftime("%Y-%m-%d")
+
+        _date_str = (
+            entry.queue.day.strftime("%Y-%m-%d")
+            if hasattr(entry.queue, "day") and entry.queue.day
+            else _date.today().strftime("%Y-%m-%d")
+        )
         # QD-2C (Codex round-17/18 P2): комната — маршрутизирующая
         # идентичность (specialist_None не слушает никто)
         for _dept in queue_update_departments(db, getattr(entry, "queue", None)):
@@ -199,7 +211,7 @@ async def mark_entry_no_show(
         "success": True,
         "message": "Пациент отмечен как неявившийся",
         "entry_id": entry_id,
-        "new_status": "no_show"
+        "new_status": "no_show",
     }
 
 
@@ -218,8 +230,7 @@ def send_entry_to_diagnostics(
     entry = db.query(OnlineQueueEntry).filter(OnlineQueueEntry.id == entry_id).first()
     if not entry:
         raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Запись в очереди не найдена"
+            status_code=status.HTTP_404_NOT_FOUND, detail="Запись в очереди не найдена"
         )
 
     _ensure_doctor_can_mutate_queue_entry(
@@ -231,12 +242,20 @@ def send_entry_to_diagnostics(
     if entry.status == "in_progress":
         linked_visit = lock_active_doctor_visit(db, entry, entry.queue)
         if linked_visit is None:
-            raise HTTPException(status_code=409, detail="Нет связанного активного приёма")
+            raise HTTPException(
+                status_code=409, detail="Нет связанного активного приёма"
+            )
         started_at = change_diagnostic_queue_status(
-            db, entry, linked_visit, from_status="in_progress", to_status="diagnostics",
+            db,
+            entry,
+            linked_visit,
+            from_status="in_progress",
+            to_status="diagnostics",
         )
         if started_at is None:
-            raise HTTPException(status_code=409, detail="Состояние очереди уже изменилось")
+            raise HTTPException(
+                status_code=409, detail="Состояние очереди уже изменилось"
+            )
     else:
         if entry.status not in {"called", "in_service"}:
             raise HTTPException(
@@ -244,14 +263,34 @@ def send_entry_to_diagnostics(
                 detail=f"Отправка на обследование недоступна из статуса {entry.status}",
             )
         started_at = datetime.now(UTC)
-        entry.status = "diagnostics"
-        entry.diagnostics_started_at = started_at
+        changed = (
+            db.query(OnlineQueueEntry)
+            .filter(
+                OnlineQueueEntry.id == entry.id,
+                OnlineQueueEntry.queue_id == entry.queue_id,
+                OnlineQueueEntry.visit_id == entry.visit_id,
+                OnlineQueueEntry.patient_id == entry.patient_id,
+                OnlineQueueEntry.status == entry.status,
+                OnlineQueueEntry.diagnostics_started_at == entry.diagnostics_started_at,
+            )
+            .update(
+                {
+                    OnlineQueueEntry.status: "diagnostics",
+                    OnlineQueueEntry.diagnostics_started_at: started_at,
+                },
+                synchronize_session=False,
+            )
+        )
+        if changed != 1:
+            raise HTTPException(
+                status_code=409, detail="Состояние очереди уже изменилось"
+            )
     db.commit()
 
     logger.info(
         "[send_entry_to_diagnostics] Запись %d отправлена на диагностику пользователем %d",
         entry_id,
-        current_user.id
+        current_user.id,
     )
 
     return {
@@ -259,7 +298,7 @@ def send_entry_to_diagnostics(
         "message": "Пациент отправлен на обследование",
         "entry_id": entry_id,
         "new_status": "diagnostics",
-        "started_at": started_at.isoformat().replace("+00:00", "Z")
+        "started_at": started_at.isoformat().replace("+00:00", "Z"),
     }
 
 
@@ -278,8 +317,7 @@ def mark_entry_incomplete(
     entry = db.query(OnlineQueueEntry).filter(OnlineQueueEntry.id == entry_id).first()
     if not entry:
         raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Запись в очереди не найдена"
+            status_code=status.HTTP_404_NOT_FOUND, detail="Запись в очереди не найдена"
         )
 
     _ensure_doctor_can_mutate_queue_entry(
@@ -291,13 +329,16 @@ def mark_entry_incomplete(
     if entry.status not in ["called", "in_service", "diagnostics"]:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Incomplete можно установить только для called/in_service/diagnostics, текущий: {entry.status}"
+            detail=f"Incomplete можно установить только для called/in_service/diagnostics, текущий: {entry.status}",
         )
 
     # The legacy command closes only the queue row. With a resumable
     # clinical visit, that would leave the doctor's visit active but stranded.
     # Pause/resume locks the same Visit before changing the queue row.
-    if entry.status == "diagnostics" and lock_active_doctor_visit(db, entry, entry.queue) is not None:
+    if (
+        entry.status == "diagnostics"
+        and lock_active_doctor_visit(db, entry, entry.queue) is not None
+    ):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="У пациента активный приём. Возобновите и завершите его в карточке приёма.",
@@ -328,7 +369,7 @@ def mark_entry_incomplete(
     logger.info(
         "[mark_entry_incomplete] Запись %d отмечена как incomplete пользователем %d",
         entry_id,
-        current_user.id
+        current_user.id,
     )
 
     return {
@@ -336,10 +377,8 @@ def mark_entry_incomplete(
         "message": "Приём отмечен как незавершённый",
         "entry_id": entry_id,
         "new_status": "incomplete",
-        "reason": request.reason
+        "reason": request.reason,
     }
 
 
 # ===================== СТАТИСТИКА И АНАЛИТИКА =====================
-
-
