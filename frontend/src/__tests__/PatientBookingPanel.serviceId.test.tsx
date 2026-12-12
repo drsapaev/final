@@ -2,30 +2,62 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ThemeProvider } from '@/contexts/ThemeContext';
 
-const { apiGet, apiPost } = vi.hoisted(() => ({ apiGet: vi.fn(), apiPost: vi.fn() }));
-vi.mock('../api/client', () => ({ api: { get: apiGet, post: apiPost } }));
+const { apiGet, miniAppPost } = vi.hoisted(() => ({
+  apiGet: vi.fn(),
+  miniAppPost: vi.fn(),
+}));
+vi.mock('../api/client', () => ({ api: { get: apiGet } }));
+vi.mock('../api/telegramMiniAppSession', () => ({
+  telegramMiniAppApi: { post: miniAppPost },
+}));
 
 import PatientBookingPanel from '../components/patient/PatientBookingPanel';
 
-describe('PatientBookingPanel exact service selection', () => {
+const bookingOptions = {
+  settings_version: 8,
+  available: true,
+  mode: 'registrar_request' as const,
+  booking_horizon_days: 30,
+  services: [{ slug: 'therapy-consultation', name: 'Консультация терапевта' }],
+  doctors: [{ slug: 'doctor-therapy', name: 'Врач терапевт' }],
+  compatible_pairs: [{ service_slug: 'therapy-consultation', doctor_slug: 'doctor-therapy' }],
+};
+
+function createResponse() {
+  return {
+    service_name_ru: 'Консультация терапевта',
+    service_name_uz: 'Terapevt qabuli',
+    doctor_display_name: 'Врач терапевт',
+    appointment_date: '2026-12-20',
+    appointment_time: '09:30:00',
+    timezone: 'Asia/Tashkent' as const,
+    status: 'pending' as const,
+    created_at: '2026-12-13T09:00:00+05:00',
+    updated_at: '2026-12-13T09:00:00+05:00',
+    id: 'internal-request-id-must-not-render',
+    patient_id: 999999,
+  };
+}
+
+describe('PatientBookingPanel Registrar-reviewed requests', () => {
   beforeEach(() => {
     apiGet.mockReset();
-    apiGet.mockResolvedValue({ data: [{ id: 81, name: 'Консультация терапевта' }] });
-    apiPost.mockReset();
-    apiPost.mockImplementation((url: string, body: Record<string, unknown>) => {
-      if (url.endsWith('/booking/services')) {
-        return Promise.resolve({ data: { service_ids: [81] } });
+    apiGet.mockImplementation((url: string) => {
+      if (url.startsWith('/public-site/booking-options')) {
+        return Promise.resolve({ data: bookingOptions });
       }
-      if (url.endsWith('/booking/departments')) {
-        return Promise.resolve({ data: { departments: [] } });
+      if (url.startsWith('/public-site/availability')) {
+        return Promise.resolve({ data: { settings_version: 8, slots: ['09:30:00'] } });
       }
-      if (url.endsWith('/appointments/preview')) {
-        return Promise.resolve({ data: { preview_only: true, appointment: body } });
+      return Promise.resolve({ data: {} });
+    });
+    miniAppPost.mockReset();
+    miniAppPost.mockImplementation((url: string) => {
+      if (url.endsWith('/booking-requests/list')) {
+        return Promise.resolve({ data: { items: [] } });
       }
-      if (url.endsWith('/appointments')) {
-        return Promise.resolve({
-          data: { appointment_id: 17, preview: { appointment: body } },
-        });
+      if (url.endsWith('/booking-requests')) {
+        return Promise.resolve({ data: createResponse() });
       }
       return Promise.resolve({ data: {} });
     });
@@ -38,84 +70,217 @@ describe('PatientBookingPanel exact service selection', () => {
     delete (window as unknown as { Telegram?: unknown }).Telegram;
   });
 
-  it('sends the catalog service ID for preview and booking', async () => {
+  it('submits a non-reserving request with the active Mini App identity and idempotency key', async () => {
     render(
       <ThemeProvider>
         <PatientBookingPanel />
       </ThemeProvider>,
     );
 
-    const serviceSelector = await screen.findByLabelText('Услуги');
+    const serviceSelector = await screen.findByLabelText('Услуга');
     fireEvent.click(serviceSelector);
     fireEvent.click(await screen.findByRole('option', { name: 'Консультация терапевта' }));
 
-    fireEvent.click(screen.getByRole('button', { name: 'Проверить заявку' }));
-    await waitFor(() => {
-      expect(apiPost).toHaveBeenCalledWith(
-        '/telegram/mini-app/appointments/preview',
-        expect.objectContaining({ serviceIds: [81], services: ['Консультация терапевта'] }),
-      );
-    });
+    const doctorSelector = await screen.findByLabelText('Врач');
+    await waitFor(() => expect(doctorSelector).toBeEnabled());
+    fireEvent.click(doctorSelector);
+    fireEvent.click(await screen.findByRole('option', { name: 'Врач терапевт' }));
 
-    fireEvent.click(screen.getByRole('button', { name: 'Записаться' }));
+    const timeSelector = await screen.findByLabelText('Доступное время');
+    await waitFor(() => expect(timeSelector).toBeEnabled());
+    fireEvent.click(timeSelector);
+    fireEvent.click(await screen.findByRole('option', { name: '09:30' }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Проверить заявку' }));
+    expect(await screen.findByTestId('booking-request-preview')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Отправить заявку' }));
+
     await waitFor(() => {
-      expect(apiPost).toHaveBeenCalledWith(
-        '/telegram/mini-app/appointments',
-        expect.objectContaining({ serviceIds: [81], services: ['Консультация терапевта'] }),
+      expect(miniAppPost).toHaveBeenCalledWith(
+        '/telegram/mini-app/booking-requests',
+        expect.objectContaining({
+          initData: 'test-init-data-payload',
+          service_slug: 'therapy-consultation',
+          doctor_slug: 'doctor-therapy',
+          appointment_time: '09:30',
+          expected_settings_version: 8,
+        }),
+        expect.objectContaining({
+          headers: { 'Idempotency-Key': expect.any(String) },
+        }),
       );
     });
+    expect(miniAppPost).toHaveBeenCalledWith(
+      '/telegram/mini-app/booking-requests/list',
+      { initData: 'test-init-data-payload' },
+      expect.any(Object),
+    );
+    expect(await screen.findByText(/Заявка отправлена/)).toBeInTheDocument();
+    expect(screen.queryByText(/internal-request-id-must-not-render|999999/)).not.toBeInTheDocument();
+    expect(miniAppPost).not.toHaveBeenCalledWith(
+      '/telegram/mini-app/appointments',
+      expect.anything(),
+      expect.anything(),
+    );
   });
 
-  it('filters service choices to the selected department', async () => {
-    apiGet.mockResolvedValue({
-      data: [
-        { id: 81, name: 'Кардиология', department_key: 'cardiology' },
-        { id: 82, name: 'Дерматология', department_key: 'dermatology' },
-        { id: 83, name: 'Общая услуга', department_key: null },
+  it('limits doctors to service-compatible pairs', async () => {
+    const options = {
+      ...bookingOptions,
+      services: [
+        { slug: 'therapy-consultation', name: 'Консультация терапевта' },
+        { slug: 'cardiology-consultation', name: 'Консультация кардиолога' },
       ],
+      doctors: [
+        { slug: 'doctor-therapy', name: 'Врач терапевт' },
+        { slug: 'doctor-cardio', name: 'Врач кардиолог' },
+      ],
+      compatible_pairs: [
+        { service_slug: 'therapy-consultation', doctor_slug: 'doctor-therapy' },
+        { service_slug: 'cardiology-consultation', doctor_slug: 'doctor-cardio' },
+      ],
+    };
+    apiGet.mockImplementation((url: string) => Promise.resolve({
+      data: url.startsWith('/public-site/booking-options')
+        ? options
+        : { settings_version: 8, slots: ['09:30:00'] },
+    }));
+    render(
+      <ThemeProvider>
+        <PatientBookingPanel />
+      </ThemeProvider>,
+    );
+
+    fireEvent.click(await screen.findByLabelText('Услуга'));
+    fireEvent.click(await screen.findByRole('option', { name: 'Консультация кардиолога' }));
+    fireEvent.click(await screen.findByLabelText('Врач'));
+
+    expect(await screen.findByRole('option', { name: 'Врач кардиолог' })).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: 'Врач терапевт' })).not.toBeInTheDocument();
+  });
+
+  it('does not offer patient submissions when public booking is not in Registrar-request mode', async () => {
+    apiGet.mockResolvedValue({
+      data: { ...bookingOptions, mode: 'confirmed_appointment' },
     });
-    apiPost.mockImplementation((url: string) => {
-      if (url.endsWith('/booking/services')) {
-        return Promise.resolve({ data: { service_ids: [81, 82, 83] } });
-      }
-      if (url.endsWith('/booking/departments')) {
-        return Promise.resolve({
-          data: { departments: [{ key: 'cardio', name: 'Кардиология' }, { key: 'derma', name: 'Дерматология' }] },
-        });
+    render(
+      <ThemeProvider>
+        <PatientBookingPanel />
+      </ThemeProvider>,
+    );
+
+    expect(await screen.findByText(/Онлайн-заявки сейчас недоступны/)).toBeInTheDocument();
+    expect(screen.queryByLabelText('Услуга')).not.toBeInTheDocument();
+    expect(miniAppPost).not.toHaveBeenCalledWith(
+      '/telegram/mini-app/booking-requests',
+      expect.anything(),
+      expect.anything(),
+    );
+  });
+
+  it('hides and ignores a delayed request list after the Mini App identity changes', async () => {
+    let resolvePatientA!: (value: { data: { items: ReturnType<typeof createResponse>[] } }) => void;
+    const patientAResponse = new Promise<{ data: { items: ReturnType<typeof createResponse>[] } }>(
+      (resolve) => { resolvePatientA = resolve; },
+    );
+    miniAppPost.mockImplementation((url: string, body: { initData?: string }) => {
+      if (!url.endsWith('/booking-requests/list')) return Promise.resolve({ data: {} });
+      if (body.initData === 'patient-A') return patientAResponse;
+      return Promise.resolve({ data: { items: [] } });
+    });
+
+    const view = render(
+      <ThemeProvider>
+        <PatientBookingPanel authPayload={{ initData: 'patient-A' }} />
+      </ThemeProvider>,
+    );
+    await waitFor(() => expect(miniAppPost).toHaveBeenCalledWith(
+      '/telegram/mini-app/booking-requests/list',
+      { initData: 'patient-A' },
+      expect.any(Object),
+    ));
+
+    view.rerender(
+      <ThemeProvider>
+        <PatientBookingPanel authPayload={{ initData: 'patient-B' }} />
+      </ThemeProvider>,
+    );
+    expect(await screen.findByText('У вас пока нет заявок на запись.')).toBeInTheDocument();
+
+    resolvePatientA({
+      data: {
+        items: [{ ...createResponse(), service_name_ru: 'СИНТЕТИЧЕСКАЯ ЗАЯВКА ПАЦИЕНТА A' }],
+      },
+    });
+    await waitFor(() => expect(screen.queryByText('СИНТЕТИЧЕСКАЯ ЗАЯВКА ПАЦИЕНТА A')).not.toBeInTheDocument());
+  });
+
+  it('resets a pending booking attempt when the Mini App identity changes', async () => {
+    type DeferredCreateResponse = {
+      data: Omit<ReturnType<typeof createResponse>, 'status'> & { status: 'pending' | 'rejected' };
+    };
+    let resolvePatientACreate!: (value: DeferredCreateResponse) => void;
+    const patientACreate = new Promise<DeferredCreateResponse>(
+      (resolve) => { resolvePatientACreate = resolve; },
+    );
+    miniAppPost.mockImplementation((url: string, body: { initData?: string }) => {
+      if (url.endsWith('/booking-requests/list')) return Promise.resolve({ data: { items: [] } });
+      if (url.endsWith('/booking-requests') && body.initData === 'patient-A') return patientACreate;
+      if (url.endsWith('/booking-requests') && body.initData === 'patient-B') {
+        return Promise.resolve({ data: { ...createResponse(), status: 'pending' as const } });
       }
       return Promise.resolve({ data: {} });
     });
-    render(
+
+    const view = render(
       <ThemeProvider>
-        <PatientBookingPanel />
+        <PatientBookingPanel authPayload={{ initData: 'patient-A' }} />
       </ThemeProvider>,
     );
 
-    fireEvent.click(await screen.findByLabelText('Отделение'));
-    fireEvent.click(await screen.findByRole('option', { name: 'Кардиология' }));
-    fireEvent.click(await screen.findByLabelText('Услуги'));
+    fireEvent.click(await screen.findByLabelText('Услуга'));
+    fireEvent.click(await screen.findByRole('option', { name: 'Консультация терапевта' }));
+    const doctorSelector = await screen.findByLabelText('Врач');
+    await waitFor(() => expect(doctorSelector).toBeEnabled());
+    fireEvent.click(doctorSelector);
+    fireEvent.click(await screen.findByRole('option', { name: 'Врач терапевт' }));
+    const timeSelector = await screen.findByLabelText('Доступное время');
+    await waitFor(() => expect(timeSelector).toBeEnabled());
+    fireEvent.click(timeSelector);
+    fireEvent.click(await screen.findByRole('option', { name: '09:30' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Проверить заявку' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Отправить заявку' }));
 
-    expect(await screen.findByRole('option', { name: 'Кардиология' })).toBeInTheDocument();
-    expect(screen.getByRole('option', { name: 'Общая услуга' })).toBeInTheDocument();
-    expect(screen.queryByRole('option', { name: 'Дерматология' })).not.toBeInTheDocument();
-  });
+    await waitFor(() => expect(miniAppPost).toHaveBeenCalledWith(
+      '/telegram/mini-app/booking-requests',
+      expect.objectContaining({ initData: 'patient-A' }),
+      expect.any(Object),
+    ));
+    const patientAConfig = miniAppPost.mock.calls.find((call) => (
+      call[0] === '/telegram/mini-app/booking-requests' && call[1]?.initData === 'patient-A'
+    ))?.[2];
+    const patientAKey = patientAConfig?.headers?.['Idempotency-Key'];
 
-  it('shows only services approved in the online-booking settings', async () => {
-    apiGet.mockResolvedValue({
-      data: [
-        { id: 81, name: 'Разрешённая услуга' },
-        { id: 82, name: 'Не разрешённая услуга' },
-      ],
+    view.rerender(
+      <ThemeProvider>
+        <PatientBookingPanel authPayload={{ initData: 'patient-B' }} />
+      </ThemeProvider>,
+    );
+    expect(await screen.findByText('У вас пока нет заявок на запись.')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Проверить заявку' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Отправить заявку' }));
+    expect(await screen.findByText('Ожидает проверки')).toBeInTheDocument();
+    const patientBConfig = miniAppPost.mock.calls.find((call) => (
+      call[0] === '/telegram/mini-app/booking-requests' && call[1]?.initData === 'patient-B'
+    ))?.[2];
+    expect(patientBConfig?.headers?.['Idempotency-Key']).not.toBe(patientAKey);
+
+    resolvePatientACreate({
+      data: { ...createResponse(), status: 'rejected', service_name_ru: 'ЗАЯВКА ПАЦИЕНТА A' },
     });
-    render(
-      <ThemeProvider>
-        <PatientBookingPanel />
-      </ThemeProvider>,
-    );
-
-    fireEvent.click(await screen.findByLabelText('Услуги'));
-
-    expect(await screen.findByRole('option', { name: 'Разрешённая услуга' })).toBeInTheDocument();
-    expect(screen.queryByRole('option', { name: 'Не разрешённая услуга' })).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('Ожидает проверки')).toBeInTheDocument());
+    expect(screen.queryByText('Отклонена')).not.toBeInTheDocument();
+    expect(screen.queryByText('ЗАЯВКА ПАЦИЕНТА A')).not.toBeInTheDocument();
   });
 });

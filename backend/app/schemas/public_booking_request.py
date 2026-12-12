@@ -127,6 +127,28 @@ class PublicBookingRequestListOut(BaseModel):
     items: list[PublicBookingRequestOut]
 
 
+class PublicBookingRequestMiniAppOut(BaseModel):
+    """Patient-safe Mini App projection without internal request/appointment IDs."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    service_name_ru: str | None = None
+    service_name_uz: str | None = None
+    doctor_display_name: str | None = None
+    appointment_date: date
+    appointment_time: time
+    timezone: Literal["Asia/Tashkent"] = "Asia/Tashkent"
+    status: PublicBookingRequestStatus
+    created_at: datetime
+    updated_at: datetime
+
+
+class PublicBookingRequestMiniAppListOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    items: list[PublicBookingRequestMiniAppOut]
+
+
 class PublicBookingRequestStaffListOut(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

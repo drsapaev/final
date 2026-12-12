@@ -1,9 +1,10 @@
-
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, Calendar, CheckCircle2, RotateCw } from 'lucide-react';
+import { api } from '../../api/client';
+import { telegramMiniAppApi } from '../../api/telegramMiniAppSession';
+import { useTranslation } from '../../i18n/useTranslation';
 import type { HttpApiError } from '../../types/errors';
 import { extractDetailReason } from '../../utils/error-utils';
-import { useEffect, useState } from 'react';
-import { Badge, Button, Input, Select, Textarea } from '../ui/macos';
-import { api } from '../../api/client';
 import {
   readTelegramMiniAppInitData,
   getDefaultAppointmentDate,
@@ -11,184 +12,339 @@ import {
   describePatientError,
 } from './patientUtils';
 import PanelEmptyState from './PanelEmptyState';
-import { useTranslation } from '../../i18n/useTranslation';
+import { Badge, Button, Input, Select } from '../ui/macos';
 import React from 'react';
-import { AlertTriangle, Calendar, CheckCircle2, FileText } from 'lucide-react';
 
-interface BookingAppointment {
-  appointment_date?: string;
-  appointment_time?: string;
-  department?: string;
-  payment_type?: string;
-  payment_currency?: string;
-  services?: string[];
-}
+type BookingMode = 'confirmed_appointment' | 'registrar_request' | null;
+type BookingStatus = 'pending' | 'needs_new_time' | 'confirmed' | 'rejected' | 'withdrawn';
 
-interface BookingCreatedResponse {
-  appointment_id?: string | number;
-  preview?: { appointment?: BookingAppointment };
-}
-
-/** Round-12: reference rows for the department selector (canonical keys). */
-interface BookingDepartmentOption {
-  key: string;
+interface BookingOption {
+  slug: string;
   name: string;
-  // Round-15 (owner P2): clinic's own Uzbek name — uz-Latn UI renders the
-  // selector in the same language as the rest of the form.
-  name_uz?: string | null;
 }
 
-interface BookingServiceOption {
-  id: number;
-  name: string;
-  doctor_id?: number | null;
-  department_key?: string | null;
+interface CompatiblePair {
+  service_slug: string;
+  doctor_slug: string;
 }
 
-const BOOKING_DEPARTMENT_ALIAS_GROUPS = [
-  ['cardiology', 'cardio', 'cardiology_common', 'cardiologist', 'кардиология'],
-  ['derma', 'dermatology', 'dermatologist'],
-  ['dentist', 'dental', 'dentistry', 'stomatology'],
-  ['lab', 'laboratory'],
-  ['general', 'therapy', 'therapist', 'general_practice'],
-];
-
-function serviceMatchesBookingDepartment(service: BookingServiceOption, departmentKey: string) {
-  const serviceKey = String(service.department_key || '').trim().toLowerCase();
-  const selectedKey = String(departmentKey || '').trim().toLowerCase();
-  if (!serviceKey) return true;
-  if (!selectedKey) return false;
-  if (serviceKey === selectedKey) return true;
-  const group = BOOKING_DEPARTMENT_ALIAS_GROUPS.find((values) => values.includes(serviceKey));
-  return group ? group.includes(selectedKey) : false;
+interface BookingOptions {
+  settings_version: number;
+  available: boolean;
+  mode: BookingMode;
+  booking_horizon_days: number | null;
+  services: BookingOption[];
+  doctors: BookingOption[];
+  compatible_pairs: CompatiblePair[];
 }
 
-/**
- * L-H-4 fix: PatientBookingPanel выделен в отдельный файл (~120 строк).
- *
- * L-H-1 fix: все строки на русском (были на английском).
- * L-H-2 fix: Tailwind classes заменены на CSS-классы .pp-*
- * L-H-5 fix: добавлен skeleton-loading при preview/create.
- * L-H-8 (история, ОТМЕНЕНО Track 3-2): macos-Icon обёртка → lucide refs (§3.3).
- * L-M-11 fix: date-input имеет min=today (запрет past-dates на клиенте).
- *
- * Форма записи на приём через Telegram Mini App identity.
- * Поток: preview → review summary → create booking.
- *
- * Round-12 (PR 3386 review): отделение выбирается из справочника
- * активных отделений (POST /telegram/mini-app/booking/departments), а не
- * свободным текстом — селектор отправляет канонический `Department.key`
- * (например `cardio`), который резолвит routing-контракт. Свободный ввод
- * («Кардиология») после PR получал бы 400 department_unknown.
- */
-function PatientBookingPanel() {
-  const { t: rawT, language } = useTranslation(); const t = rawT as unknown as (key: string, options?: Record<string, unknown>) => string;
-  // Round-15 (owner P2): follow the same display-language contract as the
-  // shell selector — uz locales show the clinic's own name_uz when present.
-  const isUzDisplayLanguage = String(language || '').trim().toLowerCase().startsWith('uz');
-  const [bookingForm, setBookingForm] = useState(() => ({
-    appointmentDate: getDefaultAppointmentDate(),
-    appointmentTime: '',
-    department: '',
-    serviceId: '',
-    notes: '',
-  }));
-  const [bookingStatus, setBookingStatus] = useState('idle');
-  const [bookingPreview, setBookingPreview] = useState<{ appointment?: BookingAppointment; preview?: { appointment?: BookingAppointment } } | null>(null);
-  const [createdBooking, setCreatedBooking] = useState<BookingCreatedResponse | null>(null);
-  const [bookingError, setBookingError] = useState('');
-  const [departmentOptions, setDepartmentOptions] = useState<BookingDepartmentOption[]>([]);
-  const [departmentsUnavailable, setDepartmentsUnavailable] = useState(false);
-  const [serviceOptions, setServiceOptions] = useState<BookingServiceOption[]>([]);
-  const [servicesUnavailable, setServicesUnavailable] = useState(false);
-  const initData = readTelegramMiniAppInitData();
-  const isBusy = bookingStatus === 'previewing' || bookingStatus === 'creating';
-  const appointment = bookingPreview?.appointment || createdBooking?.preview?.appointment || null;
+interface BookingAvailability {
+  settings_version: number;
+  slots: string[];
+}
 
-  // Round-12: the selector's options come from the authenticated reference
-  // endpoint — only ACTIVE departments, keyed by canonical `Department.key`.
-  // On failure the form degrades to "без отделения" (a departmentless
-  // booking stays valid); it never falls back to free-text input.
-  // NOTE: declared BEFORE any early return (Rules of Hooks).
+interface PatientBookingRequest {
+  service_name_ru?: string | null;
+  service_name_uz?: string | null;
+  doctor_display_name?: string | null;
+  appointment_date: string;
+  appointment_time: string;
+  timezone: 'Asia/Tashkent';
+  status: BookingStatus;
+  created_at: string;
+  updated_at: string;
+}
+
+interface BookingRequestListResponse {
+  items: PatientBookingRequest[];
+}
+
+interface BookingRequestCreateResponse extends PatientBookingRequest {}
+
+interface PatientBookingPanelProps {
+  authPayload?: Record<string, unknown> | null;
+}
+
+const STATUS_KEYS: Record<BookingStatus, string> = {
+  pending: 'publicBookingRequests.status.pending',
+  needs_new_time: 'publicBookingRequests.status.needsNewTime',
+  confirmed: 'publicBookingRequests.status.confirmed',
+  rejected: 'publicBookingRequests.status.rejected',
+  withdrawn: 'publicBookingRequests.status.withdrawn',
+};
+
+function localeFor(language: string): string {
+  const normalized = String(language || '').trim().toLowerCase();
+  if (normalized.startsWith('uz')) return 'uz';
+  if (normalized === 'en') return 'en';
+  return 'ru';
+}
+
+function formatRequestedSlot(request: PatientBookingRequest, language: string): string {
+  const date = new Date(`${request.appointment_date}T${request.appointment_time.slice(0, 8)}+05:00`);
+  if (Number.isNaN(date.getTime())) {
+    return `${request.appointment_date} · ${request.appointment_time.slice(0, 5)}`;
+  }
+  const locale = String(language || '').startsWith('uz')
+    ? (language === 'uz-Cyrl' ? 'uz-Cyrl-UZ' : 'uz-Latn-UZ')
+    : language === 'en' ? 'en-GB' : language === 'kk' ? 'kk-KZ' : 'ru-RU';
+  const day = new Intl.DateTimeFormat(locale, {
+    timeZone: 'Asia/Tashkent',
+    dateStyle: 'medium',
+  }).format(date);
+  const time = new Intl.DateTimeFormat(locale, {
+    timeZone: 'Asia/Tashkent',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(date);
+  return `${day} · ${time}`;
+}
+
+function createIdempotencyKey(): string {
+  if (typeof globalThis.crypto?.randomUUID === 'function') {
+    return globalThis.crypto.randomUUID();
+  }
+  return `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
+function badgeVariant(status: BookingStatus): 'success' | 'info' | 'warning' | 'secondary' {
+  if (status === 'confirmed') return 'success';
+  if (status === 'pending') return 'info';
+  if (status === 'needs_new_time') return 'warning';
+  return 'secondary';
+}
+
+function isBookingOption(value: unknown): value is BookingOption {
+  if (!value || typeof value !== 'object') return false;
+  const option = value as Partial<BookingOption>;
+  return typeof option.slug === 'string' && option.slug.trim().length > 0
+    && typeof option.name === 'string' && option.name.trim().length > 0;
+}
+
+function isCompatiblePair(value: unknown): value is CompatiblePair {
+  if (!value || typeof value !== 'object') return false;
+  const pair = value as Partial<CompatiblePair>;
+  return typeof pair.service_slug === 'string' && pair.service_slug.length > 0
+    && typeof pair.doctor_slug === 'string' && pair.doctor_slug.length > 0;
+}
+
+/** Telegram booking is a non-reserving request reviewed by the Registrar. */
+function PatientBookingPanel({ authPayload: suppliedAuthPayload }: PatientBookingPanelProps) {
+  const { t: rawT, language } = useTranslation();
+  const t = rawT as unknown as (key: string, options?: Record<string, unknown>) => string;
+  const initData = typeof suppliedAuthPayload?.initData === 'string'
+    ? suppliedAuthPayload.initData
+    : readTelegramMiniAppInitData();
+
+  const [options, setOptions] = useState<BookingOptions | null>(null);
+  const [optionsStatus, setOptionsStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [serviceSlug, setServiceSlug] = useState('');
+  const [doctorSlug, setDoctorSlug] = useState('');
+  const [appointmentDate, setAppointmentDate] = useState(getDefaultAppointmentDate());
+  const [appointmentTime, setAppointmentTime] = useState('');
+  const [availability, setAvailability] = useState<BookingAvailability | null>(null);
+  const [availabilityStatus, setAvailabilityStatus] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
+  const [previewReady, setPreviewReady] = useState(false);
+  const [submitted, setSubmitted] = useState<BookingRequestCreateResponse | null>(null);
+  const [submitError, setSubmitError] = useState('');
+  const [requestItems, setRequestItems] = useState<PatientBookingRequest[]>([]);
+  const [requestListStatus, setRequestListStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [requestItemsContext, setRequestItemsContext] = useState<string | null>(null);
+  const [refreshingRequests, setRefreshingRequests] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submittedContext, setSubmittedContext] = useState<string | null>(null);
+  const idempotencyAttempt = useRef<{ fingerprint: string; key: string } | null>(null);
+  const activeInitDataRef = useRef(initData);
+  activeInitDataRef.current = initData;
+  const locale = localeFor(language || 'ru');
+
+  useEffect(() => {
+    // Do not carry a pending submission or its idempotency key across patients.
+    idempotencyAttempt.current = null;
+    setIsSubmitting(false);
+    setSubmitted(null);
+    setSubmittedContext(null);
+    setSubmitError('');
+    setPreviewReady(false);
+    setRequestItems([]);
+    setRequestItemsContext(null);
+    setRequestListStatus('loading');
+    setRefreshingRequests(false);
+  }, [initData]);
+
+  const loadRequests = useCallback(async (showLoading = false) => {
+    if (!initData) return;
+    const requestInitData = initData;
+    if (showLoading) setRequestListStatus('loading');
+    else setRefreshingRequests(true);
+    try {
+      const response = await telegramMiniAppApi.post(
+        '/telegram/mini-app/booking-requests/list',
+        { initData: requestInitData },
+        { silent: true },
+      );
+      if (activeInitDataRef.current !== requestInitData) return;
+      const data = response.data as BookingRequestListResponse;
+      setRequestItems(Array.isArray(data?.items) ? data.items : []);
+      setRequestItemsContext(requestInitData);
+      setRequestListStatus('ready');
+    } catch {
+      if (activeInitDataRef.current !== requestInitData) return;
+      setRequestItems([]);
+      setRequestItemsContext(requestInitData);
+      setRequestListStatus('error');
+    } finally {
+      if (activeInitDataRef.current === requestInitData) setRefreshingRequests(false);
+    }
+  }, [initData]);
+
   useEffect(() => {
     if (!initData) return;
     let cancelled = false;
-    setDepartmentsUnavailable(false);
-    api
-      .post('/telegram/mini-app/booking/departments', { initData })
+    setOptionsStatus('loading');
+    api.get(`/public-site/booking-options?locale=${encodeURIComponent(locale)}`)
       .then((response) => {
         if (cancelled) return;
-        const rows = (response.data as { departments?: BookingDepartmentOption[] })?.departments;
-        setDepartmentOptions(
-          Array.isArray(rows)
-            ? rows.filter((row) => row && typeof row.key === 'string' && row.key)
-            : [],
-        );
+        const data = response.data as BookingOptions;
+        if (!data || !Number.isInteger(data.settings_version) || typeof data.available !== 'boolean'
+          || ![null, 'confirmed_appointment', 'registrar_request'].includes(data.mode)
+          || !Array.isArray(data.services) || !data.services.every(isBookingOption)
+          || !Array.isArray(data.doctors) || !data.doctors.every(isBookingOption)
+          || !Array.isArray(data.compatible_pairs) || !data.compatible_pairs.every(isCompatiblePair)
+          || !(data.booking_horizon_days === null || Number.isInteger(data.booking_horizon_days))) {
+          throw new Error('booking_options_invalid');
+        }
+        setOptions(data);
+        setServiceSlug((current) => data.services.some((row) => row.slug === current) ? current : '');
+        setDoctorSlug((current) => data.doctors.some((row) => row.slug === current) ? current : '');
+        setOptionsStatus('ready');
       })
       .catch(() => {
         if (cancelled) return;
-        setDepartmentOptions([]);
-        setDepartmentsUnavailable(true);
+        setOptions(null);
+        setOptionsStatus('error');
       });
-    return () => {
-      cancelled = true;
-    };
-  }, [initData]);
+    return () => { cancelled = true; };
+  }, [initData, locale]);
 
   useEffect(() => {
     if (!initData) return;
+    void loadRequests(true);
+  }, [initData, loadRequests]);
+
+  const eligibleDoctorSlugs = useMemo(() => new Set(
+    (options?.compatible_pairs || [])
+      .filter((pair) => pair.service_slug === serviceSlug)
+      .map((pair) => pair.doctor_slug),
+  ), [options?.compatible_pairs, serviceSlug]);
+  const eligibleDoctors = (options?.doctors || []).filter((doctor) => eligibleDoctorSlugs.has(doctor.slug));
+  const selectedService = options?.services.find((service) => service.slug === serviceSlug);
+  const selectedDoctor = eligibleDoctors.find((doctor) => doctor.slug === doctorSlug);
+  const requestModeReady = Boolean(
+    options?.available && options.mode === 'registrar_request' && selectedService && selectedDoctor && eligibleDoctorSlugs.has(doctorSlug),
+  );
+  const visibleSubmitted = submittedContext === initData ? submitted : null;
+  const visibleRequestItems = requestItemsContext === initData ? requestItems : [];
+  const visibleRequestListStatus = requestItemsContext === initData
+    ? requestListStatus
+    : 'loading';
+
+  useEffect(() => {
+    if (!options?.available || options.mode !== 'registrar_request' || !serviceSlug || !doctorSlug || !appointmentDate) {
+      setAvailability(null);
+      setAvailabilityStatus('idle');
+      setAppointmentTime('');
+      return;
+    }
     let cancelled = false;
-    setServicesUnavailable(false);
-    Promise.all([
-      api.get('/services?active=true&limit=1000'),
-      api.post('/telegram/mini-app/booking/services', {
-        initData,
-        section: 'appointments',
-      }),
-    ])
-      .then(([response, allowlistResponse]) => {
+    setAvailability(null);
+    setAppointmentTime('');
+    setAvailabilityStatus('loading');
+    setPreviewReady(false);
+    const query = new URLSearchParams({
+      service_slug: serviceSlug,
+      doctor_slug: doctorSlug,
+      date: appointmentDate,
+    });
+    api.get(`/public-site/availability?${query.toString()}`)
+      .then((response) => {
         if (cancelled) return;
-        const allowedServiceIds = allowlistResponse.data?.service_ids;
-        if (!Array.isArray(allowedServiceIds)) {
-          throw new Error('booking_service_allowlist_invalid');
+        const data = response.data as BookingAvailability;
+        if (!data || !Number.isInteger(data.settings_version) || !Array.isArray(data.slots)) {
+          throw new Error('booking_availability_invalid');
         }
-        const allowedIds = new Set(
-          allowedServiceIds.filter(
-            (id: unknown): id is number => typeof id === 'number' && Number.isInteger(id),
-          ),
-        );
-        const rows = Array.isArray(response.data) ? response.data : [];
-        const nextOptions = rows.filter((row: unknown): row is BookingServiceOption => {
-          if (!row || typeof row !== 'object') return false;
-          const candidate = row as Record<string, unknown>;
-          return typeof candidate.id === 'number'
-            && Number.isInteger(candidate.id)
-            && typeof candidate.name === 'string'
-            && Boolean(candidate.name.trim())
-            && allowedIds.has(candidate.id as number)
-            && (candidate.doctor_id == null || typeof candidate.doctor_id === 'number')
-            && (candidate.department_key == null || typeof candidate.department_key === 'string');
-        });
-        setServiceOptions(nextOptions);
-        setBookingForm((current) => (
-          current.serviceId && !nextOptions.some((service) => (
-            String(service.id) === current.serviceId
-            && serviceMatchesBookingDepartment(service, current.department)
-          ))
-            ? { ...current, serviceId: '' }
-            : current
-        ));
+        const slots = data.slots
+          .map((slot) => String(slot).slice(0, 5))
+          .filter((slot) => /^\d{2}:\d{2}$/.test(slot));
+        setAvailability({ settings_version: data.settings_version, slots });
+        setAvailabilityStatus('ready');
       })
       .catch(() => {
         if (cancelled) return;
-        setServiceOptions([]);
-        setServicesUnavailable(true);
-        setBookingForm((current) => (current.serviceId ? { ...current, serviceId: '' } : current));
+        setAvailability(null);
+        setAvailabilityStatus('error');
       });
-    return () => {
-      cancelled = true;
+    return () => { cancelled = true; };
+  }, [options?.available, options?.mode, serviceSlug, doctorSlug, appointmentDate]);
+
+  const updateForm = (update: () => void) => {
+    update();
+    setPreviewReady(false);
+    setSubmitted(null);
+    setSubmitError('');
+  };
+
+  const handlePreview = () => {
+    if (!requestModeReady || !appointmentTime || !availability?.slots.includes(appointmentTime)) {
+      setSubmitError(t('patient.pat_book_select_available_time'));
+      return;
+    }
+    setSubmitError('');
+    setPreviewReady(true);
+  };
+
+  const handleSubmit = async () => {
+    if (!initData || !requestModeReady || !appointmentTime || !availability?.slots.includes(appointmentTime)) {
+      setSubmitError(t('patient.pat_book_select_available_time'));
+      return;
+    }
+    const body = {
+      service_slug: serviceSlug,
+      doctor_slug: doctorSlug,
+      appointment_date: appointmentDate,
+      appointment_time: appointmentTime,
+      expected_settings_version: availability.settings_version,
     };
-  }, [initData]);
+    const fingerprint = JSON.stringify(body);
+    if (!idempotencyAttempt.current || idempotencyAttempt.current.fingerprint !== fingerprint) {
+      idempotencyAttempt.current = { fingerprint, key: createIdempotencyKey() };
+    }
+    const requestInitData = initData;
+    setSubmitError('');
+    setIsSubmitting(true);
+    try {
+      const response = await telegramMiniAppApi.post(
+        '/telegram/mini-app/booking-requests',
+        { initData: requestInitData, ...body },
+        {
+          silent: true,
+          headers: { 'Idempotency-Key': idempotencyAttempt.current.key },
+        },
+      );
+      if (activeInitDataRef.current !== requestInitData) return;
+      setSubmitted(response.data as BookingRequestCreateResponse);
+      setSubmittedContext(requestInitData);
+      idempotencyAttempt.current = null;
+      setPreviewReady(false);
+      await loadRequests();
+    } catch (error) {
+      if (activeInitDataRef.current !== requestInitData) return;
+      const reason = extractDetailReason(error as HttpApiError) || 'booking_request_failed';
+      setSubmitError(describePatientError('booking', reason) || t('patient.pat_book_submit_error'));
+    } finally {
+      if (activeInitDataRef.current === requestInitData) setIsSubmitting(false);
+    }
+  };
 
   if (!initData) {
     return (
@@ -200,199 +356,176 @@ function PatientBookingPanel() {
     );
   }
 
-  const handleChange = (field: string, value: string) => {
-    setBookingForm((current) => {
-      const next = { ...current, [field]: value };
-      if (field === 'department' && current.serviceId) {
-        const selectedService = serviceOptions.find((service) => String(service.id) === current.serviceId);
-        if (selectedService && !serviceMatchesBookingDepartment(selectedService, value)) {
-          next.serviceId = '';
-        }
-      }
-      return next;
-    });
-    setBookingError('');
-  };
-
-  const buildBookingPayload = () => {
-    const selectedService = serviceOptions.find(
-      (service) => String(service.id) === bookingForm.serviceId,
-    );
-    return {
-      initData,
-      appointmentDate: bookingForm.appointmentDate,
-      appointmentTime: bookingForm.appointmentTime || null,
-      department: bookingForm.department.trim() || null,
-      notes: bookingForm.notes.trim() || null,
-      services: selectedService ? [selectedService.name] : [],
-      serviceIds: selectedService ? [selectedService.id] : [],
-    };
-  };
-
-  const previewBooking = async () => {
-    setBookingStatus('previewing');
-    setBookingError('');
-    setCreatedBooking(null);
-
-    try {
-      const response = await api.post('/telegram/mini-app/appointments/preview', buildBookingPayload());
-      setBookingPreview(response.data as { appointment?: BookingAppointment; preview?: { appointment?: BookingAppointment } });
-      setBookingStatus('preview-ready');
-    } catch (err) {
-      const errObj = err as HttpApiError;
-      const reason = extractDetailReason(errObj) || 'booking_preview_failed';
-      setBookingError(describePatientError('booking', reason));
-      setBookingStatus('error');
-    }
-  };
-
-  const createBooking = async () => {
-    setBookingStatus('creating');
-    setBookingError('');
-
-    try {
-      const response = await api.post('/telegram/mini-app/appointments', buildBookingPayload());
-      setCreatedBooking(response.data as BookingCreatedResponse);
-      setBookingPreview((response.data as BookingCreatedResponse)?.preview || null);
-      setBookingStatus('created');
-    } catch (err) {
-      const errObj = err as HttpApiError;
-      const reason = extractDetailReason(errObj) || 'booking_create_failed';
-      setBookingError(describePatientError('booking', reason));
-      setBookingStatus('error');
-    }
-  };
-
   return (
-    <div className="pp-booking-root">
+    <div className="pp-booking-root" data-testid="telegram-booking-request-panel">
       <div className="pp-card">
         <div className="pp-card-header">
           <div>
             <div className="pp-card-title">{t('patient.pat_book_title')}</div>
             <p className="pp-card-subtitle">{t('patient.pat_book_subtitle')}</p>
           </div>
-          <Badge variant={createdBooking ? 'success' : 'info'}>
-            {createdBooking ? t('patient.pat_book_status_created') : t('patient.pat_book_status_secure')}
+          <Badge variant={visibleSubmitted ? 'success' : 'info'}>
+            {visibleSubmitted ? t(STATUS_KEYS[visibleSubmitted.status]) : t('patient.pat_book_status_secure')}
           </Badge>
         </div>
         <div className="pp-card-body pp-grid-2">
-          <Input
-            type="date"
-            label={t('patient.pat_book_label_date')}
-            value={bookingForm.appointmentDate}
-            disabled={isBusy}
-            // L-M-11 fix: min=today — запрещаем past-dates на клиенте
-            min={getTodayDateInputValue()}
-            required
-            onChange={(event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => handleChange('appointmentDate', event.target.value)}
-          />
-          <Input
-            type="time"
-            label={t('patient.pat_book_label_time')}
-            value={bookingForm.appointmentTime}
-            disabled={isBusy}
-            onChange={(event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => handleChange('appointmentTime', event.target.value)}
-          />
-          <Select
-            label={t('patient.pat_book_label_department')}
-            value={bookingForm.department}
-            disabled={isBusy}
-            placeholder={t('patient.pat_book_placeholder_department')}
-            options={[
-              { value: '', label: t('patient.pat_book_option_no_department') },
-              ...departmentOptions.map((department) => ({
-                value: department.key,
-                label: isUzDisplayLanguage ? (department.name_uz || department.name) : department.name,
-              })),
-            ]}
-            onValueChange={(value) => handleChange('department', String(value))}
-          />
-          <Select
-            label={t('patient.pat_book_label_services')}
-            value={bookingForm.serviceId}
-            disabled={isBusy}
-            placeholder={t('patient.pat_book_placeholder_services')}
-            options={serviceOptions.filter((service) => (
-              serviceMatchesBookingDepartment(service, bookingForm.department)
-            )).map((service) => ({
-              value: String(service.id),
-              label: service.name,
-            }))}
-            onValueChange={(value) => handleChange('serviceId', String(value))}
-          />
-          <div className="pp-grid-span-2">
-            <Textarea
-              label={t('patient.pat_book_label_notes')}
-              value={bookingForm.notes}
-              disabled={isBusy}
-              minRows={3}
-              maxRows={6}
-              maxLength={1000}
-              placeholder={t('patient.pat_book_placeholder_notes')}
-              onChange={(event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => handleChange('notes', event.target.value)}
-            />
-          </div>
-
-          {appointment && (
-            <div className="pp-grid-span-2 pp-booking-summary">
-              <div className="pp-summary-title">{t('patient.pat_book_summary_title')}</div>
-              <div className="pp-summary-grid">
-                <div>{t('patient.pat_book_summary_date', { value: appointment.appointment_date })}</div>
-                <div>{t('patient.pat_book_summary_time', { value: appointment.appointment_time || t('patient.pat_book_summary_time_pending') })}</div>
-                <div>{t('patient.pat_book_summary_department', { value: appointment.department || t('patient.pat_book_summary_department_pending') })}</div>
-                <div>{t('patient.pat_book_summary_payment', { type: appointment.payment_type, currency: appointment.payment_currency })}</div>
-              </div>
-              {Array.isArray(appointment.services) && appointment.services.length > 0 && (
-                <div className="pp-summary-services">{t('patient.pat_book_summary_services', { value: appointment.services.join(', ') })}</div>
-              )}
-            </div>
+          {optionsStatus === 'loading' && (
+            <div className="pp-grid-span-2" role="status">{t('patient.pat_book_options_loading')}</div>
           )}
-
-          {createdBooking && (
-            <div className="pp-grid-span-2 pp-message pp-message--success" role="status">
-              <CheckCircle2 size={16} aria-hidden="true" />
-              {t('patient.pat_book_created', { id: createdBooking.appointment_id })}
-            </div>
-          )}
-          {bookingError && (
+          {optionsStatus === 'error' && (
             <div className="pp-grid-span-2 pp-message pp-message--error" role="alert">
-              <AlertTriangle size={16} aria-hidden="true" />
-              {bookingError}
+              <AlertTriangle size={16} aria-hidden="true" />{t('patient.pat_book_options_error')}
             </div>
           )}
-          {departmentsUnavailable && (
-            <div className="pp-grid-span-2 pp-summary-services" role="note">
-              {t('patient.pat_book_departments_unavailable')}
+          {optionsStatus === 'ready' && (!options?.available || options.mode !== 'registrar_request') && (
+            <div className="pp-grid-span-2 pp-summary-services" role="status">
+              {t('patient.pat_book_mode_unavailable')}
             </div>
           )}
-          {(servicesUnavailable || serviceOptions.length === 0) && (
-            <div className="pp-grid-span-2 pp-summary-services" role="note">
-              {t('no_services')}
-            </div>
+          {optionsStatus === 'ready' && options?.available && options.mode === 'registrar_request' && (
+            <>
+              <Select
+                label={t('patient.pat_book_label_services')}
+                value={serviceSlug}
+                disabled={isSubmitting || options.services.length === 0}
+                placeholder={t('patient.pat_book_placeholder_services')}
+                options={options.services.map((service) => ({ value: service.slug, label: service.name }))}
+                onValueChange={(value) => updateForm(() => {
+                  setServiceSlug(String(value));
+                  setDoctorSlug('');
+                  setAppointmentTime('');
+                  setAvailability(null);
+                })}
+              />
+              <Select
+                label={t('patient.pat_book_label_doctor')}
+                value={doctorSlug}
+                disabled={isSubmitting || !serviceSlug || eligibleDoctors.length === 0}
+                placeholder={t('patient.pat_book_placeholder_doctor')}
+                options={eligibleDoctors.map((doctor) => ({ value: doctor.slug, label: doctor.name }))}
+                onValueChange={(value) => updateForm(() => {
+                  setDoctorSlug(String(value));
+                  setAppointmentTime('');
+                  setAvailability(null);
+                })}
+              />
+              <Input
+                type="date"
+                label={t('patient.pat_book_label_date')}
+                value={appointmentDate}
+                min={getTodayDateInputValue()}
+                required
+                disabled={isSubmitting || !serviceSlug || !doctorSlug}
+                onChange={(event: React.ChangeEvent<HTMLInputElement>) => updateForm(() => setAppointmentDate(event.target.value))}
+              />
+              <Select
+                label={t('patient.pat_book_label_time')}
+                value={appointmentTime}
+                disabled={isSubmitting || availabilityStatus !== 'ready' || (availability?.slots.length || 0) === 0}
+                placeholder={availabilityStatus === 'loading'
+                  ? t('patient.pat_book_availability_loading')
+                  : t('patient.pat_book_placeholder_time')}
+                options={(availability?.slots || []).map((slot) => ({ value: slot, label: slot }))}
+                onValueChange={(value) => updateForm(() => setAppointmentTime(String(value)))}
+              />
+              {availabilityStatus === 'error' && (
+                <div className="pp-grid-span-2 pp-message pp-message--error" role="alert">
+                  <AlertTriangle size={16} aria-hidden="true" />{t('patient.pat_book_availability_error')}
+                </div>
+              )}
+              {availabilityStatus === 'ready' && availability?.slots.length === 0 && (
+                <div className="pp-grid-span-2 pp-summary-services" role="status">
+                  {t('patient.pat_book_no_slots')}
+                </div>
+              )}
+              <div className="pp-grid-span-2 pp-summary-services" role="note">
+                {t('patient.pat_book_time_not_reserved')}
+              </div>
+              {previewReady && selectedService && selectedDoctor && (
+                <div className="pp-grid-span-2 pp-booking-summary" data-testid="booking-request-preview">
+                  <div className="pp-summary-title">{t('patient.pat_book_summary_title')}</div>
+                  <div className="pp-summary-grid">
+                    <div>{t('patient.pat_book_summary_service', { value: selectedService.name })}</div>
+                    <div>{t('patient.pat_book_summary_doctor', { value: selectedDoctor.name })}</div>
+                    <div>{t('patient.pat_book_summary_date', { value: appointmentDate })}</div>
+                    <div>{t('patient.pat_book_summary_time', { value: appointmentTime })}</div>
+                  </div>
+                </div>
+              )}
+              {visibleSubmitted && (
+                <div className="pp-grid-span-2 pp-message pp-message--success" role="status">
+                  <CheckCircle2 size={16} aria-hidden="true" />{t('patient.pat_book_created')}
+                </div>
+              )}
+              {submitError && (
+                <div className="pp-grid-span-2 pp-message pp-message--error" role="alert">
+                  <AlertTriangle size={16} aria-hidden="true" />{submitError}
+                </div>
+              )}
+              <div className="pp-grid-span-2 pp-actions-row">
+                {!previewReady ? (
+                  <Button
+                    variant="outline"
+                    size="small"
+                    disabled={isSubmitting || !serviceSlug || !doctorSlug || !appointmentTime || availabilityStatus !== 'ready' || Boolean(visibleSubmitted)}
+                    onClick={handlePreview}
+                  >
+                    <Calendar size={16} aria-hidden="true" />{t('patient.pat_book_preview_button')}
+                  </Button>
+                ) : (
+                  <Button
+                    variant="primary"
+                    size="small"
+                    disabled={isSubmitting || Boolean(visibleSubmitted)}
+                    onClick={() => { void handleSubmit(); }}
+                  >
+                    {t('patient.pat_book_book_button')}
+                  </Button>
+                )}
+              </div>
+            </>
           )}
+        </div>
+      </div>
 
-          <div className="pp-grid-span-2 pp-actions-row">
-            <Button
-              variant="outline"
-              size="small"
-              disabled={isBusy || !bookingForm.appointmentDate || !bookingForm.serviceId}
-              loading={bookingStatus === 'previewing'}
-              onClick={previewBooking}
-            >
-              <FileText size={16} aria-hidden="true" />
-              {t('patient.pat_book_preview_button')}
-            </Button>
-            <Button
-              variant="primary"
-              size="small"
-              disabled={isBusy || !bookingForm.appointmentDate || !bookingForm.serviceId}
-              loading={bookingStatus === 'creating'}
-              onClick={createBooking}
-            >
-              <Calendar size={16} aria-hidden="true" />
-              {t('patient.pat_book_book_button')}
-            </Button>
-          </div>
+      <div className="pp-card" data-testid="telegram-booking-request-list">
+        <div className="pp-card-header">
+          <div className="pp-card-title">{t('patient.pat_book_requests_title')}</div>
+          <Button
+            variant="outline"
+            size="small"
+            disabled={isSubmitting || refreshingRequests || visibleRequestListStatus === 'loading'}
+            onClick={() => { void loadRequests(); }}
+          >
+            <RotateCw size={16} aria-hidden="true" />{t('patient.pat_book_refresh_requests')}
+          </Button>
+        </div>
+        <div className="pp-card-body">
+          {visibleRequestListStatus === 'loading' && <div role="status">{t('patient.pat_book_requests_loading')}</div>}
+          {visibleRequestListStatus === 'error' && (
+            <div className="pp-message pp-message--error" role="alert">
+              <AlertTriangle size={16} aria-hidden="true" />{t('patient.pat_book_requests_error')}
+            </div>
+          )}
+          {visibleRequestListStatus === 'ready' && visibleRequestItems.length === 0 && (
+            <div className="pp-summary-services" role="status">{t('patient.pat_book_requests_empty')}</div>
+          )}
+          {visibleRequestListStatus === 'ready' && visibleRequestItems.length > 0 && (
+            <div className="pp-grid-2">
+              {visibleRequestItems.map((item, index) => (
+                <article className="pp-booking-summary" key={`${item.created_at}-${index}`}>
+                  <div className="pp-card-header">
+                    <strong>{item.service_name_uz && String(language).startsWith('uz') ? item.service_name_uz : item.service_name_ru || item.service_name_uz}</strong>
+                    <Badge variant={badgeVariant(item.status)}>{t(STATUS_KEYS[item.status])}</Badge>
+                  </div>
+                  <div className="pp-summary-grid">
+                    {item.doctor_display_name && <div>{t('patient.pat_book_summary_doctor', { value: item.doctor_display_name })}</div>}
+                    <div>{formatRequestedSlot(item, language || 'ru')}</div>
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
         </div>
       </div>
     </div>
