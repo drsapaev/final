@@ -115,6 +115,12 @@ jobs:
           # python -m alembic -c alembic.ini upgrade head with cwd = sandbox
           cp alembic.ini mutants/alembic.ini
           cp -r scripts mutants/scripts
+          # The all-free provisioning test resolves the repository root as backend/
+          # inside mutants/. Mirror only the root scripts it reads in that layout.
+          for filename in provision_all_free_backend_role.py provision_all_free_backend_role.ps1; do
+            test ! -e "scripts/$filename" && test ! -L "scripts/$filename" || exit 1
+            cp "../scripts/$filename" "scripts/$filename"
+          done
           cp -r ../ops ops
           # REPO_ROOT/BACKEND_ROOT-style readers (test_queue_resource_contract,
           # test_lab_resource_internal_role, ...) resolve parents[3] from the
