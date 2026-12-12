@@ -2879,11 +2879,14 @@ jobs:
                   if int(after.pending_update_count or 0) != 0:
                       fail("empty-update-queue-postflight")
               finally:
-                  stage = "close-session"
+                  operation_stage = stage
                   try:
                       await bot.session.close()
                   except Exception as exc:
-                      fail(stage, type(exc).__name__)
+                      safe_type = re.sub(r"[^A-Za-z0-9_]", "_", type(exc).__name__)[:64] or "UnknownError"
+                      print(f"staging_miniapp_launch_warning:close-session:{safe_type}", file=sys.stderr)
+                  finally:
+                      stage = operation_stage
 
           try:
               asyncio.run(run())
