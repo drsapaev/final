@@ -14,9 +14,10 @@ Staff bot token contract (unchanged precedence, decrypt-if-encrypted):
 ``STAFF_BOT_TOKEN_ENV_KEYS`` environment variables first, then
 ``STAFF_BOT_TOKEN_SETTING_KEYS`` clinic settings.
 
-The two-bot split (P1-18) is intentionally preserved: the patient bot
-(``services/telegram/bot.py``) and the notifications sender read the env
-token directly by contract; this module owns every DB-backed token access.
+The two-bot split (P1-18) is intentionally preserved: the staff bot and
+the patient Mini App ingress are separate identities. The aiogram patient
+bot bootstraps from the env token but re-syncs its credential from this
+store on webhook/send paths; this module owns every DB-backed token access.
 
 Crypto contract
 ---------------
