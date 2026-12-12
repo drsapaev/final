@@ -2,6 +2,8 @@
 Lab Results Auto-Notification Service
 Сервис автоматических уведомлений о готовности анализов
 """
+
+import asyncio
 import logging
 import math
 from datetime import UTC, datetime, timedelta
@@ -12,6 +14,7 @@ from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.roles import DOCTOR_FAMILY_GATE_ROLES
+from app.db.session import SessionLocal
 from app.models.clinic import Doctor
 from app.models.lab import (
     FINAL_INSTANCE_STATUSES,
@@ -70,6 +73,7 @@ class LabNotificationService:
         "platelets": {"low": 50, "high": 1000, "unit": "10^9/L"},
         "inr": {"low": 0.5, "high": 5.0, "unit": ""},
     }
+    CRITICAL_TEST_CODE_ALIASES = {"hgb": "hemoglobin"}
 
     def __init__(self, db: Session):
         self.db = db
@@ -84,7 +88,9 @@ class LabNotificationService:
         source: LabReportInstance | None = None,
     ) -> bool:
         snapshots = (
-            self.db.query(NotificationEvent.payload_snapshot, NotificationEvent.created_at)
+            self.db.query(
+                NotificationEvent.payload_snapshot, NotificationEvent.created_at
+            )
             .select_from(NotificationEvent)
             .join(
                 NotificationDelivery,
@@ -149,7 +155,9 @@ class LabNotificationService:
         try:
             # Existing inbox/SMS history records are the durable dedup markers;
             # this scheduler can safely revisit completed orders after retries.
-            ready_orders = self.db.query(LabOrder).filter(LabOrder.status == "completed").all()
+            ready_orders = (
+                self.db.query(LabOrder).filter(LabOrder.status == "completed").all()
+            )
 
             notifications_sent = 0
             errors = []
@@ -243,11 +251,14 @@ class LabNotificationService:
                     )
 
         # SMS если есть телефон
-        sms_opted_in = patient.phone and notification_sender_service._patient_channel_opted_in(
-            db=self.db,
-            patient_id=patient.id,
-            channel="sms",
-            event_type="lab_results",
+        sms_opted_in = (
+            patient.phone
+            and notification_sender_service._patient_channel_opted_in(
+                db=self.db,
+                patient_id=patient.id,
+                channel="sms",
+                event_type="lab_results",
+            )
         )
         sms_already_delivered = bool(
             patient.phone
@@ -257,7 +268,9 @@ class LabNotificationService:
             )
         )
         if sms_opted_in:
-            _short_message = f"Ваши анализы готовы! Заказ #{order.id}. Просмотр в личном кабинете."
+            _short_message = (
+                f"Ваши анализы готовы! Заказ #{order.id}. Просмотр в личном кабинете."
+            )
             if sms_already_delivered:
                 logger.debug(
                     "Lab result SMS delivery already exists for order %s",
@@ -318,7 +331,9 @@ class LabNotificationService:
             )
         return newly_delivered
 
-    async def check_critical_values(self) -> dict[str, Any]:
+    async def check_critical_values(
+        self, *, report_instance_id: int | None = None
+    ) -> dict[str, Any]:
         """
         Проверяет результаты на критические значения и уведомляет врачей
 
@@ -326,13 +341,11 @@ class LabNotificationService:
             Список критических результатов
         """
         try:
-            # Находим результаты за последние 24 часа
-            yesterday = datetime.now(UTC) - timedelta(hours=24)
-
-            recent_results = (
+            query = (
                 self.db.query(LabResult, LabReportInstance, LabReportValue)
                 .outerjoin(
-                    LabReportInstance, LabReportInstance.id == LabResult.source_instance_id,
+                    LabReportInstance,
+                    LabReportInstance.id == LabResult.source_instance_id,
                 )
                 .outerjoin(
                     LabReportValue,
@@ -341,28 +354,42 @@ class LabNotificationService:
                         LabReportValue.field_key == LabResult.test_code,
                     ),
                 )
-                .filter(
-                    LabResult.value.is_not(None),
-                    or_(
-                        and_(
-                            LabResult.source_instance_id.is_(None),
-                            LabResult.source_root_instance_id.is_(None),
-                            LabResult.created_at >= yesterday,
-                        ),
-                        and_(
-                            LabReportInstance.managed_release.is_(False),
-                            LabReportInstance.status.in_(FINAL_INSTANCE_STATUSES),
-                            LabReportInstance.finalized_at >= yesterday,
-                            # A released report with a durable communication
-                            # is delivered by that task, not this legacy scan.
-                            ~select(LabCriticalCommunication.id).where(
-                                LabCriticalCommunication.report_instance_id == LabReportInstance.id,
-                            ).exists(),
-                        ),
+            )
+            legacy_report_scope = and_(
+                LabReportInstance.managed_release.is_(False),
+                LabReportInstance.status.in_(FINAL_INSTANCE_STATUSES),
+                # A durable critical communication owns managed release delivery.
+                ~select(LabCriticalCommunication.id)
+                .where(
+                    LabCriticalCommunication.report_instance_id == LabReportInstance.id,
+                )
+                .exists(),
+            )
+            if report_instance_id is None:
+                # Periodic scans stay bounded. Source reports use finalized_at
+                # because a correction can preserve an older projection row.
+                yesterday = datetime.now(UTC) - timedelta(hours=24)
+                scan_scope = or_(
+                    and_(
+                        LabResult.source_instance_id.is_(None),
+                        LabResult.source_root_instance_id.is_(None),
+                        LabResult.created_at >= yesterday,
+                    ),
+                    and_(
+                        legacy_report_scope, LabReportInstance.finalized_at >= yesterday
                     ),
                 )
-                .all()
-            )
+            else:
+                # The immediate post-commit scan is scoped to this release and
+                # must still see projections whose created_at predates a revision.
+                scan_scope = and_(
+                    LabResult.source_instance_id == report_instance_id,
+                    legacy_report_scope,
+                )
+            recent_results = query.filter(
+                LabResult.value.is_not(None),
+                scan_scope,
+            ).all()
 
             critical_found = []
 
@@ -371,21 +398,34 @@ class LabNotificationService:
                 if not measurements:
                     continue
                 order = self.db.get(LabOrder, result.order_id)
-                if source is not None and not self._source_context_matches(result, source, order):
+                if source is not None and not self._source_context_matches(
+                    result, source, order
+                ):
                     continue
                 for value, thresholds, direction in measurements:
-                    critical_found.append({
-                        "result_id": result.id,
-                        "patient_id": source.patient_id if source else (order.patient_id if order else None),
-                        "test_name": result.test_name,
-                        "value": value,
-                        "unit": thresholds["unit"],
-                        "is_low": direction == "low",
-                        "is_high": direction == "high",
-                    })
-                    await self._notify_doctor_critical_value(
-                        result, value, thresholds, source=source,
+                    critical_found.append(
+                        {
+                            "result_id": result.id,
+                            "patient_id": (
+                                source.patient_id
+                                if source
+                                else (order.patient_id if order else None)
+                            ),
+                            "test_name": result.test_name,
+                            "value": value,
+                            "unit": thresholds["unit"],
+                            "is_low": direction == "low",
+                            "is_high": direction == "high",
+                        }
                     )
+                    await self._notify_doctor_critical_value(
+                        result,
+                        value,
+                        thresholds,
+                        source=source,
+                    )
+                    # Release projection locks before moving to another sample.
+                    self.db.commit()
 
             self.db.commit()
 
@@ -407,7 +447,10 @@ class LabNotificationService:
         report_value: LabReportValue | None,
     ) -> list[tuple[float | str | None, dict[str, Any], str | None]]:
         if source is None:
-            if result.source_instance_id is not None or result.source_root_instance_id is not None:
+            if (
+                result.source_instance_id is not None
+                or result.source_root_instance_id is not None
+            ):
                 return []
             return self._historical_measurements(result)
         if (
@@ -449,10 +492,16 @@ class LabNotificationService:
         ):
             value = float(report_value.value_numeric)
         elif kind == "coded_qualitative" and payload.get("qualitative_code") in (
-            "positive", "negative", "indeterminate",
+            "positive",
+            "negative",
+            "indeterminate",
         ):
             value = payload["qualitative_code"]
-        elif kind == "text" and report_value.value_numeric is None and report_value.value_text:
+        elif (
+            kind == "text"
+            and report_value.value_numeric is None
+            and report_value.value_text
+        ):
             # Route the doctor to the report without copying free text to the inbox.
             value = None
         else:
@@ -494,7 +543,8 @@ class LabNotificationService:
         )
 
     def _historical_measurements(
-        self, result: LabResult,
+        self,
+        result: LabResult,
     ) -> list[tuple[float, dict[str, Any], str]]:
         if result.unit is None:
             return []
@@ -505,10 +555,14 @@ class LabNotificationService:
         if not math.isfinite(value):
             return []
         test_name = (result.test_name or "").lower()
+        test_code = (result.test_code or "").strip().lower()
+        test_code = self.CRITICAL_TEST_CODE_ALIASES.get(test_code, test_code)
         unit = (result.unit or "").strip()
         measurements = []
         for marker, thresholds in self.CRITICAL_VALUES.items():
-            if marker not in test_name or unit != thresholds["unit"]:
+            if (marker not in test_name and marker != test_code) or unit != thresholds[
+                "unit"
+            ]:
                 continue
             if value < thresholds["low"]:
                 measurements.append((value, thresholds, "low"))
@@ -517,7 +571,10 @@ class LabNotificationService:
         return measurements
 
     def _source_context_matches(
-        self, result: LabResult, source: LabReportInstance, order: LabOrder | None,
+        self,
+        result: LabResult,
+        source: LabReportInstance,
+        order: LabOrder | None,
     ) -> bool:
         if order is None or (
             order.patient_id is not None and order.patient_id != source.patient_id
@@ -542,18 +599,51 @@ class LabNotificationService:
             return False
         return root_id == result.source_root_instance_id
 
-    def _lock_projected_release(self, result: LabResult, source: LabReportInstance) -> bool:
+    def _lock_current_critical_sample(
+        self,
+        *,
+        result_id: int,
+        value: str | None,
+        report_instance_id: int | None,
+    ) -> bool:
+        """Serialize critical notification delivery with projection updates."""
+        if self.db.get_bind().dialect.name != "postgresql":
+            return True
+        return (
+            self.db.query(LabResult.id)
+            .filter(
+                LabResult.id == result_id,
+                LabResult.value == value,
+                LabResult.source_instance_id == report_instance_id,
+            )
+            .with_for_update(of=LabResult)
+            .first()
+            is not None
+        )
+
+    def _lock_projected_release(
+        self, result: LabResult, source: LabReportInstance
+    ) -> bool:
         # A correction can replace the projection after the scan. Serialize
         # delivery with its projection update and reject a stale scan.
-        return self.db.query(LabResult.id).filter(
-            LabResult.id == result.id,
-            LabResult.source_instance_id == source.id,
-            LabResult.value == result.value,
-            LabResult.unit == result.unit,
-        ).with_for_update(of=LabResult).first() is not None
+        return (
+            self.db.query(LabResult.id)
+            .filter(
+                LabResult.id == result.id,
+                LabResult.source_instance_id == source.id,
+                LabResult.value == result.value,
+                LabResult.unit == result.unit,
+            )
+            .with_for_update(of=LabResult)
+            .first()
+            is not None
+        )
 
     def _lock_linked_recipient_id(
-        self, result: LabResult, source: LabReportInstance, visit_id: int,
+        self,
+        result: LabResult,
+        source: LabReportInstance,
+        visit_id: int,
     ) -> int | None:
         from app.services.lab_critical_communication import _active_visit_doctor_query
 
@@ -562,9 +652,13 @@ class LabNotificationService:
         if not self._lock_projected_release(result, source):
             return None
         query = _active_visit_doctor_query(
-            visit_id, source.patient_id, eligible_roles=DOCTOR_FAMILY_GATE_ROLES,
+            visit_id,
+            source.patient_id,
+            eligible_roles=DOCTOR_FAMILY_GATE_ROLES,
         )
-        return self.db.scalar(query.with_for_update(read=True, of=(Visit, Doctor, User)))
+        return self.db.scalar(
+            query.with_for_update(read=True, of=(Visit, Doctor, User))
+        )
 
     async def _notify_doctor_critical_value(
         self,
@@ -575,6 +669,16 @@ class LabNotificationService:
         source: LabReportInstance | None = None,
     ):
         """Уведомляет врача о критическом значении"""
+        result_id = result.id
+        projected_value = result.value
+        source_id = result.source_instance_id
+        if not self._lock_current_critical_sample(
+            result_id=result_id,
+            value=projected_value,
+            report_instance_id=source_id,
+        ):
+            return
+
         order = self.db.query(LabOrder).filter(LabOrder.id == result.order_id).first()
         if not order:
             return
@@ -593,7 +697,9 @@ class LabNotificationService:
             if not doctor or not doctor.user_id:
                 return
             recipient_id = doctor.user_id
-        doctor_user = self.db.get(User, recipient_id, populate_existing=source is not None)
+        doctor_user = self.db.get(
+            User, recipient_id, populate_existing=source is not None
+        )
         if not doctor_user:
             logger.warning(
                 "Critical value alert skipped: doctor account missing for result %s",
@@ -614,11 +720,13 @@ class LabNotificationService:
             "is_critical": True,
         }
         if source is not None:
-            metadata.update({
-                "report_instance_id": source.id,
-                "analyte_code": thresholds.get("analyte_code"),
-                "unit_code": thresholds.get("unit_code"),
-            })
+            metadata.update(
+                {
+                    "report_instance_id": source.id,
+                    "analyte_code": thresholds.get("analyte_code"),
+                    "unit_code": thresholds.get("unit_code"),
+                }
+            )
             if value is not None:
                 metadata["value_display"] = result.value
         if value is None:
@@ -640,13 +748,15 @@ class LabNotificationService:
                 result.id,
             )
         else:
-            canonical_recorded = await notification_sender_service.send_lab_event_notification(
-                db=self.db,
-                recipient=doctor_user,
-                event_type="lab_critical_result",
-                title="Критический результат анализа",
-                message=result_message,
-                metadata=metadata,
+            canonical_recorded = (
+                await notification_sender_service.send_lab_event_notification(
+                    db=self.db,
+                    recipient=doctor_user,
+                    event_type="lab_critical_result",
+                    title="Критический результат анализа",
+                    message=result_message,
+                    metadata=metadata,
+                )
             )
             newly_recorded = canonical_recorded
         if not canonical_recorded:
@@ -662,7 +772,21 @@ class LabNotificationService:
 
         # The inbox sender commits. The companion event needs fresh release
         # and ownership locks, and the exact same recipient account.
-        if source is not None and self._lock_linked_recipient_id(result, source, visit_id) != recipient_id:
+        if not self._lock_current_critical_sample(
+            result_id=result_id,
+            value=projected_value,
+            report_instance_id=source_id,
+        ):
+            return
+        if (
+            source is not None
+            and self._lock_linked_recipient_id(
+                result,
+                source,
+                visit_id,
+            )
+            != recipient_id
+        ):
             return
         finding_recorded = self._lab_inbox_delivery_exists(
             event_type="lab_critical_finding",
@@ -718,6 +842,19 @@ class LabNotificationService:
             "(LabOrder.follow_up_date does not exist)"
         )
         return {"skipped": "LabOrder.follow_up_date column does not exist"}
+
+
+def run_legacy_report_critical_scan(report_instance_id: int) -> None:
+    """Run one post-commit legacy scan in an independent database session."""
+    try:
+        with SessionLocal() as db:
+            asyncio.run(
+                LabNotificationService(db).check_critical_values(
+                    report_instance_id=report_instance_id,
+                )
+            )
+    except Exception as exc:
+        logger.warning("Immediate lab critical scan failed: %s", type(exc).__name__)
 
 
 async def run_lab_notifications(db: Session) -> dict[str, Any]:

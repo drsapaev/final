@@ -2,6 +2,7 @@
 
 Split from lab_reporting_service.py.
 """
+
 from __future__ import annotations
 
 from app.services.lab_reporting._base import *  # noqa: F401, F403
@@ -12,13 +13,18 @@ class FinalizeMixin(LabReportingServiceMixinBase):
     """Finalize methods for LabReportingService."""
 
     def finalize(
-        self, instance_id: int, *, actor_user_id: int | None = None,
+        self,
+        instance_id: int,
+        *,
+        actor_user_id: int | None = None,
         expected_updated_at: str | None = None,
     ) -> LabReportInstance:
         logger.info("[LAB] finalize instance_id=%s", instance_id)
         # Draft writers, review and release serialize on the parent row first.
         instance = self._get_locked_instance(instance_id)
-        actor = self._workflow_actor(actor_user_id) if actor_user_id is not None else None
+        actor = (
+            self._workflow_actor(actor_user_id) if actor_user_id is not None else None
+        )
         if actor_user_id is not None:
             # Every user-facing release must have an exact clinic-approved
             # configuration pinned at report creation/revision. Check the
@@ -57,10 +63,15 @@ class FinalizeMixin(LabReportingServiceMixinBase):
             self._require_assigned_clinical_reviewer(instance, actor)
             expected_version = self._workflow_expected_version(expected_updated_at)
             if self._workflow_request_replayed(
-                instance, kind="finalized", actor=actor, expected_version=expected_version,
+                instance,
+                kind="finalized",
+                actor=actor,
+                expected_version=expected_version,
             ):
                 return instance
-            evidence = self._assert_reviewed_release(instance, actor, expected_updated_at)
+            evidence = self._assert_reviewed_release(
+                instance, actor, expected_updated_at
+            )
         else:
             if (
                 instance.status == "FINALIZED"
@@ -68,12 +79,17 @@ class FinalizeMixin(LabReportingServiceMixinBase):
                 and expected_updated_at is not None
             ):
                 try:
-                    expected_version = self._workflow_expected_version(expected_updated_at)
+                    expected_version = self._workflow_expected_version(
+                        expected_updated_at
+                    )
                 except (LabReportingDomainError, OverflowError):
                     # Released legacy reports retain their immutability error.
                     pass
                 if expected_version is not None and self._workflow_request_replayed(
-                    instance, kind="finalized", actor=actor, expected_version=expected_version,
+                    instance,
+                    kind="finalized",
+                    actor=actor,
+                    expected_version=expected_version,
                 ):
                     return instance
             self._assert_instance_editable(instance)
@@ -81,8 +97,12 @@ class FinalizeMixin(LabReportingServiceMixinBase):
             if actor is not None and expected_updated_at is not None:
                 expected_version = self._normalized_version(instance.updated_at)
             if not self._has_published_template(instance):
-                raise LabReportingDomainError(409, "Release requires a published template version")
-            values, context = self._refresh_result_evaluation(instance, validate_existing=True)
+                raise LabReportingDomainError(
+                    409, "Release requires a published template version"
+                )
+            values, context = self._refresh_result_evaluation(
+                instance, validate_existing=True
+            )
             self._assert_required_results(instance, values, context)
 
         # Persist legacy evaluation before switching the report to its
@@ -95,10 +115,15 @@ class FinalizeMixin(LabReportingServiceMixinBase):
         self._advance_instance_version(instance)
         if actor is not None:
             self._append_workflow_event(
-                instance, kind="finalized", actor=actor,
-                expected_version=expected_version, evidence=evidence,
+                instance,
+                kind="finalized",
+                actor=actor,
+                expected_version=expected_version,
+                evidence=evidence,
             )
-        self._sync_legacy_lab_results(instance, self._field_map(instance.template_version))
+        self._sync_legacy_lab_results(
+            instance, self._field_map(instance.template_version)
+        )
         from app.services.lab_critical_communication import record_released_report
 
         record_released_report(self.db, instance, actor_user_id=actor_user_id)
@@ -107,21 +132,17 @@ class FinalizeMixin(LabReportingServiceMixinBase):
         try:
             self._emit_lab_results_ready_notification(instance)
         except Exception as notify_err:
-            logger.warning("[LAB] results-ready notification failed: %s", type(notify_err).__name__)
-
-        if not instance.managed_release:
-            try:
-                from app.services.lab_notification_service import LabNotificationService
-
-                lab_notif_svc = LabNotificationService(self.db)
-                asyncio.get_event_loop().create_task(lab_notif_svc.check_critical_values())
-            except Exception as critical_err:
-                logger.warning("[LAB] critical value check failed: %s", type(critical_err).__name__)
+            logger.warning(
+                "[LAB] results-ready notification failed: %s", type(notify_err).__name__
+            )
 
         return self.get_instance(instance.id)
 
     def _assert_required_results(
-        self, instance: LabReportInstance, values: dict[str, Any], context: dict[str, Any],
+        self,
+        instance: LabReportInstance,
+        values: dict[str, Any],
+        context: dict[str, Any],
     ) -> None:
         incoming = {value.field_key: value for value in instance.values}
         missing = []
@@ -132,23 +153,33 @@ class FinalizeMixin(LabReportingServiceMixinBase):
             field_context = {**context, "method_code": payload.get("method_code")}
             if not self._is_visible(field.visibility_rule, field_context):
                 continue
-            absent_with_reason = payload.get("kind") == "absent" and bool(payload.get("absence_reason"))
+            absent_with_reason = payload.get("kind") == "absent" and bool(
+                payload.get("absence_reason")
+            )
             complete = values.get(key) not in (None, "") or absent_with_reason
             has_result = has_result or complete
             if field.required and not complete:
                 missing.append(key)
         if missing:
-            raise LabReportingDomainError(400, f"Required results missing: {', '.join(missing)}")
+            raise LabReportingDomainError(
+                400, f"Required results missing: {', '.join(missing)}"
+            )
         if not has_result and not self._is_legacy_clearing_revision(instance):
-            raise LabReportingDomainError(400, "A report needs at least one result or absence reason")
+            raise LabReportingDomainError(
+                400, "A report needs at least one result or absence reason"
+            )
 
     def _is_legacy_clearing_revision(self, instance: LabReportInstance) -> bool:
         # The established lineage API can clear the last projected value.
         # Managed corrections need an explicit absence reason instead.
         source = instance.supersedes_instance if not instance.managed_release else None
-        return bool(source and any(
-            self._extract_effective_value(value) not in (None, "") for value in source.values
-        ))
+        return bool(
+            source
+            and any(
+                self._extract_effective_value(value) not in (None, "")
+                for value in source.values
+            )
+        )
 
     def _assert_reviewed_release(self, instance, actor, expected_updated_at):
         self._require_assigned_clinical_reviewer(instance, actor)
@@ -156,10 +187,16 @@ class FinalizeMixin(LabReportingServiceMixinBase):
             raise LabReportingDomainError(409, "Release requires a reviewed report")
         self._assert_not_concurrently_modified(instance, expected_updated_at)
         if not self._reviewer_has_separation(instance.id, actor):
-            raise LabReportingDomainError(403, "Report requires an authorized releasing employee")
+            raise LabReportingDomainError(
+                403, "Report requires an authorized releasing employee"
+            )
         review = self._latest_workflow_event(instance.id, "reviewed")
-        if not review or self._normalized_version(review.report_version) != self._normalized_version(instance.updated_at):
-            raise LabReportingDomainError(409, "Current report version has not been reviewed")
+        if not review or self._normalized_version(
+            review.report_version
+        ) != self._normalized_version(instance.updated_at):
+            raise LabReportingDomainError(
+                409, "Current report version has not been reviewed"
+            )
         evidence = self._assert_managed_prerequisites(instance)
         if review.evidence != evidence:
             raise LabReportingDomainError(409, "Specimen or QC changed after review")
@@ -178,7 +215,6 @@ class FinalizeMixin(LabReportingServiceMixinBase):
     # ============================================================
     # === LEGACY SYNC ===
     # ============================================================
-
 
     def _resolve_chain_root(self, instance: LabReportInstance) -> tuple[int, set[int]]:
         """Walk the supersedes_instance_id chain up to the root blank.
@@ -308,11 +344,13 @@ class FinalizeMixin(LabReportingServiceMixinBase):
 
             evaluation = value.evaluation_snapshot
             result_value = (
-                "" if evaluation and evaluation.get("visible") is False
+                ""
+                if evaluation and evaluation.get("visible") is False
                 else self._format_result_display(value)
             )
             unit = (
-                evaluation.get("unit") if evaluation is not None
+                evaluation.get("unit")
+                if evaluation is not None
                 else self._resolve_field_unit(field_def)
             )
 
@@ -328,8 +366,7 @@ class FinalizeMixin(LabReportingServiceMixinBase):
                 # актуального значения; никогда не проецированный пустой
                 # показатель строку не создаёт.
                 if row is not None and (
-                    row.value is not None
-                    or row.source_instance_id != instance.id
+                    row.value is not None or row.source_instance_id != instance.id
                 ):
                     row.value = None
                     row.abnormal = False
@@ -377,7 +414,6 @@ class FinalizeMixin(LabReportingServiceMixinBase):
     # ============================================================
     # === REVISION & ANALYTICS ===
     # ============================================================
-
 
     def _emit_lab_new_study_notification(
         self,
@@ -438,7 +474,6 @@ class FinalizeMixin(LabReportingServiceMixinBase):
                     },
                 )
 
-
     def _emit_lab_results_ready_notification(self, instance: LabReportInstance) -> None:
         """
         P0 fix: emit notifications when lab results are finalized.
@@ -451,8 +486,8 @@ class FinalizeMixin(LabReportingServiceMixinBase):
 
         This replaces the old lab_notification_service.py cron
         approach with inline emission from finalize().
-        lab_notification_service.py is now wired up for critical values
-        checking (check_critical_values) — see the finalize() method.
+        The HTTP release endpoint separately schedules the critical scan
+        after finalization commits.
         """
         patient_id = instance.patient_id
         visit_id = instance.visit_id
@@ -462,7 +497,8 @@ class FinalizeMixin(LabReportingServiceMixinBase):
 
         # Count flagged findings for the notification message.
         flagged_count = sum(
-            1 for v in instance.values
+            1
+            for v in instance.values
             if v.resolved_flag_severity and v.resolved_flag_severity > 0
         )
 
@@ -472,7 +508,9 @@ class FinalizeMixin(LabReportingServiceMixinBase):
         # via visit.doctor_id. Ordering doctor was NEVER notified on finalize.
         order = None
         if instance.order_id:
-            order = self.db.query(LabOrder).filter(LabOrder.id == instance.order_id).first()
+            order = (
+                self.db.query(LabOrder).filter(LabOrder.id == instance.order_id).first()
+            )
 
         doctor_id = None
         if order and order.visit_id:
@@ -502,7 +540,11 @@ class FinalizeMixin(LabReportingServiceMixinBase):
                             message=(
                                 f"Результаты анализов{' («' + template_name + '»)' if template_name else ''} "
                                 f"для пациента #{patient_id} готовы."
-                                + (f" Отклонений: {flagged_count}." if flagged_count > 0 else "")
+                                + (
+                                    f" Отклонений: {flagged_count}."
+                                    if flagged_count > 0
+                                    else ""
+                                )
                             ),
                             metadata={
                                 "instance_id": instance.id,
@@ -518,9 +560,13 @@ class FinalizeMixin(LabReportingServiceMixinBase):
                         doctor_user.id,
                     )
                 except RuntimeError:
-                    logger.warning("[LAB] results-ready doctor notification skipped (event loop active)")
+                    logger.warning(
+                        "[LAB] results-ready doctor notification skipped (event loop active)"
+                    )
                 except Exception as exc:
-                    logger.error("[LAB] results-ready doctor notification error: %s", exc)
+                    logger.error(
+                        "[LAB] results-ready doctor notification error: %s", exc
+                    )
 
         # 2. Notify the patient via Telegram.
         # The telegram webhook's _send_clinic_lab_results function handles
@@ -531,5 +577,3 @@ class FinalizeMixin(LabReportingServiceMixinBase):
         # telegram bot API from this sync context, which is deferred to
         # a background task queue in a future iteration.
         logger.info("Lab results finalized", extra={"has_patient": True})
-
-
