@@ -71,15 +71,32 @@ the other security headers. Test a real SDK request instead of injecting
 `window.Telegram` when validating these headers.
 
 Before release, complete `STAGING_VALIDATION.md` and record each result.
-With synthetic patient data, check two Telegram launches/devices: current
-marker, refresh, revoke-one, revoke-others preserving the caller, and logout.
-After logging out A, relaunch the Mini App on A and leave that fresh third
-session open. The protected native workflow waits for this sequence, then
-changes the Telegram link only in its disposable synthetic database. Reload
-the old third-session tab and confirm access is denied and no patient data is
-shown. The workflow records only a boolean database result; record the visual
-Telegram WebView result separately, without patient, session, chat, or token
-identifiers. Check unknown-user onboarding and scoped entry links separately.
+With synthetic patient data, check two Telegram launches/devices. Confirm the
+current-device marker on A and B; on A, refresh after 15 minutes, revoke B,
+and verify B can no longer view patient data. Reopen the Mini App on B as C.
+From A, use “Завершить остальные сеансы”; confirm A stays active and C is
+denied. Log out A, reopen the Mini App there as D, then reload D after the
+workflow changes the Telegram link only in its disposable synthetic database.
+Confirm the old D tab is denied and shows no patient data. The protected native
+workflow records only boolean database evidence; record each visual Telegram
+WebView result separately, without patient, session, chat, or token identifiers.
+Check unknown-user onboarding and scoped entry links separately.
+
+The live acceptance for merged PR #4118 must run from the trusted `main`
+workflow with `acceptance=pr-4118-merged-sessions` and `source-sha` set to the
+exact PR merge commit (`merge_commit_sha`), not the feature-branch head. The
+workflow verifies that the merge commit is in the exact current `main`, and
+that the original PR head still has its Codex PR App approval. It uses the
+synthetic database and the protected `staging-integrations` environment. The
+Telegram update queue must already be empty. The session mode sends one
+synthetic inline launch-button message through the staging backend to the
+approved private chat, then deletes that exact message during cleanup. It
+never clears the queue, starts polling, calls `getUpdates`, or changes the bot
+webhook or global menu; the webhook URL must remain unchanged across the send.
+`/start` and language-menu success are a separate menu smoke and do not pass
+the patient-session acceptance. Do not mark Phase 5 complete until the whole
+session sequence, link-epoch denial, staff continuity, and teardown are
+recorded for the exact merge SHA.
 
 For real CSRF acceptance, set `CSRF_ENABLED=1` in the owned ephemeral staging
 environment before startup. Compose forwards it only to the API; the default

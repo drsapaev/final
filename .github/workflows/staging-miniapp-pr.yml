@@ -35,6 +35,10 @@ on:
       native-live:
         type: boolean
         required: true
+      native-live-merged:
+        type: boolean
+        required: false
+        default: false
       clear-staging-menu-queue:
         type: boolean
         default: false
@@ -730,6 +734,9 @@ jobs:
       (inputs.native-protected || inputs.native-live || inputs.native-arq || inputs.native-menu) &&
       !inputs.native-rehearsal &&
       (!inputs.native-lab-arq || inputs.native-arq) &&
+      (!inputs.native-live-merged ||
+       (inputs.native-live && !inputs.native-arq &&
+        github.workflow_ref == 'drsapaev/final/.github/workflows/staging-miniapp-native-live.yml@refs/heads/main')) &&
       (!(inputs.native-live || inputs.native-arq) ||
        (!inputs.native-protected &&
         ((inputs.native-live && !inputs.native-arq && inputs.source-sha != '' &&
@@ -749,6 +756,7 @@ jobs:
     env:
       REVIEWED_SHA: ${{ (inputs.native-live || inputs.native-arq || inputs.native-menu) && inputs.source-sha || '33f35996a1f86726b17f8caa819d1ed99aa1729a' }}
       RUN_LIVE_ACCEPTANCE: ${{ inputs.native-live }}
+      RUN_MERGED_LIVE_ACCEPTANCE: ${{ inputs.native-live-merged }}
       RUN_ARQ_ACCEPTANCE: ${{ inputs.native-arq }}
       RUN_LAB_ARQ_ACCEPTANCE: ${{ inputs.native-lab-arq }}
       CLEAR_STAGING_MENU_QUEUE: ${{ inputs.native-menu && inputs.clear-staging-menu-queue }}
@@ -765,47 +773,67 @@ jobs:
           set -euo pipefail
           gh api --hostname github.com repos/drsapaev/final/pulls/4118 > "$RUNNER_TEMP/pr-4118.json"
           gh api --hostname github.com --paginate --slurp repos/drsapaev/final/pulls/4118/reviews > "$RUNNER_TEMP/pr-4118-reviews.json"
-          python3 - "$REVIEWED_SHA" "$WORKFLOW_SHA" "$WORKFLOW_REF" "$RUNNER_TEMP/pr-4118.json" "$RUNNER_TEMP/pr-4118-reviews.json" <<'PY'
+          python3 - "$REVIEWED_SHA" "$WORKFLOW_SHA" "$WORKFLOW_REF" "$RUN_MERGED_LIVE_ACCEPTANCE" "$RUNNER_TEMP/pr-4118.json" "$RUNNER_TEMP/pr-4118-reviews.json" <<'PY'
           import json
           import re
           import sys
 
-          reviewed_sha, workflow_sha, workflow_ref, pr_path, reviews_path = sys.argv[1:]
+          reviewed_sha, workflow_sha, workflow_ref, merged_live, pr_path, reviews_path = sys.argv[1:]
+          merged_live = merged_live == "true"
           if not re.fullmatch(r"[a-f0-9]{40}", reviewed_sha):
               raise SystemExit("PR #4118 source-sha must be a full commit SHA.")
           main_ref = "drsapaev/final/.github/workflows/staging-miniapp-native-live.yml@refs/heads/main"
           branch_ref = "drsapaev/final/.github/workflows/staging-miniapp-native-live.yml@refs/heads/codex/telegram-miniapp-sessions-20261116"
-          if workflow_ref not in {main_ref, branch_ref}:
-              raise SystemExit("Native session acceptance must use the trusted main or exact PR #4118 workflow ref.")
-          if workflow_ref == branch_ref and workflow_sha != reviewed_sha:
-              raise SystemExit("PR branch workflow SHA must equal the reviewed app SHA.")
+          if merged_live:
+              if workflow_ref != main_ref:
+                  raise SystemExit("Merged PR #4118 acceptance must use the trusted main workflow.")
+          else:
+              if workflow_ref not in {main_ref, branch_ref}:
+                  raise SystemExit("Native session acceptance must use the trusted main or exact PR #4118 workflow ref.")
+              if workflow_ref == branch_ref and workflow_sha != reviewed_sha:
+                  raise SystemExit("PR branch workflow SHA must equal the reviewed app SHA.")
 
           with open(pr_path, encoding="utf-8") as source:
               pr = json.load(source)
           head, base = pr["head"], pr["base"]
-          if not (
-              pr["number"] == 4118
-              and pr["state"] == "open"
-              and pr["draft"] is False
-              and pr["mergeable"] is True
-              and head["repo"]["full_name"] == base["repo"]["full_name"] == "drsapaev/final"
+          same_repo = (
+              head["repo"]["full_name"] == base["repo"]["full_name"] == "drsapaev/final"
               and head["ref"] == "codex/telegram-miniapp-sessions-20261116"
               and base["ref"] == "main"
-              and head["sha"] == reviewed_sha
-          ):
-              raise SystemExit("PR #4118 must be open, Ready, mergeable, same-repository, and at the exact requested head.")
+          )
+          if merged_live:
+              target_is_valid = (
+                  pr["state"] == "closed"
+                  and pr["merged"] is True
+                  and pr["merge_commit_sha"] == reviewed_sha
+                  and re.fullmatch(r"[a-f0-9]{40}", head["sha"])
+              )
+              approval_sha = head["sha"]
+          else:
+              target_is_valid = (
+                  pr["state"] == "open"
+                  and pr["draft"] is False
+                  and pr["mergeable"] is True
+                  and head["sha"] == reviewed_sha
+              )
+              approval_sha = reviewed_sha
+          if pr["number"] != 4118 or not same_repo or not target_is_valid:
+              raise SystemExit("PR #4118 does not match the selected exact open-head or merged-commit acceptance mode.")
 
           with open(reviews_path, encoding="utf-8") as source:
               pages = json.load(source)
           reviews = [review for page in pages for review in (page if isinstance(page, list) else [page])]
           if not any(
               review.get("state") == "APPROVED"
-              and review.get("commit_id") == reviewed_sha
+              and review.get("commit_id") == approval_sha
               and review.get("user", {}).get("login") == "drsapaev-final-codex-pr[bot]"
               for review in reviews
           ):
-              raise SystemExit("PR #4118 lacks the Codex PR App approval on the exact requested head.")
-          print(f"PR #4118 exact-head approval verified: {reviewed_sha}")
+              raise SystemExit("PR #4118 lacks the Codex PR App approval on the exact source head.")
+          if merged_live:
+              print(f"PR #4118 merged commit and approved head verified: {reviewed_sha}")
+          else:
+              print(f"PR #4118 exact-head approval verified: {reviewed_sha}")
           PY
 
       - name: Verify the exact ready PR 4271 menu head
@@ -932,29 +960,44 @@ jobs:
                 exit 1
               fi
             done
-            git -C "$source" fetch -q --no-tags --depth=64 "$origin" \
-              refs/heads/main:refs/remotes/origin/main \
-              refs/heads/codex/telegram-miniapp-sessions-20261116:refs/remotes/origin/pr-4118-branch \
-              refs/pull/4118/head:refs/remotes/origin/pr-4118
-            main_sha="$(git -C "$source" rev-parse refs/remotes/origin/main)"
-            if [[ "$(git -C "$source" rev-parse refs/remotes/origin/pr-4118-branch)" != "$sha" ||
-                  "$(git -C "$source" rev-parse refs/remotes/origin/pr-4118)" != "$sha" ]] ||
-              ! git -C "$source" merge-base --is-ancestor "$main_sha" "$sha"; then
-              echo '::error::PR #4118 head or main changed, or the requested candidate does not include current main.'
-              exit 1
-            fi
-            if [[ "$WORKFLOW_REF" == 'drsapaev/final/.github/workflows/staging-miniapp-native-live.yml@refs/heads/main' ]]; then
-              if [[ "$main_sha" != "$WORKFLOW_SHA" ]]; then
-                echo '::error::The main workflow changed after dispatch; rerun from current main.'
+            if [[ "$RUN_MERGED_LIVE_ACCEPTANCE" == true ]]; then
+              git -C "$source" fetch -q --no-tags --depth=64 "$origin" \
+                refs/heads/main:refs/remotes/origin/main
+              main_sha="$(git -C "$source" rev-parse refs/remotes/origin/main)"
+              if [[ "$WORKFLOW_REF" != 'drsapaev/final/.github/workflows/staging-miniapp-native-live.yml@refs/heads/main' ||
+                    "$main_sha" != "$WORKFLOW_SHA" ]] ||
+                ! git -C "$source" merge-base --is-ancestor "$sha" "$main_sha"; then
+                echo '::error::The requested PR #4118 merge commit is not contained in the exact current main workflow.'
                 exit 1
               fi
-            elif [[ "$WORKFLOW_SHA" != "$sha" ]]; then
-              echo '::error::The PR branch workflow must be the exact reviewed app candidate.'
-              exit 1
+              printf 'CURRENT_MAIN_SHA=%s\n' "$main_sha" >> "$GITHUB_ENV"
+              printf 'PR #4118 merged source verification: PASS at merge commit %s in current main %s.\n' \
+                "$sha" "$main_sha" >> "$GITHUB_STEP_SUMMARY"
+            else
+              git -C "$source" fetch -q --no-tags --depth=64 "$origin" \
+                refs/heads/main:refs/remotes/origin/main \
+                refs/heads/codex/telegram-miniapp-sessions-20261116:refs/remotes/origin/pr-4118-branch \
+                refs/pull/4118/head:refs/remotes/origin/pr-4118
+              main_sha="$(git -C "$source" rev-parse refs/remotes/origin/main)"
+              if [[ "$(git -C "$source" rev-parse refs/remotes/origin/pr-4118-branch)" != "$sha" ||
+                    "$(git -C "$source" rev-parse refs/remotes/origin/pr-4118)" != "$sha" ]] ||
+                ! git -C "$source" merge-base --is-ancestor "$main_sha" "$sha"; then
+                echo '::error::PR #4118 head or main changed, or the requested candidate does not include current main.'
+                exit 1
+              fi
+              if [[ "$WORKFLOW_REF" == 'drsapaev/final/.github/workflows/staging-miniapp-native-live.yml@refs/heads/main' ]]; then
+                if [[ "$main_sha" != "$WORKFLOW_SHA" ]]; then
+                  echo '::error::The main workflow changed after dispatch; rerun from current main.'
+                  exit 1
+                fi
+              elif [[ "$WORKFLOW_SHA" != "$sha" ]]; then
+                echo '::error::The PR branch workflow must be the exact reviewed app candidate.'
+                exit 1
+              fi
+              printf 'CURRENT_MAIN_SHA=%s\n' "$main_sha" >> "$GITHUB_ENV"
+              printf 'PR #4118 source verification: PASS at exact approved head %s on current main %s.\n' \
+                "$sha" "$main_sha" >> "$GITHUB_STEP_SUMMARY"
             fi
-            printf 'CURRENT_MAIN_SHA=%s\n' "$main_sha" >> "$GITHUB_ENV"
-            printf 'PR #4118 source verification: PASS at exact approved head %s on current main %s.\n' \
-              "$sha" "$main_sha" >> "$GITHUB_STEP_SUMMARY"
           elif [[ "$RUN_LAB_ARQ_ACCEPTANCE" == true ]]; then
             # One reviewed integration commit; it must also be the live PR head.
             pinned_app=c151e709ceb3d5249d9c6de26e1d1da3ec125cde
@@ -2132,7 +2175,7 @@ jobs:
           MENU_RECEIPT_DIGEST: ${{ steps.lab-menu-receipt.outputs.artifact-digest }}
           MENU_SNAPSHOT_SHA: ${{ steps.lab-menu-snapshot.outputs.sha }}
           TUNNEL_TOKEN: ${{ secrets.STAGING_MINIAPP_TUNNEL_TOKEN }}
-          STAGING_TELEGRAM_CHAT_ID: ${{ (inputs.native-menu || inputs.native-lab-arq) && secrets.STAGING_TELEGRAM_CHAT_ID || '' }}
+          STAGING_TELEGRAM_CHAT_ID: ${{ (inputs.native-live || inputs.native-menu || inputs.native-lab-arq) && secrets.STAGING_TELEGRAM_CHAT_ID || '' }}
         run: |
           set -euo pipefail
           umask 077
@@ -2439,6 +2482,47 @@ jobs:
 
           connector=
           webhook_url="$origin/api/v1/telegram/webhook"
+          launch_message_file="$d/staging-launch-message-id"
+          delete_session_launch_message() {
+            [[ "$RUN_LIVE_ACCEPTANCE" == true && -s "$launch_message_file" && -x "$d/compose" ]] || return 0
+            local message_id delete_helper
+            message_id="$(cat "$launch_message_file")"
+            [[ "$message_id" =~ ^[1-9][0-9]{0,15}$ ]] || return 1
+            delete_helper=$(cat <<'PY'
+          import asyncio
+          import sys
+
+          from app.services.telegram.bot import telegram_bot
+
+          async def run():
+              bot = telegram_bot.bot
+              if bot is None:
+                  raise SystemExit("staging bot is unavailable for launch-message cleanup")
+              chat_id = int(sys.stdin.readline().strip())
+              message_id = int(sys.stdin.readline().strip())
+              try:
+                  me = await bot.get_me()
+                  chat = await bot.get_chat(chat_id)
+                  chat_type = getattr(chat.type, "value", str(chat.type))
+                  if (not me.is_bot or not me.username or me.username.lower() != "kosmed_staging_bot"
+                          or int(chat.id) != chat_id or chat_type != "private"):
+                      raise SystemExit("staging bot/chat identity changed before cleanup")
+                  if not await bot.delete_message(chat_id=chat_id, message_id=message_id):
+                      raise SystemExit("staging launch message was not deleted")
+              finally:
+                  await bot.session.close()
+
+          asyncio.run(run())
+          PY
+            )
+            if ! printf '%s\n%s\n' "$STAGING_TELEGRAM_CHAT_ID" "$message_id" | \
+              "$d/compose" exec -T backend python -c "$delete_helper" >/dev/null 2>&1; then
+              echo '::error::Could not delete the task-owned staging Mini App launch message.'
+              return 1
+            fi
+            rm -f -- "$launch_message_file"
+            printf 'Temporary staging Mini App launch message deleted from the approved private chat.\n' >> "$GITHUB_STEP_SUMMARY"
+          }
           cleanup_menu_webhook() {
             [[ "$RUN_MENU_ACCEPTANCE" == true && -f "$d/menu-webhook-owned" ]] || return 0
             if [[ ! -s "$d/menu-webhook.py" ]] ||
@@ -2452,6 +2536,7 @@ jobs:
           cleanup_connector() {
             local result=$? stopped=false
             trap - EXIT
+            delete_session_launch_message || result=1
             if [[ "$RUN_LAB_ARQ_ACCEPTANCE" == true && -e "$d/menu-install-armed" ]]; then
               if ! restore_chat_menu; then result=1; fi
             fi
@@ -2715,18 +2800,97 @@ jobs:
           unset admin_credentials
           printf 'Synthetic Admin password login, mandatory TOTP enrollment, and TOTP login: PASS. Credentials remain on the isolated runner.\n' >> "$GITHUB_STEP_SUMMARY"
 
+          if [[ "$RUN_LIVE_ACCEPTANCE" == true ]]; then
+            [[ "$STAGING_TELEGRAM_CHAT_ID" =~ ^[1-9][0-9]{0,15}$ ]] || {
+              echo '::error::A verified private staging chat is required for the Mini App launch button.'
+              exit 1
+            }
+            launch_helper=$(cat <<'PY'
+          import asyncio
+          import sys
+          from urllib.parse import urlsplit
+
+          from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
+          from app.services.telegram.bot import telegram_bot
+
+          async def run():
+              bot = telegram_bot.bot
+              if bot is None:
+                  raise SystemExit("staging backend bot is unavailable")
+              raw_chat_id = sys.stdin.readline().strip()
+              launch_url = sys.stdin.readline().strip()
+              if not raw_chat_id.isdecimal() or not 0 < int(raw_chat_id) < 2**52:
+                  raise SystemExit("approved private staging chat is invalid")
+              parsed = urlsplit(launch_url)
+              if (parsed.scheme != "https" or parsed.netloc != "miniapp-staging.finalclinic.fyi"
+                      or parsed.path != "/telegram/mini-app/patient"
+                      or parsed.query != "section=cabinet" or parsed.fragment or parsed.username):
+                  raise SystemExit("staging Mini App launch URL is invalid")
+              chat_id = int(raw_chat_id)
+              try:
+                  me = await bot.get_me()
+                  chat = await bot.get_chat(chat_id)
+                  before = await bot.get_webhook_info()
+                  chat_type = getattr(chat.type, "value", str(chat.type))
+                  if (not me.is_bot or not me.username or me.username.lower() != "kosmed_staging_bot"
+                          or int(chat.id) != chat_id or chat_type != "private"
+                          or int(before.pending_update_count or 0) != 0):
+                      raise SystemExit("staging bot, private chat or pending-update preflight failed")
+                  message = await bot.send_message(
+                      chat_id=chat_id,
+                      text="SYNTHETIC · Проверка Telegram Mini App. Откройте кабинет только на тестовых устройствах.",
+                      reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                          InlineKeyboardButton(
+                              text="Открыть тестовый кабинет",
+                              web_app=WebAppInfo(url=launch_url),
+                          )
+                      ]]),
+                  )
+                  if int(message.chat.id) != chat_id:
+                      raise SystemExit("staging launch message was sent to an unexpected chat")
+                  sys.stdout.write(str(message.message_id))
+                  sys.stdout.flush()
+                  after = await bot.get_webhook_info()
+                  if (after.url != before.url
+                          or int(after.pending_update_count or 0) != 0):
+                      raise SystemExit("webhook or Telegram pending-update state changed during launch send")
+              finally:
+                  await bot.session.close()
+
+          asyncio.run(run())
+          PY
+            )
+            set +e
+            launch_message_id="$(printf '%s\n%s\n' "$STAGING_TELEGRAM_CHAT_ID" \
+              "$origin$patient?section=cabinet" | "$d/compose" exec -T backend \
+              python -c "$launch_helper" 2>/dev/null)"
+            launch_status=$?
+            set -e
+            if [[ "$launch_message_id" =~ ^[1-9][0-9]{0,15}$ ]]; then
+              printf '%s\n' "$launch_message_id" > "$launch_message_file"
+              chmod 600 "$launch_message_file"
+            fi
+            if [[ "$launch_status" != 0 || ! "$launch_message_id" =~ ^[1-9][0-9]{0,15}$ ]]; then
+              echo '::error::Could not verify the staging bot/chat, confirm an empty update queue, or send the one-time Mini App launch button.'
+              exit 1
+            fi
+            printf 'Verified @kosmed_staging_bot and the approved private chat, sent one task-owned Mini App launch button, and confirmed webhook/pending-update state was unchanged.\n' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
           printf 'Staging ready at https://%s%s?section=cabinet.\n' "$host" "$patient" >> "$GITHUB_STEP_SUMMARY"
           cat >> "$GITHUB_STEP_SUMMARY" <<'TEXT'
-          Open the verified staging-bot Mini App under the same allowed Telegram account on devices A and B. On A, wait 15 minutes after login without closing it, then refresh the session list, revoke B, verify B loses patient access, and log out on A. Reopen A and sign in as a fresh third session C; leave C open. The workflow will change the Telegram link only in this disposable synthetic database, then ask you to reload C and confirm access is denied with no patient data shown. Window: 25 minutes for A/B/C, followed by 10 minutes for the old-tab check.
+          Open the new “Открыть тестовый кабинет” message from `@kosmed_staging_bot` on devices A and B using the same allowed Telegram account. Confirm the current-device marker on both. On A, wait 15 minutes after login without closing it, refresh the session list, revoke B, then refresh B and confirm access is denied. Reopen the same launch button on B as a fresh session C. On A, choose “Завершить остальные сеансы” and confirm; refresh A and confirm A remains the current session. Refresh C and confirm access is denied with no patient data shown. Then log out on A, reopen the same launch button there as a fresh session D, and leave D open. The workflow will change the Telegram link only in this disposable synthetic database, then ask you to reload D and confirm access is denied with no patient data shown. Window: 25 minutes for A/B/C/D, followed by 10 minutes for the old-tab check.
           TEXT
-          printf 'Synthetic Admin TOTP is active; waiting for A/B refresh, revoke, logout, and fresh session C.\n'
+          printf 'Synthetic Admin TOTP is active; waiting for A/B refresh, revoke-one, revoke-others, logout, and fresh session D.\n'
 
           # Only a boolean leaves the database, with no patient, session or request data.
           query=$(cat <<'SQL'
           SELECT EXISTS (
             SELECT 1 FROM patient_access_audit_logs login
             JOIN patient_access_audit_logs refresh ON refresh.session_id = login.session_id
-            JOIN patient_access_audit_logs revoke ON revoke.session_id = login.session_id
+            JOIN patient_access_audit_logs revoke_one ON revoke_one.session_id = login.session_id
+            JOIN patient_access_audit_logs revoke_others ON revoke_others.session_id = login.session_id
+            JOIN patient_access_audit_logs after_revoke ON after_revoke.session_id = login.session_id
             JOIN patient_access_audit_logs logout ON logout.session_id = login.session_id
             JOIN patient_access_audit_logs second
               ON second.subject_patient_id = login.subject_patient_id
@@ -2735,27 +2899,49 @@ jobs:
               ON third.subject_patient_id = login.subject_patient_id
               AND third.session_id <> login.session_id
               AND third.session_id <> second.session_id
-            JOIN telegram_mini_app_sessions victim ON victim.id::text = second.session_id
-            JOIN telegram_mini_app_sessions current_tab ON current_tab.id::text = third.session_id
+            JOIN patient_access_audit_logs fourth
+              ON fourth.subject_patient_id = login.subject_patient_id
+              AND fourth.session_id <> login.session_id
+              AND fourth.session_id <> second.session_id
+              AND fourth.session_id <> third.session_id
+            JOIN telegram_mini_app_sessions victim_one ON victim_one.id::text = second.session_id
+            JOIN telegram_mini_app_sessions victim_others ON victim_others.id::text = third.session_id
+            JOIN telegram_mini_app_sessions current_tab ON current_tab.id::text = fourth.session_id
             WHERE login.resource_type = 'session_management' AND login.action = 'login'
               AND login.outcome = 'success'
               AND second.resource_type = 'session_management' AND second.action = 'login'
-              AND second.outcome = 'success' AND second.timestamp < revoke.timestamp
+              AND second.outcome = 'success' AND second.timestamp < revoke_one.timestamp
               AND third.resource_type = 'session_management' AND third.action = 'login'
-              AND third.outcome = 'success' AND third.timestamp > logout.timestamp
+              AND third.outcome = 'success' AND third.timestamp > revoke_one.timestamp
+              AND third.timestamp < revoke_others.timestamp
+              AND fourth.resource_type = 'session_management' AND fourth.action = 'login'
+              AND fourth.outcome = 'success' AND fourth.timestamp > logout.timestamp
               AND refresh.resource_type = 'session_management' AND refresh.action = 'refresh'
               AND refresh.outcome = 'success'
               AND refresh.timestamp >= login.timestamp + interval '15 minutes'
-              AND revoke.resource_type = 'session_management' AND revoke.action = 'revoke'
-              AND revoke.outcome = 'success' AND revoke.extra_data->>'revoked_count' = '1'
-              AND revoke.timestamp >= refresh.timestamp
+              AND revoke_one.resource_type = 'session_management' AND revoke_one.action = 'revoke'
+              AND revoke_one.outcome = 'success' AND revoke_one.extra_data->>'revoked_count' = '1'
+              AND revoke_one.timestamp >= refresh.timestamp
+              AND revoke_others.resource_type = 'session_management'
+              AND revoke_others.action = 'revoke_others'
+              AND revoke_others.outcome = 'success'
+              AND revoke_others.extra_data->>'revoked_count' = '1'
+              AND revoke_others.timestamp > third.timestamp
+              AND after_revoke.resource_type = 'session_management' AND after_revoke.action = 'view'
+              AND after_revoke.outcome = 'success'
+              AND after_revoke.timestamp > revoke_others.timestamp
+              AND after_revoke.timestamp < logout.timestamp
               AND (SELECT count(*) FROM telegram_mini_app_sessions sessions
-                   WHERE sessions.patient_id = login.subject_patient_id) = 3
-              AND victim.patient_id = login.subject_patient_id
-              AND victim.revoked_at BETWEEN refresh.timestamp AND revoke.timestamp
+                   WHERE sessions.patient_id = login.subject_patient_id) = 4
+              AND victim_one.patient_id = login.subject_patient_id
+              AND victim_one.revoked_at BETWEEN refresh.timestamp AND revoke_one.timestamp
+              AND victim_others.patient_id = login.subject_patient_id
+              AND victim_others.revoked_at > third.timestamp
+              AND victim_others.revoked_at <= revoke_others.timestamp
+              AND victim_others.revoked_at < logout.timestamp
               AND logout.resource_type = 'session_management' AND logout.action = 'logout'
               AND logout.outcome = 'success' AND logout.extra_data->>'revoked_count' = '1'
-              AND logout.timestamp > revoke.timestamp
+              AND logout.timestamp > after_revoke.timestamp
               AND current_tab.patient_id = login.subject_patient_id
               AND current_tab.revoked_at IS NULL
               AND current_tab.patient_link_epoch = (
@@ -2830,8 +3016,8 @@ jobs:
                 echo '::error::Synthetic Telegram-link change did not fence the active session.'
                 exit 1
               fi
-              printf 'Session lifecycle audit PASS on `%s`: A/B logins, refresh after 15 minutes, B revoked, A logged out, and fresh C login.\n' "$REVIEWED_SHA" >> "$GITHUB_STEP_SUMMARY"
-              printf 'PostgreSQL synthetic-link epoch fence: PASS. Reload the existing C tab now; it must be denied and show no patient data. The link change exists only in this disposable database. Operator visual confirmation is recorded separately; window: 10 minutes.\n' >> "$GITHUB_STEP_SUMMARY"
+              printf 'Session lifecycle audit PASS on `%s`: A/B logins, refresh after 15 minutes, B revoked, C revoked by revoke-others while A remained active, A logged out, and fresh D login.\n' "$REVIEWED_SHA" >> "$GITHUB_STEP_SUMMARY"
+              printf 'PostgreSQL synthetic-link epoch fence: PASS. Reload the existing D tab now; it must be denied and show no patient data. The link change exists only in this disposable database. Operator visual confirmation is recorded separately; window: 10 minutes.\n' >> "$GITHUB_STEP_SUMMARY"
               link_deadline=$((SECONDS + 600))
               while (( SECONDS < link_deadline )); do
                 kill -0 "$connector" 2>/dev/null || exit 1
@@ -2889,47 +3075,78 @@ jobs:
           mkdir -p "$d"
           git init -q "$d/source"
           git -C "$d/source" remote add origin https://github.com/drsapaev/final.git
-          git -C "$d/source" fetch -q --no-tags --depth=64 origin \
-            refs/heads/main:refs/remotes/origin/main \
-            refs/heads/codex/telegram-miniapp-sessions-20261116:refs/remotes/origin/pr-4118-branch \
-            refs/pull/4118/head:refs/remotes/origin/pr-4118
+          if [[ "$RUN_MERGED_LIVE_ACCEPTANCE" == true ]]; then
+            git -C "$d/source" fetch -q --no-tags --depth=64 origin \
+              refs/heads/main:refs/remotes/origin/main
+          else
+            git -C "$d/source" fetch -q --no-tags --depth=64 origin \
+              refs/heads/main:refs/remotes/origin/main \
+              refs/heads/codex/telegram-miniapp-sessions-20261116:refs/remotes/origin/pr-4118-branch \
+              refs/pull/4118/head:refs/remotes/origin/pr-4118
+          fi
           test "$(git -C "$d/source" rev-parse refs/remotes/origin/main)" = "$CURRENT_MAIN_SHA"
-          test "$(git -C "$d/source" rev-parse refs/remotes/origin/pr-4118-branch)" = "$REVIEWED_SHA"
-          test "$(git -C "$d/source" rev-parse refs/remotes/origin/pr-4118)" = "$REVIEWED_SHA"
+          if [[ "$RUN_MERGED_LIVE_ACCEPTANCE" == true ]]; then
+            git -C "$d/source" merge-base --is-ancestor "$REVIEWED_SHA" refs/remotes/origin/main
+          else
+            test "$(git -C "$d/source" rev-parse refs/remotes/origin/pr-4118-branch)" = "$REVIEWED_SHA"
+            test "$(git -C "$d/source" rev-parse refs/remotes/origin/pr-4118)" = "$REVIEWED_SHA"
+          fi
           gh api --hostname github.com repos/drsapaev/final/pulls/4118 > "$d/pr.json"
           gh api --hostname github.com --paginate --slurp repos/drsapaev/final/pulls/4118/reviews > "$d/reviews.json"
-          python3 - "$REVIEWED_SHA" "$d/pr.json" "$d/reviews.json" <<'PY'
+          python3 - "$REVIEWED_SHA" "$RUN_MERGED_LIVE_ACCEPTANCE" "$d/pr.json" "$d/reviews.json" <<'PY'
           import json
+          import re
           import sys
 
-          reviewed_sha, pr_path, reviews_path = sys.argv[1:]
+          reviewed_sha, merged_live, pr_path, reviews_path = sys.argv[1:]
+          merged_live = merged_live == "true"
           with open(pr_path, encoding="utf-8") as source:
               pr = json.load(source)
           head, base = pr["head"], pr["base"]
-          if not (
+          same_repo = (
               pr["number"] == 4118
-              and pr["state"] == "open"
-              and pr["draft"] is False
-              and pr["mergeable"] is True
               and head["repo"]["full_name"] == base["repo"]["full_name"] == "drsapaev/final"
               and head["ref"] == "codex/telegram-miniapp-sessions-20261116"
               and base["ref"] == "main"
-              and head["sha"] == reviewed_sha
-          ):
-              raise SystemExit("PR #4118 changed or is no longer Ready and mergeable after the session test.")
+          )
+          if merged_live:
+              target_is_valid = (
+                  pr["state"] == "closed"
+                  and pr["merged"] is True
+                  and pr["merge_commit_sha"] == reviewed_sha
+                  and re.fullmatch(r"[a-f0-9]{40}", head["sha"])
+              )
+              approval_sha = head["sha"]
+          else:
+              target_is_valid = (
+                  pr["state"] == "open"
+                  and pr["draft"] is False
+                  and pr["mergeable"] is True
+                  and head["sha"] == reviewed_sha
+              )
+              approval_sha = reviewed_sha
+          if not same_repo or not target_is_valid:
+              raise SystemExit("PR #4118 changed from the selected exact open-head or merged-commit target during acceptance.")
           with open(reviews_path, encoding="utf-8") as source:
               pages = json.load(source)
           reviews = [review for page in pages for review in (page if isinstance(page, list) else [page])]
           if not any(
               review.get("state") == "APPROVED"
-              and review.get("commit_id") == reviewed_sha
+              and review.get("commit_id") == approval_sha
               and review.get("user", {}).get("login") == "drsapaev-final-codex-pr[bot]"
               for review in reviews
           ):
-              raise SystemExit("PR #4118 no longer has the Codex PR App approval on the tested SHA.")
-          print(f"PR #4118 exact-head approval still valid after acceptance: {reviewed_sha}")
+              raise SystemExit("PR #4118 no longer has the Codex PR App approval on the exact source head.")
+          if merged_live:
+              print(f"PR #4118 merged commit and approved head still valid after acceptance: {reviewed_sha}")
+          else:
+              print(f"PR #4118 exact-head approval still valid after acceptance: {reviewed_sha}")
           PY
-          printf 'PR #4118 remains at the tested approved head `%s` after live acceptance.\n' "$REVIEWED_SHA" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$RUN_MERGED_LIVE_ACCEPTANCE" == true ]]; then
+            printf 'PR #4118 remains merged at the tested commit `%s` and main has not changed during live acceptance.\n' "$REVIEWED_SHA" >> "$GITHUB_STEP_SUMMARY"
+          else
+            printf 'PR #4118 remains at the tested approved head `%s` after live acceptance.\n' "$REVIEWED_SHA" >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Retry temporary Telegram menu restoration
         if: always() && inputs.native-lab-arq
