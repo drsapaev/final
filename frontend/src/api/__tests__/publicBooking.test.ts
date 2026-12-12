@@ -1,12 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../client', () => ({
-  api: { get: vi.fn(), post: vi.fn() },
+  api: { get: vi.fn(), post: vi.fn(), delete: vi.fn() },
 }));
 
 import { api } from '../client';
 import {
   clearPendingPublicBookingSelection,
+  createPatientPublicBookingAttemptRecovery,
   createPatientConfirmedPublicBookingAppointment,
   createPatientPublicBookingRequest,
   getPendingPublicBookingLocale,
@@ -15,8 +16,11 @@ import {
   getPublicBookingOptions,
   listPatientPublicBookingRequests,
   getPublicBookingPath,
+  getPatientPublicBookingAttemptRecovery,
   isUnknownPublicBookingOutcome,
   resubmitPatientPublicBookingRequest,
+  resolvePatientPublicBookingAttemptRecovery,
+  submitPatientPublicBookingAttemptRecovery,
   savePublicBookingSelection,
   takePendingPublicBookingResume,
   withdrawPatientPublicBookingRequest,
@@ -149,6 +153,97 @@ describe('publicBooking API adapter', () => {
       body,
       { headers: { 'Idempotency-Key': 'resubmit-key' }, expectedAuthSessionGeneration: 7 },
     );
+  });
+
+  it('stores an exact serialized attempt on the server before booking mutation', async () => {
+    const record = {
+      id: 'attempt-id',
+      operation: 'create_request',
+      request_id: null,
+      idempotency_key: 'persisted-key',
+      request_body: '{"service_slug":"cardiology"}',
+      expires_at: '2030-04-05T09:15:00Z',
+    } as const;
+    mockedApi.post.mockResolvedValueOnce({ data: record });
+
+    await expect(createPatientPublicBookingAttemptRecovery({
+      operation: 'create_request',
+      idempotencyKey: record.idempotency_key,
+      requestBody: record.request_body,
+      sessionGeneration: 7,
+    })).resolves.toEqual(record);
+
+    expect(mockedApi.post).toHaveBeenCalledWith('/patients/public-booking/attempt-recovery', {
+      operation: 'create_request',
+      request_id: null,
+      idempotency_key: 'persisted-key',
+      request_body: '{"service_slug":"cardiology"}',
+    }, { expectedAuthSessionGeneration: 7 });
+  });
+
+  it('recovers the active owner attempt and resolves it with the same session generation', async () => {
+    const record = {
+      id: 'attempt-id',
+      operation: 'create_request',
+      request_id: null,
+      idempotency_key: 'persisted-key',
+      request_body: '{"service_slug":"cardiology"}',
+      expires_at: '2030-04-05T09:15:00Z',
+    };
+    mockedApi.get.mockResolvedValueOnce({ data: record });
+    mockedApi.delete.mockResolvedValueOnce({ data: undefined });
+
+    await expect(getPatientPublicBookingAttemptRecovery(9)).resolves.toEqual(record);
+    await resolvePatientPublicBookingAttemptRecovery('attempt/id', 9);
+
+    expect(mockedApi.get).toHaveBeenCalledWith(
+      '/patients/public-booking/attempt-recovery',
+      { expectedAuthSessionGeneration: 9 },
+    );
+    expect(mockedApi.delete).toHaveBeenCalledWith(
+      '/patients/public-booking/attempt-recovery/attempt%2Fid',
+      { expectedAuthSessionGeneration: 9 },
+    );
+  });
+
+  it.each([
+    {
+      operation: 'create_request' as const,
+      request_id: null,
+      path: '/patients/booking-requests',
+    },
+    {
+      operation: 'confirmed_appointment' as const,
+      request_id: null,
+      path: '/patients/public-booking/appointments',
+    },
+    {
+      operation: 'resubmit_request' as const,
+      request_id: 'request/id',
+      path: '/patients/booking-requests/request%2Fid/resubmit',
+    },
+  ])('replays $operation as the exact JSON string and original key', async ({
+    operation, request_id, path,
+  }) => {
+    mockedApi.post.mockResolvedValueOnce({ data: {} });
+    const exactBody = '{ "service_slug" : "cardiology", "x":1 }';
+
+    await submitPatientPublicBookingAttemptRecovery({
+      id: 'attempt-id',
+      operation,
+      request_id,
+      idempotency_key: 'persisted-key',
+      request_body: exactBody,
+      expires_at: '2030-04-05T09:15:00Z',
+    }, 11);
+
+    expect(mockedApi.post).toHaveBeenCalledWith(path, exactBody, {
+      headers: {
+        'Idempotency-Key': 'persisted-key',
+        'Content-Type': 'application/json',
+      },
+      expectedAuthSessionGeneration: 11,
+    });
   });
 
   it('keeps a short-lived selection only in memory and consumes it once', () => {
