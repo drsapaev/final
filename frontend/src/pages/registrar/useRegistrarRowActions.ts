@@ -17,7 +17,7 @@
 import { useCallback } from 'react';
 import logger from '../../utils/logger';
 import notify from '../../services/notify';
-import { isMultiRecordAggregateRow } from './registrarHelpers';
+import { getAddServiceTodayPatientId, isMultiRecordAggregateRow } from './registrarHelpers';
 import type { Appointment } from '../../types/domain/clinic';
 import type {
   CancelDialogState,
@@ -178,6 +178,18 @@ export const useRegistrarRowActions = ({
         openRecordEditor(row);
         logger.info('[RegistrarPanel] Row action: edit (context)', { recordId: row.id });
         break;
+      case 'add_service_today': {
+        const patientId = getAddServiceTodayPatientId(row as Record<string, unknown>);
+        if (patientId === null) break;
+        setWizardEditMode(false);
+        setWizardInitialData({
+          add_service_today: true,
+          patient_id: patientId,
+          patient_fio: row.patient_fio || row.patient_name,
+        });
+        setShowWizard(true);
+        break;
+      }
       case 'in_cabinet': {
         // UX Audit R-1.2: добавлен confirm для критичных действий в context menu.
         // Раньше: handleContextMenuAction вызывал updateAppointmentStatus напрямую,
@@ -298,7 +310,7 @@ export const useRegistrarRowActions = ({
         logger.info('Неизвестное действие:', action);
         break;
     }
-  }, [updateAppointmentStatus, handleStartVisit, openRecordPreview, openRecordEditor, confirm, setPaymentDialog, setPrintDialog, setCancelDialog, setForceMajeureModal, openRescheduleDialog]);
+  }, [updateAppointmentStatus, handleStartVisit, openRecordPreview, openRecordEditor, confirm, setPaymentDialog, setPrintDialog, setCancelDialog, setForceMajeureModal, openRescheduleDialog, setWizardEditMode, setWizardInitialData, setShowWizard]);
 
   return {
     openRecordPreview,

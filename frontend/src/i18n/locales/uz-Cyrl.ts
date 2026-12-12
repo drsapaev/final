@@ -10652,6 +10652,7 @@ const uzCyrl = {
     // AppointmentContextMenu.jsx (acm_)
     acm_prosmotr: 'Просмотр',
     acm_redaktirovat: 'Редактировать',
+    acm_add_service_today: 'Бугун учун хизмат қўшиш',
     acm_v_kabinet: 'В кабинет',
     acm_vyzvat: 'Вызвать',
     acm_zavershit: 'Завершить',
