@@ -143,9 +143,11 @@ jobs:
           # (132 killed / 251 survived / 391 no_tests of 774 mutants on the
           # four crud modules). Floor 30 catches degradation; ratchet upward
           # as crud unit/integration coverage improves.
+          # 2026-11-30: floor raised to 35 after five consecutive green
+          # scheduled runs (2026-11-25 through 2026-11-29; 61.0-61.5%).
           python3 scripts/parse-mutmut-score.py \
             --output backend/mutmut-output.txt \
-            --threshold 30
+            --threshold 35
 
       - name: Upload mutation report
         if: always()
@@ -214,4 +216,4 @@ jobs:
         with:
           title: "🔴 Nightly mutation testing failed"
           detail: |
-            Guards the mutation-score floors: backend mutmut (4 crud modules, threshold 30) and frontend Stryker (state machines + mappers, threshold 70).
+            Guards the mutation-score floors: backend mutmut (4 crud modules, threshold 35) and frontend Stryker (state machines + mappers, threshold 70).
