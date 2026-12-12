@@ -6,7 +6,7 @@ Primary operational rules for repo-aware agents. ZCode reads this root file dire
 
 - Clinic EMR and operations platform. Backend: Python 3.11, FastAPI, SQLAlchemy, Pydantic v2, PostgreSQL/Alembic, Redis/WebSocket. Frontend: React 19, Vite, React Router, strict TypeScript. Queue/specialty ownership: [ADR-001](docs/adr/ADR-001-queue-ownership-and-specialty-architecture.md).
 - Local backend/frontend defaults are `18000`/`5173`. This Windows host also has separate WSL staging; staging may be stopped and uses synthetic data only. Treat each Compose run as ephemeral and tear it down after validation; preserve a failing stack only with `KEEP_STAGING=1` recorded in the task checkpoint. Production is served from the main tree. Follow [session worktrees and deploy](docs/runbooks/AGENT_SESSION_WORKTREES.md).
-- Select verification by [change impact](docs/runbooks/STAGING_VALIDATION.md#choose-verification-by-change-impact). For routine PRs and updates to `main`, run mandatory CI and focused affected tests; a new SHA alone does not require a full Docker staging run or another live Sentry, Telegram or SMS check. Run full isolated pre-release staging on the selected release candidate in a fresh task in the published Codex Cloud `final` environment. Use WSL on the clinic computer for a full run only with explicit operator approval.
+- Select verification by [change impact](docs/runbooks/STAGING_VALIDATION.md#choose-verification-by-change-impact). For routine PRs and updates to `main`, run mandatory CI and focused affected tests; carry forward passed results only after verifying that their inputs are unchanged. Repeat affected checks and keep required CI, gates and exact-candidate acceptance in force. Run full isolated pre-release staging on the selected release candidate in a fresh task in the published Codex Cloud `final` environment. Use WSL on the clinic computer for a full run only with explicit operator approval.
 - Before asking for the staging bot, token, Sentry DSNs or chat, check [Cloud staging integrations](docs/runbooks/STAGING_VALIDATION.md#cloud-staging-integrations). Reuse the published Codex Cloud `final` settings; do not request raw credentials, infer recipient authorization, or repeat a live send just to verify receipt.
 - Repo context: `.ai-factory/DESCRIPTION.md`, `.ai-factory/ARCHITECTURE.md`, this file, and task-specific canonical source/tests. DevBrain operations are outside runtime in `ai/langgraph`. Verify legacy directories and artifacts before use.
 - For Doktor KosMed public-site work, read the [current handoff](docs/plans/2026-10-06-kosmed-public-site-handoff.md), [detailed publication and stage 2a–4 requirements](docs/plans/2026-09-28-kosmed-public-site-plan.md#11-подробные-требования-к-публикации-адресам-и-этапам-2a4), and [data audit](docs/plans/2026-09-28-kosmed-site-data-audit.md) before each implementation slice or PR. Recheck dated findings and PR status against current source; unresolved decisions are not implementation approval.
@@ -118,17 +118,16 @@ For local Python use `scripts/run_python.ps1`; for backend pytest use `scripts/r
 
 ## Codex PR review and merge
 
-For authorized PRs in `drsapaev/final`, Codex agents carry out review, formal approval, and squash merge
-without a human reviewer or separate routine confirmation. Follow the [cyclic workflow](docs/runbooks/AGENT_CYCLIC_WORKFLOW.md#codex-review-and-merge).
+For authorized PRs in `drsapaev/final`, a Codex agent performs the technical review without waiting for a second or independent Approve. Follow the [cyclic workflow](docs/runbooks/AGENT_CYCLIC_WORKFLOW.md#codex-review-and-merge).
 
-1. A Codex agent reviews the current PR head against the task scope, diff, and validation evidence.
-   Resolve blocking findings and record the review verdict and full commit SHA.
-2. Use authorized owner access to dispatch the [Codex PR App workflow](.github/workflows/codex-pr-app.yml)
-   from `main` with `operation=approve`, the PR number, the reviewed SHA, and the review summary.
-   Confirm the formal GitHub **Approve** is recorded as `APPROVED` from `drsapaev-final-codex-pr[bot]` on that SHA.
-3. Confirm that the reviewed SHA is still the PR head and all required CI, gate, and applicable smoke checks
-   have passed. Dispatch `operation=merge` through the same workflow for that SHA and verify that the App bot
-   performed the squash merge. If the PR head changes, repeat review, validation, and approval for the new SHA.
+1. Review the current PR head against the task scope, diff, and validation evidence.
+   Resolve blocking findings and record the verdict and full reviewed commit SHA.
+2. Confirm that SHA is still the PR head and that required CI, gate and applicable smoke checks passed.
+   Use authorized owner access to dispatch the [Codex PR App workflow](.github/workflows/codex-pr-app.yml)
+   from `main` with `operation=merge`, the PR number, reviewed SHA and technical review summary.
+   Verify that the App bot performed the protected squash merge.
+3. An optional formal `operation=approve` is not a merge prerequisite. Do not override a blocking
+   review or separate release admission. If the head changes, repeat review and validation and resubmit.
 
 GitHub branch rules, explicit task limits, and existing publication and production authorization still apply.
 

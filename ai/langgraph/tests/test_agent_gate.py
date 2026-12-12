@@ -193,6 +193,43 @@ def test_explicit_json_path_keeps_its_full_extension() -> None:
     assert paths == ["frontend/tsconfig.json"]
 
 
+def test_explicit_dockerfile_staging_path_routes_known_root_without_override() -> None:
+    dockerfile = "frontend/Dockerfile.staging"
+    task = f"Fix {dockerfile} validation for the Docker image build."
+    gate = load_gate_module()
+
+    assert gate.explicit_paths(
+        task,
+        REPO_ROOT,
+        gate.git_files(REPO_ROOT),
+    ) == [dockerfile]
+
+    payload = run_gate(
+        task,
+        "--known-root-cause",
+        dockerfile,
+        "--scope",
+        dockerfile,
+    )
+
+    assert payload["result"] == "gate_ok"
+    assert payload["gate_misroute"] is False
+    assert payload["override_used"] is False
+    assert payload["first_touch_files"] == [dockerfile]
+
+
+def test_explicit_dockerfile_path_keeps_path_safety(tmp_path: Path) -> None:
+    gate = load_gate_module()
+    dockerfile = "frontend/Dockerfile.staging"
+    (tmp_path / "frontend").mkdir()
+    (tmp_path / dockerfile).touch()
+
+    found = gate.explicit_paths(f"Inspect {dockerfile}.", tmp_path, set())
+    assert found == [dockerfile]
+    assert gate.explicit_paths(f"Inspect ../{dockerfile}.", tmp_path, set()) == []
+    assert gate.explicit_paths(f"Inspect /{dockerfile}.", tmp_path, set()) == []
+
+
 def test_explicit_css_root_preserves_exact_reviewed_scope() -> None:
     stylesheet = "frontend/src/pages/Setup.css"
     component = "frontend/src/pages/Setup.tsx"
