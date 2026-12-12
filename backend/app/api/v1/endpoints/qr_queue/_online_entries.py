@@ -1190,7 +1190,9 @@ def _full_update_resolve_target_queue_id(
     If the service has a queue_tag, find or auto-create the matching DailyQueue.
     Otherwise, fall back to the entry's original queue_id.
     """
+    from app.core.specialties import expand_queue_tags
     from app.models.online_queue import DailyQueue
+    from app.models.queue_profile import QueueProfile
     from app.services.registrar_doctor_eligibility import (
         assert_doctor_eligible_for_service,
         service_requires_doctor_selection,
@@ -1241,11 +1243,36 @@ def _full_update_resolve_target_queue_id(
                     detail=f"Услуге «{service.name}» нужна очередь врача",
                 )
             return default_queue_id
+        # Only a positively identified live QR direction opts out of
+        # ordinary doctor/day reuse. Unregistered and resource queues keep
+        # their existing behavior. Registered aliases stay with this ticket.
+        registered_direction = None
+        if (
+            source_doctor_id is not None
+            and source_queue.active
+            and source_queue.queue_resource_id is None
+            and source_queue.queue_tag
+        ):
+            registered_direction = (
+                db.query(QueueProfile)
+                .filter(
+                    QueueProfile.key == source_queue.queue_tag,
+                    QueueProfile.is_active.is_(True),
+                    QueueProfile.show_on_qr_page.is_(True),
+                )
+                .first()
+            )
+        target_tag = service.queue_tag
+        if registered_direction and target_tag in expand_queue_tags(
+            [registered_direction.key, *registered_direction.queue_tags]
+        ):
+            target_tag = registered_direction.key
         doctor_queue = queue_service.get_or_create_daily_queue(
             db,
             day=source_queue.day,
             specialist_id=doctor_id,
-            queue_tag=service.queue_tag,
+            queue_tag=target_tag,
+            reuse_other_doctor_tags=registered_direction is None,
         )
         if service.is_consultation and doctor_queue.specialist_id != source_doctor_id:
             raise HTTPException(
@@ -1309,6 +1336,8 @@ def _full_update_create_single_independent_entry(
     service,
     service_item_data: dict | None,
     current_queue_time,
+    *,
+    live_numbering: bool = False,
 ):
     """Create a single IndependentQueueEntry for one service.
 
@@ -1322,14 +1351,10 @@ def _full_update_create_single_independent_entry(
 
     target_queue_id = _full_update_resolve_target_queue_id(db, entry, service)
 
-    # QD-2C (Codex round-16 P2): SSOT нумерации — ресурсная очередь
-    # стартует с floor реестра (get_next_queue_number →
-    # max(per-queue MAX+1, QueueResource.start_number_online)), а не с
-    # сырого MAX+1: пустая очередь выдавала билет 1 вместо
-    # сконфигурированных 40. Врач-очереди — байт-идентично
-    # (per-queue MAX+1, floor=1).
     target_queue = db.get(DailyQueue, target_queue_id)
-    next_number = queue_service.get_next_queue_number(db, daily_queue=target_queue)
+    next_number = queue_service.get_next_queue_number(
+        db, daily_queue=target_queue, live_numbering=live_numbering
+    )
 
     quantity = service_item_data.get("quantity", 1) if service_item_data else 1
     item_price = service.price * quantity
@@ -1553,6 +1578,7 @@ def _full_update_create_independent_entries(
                     service=new_service,
                     service_item_data=service_item_data,
                     current_queue_time=current_queue_time,
+                    live_numbering=True,
                 )
 
         # ⭐ FIX 2: Создаём Visit для QR-записи при первом заполнении

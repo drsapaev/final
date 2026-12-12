@@ -1696,3 +1696,146 @@ def test_full_update_non_numeric_quantity_rejected(
 
     assert response.status_code == 400, response.text
     assert "Некорректное количество" in response.json()["detail"]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "reserve_online_slot", [False, True], ids=["without-online", "with-online"]
+)
+@pytest.mark.parametrize(
+    "same_direction", [True, False], ids=["profile-alias", "separate-direction"]
+)
+def test_registrar_first_qr_fill_keeps_doctor_queue_directions(
+    client,
+    db_session,
+    registrar_auth_headers,
+    test_patient,
+    test_service,
+    same_direction,
+    reserve_online_slot,
+):
+    from datetime import timedelta
+
+    from app.models.queue_profile import QueueProfile
+
+    _, doctor = _create_queue_doctor(db_session, label="direction")
+    suffix = uuid4().hex[:8]
+    key, alias, separate = (
+        f"rq14_{part}_{suffix}" for part in ("qr", "alias", "other")
+    )
+    doctor.specialty = key
+    profile = QueueProfile(
+        key=key,
+        title="SYNTHETIC QR direction",
+        queue_tags=[key, alias],
+        is_active=True,
+        show_on_qr_page=True,
+    )
+    day = clinic_today(db_session)
+    qr_queue = DailyQueue(day=day, specialist_id=doctor.id, queue_tag=key, active=True)
+    test_service.queue_tag = key
+    test_service.doctor_id = doctor.id
+    test_service.currency = "UZS"
+    added_service = Service(
+        code=f"RQ14_{suffix}",
+        name="SYNTHETIC added service",
+        active=True,
+        requires_doctor=True,
+        doctor_id=doctor.id,
+        is_consultation=False,
+        price=20000,
+        duration_minutes=20,
+        currency="UZS",
+        queue_tag=alias if same_direction else separate,
+    )
+    db_session.add_all([profile, qr_queue, added_service])
+    db_session.flush()
+    qr_entry = OnlineQueueEntry(
+        queue_id=qr_queue.id,
+        number=1,
+        queue_time=datetime.now(UTC) - timedelta(minutes=30),
+        patient_id=test_patient.id,
+        patient_name=test_patient.short_name(),
+        phone=test_patient.phone,
+        status="waiting",
+        source="online",
+        services="[]",
+    )
+    db_session.add(qr_entry)
+    reservation = None
+    if reserve_online_slot:
+        reservation = OnlineQueueEntry(
+            queue_id=qr_queue.id,
+            number=6,
+            queue_time=datetime.now(UTC) - timedelta(hours=1),
+            patient_name="SYNTHETIC Online slot",
+            phone="+998900000123",
+            status="waiting",
+            source="confirmation",
+            services="[]",
+        )
+        db_session.add(reservation)
+    db_session.commit()
+    original = (qr_entry.id, qr_entry.queue_id, qr_entry.number, qr_entry.queue_time)
+    before_payments = db_session.query(Payment.id).count()
+    response = client.put(
+        f"/api/v1/queue/online-entry/{qr_entry.id}/full-update",
+        headers=registrar_auth_headers,
+        json={
+            "patient_data": {
+                "patient_name": test_patient.short_name(),
+                "phone": test_patient.phone,
+            },
+            "services": [
+                {"service_id": test_service.id, "quantity": 1},
+                {"service_id": added_service.id, "quantity": 1},
+            ],
+            "visit_type": "paid",
+            "discount_mode": "none",
+            "all_free": False,
+        },
+    )
+    assert response.status_code == 200, response.text
+    db_session.expire_all()
+    assert (
+        qr_entry.id,
+        qr_entry.queue_id,
+        qr_entry.number,
+        qr_entry.queue_time,
+    ) == original
+    assert qr_entry.source == "online"
+    if reservation is not None:
+        assert (
+            reservation.queue_id,
+            reservation.number,
+            reservation.status,
+            reservation.source,
+        ) == (
+            qr_queue.id,
+            6,
+            "waiting",
+            "confirmation",
+        )
+    added = (
+        db_session.query(OnlineQueueEntry)
+        .filter(
+            OnlineQueueEntry.patient_id == test_patient.id,
+            OnlineQueueEntry.id != qr_entry.id,
+        )
+        .one()
+    )
+    assert added.queue.specialist_id == doctor.id
+    assert added.queue.day == day
+    assert added.queue_time > qr_entry.queue_time
+    assert db_session.query(Payment.id).count() == before_payments
+    if same_direction:
+        assert (added.queue_id, added.queue.queue_tag, added.number) == (
+            qr_queue.id,
+            key,
+            2,
+        )
+    else:
+        assert (
+            added.queue_id != qr_queue.id
+        ), "unrelated doctor direction reused the source QR queue"
+        assert (added.queue.queue_tag, added.number) == (separate, 1)
