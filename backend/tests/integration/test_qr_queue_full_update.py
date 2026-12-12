@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from uuid import uuid4
 
@@ -494,13 +494,22 @@ def test_full_update_visit_id_aggregation_ignores_other_patient_queue_entry(
         services=json.dumps([], ensure_ascii=False),
     )
     wrong_link_sibling = OnlineQueueEntry(
-        queue_id=test_daily_queue.id, number=82, patient_id=test_patient.id,
-        visit_id=other_visit.id, source="online", status="waiting",
-        queue_time=current_queue_time, services=json.dumps([]),
+        queue_id=test_daily_queue.id,
+        number=82,
+        patient_id=test_patient.id,
+        visit_id=other_visit.id,
+        source="online",
+        status="waiting",
+        queue_time=current_queue_time,
+        services=json.dumps([]),
     )
     other_charge = VisitService(
-        visit_id=other_visit.id, service_id=test_service.id, name="SYNTHETIC-Other charge",
-        qty=2, price=Decimal("125.00"), currency="UZS",
+        visit_id=other_visit.id,
+        service_id=test_service.id,
+        name="SYNTHETIC-Other charge",
+        qty=2,
+        price=Decimal("125.00"),
+        currency="UZS",
     )
     db_session.add_all([other_entry, current_entry, wrong_link_sibling, other_charge])
     db_session.commit()
@@ -539,6 +548,71 @@ def test_full_update_visit_id_aggregation_ignores_other_patient_queue_entry(
     db_session.refresh(wrong_link_sibling)
     assert json.loads(wrong_link_sibling.services) == []
     assert wrong_link_sibling.total_amount in (None, 0)
+
+
+@pytest.mark.integration
+def test_historical_qr_new_service_requires_today_cart_without_mutation(
+    client,
+    db_session,
+    registrar_auth_headers,
+    test_daily_queue,
+    test_patient,
+    test_service,
+):
+    clinic_day = clinic_today(db_session)
+    old_day = clinic_day - timedelta(days=1)
+    test_daily_queue.day = old_day
+    source = OnlineQueueEntry(
+        queue_id=test_daily_queue.id,
+        number=1,
+        patient_id=test_patient.id,
+        patient_name="Synthetic old QR",
+        phone=test_patient.phone,
+        source="online",
+        status="waiting",
+        queue_time=datetime.combine(old_day, datetime.min.time(), tzinfo=UTC),
+        services="[]",
+    )
+    db_session.add(source)
+    db_session.commit()
+    db_session.refresh(source)
+    url = f"/api/v1/queue/online-entry/{source.id}/full-update"
+    details = {
+        "patient_data": {"patient_name": "Synthetic corrected QR", "birth_year": 1990},
+        "visit_type": "paid",
+        "discount_mode": "none",
+        "services": [{"service_id": test_service.id, "quantity": 1}],
+        "all_free": False,
+    }
+    old_count = db_session.query(OnlineQueueEntry).count()
+    original_time = source.queue_time
+
+    for _ in range(2):
+        response = client.put(url, headers=registrar_auth_headers, json=details)
+        assert response.status_code == 409, response.text
+        assert "Добавить услугу на сегодня" in response.json()["detail"]
+
+    db_session.refresh(source)
+    assert db_session.query(OnlineQueueEntry).count() == old_count
+    assert (source.queue.day, source.number, source.queue_time) == (
+        old_day,
+        1,
+        original_time,
+    )
+    assert source.patient_name == "Synthetic old QR"
+    assert json.loads(source.services) == []
+
+    details["services"] = []
+    response = client.put(url, headers=registrar_auth_headers, json=details)
+    assert response.status_code == 200, response.text
+    db_session.refresh(source)
+    assert source.patient_name == "Synthetic corrected QR"
+    assert (source.queue.day, source.number, source.queue_time) == (
+        old_day,
+        1,
+        original_time,
+    )
+    assert db_session.query(OnlineQueueEntry).count() == old_count
 
 
 @pytest.mark.integration
@@ -710,10 +784,16 @@ def test_full_update_without_visit_id_matches_same_session_phone_digits(
 
 @pytest.fixture
 def legacy_service_cancellation_records(
-    db_session, test_doctor, test_patient, test_service,
+    db_session,
+    test_doctor,
+    test_patient,
+    test_service,
 ):
     queue = DailyQueue(
-        day=clinic_today(db_session), specialist_id=test_doctor.id, queue_tag="cardiology_common", active=True,
+        day=clinic_today(db_session),
+        specialist_id=test_doctor.id,
+        queue_tag="cardiology_common",
+        active=True,
     )
     first_encounter = Encounter(patient_id=test_patient.id, provenance="new")
     second_encounter = Encounter(patient_id=test_patient.id, provenance="new")
@@ -721,18 +801,36 @@ def legacy_service_cancellation_records(
     db_session.flush()
 
     cancelled = {
-        "service_id": test_service.id, "name": "SYNTHETIC-Cancellable service", "price": 40000, "quantity": 1,
+        "service_id": test_service.id,
+        "name": "SYNTHETIC-Cancellable service",
+        "price": 40000,
+        "quantity": 1,
     }
     retained = {
-        "service_id": test_service.id + 1, "name": "SYNTHETIC-Retained service", "price": 5000, "quantity": 1,
+        "service_id": test_service.id + 1,
+        "name": "SYNTHETIC-Retained service",
+        "price": 5000,
+        "quantity": 1,
     }
     selected = OnlineQueueEntry(
-        queue_id=queue.id, number=91, patient_id=test_patient.id, encounter_id=first_encounter.id,
-        source="online", status="waiting", total_amount=45000, services=json.dumps([cancelled, retained]),
+        queue_id=queue.id,
+        number=91,
+        patient_id=test_patient.id,
+        encounter_id=first_encounter.id,
+        source="online",
+        status="waiting",
+        total_amount=45000,
+        services=json.dumps([cancelled, retained]),
     )
     separate = OnlineQueueEntry(
-        queue_id=queue.id, number=92, patient_id=test_patient.id, encounter_id=second_encounter.id,
-        source="online", status="waiting", total_amount=40000, services=json.dumps([cancelled]),
+        queue_id=queue.id,
+        number=92,
+        patient_id=test_patient.id,
+        encounter_id=second_encounter.id,
+        source="online",
+        status="waiting",
+        total_amount=40000,
+        services=json.dumps([cancelled]),
     )
     db_session.add_all([selected, separate])
     db_session.commit()
@@ -740,13 +838,26 @@ def legacy_service_cancellation_records(
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize(("storage", "price", "quantity"), (
-    ("serialized", 5000, 1), ("array", 5000, 1), ("double-encoded", 5000, 1),
-    ("serialized", 5000, 2), ("array", 2500.25, 2),
-))
+@pytest.mark.parametrize(
+    ("storage", "price", "quantity"),
+    (
+        ("serialized", 5000, 1),
+        ("array", 5000, 1),
+        ("double-encoded", 5000, 1),
+        ("serialized", 5000, 2),
+        ("array", 2500.25, 2),
+    ),
+)
 def test_qr_service_cancellation_records_one_audit_for_the_addressed_ticket(
-    client, db_session, registrar_auth_headers, registrar_user,
-    legacy_service_cancellation_records, test_service, storage, price, quantity,
+    client,
+    db_session,
+    registrar_auth_headers,
+    registrar_user,
+    legacy_service_cancellation_records,
+    test_service,
+    storage,
+    price,
+    quantity,
 ):
     selected, separate = legacy_service_cancellation_records
     services = json.loads(selected.services)
@@ -758,7 +869,11 @@ def test_qr_service_cancellation_records_one_audit_for_the_addressed_ticket(
     else:
         selected.services = json.dumps(services)
     db_session.commit()
-    separate_snapshot = (separate.services, separate.total_amount, separate.encounter_id)
+    separate_snapshot = (
+        separate.services,
+        separate.total_amount,
+        separate.encounter_id,
+    )
     path = f"/api/v1/queue/online-entry/{selected.id}/cancel-service"
     payload = {
         "service_id": test_service.id,
@@ -780,32 +895,64 @@ def test_qr_service_cancellation_records_one_audit_for_the_addressed_ticket(
     assert cancelled["cancel_reason"] == payload["cancel_reason"]
     assert cancelled["was_paid_before_cancel"] is True
     assert retained.get("cancelled") is not True
-    assert (separate.services, separate.total_amount, separate.encounter_id) == separate_snapshot
-    audit = db_session.query(UserAuditLog).filter_by(
-        action="CANCEL_SERVICE", resource_type="online_queue_entries", resource_id=selected.id,
-    ).one()
+    assert (
+        separate.services,
+        separate.total_amount,
+        separate.encounter_id,
+    ) == separate_snapshot
+    audit = (
+        db_session.query(UserAuditLog)
+        .filter_by(
+            action="CANCEL_SERVICE",
+            resource_type="online_queue_entries",
+            resource_id=selected.id,
+        )
+        .one()
+    )
     assert audit.user_id == registrar_user.id
     assert audit.request_id
-    assert audit.old_values == {"service_id": test_service.id, "cancelled": False, "total_amount": 45000}
-    assert audit.new_values == {"service_id": test_service.id, "cancelled": True, "total_amount": 5000}
+    assert audit.old_values == {
+        "service_id": test_service.id,
+        "cancelled": False,
+        "total_amount": 45000,
+    }
+    assert audit.new_values == {
+        "service_id": test_service.id,
+        "cancelled": True,
+        "total_amount": 5000,
+    }
 
 
 @pytest.mark.integration
 @pytest.mark.parametrize(
     ("issue", "expected_status"),
     (
-        ("audit-unavailable", 500), ("audit-insert-failure", 500), ("inactive-staff", 403), ("different-doctor", 403),
-        ("linked-visit", 409), ("unreconciled-total", 409),
+        ("audit-unavailable", 500),
+        ("audit-insert-failure", 500),
+        ("inactive-staff", 403),
+        ("different-doctor", 403),
+        ("linked-visit", 409),
+        ("unreconciled-total", 409),
     ),
 )
 def test_qr_service_cancellation_leaves_the_amount_and_service_on_rejection(
-    client, db_session, registrar_auth_headers, registrar_user, legacy_service_cancellation_records,
-    test_service, monkeypatch, request, issue, expected_status,
+    client,
+    db_session,
+    registrar_auth_headers,
+    registrar_user,
+    legacy_service_cancellation_records,
+    test_service,
+    monkeypatch,
+    request,
+    issue,
+    expected_status,
 ):
     selected, separate = legacy_service_cancellation_records
     headers = registrar_auth_headers
     if issue == "audit-unavailable":
-        monkeypatch.setattr(_online_entries, "log_critical_change", lambda **kwargs: None)
+        monkeypatch.setattr(
+            _online_entries, "log_critical_change", lambda **kwargs: None
+        )
     elif issue == "audit-insert-failure":
         log_change = _online_entries.log_critical_change
 
@@ -828,17 +975,34 @@ def test_qr_service_cancellation_leaves_the_amount_and_service_on_rejection(
         selected.total_amount = 44000
         db_session.commit()
 
-    snapshots = [(entry.services, entry.total_amount, entry.visit_id) for entry in (selected, separate)]
+    snapshots = [
+        (entry.services, entry.total_amount, entry.visit_id)
+        for entry in (selected, separate)
+    ]
     response = client.post(
-        f"/api/v1/queue/online-entry/{selected.id}/cancel-service", headers=headers,
-        json={"service_id": test_service.id, "cancel_reason": "SYNTHETIC-Rejected cancellation"},
+        f"/api/v1/queue/online-entry/{selected.id}/cancel-service",
+        headers=headers,
+        json={
+            "service_id": test_service.id,
+            "cancel_reason": "SYNTHETIC-Rejected cancellation",
+        },
     )
     assert response.status_code == expected_status, response.text
     db_session.expire_all()
-    assert [(entry.services, entry.total_amount, entry.visit_id) for entry in (selected, separate)] == snapshots
-    assert db_session.query(UserAuditLog).filter_by(
-        action="CANCEL_SERVICE", resource_type="online_queue_entries", resource_id=selected.id,
-    ).count() == 0
+    assert [
+        (entry.services, entry.total_amount, entry.visit_id)
+        for entry in (selected, separate)
+    ] == snapshots
+    assert (
+        db_session.query(UserAuditLog)
+        .filter_by(
+            action="CANCEL_SERVICE",
+            resource_type="online_queue_entries",
+            resource_id=selected.id,
+        )
+        .count()
+        == 0
+    )
 
 
 @pytest.mark.integration
@@ -928,8 +1092,16 @@ def test_full_update_frontend_aggregated_ids_ignore_unrelated_queue_entry(
     ids=["known-currency", "unknown-currency", "write-failure"],
 )
 def test_first_qr_fill_records_the_catalog_currency(
-    client, db_session, registrar_auth_headers, test_patient, test_service, test_daily_queue,
-    monkeypatch, catalog_currency, fail_after_staging, expected_status,
+    client,
+    db_session,
+    registrar_auth_headers,
+    test_patient,
+    test_service,
+    test_daily_queue,
+    monkeypatch,
+    catalog_currency,
+    fail_after_staging,
+    expected_status,
 ):
     test_service.currency = catalog_currency
     test_service.price = Decimal("123.45")
@@ -979,7 +1151,9 @@ def test_first_qr_fill_records_the_catalog_currency(
     db_session.refresh(entry)
     if expected_status != 200:
         assert entry.visit_id is None
-        assert db_session.query(Visit).filter_by(patient_id=test_patient.id).count() == 0
+        assert (
+            db_session.query(Visit).filter_by(patient_id=test_patient.id).count() == 0
+        )
         return
 
     line = db_session.query(VisitService).filter_by(visit_id=entry.visit_id).one()
@@ -992,9 +1166,18 @@ def test_first_qr_fill_records_the_catalog_currency(
 @pytest.mark.parametrize(
     "evidence",
     (
-        "direct-paid", "direct-processing", "grouped-paid", "invoice-paid",
-        "invoice-pending", "invoice-processing", "provider-reservation", "legacy-debit", "confirmed",
-        "served", "none", "write-failure",
+        "direct-paid",
+        "direct-processing",
+        "grouped-paid",
+        "invoice-paid",
+        "invoice-pending",
+        "invoice-processing",
+        "provider-reservation",
+        "legacy-debit",
+        "confirmed",
+        "served",
+        "none",
+        "write-failure",
     ),
 )
 def test_qr_all_free_protects_financial_history_before_editing(
@@ -1038,55 +1221,95 @@ def test_qr_all_free_protects_financial_history_before_editing(
 
     if evidence.startswith("invoice-"):
         invoice = PaymentInvoice(
-            patient_id=test_patient.id, total_amount=price, currency="UZS",
-            status=evidence.removeprefix("invoice-"), payment_method="cash",
+            patient_id=test_patient.id,
+            total_amount=price,
+            currency="UZS",
+            status=evidence.removeprefix("invoice-"),
+            payment_method="cash",
         )
         db_session.add(invoice)
         db_session.flush()
-        db_session.add(PaymentInvoiceVisit(invoice_id=invoice.id, visit_id=visit.id, visit_amount=price))
+        db_session.add(
+            PaymentInvoiceVisit(
+                invoice_id=invoice.id, visit_id=visit.id, visit_amount=price
+            )
+        )
     elif evidence == "legacy-debit":
-        deposit = PatientDeposit(patient_id=test_patient.id, balance=Decimal("0"), currency="UZS")
+        deposit = PatientDeposit(
+            patient_id=test_patient.id, balance=Decimal("0"), currency="UZS"
+        )
         db_session.add(deposit)
         db_session.flush()
-        db_session.add(DepositTransaction(
-            deposit_id=deposit.id, visit_id=visit.id, transaction_type="debit", amount=price,
-            balance_after=Decimal("0"), description="SYNTHETIC-Historical visit debit",
-        ))
+        db_session.add(
+            DepositTransaction(
+                deposit_id=deposit.id,
+                visit_id=visit.id,
+                transaction_type="debit",
+                amount=price,
+                balance_after=Decimal("0"),
+                description="SYNTHETIC-Historical visit debit",
+            )
+        )
     elif evidence == "provider-reservation":
         attempt = ProviderAttempt(
-            public_id=str(uuid4()), target_kind="payment", payment_id_snapshot=1,
-            actor_user_id_snapshot=1, provider="click", merchant_hash="a" * 64,
-            order_ref="SYNTHETIC-QR-Reservation", fingerprint="b" * 64,
-            amount_minor="10000000", currency="UZS", currency_exponent=2, status="prepared",
+            public_id=str(uuid4()),
+            target_kind="payment",
+            payment_id_snapshot=1,
+            actor_user_id_snapshot=1,
+            provider="click",
+            merchant_hash="a" * 64,
+            order_ref="SYNTHETIC-QR-Reservation",
+            fingerprint="b" * 64,
+            amount_minor="10000000",
+            currency="UZS",
+            currency_exponent=2,
+            status="prepared",
         )
         db_session.add(attempt)
         db_session.flush()
         reservation_visit = ProviderAttemptVisit(
-            attempt_id=attempt.id, visit_id=visit.id, visit_id_snapshot=visit.id,
-            patient_id_snapshot=test_patient.id, context_epoch=1, amount_minor="10000000",
+            attempt_id=attempt.id,
+            visit_id=visit.id,
+            visit_id_snapshot=visit.id,
+            patient_id_snapshot=test_patient.id,
+            context_epoch=1,
+            amount_minor="10000000",
         )
         db_session.add(reservation_visit)
         db_session.flush()
-        db_session.add(ProviderActiveVisitReservation(
-            visit_id=visit.id, attempt_id=attempt.id, attempt_visit_id=reservation_visit.id,
-        ))
+        db_session.add(
+            ProviderActiveVisitReservation(
+                visit_id=visit.id,
+                attempt_id=attempt.id,
+                attempt_visit_id=reservation_visit.id,
+            )
+        )
     elif evidence not in {"confirmed", "served", "none", "write-failure"}:
         primary_visit = visit
         if evidence == "grouped-paid":
             primary_visit = Visit(
-                patient_id=test_patient.id, doctor_id=test_doctor.id, visit_date=visit.visit_date,
-                status="open", confirmation_context_epoch=1,
+                patient_id=test_patient.id,
+                doctor_id=test_doctor.id,
+                visit_date=visit.visit_date,
+                status="open",
+                confirmation_context_epoch=1,
             )
             db_session.add(primary_visit)
             db_session.flush()
         payment = Payment(
-            visit_id=primary_visit.id, amount=price, currency="UZS", method="cash",
-            status=evidence.rsplit("-", 1)[1], receipt_no="SYNTHETIC-QR-Receipt",
+            visit_id=primary_visit.id,
+            amount=price,
+            currency="UZS",
+            method="cash",
+            status=evidence.rsplit("-", 1)[1],
+            receipt_no="SYNTHETIC-QR-Receipt",
         )
         db_session.add(payment)
         db_session.flush()
         if evidence == "grouped-paid":
-            db_session.add(PaymentVisit(payment_id=payment.id, visit_id=visit.id, amount=price))
+            db_session.add(
+                PaymentVisit(payment_id=payment.id, visit_id=visit.id, amount=price)
+            )
 
     entry = OnlineQueueEntry(
         queue_id=test_daily_queue.id,
@@ -1105,7 +1328,12 @@ def test_qr_all_free_protects_financial_history_before_editing(
     db_session.commit()
     line_id = original_line.id
     entry_snapshot = (
-        entry.patient_name, entry.visit_id, entry.encounter_id, entry.discount_mode, entry.total_amount, entry.services,
+        entry.patient_name,
+        entry.visit_id,
+        entry.encounter_id,
+        entry.discount_mode,
+        entry.total_amount,
+        entry.services,
     )
 
     if evidence == "write-failure":
@@ -1135,10 +1363,22 @@ def test_qr_all_free_protects_financial_history_before_editing(
         assert response.status_code == 200, response.text
         assert Decimal(str(response.json()["entry"]["total_amount"])) == 2 * price
         assert entry.visit_id == visit.id and entry.encounter_id == visit.encounter_id
-        assert (visit.status, visit.approval_status, visit.confirmation_token) == ("pending_confirmation", "pending", None)
-        assert db_session.query(AllFreeRequest).filter_by(visit_id=visit.id).one().baseline_total == 2 * price
+        assert (visit.status, visit.approval_status, visit.confirmation_token) == (
+            "pending_confirmation",
+            "pending",
+            None,
+        )
+        assert (
+            db_session.query(AllFreeRequest)
+            .filter_by(visit_id=visit.id)
+            .one()
+            .baseline_total
+            == 2 * price
+        )
         with pytest.raises(HTTPException) as payment:
-            PaymentInvariantService(db_session).check_payment_allowed(visit.id, 2 * price)
+            PaymentInvariantService(db_session).check_payment_allowed(
+                visit.id, 2 * price
+            )
         with pytest.raises(HTTPException) as confirmation:
             VisitLifecycleService(db_session).confirm_visit(visit.id, admin_user)
         for rejected in (payment, confirmation):
@@ -1147,80 +1387,154 @@ def test_qr_all_free_protects_financial_history_before_editing(
         assert db_session.query(Payment.id).filter_by(visit_id=visit.id).first() is None
         return
 
-    assert response.status_code == (500 if evidence == "write-failure" else 409), response.text
+    assert response.status_code == (
+        500 if evidence == "write-failure" else 409
+    ), response.text
     assert (
-        entry.patient_name, entry.visit_id, entry.encounter_id, entry.discount_mode, entry.total_amount, entry.services,
+        entry.patient_name,
+        entry.visit_id,
+        entry.encounter_id,
+        entry.discount_mode,
+        entry.total_amount,
+        entry.services,
     ) == entry_snapshot
-    assert (visit.discount_mode, visit.approval_status, visit.department, visit.doctor_id) == (
-        "none", "approved", "cardiology", test_doctor.id,
+    assert (
+        visit.discount_mode,
+        visit.approval_status,
+        visit.department,
+        visit.doctor_id,
+    ) == (
+        "none",
+        "approved",
+        "cardiology",
+        test_doctor.id,
     )
     stored = db_session.query(VisitService).filter_by(visit_id=visit.id).one()
-    assert (stored.id, stored.qty, stored.price, stored.currency) == (line_id, 1, price, "UZS")
-    assert db_session.query(AllFreeRequest.id).filter_by(visit_id=visit.id).first() is None
-    assert db_session.query(AuditLog.id).filter_by(action="all_free_requested").first() is None
+    assert (stored.id, stored.qty, stored.price, stored.currency) == (
+        line_id,
+        1,
+        price,
+        "UZS",
+    )
+    assert (
+        db_session.query(AllFreeRequest.id).filter_by(visit_id=visit.id).first() is None
+    )
+    assert (
+        db_session.query(AuditLog.id).filter_by(action="all_free_requested").first()
+        is None
+    )
 
 
 @pytest.mark.integration
 @pytest.mark.usefixtures("migrated_visit_confirmation_context")
-@pytest.mark.parametrize(("action", "approval_status"), (
-    (None, "pending"), ("approve", "approved"), ("reject", "rejected"),
-))
+@pytest.mark.parametrize(
+    ("action", "approval_status"),
+    (
+        (None, "pending"),
+        ("approve", "approved"),
+        ("reject", "rejected"),
+    ),
+)
 def test_qr_all_free_worklist_displays_the_decision_and_exact_ticket_prices(
-    client, db_session, registrar_auth_headers, admin_auth_headers,
-    test_patient, test_doctor, test_service, action, approval_status,
+    client,
+    db_session,
+    registrar_auth_headers,
+    admin_auth_headers,
+    test_patient,
+    test_doctor,
+    test_service,
+    action,
+    approval_status,
 ):
     day = clinic_today(db_session)
     primary_queue = DailyQueue(
-        day=day, specialist_id=test_doctor.id, queue_tag="cardiology", active=True,
+        day=day,
+        specialist_id=test_doctor.id,
+        queue_tag="cardiology",
+        active=True,
     )
     secondary_queue = DailyQueue(
-        day=day, specialist_id=test_doctor.id, queue_tag="synthetic-approval-aux", active=True,
+        day=day,
+        specialist_id=test_doctor.id,
+        queue_tag="synthetic-approval-aux",
+        active=True,
     )
     test_service.price = Decimal("100000.25")
     test_service.is_consultation = True
     test_service.queue_tag = "cardiology"
     secondary_service = Service(
-        code="SYNTHETIC-AF-AUX", name="SYNTHETIC-QR additional service", price=Decimal("55.47"),
-        currency="UZS", queue_tag=secondary_queue.queue_tag, active=True, requires_doctor=False,
+        code="SYNTHETIC-AF-AUX",
+        name="SYNTHETIC-QR additional service",
+        price=Decimal("55.47"),
+        currency="UZS",
+        queue_tag=secondary_queue.queue_tag,
+        active=True,
+        requires_doctor=False,
     )
     db_session.add_all([primary_queue, secondary_queue, secondary_service])
     db_session.flush()
     primary_ticket = OnlineQueueEntry(
-        queue_id=primary_queue.id, patient_id=test_patient.id, number=21,
-        queue_time=datetime.now(UTC), source="online", status="waiting",
+        queue_id=primary_queue.id,
+        patient_id=test_patient.id,
+        number=21,
+        queue_time=datetime.now(UTC),
+        source="online",
+        status="waiting",
     )
     db_session.add(primary_ticket)
     db_session.commit()
 
     staged = client.put(
-        f"/api/v1/queue/online-entry/{primary_ticket.id}/full-update", headers=registrar_auth_headers,
-        json={"patient_data": {}, "visit_type": "paid", "discount_mode": "all_free", "services": [
-            {"service_id": test_service.id, "quantity": 2},
-            {"service_id": secondary_service.id, "quantity": 3},
-        ]},
+        f"/api/v1/queue/online-entry/{primary_ticket.id}/full-update",
+        headers=registrar_auth_headers,
+        json={
+            "patient_data": {},
+            "visit_type": "paid",
+            "discount_mode": "all_free",
+            "services": [
+                {"service_id": test_service.id, "quantity": 2},
+                {"service_id": secondary_service.id, "quantity": 3},
+            ],
+        },
     )
     assert staged.status_code == 200, staged.text
     visit_id = staged.json()["entry"]["visit_id"]
-    secondary_ticket = db_session.query(OnlineQueueEntry).filter_by(
-        queue_id=secondary_queue.id, visit_id=visit_id,
-    ).one()
+    secondary_ticket = (
+        db_session.query(OnlineQueueEntry)
+        .filter_by(
+            queue_id=secondary_queue.id,
+            visit_id=visit_id,
+        )
+        .one()
+    )
     if action is not None:
         decision = client.post(
-            "/api/v1/admin/all-free-approve", headers=admin_auth_headers,
+            "/api/v1/admin/all-free-approve",
+            headers=admin_auth_headers,
             json={"visit_id": visit_id, "action": action},
         )
         assert decision.status_code == 200, decision.text
 
-    for ticket, service in ((primary_ticket, test_service), (secondary_ticket, secondary_service)):
+    for ticket, service in (
+        (primary_ticket, test_service),
+        (secondary_ticket, secondary_service),
+    ):
         db_session.refresh(ticket)
         snapshot = (ticket.visit_id, ticket.services, ticket.total_amount)
         blocked = client.put(
-            f"/api/v1/queue/online-entry/{ticket.id}/full-update", headers=registrar_auth_headers,
-            json={"patient_data": {}, "visit_type": "paid", "discount_mode": "none", "services": []},
+            f"/api/v1/queue/online-entry/{ticket.id}/full-update",
+            headers=registrar_auth_headers,
+            json={
+                "patient_data": {},
+                "visit_type": "paid",
+                "discount_mode": "none",
+                "services": [],
+            },
         )
         assert blocked.status_code == 409, blocked.text
         cancellation = client.post(
-            f"/api/v1/queue/online-entry/{ticket.id}/cancel-service", headers=registrar_auth_headers,
+            f"/api/v1/queue/online-entry/{ticket.id}/cancel-service",
+            headers=registrar_auth_headers,
             json={"service_id": service.id, "cancel_reason": "SYNTHETIC-Linked visit"},
         )
         assert cancellation.status_code == 409, cancellation.text
@@ -1228,22 +1542,31 @@ def test_qr_all_free_worklist_displays_the_decision_and_exact_ticket_prices(
         assert (ticket.visit_id, ticket.services, ticket.total_amount) == snapshot
 
     worklist = client.get(
-        "/api/v1/registrar/queues/today", headers=admin_auth_headers, params={"target_date": day.isoformat()},
+        "/api/v1/registrar/queues/today",
+        headers=admin_auth_headers,
+        params={"target_date": day.isoformat()},
     )
     assert worklist.status_code == 200, worklist.text
     rows = {
         row["queue_entry_id"]: row
-        for queue in worklist.json()["queues"] for row in queue["entries"]
+        for queue in worklist.json()["queues"]
+        for row in queue["entries"]
         if row["visit_id"] == visit_id
     }
     assert set(rows) == {primary_ticket.id, secondary_ticket.id}
-    for ticket, service, quantity in ((primary_ticket, test_service, 2), (secondary_ticket, secondary_service, 3)):
+    for ticket, service, quantity in (
+        (primary_ticket, test_service, 2),
+        (secondary_ticket, secondary_service, 3),
+    ):
         row = rows[ticket.id]
         expected_unit = Decimal("0.00") if action == "approve" else service.price
         assert row["approval_status"] == approval_status
         assert row["daily_queue_id"] == ticket.queue_id
         assert Decimal(str(row["cost"])) == quantity * expected_unit
-        assert [(line["id"], line["quantity"], Decimal(str(line["price"]))) for line in row["service_details"]] == [
+        assert [
+            (line["id"], line["quantity"], Decimal(str(line["price"])))
+            for line in row["service_details"]
+        ] == [
             (service.id, quantity, expected_unit),
         ]
         if action is None:
