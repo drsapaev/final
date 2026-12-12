@@ -104,11 +104,12 @@ def resolve_visit_department_id(db: Session, visit: Visit) -> int | None:
     return row[0] if row is not None else None
 
 
-def _canonical_filters(visit: Visit, *, include_terminal: bool) -> list[Any]:
+def _canonical_filters(
+    visit: Visit, *, include_terminal: bool, match_schedule: bool = True
+) -> list[Any]:
     """The CanonicalVisitRepository pairing vocabulary."""
     filters: list[Any] = [
         Appointment.patient_id == visit.patient_id,
-        Appointment.appointment_date == visit.visit_date,
     ]
     source_visit_id = getattr(Appointment, "source_visit_id", None)
     if source_visit_id is not None:
@@ -119,6 +120,9 @@ def _canonical_filters(visit: Visit, *, include_terminal: bool) -> list[Any]:
         filters.append(Appointment.doctor_id.is_(None))
     else:
         filters.append(Appointment.doctor_id == visit.doctor_id)
+    if not match_schedule:
+        return filters
+    filters.append(Appointment.appointment_date == visit.visit_date)
     if visit.visit_time:
         hhmm = visit.visit_time[:5]
         filters.append(Appointment.appointment_time.in_((hhmm, f"{hhmm}:00")))
@@ -128,22 +132,66 @@ def _canonical_filters(visit: Visit, *, include_terminal: bool) -> list[Any]:
 
 
 def _locked_candidates(
-    db: Session, filters: list[Any], *, stage: str, context: str
+    db: Session,
+    filters: list[Any],
+    *,
+    stage: str,
+    context: str,
+    prefer_active: bool = False,
 ) -> list[Appointment]:
-    rows = db.query(Appointment).filter(*filters).with_for_update().all()
+    rows = (
+        db.query(Appointment)
+        .filter(*filters)
+        .populate_existing()
+        .with_for_update(of=Appointment)
+        .all()
+    )
+    if prefer_active:
+        active = [
+            row for row in rows if row.status not in _NON_TERMINAL_APPOINTMENT_STATUSES
+        ]
+        rows = active or rows
     if len(rows) > 1:
         raise AmbiguousAppointmentPairingError(stage, len(rows), context)
     return rows
 
 
 def lock_paired_appointment(
-    db: Session, *, visit: Visit, include_terminal: bool = False
+    db: Session,
+    *,
+    visit: Visit,
+    include_terminal: bool = False,
+    prefer_active: bool = False,
 ) -> Appointment | None:
     """Lock and return the unique appointment paired with this dated visit.
 
     Completion includes terminal appointments so the caller can reject a
     concurrent cancellation using the existing lifecycle check.
     """
+    if visit.started_appointment_checked:
+        saved_id = visit.started_appointment_id
+        if saved_id is None:
+            return None
+        department_id = resolve_visit_department_id(db, visit)
+        filters = _canonical_filters(
+            visit, include_terminal=include_terminal, match_schedule=False
+        )
+        if department_id is None:
+            filters.append(Appointment.department_id.is_(None))
+        else:
+            filters.append(
+                or_(
+                    Appointment.department_id == department_id,
+                    Appointment.department_id.is_(None),
+                )
+            )
+        return (
+            db.query(Appointment)
+            .filter(Appointment.id == saved_id, *filters)
+            .populate_existing()
+            .with_for_update(of=Appointment)
+            .one_or_none()
+        )
     if visit.visit_date is None:
         return None
     context = (
@@ -164,6 +212,7 @@ def lock_paired_appointment(
             [*canonical, Appointment.department_id == department_id],
             stage="точный департамент",
             context=context,
+            prefer_active=prefer_active,
         )
         if exact:
             return exact[0]
@@ -178,8 +227,40 @@ def lock_paired_appointment(
         [*canonical, Appointment.department_id.is_(None)],
         stage="legacy без департамента",
         context=context,
+        prefer_active=prefer_active,
     )
     return unscoped[0] if unscoped else None
+
+
+def capture_started_appointment(
+    db: Session, *, visit: Visit, moved: Appointment | None, match_old_slot: bool
+) -> None:
+    """Snapshot a pairing once, while the caller holds the Visit row lock."""
+    if visit.started_appointment_checked:
+        return
+    appointment = moved
+    if appointment is None and match_old_slot:
+        # Rebooking can leave terminal rows in the original slot. A unique
+        # live row wins inside the same department stage; two live matches
+        # remain ambiguous. Preserve a sole terminal row when no live row exists.
+        appointment = lock_paired_appointment(
+            db, visit=visit, include_terminal=True, prefer_active=True
+        )
+    if appointment is not None:
+        # Paired writers hold the same Appointment lock before claiming it.
+        # Read (do not lock) other Visit rows to avoid lock-order inversion.
+        claimed = (
+            db.query(Visit.id)
+            .filter(
+                Visit.started_appointment_id == appointment.id,
+                Visit.id != visit.id,
+            )
+            .first()
+        )
+        if claimed is not None:
+            raise AmbiguousAppointmentPairingError("claimed", 2, f"visit id={visit.id}")
+    visit.started_appointment_id = appointment.id if appointment else None
+    visit.started_appointment_checked = True
 
 
 def move_paired_appointment_to_day(

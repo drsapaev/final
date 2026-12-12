@@ -34,6 +34,7 @@ from app.core.roles import is_doctor_role_spelling
 from app.crud.queue_call_order import waiting_call_order
 from app.crud.visit_appointment_pairing import (
     AmbiguousAppointmentPairingError,
+    capture_started_appointment,
     lock_paired_appointment,
     move_paired_appointment_to_day,
 )
@@ -318,11 +319,43 @@ def get_doctor_queue_today(
                 },
             )
 
+        from app.services.doctor_queue_diagnostics import matches_active_doctor_visit
+
+        # Resolve only exact linked visits, once for the whole snapshot.
+        diagnostic_visit_ids = {
+            entry.visit_id
+            for entry in entries
+            if entry.status in {"in_progress", "diagnostics"}
+            and entry.visit_id is not None
+        }
+        diagnostic_visits = (
+            {
+                visit.id: visit
+                for visit in db.query(Visit)
+                .filter(Visit.id.in_(diagnostic_visit_ids))
+                .all()
+            }
+            if diagnostic_visit_ids
+            else {}
+        )
+        daily_queues_by_id = {queue.id: queue for queue in daily_queues}
+
         # Формируем данные для врача
         queue_entries = []
         for entry in entries:
-            available_actions = _doctor_queue_available_actions(entry)
-            action_flags = _doctor_queue_action_flags(entry)
+            exact_diagnostic_visit = matches_active_doctor_visit(
+                entry,
+                daily_queues_by_id[entry.queue_id],
+                diagnostic_visits.get(entry.visit_id),
+            )
+            available_actions = _doctor_queue_available_actions(
+                entry,
+                exact_diagnostic_visit=exact_diagnostic_visit,
+            )
+            action_flags = _doctor_queue_action_flags(
+                entry,
+                exact_diagnostic_visit=exact_diagnostic_visit,
+            )
             if (
                 requires_emr
                 and (entry.visit_id, entry.patient_id) not in saved_emr_pairs
@@ -473,7 +506,13 @@ def _resolve_entry_visit(
     визит с брошенным первым.
     """
     if queue_entry.visit_id:
-        visit = db.query(Visit).filter(Visit.id == queue_entry.visit_id).first()
+        visit = (
+            db.query(Visit)
+            .filter(Visit.id == queue_entry.visit_id)
+            .populate_existing()
+            .with_for_update(of=Visit)
+            .first()
+        )
         if visit is not None:
             # DOCSTART-BE-001 (audit #3892 group 24): the visit_id-first
             # branch trusted queue_entry.visit_id without checking the
@@ -575,6 +614,8 @@ def _resolve_entry_visit(
                 Visit.status == "open",
                 Visit.department == department,
             )
+            .populate_existing()
+            .with_for_update(of=Visit)
             .first()
         )
         original_date = visit.visit_date if visit is not None else None
@@ -631,6 +672,8 @@ def _resolve_entry_visit(
                     Visit.department.is_(None),
                 ),
             )
+            .populate_existing()
+            .with_for_update(of=Visit)
             .first()
         )
         original_date = visit.visit_date if visit is not None else None
@@ -912,7 +955,11 @@ def start_patient_visit(
     """
     try:
         queue_entry = (
-            db.query(OnlineQueueEntry).filter(OnlineQueueEntry.id == entry_id).first()
+            db.query(OnlineQueueEntry)
+            .filter(OnlineQueueEntry.id == entry_id)
+            .populate_existing()
+            .with_for_update(of=OnlineQueueEntry)
+            .first()
         )
 
         if not queue_entry:
@@ -973,6 +1020,43 @@ def start_patient_visit(
                     detail="Нет прав для работы с этой очередью",
                 )
 
+        if queue_entry.status == "diagnostics":
+            from app.services.doctor_queue_diagnostics import (
+                change_diagnostic_queue_status,
+                lock_active_doctor_visit,
+            )
+
+            visit = lock_active_doctor_visit(
+                db, queue_entry, daily_queue, queue_row_already_locked=True
+            )
+            if visit is None:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Нет связанного активного приёма для продолжения",
+                )
+            _ensure_visit_doctor_access(visit, current_user)
+            patient_id, visit_id = visit.patient_id, visit.id
+            changed_at = change_diagnostic_queue_status(
+                db,
+                queue_entry,
+                visit,
+                from_status="diagnostics",
+                to_status="in_progress",
+            )
+            if changed_at is None:
+                raise HTTPException(
+                    status_code=409, detail="Состояние очереди уже изменилось"
+                )
+            db.commit()
+            return {
+                "success": True,
+                "message": "Приём продолжен",
+                "entry_id": entry_id,
+                "patient_id": patient_id,
+                "visit_id": visit_id,
+                "status": "in_progress",
+            }
+
         # Обновляем статус
         if "start_visit" not in _doctor_queue_available_actions(queue_entry):
             raise HTTPException(
@@ -992,12 +1076,14 @@ def start_patient_visit(
         # департаментный поиск у ресурсной поверхности (см. хелпер);
         # ресурсный старт не хватает чужой открытый визит и не
         # оставляет незалинкованный in_progress
-        visit = _resolve_entry_visit(
+        resolution = _resolve_entry_visit(
             db,
             queue_entry,
             doctor,
             getattr(daily_queue, "queue_tag", None) or "general",
-        ).visit
+        )
+        visit = resolution.visit
+        was_open = visit.status == "open"
 
         # BUG 3 fix (Codex P1): transition visit open→in_progress when starting
         # the visit. Without this, visit stays in "open" and complete_visit()
@@ -1024,6 +1110,25 @@ def start_patient_visit(
                 current_user=current_user,
                 commit=False,
             )
+
+        # Resolve before visit_time is replaced by the actual start time.
+        try:
+            capture_started_appointment(
+                db,
+                visit=visit,
+                moved=resolution.moved_appointment,
+                match_old_slot=(
+                    was_open
+                    and resolution.original_date is not None
+                    and resolution.original_date == visit.visit_date
+                ),
+            )
+        except AmbiguousAppointmentPairingError as exc:
+            db.rollback()
+            raise HTTPException(
+                status_code=409,
+                detail="Не удалось однозначно определить запись для визита",
+            ) from exc
 
         # Обновляем время начала приема
         # Codex round-37 P2: время начала — ОДНИ клиник-локальные часы
@@ -1096,7 +1201,11 @@ def complete_patient_visit(
         # Канонический путь этого endpoint работает по queue_entries.id.
         # Лишь если такой записи в очереди нет, допускаем legacy fallback на Visit/Appointment.
         queue_entry = (
-            db.query(OnlineQueueEntry).filter(OnlineQueueEntry.id == entry_id).first()
+            db.query(OnlineQueueEntry)
+            .filter(OnlineQueueEntry.id == entry_id)
+            .populate_existing()
+            .with_for_update(of=OnlineQueueEntry)
+            .first()
         )
         requested_patient_id = None
         if isinstance(visit_data, dict):
@@ -1358,7 +1467,11 @@ def complete_patient_visit(
             # The resolver may have staged a move of the existing pair.
             db.flush()
             appointment = resolution.moved_appointment
-            if was_linked and resolution.original_date is None:
+            if resolved_visit.started_appointment_checked:
+                appointment = lock_paired_appointment(
+                    db, visit=resolved_visit, include_terminal=True
+                )
+            elif was_linked and resolution.original_date is None:
                 logger.warning(
                     "complete_patient_visit: entry %d visit %d has no original appointment date; appointment sync skipped",
                     queue_entry.id,
