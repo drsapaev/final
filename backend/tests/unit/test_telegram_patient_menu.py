@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, urlsplit
 
+import httpx
 import pytest
 
 from app.api.v1.endpoints import telegram_webhook
@@ -15,6 +16,7 @@ from app.models.patient import Patient
 from app.models.payment import Payment
 from app.models.telegram_config import PatientOnboardingRequest, TelegramUser
 from app.models.visit import Visit
+from app.services import telegram_bot
 from app.services.telegram_bot import TelegramBotService
 
 pytestmark = pytest.mark.asyncio
@@ -480,3 +482,174 @@ async def test_help_points_to_protected_results_without_promising_pdfs(
         for line in message.casefold().splitlines()
     )
     assert "pdf" not in message.casefold()
+
+
+@pytest.mark.parametrize(
+    ("command", "configured", "verified", "topic", "should_reply"),
+    [
+        ("/start", "clinic_bot", "clinic_bot", None, True),
+        ("/start@CLINIC_BOT", "stale_bot", "clinic_bot", 9, True),
+        ("/start@CLINIC_BOT", None, "clinic_bot", 9, True),
+        ("/start@clinic_bot", "clinic_bot", "", None, False),
+        ("/start@outside_bot", "outside_bot", "clinic_bot", None, False),
+        ("/start", "stale_bot", "", None, True),
+        ("/start token", "clinic_bot", "clinic_bot", None, False),
+        ("O'zbekcha", "clinic_bot", "clinic_bot", None, False),
+    ],
+)
+async def test_group_start_only_clears_requesters_keyboard(
+    db_session, bot, monkeypatch, command, configured, verified, topic, should_reply
+):
+    bot.bot_username = configured
+    bot.bot_token = "987654321:" + "A" * 32
+    resolve = AsyncMock(return_value=verified)
+    monkeypatch.setattr(telegram_bot, "_resolve_group_bot_username", resolve)
+    group_id = -370024
+    update = _update(
+        command, chat_id=group_id, sender_id=370024, chat_type="supergroup"
+    )
+    update["message"]["message_id"] = 8
+    expected = {"reply_to_message_id": 8}
+    if topic is not None:
+        update["message"].update(is_topic_message=True, message_thread_id=topic)
+        expected["topic_id"] = topic
+
+    assert await telegram_webhook._handle_clinic_bot_update(update, db_session, bot)
+    assert db_session.query(TelegramUser).filter_by(chat_id=group_id).first() is None
+    if should_reply:
+        resolve.assert_awaited_once_with(bot, bot.bot_token)
+        bot._send_message.assert_awaited_once()
+        chat, hint, markup = bot._send_message.await_args.args
+        assert chat == group_id
+        if verified:
+            assert f"https://t.me/{verified}" in hint
+        else:
+            assert "https://" not in hint
+        assert markup == {"remove_keyboard": True, "selective": True}
+        assert bot._send_message.await_args.kwargs == expected
+    else:
+        bot._send_message.assert_not_awaited()
+
+
+@pytest.mark.parametrize("sent", [False, True])
+async def test_group_start_records_refused_hint_without_retry(
+    sent, monkeypatch, caplog
+):
+    bot = SimpleNamespace(
+        bot_token="synthetic", _send_message=AsyncMock(return_value=sent)
+    )
+    monkeypatch.setattr(
+        telegram_bot,
+        "_resolve_group_bot_username",
+        AsyncMock(return_value="clinic_bot"),
+    )
+    update = _update(
+        "/start@clinic_bot", chat_id=-370024, sender_id=370024, chat_type="supergroup"
+    )
+    update["message"]["message_id"] = 8
+    private_handler = AsyncMock(side_effect=AssertionError("private handler called"))
+
+    assert await telegram_bot.dispatch_patient_bot_update(
+        bot,
+        update,
+        None,
+        staff_start_handler=AsyncMock(return_value=False),
+        ticket_start_handler=private_handler,
+        contact_handler=private_handler,
+        start_handler=private_handler,
+        command_handlers={},
+        text_handlers={},
+    )
+    bot._send_message.assert_awaited_once()
+    private_handler.assert_not_awaited()
+    messages = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == telegram_bot.logger.name
+    ]
+    assert messages == ([] if sent else ["Telegram group start hint was not sent"])
+
+
+async def test_group_bot_identity_cache_does_not_follow_token_rotation(monkeypatch):
+    clock = [1.0]
+    first = "987654321:" + "A" * 32
+    second = "987654321:" + "B" * 32
+    service = TelegramBotService()
+    fetch = AsyncMock(
+        side_effect=["first_bot", "", "second_bot", "renamed_bot", "other_bot"]
+    )
+    monkeypatch.setattr(telegram_bot, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(telegram_bot, "_fetch_group_bot_username", fetch)
+
+    assert await telegram_bot._resolve_group_bot_username(service, first) == "first_bot"
+    assert await telegram_bot._resolve_group_bot_username(service, first) == "first_bot"
+    assert await telegram_bot._resolve_group_bot_username(service, second) == ""
+    assert await telegram_bot._resolve_group_bot_username(service, second) == ""
+    assert fetch.await_count == 2
+    clock[0] += 6
+    assert (
+        await telegram_bot._resolve_group_bot_username(service, second) == "second_bot"
+    )
+    clock[0] += 61
+    assert (
+        await telegram_bot._resolve_group_bot_username(service, second) == "renamed_bot"
+    )
+    assert await telegram_bot._resolve_group_bot_username(service, "not-a-token") == ""
+    assert fetch.await_count == 4
+    assert (
+        await telegram_bot._resolve_group_bot_username(TelegramBotService(), second)
+        == "other_bot"
+    )
+    assert fetch.await_count == 5
+
+
+async def test_group_start_drops_reply_if_token_rotates_while_resolving(monkeypatch):
+    first = "987654321:" + "A" * 32
+    second = "987654321:" + "B" * 32
+    bot = SimpleNamespace(bot_token=first, _send_message=AsyncMock())
+
+    async def rotate(service, token):
+        assert service is bot and token == first
+        bot.bot_token = second
+        return "clinic_bot"
+
+    monkeypatch.setattr(telegram_bot, "_resolve_group_bot_username", rotate)
+    update = _update("/start@clinic_bot", chat_id=-370024, chat_type="supergroup")
+    update["message"]["message_id"] = 8
+    await telegram_bot._send_group_start_hint(bot, update["message"])
+    bot._send_message.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("status", "metadata", "expected"),
+    [
+        (
+            200,
+            {"is_bot": True, "id": 987654321, "username": "clinic_bot"},
+            "clinic_bot",
+        ),
+        (401, {"is_bot": True, "id": 987654321, "username": "clinic_bot"}, ""),
+        (200, {"is_bot": False, "id": 987654321, "username": "clinic_bot"}, ""),
+        (200, {"is_bot": True, "id": 123, "username": "clinic_bot"}, ""),
+        (200, {"is_bot": True, "id": 987654321, "username": "invalid/name"}, ""),
+        (200, [], ""),
+    ],
+)
+async def test_group_bot_name_requires_same_credential_telegram_identity(
+    monkeypatch, status, metadata, expected
+):
+    token = "987654321:" + "A" * 32
+
+    async def get_me(request):
+        assert request.url.host == "api.telegram.org"
+        assert request.url.path == f"/bot{token}/getMe"
+        return httpx.Response(status, json={"ok": True, "result": metadata})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(get_me))
+
+    def fake_client(**kwargs):
+        assert kwargs == {"timeout": 2.0, "follow_redirects": False}
+        return client
+
+    monkeypatch.setattr(telegram_bot.httpx, "AsyncClient", fake_client)
+    assert await telegram_bot._fetch_group_bot_username(token) == expected

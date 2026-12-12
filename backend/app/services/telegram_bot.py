@@ -6,9 +6,11 @@ Telegram Bot сервис для клиники
 import asyncio
 import json
 import logging
+import re
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime
 from html import escape
+from time import monotonic
 from typing import Any
 
 import httpx
@@ -27,6 +29,7 @@ from app.crud import (
 )
 from app.models.telegram_config import TelegramUser
 from app.services.telegram_token_store import resolve_patient_bot_token
+from app.services.telegram_webhook_dedup import ledger_bot_identity
 
 logger = logging.getLogger(__name__)
 MAX_TELEGRAM_DOCUMENT_BYTES = 20 * 1024 * 1024
@@ -146,6 +149,118 @@ def telegram_text_corruption_reason(text: Any) -> str | None:
     return None
 
 
+def _normalized_bot_username(raw_username: Any) -> str:
+    username = (
+        raw_username.strip().removeprefix("@") if isinstance(raw_username, str) else ""
+    )
+    if (
+        username.isascii()
+        and 5 <= len(username) <= 32
+        and username.replace("_", "").isalnum()
+    ):
+        return username
+    return ""
+
+
+_GROUP_BOT_TOKEN = re.compile(r"[0-9]+:[A-Za-z0-9_-]{20,}")
+_GROUP_USERNAME_TTL = 60.0
+_GROUP_USERNAME_RETRY = 5.0
+
+
+async def _fetch_group_bot_username(token: str) -> str:
+    """Verify this public name with the current Telegram credential."""
+    try:
+        # The existing dedup module installs credential redaction in HTTP logs.
+        async with httpx.AsyncClient(timeout=2.0, follow_redirects=False) as client:
+            response = await client.get(f"https://api.telegram.org/bot{token}/getMe")
+        if response.status_code != 200:
+            return ""
+        payload = response.json()
+        result = payload.get("result")
+        if (
+            payload.get("ok") is True
+            and isinstance(result, dict)
+            and result.get("is_bot") is True
+            and type(result.get("id")) is int
+            and str(result["id"]) == token.partition(":")[0]
+        ):
+            return _normalized_bot_username(result.get("username"))
+    except (httpx.RequestError, ValueError, AttributeError):
+        # Never log a request URL or exception, which may contain the token.
+        return ""
+    return ""
+
+
+async def _resolve_group_bot_username(bot_service: Any, token: Any) -> str:
+    if not isinstance(token, str) or not _GROUP_BOT_TOKEN.fullmatch(token):
+        return ""
+    identity = ledger_bot_identity(token)
+    assert identity is not None
+    lock = getattr(bot_service, "_group_bot_username_lock", None)
+    if lock is None:
+        return ""
+    async with lock:
+        cached = bot_service._group_bot_username_cache
+        if cached is not None and cached[0] == identity and cached[1] > monotonic():
+            return cached[2]
+        username = await _fetch_group_bot_username(token)
+        ttl = _GROUP_USERNAME_TTL if username else _GROUP_USERNAME_RETRY
+        bot_service._group_bot_username_cache = (identity, monotonic() + ttl, username)
+        return username
+
+
+async def _send_group_start_hint(bot_service: Any, message: dict[str, Any]) -> None:
+    chat = message["chat"]
+    sender = message.get("from")
+    raw_text = message.get("text")
+    message_id = message.get("message_id")
+    if (
+        chat.get("type") not in {"group", "supergroup"}
+        or chat["id"] >= 0
+        or not isinstance(sender, dict)
+        or type(sender.get("id")) is not int
+        or sender["id"] <= 0
+        or type(message_id) is not int
+        or message_id <= 0
+        or not isinstance(raw_text, str)
+    ):
+        return
+
+    command, separator, target = raw_text.strip().lower().partition("@")
+    if command != "/start" or (separator and not _normalized_bot_username(target)):
+        return
+
+    token = getattr(bot_service, "bot_token", None)
+    username = await _resolve_group_bot_username(bot_service, token)
+    if token != getattr(bot_service, "bot_token", None):
+        return
+    if separator and (not username or target != username.lower()):
+        return
+
+    hint = (
+        "Чтобы выбрать язык, откройте личный чат с ботом.\n"
+        "Tilni tanlash uchun botni shaxsiy chatda oching."
+    )
+    if username:
+        hint += f"\nhttps://t.me/{username}"
+    reply_kwargs = {"reply_to_message_id": message_id}
+    topic_id = message.get("message_thread_id")
+    if (
+        message.get("is_topic_message") is True
+        and type(topic_id) is int
+        and topic_id > 0
+    ):
+        reply_kwargs["topic_id"] = topic_id
+    sent = await bot_service._send_message(
+        chat["id"],
+        hint,
+        {"remove_keyboard": True, "selective": True},
+        **reply_kwargs,
+    )
+    if not sent:
+        logger.warning("Telegram group start hint was not sent")
+
+
 async def dispatch_patient_bot_update(
     bot_service: Any,
     update: dict[str, Any],
@@ -186,6 +301,7 @@ async def dispatch_patient_bot_update(
         return False
 
     if not is_private_patient_message(message):
+        await _send_group_start_hint(bot_service, message)
         return True
     chat_id = message["chat"]["id"]
     if await ticket_start_handler(update, db, bot_service):
@@ -226,6 +342,8 @@ class TelegramBotService:
     def __init__(self):
         self.bot_token = None
         self.bot_username = None
+        self._group_bot_username_cache: tuple[str, float, str] | None = None
+        self._group_bot_username_lock = asyncio.Lock()
         self.webhook_url = None
         self.active = False
 
@@ -800,7 +918,13 @@ class TelegramBotService:
             return response
 
     async def _send_message(
-        self, chat_id: int, text: str, reply_markup: dict | None = None
+        self,
+        chat_id: int,
+        text: str,
+        reply_markup: dict | None = None,
+        *,
+        reply_to_message_id: int | None = None,
+        topic_id: int | None = None,
     ):
         """Отправка сообщения в Telegram"""
         try:
@@ -820,6 +944,13 @@ class TelegramBotService:
             url = f"https://api.telegram.org/bot{self.bot_token}/sendMessage"
 
             data = {"chat_id": chat_id, "text": text, "parse_mode": "HTML"}
+            if reply_to_message_id is not None:
+                data["reply_parameters"] = {
+                    "message_id": reply_to_message_id,
+                    "allow_sending_without_reply": False,
+                }
+            if topic_id is not None:
+                data["message_thread_id"] = topic_id
 
             if reply_markup:
                 data["reply_markup"] = json.dumps(reply_markup)
@@ -827,7 +958,13 @@ class TelegramBotService:
             # Используем ``requests.post`` (синхронный), чтобы тесты могли
             # monkeypatch-ить ``telegram_bot.requests.post`` и подменять
             # исходящий HTTP-запрос к Telegram API.
-            response = requests.post(url, json=data, timeout=10)
+            if chat_id < 0 and reply_to_message_id is not None:
+                # Only the HTTP call leaves the event loop; session work stays here.
+                response = await asyncio.to_thread(
+                    requests.post, url, json=data, timeout=10
+                )
+            else:
+                response = requests.post(url, json=data, timeout=10)
 
             if response.status_code == 200:
                 result = response.json()
