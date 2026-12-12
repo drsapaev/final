@@ -251,12 +251,14 @@ async def _send_group_start_hint(bot_service: Any, message: dict[str, Any]) -> N
         and topic_id > 0
     ):
         reply_kwargs["topic_id"] = topic_id
-    await bot_service._send_message(
+    sent = await bot_service._send_message(
         chat["id"],
         hint,
         {"remove_keyboard": True, "selective": True},
         **reply_kwargs,
     )
+    if not sent:
+        logger.warning("Telegram group start hint was not sent")
 
 
 async def dispatch_patient_bot_update(

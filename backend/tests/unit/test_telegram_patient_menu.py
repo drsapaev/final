@@ -531,6 +531,45 @@ async def test_group_start_only_clears_requesters_keyboard(
         bot._send_message.assert_not_awaited()
 
 
+@pytest.mark.parametrize("sent", [False, True])
+async def test_group_start_records_refused_hint_without_retry(
+    sent, monkeypatch, caplog
+):
+    bot = SimpleNamespace(
+        bot_token="synthetic", _send_message=AsyncMock(return_value=sent)
+    )
+    monkeypatch.setattr(
+        telegram_bot,
+        "_resolve_group_bot_username",
+        AsyncMock(return_value="clinic_bot"),
+    )
+    update = _update(
+        "/start@clinic_bot", chat_id=-370024, sender_id=370024, chat_type="supergroup"
+    )
+    update["message"]["message_id"] = 8
+    private_handler = AsyncMock(side_effect=AssertionError("private handler called"))
+
+    assert await telegram_bot.dispatch_patient_bot_update(
+        bot,
+        update,
+        None,
+        staff_start_handler=AsyncMock(return_value=False),
+        ticket_start_handler=private_handler,
+        contact_handler=private_handler,
+        start_handler=private_handler,
+        command_handlers={},
+        text_handlers={},
+    )
+    bot._send_message.assert_awaited_once()
+    private_handler.assert_not_awaited()
+    messages = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == telegram_bot.logger.name
+    ]
+    assert messages == ([] if sent else ["Telegram group start hint was not sent"])
+
+
 async def test_group_bot_identity_cache_does_not_follow_token_rotation(monkeypatch):
     clock = [1.0]
     first = "987654321:" + "A" * 32
