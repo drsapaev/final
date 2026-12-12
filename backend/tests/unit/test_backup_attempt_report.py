@@ -100,11 +100,15 @@ def test_success_records_exit_and_running_stage_before_network_call(backup):
     assert not list(backup.directory.glob(".backup-attempt-*.tmp"))
 
 
-def test_dump_failure_is_recorded_without_stderr(backup, capsys):
+@pytest.mark.parametrize(
+    ("prefix", "category"),
+    [("", "other"), ("password authentication failed: ", "authentication")],
+)
+def test_dump_failure_is_recorded_without_stderr(backup, capsys, prefix, category):
     private = "SYNTHETIC-private-database-details"
     backup.process.side_effect = None
     backup.process.return_value = subprocess.CompletedProcess(
-        [], 1, b"", private.encode()
+        [], 17, b"", (prefix + private).encode()
     )
     assert backup.runner.main(backup.argv) == 1
     report = read_attempt(backup)
@@ -113,6 +117,29 @@ def test_dump_failure_is_recorded_without_stderr(backup, capsys):
         "database_dump",
         1,
     )
+    assert report["database_dump_error"] == {
+        "reason": "nonzero_exit",
+        "category": category,
+        "return_code": 17,
+    }
+    assert private not in json.dumps(report) + capsys.readouterr().out
+    backup.upload.assert_not_called()
+
+
+@pytest.mark.parametrize("reason", ["not_started", "invalid_archive"])
+def test_dump_failure_has_fixed_reason_without_io_details(backup, capsys, reason):
+    private = "SYNTHETIC-private-subprocess-detail"
+    if reason == "not_started":
+        backup.process.side_effect = OSError(private)
+    else:
+        backup.process.side_effect = None
+        backup.process.return_value = subprocess.CompletedProcess(
+            [], 0, private.encode(), b""
+        )
+    assert backup.runner.main(backup.argv) == 1
+    report = read_attempt(backup)
+    assert (report["state"], report["stage"]) == ("failed", "database_dump")
+    assert report["database_dump_error"] == {"reason": reason}
     assert private not in json.dumps(report) + capsys.readouterr().out
     backup.upload.assert_not_called()
 

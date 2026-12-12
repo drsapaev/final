@@ -49,6 +49,7 @@ class _AttemptReport:
         self.started_at = datetime.now(timezone.utc).isoformat()
         self.stage = "preflight"
         self.warned = False
+        self.database_dump_error: dict[str, str | int] | None = None
         self._publish("running", None)
 
     def mark(self, stage: str) -> None:
@@ -64,7 +65,7 @@ class _AttemptReport:
         self, state: str, exit_code: int | None, failure_kind: str | None = None
     ) -> None:
         now = datetime.now(timezone.utc).isoformat()
-        record = {
+        record: dict[str, object] = {
             "version": 1,
             "run_id": self.run_id,
             "started_at_utc": self.started_at,
@@ -75,6 +76,12 @@ class _AttemptReport:
             "exit_code": exit_code,
             "failure_kind": failure_kind,
         }
+        if (
+            state == "failed"
+            and self.stage == "database_dump"
+            and self.database_dump_error is not None
+        ):
+            record["database_dump_error"] = self.database_dump_error
         temporary: Path | None = None
         try:
             with tempfile.NamedTemporaryFile(
@@ -230,14 +237,21 @@ def _run_backup(args: argparse.Namespace, attempt: _AttemptReport) -> int:
             check=False,
         )
     except OSError:
+        attempt.database_dump_error = {"reason": "not_started"}
         print("BACKUP FAILED: pg_dump could not start")
         return 1
 
     if result.returncode != 0:
         category = _dump_failure_category(result.stderr or b"")
+        attempt.database_dump_error = {
+            "reason": "nonzero_exit",
+            "category": category,
+            "return_code": result.returncode,
+        }
         print(f"BACKUP FAILED: pg_dump rc={result.returncode} category={category}")
         return 1
     if not result.stdout.startswith(b"PGDMP"):
+        attempt.database_dump_error = {"reason": "invalid_archive"}
         print("BACKUP FAILED: pg_dump returned an invalid archive")
         return 1
     archive = result.stdout
