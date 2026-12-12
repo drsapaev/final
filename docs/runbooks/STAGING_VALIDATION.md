@@ -143,6 +143,24 @@ worker: the base Compose file also maps `TELEGRAM_BOT_TOKEN` into that service.
 Use a fresh synthetic patient and record the exact tested SHA, native result
 and teardown. Do not reuse the reminder workflow or production credentials.
 
+For the already merged PR #4118, run the bounded post-merge mode from trusted
+`main` with `acceptance=pr-4118-merged-sessions` and `source-sha` equal to the
+PR's exact `merge_commit_sha`. The workflow rejects a feature-branch SHA, a
+merge not present in the exact current `main`, an unapproved original PR head,
+or a `main` change during the run. It uses the existing `staging-integrations`
+secrets and creates only synthetic patient/session data. Before dispatch, its
+read-only Telegram preflight must confirm the expected staging bot and
+approved private chat, and observe zero pending updates. If updates are
+pending, stop and preserve them. The workflow sends one synthetic launch-button
+message from the backend to that private chat and deletes that exact
+task-owned message during cleanup. It never clears the queue, calls
+`getUpdates`, starts polling, or changes the webhook/global menu; the existing
+webhook URL must remain unchanged across the send. The operator opens the
+staging Mini App from that one-time button and completes the sequence in
+`TELEGRAM_MINI_APP_SESSIONS.md`. Record `/start` and language-menu smoke
+separately; those checks do not prove patient session behavior. The workflow
+stops its temporary HTTPS ingress and removes the isolated stack on exit.
+
 For PR #4195, the reviewed **Mini App native staging acceptance**
 workflow can supplement an exact-SHA Cloud run that is otherwise complete.
 Dispatch from `main` with `acceptance=pr-4195-arq-reminder` and `source-sha`
