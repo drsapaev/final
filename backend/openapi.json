@@ -85468,6 +85468,12 @@
             "type": "array",
             "title": "Visits"
           },
+          "today_only": {
+            "type": "boolean",
+            "title": "Today Only",
+            "description": "Require a ticket in today's clinic queue for each visit and an Idempotency-Key header.",
+            "default": false
+          },
           "discount_mode": {
             "type": "string",
             "title": "Discount Mode",

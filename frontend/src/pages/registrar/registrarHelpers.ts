@@ -155,6 +155,15 @@ export const getRegistrarRecordKind = (record: RegistrarRecordLike | null | unde
   record?.record_kind ?? record?.source_kind ?? record?.record_type ?? record?.type
 );
 
+export const getAddServiceTodayPatientId = (row: Record<string, unknown>): number | null => {
+  if (normalizeRegistrarContractValue(row.source_kind ?? row.source) !== 'online') return null;
+  const id = row.patient_id;
+  if (typeof id !== 'number' && typeof id !== 'string') return null;
+  if (typeof id === 'string' && !/^\d+$/.test(id)) return null;
+  const patientId = Number(id);
+  return Number.isSafeInteger(patientId) && patientId > 0 ? patientId : null;
+};
+
 export const getRegistrarRecordId = (
   record: RegistrarRecordLike | null | undefined,
   recordKind = getRegistrarRecordKind(record)

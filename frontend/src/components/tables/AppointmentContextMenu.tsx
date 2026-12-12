@@ -2,7 +2,11 @@
 import { useTranslation } from '../../i18n/useTranslation';
 import { useEffect, useRef, useState } from 'react';
 import { getBackendActionAvailability } from './appointmentsTableContracts';
-import { getRegistrarCancelTargets, getRegistrarRescheduleVisitIds } from '../../pages/registrar/registrarHelpers';
+import {
+  getAddServiceTodayPatientId,
+  getRegistrarCancelTargets,
+  getRegistrarRescheduleVisitIds,
+} from '../../pages/registrar/registrarHelpers';
 import {
   User,
   Calendar,
@@ -13,6 +17,7 @@ import {
   Clock,
 
   Phone,
+  Plus,
   Edit,
   Eye,
   AlertTriangle } from
@@ -119,6 +124,13 @@ const AppointmentContextMenu = ({
     icon: Edit,
     color: colors.text,
     visible: true
+  },
+  {
+    id: 'add_service_today',
+    label: t('misc.acm_add_service_today'),
+    icon: Plus,
+    color: colors.accent,
+    visible: !isDoctorView && getAddServiceTodayPatientId(row) !== null
   },
   { type: 'divider' },
   {
@@ -245,7 +257,7 @@ const AppointmentContextMenu = ({
         zIndex: 1000,
         pointerEvents: 'auto'
       }}>
-      
+
       <div
         ref={menuRef}
         className="context-menu"
@@ -265,7 +277,7 @@ const AppointmentContextMenu = ({
           transition: 'all 0.15s ease-out',
           transformOrigin: 'top left'
         }}>
-        
+
         {menuItems.map((item, index) => {
           if (item.type === 'divider') {
             return (
@@ -307,7 +319,7 @@ const AppointmentContextMenu = ({
                 e.currentTarget.style.backgroundColor = 'transparent';
               }}
               title={item.title}>
-              
+
               {Icon ? <Icon size={16} /> : null}
               <span>{item.label}</span>
             </button>);

@@ -28,7 +28,7 @@ import {
 } from '../ui/macos';
 import { useRoleAccess } from '../common/RoleGuard';
 import { normalizeCategoryCode } from '../../utils/serviceCodeUtils';
-import { formatDateDisplay } from '../../utils/dateUtils';
+import { formatDateDisplay, getLocalDateString } from '../../utils/dateUtils';
 import {
   formatUzbekPhoneDisplay,
   isValidUzbekPhone,
@@ -188,6 +188,11 @@ const AppointmentWizardV2 = ({
   // REC-3: 'Receptionist' dropped from the wizard allow-list — the route
   // alias is gone and the canonical spelling is 'Registrar'.
   const hasRegistrarAccess = hasRole(['Admin', 'Registrar']);
+  const addServiceToday = !editMode && initialData?.add_service_today === true;
+  const addServicePatientId = addServiceToday && typeof initialData.patient_id === 'number'
+    && Number.isSafeInteger(initialData.patient_id) && initialData.patient_id > 0
+    ? initialData.patient_id
+    : null;
 
   // i18n: unified translation hook — required for all t('misc.aw_*') calls below.
   const { t: rawT } = useTranslation();
@@ -389,14 +394,20 @@ const AppointmentWizardV2 = ({
         setServiceSearchQuery('');
         setShowAllServices(false);
         // New appointment mode intentionally avoids persistent draft storage for patient PHI.
-        // Fix F (Codex R1 PR 3097): исходный снимок пустой формы
-        initialContentRef.current = wizardContentSignature({
-          patient: { id: null, fio: '', phone: '', address: '', birth_date: '', gender: '' },
-          cart: { items: [], discount_mode: 'none', all_free: false }
-        });
+        const patient = {
+          id: addServicePatientId,
+          fio: addServiceToday ? String(initialData?.patient_fio ?? '') : '',
+          phone: '', address: '', birth_date: '', gender: '',
+        };
+        const cart = { items: [], discount_mode: 'none', all_free: false, notes: '' };
+        if (addServiceToday) {
+          setWizardData({ patient, cart, payment: { method: 'cash', total_amount: 0 } });
+          setCurrentStep(STEP_CART);
+        }
+        initialContentRef.current = wizardContentSignature({ patient, cart });
       }
     }
-  }, [isOpen, editMode, initialData, activeTab]);
+  }, [isOpen, editMode, initialData, activeTab, addServiceToday, addServicePatientId]);
 
   useEffect(() => {
     if (!isOpen || !editMode || wizardData.patient.gender) return;
@@ -847,8 +858,10 @@ const AppointmentWizardV2 = ({
   // read/write drift: каталог обещает resource-owned без врача, а
   // save-гейт на другой день требует врача → 400 на сохранении.
   const catalogTargetDate = useMemo(
-    () => (editMode ? resolveEditRecordDate(initialData) : null) ?? getLocalISODate(),
-    [editMode, initialData]
+    () => addServiceToday
+      ? getLocalDateString()
+      : (editMode ? resolveEditRecordDate(initialData) : null) ?? getLocalISODate(),
+    [editMode, initialData, addServiceToday]
   );
 
   const loadServices = useCallback(async (): Promise<boolean> => {
@@ -1383,7 +1396,7 @@ const AppointmentWizardV2 = ({
           serviceFromData,
           doctor,
           createIdempotencyKey(),
-          getLocalISODate(),
+          addServiceToday ? catalogTargetDate : getLocalISODate(),
         )
       }
     }));
@@ -1686,6 +1699,10 @@ const AppointmentWizardV2 = ({
     }
   };
   const runHandleComplete = async (reviewBenefit: boolean) => {
+    if (addServiceToday && (addServicePatientId === null || wizardData.patient.id !== addServicePatientId)) {
+      toast.error(t('misc.aw_patient_not_determined'));
+      return;
+    }
     if (!validateStep(currentStep)) return;
 
     // P-022 fix: previously used toast.warning/toast.info as blocking validation
@@ -2659,6 +2676,7 @@ const AppointmentWizardV2 = ({
 
       const cartData = {
         patient_id: patientId,
+        ...(addServiceToday ? { today_only: true } : {}),
         visits: visits,
         discount_mode: wizardData.cart.discount_mode,
         payment_method: wizardData.payment.method,
@@ -2846,14 +2864,14 @@ const AppointmentWizardV2 = ({
   // ===================== ДЕЙСТВИЯ ДИАЛОГА =====================
 
   const actions: WizardAction[] = ([
-  {
+  addServiceToday ? null : {
     label: t('misc.aw_clear_form'),
     onClick: clearDraft,
     variant: 'secondary',
     icon: <Trash2 size={16} />,
     disabled: isProcessing
   },
-  currentStep > STEP_PATIENT ? {
+  !addServiceToday && currentStep > STEP_PATIENT ? {
     label: t('misc.aw_back'),
     onClick: prevStep,
     variant: 'secondary',
@@ -3203,7 +3221,9 @@ const AppointmentWizardV2 = ({
         onClose={onClose}
         customHeader={currentStep === STEP_PATIENT ? Step1Header : Step2Header}
         // REG-FE-075: имя диалога при композитном customHeader задаём явно.
-        ariaLabel={editMode ? t('misc.aw_edit_record_title') : t('misc.aw_register_patient_title')}
+        ariaLabel={addServiceToday
+          ? t('misc.acm_add_service_today')
+          : editMode ? t('misc.aw_edit_record_title') : t('misc.aw_register_patient_title')}
         actions={actions}
         maxWidth="70rem"
         closeOnBackdrop={false}
@@ -3215,11 +3235,17 @@ const AppointmentWizardV2 = ({
 
         <div className="wizard-container-v2">
           {/* PR-45 / High-15: StepProgressIndicator extracted to its own component */}
-          <StepProgressIndicator currentStep={currentStep} totalSteps={totalSteps} />
+          {!addServiceToday && <StepProgressIndicator currentStep={currentStep} totalSteps={totalSteps} />}
 
           {/* Контент шагов */}
           <div className="wizard-content-v2">
-            {currentStep === STEP_PATIENT &&
+            {addServiceToday && (
+              <p>
+                <strong>{t('misc.acm_add_service_today')}</strong>
+                {' · '}{wizardData.patient.fio || (addServicePatientId ? '#' + addServicePatientId : '')}
+              </p>
+            )}
+            {!addServiceToday && currentStep === STEP_PATIENT &&
             <PatientStepV2
               data={wizardData.patient}
               errors={errors}

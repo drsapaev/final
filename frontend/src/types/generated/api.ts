@@ -27531,6 +27531,12 @@ export type components = {
             /** Visits */
             visits: components["schemas"]["VisitRequest"][];
             /**
+             * Today Only
+             * @description Require a ticket in today's clinic queue for each visit and an Idempotency-Key header.
+             * @default false
+             */
+            today_only: boolean;
+            /**
              * Discount Mode
              * @default none
              */
