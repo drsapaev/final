@@ -3,6 +3,9 @@ import { api, type AuthSessionRequestConfig } from './client';
 import type {
   AppointmentDto,
   PublicBookingAvailabilityDto,
+  PublicBookingAttemptRecoveryCreateDto,
+  PublicBookingAttemptRecoveryOperationDto,
+  PublicBookingAttemptRecoveryOutDto,
   PublicBookingOptionsDto,
   PublicBookingRequestCreateDto,
   PublicBookingRequestListOutDto,
@@ -74,6 +77,10 @@ const optionsPath = '/public-site/booking-options';
 const availabilityPath = '/public-site/availability';
 const patientRequestsPath = '/patients/booking-requests';
 const patientAppointmentsPath = '/patients/public-booking/appointments';
+const patientAttemptRecoveryPath = '/patients/public-booking/attempt-recovery';
+
+export type PublicBookingAttemptRecoveryOperation = PublicBookingAttemptRecoveryOperationDto;
+export type PublicBookingAttemptRecovery = PublicBookingAttemptRecoveryOutDto;
 
 export type PatientPublicBookingRequest = PublicBookingRequestOutDto;
 export type PatientPublicBookingRequestStatus = PublicBookingRequestStatusDto;
@@ -104,6 +111,95 @@ function bookingMutationConfig(idempotencyKey: string, sessionGeneration: number
     headers: { 'Idempotency-Key': idempotencyKey },
     expectedAuthSessionGeneration: sessionGeneration,
   };
+}
+
+export async function getPatientPublicBookingAttemptRecovery(
+  sessionGeneration: number,
+): Promise<PublicBookingAttemptRecovery | null> {
+  const config: AuthSessionRequestConfig = {
+    expectedAuthSessionGeneration: sessionGeneration,
+  };
+  const response = await api.get<PublicBookingAttemptRecovery | null>(
+    patientAttemptRecoveryPath,
+    config,
+  );
+  return response.data;
+}
+
+export async function createPatientPublicBookingAttemptRecovery(input: {
+  operation: PublicBookingAttemptRecoveryOperation;
+  requestId?: string;
+  idempotencyKey: string;
+  requestBody: string;
+  sessionGeneration: number;
+}): Promise<PublicBookingAttemptRecovery> {
+  const payload: PublicBookingAttemptRecoveryCreateDto = {
+    operation: input.operation,
+    request_id: input.requestId ?? null,
+    idempotency_key: input.idempotencyKey,
+    request_body: input.requestBody,
+  };
+  const config: AuthSessionRequestConfig = {
+    expectedAuthSessionGeneration: input.sessionGeneration,
+  };
+  const response = await api.post<PublicBookingAttemptRecovery>(
+    patientAttemptRecoveryPath,
+    payload,
+    config,
+  );
+  return response.data;
+}
+
+export async function resolvePatientPublicBookingAttemptRecovery(
+  attemptId: string,
+  sessionGeneration: number,
+): Promise<void> {
+  const config: AuthSessionRequestConfig = {
+    expectedAuthSessionGeneration: sessionGeneration,
+  };
+  await api.delete(
+    `${patientAttemptRecoveryPath}/${encodeURIComponent(attemptId)}`,
+    config,
+  );
+}
+
+/** Replay a stored request body as the same byte-for-byte JSON string and key. */
+export async function submitPatientPublicBookingAttemptRecovery(
+  attempt: PublicBookingAttemptRecovery,
+  sessionGeneration: number,
+): Promise<void> {
+  const mutationConfig = bookingMutationConfig(
+    attempt.idempotency_key, sessionGeneration,
+  );
+  const config: AuthSessionRequestConfig = {
+    ...mutationConfig,
+    headers: {
+      ...mutationConfig.headers,
+      'Content-Type': 'application/json',
+    },
+  };
+  if (attempt.operation === 'resubmit_request') {
+    if (!attempt.request_id) throw new Error('Invalid stored resubmit operation');
+    await api.post<PatientPublicBookingRequest>(
+      `${patientRequestsPath}/${encodeURIComponent(attempt.request_id)}/resubmit`,
+      attempt.request_body,
+      config,
+    );
+    return;
+  }
+  if (attempt.operation === 'confirmed_appointment') {
+    await api.post<PatientConfirmedPublicBookingResult>(
+      patientAppointmentsPath,
+      attempt.request_body,
+      config,
+    );
+    return;
+  }
+  await api.post<PublicBookingRequestResult>(
+    patientRequestsPath,
+    attempt.request_body,
+    config,
+  );
 }
 
 export async function resubmitPatientPublicBookingRequest(
