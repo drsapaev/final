@@ -27,7 +27,7 @@ interface LabReportActionsBarProps {
  *
  * WF-round5: Mark Ready убран (был функционально пустой операцией —
  * backend разрешал одинаковые действия для DRAFT/IN_PROGRESS/READY).
- * Теперь только: Save Draft → Finalize (primary), затем: Revise → Print → Notify (primary).
+ * Теперь только: Save Draft → Finalize (primary только когда действие доступно), затем: Revise → Print → Notify (primary).
  *
  * P1 fix: добавлена кнопка "Отправить пациенту" — вызывает POST /telegram/send-lab-results
  * для push-уведомления результатов через Telegram бот.
@@ -90,7 +90,7 @@ export default function LabReportActionsBar({
               {busyAction === 'preview' ? t('actions.previewing') : t('actions.preview')}
             </Button>
           )}
-          <Button variant="primary" onClick={onFinalize} disabled={saving || !canFinalize}>
+          <Button variant={canFinalize ? 'primary' : 'outline'} onClick={onFinalize} disabled={saving || !canFinalize}>
             <Lock size={16} aria-hidden="true" />
             {busyAction === 'finalize' ? t('actions.finalizing') : t('actions.finalize')}
           </Button>
@@ -120,4 +120,3 @@ export default function LabReportActionsBar({
     </div>
   );
 }
-

@@ -193,6 +193,17 @@
   display: none;
 }
 
+.lab-workflow-hold-near-action {
+  flex: 1 0 100%;
+  width: 100%;
+  min-width: 0;
+}
+
+.lab-workflow-hold-near-action ul {
+  margin-block: var(--mac-spacing-1, 4px);
+  padding-inline-start: var(--mac-spacing-5, 20px);
+}
+
 @media (min-height: 640px) {
   /* The shell grid scrolls the report. Clip the Lab frame without making
      it a second scroll container for the identity and actions. */
@@ -214,6 +225,14 @@
 }
 
 @media (max-width: 600px) {
+  .lab-order-identity,
+  .lab-report-actions-dock {
+    position: static;
+    top: auto;
+    bottom: auto;
+    z-index: auto;
+  }
+
   .lab-main {
     padding: var(--mac-spacing-2, 8px);
   }
@@ -268,6 +287,113 @@
 }
 
 @media (min-width: 1280px) {
+  .lab-main {
+    padding: var(--mac-spacing-3, 12px);
+    gap: var(--mac-spacing-2, 8px);
+  }
+
+  .lab-workspace--queue:not([hidden]) {
+    display: block;
+  }
+
+  .lab-workspace--queue > .lab-workspace-empty {
+    display: none;
+  }
+
+  .lab-workspace--queue .lqw-card-header {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: var(--mac-spacing-1, 4px) var(--mac-spacing-2, 8px);
+    padding: var(--mac-spacing-2, 8px);
+  }
+
+  .lab-workspace--queue .lqw-card-title {
+    grid-column: 1;
+  }
+
+  .lab-workspace--queue .lqw-card-header > .lqw-meta-row {
+    grid-column: 2;
+    justify-content: flex-end;
+  }
+
+  .lab-workspace--queue .lab-worklist-filters {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: minmax(280px, 0.7fr) minmax(0, 1.3fr);
+    grid-template-areas:
+      'search views'
+      'secondary secondary';
+    align-items: center;
+    gap: var(--mac-spacing-1, 4px);
+    margin-top: 0;
+  }
+
+  .lab-workspace--queue .lab-worklist-search-row {
+    grid-area: search;
+    gap: var(--mac-spacing-1, 4px);
+  }
+
+  .lab-workspace--queue .lab-worklist-views {
+    grid-area: views;
+    gap: var(--mac-spacing-1, 4px);
+  }
+
+  .lab-workspace--queue .lab-worklist-view {
+    min-height: 32px;
+    gap: var(--mac-spacing-1, 4px);
+    padding: var(--mac-spacing-1, 4px) var(--mac-spacing-2, 8px);
+    font-size: var(--mac-font-size-xs, 12px);
+  }
+
+  .lab-workspace--queue .lab-worklist-secondary-toolbar {
+    grid-area: secondary;
+    gap: var(--mac-spacing-2, 8px);
+  }
+
+  .lab-workspace--queue .lab-worklist-date-filter > summary,
+  .lab-workspace--queue .lab-worklist-secondary-toolbar select {
+    min-height: 32px;
+  }
+
+  .lab-workspace--queue .lqw-worklist-card {
+    position: relative;
+  }
+
+  .lab-workspace--queue .lqw-worklist-row .lqw-worklist-open {
+    display: none;
+  }
+
+  .lab-workspace--queue .lqw-worklist-patient-id {
+    position: absolute;
+    inset-inline-end: var(--mac-spacing-2, 8px);
+    top: 50%;
+    z-index: 1;
+    transform: translateY(-50%);
+  }
+
+  .lab-workspace--queue .lqw-worklist-patient-id[open] {
+    padding: var(--mac-spacing-1, 4px) var(--mac-spacing-2, 8px);
+    border: 1px solid var(--mac-border);
+    border-radius: var(--mac-radius-md, 8px);
+    background: var(--mac-bg-primary);
+    box-shadow: var(--mac-shadow-md, 0 4px 12px rgba(0, 0, 0, 0.16));
+  }
+
+  .lab-workspace--queue .lqw-worklist-patient > strong {
+    font-size: var(--mac-font-size-xs, 12px);
+    line-height: 1.2;
+  }
+
+  .lab-workspace--queue .lqw-virtualized-list-worklist .lqw-virtual-row {
+    padding: 0;
+    --mac-spacing-2: 0px;
+  }
+
+  .lab-workspace--queue .lqw-virtualized-list-worklist {
+    max-height: var(--lab-queue-max-height);
+  }
+
   .lab-workspace--reports > .lab-workspace-queue {
     display: block;
   }
@@ -1174,18 +1300,19 @@
     minmax(100px, 0.7fr)
     auto;
   align-items: center;
-  gap: var(--mac-spacing-2, 8px);
+  gap: var(--mac-spacing-1, 4px);
 }
 
 .lqw-worklist-column-head {
   position: sticky;
   top: 0;
   z-index: 1;
-  padding: var(--mac-spacing-2, 8px) var(--mac-spacing-3, 12px);
+  padding: var(--mac-spacing-1, 4px) var(--mac-spacing-2, 8px);
   border-bottom: 1px solid var(--mac-border);
   background: var(--mac-bg-secondary);
   color: var(--mac-text-secondary);
   font-size: var(--mac-font-size-xs, 12px);
+  line-height: 1.2;
   font-weight: 600;
 }
 
@@ -1203,8 +1330,8 @@
 
 .lqw-worklist-row {
   width: 100%;
-  min-height: 62px;
-  padding: var(--mac-spacing-2, 8px) var(--mac-spacing-3, 12px);
+  min-height: 44px;
+  padding: var(--mac-spacing-1, 4px) var(--mac-spacing-2, 8px);
   border: 0;
   border-radius: inherit;
   background: transparent;
@@ -1233,7 +1360,12 @@
 .lqw-worklist-progress,
 .lqw-worklist-study {
   color: var(--mac-text-secondary);
-  font-size: var(--mac-font-size-sm, 13px);
+  font-size: var(--mac-font-size-xs, 12px);
+  line-height: 1.2;
+}
+
+.lqw-virtualized-list-worklist .lqw-virtual-row {
+  padding-bottom: var(--mac-spacing-1, 4px);
 }
 
 .lqw-worklist-study {

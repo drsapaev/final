@@ -43,7 +43,7 @@ import { hasDraftDifference, useLabReportState } from './hooks/useLabReportState
 import type { LabReportInstance, ReportDraftSnapshot } from './hooks/useLabReportState';
 import ReportSaveStatus from './ReportSaveStatus';
 import ReportWorkflowPanel, {
-  ReportWorkflowDialog, type LabWorkflowDetails, type LabWorkflowPrompt,
+  ReportWorkflowDialog, ReportWorkflowHoldNotice, type LabWorkflowDetails, type LabWorkflowPrompt,
 } from './ReportWorkflowPanel';
 // STRAT#9: t() для i18n — confirm dialogs мигрированы на translation keys.
 import { useTranslation } from '../../i18n/useTranslation';
@@ -1764,6 +1764,7 @@ export default function LabReportWorkbench({
                 report={activeInstance}
                 canSubmit={!hasMissingRequired}
                 disabled={saving || instanceTransitionPending || isDirty || saveFailure != null}
+                showHoldNotice={false}
                 onReview={(action) => { void handleWorkflowCommand(action); }}
                 onPrompt={openWorkflowPrompt}
               />
@@ -1943,6 +1944,10 @@ export default function LabReportWorkbench({
                 reportHistory={reportHistory}
               />
               <div className="lab-report-actions-dock">
+                <ReportWorkflowHoldNotice
+                  report={activeInstance}
+                  className="lab-workflow-hold-near-action"
+                />
                 <LabReportActionsBar
                   saving={saving || instanceTransitionPending}
                   busyAction={busyAction ?? undefined}
@@ -2004,4 +2009,3 @@ export default function LabReportWorkbench({
     </div>
   );
 }
-

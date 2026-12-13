@@ -801,9 +801,16 @@ test.describe('Lab full-path (final gate, mocked)', () => {
     const report = page.locator('#lab-panel-tabpanel-reports');
     const releaseHold = report.getByText('Не все связанные пробы приняты');
     await expect(releaseHold).toBeVisible();
+    const actionDock = report.locator('.lab-report-actions-dock');
+    await expect(actionDock.getByRole('alert')).toContainText('Следующие шаги');
+    const finalize = actionDock.getByRole('button', { name: 'Утвердить', exact: true });
+    await expect(finalize).toBeDisabled();
+    expect(await finalize.evaluate((button) => (button as HTMLButtonElement).style.boxShadow)).toBe('');
     const result = report.getByRole('textbox', { name: /Лейкоциты/ });
     await result.fill('SYNTHETIC unsaved change');
-    await report.getByRole('button', { name: 'Принять пробу' }).click();
+    const acceptSpecimen = report.getByRole('button', { name: 'Принять пробу' });
+    expect(await acceptSpecimen.evaluate((button) => (button as HTMLButtonElement).style.boxShadow)).toContain('0px 2px 8px');
+    await acceptSpecimen.click();
     await expect(report.getByRole('button', { name: 'Принять пробу' })).toHaveCount(0);
 
     await expect(releaseHold).toHaveCount(0);
@@ -865,6 +872,7 @@ test.describe('Lab full-path (final gate, mocked)', () => {
 
     for (const viewport of [
       { width: 375, height: 812 },
+      { width: 375, height: 667 },
       { width: 768, height: 1024 },
       { width: 1280, height: 800 },
       { width: 1920, height: 1080 },
@@ -872,6 +880,10 @@ test.describe('Lab full-path (final gate, mocked)', () => {
       await test.step(`critical report at ${viewport.width}px`, async () => {
         await page.setViewportSize(viewport);
         await expect(appFrame).toHaveCSS('overflow', 'clip');
+        if (viewport.width === 375) {
+          await expect(report.locator('.lab-order-identity')).toHaveCSS('position', 'static');
+          await expect(report.locator('.lab-report-actions-dock')).toHaveCSS('position', 'static');
+        }
         await critical.evaluate((element) => element.scrollIntoView({ block: 'center' }));
         await expect(critical).toBeInViewport({ ratio: 0.95 });
         await expect(critical).toContainText('SYNTHETIC-RESULT-1');
@@ -879,10 +891,16 @@ test.describe('Lab full-path (final gate, mocked)', () => {
         expect(await critical.getByText('SYNTHETIC-RESULT-1', { exact: true }).evaluate(isUnobscured)).toBe(true);
 
         await value.evaluate((element) => element.scrollIntoView({ block: 'center' }));
-        await expect(identity).toBeInViewport({ ratio: 1 });
+        if (viewport.width > 600) await expect(identity).toBeInViewport({ ratio: 1 });
         await expect(save).toHaveCount(1);
-        await expect(save).toBeInViewport({ ratio: 1 });
-        expect(await save.evaluate(isUnobscured)).toBe(true);
+        if (viewport.width > 600) {
+          await expect(save).toBeInViewport({ ratio: 1 });
+          expect(await save.evaluate(isUnobscured)).toBe(true);
+        } else {
+          await save.scrollIntoViewIfNeeded();
+          await expect(save).toBeInViewport({ ratio: 1 });
+          expect(await save.evaluate(isUnobscured)).toBe(true);
+        }
 
         await value.focus();
         await page.keyboard.press('Enter');

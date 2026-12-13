@@ -400,7 +400,7 @@ export default function LabSpecimenWorkbench({
                   </p>}
                   <div className="lab-worklist-toolbar">
                     {specimen.available_actions.map((action) => (
-                      <Button type="button" variant="outline" key={action} disabled={actionsDisabled
+                      <Button type="button" variant={action === 'accept' ? 'primary' : 'outline'} key={action} disabled={actionsDisabled
                         || (action === 'assign' && !services.some((service) => !specimen.visit_service_ids.includes(service.id))
                           && (activeReportId == null || specimen.report_instance_ids.includes(activeReportId)))}
                         onClick={(event) => handleAction(specimen, action, event.currentTarget)}>

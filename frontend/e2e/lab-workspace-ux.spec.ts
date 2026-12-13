@@ -67,6 +67,20 @@ const ENTRIES = [
   },
 ];
 
+const DENSITY_ENTRIES = Array.from({ length: 12 }, (_, index) => {
+  const orderId = 110 + index;
+  return {
+    ...ENTRIES[index % ENTRIES.length],
+    id: `order:${orderId}`,
+    appointment_id: 510 + index,
+    order_id: orderId,
+    visit_id: 710 + index,
+    patient_id: 1010 + index,
+    patient_fio: `SYNTHETIC DENSITY Patient ${index + 1}`,
+    specimen_barcodes: [`SP-SYNTHETIC-${orderId}`],
+  };
+});
+
 function json(route: Route, payload: unknown) {
   return route.fulfill({
     status: 200,
@@ -75,11 +89,11 @@ function json(route: Route, payload: unknown) {
   });
 }
 
-function worklist(entries: typeof ENTRIES) {
+function worklist(entries: Array<(typeof ENTRIES)[number]>) {
   return {
     entries,
     total: entries.length,
-    counts: { actionable: 3, today: 2, overdue: 1, awaiting_specimen: 1, in_review: 1, ready: 1 },
+    counts: { actionable: entries.length, today: 2, overdue: 1, awaiting_specimen: 1, in_review: 1, ready: 1 },
     next_cursor: null,
     date: '2026-12-13',
     timezone: 'Asia/Tashkent',
@@ -126,6 +140,7 @@ async function installLabSession(page: Page) {
   await page.route('**/api/v1/lab/visits/*/tests**', (route) => json(route, []));
   await page.route('**/api/v1/lab/worklist/search', (route) => {
     const body = route.request().postDataJSON() as { barcode?: string; q?: string; view?: string };
+    if (body.q?.toLowerCase().includes('density')) return json(route, worklist(DENSITY_ENTRIES));
     if (body.barcode === 'MULTI') return json(route, worklist(ENTRIES.slice(0, 2)));
     if (body.barcode) return json(route, worklist([ENTRIES[0]]));
     if (body.q?.toLowerCase().includes('missing')) return json(route, worklist([]));
@@ -151,14 +166,42 @@ test.describe('Lab Panel v2 worklist UX', () => {
     await expect(queue.locator('.lqw-worklist-row')).toHaveCount(3);
     await expect(page.getByText('Пациент / заказ')).toBeVisible();
     await expect(page.getByText('Исследования', { exact: true })).toBeVisible();
+    const patientIdDisclosure = queue.locator('.lqw-worklist-patient-id').first();
+    await expect(patientIdDisclosure.locator('summary')).toBeVisible();
+    await patientIdDisclosure.locator('summary').click();
+    await expect(patientIdDisclosure).toContainText('1001');
+    await patientIdDisclosure.locator('summary').click();
     await expect(page.getByRole('button', { name: /Требуют действий/ })).toContainText('3');
     await expect(page.getByRole('button', { name: /Просрочено/ })).toContainText('1');
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const workspaceWidth = await page.locator('.lab-workspace:not([hidden])').evaluate((element) => element.getBoundingClientRect().width);
+    const listWidth = await queue.locator('.lqw-virtualized-list-worklist').evaluate((element) => element.getBoundingClientRect().width);
+    expect(listWidth).toBeGreaterThanOrEqual(workspaceWidth * 0.9);
 
     for (const width of [375, 768, 1280, 1366, 1920]) {
       await page.setViewportSize({ width, height: 900 });
       const scrollWidth = await page.evaluate(() => document.documentElement.scrollWidth);
       expect(scrollWidth).toBeLessThanOrEqual(width);
     }
+  });
+
+  test('shows eight compact, fully visible worklist rows on a 1280×800 workstation', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.getByRole('searchbox').fill('SYNTHETIC DENSITY');
+    const list = page.locator('.lqw-virtualized-list-worklist');
+    await expect(page.locator('.lqw-card-header .lqw-meta-row')).toContainText('Всего: 12');
+    const rows = list.locator('.lqw-worklist-row');
+    await expect.poll(() => rows.count()).toBeGreaterThanOrEqual(8);
+    const fullyVisibleRows = await rows.evaluateAll((items) => {
+      const bounds = items[0]?.closest('.lqw-virtualized-list-worklist')?.getBoundingClientRect();
+      if (!bounds) return 0;
+      return items.filter((row) => {
+        const rect = row.getBoundingClientRect();
+        return rect.top >= bounds.top && rect.bottom <= bounds.bottom
+          && rect.top >= 0 && rect.bottom <= window.innerHeight;
+      }).length;
+    });
+    expect(fullyVisibleRows).toBeGreaterThanOrEqual(8);
   });
 
   test('updates server views and explains a no-match search', async ({ page }) => {

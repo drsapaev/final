@@ -27,6 +27,18 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('Lab v2 specimen workbench', () => {
+  it('promotes the server-exposed specimen acceptance action', async () => {
+    api.list.mockResolvedValue({
+      items: [{ ...specimen, available_actions: ['accept', 'hold'] }],
+      data_status: 'known',
+    });
+    render(<ThemeProvider><LabSpecimenWorkbench orderId={502} visitId={91} activeReportId={null} services={[]}
+      onChanged={vi.fn()} onPendingChange={vi.fn()} onOrderEstablished={vi.fn()} /></ThemeProvider>);
+
+    const accept = await screen.findByRole('button', { name: 'Принять пробу' });
+    expect(accept.style.boxShadow).toContain('0 2px 8px');
+  });
+
   it('establishes an order against an explicitly selected visit test before a report exists', async () => {
     api.createForVisit.mockResolvedValue(specimen);
     const onOrderEstablished = vi.fn();

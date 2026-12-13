@@ -149,4 +149,17 @@ describe('managed report hold guidance', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Записать контроль качества' })).not.toBeInTheDocument();
   });
+
+  it('can place managed hold guidance beside report actions without duplicating it in the workflow section', () => {
+    render(<ReportWorkflowPanel
+      report={{ managed_release: true, release_holds: ['specimen_not_accepted'] }}
+      canSubmit
+      disabled={false}
+      showHoldNotice={false}
+      onReview={vi.fn()}
+      onPrompt={vi.fn()}
+    />);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(document.querySelector('.lab-workflow-panel')).toBeInTheDocument();
+  });
 });

@@ -13,11 +13,12 @@ interface LabWorkflowEvent {
 }
 
 export default function ReportWorkflowPanel({
-  report, canSubmit, disabled, onReview, onPrompt,
+  report, canSubmit, disabled, onReview, onPrompt, showHoldNotice = true,
 }: {
   report: Record<string, unknown>;
   canSubmit: boolean;
   disabled: boolean;
+  showHoldNotice?: boolean;
   onReview: (action: 'submit_review' | 'review' | 'bind_clinical_configuration') => void;
   onPrompt: (action: LabWorkflowPrompt, trigger: HTMLButtonElement) => void;
 }) {
@@ -32,7 +33,62 @@ export default function ReportWorkflowPanel({
   const blocksReview = holds.some(hold => !isManualReviewHold(hold));
   const canReturnToDraft = hasLabReportAction(report, 'return_to_draft');
   const canRecordQc = hasLabReportAction(report, 'record_qc');
+  const guidanceLabels = {
+    specimens: t('labWorkspace.specimens'),
+    recordQc: t('workbench.workflow_record_qc'),
+    returnToDraft: t('workbench.workflow_return_to_draft'),
+    review: t('workbench.workflow_review'),
+  };
+
+  return (
+    <div className="lab-workflow-panel">
+      {showHoldNotice && <ReportWorkflowHoldNotice report={report} />}
+      {qc && <p>{t('workbench.workflow_qc_outcome')} · {t(`workbench.workflow_qc_${qc.status}`)}</p>}
+      {canBindConfiguration && <p>{t('workbench.workflow_bind_description')}</p>}
+      <div className="lab-save-status-line">
+        {canBindConfiguration && (
+          <Button disabled={disabled} onClick={() => onReview('bind_clinical_configuration')}>
+            {t('workbench.workflow_bind_configuration')}
+          </Button>
+        )}
+        {hasLabReportAction(report, 'submit_review') && (
+          <Button disabled={disabled || !canSubmit} onClick={() => onReview('submit_review')}>{t('workbench.workflow_submit_review')}</Button>
+        )}
+        {canReview && (
+          <Button disabled={disabled || blocksReview} onClick={(event) => {
+            if (requiresNote) onPrompt('review', event.currentTarget);
+            else onReview('review');
+          }}>{guidanceLabels.review}</Button>
+        )}
+        {canReturnToDraft && (
+          <Button variant="outline" disabled={disabled} onClick={(event) => onPrompt('return_to_draft', event.currentTarget)}>{t('workbench.workflow_return_to_draft')}</Button>
+        )}
+        {canRecordQc && (
+          <Button variant="outline" disabled={disabled} onClick={(event) => onPrompt('record_qc', event.currentTarget)}>{t('workbench.workflow_record_qc')}</Button>
+        )}
+      </div>
+      {events.length > 0 && <details>
+        <summary>{t('workbench.workflow_history')}</summary>
+        <ol>{events.map((event) => (
+          <li key={event.id}>
+            {t(`workbench.workflow_event_${event.kind}`)} · {event.actor_name} · {new Date(event.occurred_at).toLocaleString(language)}
+            {event.reason && <p>{event.reason}</p>}
+          </li>
+        ))}</ol>
+      </details>}
+    </div>
+  );
+}
+
+type Translate = ReturnType<typeof useTranslation>['t'];
+
+function getWorkflowHoldGuidance(report: Record<string, unknown>, t: Translate) {
+  const holds = (report.release_holds as string[] | undefined) || [];
+  const canReview = hasLabReportAction(report, 'review');
+  const canRecordQc = hasLabReportAction(report, 'record_qc');
+  const canReturnToDraft = hasLabReportAction(report, 'return_to_draft');
   const canEdit = hasLabReportAction(report, 'edit');
+  const blocksReview = holds.some((hold) => !isManualReviewHold(hold));
   const inReview = report.status === 'IN_REVIEW' || report.status === 'REVIEWED';
   const returnStep = canReturnToDraft ? 'return_to_draft' : 'request_return_to_draft';
   const nextSteps = [...new Set(holds.map((hold) => {
@@ -71,50 +127,29 @@ export default function ReportWorkflowPanel({
     returnToDraft: t('workbench.workflow_return_to_draft'),
     review: t('workbench.workflow_review'),
   };
+  return { holds, nextSteps, guidanceLabels };
+}
+
+export function ReportWorkflowHoldNotice({
+  report, className = 'lab-workflow-hold-notice',
+}: {
+  report: Record<string, unknown>;
+  className?: string;
+}) {
+  const { t } = useTranslation();
+  const { holds, nextSteps, guidanceLabels } = getWorkflowHoldGuidance(report, t);
+  if ((!report.managed_release && !holds.includes('clinical_configuration_required')) || holds.length === 0) return null;
 
   return (
-    <div className="lab-workflow-panel">
-      {holds.length > 0 && <Alert severity="warning">
+    <div className={className}>
+      <Alert severity="warning">
         <strong>{t('workbench.workflow_holds')}</strong>
         <ul>{holds.map((hold) => <li key={hold}>{t(`workbench.workflow_hold_${hold}`, { defaultValue: t('workbench.workflow_hold_unknown') })}</li>)}</ul>
         {nextSteps.length > 0 && <>
           <strong>{t('workbench.workflow_next_steps')}</strong>
           <ul>{nextSteps.map((step) => <li key={step}>{t(`workbench.workflow_next_${step}`, guidanceLabels)}</li>)}</ul>
         </>}
-      </Alert>}
-      {qc && <p>{t('workbench.workflow_qc_outcome')} · {t(`workbench.workflow_qc_${qc.status}`)}</p>}
-      {canBindConfiguration && <p>{t('workbench.workflow_bind_description')}</p>}
-      <div className="lab-save-status-line">
-        {canBindConfiguration && (
-          <Button disabled={disabled} onClick={() => onReview('bind_clinical_configuration')}>
-            {t('workbench.workflow_bind_configuration')}
-          </Button>
-        )}
-        {hasLabReportAction(report, 'submit_review') && (
-          <Button disabled={disabled || !canSubmit} onClick={() => onReview('submit_review')}>{t('workbench.workflow_submit_review')}</Button>
-        )}
-        {canReview && (
-          <Button disabled={disabled || blocksReview} onClick={(event) => {
-            if (requiresNote) onPrompt('review', event.currentTarget);
-            else onReview('review');
-          }}>{guidanceLabels.review}</Button>
-        )}
-        {canReturnToDraft && (
-          <Button variant="outline" disabled={disabled} onClick={(event) => onPrompt('return_to_draft', event.currentTarget)}>{t('workbench.workflow_return_to_draft')}</Button>
-        )}
-        {canRecordQc && (
-          <Button variant="outline" disabled={disabled} onClick={(event) => onPrompt('record_qc', event.currentTarget)}>{t('workbench.workflow_record_qc')}</Button>
-        )}
-      </div>
-      {events.length > 0 && <details>
-        <summary>{t('workbench.workflow_history')}</summary>
-        <ol>{events.map((event) => (
-          <li key={event.id}>
-            {t(`workbench.workflow_event_${event.kind}`)} · {event.actor_name} · {new Date(event.occurred_at).toLocaleString(language)}
-            {event.reason && <p>{event.reason}</p>}
-          </li>
-        ))}</ol>
-      </details>}
+      </Alert>
     </div>
   );
 }
