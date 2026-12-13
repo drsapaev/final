@@ -810,7 +810,9 @@ test.describe('Lab full-path (final gate, mocked)', () => {
     const result = report.getByRole('textbox', { name: /Лейкоциты/ });
     // Disabled buttons ignore pointer events. Verify their bounds separately.
     await expect(finalize).toBeInViewport({ ratio: 1 });
-    for (const control of [releaseHold, result]) {
+    await expect(releaseHold).toBeInViewport({ ratio: 1 });
+    // A wrapping list item can have empty space between its text fragments.
+    for (const control of [actionDock.getByRole('alert'), result]) {
       await expect(control).toBeInViewport({ ratio: 1 });
       await expect.poll(() => control.evaluate((element) => {
         const rect = element.getBoundingClientRect();

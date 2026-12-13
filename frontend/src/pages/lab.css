@@ -1707,16 +1707,46 @@
 }
 
 @media (min-width: 1280px) {
-  .lab-report-context {
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr));
-    align-items: start;
+  /* Leave room for the result and dock when wider system fonts wrap labels. */
+  .lab-main:has(.lab-workspace--reports) .lab-panel-title {
+    font-size: var(--mac-font-size-md, 16px);
+    gap: var(--mac-spacing-1, 4px);
+  }
+
+  .lab-workspace--reports .lab-order-identity {
+    font-size: var(--mac-font-size-sm, 14px);
+  }
+
+  .lab-workspace--reports .lab-order-identity h2 {
+    font-size: var(--mac-font-size-lg, 18px);
+  }
+
+  .lab-workspace--reports .lab-specimens:has(.lab-specimen-content > form:first-child:last-of-type) {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+  }
+
+  .lab-workspace--reports .lab-specimens:has(.lab-specimen-content > form:first-child:last-of-type) .lab-specimen-content {
+    display: contents;
+  }
+
+  .lab-specimen-content > :not(form) {
+    grid-column: 1 / -1;
+  }
+
+  .lab-specimen-list {
+    margin-inline: var(--mac-spacing-2, 8px);
+    margin-bottom: var(--mac-spacing-1, 4px);
   }
 
   .lab-specimen-content > form:not(.lab-specimen-form) {
     display: grid;
+    font-size: var(--mac-font-size-sm, 14px);
     grid-template-columns: auto minmax(0, 1fr);
     align-items: center;
     gap: var(--mac-spacing-2, 8px);
+    padding-inline: var(--mac-spacing-2, 8px);
   }
 
   .lab-workspace--queue .lab-worklist-secondary-toolbar {

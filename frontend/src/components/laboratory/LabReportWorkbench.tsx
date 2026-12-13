@@ -1720,44 +1720,6 @@ export default function LabReportWorkbench({
                       Показывает текущую фазу и будущие шаги. */}
                   <LabStatusStepper status={activeInstance.status as string} managed={activeInstance.managed_release === true} />
                 </div>
-
-{/* PR6: «Добавить бланк» — только серверно разрешённые шаблоны
-                      (templateResolution.allowed_templates). Заблокировано при
-                      isDirty: несохранённый черновик не теряется. Существующие
-                      отчёты остаются в истории (reportHistory / недавние). */}
-                  {selectedAppointment && !templateResolutionLoading && allowedTemplates.length > 0 && (
-                    <Alert severity="info">
-                      <span>{t('workbench.additional_report_heading')}</span>
-                      <select
-                        className="macos-input"
-                        aria-label={t('workbench.additional_report_template')}
-                        value={addBlankTemplateIdValue}
-                        onChange={(event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => setAddBlankTemplateId(event.target.value)}
-                        disabled={instanceTransitionPending || allocationUnavailable}
-                      >
-                        {allowedTemplates.map((template) => (
-                          <option key={String(template.id)} value={String(template.id)}>
-                            {String(template.name ?? '')} ({String(template.family ?? '')})
-                          </option>
-                        ))}
-                      </select>
-                      {assignmentPicker}
-                      <Button
-                        variant="outline"
-                        size="small"
-                        disabled={saving || isDirty || instanceTransitionPending || busyAction === 'create' || !addBlankTemplateIdValue
-                          || missingAssignment}
-                        title={isDirty ? t('workbench.additional_report_save_first') : undefined}
-                        onClick={() => handleCreateInstance(addBlankTemplateIdValue)}
-                      >
-                        <FolderPlus size={14} aria-hidden="true" />
-                        {t('workbench.additional_report_add')}
-                      </Button>
-                      {isDirty && (
-                        <span>{t('workbench.additional_report_save_first_inline')}</span>
-                      )}
-                    </Alert>
-                  )}
               </div>
 
               <ReportWorkflowPanel
@@ -1944,6 +1906,43 @@ export default function LabReportWorkbench({
                   </div>
                 </details>
               </div>
+              {/* PR6: «Добавить бланк» — только серверно разрешённые шаблоны
+                  (templateResolution.allowed_templates). Заблокировано при
+                  isDirty: несохранённый черновик не теряется. Существующие
+                  отчёты остаются в истории (reportHistory / недавние). */}
+              {selectedAppointment && !templateResolutionLoading && allowedTemplates.length > 0 && (
+                <Alert severity="info">
+                  <span>{t('workbench.additional_report_heading')}</span>
+                  <select
+                    className="macos-input"
+                    aria-label={t('workbench.additional_report_template')}
+                    value={addBlankTemplateIdValue}
+                    onChange={(event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => setAddBlankTemplateId(event.target.value)}
+                    disabled={instanceTransitionPending || allocationUnavailable}
+                  >
+                    {allowedTemplates.map((template) => (
+                      <option key={String(template.id)} value={String(template.id)}>
+                        {String(template.name ?? '')} ({String(template.family ?? '')})
+                      </option>
+                    ))}
+                  </select>
+                  {assignmentPicker}
+                  <Button
+                    variant="outline"
+                    size="small"
+                    disabled={saving || isDirty || instanceTransitionPending || busyAction === 'create' || !addBlankTemplateIdValue
+                      || missingAssignment}
+                    title={isDirty ? t('workbench.additional_report_save_first') : undefined}
+                    onClick={() => handleCreateInstance(addBlankTemplateIdValue)}
+                  >
+                    <FolderPlus size={14} aria-hidden="true" />
+                    {t('workbench.additional_report_add')}
+                  </Button>
+                  {isDirty && (
+                    <span>{t('workbench.additional_report_save_first_inline')}</span>
+                  )}
+                </Alert>
+              )}
               <div className="lab-report-actions-dock">
                 <ReportWorkflowHoldNotice
                   report={activeInstance}
