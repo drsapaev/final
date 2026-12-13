@@ -528,6 +528,233 @@
         ]
       }
     },
+    "/api/v1/patients/public-booking/attempt-recovery": {
+      "get": {
+        "tags": [
+          "patients"
+        ],
+        "summary": "Recover the patient's active public booking attempt",
+        "operationId": "patient_get_public_booking_attempt_recovery",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/PublicBookingAttemptRecoveryOut"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Response Patient Get Public Booking Attempt Recovery"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing/invalid JWT or revoked token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PatientPortalErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Role/scope denied (staff role, deactivated user, invalid link)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PatientPortalErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicBookingRequestPatientProfileErrorOut"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "patients"
+        ],
+        "summary": "Store one exact public booking attempt for safe retry",
+        "operationId": "patient_create_public_booking_attempt_recovery",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PublicBookingAttemptRecoveryCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicBookingAttemptRecoveryOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing/invalid JWT or revoked token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PatientPortalErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Role/scope denied (staff role, deactivated user, invalid link)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PatientPortalErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/PublicBookingAttemptRecoveryErrorOut"
+                    },
+                    {
+                      "$ref": "#/components/schemas/PublicBookingRequestPatientProfileErrorOut"
+                    }
+                  ],
+                  "title": "Response 404 Patient Create Public Booking Attempt Recovery"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicBookingAttemptRecoveryErrorOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/patients/public-booking/attempt-recovery/{attempt_id}": {
+      "delete": {
+        "tags": [
+          "patients"
+        ],
+        "summary": "Remove a resolved public booking attempt",
+        "operationId": "patient_resolve_public_booking_attempt_recovery",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "attempt_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Attempt Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "Missing/invalid JWT or revoked token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PatientPortalErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Role/scope denied (staff role, deactivated user, invalid link)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PatientPortalErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "JWT user has no linked Patient profile",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PatientPortalErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/patients/public-booking/appointments": {
       "post": {
         "tags": [
@@ -119246,6 +119473,134 @@
         ],
         "title": "PublicAddressProvisionResponse",
         "description": "Result of the Admin provision/enable of a permanent address."
+      },
+      "PublicBookingAttemptOperation": {
+        "type": "string",
+        "enum": [
+          "create_request",
+          "confirmed_appointment",
+          "resubmit_request"
+        ],
+        "title": "PublicBookingAttemptOperation"
+      },
+      "PublicBookingAttemptRecoveryCreate": {
+        "properties": {
+          "operation": {
+            "$ref": "#/components/schemas/PublicBookingAttemptOperation"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Request Id"
+          },
+          "idempotency_key": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Idempotency Key"
+          },
+          "request_body": {
+            "type": "string",
+            "maxLength": 16384,
+            "minLength": 2,
+            "title": "Request Body"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "operation",
+          "idempotency_key",
+          "request_body"
+        ],
+        "title": "PublicBookingAttemptRecoveryCreate"
+      },
+      "PublicBookingAttemptRecoveryErrorDetail": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": [
+              "booking_attempt_recovery_pending",
+              "booking_attempt_recovery_conflict",
+              "booking_attempt_recovery_not_found"
+            ],
+            "title": "Code"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "code"
+        ],
+        "title": "PublicBookingAttemptRecoveryErrorDetail"
+      },
+      "PublicBookingAttemptRecoveryErrorOut": {
+        "properties": {
+          "detail": {
+            "$ref": "#/components/schemas/PublicBookingAttemptRecoveryErrorDetail"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "detail"
+        ],
+        "title": "PublicBookingAttemptRecoveryErrorOut"
+      },
+      "PublicBookingAttemptRecoveryOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "operation": {
+            "$ref": "#/components/schemas/PublicBookingAttemptOperation"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Request Id"
+          },
+          "idempotency_key": {
+            "type": "string",
+            "title": "Idempotency Key"
+          },
+          "request_body": {
+            "type": "string",
+            "title": "Request Body"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Expires At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "operation",
+          "request_id",
+          "idempotency_key",
+          "request_body",
+          "expires_at"
+        ],
+        "title": "PublicBookingAttemptRecoveryOut"
       },
       "PublicBookingAvailabilityErrorDetail": {
         "properties": {

@@ -221,6 +221,41 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/patients/public-booking/attempt-recovery": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Recover the patient's active public booking attempt */
+        get: operations["patient_get_public_booking_attempt_recovery"];
+        put?: never;
+        /** Store one exact public booking attempt for safe retry */
+        post: operations["patient_create_public_booking_attempt_recovery"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/patients/public-booking/attempt-recovery/{attempt_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Remove a resolved public booking attempt */
+        delete: operations["patient_resolve_public_booking_attempt_recovery"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/patients/public-booking/appointments": {
         parameters: {
             query?: never;
@@ -39716,6 +39751,53 @@ export type components = {
              */
             provisioned_at?: string | null;
         };
+        /**
+         * PublicBookingAttemptOperation
+         * @enum {string}
+         */
+        PublicBookingAttemptOperation: "create_request" | "confirmed_appointment" | "resubmit_request";
+        /** PublicBookingAttemptRecoveryCreate */
+        PublicBookingAttemptRecoveryCreate: {
+            operation: components["schemas"]["PublicBookingAttemptOperation"];
+            /** Request Id */
+            request_id?: string | null;
+            /** Idempotency Key */
+            idempotency_key: string;
+            /** Request Body */
+            request_body: string;
+        };
+        /** PublicBookingAttemptRecoveryErrorDetail */
+        PublicBookingAttemptRecoveryErrorDetail: {
+            /**
+             * Code
+             * @enum {string}
+             */
+            code: "booking_attempt_recovery_pending" | "booking_attempt_recovery_conflict" | "booking_attempt_recovery_not_found";
+        };
+        /** PublicBookingAttemptRecoveryErrorOut */
+        PublicBookingAttemptRecoveryErrorOut: {
+            detail: components["schemas"]["PublicBookingAttemptRecoveryErrorDetail"];
+        };
+        /** PublicBookingAttemptRecoveryOut */
+        PublicBookingAttemptRecoveryOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            operation: components["schemas"]["PublicBookingAttemptOperation"];
+            /** Request Id */
+            request_id: string | null;
+            /** Idempotency Key */
+            idempotency_key: string;
+            /** Request Body */
+            request_body: string;
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+        };
         /** PublicBookingAvailabilityErrorDetail */
         PublicBookingAvailabilityErrorDetail: {
             /**
@@ -48376,6 +48458,178 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PatientPortalErrorResponse"];
+                };
+            };
+        };
+    };
+    patient_get_public_booking_attempt_recovery: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicBookingAttemptRecoveryOut"] | null;
+                };
+            };
+            /** @description Missing/invalid JWT or revoked token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PatientPortalErrorResponse"];
+                };
+            };
+            /** @description Role/scope denied (staff role, deactivated user, invalid link) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PatientPortalErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicBookingRequestPatientProfileErrorOut"];
+                };
+            };
+        };
+    };
+    patient_create_public_booking_attempt_recovery: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PublicBookingAttemptRecoveryCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicBookingAttemptRecoveryOut"];
+                };
+            };
+            /** @description Missing/invalid JWT or revoked token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PatientPortalErrorResponse"];
+                };
+            };
+            /** @description Role/scope denied (staff role, deactivated user, invalid link) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PatientPortalErrorResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicBookingAttemptRecoveryErrorOut"] | components["schemas"]["PublicBookingRequestPatientProfileErrorOut"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicBookingAttemptRecoveryErrorOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    patient_resolve_public_booking_attempt_recovery: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                attempt_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Missing/invalid JWT or revoked token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PatientPortalErrorResponse"];
+                };
+            };
+            /** @description Role/scope denied (staff role, deactivated user, invalid link) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PatientPortalErrorResponse"];
+                };
+            };
+            /** @description JWT user has no linked Patient profile */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PatientPortalErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
