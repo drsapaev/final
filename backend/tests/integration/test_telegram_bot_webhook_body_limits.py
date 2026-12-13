@@ -23,6 +23,11 @@ def _configure_telegram_webhook(db_session, *, secret: str = "topsecret") -> Non
 
 def _enable_fake_bot(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     feed_update = AsyncMock()
+    monkeypatch.setattr(
+        telegram_bot_endpoint.telegram_bot,
+        "refresh_from_canonical_store",
+        AsyncMock(),
+    )
     monkeypatch.setattr(telegram_bot_endpoint.telegram_bot, "bot", object())
     monkeypatch.setattr(
         telegram_bot_endpoint.telegram_bot,

@@ -99,6 +99,11 @@ from app.models.clinic import Doctor
 from app.models.department import Department
 from app.models.user import User
 from app.schemas import appointment as appointment_schemas
+from app.schemas.public_booking_attempt_recovery import (
+    PublicBookingAttemptRecoveryCreate,
+    PublicBookingAttemptRecoveryErrorOut,
+    PublicBookingAttemptRecoveryOut,
+)
 from app.schemas.public_booking_request import (
     PublicBookingRequestAction,
     PublicBookingRequestCreate,
@@ -122,6 +127,11 @@ from app.services.appointment_duration_snapshot import (
 from app.services.appointment_eligibility import ensure_doctor_eligible_for_appointment
 from app.services.appointment_slot_guard import lock_doctor_for_slot_reservation
 from app.services.patient_access_audit import log_patient_access
+from app.services.public_booking_attempt_recovery_service import (
+    PublicBookingAttemptRecoveryError,
+    PublicBookingAttemptRecoveryService,
+    recovery_payload,
+)
 from app.services.public_booking_request_service import (
     PublicBookingRequestError,
     PublicBookingRequestService,
@@ -1196,6 +1206,162 @@ def _patient_request_idempotency_scope(request: Request) -> str:
     # identity and collapse only trailing slashes.
     normalized_path = request.url.path.rstrip("/") or "/"
     return f"{request.method.upper()}:{normalized_path}"
+
+
+def _raise_public_booking_attempt_recovery_error(
+    exc: PublicBookingAttemptRecoveryError,
+) -> None:
+    raise HTTPException(
+        status_code=exc.status_code,
+        detail={"code": exc.code},
+        headers={"Cache-Control": "no-store"},
+    ) from exc
+
+
+@router.get(
+    "/public-booking/attempt-recovery",
+    response_model=PublicBookingAttemptRecoveryOut | None,
+    responses={
+        401: _PORTAL_401,
+        403: _PORTAL_403,
+        404: {"model": PublicBookingRequestPatientProfileErrorOut},
+    },
+    operation_id="patient_get_public_booking_attempt_recovery",
+    summary="Recover the patient's active public booking attempt",
+)
+def get_patient_public_booking_attempt_recovery(
+    request: Request,
+    response: Response,
+    db: Session = Depends(deps.get_db),
+    current_user: User = Depends(
+        _active_portal_user_audited("public_booking_attempt_recovery", "view")
+    ),
+) -> PublicBookingAttemptRecoveryOut | None:
+    response.headers["Cache-Control"] = "no-store"
+    patient_id = _require_patient_audited(
+        db,
+        request,
+        current_user,
+        resource_type="public_booking_attempt_recovery",
+        action="view",
+    )
+    scope = _patient_portal_scope(patient_id)
+    attempt = PublicBookingAttemptRecoveryService(db).get_current_for_patient(
+        patient_id=patient_id
+    )
+    log_patient_access(
+        db=db,
+        scope=scope,
+        resource_type="public_booking_attempt_recovery",
+        resource_id=str(attempt.id) if attempt is not None else None,
+        action="recover",
+        outcome="success",
+        request=request,
+    )
+    return recovery_payload(attempt) if attempt is not None else None
+
+
+@router.post(
+    "/public-booking/attempt-recovery",
+    response_model=PublicBookingAttemptRecoveryOut,
+    status_code=status.HTTP_201_CREATED,
+    responses={
+        401: _PORTAL_401,
+        403: _PORTAL_403,
+        404: {
+            "model": (
+                PublicBookingAttemptRecoveryErrorOut
+                | PublicBookingRequestPatientProfileErrorOut
+            )
+        },
+        409: {"model": PublicBookingAttemptRecoveryErrorOut},
+    },
+    operation_id="patient_create_public_booking_attempt_recovery",
+    summary="Store one exact public booking attempt for safe retry",
+)
+def create_patient_public_booking_attempt_recovery(
+    body: PublicBookingAttemptRecoveryCreate,
+    request: Request,
+    response: Response,
+    db: Session = Depends(deps.get_db),
+    current_user: User = Depends(
+        _active_portal_user_audited("public_booking_attempt_recovery", "create")
+    ),
+) -> PublicBookingAttemptRecoveryOut:
+    response.headers["Cache-Control"] = "no-store"
+    patient_id = _require_patient_audited(
+        db,
+        request,
+        current_user,
+        resource_type="public_booking_attempt_recovery",
+        action="create",
+    )
+    scope = _patient_portal_scope(patient_id)
+    try:
+        attempt = PublicBookingAttemptRecoveryService(db).create_for_patient(
+            patient_id=patient_id, payload=body
+        )
+    except PublicBookingAttemptRecoveryError as exc:
+        _log_portal_denied(
+            db,
+            request=request,
+            current_user=current_user,
+            resource_type="public_booking_attempt_recovery",
+            action="create",
+            reason=exc.code,
+            scope=scope,
+        )
+        _raise_public_booking_attempt_recovery_error(exc)
+    log_patient_access(
+        db=db,
+        scope=scope,
+        resource_type="public_booking_attempt_recovery",
+        resource_id=str(attempt.id),
+        action="create",
+        outcome="success",
+        request=request,
+    )
+    return recovery_payload(attempt)
+
+
+@router.delete(
+    "/public-booking/attempt-recovery/{attempt_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses={401: _PORTAL_401, 403: _PORTAL_403, 404: _PORTAL_404},
+    operation_id="patient_resolve_public_booking_attempt_recovery",
+    summary="Remove a resolved public booking attempt",
+)
+def resolve_patient_public_booking_attempt_recovery(
+    attempt_id: UUID,
+    request: Request,
+    response: Response,
+    db: Session = Depends(deps.get_db),
+    current_user: User = Depends(
+        _active_portal_user_audited("public_booking_attempt_recovery", "resolve")
+    ),
+) -> Response:
+    response.headers["Cache-Control"] = "no-store"
+    patient_id = _require_patient_audited(
+        db,
+        request,
+        current_user,
+        resource_type="public_booking_attempt_recovery",
+        action="resolve",
+    )
+    PublicBookingAttemptRecoveryService(db).resolve_for_patient(
+        patient_id=patient_id, attempt_id=attempt_id
+    )
+    log_patient_access(
+        db=db,
+        scope=_patient_portal_scope(patient_id),
+        resource_type="public_booking_attempt_recovery",
+        resource_id=str(attempt_id),
+        action="resolve",
+        outcome="success",
+        request=request,
+    )
+    response.status_code = status.HTTP_204_NO_CONTENT
+    return response
 
 
 @router.post(
