@@ -1963,9 +1963,9 @@ jobs:
               emit_startup_failure telegram_tls
               exit 1
             fi
-          elif [[ "$RUN_MERGED_LIVE_ACCEPTANCE" == true ]]; then
+          elif [[ "$RUN_MERGED_LIVE_ACCEPTANCE" == true || "$RUN_BOOKING_ACCEPTANCE" == true ]]; then
             if ! "$d/compose" up -d --no-deps --no-build --pull never telegram-relay >/dev/null 2>&1; then
-              echo '::error::Protected merged-live Telegram relay failed to start; runtime logs were not collected.'
+              echo '::error::Protected Telegram egress relay failed to start; runtime logs were not collected.'
               emit_startup_failure telegram_services
               exit 1
             fi
@@ -1977,7 +1977,7 @@ jobs:
               except OSError:
                   if attempt == 7: raise
                   time.sleep(1)' >/dev/null 2>&1; then
-              echo '::error::Protected merged-live backend Telegram TLS probe failed; runtime logs were not collected.'
+              echo '::error::Protected backend Telegram TLS probe failed; runtime logs were not collected.'
               emit_startup_failure telegram_tls
               exit 1
             fi
