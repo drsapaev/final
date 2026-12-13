@@ -105,28 +105,21 @@ unchanged blockers instead of preparing what can safely be prepared.
 ## Codex review and merge
 
 For an owner-activated manual pilot, coordinate the final sync and merge in the
-[main merge queue](MERGE_QUEUE.md). This does not replace the checks or approval below.
+[main merge queue](MERGE_QUEUE.md). It does not replace exact-head review or required checks.
 
-1. Have a Codex agent review the current PR head against the task scope, the
-   diff, and validation evidence. Fix blocking findings in the same PR and
-   review the new head after any update.
-2. Use the authorized owner connection to dispatch `codex-pr-app.yml` with
-   `operation=approve`, the PR number, the reviewed SHA, and the review summary.
-   Confirm that GitHub records **Approved** from `drsapaev-final-codex-pr[bot]`
-   on that commit.
-3. Confirm the reviewed SHA is still the PR head and all required CI checks
-   and applicable validations are green. For a PR marked
-   `AI-authored by ChatGPT: yes`, verify the recorded launcher evidence under
-   the [additional merge gate](../../AGENTS.md#additional-merge-gate-for-chatgpt-authored-prs-owner-instruction-2026-11-10).
-   Dispatch the same workflow with `operation=merge` on that SHA. Confirm that
-   GitHub recorded the merge before cleaning up the branch.
+1. Have a Codex agent review the current PR head against scope, the diff and validation evidence.
+   Fix blocking findings and review the new head after any update.
+2. Confirm the reviewed SHA is still the PR head and all required CI and applicable validations
+   are green. For a PR marked `AI-authored by ChatGPT: yes`, verify the recorded launcher evidence
+   under the [additional merge gate](../../AGENTS.md#additional-merge-gate-for-chatgpt-authored-prs-owner-instruction-2026-11-10).
+3. Dispatch `operation=merge` from the authorized owner connection with the PR number,
+   full reviewed SHA and technical review summary. A separate Approve is not required.
+   Confirm that GitHub recorded the merge before cleaning up the branch.
 
 ```powershell
 gh workflow run codex-pr-app.yml --repo drsapaev/final --ref main `
-  -f operation=approve -f pull_request=<number> -f head_sha=<reviewed-sha> `
+  -f operation=merge -f pull_request=<number> -f head_sha=<reviewed-sha> `
   -f "review_summary=<review findings and verification>"
-gh workflow run codex-pr-app.yml --repo drsapaev/final --ref main `
-  -f operation=merge -f pull_request=<number> -f head_sha=<reviewed-sha>
 ```
 
 The private GitHub App is installed only on `drsapaev/final`. It has
@@ -138,10 +131,10 @@ that environment.
 
 For this workflow, keep the required GitHub approving-review count at zero on
 `main`, with required code-owner and last-push approvals off. Required CI checks
-remain part of branch protection. The workflow requires the App's approval for
-the exact head before it sends a squash-merge request to GitHub. If a dispatch
-fails, inspect the workflow run and the applicable branch protection before
-retrying.
+remain part of branch protection. The workflow requires technical review evidence for
+the exact head and refuses blocking reviews. The optional formal App approval remains
+available for separate workflows that require it, such as release admission. If a
+dispatch fails, inspect the run and applicable branch protection before retrying.
 
 ## Scope Gate
 

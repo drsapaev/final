@@ -39,13 +39,15 @@ class DoctorInfoResponse(BaseModel):
 class DepartmentInfoResponse(BaseModel):
     """Схема ответа с информацией об отделении"""
 
-    id: int
+    # NOTIFYDOCDEPTDTO-BE-001: specialty-derived fallbacks have no Department
+    # row; registry-backed responses always carry the real id.
+    id: int | None = None
     name: str
     description: str | None = None
     head_doctor: str | None = None
     phone: str | None = None
     location: str | None = None
-    is_active: bool
+    is_active: bool = True
 
 
 class DoctorListResponse(BaseModel):
@@ -81,10 +83,20 @@ async def get_doctor_info(
     """Получить информацию о враче"""
     try:
         service = get_doctor_info_service(db)
-        doctor_info = service.get_doctor_full_info(doctor_id)
+        # NOTIFYDOCUNKNOWN-BE-001: the strict read returns None for a
+        # missing Doctor row instead of a synthetic "Врач #N" 200.
+        # NOTIFYDOCDBFAILMASK-BE-001: database failures propagate to 500.
+        doctor_info = service.get_doctor_full_info(doctor_id, strict=True)
+        if doctor_info is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Врач не найден",
+            )
 
         return DoctorInfoResponse(**doctor_info)
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Ошибка получения информации о враче {doctor_id}: {e}")
         raise HTTPException(
@@ -106,14 +118,19 @@ async def get_doctors_list(
         service = get_doctor_info_service(db)
 
         if specialization:
-            doctors = service.get_doctors_by_specialization(specialization)
+            doctors = service.get_doctors_by_specialization(
+                specialization, active_only=active_only
+            )
         elif department_name:
-            doctors = service.get_doctors_by_department(department_name)
+            doctors = service.get_doctors_by_department(
+                department_name, active_only=active_only
+            )
         else:
-            # Получаем всех врачей (можно добавить метод get_all_doctors)
-            doctors = []
+            # NOTIFYDOCLISTEMPTY-BE-001: an unfiltered request lists doctors.
+            doctors = service.get_all_doctors(active_only=active_only)
 
-        # Фильтруем по активности
+        # NOTIFYDOCACTIVEFILTER-BE-001: active_only=false must expose
+        # inactive Doctor rows instead of filtering them out afterwards.
         if active_only:
             doctors = [doc for doc in doctors if doc.get("is_active", False)]
 
@@ -168,7 +185,7 @@ async def get_department_info(
     """Получить информацию об отделении"""
     try:
         service = get_doctor_info_service(db)
-        department_info = service.get_department_info(department_id)
+        department_info = service.get_department_info_by_id(department_id)
 
         if not department_info:
             raise HTTPException(
@@ -276,7 +293,9 @@ async def get_formatted_doctor_info(
         )
 
 
-@router.get("/departments/{department_id}/formatted-info", response_model=dict[str, Any])
+@router.get(
+    "/departments/{department_id}/formatted-info", response_model=dict[str, Any]
+)
 async def get_formatted_department_info(
     department_id: int,
     db: Session = Depends(get_db),
@@ -285,7 +304,7 @@ async def get_formatted_department_info(
     """Получить отформатированную информацию об отделении для уведомлений"""
     try:
         service = get_doctor_info_service(db)
-        department_info = service.get_department_info(department_id)
+        department_info = service.get_department_info_by_id(department_id)
 
         if not department_info:
             raise HTTPException(

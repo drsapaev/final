@@ -32,8 +32,8 @@ jobs:
   registry-consistency:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
       - name: Validate registry schema and evidence rules
@@ -49,8 +49,8 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && inputs.final_closure == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
       - name: Final audit closure check (fails while UNVERIFIED/CONFIRMED_OPEN/FIX_IN_PROGRESS/FIX_PROPOSED_DRAFT > 0)

@@ -260,6 +260,25 @@ Deploy window: after clinic hours (~18:00+) unless the operator says
 otherwise. A restart drops active sessions — doctors/cashiers get kicked
 to login.
 
+### Trusted capability-owner allowlist
+
+Capability migrations (`0107_all_free_requests`, `0112_doctor_price_context`,
+`0120_all_free_decision_capability`) fail closed unless the application schema
+is owned by a NOLOGIN role (or a superuser) and every non-superuser login member
+of that owner is explicitly allowlisted. On a host where the runtime login role
+is such a member, put the reviewed list in `backend/.env`:
+
+```text
+TRUSTED_CAPABILITY_OWNER_MEMBERS=["<runtime_login_role>"]
+```
+
+Alembic passes the value as the `trusted_capability_owner_members` context
+option; the migration still validates every name, role attributes and
+membership and raises when they do not match. When the setting is empty,
+behaviour is unchanged and `-x capability_owner_members=...` remains the
+manual fallback. Never list `public`, `anon` or `authenticated`, and never
+grant schema `CREATE` to a role outside the owner.
+
 ## Historical note
 
 Before this convention (2026-09-01) two sessions shared the main tree:

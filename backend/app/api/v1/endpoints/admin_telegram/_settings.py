@@ -21,6 +21,7 @@ from app.api.v1.endpoints.admin_telegram._staff_actions import (  # noqa: F401  
     raise_admin_telegram_error,
     webhook_info_error_response,
 )
+from app.schemas.clinic import ClinicSettingsUpdate
 from app.schemas.notifications import UpdateTelegramSettingsRequest
 from app.services.telegram_token_store import (
     TokenStoreError,
@@ -351,6 +352,43 @@ async def register_staff_bot_commands(
         )
 
 
+def _restore_previous_remote_webhook(
+    bot_token: str,
+    webhook_url: str | None,
+    secret_token: str | None,
+) -> None:
+    """Best-effort compensation after a failed DB persistence.
+
+    The remote registration already holds the new secret; restoring the
+    previous URL/secret keeps Telegram and the DB consistent when the DB
+    write fails afterwards.
+    """
+    try:
+        if webhook_url:
+            payload: dict[str, str] = {"url": webhook_url}
+            if secret_token:
+                payload["secret_token"] = secret_token
+            response = httpx.post(
+                f"https://api.telegram.org/bot{bot_token}/setWebhook",
+                json=payload,
+                timeout=10,
+            )
+            if response.status_code != 200 or not response.json().get("ok"):
+                raise RuntimeError("Telegram rejected the compensating setWebhook")
+        else:
+            response = httpx.post(
+                f"https://api.telegram.org/bot{bot_token}/deleteWebhook",
+                timeout=10,
+            )
+            if response.status_code != 200 or not response.json().get("ok"):
+                raise RuntimeError("Telegram rejected the compensating deleteWebhook")
+    except Exception as exc:
+        logger.critical(
+            "Telegram webhook compensation failed error_type=%s; manual reconciliation required",
+            type(exc).__name__,
+        )
+
+
 @router.post("/telegram/set-webhook", response_model=dict[str, Any])
 def set_telegram_webhook(
     payload: TelegramWebhookRequest | None = Body(default=None),
@@ -374,6 +412,12 @@ def set_telegram_webhook(
                 status_code=status.HTTP_400_BAD_REQUEST, detail="Токен бота не настроен"
             )
 
+        previous_config = crud_telegram.get_telegram_config(db)
+        previous_webhook_url = previous_config.webhook_url if previous_config else None
+        previous_webhook_secret = (
+            previous_config.webhook_secret if previous_config else None
+        )
+
         secret_token = secrets.token_urlsafe(32)
 
         # Устанавливаем webhook
@@ -386,27 +430,42 @@ def set_telegram_webhook(
         if response.status_code == 200:
             result = response.json()
             if result.get("ok"):
-                # Сохраняем URL webhook
-                crud_clinic.update_setting(
-                    db, "webhook_url", {"value": selected_webhook_url}, current_user.id
-                )
-                # PR-2: bot_token via the SSOT store (encrypted at write);
-                # webhook fields stay on the regular crud path.
-                # commit=False: the config update/create below commits the
-                # pending token write together with webhook fields.
-                store_patient_bot_token(
-                    db, bot_token, actor_user_id=current_user.id, commit=False
-                )
-                config_payload = {
-                    "bot_username": _get_configured_bot_username(db),
-                    "webhook_url": selected_webhook_url,
-                    "webhook_secret": secret_token,
-                    "active": True,
-                }
-                if crud_telegram.get_telegram_config(db):
-                    crud_telegram.update_telegram_config(db, config_payload)
-                else:
-                    crud_telegram.create_telegram_config(db, config_payload)
+                try:
+                    # Сохраняем URL webhook
+                    crud_clinic.update_setting(
+                        db,
+                        "webhook_url",
+                        ClinicSettingsUpdate(value=selected_webhook_url),
+                        current_user.id,
+                    )
+                    # PR-2: bot_token via the SSOT store (encrypted at write);
+                    # webhook fields stay on the regular crud path.
+                    # commit=False: the config update/create below commits the
+                    # pending token write together with webhook fields.
+                    store_patient_bot_token(
+                        db, bot_token, actor_user_id=current_user.id, commit=False
+                    )
+                    config_payload = {
+                        "bot_username": _get_configured_bot_username(db),
+                        "webhook_url": selected_webhook_url,
+                        "webhook_secret": secret_token,
+                        "active": True,
+                    }
+                    if crud_telegram.get_telegram_config(db):
+                        crud_telegram.update_telegram_config(db, config_payload)
+                    else:
+                        crud_telegram.create_telegram_config(db, config_payload)
+                except Exception:
+                    # NOTIFYTGWEBHOOKROT-BE-001: the remote webhook already
+                    # expects the new secret; a failed DB write must not leave
+                    # Telegram and the DB permanently disagreeing.
+                    db.rollback()
+                    _restore_previous_remote_webhook(
+                        bot_token,
+                        previous_webhook_url,
+                        previous_webhook_secret,
+                    )
+                    raise
 
                 return {
                     "success": True,

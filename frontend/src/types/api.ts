@@ -82,6 +82,9 @@ export type PublicBookingCompatiblePairDto = Schemas['PublicBookingCompatiblePai
 export type PublicBookingOptionsDto = Schemas['PublicBookingOptionsOut'];
 export type PublicBookingAvailabilityDto = Schemas['PublicBookingAvailabilityOut'];
 export type PublicBookingRequestCreateDto = Schemas['PublicBookingRequestCreate'];
+export type PublicBookingAttemptRecoveryOperationDto = Schemas['PublicBookingAttemptOperation'];
+export type PublicBookingAttemptRecoveryCreateDto = Schemas['PublicBookingAttemptRecoveryCreate'];
+export type PublicBookingAttemptRecoveryOutDto = Schemas['PublicBookingAttemptRecoveryOut'];
 export type PublicBookingRequestOutDto = Schemas['PublicBookingRequestOut'];
 export type PublicBookingRequestListOutDto = Schemas['PublicBookingRequestListOut'];
 
@@ -261,3 +264,7 @@ export type NurseServingExecutionCreateRequestDto = Schemas['NurseServingExecuti
 export type NurseServingReasonRequestDto = Schemas['NurseServingExecutionIncompleteRequest'];
 export type NurseServingDrainingExecutionItemDto = Schemas['NurseServingDrainingExecutionItem'];
 export type NurseServingDrainingExecutionListDto = Schemas['NurseServingDrainingExecutionListResponse'];
+
+export type TelegramMiniAppTokenResponseDto = Schemas['TelegramMiniAppTokenResponse'];
+export type TelegramMiniAppSessionItemDto = Schemas['TelegramMiniAppSessionItem'];
+export type TelegramMiniAppSessionListResponseDto = Schemas['TelegramMiniAppSessionListResponse'];

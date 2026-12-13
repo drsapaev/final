@@ -235,6 +235,7 @@ async def ws_queue_authenticated(
 
     db = None
     ip_address = websocket.client.host if websocket.client else "unknown"
+    connection_token: int | None = None
 
     try:
         # ✅ SECURITY: Rate limiting check
@@ -259,8 +260,9 @@ async def ws_queue_authenticated(
 
         # The bounded worker checked both the user and department grant and
         # released its short-lived DB session before returning.
-        # ✅ SECURITY: Record connection after successful auth
-        websocket_rate_limiter.record_connection(ip_address)
+        # SECURITY: Record connection after successful auth. The returned
+        # token is the only way this exact session can release its own slot.
+        connection_token = websocket_rate_limiter.record_connection(ip_address)
 
         # WSHELPER-FE-001: echo the offered subprotocol so browser
         # handshakes complete.
@@ -399,8 +401,11 @@ async def ws_queue_authenticated(
         except Exception:
             pass
     finally:
-        # ✅ SECURITY: Remove connection from rate limiter
-        websocket_rate_limiter.remove_connection(ip_address)
+        # SECURITY: Remove only the slot this handshake actually recorded.
+        # A rejected handshake never calls record_connection, so token is
+        # None and nothing is removed (WSLIMIT-BE-001).
+        if connection_token is not None:
+            websocket_rate_limiter.remove_connection(ip_address, connection_token)
         if "room" in locals():
             ws_manager.disconnect(websocket, room)
         # LEGACYWSPOOL-BE-001: the session is already released before the

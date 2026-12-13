@@ -36,20 +36,40 @@ def test_owner_members_environment_uses_explicit_json_array(monkeypatch):
     assert config.TRUSTED_AUTH_USERS_WRITE_ROLES == ("users_writer",)
 
 
+def test_capability_owner_members_environment_uses_explicit_json_array(monkeypatch):
+    monkeypatch.setenv("TRUSTED_CAPABILITY_OWNER_MEMBERS", '["clinic_local_app"]')
+    config = Settings(_env_file=None, SECRET_KEY="synthetic-secret-" * 3)
+    assert config.TRUSTED_CAPABILITY_OWNER_MEMBERS == ("clinic_local_app",)
+
+
+def test_capability_owner_members_default_is_empty(monkeypatch):
+    monkeypatch.delenv("TRUSTED_CAPABILITY_OWNER_MEMBERS", raising=False)
+    config = Settings(_env_file=None, SECRET_KEY="synthetic-secret-" * 3)
+    assert config.TRUSTED_CAPABILITY_OWNER_MEMBERS == ()
+
+
 def test_sqlite_does_not_start_transaction_or_require_pg_configuration():
     engine = sa.create_engine("sqlite://")
     try:
         with Session(engine) as db:
             assert not db.in_transaction()
-            pin_application_schema(db, schema=None, expected_owner=None, expected_runtime_role=None)
+            pin_application_schema(
+                db, schema=None, expected_owner=None, expected_runtime_role=None
+            )
             assert not db.in_transaction()
     finally:
         engine.dispose()
 
 
 def test_unsupported_dialect_fails_closed_without_disclosing_identifiers():
-    db = SimpleNamespace(get_bind=lambda: SimpleNamespace(dialect=SimpleNamespace(name="mysql")))
+    db = SimpleNamespace(
+        get_bind=lambda: SimpleNamespace(dialect=SimpleNamespace(name="mysql"))
+    )
     with pytest.raises(TrustedSchemaUnavailable) as error:
-        pin_application_schema(db, schema="synthetic-private", expected_owner="synthetic-owner",
-                               expected_runtime_role="synthetic-role")
+        pin_application_schema(
+            db,
+            schema="synthetic-private",
+            expected_owner="synthetic-owner",
+            expected_runtime_role="synthetic-role",
+        )
     assert "synthetic" not in str(error.value)
