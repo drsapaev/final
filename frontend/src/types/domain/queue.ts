@@ -21,6 +21,10 @@ export type QueueSource = 'online' | 'desk' | 'qr' | 'morning_assignment';
 
 export interface QueueEntry {
   id?: string | number;
+  /** Server owner for entries inside a shared specialty snapshot bucket. */
+  queue_owner_kind?: 'doctor' | 'resource' | string | null;
+  queue_owner_id?: string | number | null;
+  daily_queue_id?: string | number | null;
   queue_number?: number | string;
   patient_id?: string | number;
   patient_name?: string;
@@ -115,6 +119,8 @@ export interface QueueData {
   specialist_id?: number | string;
   specialty?: string;
   queue_id?: number;
+  /** Database queue identity when all scoped entries belong to one bucket. */
+  daily_queue_id?: string | number | null;
   // QD-2C (Codex round-17 P1): resource axis — a pure registry queue
   // (specialist_id null) carries the registry identity plus the legacy
   // routing specialists the queue-manager selection matches against.

@@ -3,12 +3,9 @@
 Two P1 gaps around clinical visit start:
 
 * **REGSTART-BE-001** — `POST /registrar/queue/{entry_id}/start-visit`
-  admits Doctor/specialty/Lab roles but loads ANY OnlineQueueEntry by
-  global ID and never checks the queue's specialist against the acting
-  user: Doctor A (cardiology) can start Doctor B's (dentistry) queue
-  entry and flip B's visit to in_progress. The doctor-panel route already
-  enforces owner/same-specialty (403) — the legacy registrar route must
-  mirror it for non-Admin/Registrar callers.
+  and the doctor-panel route must require the exact active Doctor who owns
+  the physician queue. Admin/Registrar and same-specialty non-owners must
+  not start it through either route.
 * **DOCSTART-BE-001** — the doctor start path resolves the visit via
   ``_resolve_entry_visit``'s visit_id-first branch, which trusts
   ``queue_entry.visit_id`` WITHOUT comparing ``visit.patient_id`` to
@@ -16,8 +13,8 @@ Two P1 gaps around clinical visit start:
   a doctor put P2's visit in progress from P1's queue entry. The
   registrar route already rejects this with 409 — doctor start must too.
 
-Both fixes: deny (403/409) with NO state mutation; Admin/Registrar and
-correctly-bound flows stay green.
+Both fixes: deny (403/409) with NO state mutation; exact-owner and existing
+resource-queue flows keep their route-specific policy.
 
 Run: pytest backend/tests/integration/test_start_visit_ownership_guards.py -v
 """
@@ -136,11 +133,12 @@ def _visit_state(db, visit_id: int):
 
 @pytest.mark.integration
 class TestRegistrarStartVisitOwnership:
+    @pytest.mark.parametrize("route_prefix", ["registrar", "doctor"])
     def test_foreign_doctor_cannot_start_other_doctors_queue(
-        self, client, db_session
+        self, client, db_session, route_prefix
     ):
-        """REGSTART-BE-001 RED: Doctor A (cardiology) must get 403 on
-        Doctor B's (dentistry) queue entry — no queue or visit mutation."""
+        """A Doctor cannot start another Doctor's queue through either
+        entry-start route, even when specialties differ."""
         user_a = _mk_user(db_session)
         doctor_a = _mk_doctor(db_session, user_a, "cardiology")
         user_b = _mk_user(db_session)
@@ -153,26 +151,22 @@ class TestRegistrarStartVisitOwnership:
 
         headers = _login(client, user_a)
         response = client.post(
-            f"/api/v1/registrar/queue/{entry.id}/start-visit", headers=headers
+            f"/api/v1/{route_prefix}/queue/{entry.id}/start-visit", headers=headers
         )
 
         assert response.status_code == 403, (response.status_code, response.text)
         assert _entry_state(db_session, entry.id) == "called"
         assert _visit_state(db_session, visit.id) == "open"
 
-    def test_owner_and_registrar_still_start(self, client, db_session):
-        """Positives: owner doctor B and an Admin/Registrar keep the
-        authorized workflow (200 + in_progress)."""
+    def test_owner_can_start_physician_queue(self, client, db_session):
+        """The exact active owner can start their physician queue entry."""
         user_b = _mk_user(db_session)
         doctor_b = _mk_doctor(db_session, user_b, "dentistry")
-        registrar = _mk_user(db_session, role="Registrar")
         patient = _mk_patient(db_session)
         queue = _mk_queue(db_session, doctor_b)
 
         visit_own = _mk_visit(db_session, patient, doctor_b)
         entry_own = _mk_entry(db_session, queue, patient, visit=visit_own, number=1)
-        visit_reg = _mk_visit(db_session, patient, doctor_b)
-        entry_reg = _mk_entry(db_session, queue, patient, visit=visit_reg, number=2)
         db_session.commit()
 
         headers_b = _login(client, user_b)
@@ -183,32 +177,42 @@ class TestRegistrarStartVisitOwnership:
         assert _entry_state(db_session, entry_own.id) == "in_progress"
         assert _visit_state(db_session, visit_own.id) == "in_progress"
 
-        headers_reg = _login(client, registrar)
-        response = client.post(
-            f"/api/v1/registrar/queue/{entry_reg.id}/start-visit", headers=headers_reg
-        )
-        assert response.status_code == 200, response.text
-        assert _entry_state(db_session, entry_reg.id) == "in_progress"
-
-    def test_same_specialty_doctor_may_start(self, client, db_session):
-        """Positives: same-specialty fallback mirrors the doctor-panel
-        guard — Doctor C (cardiology) may start a cardiology queue."""
+    @pytest.mark.parametrize("route_prefix", ["registrar", "doctor"])
+    @pytest.mark.parametrize("actor_kind", ["admin", "registrar", "same_specialty_doctor"])
+    def test_non_owner_cannot_start_physician_queue(
+        self,
+        client,
+        db_session,
+        admin_auth_headers,
+        route_prefix,
+        actor_kind,
+    ):
+        """Admin, Registrar, and same-specialty doctors cannot advance
+        another doctor's physician-owned queue entry through either route."""
         user_a = _mk_user(db_session)
         doctor_a = _mk_doctor(db_session, user_a, "cardiology")
-        user_c = _mk_user(db_session)
-        doctor_c = _mk_doctor(db_session, user_c, "cardiology")
         patient = _mk_patient(db_session)
         visit = _mk_visit(db_session, patient, doctor_a)
         queue = _mk_queue(db_session, doctor_a)
         entry = _mk_entry(db_session, queue, patient, visit=visit, number=1)
+
+        if actor_kind == "same_specialty_doctor":
+            actor = _mk_user(db_session)
+            _mk_doctor(db_session, actor, "cardiology")
+            headers = _login(client, actor)
+        elif actor_kind == "registrar":
+            actor = _mk_user(db_session, role="Registrar")
+            headers = _login(client, actor)
+        else:
+            headers = admin_auth_headers
         db_session.commit()
 
-        headers_c = _login(client, user_c)
         response = client.post(
-            f"/api/v1/registrar/queue/{entry.id}/start-visit", headers=headers_c
+            f"/api/v1/{route_prefix}/queue/{entry.id}/start-visit", headers=headers
         )
-        assert response.status_code == 200, response.text
-        assert _visit_state(db_session, visit.id) == "in_progress"
+        assert response.status_code == 403, (response.status_code, response.text)
+        assert _entry_state(db_session, entry.id) == "called"
+        assert _visit_state(db_session, visit.id) == "open"
 
 
 @pytest.mark.integration

@@ -1,10 +1,12 @@
 import { api } from './client';
 
 export type RegistrarTabTargetKind = 'profile' | 'doctor';
+export type RegistrarTabsLayout = 'one_level' | 'two_level';
 
 export interface ResolvedRegistrarTab {
   target_kind: RegistrarTabTargetKind;
   target_id: number;
+  parent_profile_id?: number | null;
   custom_title: string | null;
   title: string;
   title_ru: string | null;
@@ -20,6 +22,7 @@ export interface ResolvedRegistrarTab {
 export interface RegistrarTabsResponse {
   mode: 'legacy' | 'configured';
   version: number;
+  layout?: RegistrarTabsLayout;
   tabs: ResolvedRegistrarTab[];
   profile_filters: RegistrarProfileFilter[];
 }
@@ -38,12 +41,14 @@ export interface AdminRegistrarTabsResponse extends RegistrarTabsResponse {
 export interface RegistrarTabInput {
   target_kind: RegistrarTabTargetKind;
   target_id: number;
+  parent_profile_id?: number | null;
   title: string | null;
   visible: boolean;
 }
 
 export interface RegistrarTabsUpdate {
   expected_version: number;
+  layout?: RegistrarTabsLayout;
   tabs: RegistrarTabInput[];
   reason: 'configure_registrar_tabs';
 }
@@ -64,6 +69,8 @@ function readTabs(value: unknown): ResolvedRegistrarTab[] {
     if (!isRecord(item)
       || (item.target_kind !== 'profile' && item.target_kind !== 'doctor')
       || !Number.isSafeInteger(item.target_id) || Number(item.target_id) <= 0
+      || (item.parent_profile_id !== undefined && item.parent_profile_id !== null
+        && (!Number.isSafeInteger(item.parent_profile_id) || Number(item.parent_profile_id) <= 0))
       || typeof item.title !== 'string'
       || !isNullableString(item.custom_title)
       || !isNullableString(item.title_ru)
@@ -94,9 +101,12 @@ function readResponse(value: unknown): RegistrarTabsResponse {
     || !filter.queue_tags.every((tag: unknown) => typeof tag === 'string'))) {
     throw new Error('Invalid registrar profile filters');
   }
+  const layout = value.layout === undefined ? 'one_level' : value.layout;
+  if (layout !== 'one_level' && layout !== 'two_level') throw new Error('Invalid registrar tab layout');
   return {
     mode: value.mode,
     version: Number(value.version),
+    layout,
     tabs: readTabs(value.tabs),
     profile_filters: value.profile_filters as RegistrarProfileFilter[],
   };

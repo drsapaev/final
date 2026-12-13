@@ -54,6 +54,7 @@ const EnhancedAppointmentsTable = ({
   outerBorder = true,
   showCheckboxes = true,
   preferCanonicalQueueNumber = false,
+  compactRegistrarWorklist = false,
   filteredExport,
   view = 'registrar'
 }: EnhancedAppointmentsTableProps): React.JSX.Element | null => {
@@ -123,6 +124,7 @@ const EnhancedAppointmentsTable = ({
   const columns = buildAppointmentsTableColumns({
     t,
     isDoctorView,
+    compactRegistrarWorklist,
     showCheckboxes,
     selectedRows,
     paginatedData,
@@ -141,7 +143,7 @@ const EnhancedAppointmentsTable = ({
   return (
     <div
       ref={containerRef}
-      className={`enhanced-table ${isDark ? 'dark-theme' : ''}`}
+      className={`enhanced-table ${compactRegistrarWorklist ? 'enhanced-table--registrar-worklist' : ''} ${isDark ? 'dark-theme' : ''}`}
       style={{
         overflow: 'hidden',
         border: outerBorder ? '1px solid var(--mac-border)' : 'none',
@@ -234,8 +236,9 @@ const EnhancedAppointmentsTable = ({
             striped
             hoverable={false}
             variant="minimal"
-            className="eat-table-container"
-            style={{ minWidth: isDoctorView ? '100%' : '1400px', tableLayout: 'auto' }}
+            className={`eat-table-container ${compactRegistrarWorklist ? 'eat-table-container--registrar-worklist' : ''}`}
+            density={compactRegistrarWorklist ? 'compact' : undefined}
+            style={{ minWidth: compactRegistrarWorklist || isDoctorView ? '100%' : '1400px', tableLayout: compactRegistrarWorklist ? 'fixed' : 'auto' }}
           />
         </div>
       </div>

@@ -689,14 +689,12 @@ async def _handle_authenticated_message(
             )
         )
     elif message_type == "call_patient":
-        # Только врачи и регистраторы могут вызывать пациентов
+        # Physician queue calls belong to the exact active doctor owner.
         # WS-POSTMERGE-04: the staff doctor family is matched
         # case-insensitively (same contract as _has_department_access
         # after WS-POSTMERGE-02) — canonical specialty roles (cardio,
         # derma, dentist, …) were silently rejected by the literal list.
-        if user.role in ("Admin", "Registrar") or (
-            str(user.role).casefold() in _STAFF_DOCTOR_ROLES
-        ):
+        if normalize_role_value(user.role) in _STAFF_DOCTOR_ROLES:
             patient_id = message.get("patient_id")
             # LEGACYWSCALL-BE-001 (P2): the frame used to forward ARBITRARY
             # patient identifiers to the broadcast. Validate against the
@@ -705,7 +703,13 @@ async def _handle_authenticated_message(
             def validate_call():
                 session = SessionLocal()
                 try:
-                    return _validate_patient_call(session, department, date, patient_id)
+                    return _validate_patient_call(
+                        session,
+                        department,
+                        date,
+                        patient_id,
+                        current_user=user,
+                    )
                 finally:
                     session.close()
 
@@ -787,7 +791,12 @@ async def _handle_message_with_auth_level(
 
 
 def _validate_patient_call(
-    db: Session, department: str, date: str, patient_id: object
+    db: Session,
+    department: str,
+    date: str,
+    patient_id: object,
+    *,
+    current_user: User,
 ) -> tuple[bool, str]:
     """LEGACYWSCALL-BE-001 (P2): bind a call_patient frame to the queue SSOT.
 
@@ -835,6 +844,19 @@ def _validate_patient_call(
     if not room_department:
         return False, "room does not address a queue scope"
 
+    if normalize_role_value(current_user.role) not in _STAFF_DOCTOR_ROLES:
+        return False, "only the owning doctor can call this queue"
+    caller_doctor = (
+        db.query(Doctor)
+        .filter(
+            Doctor.user_id == current_user.id,
+            Doctor.active.is_(True),
+        )
+        .first()
+    )
+    if caller_doctor is None:
+        return False, "active doctor profile is required to call this queue"
+
     scope = (
         db.query(OnlineQueueEntry.id)
         .join(DailyQueue, OnlineQueueEntry.queue_id == DailyQueue.id)
@@ -859,6 +881,8 @@ def _validate_patient_call(
             Department.id == Doctor.department_id,
             func.lower(Department.key) == room_department.lower(),
         )
+
+    scope = scope.filter(DailyQueue.specialist_id == caller_doctor.id)
 
     if scope.first() is None:
         return False, (

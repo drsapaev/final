@@ -1,5 +1,5 @@
 import React from 'react';
-import { screen } from '@testing-library/react';
+import { fireEvent, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderWithProviders } from '@/test/renderWithProviders';
 import GlobalSearchBar from '../GlobalSearchBar';
@@ -134,6 +134,16 @@ describe('GlobalSearchBar role gate (NURSE-V2 N2-2)', () => {
   it('renders the search combobox for a search-capable role (Doctor)', () => {
     renderSearchBar({ id: 3, username: 'doc_a', role: 'Doctor' });
     expect(screen.getByRole('combobox')).toBeTruthy();
+  });
+
+  it('does not claim Ctrl+K from the global command palette', () => {
+    renderSearchBar({ id: 3, username: 'doc_a', role: 'Doctor' });
+    const search = screen.getByRole('combobox');
+    search.blur();
+
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+
+    expect(document.activeElement).not.toBe(search);
   });
 
   it('renders nothing when only a roles array claims a granted role (codex pin)', () => {

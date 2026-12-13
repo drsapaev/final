@@ -54,6 +54,10 @@ from app.services.emr_completion_policy import (
 from app.services.emr_completion_policy import (
     saved_emr_pairs as get_saved_emr_pairs,
 )
+from app.services.queue_call_authorization import (
+    QueueCallAuthorizationError,
+    authorize_queue_call,
+)
 
 
 def _stage_locked_appointment_completion(appointment) -> None:
@@ -703,60 +707,18 @@ def call_patient(
                 status_code=status.HTTP_404_NOT_FOUND, detail="Очередь не найдена"
             )
 
-        doctor = daily_queue.specialist
-
-        if not doctor:
-            # QD-2C (Codex round-34 P2): чистая ресурсная очередь
-            # (specialist NULL) — валидный владелец этой командной
-            # поверхности (Admin-only, той же формой, что и
-            # completion-политика round-5): прежний безусловный 404 не
-            # давал вызвать тикет ресурсной поверхности lab/ECG.
-            if getattr(daily_queue, "queue_resource_id", None) is None:
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail="Врач не найден для этой очереди",
-                )
-            if current_user.role != "Admin":
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="Нет прав для работы с этой очередью",
-                )
-
-        # PR-26: Allow any doctor of the same specialty to call patients
-        # from this queue. Previously, only the queue owner (doctor.user_id
-        # matching current_user.id) could call — which broke when multiple
-        # doctors of the same specialty shared a queue.
-        # Now: Admin can always call; any doctor can call from queues
-        # where the queue's doctor has the same specialty as the caller.
-        if current_user.role != "Admin":
-            caller_doctor = (
-                db.query(Doctor)
-                .filter(
-                    Doctor.user_id == current_user.id,
-                    Doctor.active == True,
-                )
-                .first()
+        try:
+            doctor = authorize_queue_call(
+                db,
+                actor=current_user,
+                queue=daily_queue,
+                resource_allowed_roles=("Admin",),
             )
-
-            if not caller_doctor:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="Только врач может вызывать пациентов",
-                )
-
-            # Allow if caller is the queue owner OR has the same specialty
-            if doctor.user_id != current_user.id:
-                caller_specialty = (caller_doctor.specialty or "").lower().strip()
-                queue_specialty = (doctor.specialty or "").lower().strip()
-                if (
-                    not caller_specialty
-                    or not queue_specialty
-                    or caller_specialty != queue_specialty
-                ):
-                    raise HTTPException(
-                        status_code=status.HTTP_403_FORBIDDEN,
-                        detail="Нет прав для работы с этой очередью — вы не владелец и специальность не совпадает",
-                    )
+        except QueueCallAuthorizationError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Нет прав для вызова пациента из этой очереди",
+            ) from exc
 
         if not daily_queue.active:
             raise HTTPException(
@@ -942,36 +904,22 @@ def start_patient_visit(
                     detail="Нет прав для работы с этой очередью",
                 )
 
-        # PR-26: same-specialty doctors can also work with this queue
-        if (
-            current_user.role != "Admin"
-            and doctor.user_id
-            and doctor.user_id != current_user.id
-        ):
-            caller_doctor = (
-                db.query(Doctor)
-                .filter(
-                    Doctor.user_id == current_user.id,
-                    Doctor.active == True,
+        # Starting a physician-owned queue entry changes its clinical and
+        # queue state just like the call path: only the exact active Doctor
+        # who owns this DailyQueue may perform it. A shared specialty is not
+        # an ownership grant, and Admin/Registrar cannot bypass the owner.
+        if daily_queue.specialist_id is not None:
+            try:
+                authorize_queue_call(
+                    db,
+                    actor=current_user,
+                    queue=daily_queue,
                 )
-                .first()
-            )
-            if not caller_doctor:
+            except QueueCallAuthorizationError as exc:
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
-                    detail="Только врач может работать с этой очередью",
-                )
-            caller_specialty = (caller_doctor.specialty or "").lower().strip()
-            queue_specialty = (doctor.specialty or "").lower().strip()
-            if (
-                not caller_specialty
-                or not queue_specialty
-                or caller_specialty != queue_specialty
-            ):
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="Нет прав для работы с этой очередью",
-                )
+                    detail="Только врач-владелец очереди может начать приём",
+                ) from exc
 
         # Обновляем статус
         if "start_visit" not in _doctor_queue_available_actions(queue_entry):

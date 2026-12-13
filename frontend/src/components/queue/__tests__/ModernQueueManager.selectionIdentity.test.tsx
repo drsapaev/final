@@ -11,6 +11,11 @@ const queueMocks = vi.hoisted(() => ({
   getTodayQueue: vi.fn(),
   loadQueueSnapshot: vi.fn(async () => ({ entries: [], is_open: true })),
   specialists: [{ id: '7', full_name: 'Doctor A', specialty: 'cardiology' }],
+  specialistsLoading: false,
+  specialistsError: null as string | null,
+  loadSpecialists: vi.fn(async () => []),
+  queueData: { entries: [], is_open: true } as { entries: unknown[]; is_open: boolean },
+  fetchReceptionState: vi.fn(async () => ({ queue_open: true })),
   generateDoctorQRCode: vi.fn(),
   generateClinicQRCode: vi.fn(),
   openReceptionForDoctor: vi.fn(),
@@ -21,10 +26,13 @@ const queueMocks = vi.hoisted(() => ({
 vi.mock('../../../hooks/useQueueManager', () => ({
   useQueueManager: () => ({
     loading: false,
-    queueData: { entries: [], is_open: true },
+    queueData: queueMocks.queueData,
     statistics: null,
     qrData: null,
     specialists: queueMocks.specialists,
+    specialistsLoading: queueMocks.specialistsLoading,
+    specialistsError: queueMocks.specialistsError,
+    loadSpecialists: queueMocks.loadSpecialists,
     loadQueueSnapshot: queueMocks.loadQueueSnapshot,
     generateDoctorQRCode: queueMocks.generateDoctorQRCode,
     generateClinicQRCode: queueMocks.generateClinicQRCode,
@@ -33,6 +41,10 @@ vi.mock('../../../hooks/useQueueManager', () => ({
     callNextPatientInQueue: queueMocks.callNextPatientInQueue,
     setQrData: queueMocks.setQrData,
   }),
+}));
+
+vi.mock('../../../api/queue', () => ({
+  fetchQueueReceptionState: queueMocks.fetchReceptionState,
 }));
 
 vi.mock('../../../services/queue', () => ({
@@ -87,6 +99,11 @@ function renderManager(props: Record<string, unknown> = {}) {
 beforeEach(() => {
   vi.clearAllMocks();
   queueMocks.loadQueueSnapshot.mockResolvedValue({ entries: [], is_open: true });
+  queueMocks.specialists = [{ id: '7', full_name: 'Doctor A', specialty: 'cardiology' }];
+  queueMocks.specialistsLoading = false;
+  queueMocks.specialistsError = null;
+  queueMocks.queueData.is_open = true;
+  queueMocks.fetchReceptionState.mockResolvedValue({ queue_open: true });
   queueMocks.getTodayQueue.mockResolvedValue(queueSnapshot());
   queueMocks.callNextPatientInQueue.mockImplementation(async () => {
     queueMocks.getTodayQueue.mockResolvedValue(queueSnapshot([CALLED_ENTRY]));
@@ -106,6 +123,42 @@ async function callNextPatient() {
 }
 
 describe('QMAN-FE-002: called-patient list is owned by the current doctor/date selection', () => {
+  it('hides physician call-next in Registrar mode while keeping reception controls', async () => {
+    renderManager({ mode: 'registrar', onStartVisit: undefined });
+
+    await screen.findByRole('button', { name: 'misc.mqm_btn_close_reception' });
+    expect(screen.queryByRole('button', { name: 'misc.mqm_call' })).toBeNull();
+    expect(queueMocks.callNextPatientInQueue).not.toHaveBeenCalled();
+  });
+
+  it('uses the selected doctor reception-status endpoint even when the queue list omits is_open', async () => {
+    queueMocks.queueData.is_open = false;
+    queueMocks.fetchReceptionState.mockResolvedValue({ queue_open: true });
+    renderManager({ mode: 'registrar', onStartVisit: undefined });
+
+    await screen.findByRole('button', { name: 'misc.mqm_btn_close_reception' });
+    expect(screen.getByText('misc.mqm_reception_open')).toBeInTheDocument();
+    expect(queueMocks.fetchReceptionState).toHaveBeenCalledWith({
+      specialistId: '7',
+      targetDate: '2026-11-03',
+    });
+  });
+
+  it('distinguishes an empty specialist list from a failed load and offers retry', async () => {
+    const user = userEvent.setup();
+    queueMocks.specialists = [];
+    const emptyView = renderManager({ mode: 'registrar', selectedDoctor: '', onStartVisit: undefined });
+    expect(screen.getByText('misc.mqm_no_specialists')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).toBeNull();
+    emptyView.unmount();
+
+    queueMocks.specialistsError = 'network unavailable';
+    renderManager({ mode: 'registrar', selectedDoctor: '', onStartVisit: undefined });
+    expect(screen.getByRole('alert')).toHaveTextContent('misc.mqm_specialists_load_failed');
+    await user.click(screen.getByRole('button', { name: 'misc.mqm_retry_load' }));
+    expect(queueMocks.loadSpecialists).toHaveBeenCalled();
+  });
+
   it.each(['dentistry', 'dermatology'])('restores %s from the server without a local call', async (specialty) => {
     queueMocks.getTodayQueue.mockResolvedValue(queueSnapshot([CALLED_ENTRY]));
     const onStartVisit = vi.fn(async () => true);

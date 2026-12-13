@@ -217,7 +217,11 @@ async def batch_update_patient_entries(
         if result.error_code:
             error_detail = {"code": result.error_code, "message": error_detail}
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
+            status_code=(
+                status.HTTP_403_FORBIDDEN
+                if result.error_code == "queue_call_forbidden"
+                else status.HTTP_400_BAD_REQUEST
+            ),
             detail=error_detail
         )
 

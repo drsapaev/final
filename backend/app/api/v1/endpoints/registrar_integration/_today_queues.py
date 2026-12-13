@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from app.models.online_queue import DailyQueue
 from app.api.v1.endpoints.registrar_integration._helpers import *  # noqa
 from app.api.v1.endpoints.registrar_integration._helpers import (
     _latest_lab_report_summaries_by_visit,
@@ -652,10 +653,6 @@ def _build_queue_result(
                 visit=cached_visits.get(entry_visit_id),
                 record_kind=entry_type,
             )
-            if entry_wrapper.get("awaits_all_free_decision"):
-                available_actions = [
-                    action for action in available_actions if action != "mark_paid"
-                ]
             queue_owner_kind, queue_owner_id, daily_queue_id = (
                 _resolve_registrar_row_owner(
                     db=db,
@@ -664,6 +661,27 @@ def _build_queue_result(
                     service_details=service_details,
                 )
             )
+            queue_entry_id = (
+                getattr(entry_data, "id", None)
+                if entry_type == "online_queue" and hasattr(entry_data, "queue_id")
+                else entry_wrapper.get("queue_entry_id")
+            )
+            queue_row = db.get(DailyQueue, daily_queue_id) if daily_queue_id else None
+            user_role = str(getattr(current_user, "role", "") or "").strip().casefold()
+            if (
+                user_role in {"admin", "registrar"}
+                and queue_entry_id is not None
+                and queue_owner_kind == "doctor"
+                and queue_row is not None
+                and queue_row.active
+                and queue_row.day == today
+                and canonical_status in {"waiting", "queued"}
+            ):
+                available_actions.append("transfer_queue")
+            if entry_wrapper.get("awaits_all_free_decision"):
+                available_actions = [
+                    action for action in available_actions if action != "mark_paid"
+                ]
             # R-22 Phase 4: entry serialization extracted to helper
             # (can_* flags are computed inside _serialize_queue_entry)
             serialized_entry = _serialize_queue_entry(
@@ -699,6 +717,7 @@ def _build_queue_result(
                 queue_owner_kind=queue_owner_kind,
                 queue_owner_id=queue_owner_id,
                 daily_queue_id=daily_queue_id,
+                queue_entry_id=queue_entry_id,
                 # W2-PR2: канонический день строки read-модели — день,
                 # для которого построен лист (target_date запроса).
                 record_date=today,

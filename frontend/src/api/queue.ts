@@ -84,6 +84,78 @@ export async function fetchQueuesToday(targetDate: string): Promise<QueuePayload
   return mapQueuePayloadDto(response.data as Record<string, unknown>);
 }
 
+export interface QueueReceptionState {
+  queue_open: boolean;
+  queue_exists?: boolean;
+  opened_at?: string | null;
+  queue_start_time?: string;
+}
+
+/** Read the authoritative open/closed state for one doctor's selected day. */
+export async function fetchQueueReceptionState({
+  targetDate,
+  specialistId,
+}: {
+  targetDate: string;
+  specialistId: string | number;
+}): Promise<QueueReceptionState> {
+  const response = await api.get('/online-queue/status', {
+    params: withParams({ day: targetDate, specialist_id: specialistId }),
+  });
+  const payload = response.data as Partial<QueueReceptionState> | null;
+  if (!payload || typeof payload.queue_open !== 'boolean') {
+    throw new Error('Invalid reception state response');
+  }
+  return payload as QueueReceptionState;
+}
+
+export interface QueueTransferTarget {
+  queue_id: number;
+  doctor_id: number;
+  doctor_name: string;
+  cabinet: string | null;
+}
+
+export interface QueueTransferTargets {
+  entry_id: number;
+  queue_id: number;
+  number: number;
+  doctor_id: number;
+  doctor_name: string;
+  queue_tag: string | null;
+  targets: QueueTransferTarget[];
+}
+
+export interface QueueTransferResult {
+  entry_id: number;
+  source_queue_id: number;
+  target_queue_id: number;
+  source_doctor_id: number;
+  target_doctor_id: number;
+  source_number: number;
+  target_number: number;
+}
+
+/** Return only valid same-day doctor queues for one waiting queue entry. */
+export async function fetchQueueEntryTransferTargets(entryId: number): Promise<QueueTransferTargets> {
+  const response = await api.get(
+    `/registrar/queue/entries/${Number(entryId)}/transfer-targets`
+  );
+  return response.data as QueueTransferTargets;
+}
+
+/** Explicitly move one waiting queue entry to a selected doctor queue. */
+export async function transferQueueEntry(
+  entryId: number,
+  targetQueueId: number,
+): Promise<QueueTransferResult> {
+  const response = await api.post(
+    `/registrar/queue/entries/${Number(entryId)}/transfer`,
+    { target_queue_id: Number(targetQueueId) },
+  );
+  return response.data as QueueTransferResult;
+}
+
 export async function generateDoctorQrToken({
   specialistId,
   department,

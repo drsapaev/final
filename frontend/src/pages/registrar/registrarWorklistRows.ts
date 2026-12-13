@@ -26,6 +26,7 @@ import {
   aggregatePatientsForAllDepartments as aggregateRegistrarPatients,
   sortRegistrarRowsForPresentation,
 } from '../../utils/registrarAggregation';
+import { normalizeIssuedQueueTicket } from './registrarHelpers';
 import { filterServicesByDepartment } from './registrarServiceFilter';
 
 export interface QueueProfileItem {
@@ -220,18 +221,27 @@ export const computeRegistrarWorklistRows = ({
     });
 
     // Каждая entry уже содержит свой queue_time — никакого переопределения не нужно
-    return sorted.map((entry) => ({
-      ...entry,
-      // Нормализуем поля для совместимости с EnhancedAppointmentsTable
-      patient_fio: entry.patient_fio || entry.patient_name || fallbackPatientLabel,
-      queue_number: entry.number || entry.queue_number,
-      queue_numbers: entry.queue_numbers || [{
-        number: entry.number,
-        queue_tag: entry.queue_tag || entry.specialty,
-        status: entry.status,
-        queue_time: entry.queue_time
-      }]
-    }));
+    return sorted.map((entry) => {
+      // Keep only an issued ticket value. In particular, do not turn a
+      // missing ticket or the historical zero sentinel into a row number.
+      const candidateQueueNumber = entry.queue_number ?? entry.number;
+      const queueNumber = normalizeIssuedQueueTicket(candidateQueueNumber)
+        ? candidateQueueNumber
+        : null;
+
+      return {
+        ...entry,
+        // Нормализуем поля для совместимости с EnhancedAppointmentsTable
+        patient_fio: entry.patient_fio || entry.patient_name || fallbackPatientLabel,
+        queue_number: queueNumber,
+        queue_numbers: entry.queue_numbers || [{
+          number: queueNumber,
+          queue_tag: entry.queue_tag || entry.specialty,
+          status: entry.status,
+          queue_time: entry.queue_time
+        }]
+      };
+    });
   }
 
   // Для вкладки "Все отделения" (activeTab === null или undefined) - агрегируем пациентов

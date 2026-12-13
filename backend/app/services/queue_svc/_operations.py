@@ -23,6 +23,7 @@ from app.crud.queue_resource_routing import (
     lock_queue_tag_claim_scope,  # Round-6 (P1-2): canonical batch pre-lock
 )
 from app.models.online_queue import DailyQueue, QueueResource
+from app.models.queue_entry_transfer import QueueEntryTransfer
 
 # RQ-16.d (E-055 §11): the provision retry loop generates FRESH opaque
 # codes; imported by NAME at module level so tests can monkeypatch the
@@ -1089,6 +1090,19 @@ class OperationsMixin(QueueBusinessServiceMixinBase):
             .filter(OnlineQueueEntry.queue_id == daily_queue.id)
             .scalar()
         ) or 0
+        # A transfer does not unissue the old ticket. Count source and target
+        # ticket numbers even after the live row has moved to another queue.
+        max_number = max(
+            max_number,
+            db.query(func.max(QueueEntryTransfer.source_number))
+            .filter(QueueEntryTransfer.source_queue_id == daily_queue.id)
+            .scalar()
+            or 0,
+            db.query(func.max(QueueEntryTransfer.target_number))
+            .filter(QueueEntryTransfer.target_queue_id == daily_queue.id)
+            .scalar()
+            or 0,
+        )
 
         # RQ-13.b (D-06, E-039): колонка существует с 0067 — снапшот дня
         # (заморожен при создании) теперь реально читается; живые рериды
@@ -1447,6 +1461,7 @@ class OperationsMixin(QueueBusinessServiceMixinBase):
         default_start: int | None = None,
         queue_tag: str | None = None,
         scope: str = "per_queue",
+        live_numbering: bool = False,
     ) -> int:
         """
         Возвращает следующий номер в очереди.
@@ -1457,6 +1472,9 @@ class OperationsMixin(QueueBusinessServiceMixinBase):
             default_start: стартовое значение, если в daily_queue отсутствует start_number
             queue_tag: используется для выбора дефолтного стартового номера из настроек
             scope: 'per_queue' (по умолчанию) или 'global' для глобального счётчика
+            live_numbering: allocate live desk/QR tickets from the first free
+                number after the live sequence, without advancing the cursor
+                for a waiting, never-called online booking reservation.
         """
         if scope not in {"per_queue", "global"}:
             raise QueueValidationError("scope must be 'per_queue' or 'global'")
@@ -1518,6 +1536,57 @@ class OperationsMixin(QueueBusinessServiceMixinBase):
                 .where(DailyQueue.id == daily_queue.id)
                 .with_for_update()
             )
+
+        if live_numbering:
+            # A future online confirmation may reserve a high number before
+            # the live queue starts. Keep that slot occupied, but do not let
+            # it advance live desk/QR numbering. Historical `online` rows are
+            # ambiguous and therefore count as already issued; only the
+            # explicit confirmation source is treated as an unissued reserve.
+            occupied_numbers: set[int] = set()
+            last_issued = 0
+            for number, source, entry_status, called_at in db.execute(
+                select(
+                    OnlineQueueEntry.number,
+                    OnlineQueueEntry.source,
+                    OnlineQueueEntry.status,
+                    OnlineQueueEntry.called_at,
+                ).where(
+                    OnlineQueueEntry.queue_id == daily_queue.id,
+                    OnlineQueueEntry.number >= 1,
+                )
+            ):
+                occupied_numbers.add(number)
+                if not (
+                    source == "confirmation"
+                    and entry_status == "waiting"
+                    and called_at is None
+                ):
+                    last_issued = max(last_issued, number)
+
+            # Transferred ticket numbers remain occupied in their original
+            # queue and count as issued in both queues for later allocations.
+            for number in db.execute(
+                select(QueueEntryTransfer.source_number).where(
+                    QueueEntryTransfer.source_queue_id == daily_queue.id,
+                    QueueEntryTransfer.source_number >= 1,
+                )
+            ).scalars():
+                occupied_numbers.add(number)
+                last_issued = max(last_issued, number)
+            for number in db.execute(
+                select(QueueEntryTransfer.target_number).where(
+                    QueueEntryTransfer.target_queue_id == daily_queue.id,
+                    QueueEntryTransfer.target_number >= 1,
+                )
+            ).scalars():
+                occupied_numbers.add(number)
+                last_issued = max(last_issued, number)
+
+            candidate = last_issued + 1
+            while candidate in occupied_numbers:
+                candidate += 1
+            return candidate
 
         return self.calculate_next_number(db, daily_queue)
 
@@ -2732,6 +2801,7 @@ class OperationsMixin(QueueBusinessServiceMixinBase):
             telegram_id=telegram_id,
             source=source,
             auto_number=True,
+            live_numbering=True,
             commit=False,
         )
 
@@ -2783,6 +2853,7 @@ class OperationsMixin(QueueBusinessServiceMixinBase):
         status: str = "waiting",
         queue_time: datetime | None = None,
         auto_number: bool = False,
+        live_numbering: bool = False,
         commit: bool = True,
     ) -> OnlineQueueEntry:
         """
@@ -2809,6 +2880,7 @@ class OperationsMixin(QueueBusinessServiceMixinBase):
                 db,
                 daily_queue=queue_obj,
                 queue_tag=queue_obj.queue_tag,
+                live_numbering=live_numbering or source in {"desk", "qr"},
             )
 
         queue_dt = queue_time or self.get_local_timestamp(db)

@@ -195,6 +195,19 @@ describe('REG-FE-027 — morning checklist owner groups and honest counts', () =
 
     expect(screen.queryByText('Сегодня: записи по очередям и врачам')).toBeNull();
   });
+
+  it('counts partial payments with an outstanding balance and trusts an explicit zero balance', () => {
+    render(<WelcomeView {...makeProps({ appointments: [
+      { id: 'partial-balance', payment_status: 'partial', remaining_amount: 2500 },
+      { id: 'partial-settled', payment_status: 'partial', remaining_amount: 0 },
+      { id: 'pending-settled', payment_status: 'pending', remaining_amount: '0' },
+      { id: 'pending-unknown-balance', payment_status: 'pending' },
+      { id: 'legacy-pending', canonical_status: 'paid_pending' },
+    ] })} />);
+
+    const label = screen.getByText(ru.registrarPanel.rp_welcome_payment_pending);
+    expect(label.nextElementSibling).toHaveTextContent('3');
+  });
 });
 
 // ─── REG-FE-028 — «no matches» vs «empty queue» ─────────────────────────────

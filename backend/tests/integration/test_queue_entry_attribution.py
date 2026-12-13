@@ -6,7 +6,8 @@ Foundation change under test (blueprint 2026-09-05):
   and persisted only via the GraphQL critical-audit path — Codex round-7 P1).
 - `served_by_user_id` / `served_at` capture who completed the entry.
 - REST call-next now writes the row-level critical audit row (GQL parity).
-- RBAC/role vocabulary is intentionally NOT touched.
+- Existing queue call role vocabulary is preserved; doctor role aliases must
+  reach the canonical exact-owner check instead of failing the route gate.
 
 The persistence proofs deliberately use RAW SQL (bypassing the ORM identity
 map): the pre-QF-1 transient attribute could satisfy ORM-level asserts on a
@@ -181,39 +182,33 @@ def test_attribution_columns_are_nullable_no_backfill(db_session, test_doctor):
 
 @pytest.mark.queue
 @pytest.mark.integration
-def test_rest_call_next_persists_called_by_column(client, db_session, test_doctor):
-    operator = _create_staff_user(db_session, "qf1_operator_a", "operator-a-pass")
-    headers = _login_headers(client, "qf1_operator_a", "operator-a-pass")
+def test_rest_call_next_persists_called_by_column(
+    client, db_session, test_doctor, cardio_auth_headers
+):
     queue = _make_queue(db_session, test_doctor.id)
     entry = _make_entry(db_session, queue.id, number=1)
 
     resp = client.post(
         f"/api/v1/queue/{test_doctor.id}/call-next",
-        headers=headers,
+        headers=cardio_auth_headers,
     )
 
     assert resp.status_code == 200, resp.text
     assert resp.json()["success"] is True
     called_by, served_by, served_at = _raw_attribution(db_session, entry.id)
-    assert called_by == operator.id
+    assert called_by == test_doctor.user_id
     assert served_by is None
     assert served_at is None
 
 
 @pytest.mark.queue
 @pytest.mark.integration
-def test_two_operators_get_distinct_attribution(client, db_session, test_doctor):
-    """The nurse-A/nurse-B scenario: two staff members, one shared queue.
-
-    Canonical order (priority DESC, queue_time ASC, id ASC) must hand the
-    EARLIEST entry to the first caller; the second caller — a different
-    user — gets the NEXT waiting entry with THEIR id, never the same row
-    (the FOR UPDATE guard keeps the called entry out of the waiting set).
-    """
-    operator_a = _create_staff_user(db_session, "qf1_operator_a", "operator-a-pass")
-    operator_b = _create_staff_user(db_session, "qf1_operator_b", "operator-b-pass")
-    headers_a = _login_headers(client, "qf1_operator_a", "operator-a-pass")
-    headers_b = _login_headers(client, "qf1_operator_b", "operator-b-pass")
+def test_non_owner_cannot_call_second_entry_or_change_attribution(
+    client, db_session, test_doctor, cardio_auth_headers
+):
+    """A registrar cannot take another entry from a doctor's private queue."""
+    registrar = _create_staff_user(db_session, "qf1_operator_b", "operator-b-pass")
+    registrar_headers = _login_headers(client, "qf1_operator_b", "operator-b-pass")
 
     queue = _make_queue(db_session, test_doctor.id)
     base_time = datetime.now(UTC) - timedelta(hours=2)
@@ -225,20 +220,26 @@ def test_two_operators_get_distinct_attribution(client, db_session, test_doctor)
         queue_time=base_time + timedelta(minutes=15),
     )
 
-    resp_a = client.post(f"/api/v1/queue/{test_doctor.id}/call-next", headers=headers_a)
-    resp_b = client.post(f"/api/v1/queue/{test_doctor.id}/call-next", headers=headers_b)
+    resp_a = client.post(
+        f"/api/v1/queue/{test_doctor.id}/call-next",
+        headers=cardio_auth_headers,
+    )
+    resp_b = client.post(
+        f"/api/v1/queue/{test_doctor.id}/call-next",
+        headers=registrar_headers,
+    )
 
     assert resp_a.status_code == 200, resp_a.text
-    assert resp_b.status_code == 200, resp_b.text
+    assert resp_b.status_code == 403, resp_b.text
     assert resp_a.json()["patient"]["id"] == earliest.id
-    assert resp_b.json()["patient"]["id"] == later.id
 
     earliest_row = _raw_attribution(db_session, earliest.id)
     later_row = _raw_attribution(db_session, later.id)
-    assert earliest_row[0] == operator_a.id
-    assert later_row[0] == operator_b.id
-    # The first entry is still attributed to A only — B could not take it.
-    assert earliest_row[0] != operator_b.id
+    assert earliest_row[0] == test_doctor.user_id
+    assert later_row[0] is None
+    db_session.refresh(later)
+    assert later.status == "waiting"
+    assert registrar.id != test_doctor.user_id
 
 
 # ---------------------------------------------------------------------------
@@ -256,20 +257,17 @@ def test_complete_flow_persists_served_by_and_served_at(
     cardio_auth_headers,
     admin_auth_headers,
 ):
-    """Real operator flow: registrar calls → doctor starts → admin completes.
+    """Real operator flow: owning doctor calls/starts → admin completes.
 
     served_by must record the COMPLETER (the live human operator), not the
     routing owner (specialist_id / resource doctor).
     """
-    operator_c = _create_staff_user(db_session, "qf1_operator_c", "operator-c-pass")
-    headers_c = _login_headers(client, "qf1_operator_c", "operator-c-pass")
-
     queue = _make_queue(db_session, test_doctor.id)
     entry = _make_entry(db_session, queue.id, number=1, patient_id=test_patient.id)
 
     call_resp = client.post(
         f"/api/v1/queue/{test_doctor.id}/call-next",
-        headers=headers_c,
+        headers=cardio_auth_headers,
     )
     assert call_resp.status_code == 200, call_resp.text
     assert call_resp.json()["patient"]["id"] == entry.id
@@ -311,7 +309,7 @@ def test_complete_flow_persists_served_by_and_served_at(
     assert complete_resp.json()["success"] is True
 
     called_by, served_by, served_at = _raw_attribution(db_session, entry.id)
-    assert called_by == operator_c.id
+    assert called_by == test_doctor.user_id
     assert served_by == admin_user_id
     assert served_at is not None
 
@@ -323,8 +321,11 @@ def test_complete_flow_persists_served_by_and_served_at(
 
 @pytest.mark.queue
 @pytest.mark.integration
-def test_staff_call_next_patient_persists_caller(db_session, test_doctor):
+def test_registrar_staff_call_rejects_physician_queue_without_mutation(
+    db_session, test_doctor
+):
     from app.services.queue_service import queue_service
+    from app.services.queue_call_authorization import QueueCallAuthorizationError
 
     operator = _create_staff_user(db_session, "qf1_operator_d", "operator-d-pass")
     # queue_svc resolves the day via clinic_today — the queue must be on
@@ -332,16 +333,18 @@ def test_staff_call_next_patient_persists_caller(db_session, test_doctor):
     queue = _make_queue(db_session, test_doctor.id, day=clinic_today(db_session))
     entry = _make_entry(db_session, queue.id, number=1)
 
-    result = queue_service.staff_call_next_patient(
-        db_session,
-        queue_id=queue.id,
-        actor_user_id=operator.id,
-        commit=True,
-    )
+    with pytest.raises(QueueCallAuthorizationError):
+        queue_service.staff_call_next_patient(
+            db_session,
+            queue_id=queue.id,
+            actor_user_id=operator.id,
+            commit=True,
+        )
 
-    assert result["status"] == "called"
+    db_session.refresh(entry)
+    assert entry.status == "waiting"
     called_by, _, _ = _raw_attribution(db_session, entry.id)
-    assert called_by == operator.id
+    assert called_by is None
 
 
 # ---------------------------------------------------------------------------
@@ -351,17 +354,20 @@ def test_staff_call_next_patient_persists_caller(db_session, test_doctor):
 
 @pytest.mark.queue
 @pytest.mark.integration
-def test_rest_call_next_writes_critical_audit_row(client, db_session, test_doctor):
+def test_rest_call_next_writes_critical_audit_row(
+    client, db_session, test_doctor, cardio_auth_headers
+):
     from app.core.audit import CRITICAL_TABLES
 
     assert "online_queue_entries" in CRITICAL_TABLES  # GQL round-7 P1 pin
 
-    operator = _create_staff_user(db_session, "qf1_operator_e", "operator-e-pass")
-    headers = _login_headers(client, "qf1_operator_e", "operator-e-pass")
     queue = _make_queue(db_session, test_doctor.id)
     entry = _make_entry(db_session, queue.id, number=1)
 
-    resp = client.post(f"/api/v1/queue/{test_doctor.id}/call-next", headers=headers)
+    resp = client.post(
+        f"/api/v1/queue/{test_doctor.id}/call-next",
+        headers=cardio_auth_headers,
+    )
     assert resp.status_code == 200, resp.text
 
     audit_row = (
@@ -370,7 +376,7 @@ def test_rest_call_next_writes_critical_audit_row(client, db_session, test_docto
             UserAuditLog.action == "CALL_NEXT",
             UserAuditLog.resource_type == "online_queue_entries",
             UserAuditLog.resource_id == entry.id,
-            UserAuditLog.user_id == operator.id,
+            UserAuditLog.user_id == test_doctor.user_id,
         )
         .first()
     )
@@ -412,50 +418,49 @@ def test_doctor_panel_call_persists_called_by(
 
 @pytest.mark.queue
 @pytest.mark.integration
-def test_display_call_patient_persists_called_by(client, db_session, test_doctor):
-    operator = _create_staff_user(db_session, "qf1_operator_f", "operator-f-pass")
-    headers = _login_headers(client, "qf1_operator_f", "operator-f-pass")
+def test_display_call_patient_persists_called_by(
+    client, db_session, test_doctor, cardio_auth_headers
+):
     queue = _make_queue(db_session, test_doctor.id)
     entry = _make_entry(db_session, queue.id, number=1)
 
     resp = client.post(
         "/api/v1/display/call-patient",
         json={"entry_id": entry.id, "board_ids": []},
-        headers=headers,
+        headers=cardio_auth_headers,
     )
 
     assert resp.status_code == 200, resp.text
     assert resp.json()["success"] is True
     called_by, _, _ = _raw_attribution(db_session, entry.id)
-    assert called_by == operator.id
+    assert called_by == test_doctor.user_id
 
 
 @pytest.mark.queue
 @pytest.mark.integration
-def test_legacy_queue_call_persists_called_by(client, db_session, test_doctor):
-    operator = _create_staff_user(db_session, "qf1_operator_g", "operator-g-pass")
-    headers = _login_headers(client, "qf1_operator_g", "operator-g-pass")
+def test_legacy_queue_call_persists_called_by(
+    client, db_session, test_doctor, cardio_auth_headers
+):
     queue = _make_queue(db_session, test_doctor.id)
     entry = _make_entry(db_session, queue.id, number=1)
 
     resp = client.post(
         f"/api/v1/queue/legacy/call/{entry.id}",
-        headers=headers,
+        headers=cardio_auth_headers,
     )
 
     assert resp.status_code == 200, resp.text
     assert resp.json()["success"] is True
     called_by, _, _ = _raw_attribution(db_session, entry.id)
-    assert called_by == operator.id
+    assert called_by == test_doctor.user_id
 
 
 @pytest.mark.queue
 @pytest.mark.integration
-def test_registrar_batch_update_called_persists_caller(
+def test_registrar_batch_update_cannot_call_physician_queue(
     client, db_session, test_doctor, test_patient
 ):
-    """Codex round-2 P1: the documented PATCH batch payload
-    {"action":"update","status":"called"} must attribute the operator."""
+    """The legacy batch update path cannot bypass physician queue ownership."""
     operator = _create_staff_user(db_session, "qf1_operator_h", "operator-h-pass")
     headers = _login_headers(client, "qf1_operator_h", "operator-h-pass")
     queue = _make_queue(db_session, test_doctor.id)
@@ -468,9 +473,12 @@ def test_registrar_batch_update_called_persists_caller(
         headers=headers,
     )
 
-    assert resp.status_code == 200, resp.text
+    assert resp.status_code == 403, resp.text
+    assert resp.json()["detail"]["code"] == "queue_call_forbidden"
     called_by, _, _ = _raw_attribution(db_session, entry.id)
-    assert called_by == operator.id
+    assert called_by is None
+    db_session.refresh(entry)
+    assert entry.status == "waiting"
 
 
 # ---------------------------------------------------------------------------
@@ -504,8 +512,10 @@ def test_qf1_did_not_touch_rbac_vocabulary():
     qr_ops = (BACKEND_ROOT / "app/api/v1/endpoints/qr_queue/_queue_ops.py").read_text(
         encoding="utf-8"
     )
-    # Both the status and the call-next routes keep the same guard.
-    assert qr_ops.count(CALL_NEXT_ROLES) >= 2
+    # The status route keeps its read policy. The call route accepts the full
+    # doctor role family so its canonical owner check decides who may call.
+    assert qr_ops.count(CALL_NEXT_ROLES) == 1
+    assert "DOCTOR_FAMILY_GATE_ROLES" in qr_ops
 
     qr_helpers = (BACKEND_ROOT / "app/api/v1/endpoints/qr_queue/_helpers.py").read_text(
         encoding="utf-8"

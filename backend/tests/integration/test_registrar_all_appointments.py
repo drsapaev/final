@@ -471,6 +471,7 @@ class TestRegistrarAllAppointments:
         assert set(found_entry["available_actions"]) == {
             "print_ticket",
             "cancel",
+            "transfer_queue",
         }
         assert found_entry["can_view_emr"] is False
         assert found_entry["can_schedule_next"] is False
@@ -1033,7 +1034,7 @@ class TestRegistrarAllAppointments:
         self,
         client,
         db_session,
-        auth_headers,
+        cardio_auth_headers,
         test_patient,
         test_doctor,
     ):
@@ -1075,7 +1076,7 @@ class TestRegistrarAllAppointments:
 
         response = client.post(
             f"/api/v1/registrar/queue/{entry.id}/start-visit",
-            headers=auth_headers,
+            headers=cardio_auth_headers,
         )
 
         assert response.status_code == 200, response.text
@@ -1110,7 +1111,7 @@ class TestRegistrarAllAppointments:
         self,
         client,
         db_session,
-        auth_headers,
+        cardio_auth_headers,
         test_patient,
         test_doctor,
         initial_status,
@@ -1139,7 +1140,7 @@ class TestRegistrarAllAppointments:
 
         response = client.post(
             f"/api/v1/registrar/queue/{entry.id}/start-visit",
-            headers=auth_headers,
+            headers=cardio_auth_headers,
         )
 
         assert response.status_code == expected_http_status, response.text
@@ -1151,7 +1152,7 @@ class TestRegistrarAllAppointments:
         self,
         client,
         db_session,
-        auth_headers,
+        cardio_auth_headers,
         test_patient,
         test_doctor,
     ):
@@ -1197,7 +1198,7 @@ class TestRegistrarAllAppointments:
 
         response = client.post(
             f"/api/v1/registrar/queue/{entry.id}/start-visit",
-            headers=auth_headers,
+            headers=cardio_auth_headers,
         )
 
         assert response.status_code == 409, response.text

@@ -173,6 +173,7 @@ from .online_queue import (  # noqa: F401  # manual-review: registry re-export
     QueueResource,
     QueueToken,
 )
+from .queue_entry_transfer import QueueEntryTransfer
 from .passkey_credential import PasskeyCredential  # M4-P1-4: WebAuthn passkeys
 from .patient import Patient
 from .patient_access_audit import PatientAccessAuditLog  # M4-P0-1: PHI audit trail
@@ -370,6 +371,7 @@ __all__ = [
     "SystemInfo",
     "DailyQueue",
     "OnlineQueueEntry",
+    "QueueEntryTransfer",
     # NURSE-V2 N2-2
     "NurseWorkplaceAssignment",
     "ServiceExecution",

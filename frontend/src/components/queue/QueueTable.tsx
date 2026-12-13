@@ -50,6 +50,15 @@ export interface QueueTableT {
   status?: string;
   actions?: string;
   called?: string;
+  waitingStatus?: string;
+  calledStatus?: string;
+  inProgressStatus?: string;
+  completedStatus?: string;
+  cancelledStatus?: string;
+  noShowStatus?: string;
+  pendingStatus?: string;
+  sourceOnline?: string;
+  sourceDesk?: string;
   queueEmpty?: string;
   queueNotFound?: string;
   [key: string]: unknown;
@@ -66,13 +75,14 @@ export interface QueueTableProps {
 
 // PR-UI-09c-2: status → {variant, label, icon} mapping (moved out of component
 // body for stable identity). 6 statuses preserved verbatim from original.
-const STATUS_MAP: Record<string, { variant: string; label: string; icon: LucideIcon }> = {
-  'waiting':     { variant: 'warning',   label: 'Ожидает',   icon: Clock },
-  'called':      { variant: 'info',      label: 'Вызван',    icon: Bell },
-  'in_progress': { variant: 'primary',   label: 'На приеме', icon: UserRound },
-  'completed':   { variant: 'success',   label: 'Завершен',  icon: CheckCircle2 },
-  'cancelled':   { variant: 'secondary', label: 'Отменен',   icon: XCircle },
-  'no_show':     { variant: 'secondary', label: 'Не явился', icon: UserRoundX }
+const STATUS_MAP: Record<string, { variant: string; labelKey: keyof QueueTableT; icon: LucideIcon }> = {
+  'waiting':     { variant: 'warning',   labelKey: 'waitingStatus',    icon: Clock },
+  'pending':     { variant: 'warning',   labelKey: 'pendingStatus',    icon: Clock },
+  'called':      { variant: 'info',      labelKey: 'calledStatus',     icon: Bell },
+  'in_progress': { variant: 'primary',   labelKey: 'inProgressStatus', icon: UserRound },
+  'completed':   { variant: 'success',   labelKey: 'completedStatus',  icon: CheckCircle2 },
+  'cancelled':   { variant: 'secondary', labelKey: 'cancelledStatus',  icon: XCircle },
+  'no_show':     { variant: 'secondary', labelKey: 'noShowStatus',     icon: UserRoundX }
 };
 
 // PR-UI-09c-2: formatTime helper (moved out of component body). Fixes the
@@ -87,14 +97,18 @@ const formatTime = (timestamp: string | number | null | undefined): string => {
 };
 
 // PR-UI-09c-2: renderStatusBadge helper — uses STATUS_MAP.
-const renderStatusBadge = (status: string) => {
-  const config = STATUS_MAP[status] || {
-    variant: 'secondary', label: status || '—', icon: CircleHelp
-  };
+const renderStatusBadge = (status: string, translations: QueueTableT) => {
+  const config = STATUS_MAP[status];
+  const variant = config?.variant || 'secondary';
+  const Icon = config?.icon || CircleHelp;
+  const localizedLabel = config ? translations[config.labelKey] : undefined;
+  const label = config
+    ? typeof localizedLabel === 'string' ? localizedLabel : status || '—'
+    : status || '—';
   return (
-    <Badge variant={config.variant}>
-      <config.icon size={16} className="qt-status-badge-icon" aria-hidden="true" />
-      {config.label}
+    <Badge variant={variant}>
+      <Icon size={16} className="qt-status-badge-icon" aria-hidden="true" />
+      {label}
     </Badge>
   );
 };
@@ -191,9 +205,9 @@ const QueueTable = ({
         {
             key: 'queue_number',
             title: '№',
-            render: (_v: unknown, entry: QueueTableEntry, index: number) => (
+            render: (_v: unknown, entry: QueueTableEntry) => (
                 <span className="qt-table-cell-number">
-                    {entry.queue_number || entry.number || index + 1}
+                    {entry.queue_number ?? entry.number ?? '—'}
                 </span>
             )
         },
@@ -206,7 +220,7 @@ const QueueTable = ({
                     <span className="qt-table-cell-primary">
                         {entry.patient_name || entry.name || '—'}
                         <span className={online ? 'qt-source-badge qt-source-badge-qr' : 'qt-source-badge qt-source-badge-desk'}>
-                            {online ? 'QR' : 'Desk'}
+                            {online ? (t.sourceOnline || 'QR') : (t.sourceDesk || 'Desk')}
                         </span>
                     </span>
                 );
@@ -233,7 +247,7 @@ const QueueTable = ({
         {
             key: 'status',
             title: (t as Record<string, string>)?.status || 'Статус',
-            render: (status: unknown) => renderStatusBadge(String(status ?? ''))
+            render: (status: unknown) => renderStatusBadge(String(status ?? ''), t)
         },
         {
             key: 'actions',

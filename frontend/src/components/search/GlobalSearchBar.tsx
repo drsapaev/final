@@ -165,19 +165,6 @@ function GlobalSearchBarInner({ className = '' }: GlobalSearchBarProps) {
     }
   }, [debouncedQuery, performSearch]);
 
-  // Global keyboard shortcut (Ctrl+K / Cmd+K)
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key === 'k') {
-        e.preventDefault();
-        inputRef.current?.focus();
-        setIsOpen(true);
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, []);
-
   // Click outside to close
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {

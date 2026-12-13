@@ -15,8 +15,63 @@ from app.models.visit import Visit
 from app.services.all_free_approval import awaits_all_free_decision
 from app.services.payment_invariant_service import PAYMENT_RECONCILIATION_REQUIRED
 from app.services.queue_service import queue_service  # noqa: F401
+from app.services.queue_call_authorization import (
+    QueueCallAuthorizationError,
+    authorize_queue_call,
+)
+from app.schemas.registrar_queue_transfer import (
+    QueueTransferRequest,
+    QueueTransferResponse,
+    QueueTransferTargetsResponse,
+)
+from app.services.registrar_queue_transfer import (
+    QueueTransferError,
+    registrar_queue_transfer_service,
+)
 
 _REGISTRAR_QUEUE_CACHE_KEY = "_registrar_queue_read_cache"
+
+
+@router.get(
+    "/registrar/queue/entries/{entry_id}/transfer-targets",
+    response_model=QueueTransferTargetsResponse,
+)
+def get_queue_entry_transfer_targets(
+    entry_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles("Admin", "Registrar")),
+):
+    try:
+        return registrar_queue_transfer_service.list_targets(
+            db, entry_id=entry_id, user=current_user
+        )
+    except QueueTransferError as exc:
+        raise HTTPException(
+            status_code=exc.status_code, detail={"code": exc.code}
+        ) from exc
+
+
+@router.post(
+    "/registrar/queue/entries/{entry_id}/transfer",
+    response_model=QueueTransferResponse,
+)
+def transfer_queue_entry(
+    entry_id: int,
+    payload: QueueTransferRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles("Admin", "Registrar")),
+):
+    try:
+        return registrar_queue_transfer_service.transfer(
+            db,
+            entry_id=entry_id,
+            target_queue_id=payload.target_queue_id,
+            user=current_user,
+        )
+    except QueueTransferError as exc:
+        raise HTTPException(
+            status_code=exc.status_code, detail={"code": exc.code}
+        ) from exc
 
 
 def _prime_registrar_queue_read_cache(
@@ -676,144 +731,119 @@ def start_queue_visit(
                 detail="Queue entry not found",
             )
 
-        if queue_entry:
-            # REGSTART-BE-001 (audit #3892 group 24): Doctor/specialty/Lab
-            # callers must not start another doctor's queue. Admin/Registrar
-            # keep the full legacy operator workflow; a Doctor (or specialty
-            # role) may start only the queue they own — or a queue of the
-            # SAME specialty, mirroring the doctor-panel start route guard.
-            # Lab has no clinical queue ownership at all.
-            if current_user.role not in ("Admin", "Registrar"):
-                entry_queue = queue_entry.queue
-                queue_specialist_id = getattr(entry_queue, "specialist_id", None)
-                if queue_specialist_id:
-                    from app.models.clinic import Doctor as _QueueDoctor
-
-                    queue_doctor = (
-                        db.query(_QueueDoctor)
-                        .filter(_QueueDoctor.id == queue_specialist_id)
-                        .first()
-                    )
-                    caller_doctor = (
-                        db.query(_QueueDoctor)
-                        .filter(_QueueDoctor.user_id == current_user.id)
-                        .first()
-                    )
-                    is_owner = (
-                        caller_doctor is not None
-                        and queue_doctor is not None
-                        and caller_doctor.id == queue_doctor.id
-                    )
-                    same_specialty = (
-                        caller_doctor is not None
-                        and queue_doctor is not None
-                        and bool(caller_doctor.specialty)
-                        and bool(queue_doctor.specialty)
-                        and (caller_doctor.specialty or "").lower().strip()
-                        == (queue_doctor.specialty or "").lower().strip()
-                    )
-                    if not (is_owner or same_specialty):
-                        logger.warning(
-                            "start_queue_visit: foreign specialist denied entry_id=%d "
-                            "queue_specialist_id=%s caller_user_id=%d",
-                            queue_entry.id,
-                            queue_specialist_id,
-                            current_user.id,
-                        )
-                        raise HTTPException(
-                            status_code=status.HTTP_403_FORBIDDEN,
-                            detail="Queue entry belongs to another specialist",
-                        )
-                else:
-                    # REGSTART-BE-001 residual (group95 correction): valid
-                    # resource-owned DailyQueue rows use specialist_id=NULL
-                    # (queue_resource_id XOR) and previously BYPASSED the
-                    # ownership guard entirely, letting Doctor/specialty/Lab
-                    # callers start a resource queue entry and its linked
-                    # Visit. The canonical doctor-panel route denies
-                    # non-Admin/Registrar there too — mirror that here.
-                    # Admin/Registrar operators keep the legacy workflow.
-                    logger.warning(
-                        "start_queue_visit: non-operator denied on resource "
-                        "queue entry_id=%d caller_user_id=%d",
-                        queue_entry.id,
-                        current_user.id,
-                    )
-                    raise HTTPException(
-                        status_code=status.HTTP_403_FORBIDDEN,
-                        detail=(
-                            "Записи ресурсной очереди может начать только "
-                            "Админ или Регистратор"
-                        ),
-                    )
-            linked_visit = None
-            if queue_entry.visit_id:
-                linked_visit = (
-                    db.query(Visit).filter(Visit.id == queue_entry.visit_id).first()
-                )
-                if linked_visit and linked_visit.patient_id != queue_entry.patient_id:
-                    logger.warning(
-                        "start_queue_visit: entry visit owner mismatch entry_id=%d visit_id=%d",
-                        queue_entry.id,
-                        linked_visit.id,
-                    )
-                    raise HTTPException(
-                        status_code=status.HTTP_409_CONFLICT,
-                        detail="Queue entry visit does not belong to the queue patient",
-                    )
-
-            queue_status = str(queue_entry.status or "").strip().lower()
-            terminal_statuses = (
-                REGISTRAR_CANCEL_BLOCKED_STATUSES
-                | REGISTRAR_HIDDEN_QUEUE_STATUSES
-                | {"incomplete"}
+        entry_queue = queue_entry.queue
+        if entry_queue is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Queue not found",
             )
-            if queue_status in terminal_statuses or (
-                linked_visit is None and queue_status not in REGISTRAR_START_STATUSES
-            ):
+
+        if entry_queue.specialist_id is not None:
+            # Physician queue state may only be advanced by its exact active
+            # Doctor owner. Admin/Registrar are state viewers for this queue;
+            # a shared specialty does not grant a replacement doctor access.
+            try:
+                authorize_queue_call(
+                    db,
+                    actor=current_user,
+                    queue=entry_queue,
+                )
+            except QueueCallAuthorizationError as exc:
+                logger.warning(
+                    "start_queue_visit: non-owner denied entry_id=%d "
+                    "queue_specialist_id=%s caller_user_id=%d",
+                    queue_entry.id,
+                    entry_queue.specialist_id,
+                    current_user.id,
+                )
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Только врач-владелец очереди может начать приём",
+                ) from exc
+        elif current_user.role not in ("Admin", "Registrar"):
+            # Resource queues are not physician-owned. Keep their existing
+            # operator rule; nurse queues use their dedicated serving API.
+            logger.warning(
+                "start_queue_visit: non-operator denied on resource "
+                "queue entry_id=%d caller_user_id=%d",
+                queue_entry.id,
+                current_user.id,
+            )
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    "Записи ресурсной очереди может начать только "
+                    "Админ или Регистратор"
+                ),
+            )
+        linked_visit = None
+        if queue_entry.visit_id:
+            linked_visit = (
+                db.query(Visit).filter(Visit.id == queue_entry.visit_id).first()
+            )
+            if linked_visit and linked_visit.patient_id != queue_entry.patient_id:
+                logger.warning(
+                    "start_queue_visit: entry visit owner mismatch entry_id=%d visit_id=%d",
+                    queue_entry.id,
+                    linked_visit.id,
+                )
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
-                    detail="Queue entry cannot be started from the current status",
+                    detail="Queue entry visit does not belong to the queue patient",
                 )
 
-            changed_at = datetime.now(UTC)
-            queue_entry.status = "in_progress"
-            queue_entry.updated_at = changed_at
-            # Issue #06 Phase 3: delegate visit status transition to
-            # VisitLifecycleService for state machine validation + row lock.
-            # Only the Visit.status goes through the service; the
-            # queue_entry.status is a separate concern (queue_svc domain).
-            if linked_visit:
-                from app.services.visit_lifecycle_service import VisitLifecycleService
-
-                linked_visit = VisitLifecycleService(db).start_visit(
-                    visit_id=linked_visit.id,
-                    current_user=current_user,
-                )
-                linked_visit.updated_at = changed_at
-
-            logger.info(
-                "start_queue_visit: started queue entry %d; linked_visit_id=%s; status=%s",
-                queue_entry.id,
-                queue_entry.visit_id,
-                queue_entry.status,
+        queue_status = str(queue_entry.status or "").strip().lower()
+        terminal_statuses = (
+            REGISTRAR_CANCEL_BLOCKED_STATUSES
+            | REGISTRAR_HIDDEN_QUEUE_STATUSES
+            | {"incomplete"}
+        )
+        if queue_status in terminal_statuses or (
+            linked_visit is None and queue_status not in REGISTRAR_START_STATUSES
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Queue entry cannot be started from the current status",
             )
 
-            db.commit()
-            db.refresh(queue_entry)
-            if linked_visit:
-                db.refresh(linked_visit)
+        changed_at = datetime.now(UTC)
+        queue_entry.status = "in_progress"
+        queue_entry.updated_at = changed_at
+        # Issue #06 Phase 3: delegate visit status transition to
+        # VisitLifecycleService for state machine validation + row lock.
+        # Only the Visit.status goes through the service; the
+        # queue_entry.status is a separate concern (queue_svc domain).
+        if linked_visit:
+            from app.services.visit_lifecycle_service import VisitLifecycleService
 
-            return {
-                "success": True,
-                "message": "Прием начат успешно",
-                "entry": {
-                    "id": queue_entry.id,
-                    "status": queue_entry.status,
-                    "patient_id": queue_entry.patient_id,
-                    "visit_id": queue_entry.visit_id,
-                },
-            }
+            linked_visit = VisitLifecycleService(db).start_visit(
+                visit_id=linked_visit.id,
+                current_user=current_user,
+            )
+            linked_visit.updated_at = changed_at
+
+        logger.info(
+            "start_queue_visit: started queue entry %d; linked_visit_id=%s; status=%s",
+            queue_entry.id,
+            queue_entry.visit_id,
+            queue_entry.status,
+        )
+
+        db.commit()
+        db.refresh(queue_entry)
+        if linked_visit:
+            db.refresh(linked_visit)
+
+        return {
+            "success": True,
+            "message": "Прием начат успешно",
+            "entry": {
+                "id": queue_entry.id,
+                "status": queue_entry.status,
+                "patient_id": queue_entry.patient_id,
+                "visit_id": queue_entry.visit_id,
+            },
+        }
 
     except HTTPException:
         raise
@@ -1357,6 +1387,7 @@ def _serialize_queue_entry(
     queue_owner_kind: str | None,
     queue_owner_id: int | None,
     daily_queue_id: int | None,
+    queue_entry_id: int | None = None,
     record_date: Any = None,
 ) -> dict:
     """R-22 Phase 4: Serialize a single queue entry into the API response dict."""
@@ -1367,6 +1398,7 @@ def _serialize_queue_entry(
     can_cancel = "cancel" in available_actions
     can_view_emr = "view_emr" in available_actions
     can_schedule_next = "schedule_next" in available_actions
+    can_transfer_queue = "transfer_queue" in available_actions
 
     return {
         "id": record_id,
@@ -1399,6 +1431,7 @@ def _serialize_queue_entry(
         "can_reschedule": "reschedule" in available_actions,
         "can_view_emr": can_view_emr,
         "can_schedule_next": can_schedule_next,
+        "can_transfer_queue": can_transfer_queue,
         "available_actions": available_actions,
         "source": source,
         "status": canonical_status,
@@ -1420,7 +1453,7 @@ def _serialize_queue_entry(
         "latest_lab_report": latest_lab_report,
         "type": entry_type,
         "record_type": entry_type,
-        "queue_entry_id": entry_wrapper.get("queue_entry_id"),
+        "queue_entry_id": queue_entry_id or entry_wrapper.get("queue_entry_id"),
         **(
             {"queue_tag": entry_wrapper["queue_tag"]}
             if "queue_tag" in entry_wrapper

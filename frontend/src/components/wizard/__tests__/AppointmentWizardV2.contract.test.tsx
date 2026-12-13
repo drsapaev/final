@@ -293,3 +293,21 @@ describe('AppointmentWizardV2 pre-save revalidation contract (RQ-27.b, S-28)', (
     expect(source).not.toContain("addEventListener('visibilitychange'");
   });
 });
+
+describe('registrar patient handoff from global search', () => {
+  it('opens the service step with the selected existing patient and offers an identity check', () => {
+    const source = readWizardSource();
+    expect(source).toContain('const selectedPatientId = !editMode');
+    expect(source).toContain('setCurrentStep(STEP_CART)');
+    expect(source).toContain('role="group"');
+    expect(source).toContain("t('misc.aw_selected_patient')");
+    expect(source).toContain("t('misc.aw_change_patient')");
+    expect(source).toContain('setCurrentStep(STEP_PATIENT)');
+  });
+
+  it('creates a visit using the clinic calendar day rather than the browser UTC date', () => {
+    const source = readWizardSource();
+    expect(source).toContain('const visitDate = getLocalDateString();');
+    expect(source).not.toContain("new Date().toISOString().split('T')[0]");
+  });
+});

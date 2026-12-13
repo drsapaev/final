@@ -39,6 +39,10 @@ from app.services.patient_subject_lock import (
     lock_patient_subject,
 )
 from app.services.queue_domain_service import QueueDomainService
+from app.services.queue_call_authorization import (
+    QueueCallAuthorizationError,
+    authorize_queue_call_by_user_id,
+)
 from app.services.queue_service import get_queue_service
 from app.services.queue_status import is_terminal_queue
 from app.services.service_mapping import (
@@ -442,6 +446,21 @@ class BatchPatientService:
 
         if entry_type == "online_queue":
             entry = target
+            if action.status == "called":
+                try:
+                    authorize_queue_call_by_user_id(
+                        self.db,
+                        actor_user_id=self._actor_user_id,
+                        queue=entry.queue,
+                        resource_allowed_roles=("Admin", "Registrar"),
+                    )
+                except QueueCallAuthorizationError:
+                    return EntryResult(
+                        id=action.id,
+                        status="error",
+                        error_code="queue_call_forbidden",
+                        error="Only the owning doctor can call patients from this queue.",
+                    )
             # P2-2 (post-merge stabilization): reject update on terminal
             # queue entries. Before this check, _find_online_queue_entry_for_action
             # returned cancelled/served/no_show entries (no status filter),

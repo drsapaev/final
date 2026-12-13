@@ -82,6 +82,25 @@ describe('QueueTable — sticky header wiring (PR-UI-12-4)', () => {
     expect(screen.getByText('Patient 3')).toBeInTheDocument();
   });
 
+  it('shows only server-issued ticket numbers and an em dash when a ticket is absent', () => {
+    const { container } = render(
+      <ThemeProvider>
+        <QueueTable
+          queueData={{ entries: [
+            { id: 'issued', patient_name: 'Issued ticket', queue_number: 12, source: 'desk', status: 'waiting' },
+            { id: 'unissued', patient_name: 'No ticket', source: 'desk', status: 'waiting' },
+          ] }}
+          effectiveDoctor={doctor}
+          t={{ sourceDesk: 'Регистратура', waitingStatus: 'Ожидает' }}
+        />
+      </ThemeProvider>
+    );
+
+    expect(Array.from(container.querySelectorAll('.qt-table-cell-number')).map(cell => cell.textContent?.trim()))
+      .toEqual(['12', '—']);
+    expect(screen.getAllByText('Регистратура')).toHaveLength(2);
+  });
+
   it('source contract: QueueTable passes stickyHeader + maxHeight to the canonical DataTable', () => {
     const sourcePath = resolve(dirname(fileURLToPath(import.meta.url)), '../QueueTable.tsx');
     const source = readFileSync(sourcePath, 'utf8');

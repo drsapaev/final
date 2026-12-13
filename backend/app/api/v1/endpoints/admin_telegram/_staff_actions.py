@@ -150,6 +150,32 @@ def confirm_staff_action(
             detail=target_binding_error,
         )
 
+    call_target_queue_id: int | None = None
+    if command_key.lower() == "/call":
+        # Resolve and authorize the exact waiting bucket before the
+        # single-use confirmation token is consumed. The adapter rechecks the
+        # same queue id immediately before mutation to keep the denial before
+        # any queue update or broadcast if the target changes concurrently.
+        from app.services.queue_call_authorization import QueueCallAuthorizationError
+        from app.services.queue_service import QueueBusinessService, QueueNotFoundError
+
+        try:
+            target = QueueBusinessService().preview_staff_call_next_patient(
+                db,
+                actor_user_id=int(current_user.id),
+            )
+            call_target_queue_id = target["queue_id"]
+        except QueueCallAuthorizationError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Нет прав для вызова пациента из этой очереди",
+            ) from exc
+        except QueueNotFoundError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Нет ожидающих пациентов для вызова",
+            ) from exc
+
     consume_result = TelegramStaffConfirmationTokenService(db).consume_for_confirmation(
         token_hash=record.token_hash,
         staff_user_id=int(current_user.id),
@@ -179,11 +205,20 @@ def confirm_staff_action(
         )
 
     if command_key.lower() == "/call":
-        action_result = TelegramStaffActionAdapterService(db).staff_call_next_patient(
-            actor_user_id=int(current_user.id),
-            telegram_chat_id=int(record.telegram_chat_id),
-            commit=True,
-        )
+        from app.services.queue_call_authorization import QueueCallAuthorizationError
+
+        try:
+            action_result = TelegramStaffActionAdapterService(db).staff_call_next_patient(
+                actor_user_id=int(current_user.id),
+                queue_id=call_target_queue_id,
+                telegram_chat_id=int(record.telegram_chat_id),
+                commit=True,
+            )
+        except QueueCallAuthorizationError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Нет прав для вызова пациента из этой очереди",
+            ) from exc
         return {
             "success": True,
             "confirmation_id": confirmation_id,

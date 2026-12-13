@@ -3,7 +3,7 @@
  *
  * При открытом мастере (showWizard) или slots-модале (showSlotsModal)
  * Ctrl-хоткеи панели не должны переключать вкладки/панели ЗА модальным
- * окном: Ctrl+K не переоткрывает мастер, Ctrl+1..5 не уводят пользователя
+ * окном; Ctrl+K принадлежит глобальной command palette и не открывает мастер
  * с открытой формой записи. Escape не гейтится: slots-модал закрывается
  * панелью, мастер — собственной защитой requestClose.
  *
@@ -57,10 +57,10 @@ describe('useRegistrarHotkeys — modal gate (E-054 leftover 1)', () => {
     expect(h.setShowWizard).not.toHaveBeenCalled();
   });
 
-  it('wizard closed: Ctrl+K по-прежнему открывает мастер (регрессия)', () => {
+  it('wizard closed: Ctrl+K не открывает второй интерфейс поверх command palette', () => {
     const h = setup();
     press('k', { ctrlKey: true });
-    expect(h.setShowWizard).toHaveBeenCalledWith(true);
+    expect(h.setShowWizard).not.toHaveBeenCalled();
   });
 
   it('wizard closed: Ctrl+2 по-прежнему переключает вкладку (регрессия)', () => {

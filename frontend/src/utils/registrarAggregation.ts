@@ -523,6 +523,9 @@ export const aggregatePatientsForAllDepartments = (appointments: Record<string, 
       // visit_ids строки (выбор целевого визита при переносе), обязаны
       // использовать это поле, а не record_id.
       visit_id: pickCanonicalVisitId(appointment),
+      queue_entry_id: appointment.queue_entry_id ?? null,
+      daily_queue_id: appointment.daily_queue_id ?? null,
+      queue_doctor_name: appointment.queue_doctor_name ?? appointment.doctor_name ?? null,
       available_actions: Array.isArray(appointment.available_actions) ? [...appointment.available_actions] : undefined,
       can_mark_paid: Boolean(appointment.can_mark_paid),
       blocks_group_payment: appointment.blocks_group_payment === true,
@@ -538,10 +541,20 @@ export const aggregatePatientsForAllDepartments = (appointments: Record<string, 
       status: appointment.status ?? null,
       payment_type: appointment.payment_type || null,
       cost: appointmentCost,
+      // Per-record queue facts support the registrar's expandable
+      // all-departments row without guessing which ticket belongs to which
+      // service, owner, cabinet, or visit status.
+      queue_number: appointment.queue_number ?? null,
+      queue_name: appointment.queue_name ?? null,
+      queue_tag: appointment.queue_tag ?? appointment.specialty ?? null,
+      queue_cabinet: appointment.queue_cabinet ?? null,
+      queue_owner_kind: appointment.queue_owner_kind ?? null,
+      queue_owner_id: appointment.queue_owner_id ?? null,
+      queue_time: appointment.queue_time ?? null,
       // REG-FE-064 (audit ledger 3803): per-record факты для честного
       // выбора визита при переносе групповой записи — врач, услуги и
       // исходные дата/время конкретного визита, а не только его числовой id.
-      doctor_name: appointment.doctor_name || appointment.specialist_name || null,
+      doctor_name: appointment.queue_doctor_name || appointment.doctor_name || appointment.specialist_name || null,
       services: Array.isArray(appointment.services) ? [...appointment.services] : [],
       record_date: appointment.record_date ?? appointment.date ?? null,
       appointment_time: appointment.appointment_time ?? appointment.time ?? null,

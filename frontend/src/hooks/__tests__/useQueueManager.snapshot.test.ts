@@ -140,6 +140,96 @@ describe('useQueueManager snapshot lifecycle (REG-FE-035 / REG-FE-042)', () => {
     expect(result.current.queueData?.queue_id).toBe(2);
   });
 
+  it('keeps only the selected doctor entries in a shared specialty bucket and recomputes that doctor’s stats', async () => {
+    const sharedSpecialtyQueue = {
+      queue_id: 12,
+      specialist_id: CARDIO_DOCTOR_ID,
+      specialty: 'cardiology',
+      entries: [
+        {
+          id: 301,
+          queue_owner_kind: 'doctor',
+          queue_owner_id: CARDIO_DOCTOR_ID,
+          daily_queue_id: 701,
+          status: 'waiting',
+        },
+        {
+          id: 401,
+          queue_owner_kind: 'doctor',
+          queue_owner_id: 4,
+          daily_queue_id: 704,
+          status: 'waiting',
+        },
+        {
+          id: 402,
+          queue_owner_kind: 'doctor',
+          queue_owner_id: 4,
+          daily_queue_id: 704,
+          status: 'served',
+        },
+      ],
+      stats: { total: 3, waiting: 2, served: 1 },
+    };
+    apiMock.get.mockResolvedValue({ data: { queues: [sharedSpecialtyQueue] } });
+    const { result } = renderHook(() => useQueueManager());
+
+    let picked: unknown = null;
+    await act(async () => {
+      picked = await result.current.loadQueueSnapshot({
+        specialistId: 4,
+        targetDate: '2026-11-03',
+        doctor: { id: 4, specialty: 'cardiology' },
+      });
+    });
+
+    const queue = picked as {
+      queue_id?: number;
+      daily_queue_id?: number | null;
+      specialist_id?: number;
+      entries?: Array<{ id: number }>;
+      stats?: { total_entries?: number; waiting?: number; completed?: number };
+    };
+    expect(queue.queue_id).toBe(12);
+    expect(queue.specialist_id).toBe(4);
+    expect(queue.daily_queue_id).toBe(704);
+    expect(queue.entries?.map((entry) => entry.id)).toEqual([401, 402]);
+    expect(queue.stats).toMatchObject({ total_entries: 2, waiting: 1, completed: 1 });
+    expect(result.current.statistics).toMatchObject({ total_entries: 2, waiting: 1, completed: 1 });
+  });
+
+  it('does not fall back to the bucket specialist when owner metadata shows only another doctor’s entries', async () => {
+    apiMock.get.mockResolvedValue({
+      data: {
+        queues: [{
+          queue_id: 12,
+          specialist_id: 4,
+          specialty: 'cardiology',
+          entries: [{
+            id: 301,
+            queue_owner_kind: 'doctor',
+            queue_owner_id: CARDIO_DOCTOR_ID,
+            daily_queue_id: 701,
+            status: 'waiting',
+          }],
+          stats: { total: 1, waiting: 1, served: 0 },
+        }],
+      },
+    });
+    const { result } = renderHook(() => useQueueManager());
+
+    let picked: unknown = 'sentinel';
+    await act(async () => {
+      picked = await result.current.loadQueueSnapshot({
+        specialistId: 4,
+        targetDate: '2026-11-03',
+      });
+    });
+
+    expect(picked).toBeNull();
+    expect(result.current.queueData).toBeNull();
+    expect(result.current.statistics).toEqual({ total_entries: 0, waiting: 0, completed: 0 });
+  });
+
   it('REG-FE-035: a late older snapshot must not overwrite the newer selection', async () => {
     const lateA = deferred<{ data: { queues: unknown[] } }>();
     const freshB = deferred<{ data: { queues: unknown[] } }>();

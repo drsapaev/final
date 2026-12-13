@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy.orm import Session
 
+from app.core.roles import is_doctor_role_spelling
 from app.core.specialties import canonical_specialty
 from app.crud import queue_resource_routing
 from app.crud.clinic import get_queue_settings
@@ -16,6 +17,10 @@ from app.repositories.display_websocket_api_repository import (
     DisplayWebSocketApiRepository,
 )
 from app.services.display_websocket import get_display_manager
+from app.services.queue_call_authorization import (
+    QueueCallAuthorizationError,
+    authorize_queue_call,
+)
 
 
 @dataclass
@@ -110,15 +115,24 @@ class DisplayWebSocketApiService:
         current_user: object,
         queue: object,
     ) -> None:
-        if self._role_name(current_user) != "doctor":
-            return
-
-        doctor = self._current_doctor_or_403(current_user)
-        if getattr(queue, "specialist_id", None) != getattr(doctor, "id", None):
+        try:
+            authorize_queue_call(
+                self.db,
+                actor=current_user,
+                queue=queue,
+                # The display HTTP routes already limit entry to Admin,
+                # Registrar, and Doctor. Preserve that set for pure resource
+                # queues, while physician queues require their exact owner.
+                resource_allowed_roles=("Admin", "Registrar", "Doctor"),
+                doctor_resolver=getattr(
+                    self.repository, "get_active_doctor_by_user_id", None
+                ),
+            )
+        except QueueCallAuthorizationError as exc:
             raise DisplayWebSocketApiDomainError(
                 status_code=403,
-                detail="Doctor can only call patients from their own queue",
-            )
+                detail="Only the owning doctor can call patients from this queue",
+            ) from exc
 
     async def call_patient(
         self,
@@ -328,7 +342,7 @@ class DisplayWebSocketApiService:
         current_user: object,
     ) -> dict:
         registry_surface = None
-        if self._role_name(current_user) == "doctor":
+        if is_doctor_role_spelling(getattr(current_user, "role", None)):
             doctor = self._current_doctor_or_403(current_user)
             if not self._same_specialty(getattr(doctor, "specialty", None), specialty):
                 raise DisplayWebSocketApiDomainError(

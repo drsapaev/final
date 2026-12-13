@@ -5,7 +5,7 @@
  *
  * Supported shortcuts (only when not focused in input/textarea):
  * - Ctrl+P: native browser print (R-14 fix: removed no-op preventDefault)
- * - Ctrl+K: open new-appointment wizard
+ * - Ctrl+K is owned by the global command palette.
  * - Ctrl+1: switch to welcome view (canonical route /registrar/welcome)
  * - Ctrl+2: switch to 'appointments' tab
  * - Ctrl+3: switch to 'cardio' tab
@@ -17,7 +17,6 @@
  * (bulk-action hotkeys — UI was unreachable after checkboxes were disabled).
  *
  * @param {Object} handlers
- * @param {Function} handlers.setShowWizard - opens wizard when called with true
  * @param {Function} handlers.setActiveTab - switches department tab
  * @param {Function} handlers.navigate - react-router navigate function for canonical routes
  * @param {boolean} handlers.showWizard - whether wizard is currently open
@@ -28,7 +27,6 @@ import { useEffect } from 'react';
 import logger from '../../utils/logger';
 
 export const useRegistrarHotkeys = ({
-  setShowWizard,
   setShowSlotsModal,
   setActiveTab,
   navigate,
@@ -36,7 +34,6 @@ export const useRegistrarHotkeys = ({
   showSlotsModal,
   appointments,
 }: {
-  setShowWizard: (show: boolean) => void;
   setShowSlotsModal: (show: boolean) => void;
   setActiveTab: (tab: string) => void;
   navigate: (path: string) => void;
@@ -58,7 +55,7 @@ export const useRegistrarHotkeys = ({
 
       // E-054 leftover 1 (wizard-пятёрка #3079, superseded): при открытом
       // мастере или slots-модале Ctrl-хоткеи не переключают вкладки/панели
-      // ЗА модальным окном — Ctrl+K не переоткрывает мастер, Ctrl+1..5 не
+      // ЗА модальным окном — Ctrl+1..5 не
       // уводят пользователя с открытой формой записи. Escape не гейтится:
       // slots-модал закрывается панелью (ниже), мастер — собственной
       // защитой requestClose (подтверждение несохранённых данных).
@@ -75,10 +72,7 @@ export const useRegistrarHotkeys = ({
         // R-14 fix: убран preventDefault для Ctrl+P — он блокировал
         // browser print без замены. Если нужен print талона — будет
         // реализован отдельно. Пока разрешаем нативный print.
-        if (e.key === 'k') {
-          e.preventDefault();
-          setShowWizard(true);
-        } else if (e.key === '1') {
+        if (e.key === '1') {
           e.preventDefault();
           navigate('/registrar/welcome');
         } else if (e.key === '2') {
@@ -108,7 +102,7 @@ export const useRegistrarHotkeys = ({
 
     document.addEventListener('keydown', handleKeyDown);
     return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [showWizard, showSlotsModal, appointments, setShowWizard, setShowSlotsModal, setActiveTab, navigate]);
+  }, [showWizard, showSlotsModal, appointments, setShowSlotsModal, setActiveTab, navigate]);
 };
 
 export default useRegistrarHotkeys;

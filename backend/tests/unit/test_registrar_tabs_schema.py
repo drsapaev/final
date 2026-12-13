@@ -3,7 +3,7 @@
 import pytest
 from pydantic import ValidationError
 
-from app.schemas.registrar_tabs import RegistrarTabInput, RegistrarTabsUpdate
+from app.schemas.registrar_tabs import RegistrarTabInput, RegistrarTabsUpdate, StoredRegistrarTabs
 
 
 def _payload(tabs=None, **overrides):
@@ -60,6 +60,27 @@ def test_saved_empty_list_is_explicit_and_not_replaced_by_defaults():
     command = RegistrarTabsUpdate.model_validate(_payload())
     assert command.tabs == []
     assert command.expected_version == 0
+    assert command.layout is None
+    assert StoredRegistrarTabs.model_validate({"version": 1, "tabs": []}).layout == "one_level"
+
+
+def test_explicit_two_level_mapping_requires_a_configured_profile():
+    command = RegistrarTabsUpdate.model_validate(_payload(
+        layout="two_level",
+        tabs=[
+            {"target_kind": "profile", "target_id": 10},
+            {"target_kind": "doctor", "target_id": 20, "parent_profile_id": 10},
+        ],
+    ))
+    assert command.layout == "two_level"
+    assert command.tabs[1].parent_profile_id == 10
+    with pytest.raises(ValidationError):
+        RegistrarTabsUpdate.model_validate(_payload(
+            layout="two_level",
+            tabs=[{"target_kind": "doctor", "target_id": 20, "parent_profile_id": 10}],
+        ))
+    with pytest.raises(ValidationError):
+        RegistrarTabInput(target_kind="profile", target_id=10, parent_profile_id=8)
 
 
 def test_title_normalization_and_control_character_rejection():

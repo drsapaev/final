@@ -8,12 +8,87 @@ from __future__ import annotations
 from app.crud import queue_resource_routing
 from app.crud.clinic import clinic_today
 from app.crud.queue_call_order import waiting_call_order
+from app.services.queue_call_authorization import authorize_queue_call_by_user_id
 from app.services.queue_svc._base import *  # noqa: F401, F403
 from app.services.queue_svc._base import QueueBusinessServiceMixinBase  # noqa: F401
 
 
 class HelpersMixin(QueueBusinessServiceMixinBase):
     """Helpers methods."""
+
+    def _staff_call_next_entry(
+        self,
+        db: Session,
+        *,
+        queue_id: int | None = None,
+        specialist_id: int | None = None,
+        queue_tag: str | None = None,
+        target_date: date | None = None,
+    ) -> OnlineQueueEntry:
+        target_day = target_date or clinic_today(db)
+        query = (
+            db.query(OnlineQueueEntry)
+            .join(DailyQueue, OnlineQueueEntry.queue_id == DailyQueue.id)
+            .filter(
+                DailyQueue.day == target_day,
+                DailyQueue.active.is_(True),
+                OnlineQueueEntry.status == "waiting",
+            )
+        )
+        if queue_id is not None:
+            query = query.filter(OnlineQueueEntry.queue_id == queue_id)
+        elif queue_tag and queue_resource_routing.tag_routes_to_resource(
+            db, queue_tag, target_day
+        ) is not None:
+            # QD-2C (Codex round-1 P1): registry tag queues are resolved on
+            # their (day, tag) surface, including resource-owned queues.
+            query = query.filter(DailyQueue.queue_tag == queue_tag)
+        elif (
+            specialist_id is not None
+            and queue_tag is None
+            and queue_resource_routing.resolve_registry_tag_queue_for_specialist(
+                db, target_day, specialist_id, None
+            )
+            is not None
+        ):
+            doctor = db.get(Doctor, specialist_id)
+            query = query.filter(DailyQueue.queue_tag == doctor.specialty)
+        else:
+            if specialist_id is not None:
+                query = query.filter(DailyQueue.specialist_id == specialist_id)
+            if queue_tag:
+                query = query.filter(DailyQueue.queue_tag == queue_tag)
+
+        entry = query.order_by(*waiting_call_order()).first()
+        if not entry:
+            raise QueueNotFoundError("No waiting queue entry found for staff call")
+        return entry
+
+    def preview_staff_call_next_patient(
+        self,
+        db: Session,
+        *,
+        actor_user_id: int,
+        queue_id: int | None = None,
+        specialist_id: int | None = None,
+        queue_tag: str | None = None,
+        target_date: date | None = None,
+    ) -> dict[str, int]:
+        """Authorize a read-only target before a Telegram token is consumed."""
+        entry = self._staff_call_next_entry(
+            db,
+            queue_id=queue_id,
+            specialist_id=specialist_id,
+            queue_tag=queue_tag,
+            target_date=target_date,
+        )
+        authorize_queue_call_by_user_id(
+            db,
+            actor_user_id=actor_user_id,
+            queue=entry.queue,
+            resource_allowed_roles=("Admin", "Registrar"),
+        )
+        return {"queue_id": entry.queue_id, "entry_id": entry.id}
 
     def _staff_action_result(
         self,
@@ -48,52 +123,23 @@ class HelpersMixin(QueueBusinessServiceMixinBase):
         actor_user_id: int | None = None,
         commit: bool = True,
     ) -> dict[str, Any]:
-        # SSOT: дефолт — день КЛИНИКИ (crud.clinic.clinic_today), не host-UTC
-        target_day = target_date or clinic_today(db)
-        query = (
-            db.query(OnlineQueueEntry)
-            .join(DailyQueue, OnlineQueueEntry.queue_id == DailyQueue.id)
-            .filter(
-                DailyQueue.day == target_day,
-                DailyQueue.active.is_(True),
-                OnlineQueueEntry.status == "waiting",
-            )
+        entry = self._staff_call_next_entry(
+            db,
+            queue_id=queue_id,
+            specialist_id=specialist_id,
+            queue_tag=queue_tag,
+            target_date=target_date,
         )
-        if queue_id is not None:
-            query = query.filter(OnlineQueueEntry.queue_id == queue_id)
-        elif queue_tag and queue_resource_routing.tag_routes_to_resource(
-            db, queue_tag, target_day
-        ) is not None:
-            # QD-2C (Codex round-1 P1): тег реестра — (day, tag) ЕСТЬ
-            # поверхность маршрутизации (очередь может быть
-            # resource-owned, specialist NULL): specialist-фильтр
-            # заменяется теговым. Doctor-теги — прежний контракт.
-            # Codex round-4 P1: ДЕАКТИВАЦИОННО-УСТОЙЧИВО — существующая
-            # resource-owned очередь тега остаётся поверхностью и после
-            # деактивации строки реестра (как resolve_registry_tag_
-            # queue_for_specialist).
-            query = query.filter(DailyQueue.queue_tag == queue_tag)
-        elif (
-            specialist_id is not None
-            and queue_tag is None
-            and queue_resource_routing.resolve_registry_tag_queue_for_specialist(
-                db, target_day, specialist_id, None
-            )
-            is not None
-        ):
-            # specialist-keyed вызов для тега реестра (синтетик):
-            # резолвим тег врача и фильтруем по нему
-            doctor = db.get(Doctor, specialist_id)
-            query = query.filter(DailyQueue.queue_tag == doctor.specialty)
-        else:
-            if specialist_id is not None:
-                query = query.filter(DailyQueue.specialist_id == specialist_id)
-            if queue_tag:
-                query = query.filter(DailyQueue.queue_tag == queue_tag)
 
-        entry = query.order_by(*waiting_call_order()).first()
-        if not entry:
-            raise QueueNotFoundError("No waiting queue entry found for staff call")
+        # Telegram's protected /call operation is registrar-owned. Keep its
+        # existing resource queue access, but never let it call a physician
+        # queue; those calls belong to the exact active Doctor owner.
+        authorize_queue_call_by_user_id(
+            db,
+            actor_user_id=actor_user_id,
+            queue=entry.queue,
+            resource_allowed_roles=("Admin", "Registrar"),
+        )
 
         original_queue_time = entry.queue_time
         previous_status = entry.status

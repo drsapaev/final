@@ -5,6 +5,7 @@ from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 
+from app.crud.clinic import clinic_today
 from app.api.v1.endpoints.admin_telegram import (
     StaffActionConfirmRequest,
     _staff_runtime_reference_hash,
@@ -49,7 +50,7 @@ def _issue_confirmation(
 
 def _queue_entry(db_session, *, test_doctor, test_patient, visit_id: int | None = None):
     queue = DailyQueue(
-        day=date.today(),
+        day=clinic_today(db_session),
         specialist_id=test_doctor.id,
         queue_tag=f"staff_action_{uuid4().hex[:8]}",
         active=True,
@@ -106,6 +107,39 @@ def test_confirm_skip_executes_only_with_bound_queue_entry(
     assert result["command_key"] == "/skip"
     assert entry.status == "no_show"
     _assert_consumed(db_session, record)
+
+
+def test_confirm_call_denial_precedes_token_consumption_and_queue_mutation(
+    db_session, registrar_user, test_doctor, test_patient
+):
+    entry = _queue_entry(
+        db_session,
+        test_doctor=test_doctor,
+        test_patient=test_patient,
+    )
+    record = _issue_confirmation(
+        db_session,
+        user=registrar_user,
+        operation_key="queue_call_or_skip_patient",
+        command_key="/call",
+        target_type="queue",
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        confirm_staff_action(
+            record.id,
+            db_session,
+            registrar_user,
+            StaffActionConfirmRequest(),
+        )
+
+    assert exc_info.value.status_code == 403
+    db_session.refresh(entry)
+    assert entry.status == "waiting"
+    assert entry.called_at is None
+    assert entry.called_by_user_id is None
+    db_session.refresh(record)
+    assert record.consumed_at is None
 
 
 def test_confirm_cancel_and_move_visit_use_bound_visit_payloads(

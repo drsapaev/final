@@ -131,6 +131,8 @@ export interface EnhancedAppointmentsTableProps {
   showCheckboxes?: boolean;
   /** Explicit opt-in for backend-only ticket numbers in the registrar worklist. */
   preferCanonicalQueueNumber?: boolean;
+  /** Compact, daily-action layout used only by the registrar's main worklist. */
+  compactRegistrarWorklist?: boolean;
   /** Caller-controlled CSV contract, using table-filtered rows across pages. */
   filteredExport?: {
     label: string;

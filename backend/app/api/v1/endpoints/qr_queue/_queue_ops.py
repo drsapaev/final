@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 from app.api.v1.endpoints.qr_queue._helpers import *  # noqa: F401, F403
-from app.api.v1.endpoints.qr_queue._helpers import (
-    _ensure_doctor_can_mutate_specialist_queue,
-    router,
-)
+from app.api.v1.endpoints.qr_queue._helpers import router
+from app.core.roles import DOCTOR_FAMILY_GATE_ROLES
+from app.services.queue_call_authorization import QueueCallAuthorizationError
 
 
 @router.get("/status/{specialist_id}", response_model=QueueStatusResponse)
@@ -45,7 +44,9 @@ async def call_next_patient(
         None, description="Дата очереди (YYYY-MM-DD), по умолчанию сегодня"
     ),
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_roles("Admin", "Doctor", "Registrar")),
+    current_user: User = Depends(
+        require_roles("Admin", "Registrar", *DOCTOR_FAMILY_GATE_ROLES)
+    ),
 ):
     """
     Вызывает следующего пациента в очереди
@@ -55,11 +56,6 @@ async def call_next_patient(
 
     try:
         # Парсим дату, если передана
-        _ensure_doctor_can_mutate_specialist_queue(
-            db,
-            specialist_id=specialist_id,
-            current_user=current_user,
-        )
         queue_date = None
         if target_date:
             from datetime import datetime
@@ -69,7 +65,11 @@ async def call_next_patient(
         # Вызываем пациента (синхронно, так как QRQueueService работает с синхронной сессией)
         from fastapi.concurrency import run_in_threadpool
         result = await run_in_threadpool(
-            service.call_next_patient, specialist_id, current_user.id, queue_date
+            service.call_next_patient,
+            specialist_id,
+            current_user.id,
+            queue_date,
+            resource_allowed_roles=("Admin", "Doctor", "Registrar"),
         )
 
         # --- Notification Logic ---
@@ -253,6 +253,11 @@ async def call_next_patient(
 
     except HTTPException:
         raise
+    except QueueCallAuthorizationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Нет прав для вызова пациента из этой очереди",
+        ) from exc
     except ValueError:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Internal server error")
     except Exception as e:

@@ -56,6 +56,7 @@ def _safe_audit_tabs(tabs: list[RegistrarTabInput]) -> list[dict[str, object]]:
         {
             "target_kind": tab.target_kind,
             "target_id": tab.target_id,
+            "parent_profile_id": tab.parent_profile_id,
             "visible": tab.visible,
             "title_sha256": (
                 hashlib.sha256(tab.title.encode()).hexdigest() if tab.title else None
@@ -102,6 +103,7 @@ class RegistrarTabsService:
             catalog[("profile", profile.id)] = ResolvedRegistrarTab(
                 target_kind="profile",
                 target_id=profile.id,
+                parent_profile_id=None,
                 custom_title=None,
                 title=profile.title,
                 title_ru=profile.title_ru,
@@ -153,6 +155,7 @@ class RegistrarTabsService:
             catalog[("doctor", doctor.id)] = ResolvedRegistrarTab(
                 target_kind="doctor",
                 target_id=doctor.id,
+                parent_profile_id=None,
                 custom_title=None,
                 title=name,
                 title_ru=name,
@@ -220,6 +223,7 @@ class RegistrarTabsService:
             resolved.append(
                 current.model_copy(
                     update={
+                        "parent_profile_id": tab.parent_profile_id,
                         "custom_title": tab.title,
                         "title": tab.title or current.title,
                         "title_ru": tab.title or current.title_ru,
@@ -257,6 +261,7 @@ class RegistrarTabsService:
         common = {
             "mode": "configured" if stored is not None else "legacy",
             "version": stored.version if stored is not None else 0,
+            "layout": stored.layout if stored is not None else "one_level",
             "profile_filters": profile_filters,
         }
         if admin:
@@ -299,7 +304,8 @@ class RegistrarTabsService:
                     tab
                 ) not in retained:
                     raise RegistrarTabsError(422, "registrar_tabs_target_unavailable")
-            stored = StoredRegistrarTabs(version=version + 1, tabs=update.tabs)
+            layout = update.layout or (current.layout if current else "one_level")
+            stored = StoredRegistrarTabs(version=version + 1, layout=layout, tabs=update.tabs)
             if row is None:
                 row = ClinicSettings(
                     key=REGISTRAR_TABS_KEY, category=REGISTRAR_TABS_CATEGORY
@@ -322,6 +328,8 @@ class RegistrarTabsService:
                     payload={
                         "old_version": version,
                         "new_version": stored.version,
+                        "old_layout": current.layout if current else "one_level",
+                        "new_layout": stored.layout,
                         "old": _safe_audit_tabs(old_tabs),
                         "new": _safe_audit_tabs(update.tabs),
                         "request_id": request_id[:128],

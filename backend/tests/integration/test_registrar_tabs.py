@@ -137,14 +137,15 @@ def world(pg_engine):
         session.close()
 
 
-def _update(version, rows):
-    return RegistrarTabsUpdate.model_validate(
-        {
-            "expected_version": version,
-            "tabs": rows,
-            "reason": "configure_registrar_tabs",
-        }
-    )
+def _update(version, rows, layout=None):
+    value = {
+        "expected_version": version,
+        "tabs": rows,
+        "reason": "configure_registrar_tabs",
+    }
+    if layout is not None:
+        value["layout"] = layout
+    return RegistrarTabsUpdate.model_validate(value)
 
 
 def _row(kind, target_id, **values):
@@ -251,6 +252,32 @@ def test_mixed_order_visibility_and_custom_name_do_not_change_targets(world):
         session.query(DailyQueue).count(),
         session.query(OnlineQueueEntry).count(),
     )
+
+
+@pytest.mark.integration
+def test_two_level_layout_and_doctor_parent_mapping_are_persisted(world):
+    session, actor, profile, doctor = world
+    service = RegistrarTabsService(session)
+    saved = _save(service, _update(
+        0,
+        [
+            _row("profile", profile.id),
+            _row("doctor", doctor.id, parent_profile_id=profile.id),
+        ],
+        layout="two_level",
+    ), actor)
+
+    assert saved.layout == "two_level"
+    assert saved.tabs[1].parent_profile_id == profile.id
+    assert service.read().layout == "two_level"
+    assert service.read().tabs[1].parent_profile_id == profile.id
+
+    # Older clients omitting layout preserve the configured choice.
+    updated = _save(service, _update(1, [
+        _row("profile", profile.id),
+        _row("doctor", doctor.id, parent_profile_id=profile.id, visible=False),
+    ]), actor)
+    assert updated.layout == "two_level"
 
 
 @pytest.mark.integration
@@ -379,10 +406,13 @@ def test_audit_records_safe_ordered_projection_and_actor(world):
     assert audit.payload["request_id"] == "synthetic-registrar-tabs-request"
     assert audit.payload["old_version"] == 0
     assert audit.payload["new_version"] == 1
+    assert audit.payload["old_layout"] == "one_level"
+    assert audit.payload["new_layout"] == "one_level"
     assert audit.payload["new"] == [
         {
             "target_kind": "profile",
             "target_id": profile.id,
+            "parent_profile_id": None,
             "visible": False,
             "title_sha256": hashlib.sha256(custom_title.encode()).hexdigest(),
         }

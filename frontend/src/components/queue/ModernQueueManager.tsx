@@ -16,6 +16,7 @@ import {
   Button, CardContent, Badge, Select,
   Input } from '../ui/macos';
 import { getLocalDateString } from '../../utils/dateUtils';
+import { fetchQueueReceptionState } from '../../api/queue';
 import { useQueueManager } from '../../hooks/useQueueManager';
 import type { QueueActionResponse } from '../../types/domain/queue';
 import { queueService } from '../../services/queue';
@@ -120,6 +121,9 @@ const ModernQueueManager = ({
     statistics,
     qrData,
     specialists,
+    specialistsLoading,
+    specialistsError,
+    loadSpecialists,
     loadQueueSnapshot,
     generateDoctorQRCode,
     generateClinicQRCode,
@@ -161,6 +165,42 @@ const ModernQueueManager = ({
   // Never render a previous doctor's or date's clinical actions while loading.
   const calledPatients = actionSnapshot?.selectionKey === selectionKey ? actionSnapshot.patients : [];
   const [queueLoadError, setQueueLoadError] = useState<string | null>(null);
+  const [receptionReadState, setReceptionReadState] = useState<{
+    selectionKey: string;
+    status: 'loading' | 'loaded' | 'error';
+    isOpen?: boolean;
+  } | null>(null);
+  const receptionReadEpoch = useRef(0);
+  const currentReceptionRead = receptionReadState?.selectionKey === selectionKey
+    ? receptionReadState
+    : null;
+  const receptionIsOpen = currentReceptionRead?.status === 'loaded'
+    ? currentReceptionRead.isOpen === true
+    : null;
+
+  const refreshReceptionState = useCallback(async () => {
+    const epoch = ++receptionReadEpoch.current;
+    if (!isRegistrarMode || !effectiveDoctor) {
+      setReceptionReadState(null);
+      return;
+    }
+
+    setReceptionReadState((current) => current?.selectionKey === selectionKey && current.status === 'loaded'
+      ? { ...current, status: 'loading' }
+      : { selectionKey, status: 'loading' });
+
+    try {
+      const result = await fetchQueueReceptionState({
+        specialistId: effectiveDoctor,
+        targetDate: effectiveDate,
+      });
+      if (epoch !== receptionReadEpoch.current || selectionKeyRef.current !== selectionKey) return;
+      setReceptionReadState({ selectionKey, status: 'loaded', isOpen: result.queue_open });
+    } catch {
+      if (epoch !== receptionReadEpoch.current || selectionKeyRef.current !== selectionKey) return;
+      setReceptionReadState({ selectionKey, status: 'error' });
+    }
+  }, [effectiveDate, effectiveDoctor, isRegistrarMode, selectionKey]);
 
   // RQ-11 (F-10): классификация срока из серверного expires_at (valid/expired/
   // unspecified). Пересчитывается при открытии диалога, чтобы истекший код
@@ -208,6 +248,15 @@ const ModernQueueManager = ({
     status: t('misc.mqm_status'),
     actions: t('misc.mqm_actions'),
     called: t('misc.mqm_called'),
+    waitingStatus: t('misc.qt_status_waiting'),
+    calledStatus: t('misc.qt_status_called'),
+    inProgressStatus: t('misc.qt_status_in_progress'),
+    completedStatus: t('misc.qt_status_completed'),
+    cancelledStatus: t('misc.qt_status_cancelled'),
+    noShowStatus: t('misc.qt_status_no_show'),
+    pendingStatus: t('misc.qt_status_pending'),
+    sourceOnline: t('misc.qt_source_online'),
+    sourceDesk: t('misc.qt_source_desk'),
     queueEmpty: t('misc.mqm_queue_empty'),
     queueNotFound: t('misc.mqm_queue_not_found'),
   }), [t]);
@@ -225,6 +274,7 @@ const ModernQueueManager = ({
     if (selectionKeyRef.current !== selectionKey) return;
     const epoch = ++loadEpoch.current;
     const isCurrent = () => selectionKeyRef.current === selectionKey && loadEpoch.current === epoch;
+    const receptionRead = refreshReceptionState();
     try {
       // Registrar snapshots can substitute Visit IDs and statuses. Only the
       // authenticated doctor read model owns entry identities and start flags.
@@ -232,6 +282,7 @@ const ModernQueueManager = ({
         loadQueueSnapshot({ specialistId: effectiveDoctor, targetDate: effectiveDate, doctor }),
         actionSpecialty && effectiveDoctor ? queueService.getTodayQueue(actionSpecialty) : null,
       ]);
+      await receptionRead;
       if (!isCurrent()) return;
       if (actionSpecialty && effectiveDoctor) {
         const queue = snapshot as DoctorQueueActionSnapshot | null;
@@ -268,6 +319,7 @@ const ModernQueueManager = ({
       setQueueLoadError(null);
     } catch (error) {
       if (!isCurrent()) return;
+      await receptionRead;
       setActionSnapshot(null);
       // QMAN-FE-001 (audit 3886): a failed load of the CURRENT selection is
       // surfaced as a recoverable error with a retry — the hook has already
@@ -291,7 +343,7 @@ const ModernQueueManager = ({
     // means the previous locale's text for one error message.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [effectiveDoctor, effectiveDate, doctors, loadQueueSnapshot, actionSpecialty, selectionKey,
-    clinicDay, clinicDayOwner, selectedDate, internalDate]);
+    clinicDay, clinicDayOwner, selectedDate, internalDate, refreshReceptionState]);
 
   // Автоматическая загрузка при изменении врача или даты
   useEffect(() => {
@@ -391,7 +443,12 @@ const ModernQueueManager = ({
       return;
     }
 
-    if (queueData?.is_open) {
+    if (currentReceptionRead?.status !== 'loaded') {
+      toast.info(t('misc.mqm_reception_state_unavailable'));
+      return;
+    }
+
+    if (receptionIsOpen) {
       toast.info(t('misc.mqm_reception_already_open'));
       return;
     }
@@ -435,7 +492,7 @@ const ModernQueueManager = ({
       return;
     }
 
-    if (!queueData?.is_open) {
+    if (receptionIsOpen !== true) {
       toast.info(t('misc.mqm_reception_already_closed'));
       return;
     }
@@ -472,6 +529,7 @@ const ModernQueueManager = ({
 
   // Вызов пациента
   const callPatient = async () => {
+    if (isRegistrarMode) return;
     if (actionSpecialty && (effectiveDate !== clinicDay || queueLoadError)) return;
     if (!effectiveDoctor) {
       toast.error(t('misc.mqm_select_doctor_only'));
@@ -717,13 +775,35 @@ const ModernQueueManager = ({
                   // UX Audit Stage 3 (Queue issue 7.1):
                   // Заменены unicode-escape '\u0412\u044b\u0431\u0435\u0440\u0438\u0442\u0435...'
                   // на читаемые t.selectDoctor / t.loadingDoctors.
-                  { value: '', label: doctorOptions.length > 0 ? t('misc.mqm_select_doctor') : t('misc.mqm_loading_doctors') },
+                  {
+                    value: '',
+                    label: specialistsLoading
+                      ? t('misc.mqm_loading_doctors')
+                      : specialistsError
+                        ? t('misc.mqm_specialists_load_failed')
+                        : doctorOptions.length > 0
+                          ? t('misc.mqm_select_doctor')
+                          : t('misc.mqm_no_specialists'),
+                  },
                   ...doctorOptions.map((opt) => ({
                     value: String(opt.id),
                     label: opt.label
                   }))
                 ]}
                 className="mqm-select mqm-select-full"></Select>
+              {specialistsError && (
+                <div className="mqm-queue-load-error" role="alert">
+                  <span>{t('misc.mqm_specialists_load_failed')}</span>
+                  <Button
+                    variant="outline"
+                    size="small"
+                    disabled={specialistsLoading}
+                    onClick={() => { void loadSpecialists().catch(() => undefined); }}
+                  >
+                    {t('misc.mqm_retry_load')}
+                  </Button>
+                </div>
+              )}
             </div>
             )}
 
@@ -754,7 +834,9 @@ const ModernQueueManager = ({
             </div>}
 
             {isRegistrarMode && (() => {
-              const isDisabled = !effectiveDoctor || loading || queueData?.is_open;
+              const isDisabled = !effectiveDoctor || loading
+                || currentReceptionRead?.status !== 'loaded'
+                || receptionIsOpen === true;
               return (
                 <Button
                   variant="primary"
@@ -765,7 +847,7 @@ const ModernQueueManager = ({
                   title={
                   !effectiveDoctor ?
                   t('misc.mqm_select_doctor_only') :
-                  queueData?.is_open ?
+                  receptionIsOpen === true ?
                   t('misc.mqm_reception_already_open') :
                   t('misc.mqm_title_open_reception')
                   }>
@@ -776,10 +858,8 @@ const ModernQueueManager = ({
 
             })()}
 
-            {/* UX Audit Registrar #7: «Закрыть приём» кнопка.
-                Раньше не было в UI — только «Открыть».
-                Показывается когда приём открыт (queueData.is_open === true). */}
-            {isRegistrarMode && queueData?.is_open && (
+            {/* Reception controls follow the authoritative selected doctor/date status. */}
+            {isRegistrarMode && currentReceptionRead?.status === 'loaded' && receptionIsOpen && (
               <Button
                 variant="outline"
                 size="default"
@@ -805,7 +885,7 @@ const ModernQueueManager = ({
                 {t('misc.mqm_refresh_queue')}
               </Button>
 
-              <Button
+              {!isRegistrarMode && <Button
                 variant="primary"
                 size="default"
                 onClick={callPatient}
@@ -814,7 +894,7 @@ const ModernQueueManager = ({
                 title="Backend call-next command">
                 <Bell size={16} color="white" aria-hidden="true" />
                 {t('misc.mqm_call')}
-              </Button>
+              </Button>}
 
               <button
                 type="button"
@@ -916,11 +996,21 @@ const ModernQueueManager = ({
             <h3 className="mqm-title">
               {t('misc.mqm_current_queue')}
             </h3>
-            {queueData &&
-            <Badge variant={queueData.is_open ? 'success' : 'secondary'}>
-                {queueData.is_open ? t('misc.mqm_reception_open') : queueData.online_start_time ? t('misc.mqm_will_open_at', { time: queueData.online_start_time }) : t('misc.mqm_will_open')}
+            {isRegistrarMode && effectiveDoctor && (
+              <Badge variant={
+                currentReceptionRead?.status === 'error' || currentReceptionRead?.status === 'loading'
+                  ? 'warning'
+                  : receptionIsOpen ? 'success' : 'secondary'
+              }>
+                {currentReceptionRead?.status === 'error'
+                  ? t('misc.mqm_reception_state_unavailable')
+                  : currentReceptionRead?.status !== 'loaded'
+                    ? t('misc.mqm_reception_state_loading')
+                    : receptionIsOpen
+                      ? t('misc.mqm_reception_open')
+                      : t('misc.mqm_reception_state_closed')}
               </Badge>
-            }
+            )}
           </div>
 
           {/* QMAN-FE-001 (audit 3886): a failed load of the CURRENT selection
@@ -933,6 +1023,19 @@ const ModernQueueManager = ({
                 variant="outline"
                 size="small"
                 onClick={() => { void loadQueue(); }}
+              >
+                {t('misc.mqm_retry_load')}
+              </Button>
+            </div>
+          )}
+
+          {isRegistrarMode && effectiveDoctor && currentReceptionRead?.status === 'error' && (
+            <div className="mqm-queue-load-error" role="alert">
+              <span>{t('misc.mqm_reception_state_unavailable')}</span>
+              <Button
+                variant="outline"
+                size="small"
+                onClick={() => { void refreshReceptionState(); }}
               >
                 {t('misc.mqm_retry_load')}
               </Button>

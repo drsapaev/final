@@ -196,7 +196,15 @@ const WelcomeView = React.memo(({
     for (const row of appointments) {
       const status = row.canonical_status ?? row.status;
       if (status === 'waiting' || status === 'queued') waiting += 1;
-      if (row.payment_status === 'pending' || status === 'paid_pending') pendingPayment += 1;
+      const remainingAmount = row.remaining_amount;
+      const hasAuthoritativeBalance = typeof remainingAmount === 'number'
+        ? Number.isFinite(remainingAmount)
+        : typeof remainingAmount === 'string' && remainingAmount.trim() !== '' && Number.isFinite(Number(remainingAmount));
+      const hasOutstandingBalance = hasAuthoritativeBalance
+        ? Number(remainingAmount) > 0
+        : ['pending', 'partial', 'paid_pending'].includes(String(row.payment_status || '').toLowerCase())
+          || status === 'paid_pending';
+      if (hasOutstandingBalance) pendingPayment += 1;
       if (status === 'done' || status === 'completed' || status === 'served') completed += 1;
       if (selectedDate !== today) continue;
       const ownerKind = typeof row.queue_owner_kind === 'string' ? row.queue_owner_kind : null;

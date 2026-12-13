@@ -12,6 +12,7 @@ import './registrar/registrar.css';
 import { useConfirm } from '../components/common/ConfirmDialog';
 // Unified i18n: single useTranslation for registrarPanel.* + registrar.* keys.
 import { useTranslation } from '../i18n/useTranslation';
+import { Button } from '../components/ui/macos';
 // Registrar domain modules (see the migration map below for the full trail).
 import { useRegistrarHotkeys } from './registrar/useRegistrarHotkeys';
 import { useRegistrarReschedule } from './registrar/useRegistrarReschedule';
@@ -35,13 +36,7 @@ import RegistrarDialogsLayer from './registrar/views/RegistrarDialogsLayer';
 import { useRegistrarActions } from './registrar/useRegistrarActions';
 import QueueView from './registrar/views/QueueView';
 import WelcomeView from './registrar/views/WelcomeView';
-// Migration map (PR-UI-13 decomp trail): queue adapter + data lifecycle →
-// registrarQueueAdapter/useRegistrarWorklistData; view-model →
-// registrarWorklistRows/registrarServiceFilter; dialogs + wizard state →
-// useRegistrarDialogs/useRegistrarWizard; row actions → useRegistrarRowActions;
-// navigation + launch triggers → useRegistrarNavigation; calendar →
-// useRegistrarCalendar; worklist/breadcrumb/dialogs JSX → views/*; helpers →
-// registrarHelpers; reference data → useRegistrarData.
+// State and views are composed from the focused modules in ./registrar.
 import {
   resolveRegistrarTabLabel,
   REGISTRAR_STATUS_LABEL_KEYS,
@@ -50,30 +45,19 @@ import { getLocalDateString } from '../utils/dateUtils';
 import DataSourceIndicator from './registrar/DataSourceIndicator';
 import { generateCSV, downloadCSV } from './registrar/registrarCsv';
 
-// PR-UI-13-2: QueueProfileItem moved to ./registrar/registrarWorklistRows.ts
-
 const RegistrarPanel = () => {
   // P-013 fix: shared ConfirmDialog hook (replaces 1 window.confirm() call).
   const [confirmRaw, confirmDialog] = useConfirm();
   const confirm = confirmRaw;
-  // Рендер компонента (debug отключен)
-  // Адаптивные хуки
   const { isMobile, isTablet } = useBreakpoint();
 
-  // Основные состояния
-  // ✅ ДИНАМИЧЕСКИЕ ОТДЕЛЕНИЯ: PR-UI-13-4 — reference-data state (doctors,
-  // services, dynamicDepartments) is owned by useRegistrarData below.
-
   const todayStr = getLocalDateString();
-  // PR-UI-13-5 (Decomp 15): calendar slice (showCalendar/historyDate/tempDateInput).
   const {
     showCalendar,
     historyDate,
   } = useRegistrarCalendar();
   const [welcomeCalendarOpen, setWelcomeCalendarOpen] = useState(false);
 
-  // ⭐ SSOT: Queue profiles loaded from API (via Tabs)
-  // Used for filtering entries by queue_tags instead of hardcoded mapping
   const [queueProfiles, setQueueProfiles] = useState<QueueProfileItem[]>([]);
 
   // PR-UI-09c-4: onProfilesLoaded MUST be referentially stable — an unstable
@@ -154,6 +138,8 @@ const RegistrarPanel = () => {
     currentView,
     searchQuery,
     statusFilter,
+    patientPrefillError,
+    retryPatientPrefill,
   } = useRegistrarNavigation({
     showWizard,
     setShowWizard,
@@ -238,7 +224,6 @@ const RegistrarPanel = () => {
   // Горячие клавиши — extracted to useRegistrarHotkeys hook (Decomp 2)
   // Phase 2: navigate replaces setSearchParams for canonical routes
   useRegistrarHotkeys({
-    setShowWizard,
     setShowSlotsModal,
     setActiveTab,
     navigate,
@@ -308,6 +293,20 @@ const RegistrarPanel = () => {
 
         {tI18n('registrarPanel.rp_skip_to_content')}
       </a>
+
+      {patientPrefillError && (
+        <div className="registrar-ds-indicator registrar-ds-error" role="alert">
+          <span>{tI18n('registrarPanel.patient_prefill_error')}</span>
+          <Button
+            variant="outline"
+            size="small"
+            className="registrar-ds-retry-btn"
+            onClick={retryPatientPrefill}
+          >
+            {tI18n('registrarPanel.patient_prefill_retry')}
+          </Button>
+        </div>
+      )}
 
       {/* R-03 fix: breadcrumb навигация для wayfinding — extracted to
           RegistrarBreadcrumb (PR-UI-13-5). */}
@@ -415,6 +414,7 @@ const RegistrarPanel = () => {
             activeTab={activeTab} activeDoctorId={activeDoctorId} currentWorklistLabel={currentWorklistLabel}
             statusFilterLabel={statusFilterLabel}
             showCalendar={showCalendar} historyDate={historyDate}
+            selectedDate={selectedDate} loadedDate={loadedDate} today={todayStr}
             language={language}
             legacyLanguage={legacyLanguage}
             isMobile={isMobile}
@@ -425,6 +425,7 @@ const RegistrarPanel = () => {
             dataSource={dataSource}
             paginationInfo={paginationInfo}
             onActionClick={handleTableAction}
+            onTransferComplete={() => { void loadAppointments({ silent: false, source: 'queue_transfer' }); }}
             loadMoreAppointments={loadMoreAppointments}
             onNewAppointment={() => { setWizardEditMode(false); setWizardInitialData(null); setShowWizard(true); }}
             onEmptyStateCta={() => setShowWizard(true)}

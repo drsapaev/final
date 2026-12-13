@@ -1816,7 +1816,17 @@ class Mutation:
                 "queue_not_active": True,
                 "message": str(exc),
             }
-        except Exception:
+        except Exception as exc:
+            from app.services.queue_call_authorization import (
+                QueueCallAuthorizationError,
+            )
+
+            if isinstance(exc, QueueCallAuthorizationError):
+                return {
+                    "success": False,
+                    "forbidden": True,
+                    "message": "Нет прав для вызова пациента из этой очереди",
+                }
             logger.exception("GraphQL callNext: impl failure")
             return {"success": False, "internal": True}
 
@@ -1847,6 +1857,12 @@ class Mutation:
                 success=False,
                 message=t("error.unauthorized"),
                 errors=["UNAUTHENTICATED"],
+            )
+        if payload.get("forbidden"):
+            return QueueMutationResponse(
+                success=False,
+                message=payload.get("message") or "Нет прав для вызова пациента",
+                errors=["FORBIDDEN"],
             )
         if payload.get("queue_not_active"):
             return QueueMutationResponse(

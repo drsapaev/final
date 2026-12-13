@@ -15,14 +15,16 @@ const profile = (id: number, key: string, title: string, tags = [key]): Resolved
   profile_key: key, queue_tags: tags, icon: 'Heart', color: 'var(--mac-accent)',
   visible: true, available: true, reason_code: null,
 });
-const doctor = (id: number, title: string): ResolvedRegistrarTab => ({
+const doctor = (id: number, title: string, parentProfileId: number | null = null): ResolvedRegistrarTab => ({
   target_kind: 'doctor', target_id: id, custom_title: null, title, title_ru: title,
+  parent_profile_id: parentProfileId,
   profile_key: null, queue_tags: [], icon: 'UserCheck', color: null,
   visible: true, available: true, reason_code: null,
 });
 const standard = [profile(1, 'cardiology', 'SYNTHETIC Cardiology'), profile(2, 'ecg', 'SYNTHETIC ECG')];
-const response = (tabs: ResolvedRegistrarTab[] = standard): RegistrarTabsResponse => ({
+const response = (tabs: ResolvedRegistrarTab[] = standard, layout: 'one_level' | 'two_level' = 'one_level'): RegistrarTabsResponse => ({
   mode: 'configured', version: 1, tabs,
+  layout,
   profile_filters: tabs.filter((tab) => tab.target_kind === 'profile').map((tab) => ({
     key: tab.profile_key!, queue_tags: tab.queue_tags, title: tab.title, title_ru: tab.title_ru,
   })),
@@ -64,6 +66,37 @@ describe('unified configured registrar strip', () => {
     expect(onDoctorChange).toHaveBeenCalledWith(8);
     fireEvent.click(first);
     expect(onDoctorChange).toHaveBeenCalledWith(null);
+  });
+
+  it('groups only explicitly assigned doctors below their direction and keeps unassigned doctors on the first level', async () => {
+    vi.mocked(getRegistrarTabs).mockResolvedValue(response([
+      standard[0], doctor(7, 'SYNTHETIC Assigned doctor', 1), doctor(8, 'SYNTHETIC Unassigned doctor'), standard[1],
+    ], 'two_level'));
+    const onDoctorChange = vi.fn();
+    render(<Tabs activeTab="cardiology" onDoctorChange={onDoctorChange} />);
+
+    const profileTab = await screen.findByRole('tab', { name: 'SYNTHETIC Cardiology' });
+    const tablists = screen.getAllByRole('tablist');
+    expect(tablists).toHaveLength(2);
+    expect(within(tablists[0]).getAllByRole('tab').map((tab) => tab.getAttribute('aria-label'))).toEqual([
+      'SYNTHETIC Cardiology', 'SYNTHETIC Unassigned doctor', 'SYNTHETIC ECG',
+    ]);
+    expect(within(tablists[1]).getAllByRole('tab').map((tab) => tab.getAttribute('aria-label'))).toEqual([
+      'SYNTHETIC Assigned doctor',
+    ]);
+    expect(profileTab).toHaveAttribute('aria-selected', 'true');
+    fireEvent.click(within(tablists[1]).getByRole('tab', { name: 'SYNTHETIC Assigned doctor' }));
+    expect(onDoctorChange).toHaveBeenCalledWith(7);
+  });
+
+  it('keeps the parent direction selected when a nested doctor is the active worklist', async () => {
+    vi.mocked(getRegistrarTabs).mockResolvedValue(response([
+      standard[0], doctor(7, 'SYNTHETIC Assigned doctor', 1), standard[1],
+    ], 'two_level'));
+    render(<Tabs activeDoctorId={7} />);
+    expect(await screen.findByRole('tab', { name: 'SYNTHETIC Cardiology' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('tab', { name: 'SYNTHETIC Assigned doctor' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('tab', { name: 'SYNTHETIC Assigned doctor' })).toHaveAttribute('id', doctorTabButtonIdFor(7));
   });
 
   it('keeps a unique accessible name aligned with visible text', async () => {

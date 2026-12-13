@@ -2,6 +2,7 @@ import React, { type CSSProperties, useCallback, useEffect, useId, useRef, useSt
 import { Heart, Activity, UserCheck, Smile, FlaskConical, Syringe, Calendar, Clock, AlertCircle,
   TrendingUp, Package, Stethoscope, TestTube, Scissors, FolderTree, Sparkles, Users } from 'lucide-react';
 import { getRegistrarTabs } from '../../api/registrarTabs';
+import type { RegistrarTabsLayout } from '../../api/registrarTabs';
 import logger from '../../utils/logger';
 import './Tabs.css';
 import { useTranslation } from '../../i18n/useTranslation';
@@ -19,7 +20,7 @@ export const doctorTabButtonIdFor = (doctorId: number): string => `registrar-doc
 type IconComponent = React.ComponentType<{ size?: number | string; className?: string }>;
 interface TabItem {
   target_kind: 'profile' | 'doctor'; target_id: number; key: string; label: string;
-  queue_tags: string[]; icon: IconComponent; color: string; gradient: string;
+  parent_profile_id: number | null; queue_tags: string[]; icon: IconComponent; color: string; gradient: string;
 }
 interface TabsProps {
   activeTab?: string | null; activeDoctorId?: number | null;
@@ -36,6 +37,7 @@ const Tabs = ({ activeTab, activeDoctorId = null, onTabChange, onDoctorChange, o
   departmentStats = {}, doctorStats = {}, doctorCountLabel, language = 'ru' }: TabsProps) => {
   const { t } = useTranslation();
   const [tabs, setTabs] = useState<TabItem[]>([]);
+  const [layout, setLayout] = useState<RegistrarTabsLayout>('one_level');
   const [hasLoaded, setHasLoaded] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
@@ -51,6 +53,7 @@ const Tabs = ({ activeTab, activeDoctorId = null, onTabChange, onDoctorChange, o
     try {
       const response = await getRegistrarTabs();
       if (!mounted.current || request !== generation.current) return;
+      setLayout(response.layout ?? 'one_level');
       const configured = response.tabs.filter((tab) => tab.visible && tab.available);
       const labels = configured.map((tab) =>
         language === 'uz' ? tab.title || tab.title_ru || '' : tab.title_ru || tab.title);
@@ -64,6 +67,7 @@ const Tabs = ({ activeTab, activeDoctorId = null, onTabChange, onDoctorChange, o
         const label = labels[index];
         return {
           target_kind: tab.target_kind, target_id: tab.target_id,
+          parent_profile_id: tab.parent_profile_id ?? null,
           key: tab.target_kind === 'profile' ? tab.profile_key! : `doctor:${tab.target_id}`,
           label: (counts.get(label.trim().toLocaleLowerCase()) || 0) > 1
             ? `${label} · ${tab.target_kind === 'doctor' ? `#${tab.target_id}` : tab.profile_key}` : label,
@@ -122,18 +126,35 @@ const Tabs = ({ activeTab, activeDoctorId = null, onTabChange, onDoctorChange, o
     };
   }, [loadTabs]);
 
+  const selectedDoctor = tabs.find((tab) => tab.target_kind === 'doctor' && tab.target_id === activeDoctorId);
   const isSelected = (tab: TabItem) => tab.target_kind === 'doctor'
-    ? activeDoctorId === tab.target_id : activeDoctorId == null && activeTab === tab.key;
+    ? activeDoctorId === tab.target_id
+    : activeDoctorId != null
+      ? selectedDoctor?.parent_profile_id === tab.target_id
+      : activeTab === tab.key;
   const selected = tabs.find(isSelected);
   const isOverview = !activeTab && activeDoctorId == null;
   const hiddenFilter = hasLoaded && !selected && !isOverview;
+  const visibleProfileIds = new Set(tabs.filter((tab) => tab.target_kind === 'profile').map((tab) => tab.target_id));
+  const primaryTabs = layout === 'two_level'
+    ? tabs.filter((tab) => tab.target_kind === 'profile'
+      || tab.parent_profile_id == null
+      || !visibleProfileIds.has(tab.parent_profile_id))
+    : tabs;
+  const selectedProfileId = selectedDoctor?.parent_profile_id != null
+    && visibleProfileIds.has(selectedDoctor.parent_profile_id)
+    ? selectedDoctor.parent_profile_id
+    : tabs.find((tab) => tab.target_kind === 'profile' && tab.key === activeTab)?.target_id ?? null;
+  const secondaryTabs = layout === 'two_level' && selectedProfileId != null
+    ? tabs.filter((tab) => tab.target_kind === 'doctor' && tab.parent_profile_id === selectedProfileId)
+    : [];
   useEffect(() => {
-    const button = tabsRef.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+    const button = tabsRef.current?.querySelector<HTMLElement>('.department-tabs [role="tab"][aria-selected="true"]');
     if (!button || !tabsRef.current) { setIndicatorStyle({ opacity: 0 }); return; }
     const rect = button.getBoundingClientRect();
     const container = tabsRef.current.getBoundingClientRect();
     setIndicatorStyle({ left: rect.left - container.left, width: rect.width, opacity: 1 });
-  }, [activeTab, activeDoctorId, tabs]);
+  }, [activeTab, activeDoctorId, tabs, layout]);
 
   const statsFor = (tab: TabItem) => {
     const doctor = tab.target_kind === 'doctor';
@@ -195,10 +216,11 @@ const Tabs = ({ activeTab, activeDoctorId = null, onTabChange, onDoctorChange, o
         <span className="tab-label">{t('queue.all_departments')}</span>
       </button>
       {tabs.length > 0 && <div className="tabs-divider" aria-hidden="true" />}
-      <div className="department-tabs" role="tablist" ref={tabsRef}>
+      <div className={`registrar-tab-groups ${layout === 'two_level' ? 'registrar-tab-groups--two-level' : ''}`} ref={tabsRef}>
+      <div className="department-tabs" role="tablist" aria-label={t('queue.all_departments')}>
         <div className="tab-indicator" aria-hidden="true"
           style={{ ...indicatorStyle, background: selected?.gradient || 'transparent' }} />
-        {tabs.map((tab, index) => {
+        {primaryTabs.map((tab, index) => {
           const doctor = tab.target_kind === 'doctor';
           const Icon = tab.icon;
           const active = isSelected(tab);
@@ -221,6 +243,34 @@ const Tabs = ({ activeTab, activeDoctorId = null, onTabChange, onDoctorChange, o
             <div className="ripple-effect" />
           </button>;
         })}
+      </div>
+      {secondaryTabs.length > 0 && (
+        <div className="registrar-subtabs" role="tablist" aria-label={tabs.find((tab) => tab.target_kind === 'profile' && tab.target_id === selectedProfileId)?.label}>
+          {secondaryTabs.map((tab, index) => {
+            const Icon = tab.icon;
+            const active = isSelected(tab);
+            const doctorTabs = secondaryTabs;
+            return <button key={`${tab.target_kind}:${tab.target_id}`} type="button"
+              data-doctor-id={tab.target_id}
+              id={doctorTabButtonIdFor(tab.target_id)}
+              role="tab" aria-selected={active} aria-controls="main-content" aria-label={tab.label}
+              aria-describedby={hasStatusFor(tab) ? statusIdFor(tab) : undefined} title={tab.label}
+              tabIndex={active || (!doctorTabs.some(isSelected) && index === 0) ? 0 : -1}
+              onKeyDown={(event) => onTabKeyDown(event, primaryTabs.length + index)}
+              onClick={() => onDoctorChange?.(active ? null : tab.target_id)}
+              className={`tab-button department doctor ${active ? 'active' : ''}`}
+              style={{ '--tab-color': tab.color, '--tab-gradient': tab.gradient } as CSSProperties}>
+              <div className="tab-content">
+                <div className="tab-icon"><Icon size={16} /></div>
+                <span className="tab-label">{tab.label}</span>
+                <div className="status-indicators">{renderStatusIndicators(tab)}</div>
+                {hasStatusFor(tab) && <span id={statusIdFor(tab)} className="sr-only">{statusTextFor(tab)}</span>}
+              </div>
+              <div className="ripple-effect" />
+            </button>;
+          })}
+        </div>
+      )}
       </div>
     </div>
     {hiddenFilter && <div className="registrar-stale-banner" role="status">

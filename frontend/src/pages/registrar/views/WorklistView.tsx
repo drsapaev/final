@@ -10,11 +10,11 @@
  * Pure composition view: all state stays in the panel's hooks; row-action
  * routing is delegated to the panel via onActionClick.
  */
-import { useLayoutEffect, useRef } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import EnhancedAppointmentsTable from '../../../components/tables/EnhancedAppointmentsTable';
 import { Button, Badge } from '../../../components/ui/macos';
 import { AnimatedLoader } from '../../../components/ui';
-import { formatRegistrarDate } from '../../../utils/dateUtils';
+import { formatRegistrarDate, getLocalDateString } from '../../../utils/dateUtils';
 import type { WorklistPaginationInfo } from '../useRegistrarWorklistData';
 // RQ-21.a: scope fact ('queue-empty' vs 'filtered-empty') resolved by the
 // presentation-only SSOT module; the view only picks the empty state.
@@ -29,6 +29,7 @@ import {
 // button selected in navigation/Tabs — both sides share tabButtonIdFor.
 import { doctorTabButtonIdFor, tabButtonIdFor } from '../../../components/navigation/Tabs';
 import { ArrowUpDown, AlertTriangle, FileText, Plus, Search, X } from 'lucide-react';
+import QueueTransferDialog from './QueueTransferDialog';
 
 interface WorklistViewProps {
   // presentation inputs
@@ -38,6 +39,11 @@ interface WorklistViewProps {
   statusFilterLabel: string | null;
   showCalendar: boolean;
   historyDate: string;
+  /** Date of the rows currently displayed; when a refresh fails this may be older than the selection. */
+  loadedDate?: string | null;
+  /** Date requested by the current URL/calendar selection. */
+  selectedDate?: string | null;
+  today?: string;
   /** Full i18n language code (e.g. 'ru-RU' vs 'uz-Latn' decides date format). */
   language: string | undefined;
   legacyLanguage: string;
@@ -50,6 +56,7 @@ interface WorklistViewProps {
   paginationInfo: WorklistPaginationInfo;
   // callbacks
   onActionClick: (action: string, row: Record<string, unknown>, event?: unknown) => void | Promise<void>;
+  onTransferComplete?: () => void | Promise<void>;
   loadMoreAppointments: () => void | Promise<void>;
   /** New-appointment CTA (panel replays the original three-setter sequence). */
   onNewAppointment: () => void;
@@ -86,6 +93,9 @@ const WorklistView = ({
   statusFilterLabel,
   showCalendar,
   historyDate,
+  loadedDate = null,
+  selectedDate = null,
+  today = getLocalDateString(),
   language,
   legacyLanguage,
   isMobile,
@@ -96,6 +106,7 @@ const WorklistView = ({
   dataSource,
   paginationInfo,
   onActionClick,
+  onTransferComplete,
   loadMoreAppointments,
   onNewAppointment,
   onEmptyStateCta,
@@ -107,6 +118,14 @@ const WorklistView = ({
   counter,
   tI18n,
 }: WorklistViewProps) => {
+  const [transferRow, setTransferRow] = useState<Record<string, unknown> | null>(null);
+  const handleTableAction = useCallback((action: string, row: Record<string, unknown>, event?: unknown) => {
+    if (action === 'transfer_queue') {
+      setTransferRow(row);
+      return;
+    }
+    return onActionClick(action, row, event);
+  }, [onActionClick]);
   // RQ-21.b degraded fallback (out-of-panel consumers / tests): without the
   // panel descriptor the unit STILL follows the row kind (patients on the
   // aggregated all-departments view, records on a specific tab) and the
@@ -119,6 +138,11 @@ const WorklistView = ({
     narrowed: false,
     loadedPage: paginationInfo.hasMore,
   };
+  // A stale sample remains tied to its last verified clinic day. Showing the
+  // newly selected day here would label yesterday's retained rows as today.
+  const displayedDate = loadedDate || selectedDate || (showCalendar ? historyDate : today);
+  const isDisplayedToday = displayedDate === today;
+  const dateLocale = language?.startsWith('ru') ? 'ru-RU' : language?.startsWith('en') ? 'en-US' : 'uz-UZ';
   const worklistRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     // Do not carry the right-hand columns of a previous department/day into a new worklist.
@@ -154,11 +178,9 @@ const WorklistView = ({
             {tI18n('registrarPanel.rp_worklist_title', { label: currentWorklistLabel })}
           </h2>
           <p className="registrar-workflow-meta">
-            {showCalendar ?
-            // PR-13: use formatRegistrarDate to avoid browser-local timezone issues
-            // historyDate is YYYY-MM-DD (Tashkent), parse as Tashkent midnight
-            formatRegistrarDate(`${historyDate}T00:00:00+05:00`, language?.startsWith('ru') ? 'ru-RU' : 'uz-UZ') :
-            tI18n('registrarPanel.today')} · {formatRegistrarWorklistCounter(tI18n, effectiveCounter)}
+            {isDisplayedToday ? tI18n('registrarPanel.today') :
+            // Date-only values are clinic calendar days (Tashkent), not browser-local dates.
+            formatRegistrarDate(`${displayedDate}T00:00:00+05:00`, dateLocale)} · {formatRegistrarWorklistCounter(tI18n, effectiveCounter)}
           </p>
         </div>
 
@@ -298,13 +320,27 @@ const WorklistView = ({
       outerBorder={false}
       services={services}
       preferCanonicalQueueNumber
+      compactRegistrarWorklist
       showCheckboxes={false} // UX Audit R-4.7: bulk-action UI удалён (QW-01 fix),
                             // поэтому чекбоксы отключены — они были dead UI
                             // (видны, но ничего не делают). Nielsen #2 + #4.
       onRowClick={(row: unknown) => { void onActionClick('view', row as Record<string, unknown>); }}
-      onActionClick={onActionClick} />
+      onActionClick={handleTableAction} />
 
     }
+
+    {transferRow && (
+      <QueueTransferDialog
+        isOpen
+        row={transferRow}
+        onClose={() => setTransferRow(null)}
+        onTransferred={() => {
+          setTransferRow(null);
+          void onTransferComplete?.();
+        }}
+        tI18n={tI18n}
+      />
+    )}
 
       {/* Кнопка загрузки дополнительных записей */}
       {paginationInfo.hasMore &&

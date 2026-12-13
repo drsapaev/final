@@ -35,7 +35,12 @@ from app.api.v1.endpoints.websocket_auth import (
 from app.api.v1.endpoints.ws_token import extract_ws_token
 from app.core.config import settings
 from app.core.rate_limiter import limiter
-from app.core.roles import DOCTOR_ROLE_SPELLINGS, Roles, normalize_role_value
+from app.core.roles import (
+    DOCTOR_FAMILY_GATE_ROLES,
+    DOCTOR_ROLE_SPELLINGS,
+    Roles,
+    normalize_role_value,
+)
 from app.crud import display_config as crud_display
 from app.models.user import User
 from app.repositories.display_websocket_api_repository import (
@@ -435,7 +440,9 @@ async def websocket_display_board(
 async def call_patient_to_board(
     request: CallPatientRequest,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_roles("Admin", "Doctor", "Registrar")),
+    current_user: User = Depends(
+        require_roles("Admin", "Registrar", *DOCTOR_FAMILY_GATE_ROLES)
+    ),
 ):
     """
     Вызов пациента с трансляцией на табло
@@ -765,7 +772,9 @@ async def quick_call_next_patient(
     specialty: str,
     board_id: str | None = None,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_roles("Admin", "Doctor", "Registrar")),
+    current_user: User = Depends(
+        require_roles("Admin", "Registrar", *DOCTOR_FAMILY_GATE_ROLES)
+    ),
 ):
     """
     Быстрый вызов следующего пациента

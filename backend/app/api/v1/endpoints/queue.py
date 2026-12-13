@@ -24,6 +24,10 @@ from app.db.session import get_db
 from app.models.clinic import Doctor
 from app.models.user import User
 from app.services.queue_api_service import QueueApiService
+from app.services.queue_call_authorization import (
+    QueueCallAuthorizationError,
+    authorize_queue_call,
+)
 from app.services.queue_service import (
     QueueConflictError,
     QueueNotFoundError,
@@ -64,20 +68,19 @@ def _ensure_doctor_can_call_legacy_entry(
     entry,
     current_user: User,
 ) -> None:
-    if _role_name(current_user) != "Doctor":
-        return
-
-    doctor = (
-        db.query(Doctor)
-        .filter(Doctor.user_id == current_user.id, Doctor.active.is_(True))
-        .first()
-    )
-    if not doctor:
-        raise HTTPException(status_code=403, detail="Access denied")
-
     queue = getattr(entry, "queue", None)
-    if not queue or getattr(queue, "specialist_id", None) != doctor.id:
-        raise HTTPException(status_code=403, detail="Access denied")
+    try:
+        authorize_queue_call(
+            db,
+            actor=current_user,
+            queue=queue,
+            # The route's existing can_read_queue check is its resource ACL.
+            # Preserve that access on pure resource queues while applying the
+            # exact-owner rule to every physician-owned queue.
+            resource_allowed_roles=(_role_name(current_user),),
+        )
+    except QueueCallAuthorizationError as exc:
+        raise HTTPException(status_code=403, detail="Access denied") from exc
 
 
 # Pydantic схемы

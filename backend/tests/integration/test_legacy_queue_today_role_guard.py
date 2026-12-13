@@ -130,7 +130,7 @@ def test_patient_cannot_read_legacy_today_queue(
     assert response.status_code == 403
 
 
-def test_registrar_can_call_legacy_queue_entry(
+def test_registrar_cannot_call_legacy_physician_queue_entry(
     client: TestClient,
     db_session: Session,
     registrar_token: str,
@@ -148,10 +148,36 @@ def test_registrar_can_call_legacy_queue_entry(
         headers=_auth_headers(registrar_token),
     )
 
-    assert response.status_code == 200, response.text
+    assert response.status_code == 403, response.text
     db_session.refresh(entry)
-    assert entry.status == "called"
-    assert entry.called_at is not None
+    assert entry.status == "waiting"
+    assert entry.called_at is None
+    assert entry.called_by_user_id is None
+
+
+def test_admin_cannot_call_legacy_physician_queue_entry(
+    client: TestClient,
+    db_session: Session,
+    admin_auth_headers: dict[str, str],
+    test_doctor: Doctor,
+    test_patient: Patient,
+) -> None:
+    entry = _seed_legacy_call_entry(
+        db_session,
+        doctor=test_doctor,
+        patient=test_patient,
+    )
+
+    response = client.post(
+        f"/api/v1/queue/legacy/call/{entry.id}",
+        headers=admin_auth_headers,
+    )
+
+    assert response.status_code == 403, response.text
+    db_session.refresh(entry)
+    assert entry.status == "waiting"
+    assert entry.called_at is None
+    assert entry.called_by_user_id is None
 
 
 def test_doctor_can_call_own_legacy_queue_entry_by_linked_doctor_id(

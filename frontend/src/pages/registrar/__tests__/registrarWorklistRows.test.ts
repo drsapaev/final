@@ -233,6 +233,23 @@ describe('computeRegistrarWorklistRows (PR-UI-13-2)', () => {
     }]);
   });
 
+  it('keeps rows without an issued ticket unnumbered', () => {
+    const rows = computeRegistrarWorklistRows({
+      appointments: asAppointments([
+        appt({ id: 'no-ticket', queue_tag: 'cardiology', queue_time: '2026-08-29T08:00:00+05:00', number: 0, status: 'scheduled' }),
+      ]),
+      activeTab: 'cardio',
+      statusFilter: null,
+      searchQuery: '',
+      queueProfiles: profiles,
+      services: {},
+      fallbackPatientLabel: FALLBACK,
+    });
+
+    expect(rows[0].queue_number).toBeNull();
+    expect(rows[0].queue_numbers).toEqual([expect.objectContaining({ number: null })]);
+  });
+
   it('status filter excludes non-matching statuses on the tab path', () => {
     const rows = computeRegistrarWorklistRows({
       appointments: asAppointments([

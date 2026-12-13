@@ -70,7 +70,7 @@ export const SIDEBAR_PRESETS = {
       { id: 'registrar-home', labelKey: 'nav.overview', icon: BarChart3, to: '/registrar/welcome' },
       { id: 'registrar-queue', labelKey: 'nav.queue', icon: Users, to: '/registrar/queue' },
       { id: 'registrar-booking-requests', labelKey: 'nav.public_booking_requests', icon: CalendarClock, to: '/registrar/booking-requests' },
-      { id: 'clinical-appointments', labelKey: 'nav.appointments', icon: Calendar, to: '/clinical/appointments' },
+      { id: 'clinical-appointments', labelKey: 'nav.registrar_worklist', icon: Calendar, to: '/clinical/appointments' },
       { id: 'clinical-search', labelKey: 'nav.patients', icon: Users, to: '/clinical/search' },
     ],
   },

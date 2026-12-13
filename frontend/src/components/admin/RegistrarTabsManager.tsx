@@ -7,6 +7,7 @@ import {
   saveRegistrarTabs,
   type AdminRegistrarTabsResponse,
   type RegistrarTabInput,
+  type RegistrarTabsLayout,
   type ResolvedRegistrarTab,
 } from '../../api/registrarTabs';
 import { Button, Checkbox, Input, Select, Skeleton } from '../ui/macos';
@@ -23,6 +24,7 @@ interface DraftSnapshot {
   ownerId: string | null;
   baseConfig: AdminRegistrarTabsResponse;
   draft: DraftTab[];
+  layout: RegistrarTabsLayout;
 }
 
 // One owner-scoped draft per SPA lifetime. Staff labels never enter browser
@@ -46,14 +48,16 @@ export interface RegistrarTabsManagerHandle {
 const toDraft = (tab: ResolvedRegistrarTab): DraftTab => ({
   target_kind: tab.target_kind,
   target_id: tab.target_id,
+  parent_profile_id: tab.parent_profile_id ?? null,
   title: tab.custom_title,
   visible: tab.visible,
   target: tab,
 });
 
-const toInput = ({ target_kind, target_id, title, visible }: DraftTab): RegistrarTabInput => ({
+const toInput = ({ target_kind, target_id, parent_profile_id, title, visible }: DraftTab): RegistrarTabInput => ({
   target_kind,
   target_id,
+  ...(target_kind === 'doctor' ? { parent_profile_id: parent_profile_id ?? null } : {}),
   title: title?.trim() || null,
   visible,
 });
@@ -73,6 +77,7 @@ const RegistrarTabsManager = React.forwardRef<RegistrarTabsManagerHandle, Regist
   const ownerId = useSyncExternalStore(subscribeOwner, draftOwnerId, () => null);
   const [config, setConfig] = useState<AdminRegistrarTabsResponse | null>(null);
   const [draft, setDraft] = useState<DraftTab[]>([]);
+  const [layout, setLayout] = useState<RegistrarTabsLayout>('one_level');
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -110,11 +115,13 @@ const RegistrarTabsManager = React.forwardRef<RegistrarTabsManagerHandle, Regist
           ...row,
           target: targets.get(registrarTabIdentity(row)) || { ...row.target, available: false },
         })));
+        setLayout(restore.layout);
         if (response.version !== restore.baseConfig.version) setSaveError('conflict');
         else if (intent !== 'profile-update') setSaveError(null);
       } else {
         setConfig(response);
         setDraft(response.tabs.map(toDraft));
+        setLayout(response.layout ?? 'one_level');
         if (intent !== 'profile-update') setSaveError(null);
       }
       setSelectedTarget('');
@@ -148,10 +155,11 @@ const RegistrarTabsManager = React.forwardRef<RegistrarTabsManagerHandle, Regist
   const currentConfig = loadedOwner.current === ownerId ? config : null;
   const inputs = draft.map(toInput);
   const dirty = currentConfig !== null
-    && JSON.stringify(inputs) !== JSON.stringify(currentConfig.tabs.map(toDraft).map(toInput));
+    && (layout !== (currentConfig.layout ?? 'one_level')
+      || JSON.stringify(inputs) !== JSON.stringify(currentConfig.tabs.map(toDraft).map(toInput)));
   const snapshotDraft = useCallback((): DraftSnapshot | undefined => (
-    dirty && currentConfig ? { ownerId, baseConfig: currentConfig, draft } : undefined
-  ), [currentConfig, dirty, draft, ownerId]);
+    dirty && currentConfig ? { ownerId, baseConfig: currentConfig, draft, layout } : undefined
+  ), [currentConfig, dirty, draft, layout, ownerId]);
 
   useEffect(() => {
     const requestProfileRefresh = () => setProfileRefreshPending(true);
@@ -169,12 +177,13 @@ const RegistrarTabsManager = React.forwardRef<RegistrarTabsManagerHandle, Regist
   useEffect(() => {
     if (!ownerId) { cachedDraft = null; return; }
     if (!currentConfig || loading) return;
-    if (dirty) cachedDraft = { ownerId, baseConfig: currentConfig, draft };
+    if (dirty) cachedDraft = { ownerId, baseConfig: currentConfig, draft, layout };
     else if (cachedDraft?.ownerId === ownerId) cachedDraft = null;
-  }, [currentConfig, dirty, draft, loading, ownerId]);
+  }, [currentConfig, dirty, draft, layout, loading, ownerId]);
   const discardDraft = useCallback(() => {
     if (cachedDraft?.ownerId === ownerId) cachedDraft = null;
     if (currentConfig) setDraft(currentConfig.tabs.map(toDraft));
+    if (currentConfig) setLayout(currentConfig.layout ?? 'one_level');
     setSaveError(null);
     setSaved(false);
   }, [currentConfig, ownerId]);
@@ -185,9 +194,15 @@ const RegistrarTabsManager = React.forwardRef<RegistrarTabsManagerHandle, Regist
   useEffect(() => () => { onDirtyChange?.(false); onSavingChange?.(false); }, [onDirtyChange, onSavingChange]);
   const usedTargets = new Set(draft.map(registrarTabIdentity));
   const availableOptions = currentConfig?.options.filter((target) => target.available && !usedTargets.has(registrarTabIdentity(target))) || [];
+  const profileOptions = draft.filter((row) => row.target_kind === 'profile');
 
   const updateDraft = (next: DraftTab[]) => {
-    setDraft(next);
+    const profileIds = new Set(next.filter((row) => row.target_kind === 'profile').map((row) => row.target_id));
+    setDraft(next.map((row) => row.target_kind === 'doctor'
+      && row.parent_profile_id != null
+      && !profileIds.has(row.parent_profile_id)
+      ? { ...row, parent_profile_id: null }
+      : row));
     setSaved(false);
   };
 
@@ -216,6 +231,7 @@ const RegistrarTabsManager = React.forwardRef<RegistrarTabsManagerHandle, Regist
     try {
       const response = await saveRegistrarTabs({
         expected_version: currentConfig.version,
+        layout,
         tabs: draft.map(toInput),
         reason: 'configure_registrar_tabs',
       });
@@ -223,6 +239,7 @@ const RegistrarTabsManager = React.forwardRef<RegistrarTabsManagerHandle, Regist
       if (cachedDraft?.ownerId === ownerId) cachedDraft = null;
       setConfig(response);
       setDraft(response.tabs.map(toDraft));
+      setLayout(response.layout ?? 'one_level');
       setLoadError(false);
       setSaved(true);
       window.dispatchEvent(new CustomEvent('registrar-tabs:updated'));
@@ -264,6 +281,18 @@ const RegistrarTabsManager = React.forwardRef<RegistrarTabsManagerHandle, Regist
       {saved && <p role="status">{t('registrarPanel.rt_saved')}</p>}
       {currentConfig && <>
         <p>{t(currentConfig.mode === 'legacy' ? 'registrarPanel.rt_legacy_notice' : 'registrarPanel.rt_configured_notice')}</p>
+        <div className="admin-qp-toolbar registrar-tabs-layout-control">
+          <label htmlFor="registrar-tabs-layout">{t('registrarPanel.rt_layout')}</label>
+          <Select
+            value={layout}
+            aria-label={t('registrarPanel.rt_layout')}
+            options={[
+              { value: 'one_level', label: t('registrarPanel.rt_layout_one_level') },
+              { value: 'two_level', label: t('registrarPanel.rt_layout_two_level') },
+            ]}
+            disabled={saving || loading}
+            onValueChange={(value) => { setLayout(String(value) as RegistrarTabsLayout); setSaved(false); }} />
+        </div>
         {draft.length === 0 ? <p>{t('registrarPanel.rt_empty')}</p> : <div className="admin-overflow-x-auto">
           <table className="admin-qp-table" aria-label={t('registrarPanel.rt_title')}>
             <thead><tr>
@@ -286,6 +315,25 @@ const RegistrarTabsManager = React.forwardRef<RegistrarTabsManagerHandle, Regist
                 <td className="admin-qp-td">
                   {controlName}
                   {!row.target.available && <p>{t('registrarPanel.rt_unavailable')}</p>}
+                  {layout === 'two_level' && row.target_kind === 'doctor' && (
+                    <label className="registrar-tab-parent-control">
+                      <span>{t('registrarPanel.rt_parent_profile_label', { name: controlName })}</span>
+                      <Select
+                        value={row.parent_profile_id == null ? 'none' : String(row.parent_profile_id)}
+                        aria-label={t('registrarPanel.rt_parent_profile_label', { name: controlName })}
+                        options={[
+                          { value: 'none', label: t('registrarPanel.rt_no_parent') },
+                          ...profileOptions.map((profile) => ({
+                            value: String(profile.target_id),
+                            label: labelFor(profile.target),
+                          })),
+                        ]}
+                        disabled={saving || loading || profileOptions.length === 0}
+                        onValueChange={(value) => updateDraft(draft.map((item, itemIndex) => itemIndex === index
+                          ? { ...item, parent_profile_id: String(value) === 'none' ? null : Number(value) }
+                          : item))} />
+                    </label>
+                  )}
                 </td>
                 <td className="admin-qp-td">
                   <Checkbox checked={row.visible} disabled={saving || loading}

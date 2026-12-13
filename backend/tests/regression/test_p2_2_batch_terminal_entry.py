@@ -134,7 +134,7 @@ def clean_db(db_engine):
 
 
 def _setup_patient_and_queue(session):
-    """Create patient + doctor + daily_queue. Returns (patient_id, daily_queue_id, doctor_user_id)."""
+    """Create patient + doctor + queue, returning their persisted IDs."""
     unique = uuid.uuid4().hex[:8]
     doctor_user = User(
         username=f"doctor_{unique}",
@@ -169,7 +169,7 @@ def _setup_patient_and_queue(session):
 
     daily_queue = DailyQueue(
         day=date.today(),
-        specialist_id=doctor_user.id,
+        specialist_id=doctor.id,
         queue_tag=f"reg_cardio_{unique}",
         active=True,
     )
@@ -177,7 +177,7 @@ def _setup_patient_and_queue(session):
     session.flush()
     session.commit()
     # Return IDs (not ORM objects) to avoid DetachedInstanceError after close.
-    return patient.id, daily_queue.id, doctor_user.id
+    return patient.id, daily_queue.id, doctor.id, doctor_user.id
 
 
 # ─── Regression Tests ──────────────────────────────────────────────────
@@ -198,7 +198,7 @@ class TestP22BatchTerminalEntry:
         returns EntryResult(status='error', error_code='entry_already_terminal').
         """
         setup = session_factory()
-        patient_id, daily_queue_id, _ = _setup_patient_and_queue(setup)
+        patient_id, daily_queue_id, _, doctor_user_id = _setup_patient_and_queue(setup)
         setup.close()
 
         # Create a CANCELLED queue entry
@@ -231,7 +231,12 @@ class TestP22BatchTerminalEntry:
                 )
             ]
         )
-        result = service.batch_update(patient_id, date.today(), request)
+        result = service.batch_update(
+            patient_id,
+            date.today(),
+            request,
+            actor_user_id=doctor_user_id,
+        )
         repro.close()
 
         # ─── THE REGRESSION ASSERTIONS ─────────────────────────────
@@ -260,6 +265,63 @@ class TestP22BatchTerminalEntry:
         )
         verify.close()
 
+    @pytest.mark.parametrize("role", ["Admin", "Registrar"])
+    def test_batch_called_rejects_staff_on_physician_queue_without_persisting(
+        self, session_factory, clean_db, role
+    ):
+        setup = session_factory()
+        patient_id, daily_queue_id, _, _ = _setup_patient_and_queue(setup)
+        entry = OnlineQueueEntry(
+            queue_id=daily_queue_id,
+            number=1,
+            patient_id=patient_id,
+            patient_name="Reg Patient",
+            phone="+998900000000",
+            source="desk",
+            status="waiting",
+        )
+        staff = User(
+            username=f"{role.lower()}_{uuid.uuid4().hex[:8]}",
+            full_name=f"{role} Staff",
+            email=f"{role.lower()}_{uuid.uuid4().hex[:8]}@test.local",
+            hashed_password="x",
+            role=role,
+            is_active=True,
+            is_superuser=(role == "Admin"),
+        )
+        setup.add_all([entry, staff])
+        setup.commit()
+        setup.refresh(entry)
+        entry_id, staff_id = entry.id, staff.id
+        setup.close()
+
+        repro = session_factory()
+        result = BatchPatientService(repro).batch_update(
+            patient_id,
+            date.today(),
+            BatchUpdateRequest(
+                entries=[
+                    EntryAction(
+                        id=entry_id,
+                        entry_type="online_queue",
+                        action="update",
+                        status="called",
+                    )
+                ]
+            ),
+            actor_user_id=staff_id,
+        )
+        repro.close()
+
+        assert result.success is False
+        assert result.error_code == "queue_call_forbidden"
+        verify = session_factory()
+        persisted = verify.query(OnlineQueueEntry).filter_by(id=entry_id).one()
+        assert persisted.status == "waiting"
+        assert persisted.called_at is None
+        assert persisted.called_by_user_id is None
+        verify.close()
+
     def test_cancel_on_cancelled_queue_entry_is_rejected(
         self, session_factory, clean_db
     ):
@@ -272,7 +334,7 @@ class TestP22BatchTerminalEntry:
         After fix: returns EntryResult(status='error', error_code='entry_already_terminal').
         """
         setup = session_factory()
-        patient_id, daily_queue_id, _ = _setup_patient_and_queue(setup)
+        patient_id, daily_queue_id, _, _ = _setup_patient_and_queue(setup)
         setup.close()
 
         setup2 = session_factory()
@@ -328,7 +390,7 @@ class TestP22BatchTerminalEntry:
         'served' is terminal (canonical status meaning the patient was served).
         """
         setup = session_factory()
-        patient_id, daily_queue_id, _ = _setup_patient_and_queue(setup)
+        patient_id, daily_queue_id, _, _ = _setup_patient_and_queue(setup)
         setup.close()
 
         setup2 = session_factory()
@@ -385,7 +447,7 @@ class TestP22BatchTerminalEntry:
         legitimate updates on active entries.
         """
         setup = session_factory()
-        patient_id, daily_queue_id, _ = _setup_patient_and_queue(setup)
+        patient_id, daily_queue_id, _, doctor_user_id = _setup_patient_and_queue(setup)
         setup.close()
 
         setup2 = session_factory()
@@ -416,7 +478,12 @@ class TestP22BatchTerminalEntry:
                 )
             ]
         )
-        result = service.batch_update(patient_id, date.today(), request)
+        result = service.batch_update(
+            patient_id,
+            date.today(),
+            request,
+            actor_user_id=doctor_user_id,
+        )
         repro.close()
 
         assert result.success is True, (
@@ -439,7 +506,7 @@ class TestP22BatchTerminalEntry:
     ):
         """NON-REGRESSION: cancel on an ACTIVE queue entry must still work."""
         setup = session_factory()
-        patient_id, daily_queue_id, _ = _setup_patient_and_queue(setup)
+        patient_id, daily_queue_id, _, _ = _setup_patient_and_queue(setup)
         setup.close()
 
         setup2 = session_factory()
@@ -494,7 +561,7 @@ class TestP22BatchTerminalEntry:
         protected by the state machine — no P2-2 fix was needed there.
         """
         setup = session_factory()
-        patient_id, _, doctor_user_id = _setup_patient_and_queue(setup)
+        patient_id, _, doctor_user_id, _ = _setup_patient_and_queue(setup)
 
         # Create a closed visit
         setup2 = session_factory()

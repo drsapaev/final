@@ -9,13 +9,16 @@ const ROOT = path.resolve(process.cwd(), 'src');
 const read = (filePath: string) => normalizeSource(fs.readFileSync(path.join(ROOT, filePath), 'utf8'));
 
 describe('Queue manager command contract', () => {
-  it('keeps registrar queue call-next as a backend-owned command, not a row command', () => {
+  it('hides physician call-next in registrar mode and keeps it out of queue rows', () => {
     const tableSource = read('components/queue/QueueTable.tsx');
     const managerSource = read('components/queue/ModernQueueManager.tsx');
 
     expect(managerSource).toContain('callNextPatientInQueue');
     expect(managerSource).toContain('onClick={callPatient}');
     expect(managerSource).toContain('title="Backend call-next command"');
+    expect(managerSource).toContain('{!isRegistrarMode && <Button');
+    expect(managerSource).toContain('if (isRegistrarMode) return;');
+    expect(managerSource).toContain('{isRegistrarMode && queueData?.is_open && (');
     expect(managerSource).not.toContain('onCallPatient={callPatient}');
 
     expect(tableSource).not.toContain('Button');

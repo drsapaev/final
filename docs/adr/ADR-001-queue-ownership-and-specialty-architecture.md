@@ -41,9 +41,9 @@ specialty lists prevented adding new specialties without code changes.
   `(day, specialist_id, active=True)` FIRST. `queue_tag` is stored for
   routing/display but does NOT override per-doctor ownership.
 - Each doctor has their own independent queue number sequence.
-- Any doctor of the **same specialty** can call/start/cancel patients
-  from any same-specialty queue (not just the owner).
-- Admin can always operate any queue.
+- Historical PR-26 policy allowed same-specialty doctors and Admin to call
+  physician queues. That call permission is superseded by the current policy
+  in the 2026-12-13 addendum below.
 
 **Rationale:** Patients choose a specific doctor (e.g., "I want Dr. Ivanov"),
 not just a specialty. Each doctor needs their own queue to manage their
@@ -94,7 +94,8 @@ added entirely through the admin UI:
 - Wizard service filter (dynamic via `queueProfiles`, PR-25)
 - Doctor filter in wizard (by `service.department_key`, PR-23)
 - Queue visibility (specialty fallback in `_resolve_queue_allowed_tags`)
-- Same-specialty collaboration (any neurologist can call patients)
+- Queue calls use the exact active doctor owner, even when several doctors
+  share a specialty
 
 After explicit publication, the QR page displays the specialty name, icon and
 color from `QueueProfile`. This visibility step is an Admin action, not an
@@ -138,8 +139,9 @@ They must derive specialty information from `QueueProfile` or `Doctor.specialty`
   ultrasound, etc. can be added via admin UI.
 - **Clear ownership model:** `DailyQueue.specialist_id` is the single source
   of truth for queue ownership.
-- **Same-specialty collaboration:** any cardiologist can call patients from
-  any cardiology queue (not just their own).
+- **Queue ownership:** a doctor can call only the queue whose exact active
+  `Doctor` row is tied to their authenticated user. Matching specialty does
+  not transfer call rights.
 - **Extensible routing:** unknown specialties fall through to generic
   `DoctorPanel`; dedicated panels can be added incrementally.
 
@@ -191,8 +193,8 @@ debt this design retires).
 `DailyQueue` gains a second nullable ownership axis, `queue_resource_id`
 (FK → `queue_resources`), where `queue_resources` is a **reference registry,
 not an account**: no User, no role, no login. The terminal state is an XOR —
-**exactly one owner** per queue: a doctor (`specialist_id`, ADR-001 semantics
-unchanged, including same-specialty collaboration) or a resource
+**exactly one owner** per queue: a doctor (`specialist_id`, with current call
+permissions defined by the 2026-12-13 addendum) or a resource
 (`queue_resource_id`).
 
 The rollout is staged, one PR per stage:
@@ -447,9 +449,34 @@ writes a resource-owned row; stage D enforces the XOR at the DB level.
 
 ---
 
+## Addendum (2026-12-13): Exact Queue Call Ownership
+
+The historical PR-26 and QD-2 text above described broader call permissions.
+This addendum supersedes those permissions for physician-owned queues.
+
+- A physician queue call requires an active `Doctor` row linked to the
+  authenticated user and an exact match with `DailyQueue.specialist_id`.
+  A matching specialty, a shared department, or an Admin/Registrar role does
+  not grant call access.
+- Admin and Registrar cannot call physician-owned queues through HTTP,
+  GraphQL, display WebSocket, batch `status="called"`, QR/legacy routes, or
+  Telegram `/call`.
+- A doctor may call their own queue buckets, including multiple tagged
+  queues. Selecting another doctor as a replacement requires an explicit
+  transfer of queue entries before that doctor can call them.
+- Admin access to a pure resource-owned queue remains limited to routes that
+  already permit Admin calls. Resource queue authorization does not grant
+  access to physician-owned queues.
+- Nurse call flows remain governed by their existing nurse queue ownership
+  policy. This decision does not change those endpoints or services.
+- Registrar and Admin retain reception open/close actions. Those actions do
+  not grant call-next permission on physician queues.
+- Authorization runs before a queue entry changes state or a call event is
+  emitted. A denied call leaves the queue entry unchanged.
+
 ## References
 
-- PR-26: `get_or_create_daily_queue` per-doctor fix + same-specialty 403 removal
+- PR-26: `get_or_create_daily_queue` per-doctor fix + historical same-specialty 403 removal
 - PR-27: `/auth/me` returns specialty; `getRoleHomeRoute` uses specialty
 - PR-28: Dynamic specialty mapping from QueueProfile; removed hardcoded lists
 - PR-25: Dynamic wizard department filter from queue profiles

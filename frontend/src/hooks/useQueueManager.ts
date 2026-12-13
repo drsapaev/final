@@ -44,6 +44,8 @@ export type {
 export interface UseQueueManagerReturn {
   loading: boolean;
   specialists: QueueSpecialist[];
+  specialistsLoading: boolean;
+  specialistsError: string | null;
   queueData: QueueData | null;
   statistics: QueueStats | null;
   qrData: QrData | null;
@@ -83,6 +85,7 @@ const pickQueueForDoctor = (
   }
 
   const doctorId = Number(specialistId);
+  if (!Number.isFinite(doctorId) || doctorId <= 0) return null;
 
   // ✅ ОТЛАДКА: Логируем входные данные (только в dev — logger.debug
   // is gated by isDevelopment check in utils/logger.js)
@@ -97,45 +100,101 @@ const pickQueueForDoctor = (
     }))
   });
 
-  // ✅ ИСПРАВЛЕНО: Проверяем только по specialist_id (точное совпадение)
-  // Это гарантирует, что для врача с ID=1,2,3 будет найдена именно его очередь
-  const foundQueue = payload.queues.find((queue) => {
-    // Приоритет 1: Точное совпадение по specialist_id
+  const getDoctorQueueForSelection = (queue: QueueData): QueueData | null => {
+    // A queue with a resource owner is handled by the routing fallback below;
+    // it must never be mistaken for a physician-owned queue.
+    if (queue.queue_resource_id !== undefined && queue.queue_resource_id !== null) {
+      return null;
+    }
+
+    const entries = Array.isArray(queue.entries) ? queue.entries : [];
+    const hasEntryOwnerMetadata = entries.some((entry) =>
+      (entry.queue_owner_kind !== undefined && entry.queue_owner_kind !== null)
+      || (entry.queue_owner_id !== undefined && entry.queue_owner_id !== null)
+    );
+
+    if (hasEntryOwnerMetadata) {
+      // A specialty-level bucket may contain entries from several doctors.
+      // Entry ownership is authoritative over the bucket's legacy
+      // specialist_id, which may describe only the first doctor in the group.
+      const ownedEntries = entries.filter((entry) =>
+        String(entry.queue_owner_kind ?? '').trim().toLowerCase() === 'doctor'
+        && Number(entry.queue_owner_id) === doctorId
+      );
+      if (ownedEntries.length === 0) return null;
+
+      const dailyQueueIds = Array.from(new Set(
+        ownedEntries
+          .map((entry) => entry.daily_queue_id)
+          .filter((id): id is string | number => id !== undefined && id !== null && id !== '')
+          .map((id) => String(id))
+      ));
+      const dailyQueueId = dailyQueueIds.length === 1
+        ? ownedEntries.find((entry) => String(entry.daily_queue_id) === dailyQueueIds[0])?.daily_queue_id ?? null
+        : null;
+
+      const scopedStats = buildStatsForDoctorEntries(ownedEntries);
+      logger.debug('[useQueueManager] Найдена очередь с точными владельцами записей:', {
+        doctorId,
+        specialty: queue.specialty,
+        entryCount: ownedEntries.length,
+        dailyQueueId,
+      });
+
+      return {
+        ...queue,
+        specialist_id: doctorId,
+        daily_queue_id: dailyQueueId,
+        entries: ownedEntries,
+        stats: scopedStats,
+          statistics: scopedStats,
+      };
+    }
+
+    // Older responses without per-entry ownership retain their exact
+    // specialist match. A response with owner metadata never falls back to
+    // this bucket-level field, so another same-specialty doctor's records
+    // cannot leak into the selected doctor's view.
     if (queue.specialist_id !== undefined && queue.specialist_id !== null) {
       const queueSpecialistId = Number(queue.specialist_id);
-      if (queueSpecialistId === doctorId || (doctor?.id && queueSpecialistId === Number(doctor.id))) {
-        logger.debug('[useQueueManager] ✅ Найдена очередь по specialist_id:', {
+      if (queueSpecialistId === doctorId) {
+        logger.debug('[useQueueManager] Найдена очередь по specialist_id:', {
           queueSpecialistId,
           doctorId,
-          doctorIdFromDoctor: doctor?.id,
           specialty: queue.specialty
         });
-        return true;
+        return queue;
       }
     }
-    // QD-2C (Codex round-17 P1): ресурсная ось — чистая очередь реестра
-    // (specialist_id null, queue_resource_id задан) маршрутизируется
-    // через routing_specialists: легаси-специалисты, чья специальность
-    // ведёт в тег реестра. Без этой оси выбор легаси lab/ЭКГ специалиста
-    // подменял живую ресурсную очередь пустой и скрывал ожидающих
-    // пациентов; владение остаётся на оси ресурса (specialist_id null).
+
+    return null;
+  };
+
+  // Prefer the doctor's own queue if the response also exposes a resource
+  // queue routed to that doctor's legacy specialty.
+  const doctorQueue = payload.queues
+    .map(getDoctorQueueForSelection)
+    .find((queue): queue is QueueData => queue !== null) ?? null;
+  const resourceQueue = doctorQueue ? null : payload.queues.find((queue) => {
     const routing = queue.routing_specialists;
-    if (Array.isArray(routing) && routing.length > 0) {
-      const matched = routing.some(
-        (rid) => Number(rid) === doctorId || (doctor?.id && Number(rid) === Number(doctor.id))
-      );
-      if (matched) {
-        logger.debug('[useQueueManager] ✅ Найдена очередь по routing_specialists (ресурсная ось):', {
-          doctorId,
-          doctorIdFromDoctor: doctor?.id,
-          queueResourceId: queue.queue_resource_id,
-          specialty: queue.specialty
-        });
-        return true;
-      }
-    }
-    return false;
-  });
+    const hasOwnerMetadata = Array.isArray(queue.entries) && queue.entries.some((entry) =>
+      (entry.queue_owner_kind !== undefined && entry.queue_owner_kind !== null)
+      || (entry.queue_owner_id !== undefined && entry.queue_owner_id !== null)
+    );
+    const matchesRouting = Array.isArray(routing) && routing.some((id) => Number(id) === doctorId);
+    const isResourceQueue = queue.queue_resource_id !== undefined && queue.queue_resource_id !== null;
+    const hasNoPhysicianOwner = queue.specialist_id === undefined || queue.specialist_id === null;
+    return matchesRouting && (isResourceQueue || (!hasOwnerMetadata && hasNoPhysicianOwner));
+  }) ?? null;
+  const foundQueue = doctorQueue ?? resourceQueue;
+
+  if (resourceQueue) {
+    logger.debug('[useQueueManager] Найдена ресурсная очередь:', {
+      doctorId,
+      queueResourceId: resourceQueue.queue_resource_id,
+      specialty: resourceQueue.specialty
+    });
+  }
 
   if (!foundQueue) {
     logger.warn('[useQueueManager] ❌ Очередь не найдена для врача:', {
@@ -158,8 +217,26 @@ const buildStatsFromEntries = (entries: QueueEntry[] = []): QueueStats => ({
   completed: entries.filter((entry) => entry.status === 'completed').length,
 });
 
+const buildStatsForDoctorEntries = (entries: QueueEntry[] = []): QueueStats => {
+  const count = (status: QueueEntry['status']) => entries.filter((entry) => entry.status === status).length;
+  const completed = count('completed') + count('served');
+  return {
+    total_entries: entries.length,
+    waiting: count('waiting'),
+    called: count('called'),
+    in_service: count('in_service'),
+    in_cabinet: count('in_cabinet'),
+    completed,
+    served: count('served'),
+    skipped: count('skipped'),
+    cancelled: count('cancelled'),
+  };
+};
+
 export const useQueueManager = (): UseQueueManagerReturn => {
   const [loading, setLoading] = useState<boolean>(false);
+  const [specialistsLoading, setSpecialistsLoading] = useState<boolean>(true);
+  const [specialistsError, setSpecialistsError] = useState<string | null>(null);
   // REG-FE-035: монотонная эпоха снапшот-запросов (см. loadQueueSnapshot).
   const snapshotEpochRef = useRef(0);
   const [specialists, setSpecialists] = useState<QueueSpecialist[]>([]);
@@ -169,14 +246,20 @@ export const useQueueManager = (): UseQueueManagerReturn => {
 
   const loadSpecialists = useCallback(async () => {
     setLoading(true);
+    setSpecialistsLoading(true);
+    setSpecialistsError(null);
     try {
       const data = (await fetchAvailableSpecialists()) as QueueSpecialist[];
       setSpecialists(data);
       return data;
     } catch (err: unknown) {
-      throw toError(err, 'Не удалось загрузить список доступных специалистов');
+      const failure = toError(err, 'Не удалось загрузить список доступных специалистов');
+      setSpecialists([]);
+      setSpecialistsError(failure.message);
+      throw failure;
     } finally {
       setLoading(false);
+      setSpecialistsLoading(false);
     }
   }, []);
 
@@ -414,6 +497,8 @@ export const useQueueManager = (): UseQueueManagerReturn => {
   return {
     loading,
     specialists,
+    specialistsLoading,
+    specialistsError,
     queueData,
     statistics,
     qrData,

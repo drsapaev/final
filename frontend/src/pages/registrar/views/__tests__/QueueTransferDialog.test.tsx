@@ -1,0 +1,81 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import type { ReactNode } from 'react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import QueueTransferDialog from '../QueueTransferDialog';
+import { fetchQueueEntryTransferTargets, transferQueueEntry } from '../../../../api/queue';
+
+vi.mock('../../../../api/queue', () => ({
+  fetchQueueEntryTransferTargets: vi.fn(),
+  transferQueueEntry: vi.fn(),
+}));
+vi.mock('../../../../services/notify', () => ({ default: { success: vi.fn(), error: vi.fn() } }));
+vi.mock('../../../../components/ui/macos', () => ({
+  Button: ({ children, ...props }: Record<string, unknown>) => <button {...props}>{children as ReactNode}</button>,
+  Modal: ({ isOpen, title, children, actions }: Record<string, unknown>) => isOpen ? (
+    <div role="dialog" aria-label={String(title)}>
+      <h2>{String(title)}</h2>
+      {children as ReactNode}
+      {actions as ReactNode}
+    </div>
+  ) : null,
+}));
+
+const tI18n = (key: string) => key;
+
+describe('QueueTransferDialog', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(fetchQueueEntryTransferTargets).mockResolvedValue({
+      entry_id: 101,
+      queue_id: 3,
+      number: 12,
+      doctor_id: 7,
+      doctor_name: 'Исходный врач',
+      queue_tag: 'cardiology_common',
+      targets: [{ queue_id: 5, doctor_id: 9, doctor_name: 'Новый врач', cabinet: '302' }],
+    });
+    vi.mocked(transferQueueEntry).mockResolvedValue({
+      entry_id: 101,
+      source_queue_id: 3,
+      target_queue_id: 5,
+      source_doctor_id: 7,
+      target_doctor_id: 9,
+      source_number: 12,
+      target_number: 4,
+    });
+  });
+
+  it('requires one explicit ticket and target queue before transfer', async () => {
+    const onTransferred = vi.fn();
+    render(
+      <QueueTransferDialog
+        isOpen
+        row={{
+          queue_numbers: [
+            { queue_entry_id: 101, daily_queue_id: 3, number: 12, queue_name: 'Кардиология', queue_doctor_name: 'Исходный врач', available_actions: ['transfer_queue'] },
+            { queue_entry_id: 102, daily_queue_id: 4, number: 13, queue_name: 'Кардиология', queue_doctor_name: 'Другой врач', available_actions: ['transfer_queue'] },
+          ],
+        }}
+        onClose={vi.fn()}
+        onTransferred={onTransferred}
+        tI18n={tI18n}
+      />,
+    );
+
+    const entrySelect = screen.getByLabelText('registrarPanel.rp_transfer_entry_label');
+    fireEvent.change(entrySelect, { target: { value: '102' } });
+    await waitFor(() => expect(fetchQueueEntryTransferTargets).toHaveBeenCalledWith(102));
+    await screen.findByRole('option', { name: /Новый врач/ });
+    const transferButton = screen.getByRole('button', { name: 'registrarPanel.rp_transfer_confirm' });
+    expect(transferButton).toBeDisabled();
+
+    fireEvent.change(screen.getByLabelText('registrarPanel.rp_transfer_target_label'), {
+      target: { value: '5' },
+    });
+    expect(transferButton).toBeEnabled();
+    fireEvent.click(transferButton);
+
+    await waitFor(() => expect(transferQueueEntry).toHaveBeenCalledWith(102, 5));
+    expect(onTransferred).toHaveBeenCalledOnce();
+  });
+});

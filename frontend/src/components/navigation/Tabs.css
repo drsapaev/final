@@ -81,6 +81,35 @@
   flex: 1 0 auto;
 }
 
+.registrar-tab-groups {
+  display: flex;
+  flex-direction: column;
+  flex: 1 0 auto;
+  min-width: max-content;
+}
+
+.registrar-subtabs {
+  display: flex;
+  align-items: stretch;
+  gap: 4px;
+  min-height: 42px;
+  padding: 0 8px 4px;
+  border-top: 1px solid var(--mac-border);
+  background: var(--mac-bg-secondary);
+}
+
+.registrar-subtabs .tab-button.department {
+  min-height: 36px;
+  padding: 5px 12px;
+  border-radius: var(--mac-radius-sm);
+  border-bottom-width: 0;
+}
+
+.registrar-subtabs .tab-button.department.active {
+  background: var(--mac-bg-primary);
+  box-shadow: 0 0 0 1px var(--mac-border) inset;
+}
+
 /* Анимированный индикатор в стиле Edge */
 .tab-indicator {
   position: absolute;

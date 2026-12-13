@@ -28,7 +28,7 @@ import {
 } from '../ui/macos';
 import { useRoleAccess } from '../common/RoleGuard';
 import { normalizeCategoryCode } from '../../utils/serviceCodeUtils';
-import { formatDateDisplay } from '../../utils/dateUtils';
+import { formatDateDisplay, getLocalDateString } from '../../utils/dateUtils';
 import {
   formatUzbekPhoneDisplay,
   isValidUzbekPhone,
@@ -388,12 +388,54 @@ const AppointmentWizardV2 = ({
         setActiveServiceCategory(activeTabToWizardCategory(activeTab));
         setServiceSearchQuery('');
         setShowAllServices(false);
-        // New appointment mode intentionally avoids persistent draft storage for patient PHI.
-        // Fix F (Codex R1 PR 3097): исходный снимок пустой формы
-        initialContentRef.current = wizardContentSignature({
-          patient: { id: null, fio: '', phone: '', address: '', birth_date: '', gender: '' },
-          cart: { items: [], discount_mode: 'none', all_free: false }
-        });
+        const selectedPatientId = !editMode
+          ? (resolveInitialPatientId(initialData) as string | number | null) ?? null
+          : null;
+        if (selectedPatientId !== null && selectedPatientId !== '') {
+          const initialDataPatient = (initialData?.patient as {
+            fio?: string; phone?: string; address?: string; birth_date?: string; sex?: string; gender?: string;
+          } | null | undefined) ?? {};
+          const fio = String(initialData?.patient_fio || initialData?.patient_name || initialDataPatient.fio || '');
+          const birthDate = String(initialData?.patient_birth_date || initialData?.birth_date || initialDataPatient.birth_date || '');
+          const phone = formatUzbekPhoneDisplay(
+            String(initialData?.patient_phone || initialData?.phone || initialDataPatient.phone || '')
+          );
+          const address = String(initialData?.patient_address || initialData?.address || initialDataPatient.address || '');
+          const gender = normalizeGenderForForm(resolvePatientGenderValue(initialData));
+          const patient = {
+            id: selectedPatientId,
+            fio,
+            phone,
+            address,
+            birth_date: birthDate,
+            gender,
+          };
+          setWizardData({
+            patient,
+            cart: { items: [], discount_mode: 'none', all_free: false, notes: '' },
+            payment: { method: 'cash', total_amount: 0 },
+          });
+          setCurrentStep(STEP_CART);
+          setFormattedBirthDate(birthDate ? convertDateFromISO(birthDate) : '');
+          initialContentRef.current = wizardContentSignature({
+            patient,
+            cart: { items: [], discount_mode: 'none', all_free: false },
+          });
+        } else {
+          setCurrentStep(STEP_PATIENT);
+          setWizardData({
+            patient: { id: null, fio: '', phone: '', address: '', birth_date: '', gender: '' },
+            cart: { items: [], discount_mode: 'none', all_free: false, notes: '' },
+            payment: { method: 'cash', total_amount: 0 },
+          });
+          setFormattedBirthDate('');
+          // New appointment mode intentionally avoids persistent draft storage for patient PHI.
+          // Fix F (Codex R1 PR 3097): исходный снимок пустой формы.
+          initialContentRef.current = wizardContentSignature({
+            patient: { id: null, fio: '', phone: '', address: '', birth_date: '', gender: '' },
+            cart: { items: [], discount_mode: 'none', all_free: false }
+          });
+        }
       }
     }
   }, [isOpen, editMode, initialData, activeTab]);
@@ -2563,7 +2605,7 @@ const AppointmentWizardV2 = ({
               // ✅ ИСПРАВЛЕНО: Сохраняем существующие визиты и добавляем только новые
               // По сценарию 5: новые услуги создают новые визиты, существующие не изменяются
               // Но для cart endpoint нужно отправить только новые визиты (существующие уже в БД)
-              const visitDate = new Date().toISOString().split('T')[0];
+              const visitDate = getLocalDateString();
               const newVisitsOnly = groupCartItemsByVisit(
                 newServicesWithoutDoctor.map((item) => ({
                   ...item,
@@ -3219,6 +3261,45 @@ const AppointmentWizardV2 = ({
 
           {/* Контент шагов */}
           <div className="wizard-content-v2">
+            {currentStep === STEP_CART && wizardData.patient.id != null && (
+              <div
+                role="group"
+                aria-label={t('misc.aw_selected_patient')}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: 'var(--mac-spacing-2)',
+                  padding: 'var(--mac-spacing-2) var(--mac-spacing-3)',
+                  marginBottom: 'var(--mac-spacing-3)',
+                  borderRadius: 'var(--mac-radius-md)',
+                  background: 'var(--mac-bg-secondary)',
+                }}
+              >
+                <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
+                  {t('misc.aw_selected_patient')}: <strong>{wizardData.patient.fio || '—'}</strong>
+                  <span className="wizard-selected-patient-id"> · №{wizardData.patient.id}</span>
+                </span>
+                <Button
+                  variant="outline"
+                  size="small"
+                  disabled={isProcessing}
+                  onClick={() => {
+                    setWizardData((prev) => ({
+                      ...prev,
+                      patient: { id: null, fio: '', phone: '', address: '', birth_date: '', gender: '' },
+                    }));
+                    setFormattedBirthDate('');
+                    setErrors({});
+                    setCurrentStep(STEP_PATIENT);
+                  }}
+                >
+                  {t('misc.aw_change_patient')}
+                </Button>
+              </div>
+            )}
+
             {currentStep === STEP_PATIENT &&
             <PatientStepV2
               data={wizardData.patient}

@@ -38,6 +38,7 @@ vi.mock('../../../../components/ui/macos', () => ({
 }));
 
 import WorklistView from '../WorklistView';
+import { formatRegistrarDate } from '../../../../utils/dateUtils';
 import Tabs, { doctorTabButtonIdFor, tabButtonIdFor } from '../../../../components/navigation/Tabs';
 import { getRegistrarTabs } from '../../../../api/registrarTabs';
 
@@ -53,6 +54,9 @@ const baseProps = {
   statusFilterLabel: null,
   showCalendar: false,
   historyDate: '2026-09-11',
+  today: '2026-09-11',
+  selectedDate: '2026-09-11',
+  loadedDate: '2026-09-11',
   language: 'ru-RU',
   legacyLanguage: 'ru',
   isMobile: false,
@@ -74,6 +78,32 @@ describe('REG-FE-056 — registrar ticket scope', () => {
       id: 'synthetic-17', patient_fio: 'SYNTHETIC PATIENT', queue_number: 17,
     }]} />);
     expect(screen.getByTestId('appointments-stub')).toHaveAttribute('data-canonical-ticket', 'true');
+  });
+});
+
+describe('registrar worklist date label', () => {
+  it('labels the verified historical sample date when the URL selected an archive day', () => {
+    const { container } = render(<WorklistView
+      {...baseProps}
+      today="2026-09-11"
+      selectedDate="2026-09-11"
+      loadedDate="2026-09-10"
+      stale
+    />);
+    const meta = container.querySelector('.registrar-workflow-meta')?.textContent ?? '';
+    expect(meta).toContain(formatRegistrarDate('2026-09-10T00:00:00+05:00', 'ru-RU'));
+    expect(meta).not.toContain('registrarPanel.today');
+  });
+
+  it('uses the today label for a verified current-day sample', () => {
+    const { container } = render(<WorklistView
+      {...baseProps}
+      today="2026-09-11"
+      selectedDate="2026-09-11"
+      loadedDate="2026-09-11"
+    />);
+    expect(container.querySelector('.registrar-workflow-meta')?.textContent)
+      .toContain('registrarPanel.today');
   });
 });
 
