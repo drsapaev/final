@@ -50,7 +50,7 @@ def scratch_pg(tmp_path):
     env.update(LC_ALL="C", LANG="C")
     startup = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 
-    def run(name, *args, archive=None, success=True):
+    def run(name, *args, archive=None, success=True, password_override=None):
         # On Windows a started server can inherit pg_ctl's pipe handles.
         # Use no pipes for cluster control; server startup goes to pg.log.
         output = (
@@ -61,7 +61,11 @@ def scratch_pg(tmp_path):
         result = subprocess.run(
             [str(tools[name]), *map(str, args)],
             input=archive,
-            env=env,
+            env=(
+                env
+                if password_override is None
+                else {**env, "PGPASSWORD": password_override}
+            ),
             timeout=45,
             creationflags=startup,
             check=False,
@@ -105,8 +109,19 @@ def scratch_pg(tmp_path):
             success=success,
         )
 
-    def invoke(name, db, *args, archive=None, success=True):
-        return run(name, *connect, "-d", db, *args, archive=archive, success=success)
+    def invoke(name, db, *args, archive=None, success=True, as_reader=None):
+        role, secret = (user, None) if as_reader is None else as_reader
+        return run(
+            name,
+            *connect[:-1],
+            role,
+            "-d",
+            db,
+            *args,
+            archive=archive,
+            success=success,
+            password_override=secret,
+        )
 
     try:
         run(
@@ -246,3 +261,138 @@ def test_public_only_archive_is_not_a_recovery_of_cross_schema_dependencies(scra
         )[0]
         == b"42|RECOVERED"
     )
+
+
+def test_archive_restore_success_does_not_prove_complete_rls_rows(scratch_pg):
+    sql, invoke, run = scratch_pg
+    reader = "synthetic_backup_reader"
+    password = secrets.token_hex(24)
+    assert sql("postgres", "SHOW server_version_num").stdout.strip().isdigit()
+    sql(
+        "postgres",
+        f"CREATE ROLE {reader} LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE "
+        f"NOINHERIT PASSWORD '{password}'",
+    )
+    sql(
+        "synthetic_source",
+        f"""
+        CREATE SCHEMA {_PRIVATE};
+        CREATE SCHEMA unrelated_fixture;
+        CREATE TABLE unrelated_fixture.excluded (id int);
+        CREATE TABLE public.closed_rows (id int PRIMARY KEY, marker text NOT NULL);
+        CREATE TABLE {_PRIVATE}.scoped_rows (
+            id int PRIMARY KEY, cohort int NOT NULL, marker text NOT NULL
+        );
+        CREATE SEQUENCE {_PRIVATE}.independent_state;
+        SELECT setval('{_PRIVATE}.independent_state', 71, true);
+        INSERT INTO public.closed_rows VALUES (1, 'closed-a'), (2, 'closed-b');
+        INSERT INTO {_PRIVATE}.scoped_rows VALUES
+            (1, 1, 'scope-a'), (2, 2, 'scope-b'), (3, 3, 'scope-hidden');
+        ALTER TABLE public.closed_rows ENABLE ROW LEVEL SECURITY;
+        ALTER TABLE public.closed_rows FORCE ROW LEVEL SECURITY;
+        ALTER TABLE {_PRIVATE}.scoped_rows ENABLE ROW LEVEL SECURITY;
+        ALTER TABLE {_PRIVATE}.scoped_rows FORCE ROW LEVEL SECURITY;
+        CREATE POLICY first_scope ON {_PRIVATE}.scoped_rows FOR SELECT TO {reader}
+            USING (cohort = 1);
+        CREATE POLICY second_scope ON {_PRIVATE}.scoped_rows FOR SELECT TO {reader}
+            USING (cohort = 2);
+        GRANT USAGE ON SCHEMA public, {_PRIVATE} TO {reader};
+        GRANT SELECT ON TABLE public.closed_rows, {_PRIVATE}.scoped_rows TO {reader};
+        GRANT SELECT ON SEQUENCE {_PRIVATE}.independent_state TO {reader};
+        """,
+    )
+
+    def reader_rights():
+        return sql(
+            "synthetic_source",
+            f"""
+            SELECT rolsuper OR rolbypassrls OR rolcreatedb OR rolcreaterole OR rolinherit
+                  OR EXISTS (SELECT FROM pg_auth_members WHERE member = pg_roles.oid),
+                has_schema_privilege(rolname, 'unrelated_fixture', 'USAGE'),
+                has_table_privilege(rolname, '{_PRIVATE}.scoped_rows', 'INSERT')
+            FROM pg_roles WHERE rolname = '{reader}'
+            """,
+        ).stdout.strip()
+
+    assert reader_rights() == b"f|f|f"
+
+    def inventory(db):
+        # Synthetic writers are quiescent. Table digests are read by the
+        # trusted fixture owner in one read-only snapshot, never by the reader.
+        return dict(
+            tuple(line.split(b"|", 1))
+            for line in sql(
+                db,
+                f"""
+                BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+                SELECT 'closed', count(*), encode(sha256(convert_to(
+                    coalesce(jsonb_agg(jsonb_build_array(id,marker) ORDER BY id)::text,'[]'),
+                    'UTF8')), 'hex') FROM public.closed_rows
+                UNION ALL
+                SELECT 'scoped', count(*), encode(sha256(convert_to(
+                    coalesce(jsonb_agg(jsonb_build_array(id,cohort,marker) ORDER BY id)::text,'[]'),
+                    'UTF8')), 'hex') FROM {_PRIVATE}.scoped_rows;
+                SELECT 'sequence', last_value, is_called FROM {_PRIVATE}.independent_state;
+                COMMIT;
+                """,
+            ).stdout.splitlines()
+        )
+
+    def count(value):
+        return int(value.split(b"|", 1)[0])
+
+    expected = inventory("synthetic_source")
+    assert (count(expected[b"closed"]), count(expected[b"scoped"])) == (2, 3)
+    assert expected[b"sequence"] == b"71|t"
+    flags = (
+        "--format=custom",
+        "--strict-names",
+        f"--schema={_PUBLIC}",
+        f"--schema={_PRIVATE}",
+    )
+    login = (reader, password)
+    default = invoke(
+        "pg_dump", "synthetic_source", *flags, as_reader=login, success=False
+    )
+    assert default.returncode != 0
+    assert b"would be affected by row-level security" in default.stderr
+
+    def restore(db):
+        archive = invoke(
+            "pg_dump",
+            "synthetic_source",
+            *flags,
+            "--enable-row-security",
+            as_reader=login,
+        ).stdout
+        toc = run("pg_restore", "--list", archive=archive).stdout
+        assert b"TABLE DATA public closed_rows" in toc
+        assert f"TABLE DATA {_PRIVATE} scoped_rows".encode() in toc
+        assert f"SEQUENCE SET {_PRIVATE} independent_state".encode() in toc
+        assert b"unrelated_fixture" not in toc
+        invoke(
+            "pg_restore",
+            db,
+            "--single-transaction",
+            "--clean",
+            "--if-exists",
+            "--no-owner",
+            "--no-privileges",
+            archive=archive,
+        )
+        return inventory(db)
+
+    partial = restore("synthetic_negative")
+    assert (count(partial[b"closed"]), count(partial[b"scoped"])) == (0, 2)
+    assert partial[b"sequence"] == expected[b"sequence"]
+    assert partial != expected
+
+    sql(
+        "synthetic_source",
+        f"""
+        CREATE POLICY approved_closed_rows ON public.closed_rows FOR SELECT TO {reader} USING (true);
+        CREATE POLICY approved_scope_rows ON {_PRIVATE}.scoped_rows FOR SELECT TO {reader} USING (true);
+        """,
+    )
+    assert restore("synthetic_restore") == expected
+    assert reader_rights() == b"f|f|f"
