@@ -143,6 +143,24 @@ worker: the base Compose file also maps `TELEGRAM_BOT_TOKEN` into that service.
 Use a fresh synthetic patient and record the exact tested SHA, native result
 and teardown. Do not reuse the reminder workflow or production credentials.
 
+For the already merged PR #4118, run the bounded post-merge mode from trusted
+`main` with `acceptance=pr-4118-merged-sessions` and `source-sha` equal to the
+PR's exact `merge_commit_sha`. The workflow rejects a feature-branch SHA, a
+merge not present in the exact current `main`, an unapproved original PR head,
+or a `main` change during the run. It uses the existing `staging-integrations`
+secrets and creates only synthetic patient/session data. Before dispatch, its
+read-only Telegram preflight must confirm the expected staging bot and
+approved private chat, and observe zero pending updates. If updates are
+pending, stop and preserve them. The workflow sends one synthetic launch-button
+message from the backend to that private chat and deletes that exact
+task-owned message during cleanup. It never clears the queue, calls
+`getUpdates`, starts polling, or changes the webhook/global menu; the existing
+webhook URL must remain unchanged across the send. The operator opens the
+staging Mini App from that one-time button and completes the sequence in
+`TELEGRAM_MINI_APP_SESSIONS.md`. Record `/start` and language-menu smoke
+separately; those checks do not prove patient session behavior. The workflow
+stops its temporary HTTPS ingress and removes the isolated stack on exit.
+
 For PR #4195, the reviewed **Mini App native staging acceptance**
 workflow can supplement an exact-SHA Cloud run that is otherwise complete.
 Dispatch from `main` with `acceptance=pr-4195-arq-reminder` and `source-sha`
@@ -380,7 +398,8 @@ errors. Patients see white screens, you see nothing.
 
 For Codex Cloud, follow [Cloud staging integrations](#cloud-staging-integrations)
 for `environment=staging` and exact-SHA release evidence. The local example
-below uses a legacy test label and is not Cloud release evidence.
+below uses the staging environment and the checked-out release SHA.
+A local event is not Cloud release evidence; verify the exact event in its staging project.
 
 ### Backend
 
@@ -424,11 +443,13 @@ the full tested SHA in the **Vite build environment**. Do not deploy to Vercel.
 For a staging Compose build, set both `APP_VERSION` and
 `VERCEL_GIT_COMMIT_SHA` to the same full, lowercase checked-out commit SHA
 in the staging env file. These settings identify the Sentry release and the
-service worker build, respectively. When a build SHA is supplied, the staging builder rejects a
-release that is not a full SHA or does not match the build SHA. For a
-prebuilt artifact, verify both values were set when it was built; setting
-them on the Nginx container cannot change the embedded release. If the
-release is missing or differs, report verification as `BLOCKED`, not PASS.
+service worker build, respectively. The builder validates the format of both
+values when the build SHA is supplied; it does not enforce equality. For
+an exact-release acceptance run, verify the Sentry event release and the
+service-worker source separately against their expected SHAs. For a prebuilt
+artifact, verify the values embedded at build time; setting environment
+variables on Nginx cannot change them. If either value is missing or differs
+from its expected value, report verification as `BLOCKED`, not PASS.
 
 1. Open the isolated loopback frontend in a fresh browser context with no
    real patient or user data. Confirm the service-worker SHA.
