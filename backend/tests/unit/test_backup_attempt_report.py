@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import runpy
@@ -273,3 +274,147 @@ def test_cli_exit_code_and_preflight_failure_are_recorded(backup, monkeypatch):
         1,
     )
     backup.process.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    ["upload_failed", "manifest_failed", "local_only", "verified", "cleanup_failed"],
+)
+def test_only_verified_manifest_replacement_allows_retention(
+    backup, monkeypatch, outcome
+):
+    monkeypatch.setattr(backup.runner, "KEEP", 3)
+    manifest = backup.directory / "last_backup_report.json"
+    previous_manifest = b'{"archive": "local_prod_schema_public_previous.dump.enc"}'
+    manifest.write_bytes(previous_manifest)
+    previous_paths = []
+    for index in range(3):
+        name = "previous" if index == 2 else f"older{index}"
+        path = backup.directory / f"local_prod_schema_public_{name}.dump.enc"
+        path.write_bytes(f"SYNTHETIC-PREVIOUS-{index}".encode())
+        backup.runner.os.utime(path, (100 + index, 100 + index))
+        previous_paths.append(path)
+
+    seen = []
+    real_replace = backup.runner.os.replace
+    real_unlink = Path.unlink
+
+    def upload(*, key, filepath):
+        assert key.endswith(filepath.name)
+        assert manifest.read_bytes() == previous_manifest
+        assert all(path.exists() for path in previous_paths)
+        seen.append("upload")
+        if outcome == "upload_failed":
+            raise RuntimeError("SYNTHETIC-UPLOAD-FAILURE")
+
+    def replace(source, destination):
+        if Path(destination) != manifest:
+            return real_replace(source, destination)
+        assert all(path.exists() for path in previous_paths)
+        assert manifest.read_bytes() == previous_manifest
+        if outcome == "manifest_failed":
+            seen.append("manifest-failed")
+            raise PermissionError("SYNTHETIC-MANIFEST-FAILURE")
+        result = real_replace(source, destination)
+        seen.append("manifest-replaced")
+        return result
+
+    def unlink(path, *args, **kwargs):
+        if path in previous_paths:
+            seen.append("prune")
+            report = json.loads(manifest.read_bytes())
+            assert report["r2_verified"] is True
+            assert (backup.directory / report["archive"]).is_file()
+            if outcome == "cleanup_failed":
+                raise PermissionError("SYNTHETIC-CLEANUP-FAILURE")
+        return real_unlink(path, *args, **kwargs)
+
+    backup.upload.side_effect = upload
+    monkeypatch.setattr(backup.runner.os, "replace", replace)
+    monkeypatch.setattr(Path, "unlink", unlink)
+
+    args = backup.argv[:-1] if outcome == "local_only" else backup.argv
+    expected_result = int(
+        outcome in {"upload_failed", "manifest_failed", "cleanup_failed"}
+    )
+    assert backup.runner.main(args) == expected_result
+    expected_events = {
+        "upload_failed": ["upload"],
+        "manifest_failed": ["upload", "manifest-failed"],
+        "local_only": [],
+        "verified": ["upload", "manifest-replaced", "prune"],
+        "cleanup_failed": ["upload", "manifest-replaced", "prune"],
+    }
+    assert seen == expected_events[outcome]
+    if outcome == "verified":
+        assert not previous_paths[0].exists()
+        assert all(path.exists() for path in previous_paths[1:])
+        assert len(list(backup.directory.glob("*.dump.enc"))) == 3
+    elif outcome == "cleanup_failed":
+        attempt = read_attempt(backup)
+        assert (attempt["state"], attempt["stage"], attempt["exit_code"]) == (
+            "failed",
+            "local_retention",
+            1,
+        )
+        assert manifest.read_bytes() != previous_manifest
+        assert all(path.exists() for path in previous_paths)
+        assert len(list(backup.directory.glob("*.dump.enc"))) == 4
+    else:
+        assert manifest.read_bytes() == previous_manifest
+        for index, path in enumerate(previous_paths):
+            assert path.read_bytes() == f"SYNTHETIC-PREVIOUS-{index}".encode()
+        assert len(list(backup.directory.glob("*.dump.enc"))) == 4
+
+
+def test_partial_retention_failure_preserves_the_verified_new_archive(
+    backup, monkeypatch, capsys
+):
+    monkeypatch.setattr(backup.runner, "KEEP", 3)
+    manifest = backup.directory / "last_backup_report.json"
+    previous_paths = []
+    for index in range(4):
+        path = backup.directory / f"local_prod_schema_public_old{index}.dump.enc"
+        path.write_bytes(f"SYNTHETIC-OLD-{index}".encode())
+        backup.runner.os.utime(path, (100 + index, 100 + index))
+        previous_paths.append(path)
+    manifest.write_text(json.dumps({"archive": previous_paths[-1].name}))
+    real_unlink = Path.unlink
+    deletions = []
+
+    def fail_second_unlink(path, *args, **kwargs):
+        if path in previous_paths:
+            deletions.append(path)
+            report = json.loads(manifest.read_text())
+            assert report["r2_verified"] is True
+            assert (backup.directory / report["archive"]).is_file()
+            if path == previous_paths[1]:
+                assert not previous_paths[0].exists()
+                raise PermissionError("SYNTHETIC-SECOND-UNLINK-FAILED")
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", fail_second_unlink)
+
+    assert backup.runner.main(backup.argv) == 1
+    assert deletions == previous_paths[:2]
+    assert not previous_paths[0].exists()
+    for index, path in enumerate(previous_paths[1:], start=1):
+        assert path.read_bytes() == f"SYNTHETIC-OLD-{index}".encode()
+
+    report = json.loads(manifest.read_text())
+    assert report["r2_verified"] is True
+    current = backup.directory / report["archive"]
+    assert current not in previous_paths
+    assert report["size_bytes"] == current.stat().st_size
+    assert report["sha256"] == hashlib.sha256(current.read_bytes()).hexdigest()
+    backup.upload.assert_called_once_with(key=report["r2_key"], filepath=current)
+    attempt = read_attempt(backup)
+    assert (attempt["state"], attempt["stage"], attempt["exit_code"]) == (
+        "failed",
+        "local_retention",
+        1,
+    )
+    output = capsys.readouterr().out
+    assert "retention cleanup failed" in output
+    assert "offsite verification failed" not in output
+    assert "SYNTHETIC-SECOND-UNLINK-FAILED" not in output
