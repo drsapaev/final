@@ -1,9 +1,9 @@
-"""Join the laboratory and current main migration histories."""
+"""Join the updated main and laboratory Alembic histories."""
 
-revision = "0169_merge_main_lab_heads"
+revision = "0170_merge_main_lab_heads"
 down_revision = (
     "0168_lab_release_heads_merge",
-    "0168_telegram_mini_app_sessions",
+    "0169_booking_attempt_recovery",
 )
 branch_labels = None
 depends_on = None

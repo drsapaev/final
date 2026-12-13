@@ -1,12 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { getAuthSessionGeneration } from '../api/client';
 import {
+  createPatientPublicBookingAttemptRecovery,
   createPublicBookingIdempotencyKey,
-  createPatientConfirmedPublicBookingAppointment,
-  createPatientPublicBookingRequest,
-  resubmitPatientPublicBookingRequest,
+  getPatientPublicBookingAttemptRecovery,
+  resolvePatientPublicBookingAttemptRecovery,
   getPublicBookingAvailability,
   getPublicBookingErrorCode,
   getPublicBookingOptions,
@@ -17,8 +17,11 @@ import {
   isUnknownPublicBookingOutcome,
   PUBLIC_BOOKING_SELECTION_TTL_MS,
   savePublicBookingSelection,
+  submitPatientPublicBookingAttemptRecovery,
   takePendingPublicBookingResume,
   type PublicBookingAvailability,
+  type PublicBookingAttemptRecovery,
+  type PublicBookingAttemptRecoveryOperation,
   type PublicBookingLocale,
   type PublicBookingOptions,
   type PublicBookingResubmitSelection,
@@ -78,6 +81,8 @@ type Copy = {
   profileRequired: string;
   requestUnknown: string;
   recoverySessionChanged: string;
+  recoveryCheckFailed: string;
+  checkRecovery: string;
   requestFailed: string;
   retrySame: string;
   resubmitContextExpired: string;
@@ -135,6 +140,8 @@ const COPY: Record<PublicBookingLocale, Copy> = {
     profileRequired: 'Для онлайн-заявки нужна собственная карточка пациента в клинике. Обратитесь к регистратору, чтобы проверить или активировать её.',
     requestUnknown: 'Не удалось подтвердить результат отправки. Чтобы избежать дубликата, повтор можно выполнить только для той же заявки.',
     recoverySessionChanged: 'Сессия изменилась. Чтобы проверить результат, войдите в тот же личный кабинет.',
+    recoveryCheckFailed: 'Не удалось проверить незавершённую отправку. Не создавайте новую; повторите проверку или свяжитесь с клиникой.',
+    checkRecovery: 'Проверить прежнюю отправку',
     requestFailed: 'Не удалось безопасно проверить заявку. Не отправляйте её повторно; свяжитесь с регистратором.',
     retrySame: 'Повторить ту же отправку',
     resubmitContextExpired: 'Данные для изменения прежней заявки устарели или потеряны. Откройте её в личном кабинете и начните выбор времени заново.',
@@ -190,6 +197,8 @@ const COPY: Record<PublicBookingLocale, Copy> = {
     profileRequired: 'Onlayn so‘rov uchun klinikada o‘zingizning bemor kartangiz bo‘lishi kerak. Uni tekshirish yoki faollashtirish uchun registratorga murojaat qiling.',
     requestUnknown: 'Yuborish natijasini tasdiqlab bo‘lmadi. Takroriy so‘rovni oldini olish uchun faqat ayni so‘rovni qayta tekshirish mumkin.',
     recoverySessionChanged: 'Seans o‘zgardi. Natijani tekshirish uchun avvalgi shaxsiy kabinetingizga kiring.',
+    recoveryCheckFailed: 'Tugallanmagan yuborishni tekshirib bo‘lmadi. Yangisini yaratmang; tekshiruvni takrorlang yoki klinika bilan bog‘laning.',
+    checkRecovery: 'Avvalgi yuborishni tekshirish',
     requestFailed: 'So‘rovni xavfsiz tekshirib bo‘lmadi. Uni qayta yubormang; registrator bilan bog‘laning.',
     retrySame: 'Ayni yuborishni takrorlash',
     resubmitContextExpired: 'Avvalgi so‘rovni o‘zgartirish ma’lumotlari eskirgan yoki yo‘qolgan. Bemor kabinetida so‘rovni ochib, vaqt tanlashni qaytadan boshlang.',
@@ -239,17 +248,78 @@ interface PatientBookingResubmitContext {
 }
 
 type PatientBookingAttempt =
-  | { kind: 'create'; body: PublicBookingRequestBody; key: string }
-  | { kind: 'confirmed'; body: PublicBookingRequestBody; key: string }
+  | {
+    kind: 'create';
+    body: PublicBookingRequestBody;
+    key: string;
+    rawBody?: string;
+    recoveryRecord?: PublicBookingAttemptRecovery;
+  }
+  | {
+    kind: 'confirmed';
+    body: PublicBookingRequestBody;
+    key: string;
+    rawBody?: string;
+    recoveryRecord?: PublicBookingAttemptRecovery;
+  }
   | {
     kind: 'resubmit';
     requestId: string;
     body: PublicBookingRequestResubmitBody;
     key: string;
+    rawBody?: string;
+    recoveryRecord?: PublicBookingAttemptRecovery;
   };
 
 type PatientBookingDelivery = PatientBookingAttempt & { sessionGeneration: number };
-type PatientBookingRecovery = { attempt: PatientBookingDelivery; rateLimited: boolean } | 'session-changed';
+type PatientBookingRecovery =
+  | { attempt: PatientBookingDelivery; record: PublicBookingAttemptRecovery; rateLimited: boolean }
+  | 'session-changed'
+  | 'check-failed';
+
+function recoveryOperationForAttempt(
+  attempt: PatientBookingAttempt,
+): PublicBookingAttemptRecoveryOperation {
+  if (attempt.kind === 'resubmit') return 'resubmit_request';
+  return attempt.kind === 'confirmed' ? 'confirmed_appointment' : 'create_request';
+}
+
+function restorePatientBookingAttempt(
+  record: PublicBookingAttemptRecovery,
+  sessionGeneration: number,
+): PatientBookingDelivery {
+  const parsed: unknown = JSON.parse(record.request_body);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Stored booking request body is invalid');
+  }
+  if (!record.id || !record.idempotency_key || record.idempotency_key.length > 128) {
+    throw new Error('Stored booking recovery identity is invalid');
+  }
+  const common = {
+    key: record.idempotency_key,
+    rawBody: record.request_body,
+    recoveryRecord: record,
+    sessionGeneration,
+  };
+  if (record.operation === 'resubmit_request') {
+    if (!record.request_id) throw new Error('Stored resubmit request ID is missing');
+    return {
+      ...common,
+      kind: 'resubmit',
+      requestId: record.request_id,
+      body: parsed as PublicBookingRequestResubmitBody,
+    };
+  }
+  if (record.operation === 'create_request') {
+    if (record.request_id) throw new Error('Stored create request has an unexpected request ID');
+    return { ...common, kind: 'create', body: parsed as PublicBookingRequestBody };
+  }
+  if (record.operation === 'confirmed_appointment') {
+    if (record.request_id) throw new Error('Stored appointment has an unexpected request ID');
+    return { ...common, kind: 'confirmed', body: parsed as PublicBookingRequestBody };
+  }
+  throw new Error('Stored booking recovery operation is invalid');
+}
 
 function supportsPublicBookingMode(mode: unknown): mode is 'registrar_request' | 'confirmed_appointment' {
   return mode === 'registrar_request' || mode === 'confirmed_appointment';
@@ -346,8 +416,10 @@ export default function PatientBookingPage() {
   const [needsPolicyReview, setNeedsPolicyReview] = useState(false);
   const [policyAcknowledgedVersion, setPolicyAcknowledgedVersion] = useState<number | null>(null);
   const [recovery, setRecovery] = useState<PatientBookingRecovery | null>(null);
+  const [recoveryLoading, setRecoveryLoading] = useState(false);
   const resumeConsumed = useRef(false);
   const availabilityRequestGeneration = useRef(0);
+  const recoveryRequestGeneration = useRef(0);
   const selectedTimeRef = useRef(time);
   selectedTimeRef.current = time;
   const availabilitySelectionRef = useRef({
@@ -490,8 +562,43 @@ export default function PatientBookingPage() {
   }, [bookingConfigurationUsable, copy.policyChanged, copy.slotExpired, copy.slotsError, date, doctorSlug, maxDate, options, pairIsAllowed, resumeLoaded, serviceSlug, today]);
 
   const patient = isPatientSession();
+  const patientSessionGeneration = getAuthSessionGeneration();
   const otherRoleSignedIn = Boolean(getState().token) && !patient;
-  const formLocked = completed || recovery !== null || submitting;
+  const loadCurrentRecovery = useCallback(async (): Promise<PublicBookingAttemptRecovery | null | 'failed'> => {
+    const requestGeneration = ++recoveryRequestGeneration.current;
+    const sessionGeneration = getAuthSessionGeneration();
+    setRecoveryLoading(true);
+    try {
+      const record = await getPatientPublicBookingAttemptRecovery(sessionGeneration);
+      if (requestGeneration !== recoveryRequestGeneration.current) return 'failed';
+      if (!isPatientSession() || getAuthSessionGeneration() !== sessionGeneration) {
+        setRecovery('session-changed');
+      } else if (record) {
+        const attempt = restorePatientBookingAttempt(record, sessionGeneration);
+        setRecovery({ attempt, record, rateLimited: false });
+      } else {
+        setRecovery(null);
+      }
+      return record;
+    } catch {
+      if (requestGeneration === recoveryRequestGeneration.current) setRecovery('check-failed');
+      return 'failed';
+    } finally {
+      if (requestGeneration === recoveryRequestGeneration.current) setRecoveryLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!resumeLoaded || !patient) {
+      setRecovery(null);
+      setRecoveryLoading(false);
+      return undefined;
+    }
+    void loadCurrentRecovery();
+    return () => { recoveryRequestGeneration.current += 1; };
+  }, [loadCurrentRecovery, patient, patientSessionGeneration, resumeLoaded]);
+
+  const formLocked = completed || recovery !== null || recoveryLoading || submitting;
   const slots = availability?.slots.map(displayTime).filter((slot): slot is string => Boolean(slot)) ?? [];
 
   const saveSelectionAndNavigate = (path: string) => {
@@ -540,17 +647,34 @@ export default function PatientBookingPage() {
 
     setSubmitting(true);
     setError('');
+    let record = attempt.recoveryRecord ?? null;
+    let delivery = attempt;
+    let mutationStarted = false;
     try {
-      if (attempt.kind === 'resubmit') {
-        await resubmitPatientPublicBookingRequest(attempt.requestId, attempt.body, key, sessionGeneration);
-      } else if (attempt.kind === 'confirmed') {
-        await createPatientConfirmedPublicBookingAppointment(attempt.body, key, sessionGeneration);
-      } else {
-        await createPatientPublicBookingRequest(attempt.body, key, sessionGeneration);
+      const rawBody = attempt.rawBody ?? JSON.stringify(attempt.body);
+      if (!record) {
+        record = await createPatientPublicBookingAttemptRecovery({
+          operation: recoveryOperationForAttempt(attempt),
+          requestId: attempt.kind === 'resubmit' ? attempt.requestId : undefined,
+          idempotencyKey: key,
+          requestBody: rawBody,
+          sessionGeneration,
+        });
+        delivery = { ...attempt, rawBody, recoveryRecord: record };
       }
+      mutationStarted = true;
+      await submitPatientPublicBookingAttemptRecovery(record, sessionGeneration);
       if (!sessionIsCurrent()) {
         setRecovery('session-changed');
         return;
+      }
+      // A failed cleanup is safe: the next page load replays the same stored
+      // bytes and idempotency key, then attempts cleanup again.
+      try {
+        await resolvePatientPublicBookingAttemptRecovery(record.id, sessionGeneration);
+      } catch {
+        // The booking result is already definitive; idempotent recovery remains
+        // available until its server-side TTL removes the row.
       }
       setRecovery(null);
       setCompleted(true);
@@ -562,14 +686,31 @@ export default function PatientBookingPage() {
       setCompletionMessage(successMessage);
       setNotice(successMessage);
     } catch (requestError) {
-      // A throttled replay cannot tell us whether the original write committed.
-      const rateLimited = recovery !== null && isPublicBookingRateLimited(requestError);
+      if (!mutationStarted || !record) {
+        // The preparation request may have committed even when its response
+        // was lost. Look up the server-owned record before allowing a new key.
+        const current = await loadCurrentRecovery();
+        if (current) return;
+        const code = getPublicBookingErrorCode(requestError);
+        setError(code ? getErrorMessage(code, copy) : copy.requestFailed);
+        return;
+      }
+      // A throttled replay may still be hiding the response to the first send.
+      const rateLimited = Boolean(attempt.recoveryRecord)
+        && isPublicBookingRateLimited(requestError);
       if (!sessionIsCurrent()) {
         setRecovery('session-changed');
       } else if (rateLimited || isUnknownPublicBookingOutcome(requestError)) {
-        setRecovery({ attempt, rateLimited });
+        setRecovery({ attempt: delivery, record, rateLimited });
       } else {
-        setRecovery(null);
+        try {
+          await resolvePatientPublicBookingAttemptRecovery(record.id, sessionGeneration);
+          setRecovery(null);
+        } catch {
+          // Keep the exact attempt locked if its recovery record could not be
+          // cleared; retrying it is safe even when this response was definite.
+          setRecovery({ attempt: delivery, record, rateLimited: false });
+        }
         const code = getPublicBookingErrorCode(requestError);
         setError(getErrorMessage(code, copy));
         if (code === 'booking_settings_version_conflict' || code === 'booking_mode_changed') {
@@ -738,7 +879,11 @@ export default function PatientBookingPage() {
           },
           key,
           };
-      await sendAttempt({ ...attempt, sessionGeneration });
+      await sendAttempt({
+        ...attempt,
+        rawBody: JSON.stringify(attempt.body),
+        sessionGeneration,
+      });
     } catch {
       setError(copy.slotsError);
     } finally {
@@ -843,14 +988,20 @@ export default function PatientBookingPage() {
           <>
             <p id="booking-recovery-message" role="alert" className="public-site__empty">
               {recovery === 'session-changed' ? copy.recoverySessionChanged
-                : recovery.attempt.kind === 'confirmed' ? copy.appointmentUnknown : copy.requestUnknown}
-              {recovery !== 'session-changed' && recovery.rateLimited ? ` ${copy.rateLimited}` : null}
+                : recovery === 'check-failed' ? copy.recoveryCheckFailed
+                  : recovery.attempt.kind === 'confirmed' ? copy.appointmentUnknown : copy.requestUnknown}
+              {typeof recovery === 'object' && recovery.rateLimited ? ` ${copy.rateLimited}` : null}
             </p>
             {recovery !== 'session-changed' ? (
               <button type="button" className="public-site__button"
-                aria-describedby="booking-recovery-message" disabled={submitting}
-                onClick={() => { void sendAttempt(recovery.attempt); }}>
-                {submitting ? copy.submitting : copy.retrySame}
+                aria-describedby="booking-recovery-message" disabled={submitting || recoveryLoading}
+                onClick={() => {
+                  if (recovery === 'check-failed') void loadCurrentRecovery();
+                  else void sendAttempt(recovery.attempt);
+                }}>
+                {submitting || recoveryLoading
+                  ? copy.submitting
+                  : recovery === 'check-failed' ? copy.checkRecovery : copy.retrySame}
               </button>
             ) : null}
           </>

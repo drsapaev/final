@@ -207,6 +207,7 @@ from .provider_reconciliation import (
     ProviderReconciliationConflict,
     ProviderReconciliationEvent,
 )
+from .public_booking_attempt_recovery import PublicBookingAttemptRecovery
 from .public_booking_request import (
     PublicBookingRequest,
     PublicBookingRequestEvent,
@@ -427,6 +428,7 @@ __all__ = [
     "ProviderReconciliationEvent",
     "ProviderAttempt",
     "ProviderAttemptVisit",
+    "PublicBookingAttemptRecovery",
     "PublicBookingRequest",
     "PublicBookingRequestEvent",
     "PublicBookingRequestNotificationOutbox",
