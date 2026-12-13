@@ -237,7 +237,10 @@ one linked `SYNTHETIC-` patient, one public test doctor/service, a weekday
 09:00–11:00 schedule, and a confirmed synthetic booking calendar. The fixture
 creates no appointment. The bot token is passed only to the backend; no worker
 or polling process starts. Before sending its one task-owned web-app button,
-the job checks the expected staging bot and approved private chat, confirms an
+the job starts the token-free Telegram TLS relay and verifies an HTTPS/TLS
+handshake from the isolated backend to `api.telegram.org:443`. If that probe
+fails, the workflow stops before any Telegram API request. Once it passes, the
+job checks the expected staging bot and approved private chat, confirms an
 empty pending-update queue, and records the existing webhook URL. It never
 calls `getUpdates`, changes the webhook, changes the bot menu, or clears the
 queue. The task-owned message is deleted during cleanup.
