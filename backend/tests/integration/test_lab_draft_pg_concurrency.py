@@ -17,7 +17,7 @@ from queue import Queue
 from uuid import uuid4
 
 import pytest
-from fastapi import HTTPException
+from fastapi import BackgroundTasks, HTTPException
 from sqlalchemy import create_engine, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
@@ -191,10 +191,12 @@ def test_committed_draft_write_with_lost_response_replays_across_sessions(
         }
         if operation == "metadata":
             return update_lab_report_instance(
-                payload=LabReportInstanceUpdate(study_date=date(2026, 9, 21)), **args,
+                payload=LabReportInstanceUpdate(study_date=date(2026, 9, 21)),
+                **args,
             )
         return bulk_save_lab_report_values(
-            payload=[LabReportValueIn(field_key="wbc", value_text="5.2")], **args,
+            payload=[LabReportValueIn(field_key="wbc", value_text="5.2")],
+            **args,
         )
 
     # Keep the first connection checked out so the retry must use a different
@@ -208,7 +210,8 @@ def test_committed_draft_write_with_lost_response_replays_across_sessions(
         with Session(lab_lock_engine) as retry:
             assert retry.scalar(text("SELECT pg_backend_pid()")) != first_pid
             receipt = retry.get(
-                LabDraftMutationReceipt, (instance_id, actor_id, operation, request_id),
+                LabDraftMutationReceipt,
+                (instance_id, actor_id, operation, request_id),
             )
             assert receipt is not None
             assert len(receipt.request_digest) == 64
@@ -221,13 +224,17 @@ def test_committed_draft_write_with_lost_response_replays_across_sessions(
             else:
                 assert replay.instance.updated_at == applied_version
                 assert replay.updated_field_keys == ["wbc"]
-                assert [event.kind for event in replay.instance.workflow_events] == ["entered"]
+                assert [event.kind for event in replay.instance.workflow_events] == [
+                    "entered"
+                ]
 
     with Session(lab_lock_engine) as verification:
         stored = verification.get(LabReportInstance, instance_id)
         assert stored is not None and stored.updated_at == applied_version
         if operation == "values":
-            assert [(value.field_key, value.value_text) for value in stored.values] == [("wbc", "5.2")]
+            assert [(value.field_key, value.value_text) for value in stored.values] == [
+                ("wbc", "5.2")
+            ]
 
 
 def _wait_for_blocker(engine, pid: int, finished: threading.Event) -> bool:
@@ -374,9 +381,7 @@ def test_clinical_draft_update_and_submit_serialize_the_approved_snapshot(
             with Session(lab_lock_engine) as session:
                 actor = session.get(User, admin_id)
                 assert actor is not None
-                outcome["submit_pid"] = session.scalar(
-                    text("SELECT pg_backend_pid()")
-                )
+                outcome["submit_pid"] = session.scalar(text("SELECT pg_backend_pid()"))
                 submit_ready.set()
                 submitted = submit_for_approval(
                     session, version_id=version_id, actor=actor
@@ -415,9 +420,10 @@ def test_clinical_draft_update_and_submit_serialize_the_approved_snapshot(
         stored = verification.get(LabClinicalConfigurationVersion, version_id)
         assert stored is not None
         assert stored.status == "PENDING_APPROVAL"
-        assert stored.configuration_snapshot["method_instructions"][0][
-            "instruction_text"
-        ] == updated_instruction
+        assert (
+            stored.configuration_snapshot["method_instructions"][0]["instruction_text"]
+            == updated_instruction
+        )
 
 
 class _PausingLockRepository(LabReportingApiRepository):
@@ -519,7 +525,9 @@ def test_finalize_blocks_a_late_draft_save(
 ):
     instance_id, original = lab_instance_version
     with Session(lab_lock_engine) as setup:
-        setup.add(LabReportValue(instance_id=instance_id, field_key="wbc", value_text="7.1"))
+        setup.add(
+            LabReportValue(instance_id=instance_id, field_key="wbc", value_text="7.1")
+        )
         setup.commit()
     locked = threading.Event()
     release = threading.Event()
@@ -586,7 +594,9 @@ def test_finalize_blocks_a_late_draft_save(
         stored = verification.get(LabReportInstance, instance_id)
         assert stored is not None
         assert stored.status == "FINALIZED"
-        assert [(value.field_key, value.value_text) for value in stored.values] == [("wbc", "7.1")]
+        assert [(value.field_key, value.value_text) for value in stored.values] == [
+            ("wbc", "7.1")
+        ]
 
 
 def test_stale_finalize_after_second_save_preserves_latest_draft(
@@ -641,14 +651,19 @@ def test_stale_finalize_after_second_save_preserves_latest_draft(
         latest_version = second_save.instance.updated_at
         assert latest_version > first_version
 
+        background_tasks = BackgroundTasks()
         with pytest.raises(HTTPException) as stale:
             finalize_lab_report(
                 instance_id=instance_id,
-                command=LabReportVersionCommand(expected_updated_at=first_version.isoformat()),
+                background_tasks=background_tasks,
+                command=LabReportVersionCommand(
+                    expected_updated_at=first_version.isoformat()
+                ),
                 db=first,
                 user=first.get(User, first_actor_id),
             )
         assert stale.value.status_code == 409
+        assert not background_tasks.tasks
         assert "Бланк был изменён другим пользователем" in stale.value.detail
 
     with Session(lab_lock_engine) as verification:
@@ -657,7 +672,9 @@ def test_stale_finalize_after_second_save_preserves_latest_draft(
         assert stored.status == "IN_PROGRESS"
         assert stored.finalized_at is None
         assert stored.updated_at == latest_version
-        assert [(value.field_key, value.value_text) for value in stored.values] == [("wbc", "9.9")]
+        assert [(value.field_key, value.value_text) for value in stored.values] == [
+            ("wbc", "9.9")
+        ]
         events = verification.execute(
             select(LabReportWorkflowEvent.kind, LabReportWorkflowEvent.actor_user_id)
             .where(LabReportWorkflowEvent.instance_id == instance_id)
@@ -729,7 +746,9 @@ def test_concurrent_managed_corrections_create_one_draft(
             instance_id, actor_user_id=first_actor_id, **command
         )
         draft_id = revision.id
-        with pytest.raises(LabReportingDomainError, match="A correction already exists") as conflict:
+        with pytest.raises(
+            LabReportingDomainError, match="A correction already exists"
+        ) as conflict:
             contender.result(timeout=10)
         assert conflict.value.status_code == 409
 
@@ -738,10 +757,13 @@ def test_concurrent_managed_corrections_create_one_draft(
         replay = service.revise(instance_id, actor_user_id=first_actor_id, **command)
         assert replay.id == draft_id
         assert replay.status == "DRAFT" and replay.managed_release
-        assert [(value.field_key, value.value_text) for value in replay.values] == [("wbc", reading)]
+        assert [(value.field_key, value.value_text) for value in replay.values] == [
+            ("wbc", reading)
+        ]
         assert verification.scalars(
-            select(LabReportInstance.id)
-            .where(LabReportInstance.supersedes_instance_id == instance_id)
+            select(LabReportInstance.id).where(
+                LabReportInstance.supersedes_instance_id == instance_id
+            )
         ).all() == [draft_id]
         events = service.workflow_history(draft_id)
         assert [(event.kind, event.actor_user_id) for event in events] == [
@@ -749,5 +771,10 @@ def test_concurrent_managed_corrections_create_one_draft(
         ]
         source = verification.get(LabReportInstance, instance_id)
         assert source is not None and source.status == "FINALIZED"
-        assert source.updated_at == released_version and source.finalized_at == finalized_at
-        assert [(value.field_key, value.value_text) for value in source.values] == [("wbc", reading)]
+        assert (
+            source.updated_at == released_version
+            and source.finalized_at == finalized_at
+        )
+        assert [(value.field_key, value.value_text) for value in source.values] == [
+            ("wbc", reading)
+        ]
