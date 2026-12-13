@@ -538,6 +538,20 @@ export const buildPostWizardPaymentRow = (wizardResult: Record<string, unknown> 
 // Multi-record aggregate row helpers
 // ───────────────────────────────────────────────────────────
 
+export const canAddServiceTodayForRow = (row: Record<string, unknown>): boolean => {
+  if (getAddServiceTodayPatientId(row) !== null) return true;
+  // Only one actual QR entry can ask for a card. A missing link is not the same
+  // as a malformed link, and a summary row is not a patient identity.
+  const recordId = getRegistrarRecordId(row);
+  const validRecordId = (typeof recordId === 'number' || (typeof recordId === 'string' && /^\d+$/.test(recordId)))
+    && Number.isSafeInteger(Number(recordId)) && Number(recordId) > 0;
+  return row.patient_id == null
+    && normalizeRegistrarContractValue(row.source_kind ?? row.source) === 'online'
+    && getRegistrarRecordKind(row) === 'online_queue'
+    && validRecordId
+    && !isMultiRecordAggregateRow(row);
+};
+
 const hasMultipleRecordRefs = (value: unknown) => Array.isArray(value) && value.filter(Boolean).length > 1;
 
 export const isMultiRecordAggregateRow = (row: Record<string, unknown>) => (

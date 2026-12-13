@@ -105,8 +105,27 @@ describe('useRegistrarRowActions (PR-UI-13-5)', () => {
     expect(setters.setShowWizard).toHaveBeenCalledWith(true);
   });
 
+  it('routes a single unlinked QR into read-only patient choice, not the legacy editor', async () => {
+    const { hook, setters, updateAppointmentStatus } = renderRowActions();
+    const row = {
+      source_kind: 'online', record_kind: 'online_queue', id: 4317, patient_id: null,
+      patient_fio: 'Synthetic QR', payment_status: 'paid',
+    };
+    await act(async () => { await hook.current.handleContextMenuAction('add_service_today', row as never); });
+    expect(setters.setWizardEditMode).toHaveBeenCalledWith(false);
+    expect(setters.setWizardInitialData).toHaveBeenCalledWith({
+      add_service_today: true, add_service_choose_patient: true, patient_fio: 'Synthetic QR',
+    });
+    expect(setters.setShowWizard).toHaveBeenCalledWith(true);
+    expect(updateAppointmentStatus).not.toHaveBeenCalled();
+    expect(row).toMatchObject({ patient_id: null, payment_status: 'paid' });
+  });
+
   it.each([
-    { source_kind: 'online', id: 4317, patient_id: null },
+    { source_kind: 'online', record_kind: 'visit', id: 4317, patient_id: null },
+    { source_kind: 'online', record_kind: 'online_queue', id: 4317, patient_id: 'invalid' },
+    { source_kind: 'online', record_kind: 'online_queue', id: 'invalid', patient_id: null },
+    { source_kind: 'online', record_kind: 'online_queue', id: 4317, patient_id: null, aggregated_ids: [4317, 4318] },
     { source_kind: 'desk', id: 7, patient_id: 4317 },
   ])('does not open a QR cart for an unsupported record (%o)', async (row) => {
     const { hook, setters } = renderRowActions();
