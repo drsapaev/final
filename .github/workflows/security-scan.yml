@@ -37,21 +37,27 @@ jobs:
         pip install bandit safety pip-audit
 
     - name: 🔍 Сканирование зависимостей (pip-audit) — report-only
+      id: pip_audit
       # pip-audit finds CVEs in transitive dependencies that we can't always
       # control (e.g. setuptools, urllib3). Running as report-only to avoid
       # blocking CI on upstream CVEs that don't affect our runtime.
       # Bandit (code scanning) remains blocking.
       run: |
         cd backend
-        pip-audit -r requirements.txt --format json --output pip-audit-report.json || true
+        rc=0
+        pip-audit -r requirements.txt --format json --output pip-audit-report.json || rc=$?
+        printf 'exit_code=%s\n' "$rc" >> "$GITHUB_OUTPUT"
       continue-on-error: true
 
     - name: 🔍 Сканирование зависимостей (safety) — report-only
+      id: safety
       # Safety runs in parallel as report-only for cross-validation.
       # Uses -r requirements.txt to scan only our declared deps.
       run: |
         cd backend
-        safety check -r requirements.txt --json --output safety-report.json || true
+        rc=0
+        timeout 180s safety check -r requirements.txt --output json </dev/null > safety-report.json || rc=$?
+        printf 'exit_code=%s\n' "$rc" >> "$GITHUB_OUTPUT"
 
     - name: 🔍 Сканирование кода (bandit) — блокирующее на MEDIUM+
       # Bandit: -ll = MEDIUM+ threshold. All HIGH and MEDIUM findings
@@ -75,19 +81,71 @@ jobs:
 
     - name: 📊 Сводка по безопасности
       if: always()
+      env:
+        PIP_AUDIT_EXIT: ${{ steps.pip_audit.outputs.exit_code }}
+        SAFETY_EXIT: ${{ steps.safety.outputs.exit_code }}
       run: |
         echo "🔒 Анализ безопасности завершён"
         echo "📋 Отчёты загружены как артефакты"
         echo ""
         echo "=== Итоги ==="
-        if [ -f backend/pip-audit-report.json ]; then
-          issues=$(python -c "import json;d=json.load(open('backend/pip-audit-report.json'));print(len(d.get('dependencies',[])))" 2>/dev/null || echo "?")
-          echo "pip-audit: $issues зависимостей с vulns (report-only — НЕ блокирует CI)"
-        fi
-        if [ -f backend/safety-report.json ]; then
-          issues=$(python -c "import json;d=json.load(open('backend/safety-report.json'));print(len(d.get('vulnerabilities',[])))" 2>/dev/null || echo "?")
-          echo "safety: $issues уязвимостей (report-only)"
-        fi
+        python - <<'PY'
+        import json
+        import os
+        from pathlib import Path
+
+        def read_report(path):
+            try:
+                return json.loads(Path(path).read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return None
+
+        def pip_audit_summary(report, rc):
+            if rc not in {"0", "1"}:
+                return "incomplete (scanner failed or did not run)"
+            dependencies = report.get("dependencies") if isinstance(report, dict) else None
+            if not isinstance(dependencies, list) or not dependencies:
+                return "incomplete (missing, empty or invalid report)"
+            scanned = skipped = affected = findings = 0
+            for row in dependencies:
+                if not isinstance(row, dict) or not isinstance(row.get("name"), str) or not row["name"]:
+                    return "incomplete (invalid dependency record)"
+                if isinstance(row.get("skip_reason"), str) and row["skip_reason"]:
+                    skipped += 1
+                    continue
+                vulns = row.get("vulns")
+                if not isinstance(vulns, list) or any(
+                    not isinstance(v, dict) or not isinstance(v.get("id"), str) or not v["id"]
+                    for v in vulns
+                ):
+                    return "incomplete (invalid finding list)"
+                scanned += 1
+                affected += bool(vulns)
+                findings += len(vulns)
+            incomplete = skipped or not scanned or bool(findings) != (rc == "1")
+            status = "incomplete" if incomplete else "findings" if findings else "clean"
+            return f"{status}; audited={scanned}, skipped={skipped}, affected={affected}, findings={findings}"
+
+        def safety_summary(report, rc):
+            if rc not in {"0", "64"}:
+                return "incomplete (scanner failed or did not run)"
+            vulns = report.get("vulnerabilities") if isinstance(report, dict) else None
+            packages = report.get("scanned_packages") if isinstance(report, dict) else None
+            if (not isinstance(vulns, list) or any(not isinstance(v, dict) or not v for v in vulns)
+                    or not isinstance(packages, dict) or not packages):
+                return "incomplete (missing, empty or invalid report)"
+            if bool(vulns) != (rc == "64"):
+                return "incomplete (exit status conflicts with report)"
+            status = "findings" if vulns else "clean"
+            return f"{status}; audited={len(packages)}, findings={len(vulns)}"
+
+        print("pip-audit:", pip_audit_summary(
+            read_report("backend/pip-audit-report.json"), os.getenv("PIP_AUDIT_EXIT")
+        ), "(report-only)")
+        print("safety:", safety_summary(
+            read_report("backend/safety-report.json"), os.getenv("SAFETY_EXIT")
+        ), "(report-only)")
+        PY
         if [ -f backend/bandit-report.json ]; then
           metrics=$(python -c "import json;d=json.load(open('backend/bandit-report.json'));m=d.get('metrics',{}).get('_totals',{});print(f\"HIGH={m.get('SEVERITY.HIGH',0)} MEDIUM={m.get('SEVERITY.MEDIUM',0)} LOW={m.get('SEVERITY.LOW',0)}\")" 2>/dev/null || echo "?")
           echo "bandit: $metrics (HIGH+MEDIUM блокируют; LOW report-only)"
