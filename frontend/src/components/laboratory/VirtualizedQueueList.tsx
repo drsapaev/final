@@ -111,7 +111,9 @@ export default function VirtualizedQueueList({
                 left: 0,
                 width: '100%',
                 transform: `translateY(${virtualItem.start}px)`,
-                paddingBottom: 'var(--mac-spacing-2)',
+                paddingBottom: worklist
+                  ? 'var(--lqw-worklist-row-padding, var(--mac-spacing-2, 8px))'
+                  : 'var(--mac-spacing-2)',
               }}
             >
               <QueueCard

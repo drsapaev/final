@@ -374,9 +374,9 @@
 
   .lab-workspace--queue .lqw-worklist-patient-id[open] {
     padding: var(--mac-spacing-1, 4px) var(--mac-spacing-2, 8px);
-    border: 1px solid var(--mac-border);
+    border: 1px solid var(--mac-border, GrayText);
     border-radius: var(--mac-radius-md, 8px);
-    background: var(--mac-bg-primary);
+    background: var(--mac-bg-primary, Canvas);
     box-shadow: var(--mac-shadow-md, 0 4px 12px rgba(0, 0, 0, 0.16));
   }
 
@@ -387,11 +387,11 @@
 
   .lab-workspace--queue .lqw-virtualized-list-worklist .lqw-virtual-row {
     padding: 0;
-    --mac-spacing-2: 0px;
+    --lqw-worklist-row-padding: 0px;
   }
 
   .lab-workspace--queue .lqw-virtualized-list-worklist {
-    max-height: var(--lab-queue-max-height);
+    max-height: var(--lab-queue-max-height, max(220px, calc(100dvh - 390px)));
   }
 
   .lab-workspace--reports > .lab-workspace-queue {
