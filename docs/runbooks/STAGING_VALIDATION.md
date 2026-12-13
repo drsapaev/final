@@ -210,6 +210,43 @@ protection. If the current environment policy cannot be read back or restored,
 stop before dispatch or report the failed restoration and keep the environment
 blocked.
 
+For PR #4408 patient booking-request acceptance, use the bounded
+`pr-4408-booking-request` mode from the exact
+`codex/telegram-miniapp-booking-request-20261213` head. The workflow verifies
+that PR #4408 is open, Ready for review, same-repository, mergeable, approved
+by the Codex PR App on that exact full SHA, and based on the current `main`.
+The reusable workflow and app checkout must both equal the reviewed SHA. The
+protected `staging-integrations` environment currently allows `main` only.
+For this one run, add only `codex/telegram-miniapp-booking-request-20261213`
+alongside `main`, then remove that exact temporary branch policy and verify
+that `main` is the sole allowed branch again. Never use a wildcard or change
+repository branch protection. If the current environment policy cannot be
+read back or restored, stop before dispatch or report the failed restoration.
+
+The job starts a fresh PostgreSQL Compose volume and requires it to contain no
+patient, Telegram link, appointment, or public booking request rows. It creates
+one linked `SYNTHETIC-` patient, one public test doctor/service, a weekday
+09:00–11:00 schedule, and a confirmed synthetic booking calendar. The fixture
+creates no appointment. The bot token is passed only to the backend; no worker
+or polling process starts. Before sending its one task-owned web-app button,
+the job checks the expected staging bot and approved private chat, confirms an
+empty pending-update queue, and records the existing webhook URL. It never
+calls `getUpdates`, changes the webhook, changes the bot menu, or clears the
+queue. The task-owned message is deleted during cleanup.
+
+Open the new `Открыть тестовую запись` button from `@kosmed_staging_bot` on
+one test device. Choose the displayed synthetic doctor and service, select
+the exact date and time shown in the run summary (Asia/Tashkent), and submit
+the request. Do not enter a real name, phone, medical detail, or comment. The
+job waits up to 25 minutes and verifies exactly one pending request and zero
+appointments before confirmation. It then confirms that request through the
+isolated staff API and verifies the request has exactly one linked appointment
+and the expected submitted/confirmed audit events. A user-facing Mini App
+success screen is required from the operator; the API/database evidence alone
+does not prove that the patient saw the confirmation. After cleanup the job
+rechecks the exact PR head, current App approval, and unchanged `main`. The
+HTTPS ingress and isolated Compose stack are stopped and removed after the run.
+
 The native menu job builds only the exact PR SHA in a fresh synthetic stack.
 Startup failures report a fixed stage marker and only allowlisted Compose
 service, state, exit code, OOM and health fields plus a fixed `error_class` to
