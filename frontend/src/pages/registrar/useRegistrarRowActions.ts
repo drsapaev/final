@@ -17,7 +17,7 @@
 import { useCallback } from 'react';
 import logger from '../../utils/logger';
 import notify from '../../services/notify';
-import { getAddServiceTodayPatientId, isMultiRecordAggregateRow } from './registrarHelpers';
+import { canAddServiceTodayForRow, getAddServiceTodayPatientId, isMultiRecordAggregateRow } from './registrarHelpers';
 import type { Appointment } from '../../types/domain/clinic';
 import type {
   CancelDialogState,
@@ -179,12 +179,12 @@ export const useRegistrarRowActions = ({
         logger.info('[RegistrarPanel] Row action: edit (context)', { recordId: row.id });
         break;
       case 'add_service_today': {
+        if (!canAddServiceTodayForRow(row as Record<string, unknown>)) break;
         const patientId = getAddServiceTodayPatientId(row as Record<string, unknown>);
-        if (patientId === null) break;
         setWizardEditMode(false);
         setWizardInitialData({
           add_service_today: true,
-          patient_id: patientId,
+          ...(patientId === null ? { add_service_choose_patient: true } : { patient_id: patientId }),
           patient_fio: row.patient_fio || row.patient_name,
         });
         setShowWizard(true);

@@ -188,10 +188,19 @@ const AppointmentWizardV2 = ({
   // alias is gone and the canonical spelling is 'Registrar'.
   const hasRegistrarAccess = hasRole(['Admin', 'Registrar']);
   const addServiceToday = !editMode && initialData?.add_service_today === true;
-  const addServicePatientId = addServiceToday && typeof initialData.patient_id === 'number'
+  const [todayCardChoice, setTodayCardChoice] = useState<{ context: typeof initialData; id: number } | null>(null);
+  const [todayCardSearch, setTodayCardSearch] = useState<{ context: typeof initialData; query: string } | null>(null);
+  const linkedTodayPatientId = addServiceToday && typeof initialData.patient_id === 'number'
     && Number.isSafeInteger(initialData.patient_id) && initialData.patient_id > 0
     ? initialData.patient_id
     : null;
+  const canChooseTodayCard = addServiceToday && linkedTodayPatientId === null &&
+    initialData?.add_service_choose_patient === true;
+  const addServicePatientId = linkedTodayPatientId ??
+    (canChooseTodayCard && todayCardChoice && todayCardChoice.context === initialData ? todayCardChoice.id : null);
+  const awaitingTodayCard = canChooseTodayCard && addServicePatientId === null;
+  const isCurrentTodayCardSearch = todayCardSearch?.context === initialData && todayCardSearch !== null;
+  const todayCardQuery = isCurrentTodayCardSearch ? todayCardSearch.query : '';
 
   // i18n: unified translation hook — required for all t('misc.aw_*') calls below.
   const { t: rawT } = useTranslation();
@@ -397,13 +406,13 @@ const AppointmentWizardV2 = ({
           : null;
         if (addServiceToday) {
           const patient = {
-            id: addServicePatientId,
-            fio: addServicePatientId !== null ? String(initialData?.patient_fio ?? '') : '',
+            id: linkedTodayPatientId,
+            fio: linkedTodayPatientId !== null ? String(initialData?.patient_fio ?? '') : '',
             phone: '', address: '', birth_date: '', gender: '',
           };
           const cart = { items: [], discount_mode: 'none', all_free: false, notes: '' };
           setWizardData({ patient, cart, payment: { method: 'cash', total_amount: 0 } });
-          setCurrentStep(addServicePatientId !== null ? STEP_CART : STEP_PATIENT);
+          setCurrentStep(canChooseTodayCard ? STEP_PATIENT : STEP_CART);
           setFormattedBirthDate('');
           initialContentRef.current = wizardContentSignature({ patient, cart });
         } else if (selectedPatientId !== null && selectedPatientId !== '') {
@@ -435,7 +444,7 @@ const AppointmentWizardV2 = ({
         }
       }
     }
-  }, [isOpen, editMode, initialData, activeTab, addServiceToday, addServicePatientId]);
+  }, [isOpen, editMode, initialData, activeTab, addServiceToday, linkedTodayPatientId, canChooseTodayCard]);
 
   useEffect(() => {
     if (!isOpen || !editMode || wizardData.patient.gender) return;
@@ -495,6 +504,8 @@ const AppointmentWizardV2 = ({
     if (!isOpen) {
       pendingBenefitReviewRef.current = null;
       setBenefitReview(null);
+      setTodayCardChoice(null);
+      setTodayCardSearch(null);
       // Сбрасываем состояние при закрытии
       setWizardData({
         patient: { id: null, fio: '', birth_date: '', phone: '', address: '', gender: '' },
@@ -529,6 +540,16 @@ const AppointmentWizardV2 = ({
     setShowSuggestions(false);
     setPatientSearchError(null);
   };
+
+  useEffect(() => {
+    if (isOpen && canChooseTodayCard) {
+      // The same mounted dialog can receive a different QR entry. Reset the
+      // choice and invalidate any in-flight search from the previous context.
+      setTodayCardChoice(null);
+      setTodayCardSearch(null);
+      resetSearchInteractionState();
+    }
+  }, [isOpen, canChooseTodayCard, initialData, activeTab]);
 
   // Safeguard: Ensure wizardData structure is valid
   useEffect(() => {
@@ -765,6 +786,32 @@ const AppointmentWizardV2 = ({
       }
     }
   }, [t]);
+
+  const searchForTodayCard = (value: string) => {
+    setTodayCardSearch({ context: initialData, query: value });
+    resetSearchInteractionState();
+    const query = value.trim();
+    if (query.length >= 2) {
+      setIsSearchingPatients(true);
+      setSearchTimeout(setTimeout(() => { void searchPatients(query); }, 300));
+    }
+  };
+
+  const chooseTodayCard = (record: PatientRecord) => {
+    const id = record.id;
+    if (!awaitingTodayCard || !isCurrentTodayCardSearch || (typeof id !== 'number' && (typeof id !== 'string' || !/^\d+$/.test(id)))) return;
+    const patientId = Number(id);
+    if (!Number.isSafeInteger(patientId) || patientId <= 0) return;
+
+    setTodayCardChoice({ context: initialData, id: patientId });
+    setWizardData((prev) => ({
+      ...prev,
+      patient: { ...prev.patient, id: patientId, fio: String(record.fio ?? '') },
+    }));
+    resetSearchInteractionState();
+    setTodayCardSearch(null);
+    setCurrentStep(STEP_CART);
+  };
 
   const handlePatientSearch = (value: string) => {
     // 🚨 FIX: Сбрасываем ID при изменении текста, чтобы не было "призраков"
@@ -1638,7 +1685,7 @@ const AppointmentWizardV2 = ({
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (!isOpen || pendingBenefitReviewRef.current) return;
+      if (!isOpen || awaitingTodayCard || pendingBenefitReviewRef.current) return;
       // Codex R3 PR 3097 (P2): при открытом диалоге подтверждения шорткаты
       // принадлежат ему (иначе Enter продвигал мастер под диалогом, а второй
       // confirm() заменял ожидающий).
@@ -1689,7 +1736,7 @@ const AppointmentWizardV2 = ({
 
     document.addEventListener('keydown', handleKeyDown);
     return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, currentStep, totalSteps, isProcessing]);
+  }, [isOpen, currentStep, totalSteps, isProcessing, awaitingTodayCard]);
 
   // ===================== ЗАВЕРШЕНИЕ =====================
 
@@ -2889,7 +2936,11 @@ const AppointmentWizardV2 = ({
 
   // ===================== ДЕЙСТВИЯ ДИАЛОГА =====================
 
-  const actions: WizardAction[] = ([
+  const actions: WizardAction[] = awaitingTodayCard ? [{
+    label: t('misc.cancel'),
+    onClick: () => onClose?.(),
+    variant: 'secondary',
+  }] : ([
   addServiceToday ? null : {
     label: t('misc.aw_clear_form'),
     onClick: clearDraft,
@@ -3245,7 +3296,8 @@ const AppointmentWizardV2 = ({
       <ModernDialog
         isOpen={isOpen}
         onClose={onClose}
-        customHeader={currentStep === STEP_PATIENT ? Step1Header : Step2Header}
+        title={awaitingTodayCard ? t('registrarPanel.rp_welcome_find_patient') : undefined}
+        customHeader={awaitingTodayCard ? undefined : currentStep === STEP_PATIENT ? Step1Header : Step2Header}
         // REG-FE-075: имя диалога при композитном customHeader задаём явно.
         ariaLabel={addServiceToday
           ? t('misc.acm_add_service_today')
@@ -3253,7 +3305,8 @@ const AppointmentWizardV2 = ({
         actions={actions}
         maxWidth="70rem"
         closeOnBackdrop={false}
-        closeOnEscape={false}
+        closeOnEscape={awaitingTodayCard}
+        showCloseButton={!awaitingTodayCard}
         className="appointment-wizard-v2"
         dialogStyle={{
           backgroundColor: 'var(--mac-bg-primary)'
@@ -3268,7 +3321,9 @@ const AppointmentWizardV2 = ({
             {addServiceToday && (
               <p>
                 <strong>{t('misc.acm_add_service_today')}</strong>
-                {' · '}{wizardData.patient.fio || (addServicePatientId ? '#' + addServicePatientId : '')}
+                {' · '}{awaitingTodayCard
+                  ? String(initialData?.patient_fio ?? '')
+                  : wizardData.patient.fio || (addServicePatientId ? '#' + addServicePatientId : '')}
               </p>
             )}
             {!addServiceToday && currentStep === STEP_CART && wizardData.patient.id != null && (
@@ -3310,6 +3365,40 @@ const AppointmentWizardV2 = ({
               </div>
             )}
 
+            {awaitingTodayCard && (
+              <section aria-label={t('registrarPanel.rp_welcome_find_patient')}>
+                <Input
+                  type="search"
+                  aria-label={t('cardio.patient_search_placeholder')}
+                  placeholder={t('cardio.patient_search_placeholder')}
+                  value={todayCardQuery}
+                  onChange={(event) => searchForTodayCard(event.currentTarget.value)}
+                />
+                {isCurrentTodayCardSearch && patientSearchError && (
+                  <div role="alert">
+                    <p>{patientSearchError}</p>
+                    <Button onClick={() => searchForTodayCard(todayCardQuery)}>{t('misc.aw_search_retry')}</Button>
+                  </div>
+                )}
+                <div aria-busy={isCurrentTodayCardSearch && isSearchingPatients}>
+                  {isCurrentTodayCardSearch && showSuggestions && !patientSearchError && patientSuggestions.length === 0 && (
+                    <p role="status">{t('cardio.patient_search_empty_title')}</p>
+                  )}
+                  {isCurrentTodayCardSearch && showSuggestions && patientSuggestions.length > 0 && (
+                    <ul>
+                      {patientSuggestions.map((record) => (
+                        <li key={record.id}>
+                          <Button onClick={() => chooseTodayCard(record)}>
+                            {record.fio} · {record.birth_date ? convertDateFromISO(record.birth_date) : '—'}
+                            {' · '}{record.phone ? formatUzbekPhoneDisplay(record.phone) : '—'} · #{record.id}
+                          </Button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </section>
+            )}
             {!addServiceToday && currentStep === STEP_PATIENT &&
             <PatientStepV2
               data={wizardData.patient}
@@ -3347,7 +3436,7 @@ const AppointmentWizardV2 = ({
               phoneError={phoneError} />
             }
 
-            {currentStep === STEP_CART &&
+            {!awaitingTodayCard && currentStep === STEP_CART &&
             <CartStepV2
               cart={wizardData.cart}
               services={filteredServices}

@@ -3,7 +3,7 @@ import { useTranslation } from '../../i18n/useTranslation';
 import { useEffect, useRef, useState } from 'react';
 import { getBackendActionAvailability } from './appointmentsTableContracts';
 import {
-  getAddServiceTodayPatientId,
+  canAddServiceTodayForRow,
   getRegistrarCancelTargets,
   getRegistrarRescheduleVisitIds,
 } from '../../pages/registrar/registrarHelpers';
@@ -130,7 +130,7 @@ const AppointmentContextMenu = ({
     label: t('misc.acm_add_service_today'),
     icon: Plus,
     color: colors.accent,
-    visible: !isDoctorView && getAddServiceTodayPatientId(row) !== null
+    visible: !isDoctorView && canAddServiceTodayForRow(row)
   },
   { type: 'divider' },
   {
