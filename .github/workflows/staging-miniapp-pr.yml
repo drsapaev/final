@@ -1328,8 +1328,8 @@ jobs:
             args+=(-f "$d/menu.yml")
           elif [[ "$RUN_LAB_ARQ_ACCEPTANCE" == true ]]; then
             args+=(-f "$d/lab-telegram.yml")
-          elif [[ "$RUN_MERGED_LIVE_ACCEPTANCE" == true ]]; then
-            args+=(-f "$d/merged-live-telegram.yml")
+          elif [[ "$RUN_BOOKING_ACCEPTANCE" == true || "$RUN_MERGED_LIVE_ACCEPTANCE" == true ]]; then
+            args+=(-f "$d/telegram-egress.yml")
           fi
           exec docker compose "${args[@]}" "$@"
           SH
@@ -1674,10 +1674,10 @@ jobs:
           YAML
             chmod 600 "$d/lab-telegram.yml"
           fi
-          if [[ "$RUN_MERGED_LIVE_ACCEPTANCE" == true ]]; then
+          if [[ "$RUN_BOOKING_ACCEPTANCE" == true || "$RUN_MERGED_LIVE_ACCEPTANCE" == true ]]; then
             upstream=$(getent ahostsv4 api.telegram.org | awk '$2 == "STREAM" && !seen++ {print $1}')
             python3 -c 'import ipaddress, sys; assert ipaddress.IPv4Address(sys.argv[1]).is_global' "$upstream"
-            cat > "$d/merged-live-telegram-relay.py" <<'PY'
+            cat > "$d/telegram-egress-relay.py" <<'PY'
           import selectors
           import socket
           import socketserver
@@ -1708,8 +1708,8 @@ jobs:
           with Server((bind, 443), Relay) as server:
               server.serve_forever()
           PY
-            chmod 444 "$d/merged-live-telegram-relay.py"
-            cat > "$d/merged-live-telegram.yml" <<YAML
+            chmod 444 "$d/telegram-egress-relay.py"
+            cat > "$d/telegram-egress.yml" <<YAML
           services:
             backend:
               networks:
@@ -1725,7 +1725,7 @@ jobs:
               environment:
                 PYTHONDONTWRITEBYTECODE: "1"
               volumes:
-                - $d/merged-live-telegram-relay.py:/telegram-relay.py:ro
+                - $d/telegram-egress-relay.py:/telegram-relay.py:ro
               cap_drop: [ALL]
               security_opt: [no-new-privileges:true]
               sysctls:
@@ -1738,7 +1738,7 @@ jobs:
             telegram-egress:
               internal: true
           YAML
-            chmod 600 "$d/merged-live-telegram.yml"
+            chmod 600 "$d/telegram-egress.yml"
           fi
           touch "$d/ingress.conf"
           TELEGRAM_BOT_TOKEN=synthetic-marker "$d/compose" config --format json | python3 -c '
@@ -1748,12 +1748,14 @@ jobs:
           menu = sys.argv[1] == "true"
           lab_relay = sys.argv[2] == "true"
           merged_live = sys.argv[3] == "true"
-          assert sum((menu, lab_relay, merged_live)) <= 1
+          booking = sys.argv[4] == "true"
+          telegram_egress = booking or merged_live
+          assert sum((menu, lab_relay, merged_live, booking)) <= 1
           if menu:
               networks = {"default", "ingress", "menu-egress"}
           elif lab_relay:
               networks = {"default", "ingress", "lab-egress"}
-          elif merged_live:
+          elif telegram_egress:
               networks = {"default", "ingress", "telegram-egress"}
           else:
               networks = {"default", "ingress"}
@@ -1763,7 +1765,7 @@ jobs:
               assert c["networks"]["menu-egress"]["internal"] is True
           if lab_relay:
               assert c["networks"]["lab-egress"]["internal"] is True
-          if merged_live:
+          if telegram_egress:
               assert c["networks"]["telegram-egress"]["internal"] is True
               assert set(s["worker"]["networks"]) == {"default"}
               assert not s["worker"].get("ports")
@@ -1784,7 +1786,7 @@ jobs:
               if name == "backend":
                   expected = ({"default", "menu-egress"} if menu else
                               {"default", "lab-egress"} if lab_relay else
-                              {"default", "telegram-egress"} if merged_live else {"default"})
+                              {"default", "telegram-egress"} if telegram_egress else {"default"})
               else:
                   expected = {"default"}
               assert set(s[name]["networks"]) == expected
@@ -1810,13 +1812,19 @@ jobs:
               assert "TELEGRAM_BOT_TOKEN" not in proxy.get("environment", {})
               assert s["worker"]["environment"]["TELEGRAM_BOT_TOKEN"] == ""
               assert all("synthetic-marker" not in json.dumps(v) for k, v in s.items() if k != "backend")
-          if lab_relay or merged_live:
+          if lab_relay or telegram_egress:
+              import ipaddress
+
               relay_service = s["telegram-relay"]
               egress_network = "lab-egress" if lab_relay else "telegram-egress"
               assert set(s["backend"]["networks"]) == {"default", egress_network}
               assert not s["backend"].get("extra_hosts")
               assert not relay_service.get("build")
               assert not relay_service.get("ports") and not relay_service.get("privileged")
+              relay_entrypoint = relay_service.get("entrypoint", [])
+              assert relay_entrypoint[:3] == ["python", "/telegram-relay.py", "0.0.0.0"]
+              upstream = ipaddress.ip_address(relay_entrypoint[3])
+              assert isinstance(upstream, ipaddress.IPv4Address) and upstream.is_global
               assert relay_service.get("user") == "65534:65534"
               assert str(relay_service.get("sysctls", {}).get("net.ipv4.ip_unprivileged_port_start")) == "443"
               assert set(relay_service["networks"]) == {egress_network, "ingress"}
@@ -1830,8 +1838,8 @@ jobs:
           else:
               if not menu:
                   assert all("synthetic-marker" not in json.dumps(v) for k, v in s.items() if k != "backend")
-          print("PASS: loopback gateway only; token remains backend-only.")
-          ' "$RUN_MENU_ACCEPTANCE" "$RUN_LAB_ARQ_ACCEPTANCE" "$RUN_MERGED_LIVE_ACCEPTANCE"
+          print("PASS: isolated Docker network and token boundary verified.")
+          ' "$RUN_MENU_ACCEPTANCE" "$RUN_LAB_ARQ_ACCEPTANCE" "$RUN_MERGED_LIVE_ACCEPTANCE" "$RUN_BOOKING_ACCEPTANCE"
           "$d/compose" pull postgres redis
           "$d/compose" build backend frontend
       - name: Start protected synthetic stack with token only in sealed backend

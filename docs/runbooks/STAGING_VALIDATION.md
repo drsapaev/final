@@ -143,6 +143,14 @@ worker: the base Compose file also maps `TELEGRAM_BOT_TOKEN` into that service.
 Use a fresh synthetic patient and record the exact tested SHA, native result
 and teardown. Do not reuse the reminder workflow or production credentials.
 
+For native booking acceptance, the backend needs the Telegram Bot API only to
+validate the staging bot and send one task-owned Mini App launch button. Keep
+the backend and worker on internal Docker networks. The backend reaches
+`api.telegram.org` through a short-lived TLS-passthrough relay that connects
+only to a globally routable IPv4 address resolved by the runner; the relay has
+no bot token and does not decrypt the connection. Do not attach the backend to
+a general outbound network or start the worker.
+
 For the already merged PR #4118, run the bounded post-merge mode from trusted
 `main` with `acceptance=pr-4118-merged-sessions` and `source-sha` equal to the
 PR's exact `merge_commit_sha`. The workflow rejects a feature-branch SHA, a
