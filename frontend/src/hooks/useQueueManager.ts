@@ -105,7 +105,11 @@ const pickQueueForDoctor = (
         (entry) => entry.queue_owner_kind === 'doctor' && (entry.queue_owner_id ?? 0) > 0,
       );
       const owners = new Set(doctorRows.map((entry) => entry.queue_owner_id));
-      if (owners.size > 1) {
+      // A single owner can still contradict the legacy bucket representative.
+      // Keep the legacy adapter for matching buckets and ownerless entries.
+      const ownerConflictsWithBucket = owners.size === 1 &&
+        queue.specialist_id != null && !owners.has(Number(queue.specialist_id));
+      if (owners.size > 1 || ownerConflictsWithBucket) {
         const ownerId = owners.has(doctorId) ? doctorId : Number(doctor?.id);
         const entries = doctorRows.filter((entry) => entry.queue_owner_id === ownerId);
         if (!entries.length) continue;
