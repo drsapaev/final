@@ -239,6 +239,8 @@ describe('registrar benefit review and payment handoff', () => {
     const chooser = screen.getByRole('searchbox', { name: 'cardio.patient_search_placeholder' });
     expect(screen.queryByRole('button', { name: 'Add service through catalog' })).toBeNull();
     fireEvent.keyDown(chooser, { key: 'Enter', ctrlKey: true });
+    expect(chooser).toBeVisible();
+    expect(mocks.confirm).not.toHaveBeenCalled();
     fireEvent.change(chooser, { target: { value: 'Synthetic shared family name' } });
     const secondCard = await screen.findByRole('button', { name: /#19/ });
     expect(screen.getByRole('button', { name: /#18/ })).toBeVisible();
@@ -288,6 +290,20 @@ describe('registrar benefit review and payment handoff', () => {
     expect(mocks.createCart).not.toHaveBeenCalled();
     expect(mocks.createPatient).not.toHaveBeenCalled();
     expect(mocks.updatePatient).not.toHaveBeenCalled();
+  });
+
+  it('shows a card lookup error instead of an empty match, then retries the same search', async () => {
+    mocks.role = 'Registrar';
+    mocks.searchPatients.mockRejectedValueOnce(new Error('Synthetic network failure')).mockResolvedValueOnce(syntheticCards);
+    render(<HistoricalQrHarness />);
+    fireEvent.click(screen.getByRole('button', { name: 'misc.acm_add_service_today' }));
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Synthetic family' } });
+    expect(await screen.findByRole('alert')).toHaveTextContent('misc.aw_search_failed');
+    expect(screen.queryByText('cardio.patient_search_empty_title')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'misc.aw_search_retry' }));
+    expect(await screen.findByRole('button', { name: /#19/ })).toBeVisible();
+    expect(mocks.searchPatients.mock.calls).toEqual([['Synthetic family'], ['Synthetic family']]);
+    expect(mocks.createCart).not.toHaveBeenCalled();
   });
 
   it('invalidates an in-flight card lookup when the same mounted wizard receives a different QR', async () => {

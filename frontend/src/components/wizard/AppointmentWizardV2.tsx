@@ -58,6 +58,7 @@ import './AppointmentWizardV2.css';
 import PatientStepV2 from './PatientStepV2';
 import CartStepV2 from './CartStepV2';
 import RegistrarBenefitReview from './RegistrarBenefitReview';
+import TodayPatientCardPicker, { TodayPatientIdentity, useTodayPatientCardChoice } from './TodayPatientCardPicker';
 import type { CartService } from './CartStepV2';
 // PR-45 / High-15: extracted sub-components to reduce god component size
 import EditModeBanner from './EditModeBanner';
@@ -187,20 +188,8 @@ const AppointmentWizardV2 = ({
   // REC-3: 'Receptionist' dropped from the wizard allow-list — the route
   // alias is gone and the canonical spelling is 'Registrar'.
   const hasRegistrarAccess = hasRole(['Admin', 'Registrar']);
-  const addServiceToday = !editMode && initialData?.add_service_today === true;
-  const [todayCardChoice, setTodayCardChoice] = useState<{ context: typeof initialData; id: number } | null>(null);
-  const [todayCardSearch, setTodayCardSearch] = useState<{ context: typeof initialData; query: string } | null>(null);
-  const linkedTodayPatientId = addServiceToday && typeof initialData.patient_id === 'number'
-    && Number.isSafeInteger(initialData.patient_id) && initialData.patient_id > 0
-    ? initialData.patient_id
-    : null;
-  const canChooseTodayCard = addServiceToday && linkedTodayPatientId === null &&
-    initialData?.add_service_choose_patient === true;
-  const addServicePatientId = linkedTodayPatientId ??
-    (canChooseTodayCard && todayCardChoice && todayCardChoice.context === initialData ? todayCardChoice.id : null);
-  const awaitingTodayCard = canChooseTodayCard && addServicePatientId === null;
-  const isCurrentTodayCardSearch = todayCardSearch?.context === initialData && todayCardSearch !== null;
-  const todayCardQuery = isCurrentTodayCardSearch ? todayCardSearch.query : '';
+  const { addServiceToday, linkedTodayPatientId, canChooseTodayCard, addServicePatientId,
+    awaitingTodayCard, setTodayCardChoice } = useTodayPatientCardChoice(initialData, editMode);
 
   // i18n: unified translation hook — required for all t('misc.aw_*') calls below.
   const { t: rawT } = useTranslation();
@@ -411,6 +400,7 @@ const AppointmentWizardV2 = ({
             phone: '', address: '', birth_date: '', gender: '',
           };
           const cart = { items: [], discount_mode: 'none', all_free: false, notes: '' };
+          setTodayCardChoice(null);
           setWizardData({ patient, cart, payment: { method: 'cash', total_amount: 0 } });
           setCurrentStep(canChooseTodayCard ? STEP_PATIENT : STEP_CART);
           setFormattedBirthDate('');
@@ -505,7 +495,6 @@ const AppointmentWizardV2 = ({
       pendingBenefitReviewRef.current = null;
       setBenefitReview(null);
       setTodayCardChoice(null);
-      setTodayCardSearch(null);
       // Сбрасываем состояние при закрытии
       setWizardData({
         patient: { id: null, fio: '', birth_date: '', phone: '', address: '', gender: '' },
@@ -540,16 +529,6 @@ const AppointmentWizardV2 = ({
     setShowSuggestions(false);
     setPatientSearchError(null);
   };
-
-  useEffect(() => {
-    if (isOpen && canChooseTodayCard) {
-      // The same mounted dialog can receive a different QR entry. Reset the
-      // choice and invalidate any in-flight search from the previous context.
-      setTodayCardChoice(null);
-      setTodayCardSearch(null);
-      resetSearchInteractionState();
-    }
-  }, [isOpen, canChooseTodayCard, initialData, activeTab]);
 
   // Safeguard: Ensure wizardData structure is valid
   useEffect(() => {
@@ -786,32 +765,6 @@ const AppointmentWizardV2 = ({
       }
     }
   }, [t]);
-
-  const searchForTodayCard = (value: string) => {
-    setTodayCardSearch({ context: initialData, query: value });
-    resetSearchInteractionState();
-    const query = value.trim();
-    if (query.length >= 2) {
-      setIsSearchingPatients(true);
-      setSearchTimeout(setTimeout(() => { void searchPatients(query); }, 300));
-    }
-  };
-
-  const chooseTodayCard = (record: PatientRecord) => {
-    const id = record.id;
-    if (!awaitingTodayCard || !isCurrentTodayCardSearch || (typeof id !== 'number' && (typeof id !== 'string' || !/^\d+$/.test(id)))) return;
-    const patientId = Number(id);
-    if (!Number.isSafeInteger(patientId) || patientId <= 0) return;
-
-    setTodayCardChoice({ context: initialData, id: patientId });
-    setWizardData((prev) => ({
-      ...prev,
-      patient: { ...prev.patient, id: patientId, fio: String(record.fio ?? '') },
-    }));
-    resetSearchInteractionState();
-    setTodayCardSearch(null);
-    setCurrentStep(STEP_CART);
-  };
 
   const handlePatientSearch = (value: string) => {
     // 🚨 FIX: Сбрасываем ID при изменении текста, чтобы не было "призраков"
@@ -2936,11 +2889,7 @@ const AppointmentWizardV2 = ({
 
   // ===================== ДЕЙСТВИЯ ДИАЛОГА =====================
 
-  const actions: WizardAction[] = awaitingTodayCard ? [{
-    label: t('misc.cancel'),
-    onClick: () => onClose?.(),
-    variant: 'secondary',
-  }] : ([
+  const actions: WizardAction[] = ([
   addServiceToday ? null : {
     label: t('misc.aw_clear_form'),
     onClick: clearDraft,
@@ -3280,6 +3229,14 @@ const AppointmentWizardV2 = ({
 
   }
 
+  if (isOpen && awaitingTodayCard) return (
+    <TodayPatientCardPicker context={initialData} onClose={onClose} onChoose={(patient) => {
+      setTodayCardChoice({ context: initialData, id: patient.id });
+      setWizardData((prev) => ({ ...prev, patient: { ...prev.patient, ...patient } }));
+      setCurrentStep(STEP_CART);
+    }} />
+  );
+
   if (isOpen && benefitReview) {
     return (
       <RegistrarBenefitReview
@@ -3296,8 +3253,7 @@ const AppointmentWizardV2 = ({
       <ModernDialog
         isOpen={isOpen}
         onClose={onClose}
-        title={awaitingTodayCard ? t('registrarPanel.rp_welcome_find_patient') : undefined}
-        customHeader={awaitingTodayCard ? undefined : currentStep === STEP_PATIENT ? Step1Header : Step2Header}
+        customHeader={currentStep === STEP_PATIENT ? Step1Header : Step2Header}
         // REG-FE-075: имя диалога при композитном customHeader задаём явно.
         ariaLabel={addServiceToday
           ? t('misc.acm_add_service_today')
@@ -3305,8 +3261,7 @@ const AppointmentWizardV2 = ({
         actions={actions}
         maxWidth="70rem"
         closeOnBackdrop={false}
-        closeOnEscape={awaitingTodayCard}
-        showCloseButton={!awaitingTodayCard}
+        closeOnEscape={false}
         className="appointment-wizard-v2"
         dialogStyle={{
           backgroundColor: 'var(--mac-bg-primary)'
@@ -3318,14 +3273,7 @@ const AppointmentWizardV2 = ({
 
           {/* Контент шагов */}
           <div className="wizard-content-v2">
-            {addServiceToday && (
-              <p>
-                <strong>{t('misc.acm_add_service_today')}</strong>
-                {' · '}{awaitingTodayCard
-                  ? String(initialData?.patient_fio ?? '')
-                  : wizardData.patient.fio || (addServicePatientId ? '#' + addServicePatientId : '')}
-              </p>
-            )}
+            {addServiceToday && <TodayPatientIdentity name={wizardData.patient.fio} patientId={addServicePatientId} />}
             {!addServiceToday && currentStep === STEP_CART && wizardData.patient.id != null && (
               <div
                 role="group"
@@ -3364,41 +3312,6 @@ const AppointmentWizardV2 = ({
                 </Button>
               </div>
             )}
-
-            {awaitingTodayCard && (
-              <section aria-label={t('registrarPanel.rp_welcome_find_patient')}>
-                <Input
-                  type="search"
-                  aria-label={t('cardio.patient_search_placeholder')}
-                  placeholder={t('cardio.patient_search_placeholder')}
-                  value={todayCardQuery}
-                  onChange={(event) => searchForTodayCard(event.currentTarget.value)}
-                />
-                {isCurrentTodayCardSearch && patientSearchError && (
-                  <div role="alert">
-                    <p>{patientSearchError}</p>
-                    <Button onClick={() => searchForTodayCard(todayCardQuery)}>{t('misc.aw_search_retry')}</Button>
-                  </div>
-                )}
-                <div aria-busy={isCurrentTodayCardSearch && isSearchingPatients}>
-                  {isCurrentTodayCardSearch && showSuggestions && !patientSearchError && patientSuggestions.length === 0 && (
-                    <p role="status">{t('cardio.patient_search_empty_title')}</p>
-                  )}
-                  {isCurrentTodayCardSearch && showSuggestions && patientSuggestions.length > 0 && (
-                    <ul>
-                      {patientSuggestions.map((record) => (
-                        <li key={record.id}>
-                          <Button onClick={() => chooseTodayCard(record)}>
-                            {record.fio} · {record.birth_date ? convertDateFromISO(record.birth_date) : '—'}
-                            {' · '}{record.phone ? formatUzbekPhoneDisplay(record.phone) : '—'} · #{record.id}
-                          </Button>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
-              </section>
-            )}
             {!addServiceToday && currentStep === STEP_PATIENT &&
             <PatientStepV2
               data={wizardData.patient}
@@ -3436,7 +3349,7 @@ const AppointmentWizardV2 = ({
               phoneError={phoneError} />
             }
 
-            {!awaitingTodayCard && currentStep === STEP_CART &&
+            {currentStep === STEP_CART &&
             <CartStepV2
               cart={wizardData.cart}
               services={filteredServices}
