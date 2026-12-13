@@ -102,7 +102,14 @@ def test_success_records_exit_and_running_stage_before_network_call(backup):
 
 @pytest.mark.parametrize(
     ("prefix", "category"),
-    [("", "other"), ("password authentication failed: ", "authentication")],
+    [
+        ("", "other"),
+        ("password authentication failed: ", "authentication"),
+        (
+            "query would be affected by row-level security policy for table ",
+            "permission",
+        ),
+    ],
 )
 def test_dump_failure_is_recorded_without_stderr(backup, capsys, prefix, category):
     private = "SYNTHETIC-private-database-details"

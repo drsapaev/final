@@ -121,7 +121,11 @@ def _ssl_mode(host: str) -> str:
 
 def _dump_failure_category(stderr: bytes) -> str:
     details = stderr.lower()
-    if b"permission denied" in details or b"must be owner" in details:
+    if (
+        b"permission denied" in details
+        or b"must be owner" in details
+        or b"query would be affected by row-level security policy" in details
+    ):
         return "permission"
     if b"authentication failed" in details or b"password authentication" in details:
         return "authentication"
