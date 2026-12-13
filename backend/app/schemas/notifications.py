@@ -83,6 +83,12 @@ class RecipientData(BaseModel):
             return None
         return v
 
+    @model_validator(mode="after")
+    def _require_contact(self) -> RecipientData:
+        if not self.email and not self.phone:
+            raise ValueError("recipient must include email or phone")
+        return self
+
 
 # =============================================================================
 # telegram_bot.py
@@ -413,6 +419,48 @@ class SendCustomSmsRequest(BaseModel):
             return None
         v = v.strip()
         return v if v else None
+
+
+class SendTestEmailRequest(BaseModel):
+    """Request body for POST /email-sms/test-email."""
+
+    to_email: EmailStr
+    subject: str = Field(
+        "Тестовое письмо",
+        min_length=1,
+        max_length=500,
+    )
+    message: str = Field(
+        "Это тестовое письмо от Programma Clinic",
+        max_length=10_000,
+    )
+
+    @field_validator("subject")
+    @classmethod
+    def _strip_subject(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            raise ValueError("subject must not be empty")
+        return v
+
+
+class SendTestSmsRequest(BaseModel):
+    """Request body for POST /email-sms/test-sms."""
+
+    phone: str = Field(..., min_length=3, max_length=30)
+    message: str = Field(
+        "Тестовое SMS от Programma Clinic",
+        max_length=1000,
+    )
+
+    @field_validator("phone")
+    @classmethod
+    def _strip_phone(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            raise ValueError("phone must not be empty")
+        return v
+
 
 
 # =============================================================================

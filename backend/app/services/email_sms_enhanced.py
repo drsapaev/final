@@ -170,10 +170,14 @@ class EmailSMSEnhancedService:
                 html_part = MIMEText(html_content, "html", "utf-8")
                 msg.attach(html_part)
 
-            # Добавляем вложения
+            # Добавляем вложения.
+            # A dropped attachment must fail the send: provider success must
+            # never be reported for a partial message.
             if attachments:
                 for attachment in attachments:
-                    await self._add_attachment(msg, attachment)
+                    if not await self._add_attachment(msg, attachment):
+                        self.stats["emails_failed"] += 1
+                        return False, "Не удалось добавить вложение"
 
             # Отправляем письмо. smtplib синхронный — уводим в поток,
             # чтобы медленный/недоступный SMTP не блокировал event
@@ -238,14 +242,16 @@ class EmailSMSEnhancedService:
                 "priority": priority,
             }
 
-            # Отправляем SMS
-            response = await httpx.AsyncClient().post(
-                self.sms_api_url,
-                json=data,
-                timeout=30,
-                headers={'Content-Type': 'application/json'},
-            )
-            response.raise_for_status()
+            # Отправляем SMS.
+            # One client per request leaked pooled connections during bulk
+            # sends; close it deterministically on every path.
+            async with httpx.AsyncClient(timeout=30) as client:
+                response = await client.post(
+                    self.sms_api_url,
+                    json=data,
+                    headers={'Content-Type': 'application/json'},
+                )
+                response.raise_for_status()
 
             result = response.json()
             if result.get('success', False):
@@ -277,6 +283,10 @@ class EmailSMSEnhancedService:
     ) -> dict[str, Any]:
         """Массовая отправка email"""
         results = {'total': len(recipients), 'sent': 0, 'failed': 0, 'errors': []}
+        # Defense in depth: invalid bounds must never turn into ValueError
+        # (batch_size=0) or silently skip every recipient (negative).
+        batch_size = max(1, int(batch_size))
+        delay_between_batches = max(0.0, float(delay_between_batches))
 
         # Разбиваем на батчи
         for i in range(0, len(recipients), batch_size):
@@ -285,8 +295,12 @@ class EmailSMSEnhancedService:
             # Отправляем батч
             tasks = []
             for recipient in batch:
+                to_email = recipient.get('email')
+                if not to_email:
+                    tasks.append(self._reject_recipient('Email не указан'))
+                    continue
                 task = self.send_email_enhanced(
-                    to_email=recipient['email'],
+                    to_email=to_email,
                     subject=subject,
                     template_name=template_name,
                     template_data=(
@@ -302,17 +316,18 @@ class EmailSMSEnhancedService:
 
             # Обрабатываем результаты
             for j, result in enumerate(batch_results):
+                label = batch[j].get('email') or 'получатель без email'
                 if isinstance(result, Exception):
                     results['failed'] += 1
                     results['errors'].append(
-                        f"Ошибка для {batch[j]['email']}: {str(result)}"
+                        f'Ошибка для {label}: {str(result)}'
                     )
                 elif result[0]:  # success
                     results['sent'] += 1
                 else:
                     results['failed'] += 1
                     results['errors'].append(
-                        f"Ошибка для {batch[j]['email']}: {result[1]}"
+                        f'Ошибка для {label}: {result[1]}'
                     )
 
             # Задержка между батчами
@@ -332,6 +347,8 @@ class EmailSMSEnhancedService:
     ) -> dict[str, Any]:
         """Массовая отправка SMS"""
         results = {'total': len(recipients), 'sent': 0, 'failed': 0, 'errors': []}
+        batch_size = max(1, int(batch_size))
+        delay_between_batches = max(0.0, float(delay_between_batches))
 
         # Разбиваем на батчи
         for i in range(0, len(recipients), batch_size):
@@ -340,8 +357,14 @@ class EmailSMSEnhancedService:
             # Отправляем батч
             tasks = []
             for recipient in batch:
+                phone = recipient.get('phone')
+                if not phone:
+                    tasks.append(
+                        self._reject_recipient('Телефон не указан')
+                    )
+                    continue
                 task = self.send_sms_enhanced(
-                    phone=recipient['phone'],
+                    phone=phone,
                     message=message,
                     template_name=template_name,
                     template_data=(
@@ -355,17 +378,18 @@ class EmailSMSEnhancedService:
 
             # Обрабатываем результаты
             for j, result in enumerate(batch_results):
+                label = batch[j].get('phone') or 'получатель без телефона'
                 if isinstance(result, Exception):
                     results['failed'] += 1
                     results['errors'].append(
-                        f"Ошибка для {batch[j]['phone']}: {str(result)}"
+                        f'Ошибка для {label}: {str(result)}'
                     )
                 elif result[0]:  # success
                     results['sent'] += 1
                 else:
                     results['failed'] += 1
                     results['errors'].append(
-                        f"Ошибка для {batch[j]['phone']}: {result[1]}"
+                        f'Ошибка для {label}: {result[1]}'
                     )
 
             # Задержка между батчами
@@ -373,6 +397,11 @@ class EmailSMSEnhancedService:
                 await asyncio.sleep(delay_between_batches)
 
         return results
+
+    @staticmethod
+    async def _reject_recipient(message: str) -> tuple[bool, str]:
+        """Per-recipient failure without a provider call (missing contact)."""
+        return False, message
 
     async def send_appointment_reminder_enhanced(
         self,
@@ -634,33 +663,52 @@ class EmailSMSEnhancedService:
 
         return phone
 
-    async def _add_attachment(self, msg: MIMEMultipart, attachment: dict[str, Any]):
-        """Добавление вложения к email"""
+    async def _add_attachment(
+        self, msg: MIMEMultipart, attachment: dict[str, Any]
+    ) -> bool:
+        """Attach one image; return False when the send must not proceed."""
         try:
-            if attachment.get('type') == 'image':
-                # SECURITY (CodeQL py/path-injection #448): use os.path.basename
-                # to strip any path components from user-supplied path. Combined
-                # with the schema validator (SendCustomEmailRequest._validate_attachments),
-                # this blocks path traversal via attachment['path'].
-                import os
-                safe_path = os.path.basename(attachment['path'])
-                if not safe_path or safe_path != attachment['path']:
-                    logger.warning(
-                        "Email attachment path rejected (traversal attempt): %s",
-                        attachment['path'],
-                    )
-                    return
-                # codeql[py/path-injection]
-                with open(safe_path, 'rb') as f:
-                    img_data = f.read()
-                image = MIMEImage(img_data)
-                image.add_header(
-                    'Content-Disposition',
-                    f'attachment; filename={attachment["filename"]}',
+            if attachment.get('type') != 'image':
+                logger.warning('Email attachment type is not supported')
+                return False
+            # SECURITY (CodeQL py/path-injection #448): accept only a bare
+            # filename, then resolve it and require it to stay directly in the
+            # working directory. This is the documented realpath + prefix
+            # guard; combined with the schema validator
+            # (SendCustomEmailRequest._validate_attachments), it blocks path
+            # traversal via attachment['path'].
+            import os
+            raw_path = attachment.get('path')
+            if not isinstance(raw_path, str) or not raw_path:
+                logger.warning('Email image attachment has no usable path')
+                return False
+            safe_name = os.path.basename(raw_path)
+            if not safe_name or safe_name != raw_path:
+                logger.warning(
+                    'Email attachment path rejected (traversal attempt)'
                 )
-                msg.attach(image)
+                return False
+            base_dir = os.path.realpath(os.getcwd())
+            safe_path = os.path.realpath(os.path.join(base_dir, safe_name))
+            if not safe_path.startswith(base_dir + os.sep):
+                logger.warning(
+                    'Email attachment path rejected (outside workdir)'
+                )
+                return False
+            with open(safe_path, 'rb') as f:
+                img_data = f.read()
+            image = MIMEImage(img_data)
+            image.add_header(
+                'Content-Disposition',
+                f'attachment; filename={attachment["filename"]}',
+            )
+            msg.attach(image)
+            return True
         except Exception as e:
-            logger.error(f"Ошибка добавления вложения: {e}")
+            logger.error(
+                'Email attachment failed error_type=%s', type(e).__name__
+            )
+            return False
 
     def _get_basic_email_template(self, data: dict[str, Any]) -> tuple[str, str]:
         """Базовый HTML шаблон email"""

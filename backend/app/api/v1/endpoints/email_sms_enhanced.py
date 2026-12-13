@@ -12,6 +12,7 @@ query params now take a single Pydantic body model.
 
 from collections.abc import Callable
 from datetime import datetime
+from html import escape as html_escape
 from typing import Any
 
 from fastapi import (
@@ -41,6 +42,8 @@ from app.schemas.notifications import (
     SendBulkSmsRequest,
     SendCustomEmailRequest,
     SendCustomSmsRequest,
+    SendTestEmailRequest,
+    SendTestSmsRequest,
     TemplateDataBase,
 )
 from app.services.email_sms_enhanced import get_email_sms_enhanced_service
@@ -159,6 +162,33 @@ def _delivery_response(result: dict[str, Any], delivered: str) -> dict[str, Any]
         "message": delivered if success else failure_message,
         "details": result,
     }
+
+
+def _bulk_delivery_response(
+    result: dict[str, Any], channel: str
+) -> dict[str, Any]:
+    """Report the already-completed batch truthfully, not as "launched"."""
+    sent = int(result.get("sent", 0) or 0)
+    failed = int(result.get("failed", 0) or 0)
+    total = int(result.get("total", 0) or 0)
+    success = sent > 0 and failed == 0
+    if success:
+        message = (
+            f"Массовая рассылка {channel} "
+            f"завершена: отправлено {sent} из {total}"
+        )
+    elif sent:
+        message = (
+            f"Массовая рассылка {channel} "
+            f"завершена с ошибками: "
+            f"отправлено {sent} из {total}"
+        )
+    else:
+        message = (
+            f"Массовая рассылка {channel} "
+            f"не выполнена: отправлено 0 из {total}"
+        )
+    return {"success": success, "message": message, "details": result}
 
 
 def _delivery_guard(
@@ -491,9 +521,14 @@ async def send_payment_confirmation_enhanced(
 async def send_bulk_email(
     request: Request,
     body: SendBulkEmailRequest,
-    batch_size: int = Query(50, description="Размер батча"),
+    batch_size: int = Query(
+        50, ge=1, le=500, description="Размер батча (1-500)"
+    ),
     delay_between_batches: float = Query(
-        1.0, description="Задержка между батчами (сек)"
+        1.0,
+        ge=0,
+        le=60,
+        description="Задержка между батчами, сек (0-60)",
     ),
     background_tasks: BackgroundTasks = BackgroundTasks(),
     db: Session = Depends(get_db),
@@ -519,11 +554,7 @@ async def send_bulk_email(
             delay_between_batches=delay_between_batches,
         )
 
-        return {
-            "success": True,
-            "message": "Массовая рассылка email запущена",
-            "details": result,
-        }
+        return _bulk_delivery_response(result, "email")
 
     except HTTPException:
         raise
@@ -539,9 +570,14 @@ async def send_bulk_email(
 async def send_bulk_sms(
     request: Request,
     body: SendBulkSmsRequest,
-    batch_size: int = Query(100, description="Размер батча"),
+    batch_size: int = Query(
+        100, ge=1, le=500, description="Размер батча (1-500)"
+    ),
     delay_between_batches: float = Query(
-        0.5, description="Задержка между батчами (сек)"
+        0.5,
+        ge=0,
+        le=60,
+        description="Задержка между батчами, сек (0-60)",
     ),
     background_tasks: BackgroundTasks = BackgroundTasks(),
     db: Session = Depends(get_db),
@@ -565,11 +601,7 @@ async def send_bulk_sms(
             delay_between_batches=delay_between_batches,
         )
 
-        return {
-            "success": True,
-            "message": "Массовая рассылка SMS запущена",
-            "details": result,
-        }
+        return _bulk_delivery_response(result, "sms")
 
     except HTTPException:
         raise
@@ -586,7 +618,6 @@ async def send_bulk_sms(
 )
 async def send_custom_email(
     body: SendCustomEmailRequest,
-    priority: str = Query("normal", description="Приоритет: normal, high"),
     background_tasks: BackgroundTasks = BackgroundTasks(),
     db: Session = Depends(get_db),
     current_user: User = Depends(require_roles("Admin", "Registrar", "Doctor")),
@@ -606,7 +637,7 @@ async def send_custom_email(
             html_content=body.html_content,
             text_content=body.text_content,
             attachments=body.attachments,
-            priority=priority,
+            priority=body.priority,
         )
 
         return {
@@ -629,7 +660,6 @@ async def send_custom_email(
 )
 async def send_custom_sms(
     body: SendCustomSmsRequest,
-    priority: str = Query("normal", description="Приоритет: normal, high"),
     background_tasks: BackgroundTasks = BackgroundTasks(),
     db: Session = Depends(get_db),
     current_user: User = Depends(require_roles("Admin", "Registrar", "Doctor")),
@@ -647,7 +677,7 @@ async def send_custom_sms(
             template_name=body.template_name,
             template_data=body.template_data.model_dump(exclude_none=True) if body.template_data else None,
             sender=body.sender,
-            priority=priority,
+            priority=body.priority,
         )
 
         return {"success": success, "message": message, "phone": body.phone}
@@ -801,9 +831,7 @@ template_type: str = Query("all", description="Тип шаблона: email, sms
 
 @router.post("/test-email", response_model=dict[str, Any])
 async def test_email_sending(
-    to_email: str,
-    subject: str = "Тестовое письмо",
-    message: str = "Это тестовое письмо от Programma Clinic",
+    body: SendTestEmailRequest,
     db: Session = Depends(get_db),
     current_user: User = Depends(require_roles("Admin")),
 ):
@@ -811,11 +839,14 @@ async def test_email_sending(
     try:
         # Получаем сервис
         service = get_email_sms_enhanced_service()
+        now = datetime.now()
+        sent_at = now.strftime("%d.%m.%Y %H:%M:%S")
+        safe_message = html_escape(body.message)
 
         # Отправляем тестовый email
         success, result_message = await service.send_email_enhanced(
-            to_email=to_email,
-            subject=subject,
+            to_email=str(body.to_email),
+            subject=body.subject,
             html_content=f"""
             <!DOCTYPE html>
             <html>
@@ -826,8 +857,8 @@ async def test_email_sending(
             <body style="font-family: Arial, sans-serif; line-height: 1.6; color: #333;">
                 <div style="max-width: 600px; margin: 0 auto; padding: 20px;">
                     <h2 style="color: #2c5aa0;">Programma Clinic - Тестовое письмо</h2>
-                    <p>{message}</p>
-                    <p>Время отправки: {datetime.now().strftime('%d.%m.%Y %H:%M:%S')}</p>
+                    <p>{safe_message}</p>
+                    <p>Время отправки: {sent_at}</p>
                     <hr style="margin: 20px 0;">
                     <p style="font-size: 12px; color: #666;">
                         Programma Clinic<br>
@@ -838,14 +869,18 @@ async def test_email_sending(
             </body>
             </html>
             """,
-            text_content=f"Programma Clinic - Тестовое письмо\n\n{message}\n\nВремя отправки: {datetime.now().strftime('%d.%m.%Y %H:%M:%S')}",
+            text_content=(
+                f"Programma Clinic - Тестовое письмо\n\n"
+                f"{body.message}\n\n"
+                f"Время отправки: {sent_at}"
+            ),
         )
 
         return {
             "success": success,
             "message": result_message,
-            "to_email": to_email,
-            "timestamp": datetime.now().isoformat(),
+            "to_email": str(body.to_email),
+            "timestamp": now.isoformat(),
         }
 
     except Exception:
@@ -857,8 +892,7 @@ async def test_email_sending(
 
 @router.post("/test-sms", response_model=dict[str, Any])
 async def test_sms_sending(
-    phone: str,
-    message: str = "Тестовое SMS от Programma Clinic",
+    body: SendTestSmsRequest,
     db: Session = Depends(get_db),
     current_user: User = Depends(require_roles("Admin")),
 ):
@@ -869,14 +903,17 @@ async def test_sms_sending(
 
         # Отправляем тестовое SMS
         success, result_message = await service.send_sms_enhanced(
-            phone=phone,
-            message=f"{message} - {datetime.now().strftime('%d.%m.%Y %H:%M:%S')}",
+            phone=body.phone,
+            message=(
+                f"{body.message} - "
+                f"{datetime.now().strftime('%d.%m.%Y %H:%M:%S')}"
+            ),
         )
 
         return {
             "success": success,
             "message": result_message,
-            "phone": phone,
+            "phone": body.phone,
             "timestamp": datetime.now().isoformat(),
         }
 

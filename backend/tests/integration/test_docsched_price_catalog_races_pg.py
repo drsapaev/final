@@ -21,6 +21,8 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from alembic.config import Config
+from alembic.script import ScriptDirectory
 from fastapi import HTTPException, Request
 from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import make_url
@@ -147,11 +149,15 @@ def catalog_schedule_pg():
                 child_env["DATABASE_URL"], "[database]"
             ).splitlines()[-6:]
             pytest.fail("Disposable catalog migration failed: " + "\n".join(diagnostic))
+        expected_revision = ScriptDirectory.from_config(
+            Config(str(backend / "alembic.ini"))
+        ).get_current_head()
+        assert expected_revision is not None
         with provision_price_endpoint_database(
             temporary_url,
             runtime,
             capability,
-            expected_revision="0167_emr_payhook_merge",
+            expected_revision=expected_revision,
             apply_post_0117_migrations=False,
         ) as profile:
             yield profile

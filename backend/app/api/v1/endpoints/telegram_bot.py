@@ -47,16 +47,32 @@ WEBHOOK_SECRET_HEADER = "x-telegram-bot-api-secret-token"
 INTERNAL_ERROR_DETAIL = "Internal server error"
 MAX_TELEGRAM_WEBHOOK_BODY_BYTES = 256 * 1024
 _PATIENT_DELIVERY_RESPONSES = {
-    400: {"model": TelegramDeliveryError, "description": "Missing or ambiguous resource identifier"},
-    403: {"model": TelegramDeliveryError, "description": "Staff role is not authorized"},
-    404: {"model": TelegramDeliveryError, "description": "Recipient or authorized resource is unavailable"},
-    409: {"model": TelegramDeliveryError, "description": "The clinical resource is not ready"},
-    502: {"model": TelegramDeliveryError, "description": "Telegram did not confirm delivery"},
+    400: {
+        "model": TelegramDeliveryError,
+        "description": "Missing or ambiguous resource identifier",
+    },
+    403: {
+        "model": TelegramDeliveryError,
+        "description": "Staff role is not authorized",
+    },
+    404: {
+        "model": TelegramDeliveryError,
+        "description": "Recipient or authorized resource is unavailable",
+    },
+    409: {
+        "model": TelegramDeliveryError,
+        "description": "The clinical resource is not ready",
+    },
+    502: {
+        "model": TelegramDeliveryError,
+        "description": "Telegram did not confirm delivery",
+    },
     503: {"model": TelegramDeliveryError, "description": "Telegram is unavailable"},
 }
 
 
-def _require_enabled_patient_bot(db: Session) -> None:
+async def _require_enabled_patient_bot(db: Session) -> None:
+    await telegram_bot.refresh_from_canonical_store(db)
     if not telegram_bot.bot:
         raise HTTPException(status_code=503, detail="Telegram bot not configured")
     config = db.query(TelegramConfig).populate_existing().first()
@@ -98,7 +114,9 @@ def _validate_webhook_secret(request: Request, db: Session) -> None:
     config = crud_telegram.get_telegram_config(db)
     expected_secret = getattr(config, "webhook_secret", None)
     if not expected_secret:
-        logger.error("Telegram bot webhook rejected because webhook secret is not configured")
+        logger.error(
+            "Telegram bot webhook rejected because webhook secret is not configured"
+        )
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Telegram webhook secret is not configured",
@@ -117,6 +135,7 @@ def _validate_webhook_secret(request: Request, db: Session) -> None:
 async def telegram_webhook(request: Request, db: Session = Depends(get_db)):
     """Webhook для получения обновлений от Telegram"""
     try:
+        await telegram_bot.refresh_from_canonical_store(db)
         if not telegram_bot.bot:
             raise HTTPException(status_code=503, detail="Telegram bot not configured")
 
@@ -148,6 +167,34 @@ async def telegram_webhook(request: Request, db: Session = Depends(get_db)):
         )
 
 
+async def _restore_previous_webhook(
+    webhook_url: str | None, secret_token: str | None
+) -> None:
+    """Best-effort compensation after a failed DB persistence.
+
+    The remote registration already holds the new secret; restoring the
+    previous URL/secret keeps Telegram and the DB consistent when the DB
+    write fails afterwards.
+    """
+    try:
+        if webhook_url:
+            restored = await telegram_bot.setup_webhook(
+                webhook_url, secret_token=secret_token
+            )
+        else:
+            restored = await telegram_bot.remove_webhook()
+    except Exception as exc:
+        logger.critical(
+            "Telegram webhook compensation failed error_type=%s; manual reconciliation required",
+            type(exc).__name__,
+        )
+        return
+    if not restored:
+        logger.critical(
+            "Telegram webhook compensation was rejected; manual reconciliation required"
+        )
+
+
 @router.post("/set-webhook", response_model=dict[str, Any])
 async def set_telegram_webhook(
     webhook_data: SetWebhookRequest,
@@ -156,33 +203,49 @@ async def set_telegram_webhook(
 ):
     """Установка webhook URL для Telegram бота"""
     try:
+        await telegram_bot.refresh_from_canonical_store(db)
         if not telegram_bot.bot:
             raise HTTPException(status_code=503, detail="Telegram bot not configured")
 
         webhook_url = webhook_data.webhook_url
         # Validation (URL format) already done by Pydantic
 
+        config = crud_telegram.get_telegram_config(db)
+        previous_webhook_url = config.webhook_url if config else None
+        previous_webhook_secret = config.webhook_secret if config else None
+
         secret_token = secrets.token_urlsafe(32)
-        success = await telegram_bot.setup_webhook(webhook_url, secret_token=secret_token)
+        success = await telegram_bot.setup_webhook(
+            webhook_url, secret_token=secret_token
+        )
 
         if success:
-            config = crud_telegram.get_telegram_config(db)
-            if config:
-                crud_telegram.update_telegram_config(
-                    db,
-                    {
-                        "webhook_url": webhook_url,
-                        "webhook_secret": secret_token,
-                    },
+            try:
+                if config:
+                    crud_telegram.update_telegram_config(
+                        db,
+                        {
+                            "webhook_url": webhook_url,
+                            "webhook_secret": secret_token,
+                        },
+                    )
+                else:
+                    crud_telegram.create_telegram_config(
+                        db,
+                        {
+                            "webhook_url": webhook_url,
+                            "webhook_secret": secret_token,
+                        },
+                    )
+            except Exception:
+                # NOTIFYTGWEBHOOKROT-BE-001: the remote webhook already
+                # expects the new secret; a failed DB write must not leave
+                # Telegram and the DB permanently disagreeing.
+                db.rollback()
+                await _restore_previous_webhook(
+                    previous_webhook_url, previous_webhook_secret
                 )
-            else:
-                crud_telegram.create_telegram_config(
-                    db,
-                    {
-                        "webhook_url": webhook_url,
-                        "webhook_secret": secret_token,
-                    },
-                )
+                raise
             return {"status": "success", "message": "Webhook установлен"}
         else:
             raise HTTPException(status_code=500, detail="Не удалось установить webhook")
@@ -278,7 +341,11 @@ async def get_bot_info(current_user: User = Depends(require_roles("Admin"))):
         raise HTTPException(status_code=500, detail=INTERNAL_ERROR_DETAIL)
 
 
-@router.post("/send-notification", response_model=dict[str, Any], responses=_PATIENT_DELIVERY_RESPONSES)
+@router.post(
+    "/send-notification",
+    response_model=dict[str, Any],
+    responses=_PATIENT_DELIVERY_RESPONSES,
+)
 async def send_telegram_notification(
     notification_data: SendTelegramNotificationRequest,
     db: Session = Depends(get_db),
@@ -286,13 +353,15 @@ async def send_telegram_notification(
 ):
     """Отправка уведомления через Telegram бота"""
     try:
-        _require_enabled_patient_bot(db)
+        await _require_enabled_patient_bot(db)
 
         user_id = notification_data.user_id
         message = notification_data.message
         # Arbitrary text cannot be classified as appointment, lab, or other
         # content. Require both category opt-ins as well as global consent.
-        authorize_generic_chat(db, current_user, user_id, "unclassified_telegram_message")
+        authorize_generic_chat(
+            db, current_user, user_id, "unclassified_telegram_message"
+        )
         # Validation already done by Pydantic
 
         success = await telegram_bot.send_notification(user_id, message)
@@ -311,22 +380,32 @@ async def send_telegram_notification(
         raise HTTPException(status_code=500, detail=INTERNAL_ERROR_DETAIL)
 
 
-@router.post("/send-appointment-reminder", response_model=dict[str, Any], responses=_PATIENT_DELIVERY_RESPONSES)
+@router.post(
+    "/send-appointment-reminder",
+    response_model=dict[str, Any],
+    responses=_PATIENT_DELIVERY_RESPONSES,
+)
 async def send_appointment_reminder(
     reminder_data: SendAppointmentReminderRequest,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_roles("Admin", "Registrar", *DOCTOR_FAMILY_GATE_ROLES)),
+    current_user: User = Depends(
+        require_roles("Admin", "Registrar", *DOCTOR_FAMILY_GATE_ROLES)
+    ),
 ):
     """Отправка напоминания о визите"""
     try:
-        _require_enabled_patient_bot(db)
+        await _require_enabled_patient_bot(db)
 
         appointment, _, link = authorize_appointment(
-            db, current_user, reminder_data.appointment.model_dump(exclude_none=True),
+            db,
+            current_user,
+            reminder_data.appointment.model_dump(exclude_none=True),
             chat_id=reminder_data.user_id,
         )
         payload = appointment_payload(db, appointment)
-        payload.update(telegram_link_id=link.id, patient_link_epoch=link.patient_link_epoch)
+        payload.update(
+            telegram_link_id=link.id, patient_link_epoch=link.patient_link_epoch
+        )
         # Revocation after authorization can race the external Telegram send;
         # the signed callback independently rechecks the live link and consent.
         sent = await telegram_bot.send_appointment_reminder(link.chat_id, payload)
@@ -342,23 +421,33 @@ async def send_appointment_reminder(
         raise HTTPException(status_code=500, detail=INTERNAL_ERROR_DETAIL)
 
 
-@router.post("/send-lab-notification", response_model=dict[str, Any], responses=_PATIENT_DELIVERY_RESPONSES)
+@router.post(
+    "/send-lab-notification",
+    response_model=dict[str, Any],
+    responses=_PATIENT_DELIVERY_RESPONSES,
+)
 async def send_lab_results_notification(
     lab_data: SendLabNotificationRequest,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_roles("Admin", "Lab", *DOCTOR_FAMILY_GATE_ROLES)),
+    current_user: User = Depends(
+        require_roles("Admin", "Lab", *DOCTOR_FAMILY_GATE_ROLES)
+    ),
 ):
     """Уведомление о готовности результатов анализов"""
     try:
-        _require_enabled_patient_bot(db)
+        await _require_enabled_patient_bot(db)
 
         result, _, _, link = authorize_lab_result(
-            db, current_user, lab_data.results.model_dump(exclude_none=True),
+            db,
+            current_user,
+            lab_data.results.model_dump(exclude_none=True),
             chat_id=lab_data.user_id,
         )
         # As with appointment delivery, authorization and the external send
         # cannot be atomic: revocation may commit while Telegram is in flight.
-        sent = await telegram_bot.send_lab_results_ready(link.chat_id, lab_payload(result))
+        sent = await telegram_bot.send_lab_results_ready(
+            link.chat_id, lab_payload(result)
+        )
         if not sent:
             raise HTTPException(status_code=502, detail="Telegram delivery failed")
 
@@ -367,7 +456,9 @@ async def send_lab_results_notification(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error("Send Telegram lab notification error error_type=%s", type(e).__name__)
+        logger.error(
+            "Send Telegram lab notification error error_type=%s", type(e).__name__
+        )
         raise HTTPException(status_code=500, detail=INTERNAL_ERROR_DETAIL)
 
 

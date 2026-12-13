@@ -38,8 +38,9 @@ An apparently empty board is not authorization for two agents to claim it; this 
    a bounded check-in time, and a link to the CI or workflow run.
 3. Sync to the current `main` if needed, verify the merged tree and actual scope,
    and rerun required checks, exact review and the real PowerShell gate if applicable.
-   If the head or base moved, the prior final evidence is stale. Recheck the
-   current head and `main` immediately before submitting the usual protected merge.
+   If the head or base moved, refresh required revision-specific evidence.
+   Carry forward other passed results only after [verifying unchanged inputs](STAGING_VALIDATION.md#carry-forward-passed-checks-after-a-revision-change).
+   Recheck the current head and `main` immediately before submitting the usual protected merge.
 4. Confirm the PR is merged and its resulting commit is in `main`. Record
    `MERGED` with that commit; or record `BLOCKED` with the failed check or
    conflict and a concrete next step. The operator may then choose another
@@ -64,9 +65,9 @@ to the owner without reducing required checks or granting general bypass. Before
 
 - [ ] Two independent requests wait and complete in sequence; neither pending request is lost.
 - [ ] A failed PR does not stall independent eligible requests; a dependency remains blocked.
-- [ ] A changed head or unexpected `main` advance cannot reuse stale approval or evidence.
+- [ ] A changed head or unexpected `main` advance triggers fresh revision-specific approval and checks where required.
 - [ ] A timeout, cancelled run or uncertain merge has a safe, duplicate-free recovery.
-- [ ] Shared staging evidence is from the reviewed revision; ordinary CI has no dependency on the merge slot.
+- [ ] Shared staging evidence identifies the tested revision and any documented carry-forward assessment. Ordinary CI has no dependency on the merge slot.
 - [ ] Existing required checks, exact-head technical review and applicable gate all remain enforced.
 
 ## Opt-in coordinator for `final`
