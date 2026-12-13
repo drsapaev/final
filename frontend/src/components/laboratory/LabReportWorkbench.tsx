@@ -1562,7 +1562,7 @@ export default function LabReportWorkbench({
   return (
     <div style={{ display: 'grid', gap: 'var(--mac-spacing-4)' }}>
       <Card variant="filled" padding="none" style={{ overflow: 'clip' }}>
-        <CardHeader style={{ background: 'var(--mac-bg-tertiary)', borderBottom: '1px solid var(--mac-border)', padding: 'var(--mac-spacing-4)' }}>
+        <CardHeader className={activeInstance ? 'lab-active-report-heading' : undefined} style={{ background: 'var(--mac-bg-tertiary)', borderBottom: '1px solid var(--mac-border)', padding: 'var(--mac-spacing-2)', marginBottom: 0 }}>
           <CardTitle ref={editorTitle} tabIndex={-1} style={{ margin: 0, display: 'flex', alignItems: 'center', gap: 'var(--mac-spacing-2)' }}>
             <FileText size={20} aria-hidden="true" />
             {t('workbench.title')}
@@ -1570,7 +1570,7 @@ export default function LabReportWorkbench({
         </CardHeader>
         <CardContent
           onFocusCapture={revealCoveredControl}
-          style={{ padding: 'var(--mac-spacing-4)', background: 'var(--mac-bg-secondary)', display: 'grid', gap: 'var(--mac-spacing-4)' }}>
+          style={{ padding: 'var(--mac-spacing-2)', background: 'var(--mac-bg-secondary)', display: 'grid', gap: 'var(--mac-spacing-2)' }}>
           {!selectedAppointment && !activeInstance ? (
             <Alert severity="info">
               {recentReports.length > 0
@@ -1667,8 +1667,8 @@ export default function LabReportWorkbench({
               </div>
             </div>
           ) : (
-            <div style={{ display: 'grid', gap: 'var(--mac-spacing-4)' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', gap: 'var(--mac-spacing-4)', alignItems: 'center', flexWrap: 'wrap' }}>
+            <div className="lab-active-report">
+              <div className="lab-report-context">
                 <div style={{ display: 'grid', gap: 'var(--mac-spacing-2)' }}>
                   <div style={{ display: 'flex', gap: 'var(--mac-spacing-2)', alignItems: 'center', flexWrap: 'wrap' }}>
                     <div style={{ fontSize: 'var(--mac-font-size-xl)', fontWeight: 'var(--mac-font-weight-semibold)', color: 'var(--mac-text-primary)' }}>
@@ -1786,74 +1786,6 @@ export default function LabReportWorkbench({
                 />
               )}
 
-              {canEditActiveInstance && (
-                <label className="lab-report-study-date">
-                  {t('workbench.study_date')}
-                  <Input
-                    type="date"
-                    value={studyDate}
-                    disabled={!canEditVisibleInstance}
-                    onChange={(event) => {
-                      editSequenceRef.current += 1;
-                      setStudyDate(event.target.value);
-                    }}
-                  />
-                </label>
-              )}
-
-              {/* UX-AUDIT-FIX8: signer fields свёрнуты в <details>.
-                  Ранее 4 поля (lab_technician_label/name, approver_label/name)
-                  всегда занимали vertical space, даже в DRAFT, когда подпись
-                  ещё не нужна. Это нарушает Nielsen Heuristic #8 (Aesthetic
-                  and Minimalist Design). Теперь по умолчанию свернуты;
-                  раскрываются одним кликом когда нужны.
-
-                  Auto-expand когда отчёт нередактируем (FINALIZED/PRINTED) —
-                  для семантической согласованности (Nielsen Heuristic #2).
-                  Используем canEditActiveInstance (backend-owned action)
-                  вместо прямой проверки status — соответствует SSOT-контракту. */}
-              <details open={!canEditActiveInstance}>
-                <summary
-                  style={{
-                    cursor: 'pointer',
-                    fontWeight: 600,
-                    color: 'var(--mac-text-secondary)',
-                    padding: 'var(--mac-spacing-2) 0',
-                    listStyle: 'none',
-                  }}
-                >
-                  {t('workbench.signatures')}
-                  {!canEditActiveInstance && (
-                    <span style={{ marginLeft: 'var(--mac-spacing-2)', fontWeight: 400, fontSize: '0.85em', opacity: 0.7 }}>
-                      ({t('workbench.signatures_readonly_hint')})
-                    </span>
-                  )}
-                </summary>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 'var(--mac-spacing-3)', paddingTop: 'var(--mac-spacing-2)' }}>
-                  {(['lab_technician_label', 'lab_technician_name', 'approver_label', 'approver_name'] as Array<keyof typeof signerFieldLabels>).map((key) => {
-                    const label = t(`workbench.signer_${key}`, { defaultValue: signerFieldLabels[key] });
-                    return (
-                      <label key={key} style={{ display: 'grid', gap: 'var(--mac-spacing-2)' }}>
-                        <span>{label}</span>
-                        <Input
-                          className="macos-input"
-                          aria-label={label}
-                          value={String(signerSnapshot?.[key] ?? '')}
-                          onChange={(event) => {
-                            const value = event.target.value;
-                            editSequenceRef.current += 1;
-                            setSignerSnapshot((prev) => ({ ...prev, [key]: value }));
-                          }}
-                          // WF-09 fix: signer fields должны блокироваться на FINALIZED/PRINTED,
-                          // иначе persistDraft вызовет updateInstance → 409 Conflict (silent failure).
-                          disabled={!canEditVisibleInstance}
-                        />
-                      </label>
-                    );
-                  })}
-                </div>
-              </details>
-
               {printFeedback && (
                 <div>
                   <Alert severity={printFeedback.severity}>{printFeedback.text}</Alert>
@@ -1943,6 +1875,75 @@ export default function LabReportWorkbench({
                 canEditActiveInstance={canEditVisibleInstance}
                 reportHistory={reportHistory}
               />
+              <div className="lab-report-metadata">
+                {canEditActiveInstance && (
+                  <label className="lab-report-study-date">
+                    {t('workbench.study_date')}
+                    <Input
+                      type="date"
+                      value={studyDate}
+                      disabled={!canEditVisibleInstance}
+                      onChange={(event) => {
+                        editSequenceRef.current += 1;
+                        setStudyDate(event.target.value);
+                      }}
+                    />
+                  </label>
+                )}
+
+                {/* UX-AUDIT-FIX8: signer fields свёрнуты в <details>.
+                    Ранее 4 поля (lab_technician_label/name, approver_label/name)
+                    всегда занимали vertical space, даже в DRAFT, когда подпись
+                    ещё не нужна. Это нарушает Nielsen Heuristic #8 (Aesthetic
+                    and Minimalist Design). Теперь по умолчанию свернуты;
+                    раскрываются одним кликом когда нужны.
+
+                    Auto-expand когда отчёт нередактируем (FINALIZED/PRINTED) —
+                    для семантической согласованности (Nielsen Heuristic #2).
+                    Используем canEditActiveInstance (backend-owned action)
+                    вместо прямой проверки status — соответствует SSOT-контракту. */}
+                <details open={!canEditActiveInstance}>
+                  <summary
+                    style={{
+                      cursor: 'pointer',
+                      fontWeight: 600,
+                      color: 'var(--mac-text-secondary)',
+                      padding: 'var(--mac-spacing-2) 0',
+                      listStyle: 'none',
+                    }}
+                  >
+                    {t('workbench.signatures')}
+                    {!canEditActiveInstance && (
+                      <span style={{ marginLeft: 'var(--mac-spacing-2)', fontWeight: 400, fontSize: '0.85em', opacity: 0.7 }}>
+                        ({t('workbench.signatures_readonly_hint')})
+                      </span>
+                    )}
+                  </summary>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 'var(--mac-spacing-3)', paddingTop: 'var(--mac-spacing-2)' }}>
+                    {(['lab_technician_label', 'lab_technician_name', 'approver_label', 'approver_name'] as Array<keyof typeof signerFieldLabels>).map((key) => {
+                      const label = t(`workbench.signer_${key}`, { defaultValue: signerFieldLabels[key] });
+                      return (
+                        <label key={key} style={{ display: 'grid', gap: 'var(--mac-spacing-2)' }}>
+                          <span>{label}</span>
+                          <Input
+                            className="macos-input"
+                            aria-label={label}
+                            value={String(signerSnapshot?.[key] ?? '')}
+                            onChange={(event) => {
+                              const value = event.target.value;
+                              editSequenceRef.current += 1;
+                              setSignerSnapshot((prev) => ({ ...prev, [key]: value }));
+                            }}
+                            // WF-09 fix: signer fields должны блокироваться на FINALIZED/PRINTED,
+                            // иначе persistDraft вызовет updateInstance → 409 Conflict (silent failure).
+                            disabled={!canEditVisibleInstance}
+                          />
+                        </label>
+                      );
+                    })}
+                  </div>
+                </details>
+              </div>
               <div className="lab-report-actions-dock">
                 <ReportWorkflowHoldNotice
                   report={activeInstance}

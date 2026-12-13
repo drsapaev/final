@@ -10027,7 +10027,7 @@ const uzLatn = {
     // LabPanel.jsx (lp_) manual: tabs
     lp_ochered: 'Navbat',
     lp_shablony: 'Andozalar',
-    lp_otchety: 'Hisobotlar',
+    lp_otchety: 'Natijalar',
     // LabPanel.jsx (lp_)
     lp_povtorit: 'Qayta urinish',
     lp_sessiya_istekla_pozhaluysta_: 'Sessiya muddati tugadi. Tizimga qayta kiring.',

@@ -239,7 +239,7 @@ export default function LabQueueWorkbench({
   return (
     <div className="lqw-root">
       <Card variant="filled" padding="none">
-        <CardHeader className="lqw-card-header">
+        <header className="lqw-card-header">
           <CardTitle className="lqw-card-title">
             <TestTube2 size={20} aria-hidden="true" />
             {worklist ? t('labWorkspace.title') : t18('queue.title')}
@@ -338,7 +338,7 @@ export default function LabQueueWorkbench({
             </div>
           )}
           </>)}
-        </CardHeader>
+        </header>
         {worklist && scanned && appointments.length > 0 && (
           <div className="lab-worklist-scan-match" role="status">
             <div>

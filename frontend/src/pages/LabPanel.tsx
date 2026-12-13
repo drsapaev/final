@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { Alert, Badge, Button, Card, CardContent, CardHeader } from '../components/ui/macos';
+import { Alert, Badge, Button, Card, CardContent } from '../components/ui/macos';
 import LabQueueWorkbench from '../components/laboratory/LabQueueWorkbench';
 import LabSpecimenWorkbench from '../components/laboratory/LabSpecimenWorkbench';
 import LabOrderIdentity from '../components/laboratory/LabOrderIdentity';
@@ -208,9 +208,9 @@ export default function LabPanel() {
   const { t: rawT } = useTranslation();
   const t = rawT;
   const tabs = [
-    { id: 'queue', label: t('misc.lp_ochered'), icon: TestTube2 },
-    { id: 'templates', label: t('misc.lp_shablony'), icon: SquareStack },
+    { id: 'queue', label: t('labWorkspace.title'), icon: TestTube2 },
     { id: 'reports', label: t('misc.lp_otchety'), icon: FileText },
+    { id: 'templates', label: t('misc.lp_shablony'), icon: SquareStack },
     { id: 'operations', label: t('labWorkspace.operations'), icon: ListChecks },
   ];
   const location = useLocation();
@@ -1799,9 +1799,7 @@ export default function LabPanel() {
         {t('labWorkspace.skipToTabs')}
       </a>
       <Card variant="filled" padding="none">
-        <CardHeader
-          className="lab-card-header"
-        >
+        <header className="lab-card-header">
           <div className="lab-flex-between-wrap">
             <h1
               id={LAB_PANEL_TITLE_ID}
@@ -1846,17 +1844,18 @@ export default function LabPanel() {
               </div>
               <Button
                 type="button"
-                variant={clinicalConfigOpen ? 'primary' : 'outline'}
+                variant={clinicalConfigOpen ? 'primary' : 'ghost'}
+                title={t('labClinicalConfig.open')}
                 aria-expanded={clinicalConfigOpen}
                 aria-controls="lab-clinical-config-panel"
                 onClick={() => setClinicalConfigOpen((open) => !open)}
               >
                 <Settings2 size={16} aria-hidden="true" />
-                {t('labClinicalConfig.open')}
+                <span className="lab-config-label">{t('labClinicalConfig.open')}</span>
               </Button>
             </div>
           </div>
-        </CardHeader>
+        </header>
         {message.text && (
           <CardContent className="lab-card-secondary">
             <Alert

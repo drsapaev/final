@@ -47,7 +47,7 @@
     'details details details details details details';
   align-items: start;
   gap: var(--mac-spacing-2, 0.5rem);
-  padding: var(--mac-spacing-3, 0.75rem) 0;
+  padding: var(--mac-spacing-1, 0.25rem) 0;
   overflow-wrap: anywhere;
 }
 

@@ -649,7 +649,7 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     await expect.poll(() => reportHistoryPatientRequests.includes('101')).toBe(true);
     releaseInstance88Response?.();
     await expect(reportInstanceLabel(page, 88)).toBeVisible();
-    await page.getByRole('tab', { name: /^Очередь/ }).click();
+    await page.getByRole('tab', { name: /^Рабочий список/ }).click();
     await queue.getByRole('button', { name: /Пациент Два/ }).click();
 
     await expect(reportInstanceLabel(page, 89)).toBeVisible();
@@ -1569,7 +1569,7 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     await expect.poll(() => new URL(page.url()).searchParams.get('tab')).toBe('templates');
     // Dirty-черновик отчёта пережил смену вкладки (workbench смонтирован в
     // скрытой секции): возвращаемся на вкладку отчёта и сохраняем.
-    await page.getByRole('tab', { name: /^Отчёты/ }).click();
+    await page.getByRole('tab', { name: /^Результаты/ }).click();
     await expect.poll(() => new URL(page.url()).searchParams.get('tab')).toBe('reports');
     await expect(fieldInput).toBeVisible();
     await expect(fieldInput).toHaveValue('6.5');
@@ -1671,7 +1671,7 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     await queue.getByRole('button', { name: /Пациент Один/ }).click();
     await expect.poll(() => templateResolutionPatientRequests.includes('101')).toBe(true);
     await expect(reportInstanceLabel(page, 88)).toBeVisible();
-    await page.getByRole('tab', { name: /^Очередь/ }).click();
+    await page.getByRole('tab', { name: /^Рабочий список/ }).click();
     await queue.getByRole('button', { name: /Пациент Два/ }).click();
     await expect(reportInstanceLabel(page, 89)).toBeVisible();
     await expect.poll(() => templateResolutionPatientRequests.includes('102')).toBe(true);
@@ -2327,7 +2327,7 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
       await expect(reportInstanceLabel(page, 88)).toBeVisible();
       await page.getByRole('button', { name: 'Добавить бланк' }).click();
       await expect.poll(() => reportInstanceCreatePostCount).toBe(1);
-      const reportTab = page.getByRole('tab', { name: /Отчёты/ });
+      const reportTab = page.getByRole('tab', { name: /Результаты/ });
       await reportTab.focus();
 
       const expiresAt = await page.evaluate(() => Math.floor((Date.now() + 40_000) / 1000));

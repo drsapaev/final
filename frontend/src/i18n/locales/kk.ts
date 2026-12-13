@@ -10027,7 +10027,7 @@ const kk = {
     // LabPanel.jsx (lp_) manual: tabs
     lp_ochered: 'Кезек',
     lp_shablony: 'Үлгілер',
-    lp_otchety: 'Есептер',
+    lp_otchety: 'Нәтижелер',
     // LabPanel.jsx (lp_)
     lp_povtorit: 'Повторить',
     lp_sessiya_istekla_pozhaluysta_: 'Сессия истекла. Пожалуйста, войдите снова.',

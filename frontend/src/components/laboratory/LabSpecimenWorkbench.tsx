@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ScanBarcode, TestTube2 } from 'lucide-react';
-import { Alert, Badge, Button, Card, CardContent, CardHeader, CardTitle, Input } from '../ui/macos';
+import { Alert, Badge, Button, Card, CardTitle, Input } from '../ui/macos';
 import { labSpecimensApi } from '../../api/labSpecimens';
 import { useTranslation } from '../../i18n/useTranslation';
 import {
@@ -57,6 +57,7 @@ export default function LabSpecimenWorkbench({
   const [error, setError] = useState<string | null>(null);
   const [labelReady, setLabelReady] = useState(false);
   const [pending, setPending] = useState(false);
+  const selectedRow = useRef<HTMLDetailsElement>(null);
   const [highlightedId, setHighlightedId] = useState<number | null>(null);
   const [scan, setScan] = useState('');
   const [scanning, setScanning] = useState(false);
@@ -266,13 +267,22 @@ export default function LabSpecimenWorkbench({
 
   const reasonRequired = form?.action === 'hold' || form?.action === 'reject';
   const actionStillAvailable = !formSpecimen || !form || form.action === 'create' || formSpecimen.available_actions.includes(form.action);
+  useEffect(() => {
+    if (highlightedId == null) return;
+    const details = selectedRow.current;
+    if (details) {
+      details.open = true;
+      details.scrollIntoView?.({ block: 'nearest' });
+    }
+  }, [highlightedId, page]);
+
   const actionsDisabled = disabled || pending || loading || unavailable;
 
   return (
     <Card variant="filled" padding="none" className="lab-specimens" aria-busy={loading || pending || scanning}>
-      <CardHeader className="lab-specimen-header">
+      <header className="lab-specimen-header">
         <CardTitle><span ref={heading} tabIndex={-1}>
-          <TestTube2 size={17} aria-hidden="true" /> {t('labWorkspace.specimens')}
+          <TestTube2 size={17} aria-hidden="true" /> {t('labWorkspace.specimens')} {page && !unavailable && page.items.length > 0 && <span>({page.items.length})</span>}
         </span></CardTitle>
         {page && !unavailable && (
           <Button type="button" variant="outline" disabled={actionsDisabled}
@@ -280,8 +290,8 @@ export default function LabSpecimenWorkbench({
             {t('labWorkspace.action_create')}
           </Button>
         )}
-      </CardHeader>
-      <CardContent className="lab-specimen-content">
+      </header>
+      <div className="lab-specimen-content">
         {error && (
           <Alert severity="error" action={error === 'specimenLoadError' ? (
             <Button type="button" variant="outline" onClick={() => { setError(null); void load(); }}>
@@ -380,52 +390,56 @@ export default function LabSpecimenWorkbench({
             )}
             {highlightedId != null && <p role="status">{t('labWorkspace.specimenSelected', { id: highlightedId })}</p>}
             <ul className="lab-specimen-list">
-              {page.items.map((specimen) => (
+              {page.items.map((specimen, index) => (
                 <li key={specimen.id} className={highlightedId === specimen.id ? 'lab-specimen-selected' : undefined}>
-                  <div className="lab-worklist-toolbar">
-                    <strong>{specimen.barcode}</strong>
-                    <Badge variant={statusVariant[specimen.status]}>{t(`labWorkspace.specimen_${specimen.status}`)}</Badge>
-                  </div>
-                  <p>{t('labWorkspace.material')}: {specimen.material_code} · {t('labWorkspace.container')}: {specimen.container_code}</p>
-                  {specimen.latest_reason && <p>{t('labWorkspace.reason')}: {specimen.latest_reason}</p>}
-                  {(specimen.parent_specimen_id || specimen.replaces_specimen_id) && (
-                    <p>{t(specimen.parent_specimen_id ? 'labWorkspace.parentSpecimen' : 'labWorkspace.replacedSpecimen')}
-                      {' '}#{specimen.parent_specimen_id ?? specimen.replaces_specimen_id}</p>
-                  )}
-                  {specimen.visit_service_ids.length > 0 && <p>
-                    {t('labWorkspace.assignedServices')}: {specimen.visit_service_ids.join(', ')}
-                  </p>}
-                  {specimen.report_instance_ids.length > 0 && <p>
-                    {t('labWorkspace.assignedReports')}: {specimen.report_instance_ids.join(', ')}
-                  </p>}
-                  <div className="lab-worklist-toolbar">
-                    {specimen.available_actions.map((action) => (
-                      <Button type="button" variant={action === 'accept' ? 'primary' : 'outline'} key={action} disabled={actionsDisabled
-                        || (action === 'assign' && !services.some((service) => !specimen.visit_service_ids.includes(service.id))
-                          && (activeReportId == null || specimen.report_instance_ids.includes(activeReportId)))}
-                        onClick={(event) => handleAction(specimen, action, event.currentTarget)}>
-                        {t(`labWorkspace.action_${action}`)}
-                      </Button>
-                    ))}
-                  </div>
-                  {specimen.events.length > 0 && <details>
-                    <summary>{t('labWorkspace.specimenHistory')}</summary>
-                    <ol className="lab-specimen-events">
-                      {specimen.events.map((event) => (
-                        <li key={event.id}>{dateTime.format(new Date(event.happened_at))} · {t(`labWorkspace.action_${event.action}`)}
-                          {event.actor_user_id && <> · {t('labWorkspace.actor', { id: event.actor_user_id })}</>}
-                          {event.reason_code && <> · {t(`labWorkspace.rejection_${event.reason_code}`)}</>}
-                          {event.reason && <> · {event.reason}</>}
-                        </li>
-                      ))}
-                    </ol>
-                  </details>}
+                  <details ref={highlightedId === specimen.id ? selectedRow : undefined} open={highlightedId == null ? index === 0 : highlightedId === specimen.id}>
+                    <summary>
+                      <strong>{specimen.barcode}</strong>
+                      <Badge variant={statusVariant[specimen.status]}>{t(`labWorkspace.specimen_${specimen.status}`)}</Badge>
+                      {specimen.latest_reason && <span> · {t('labWorkspace.reason')}: {specimen.latest_reason}</span>}
+                    </summary>
+                    <div className="lab-specimen-info">
+                      <p>{t('labWorkspace.material')}: {specimen.material_code} · {t('labWorkspace.container')}: {specimen.container_code}</p>
+                      {(specimen.parent_specimen_id || specimen.replaces_specimen_id) && (
+                        <p>{t(specimen.parent_specimen_id ? 'labWorkspace.parentSpecimen' : 'labWorkspace.replacedSpecimen')}
+                          {' '}#{specimen.parent_specimen_id ?? specimen.replaces_specimen_id}</p>
+                      )}
+                      {specimen.visit_service_ids.length > 0 && <p>
+                        {t('labWorkspace.assignedServices')}: {specimen.visit_service_ids.join(', ')}
+                      </p>}
+                      {specimen.report_instance_ids.length > 0 && <p>
+                        {t('labWorkspace.assignedReports')}: {specimen.report_instance_ids.join(', ')}
+                      </p>}
+                      <div className="lab-worklist-toolbar">
+                        {specimen.available_actions.map((action) => (
+                          <Button type="button" variant={action === 'accept' ? 'primary' : 'outline'} key={action} disabled={actionsDisabled
+                            || (action === 'assign' && !services.some((service) => !specimen.visit_service_ids.includes(service.id))
+                              && (activeReportId == null || specimen.report_instance_ids.includes(activeReportId)))}
+                            onClick={(event) => handleAction(specimen, action, event.currentTarget)}>
+                            {t(`labWorkspace.action_${action}`)}
+                          </Button>
+                        ))}
+                      </div>
+                      {specimen.events.length > 0 && <details>
+                        <summary>{t('labWorkspace.specimenHistory')}</summary>
+                        <ol className="lab-specimen-events">
+                          {specimen.events.map((event) => (
+                            <li key={event.id}>{dateTime.format(new Date(event.happened_at))} · {t(`labWorkspace.action_${event.action}`)}
+                              {event.actor_user_id && <> · {t('labWorkspace.actor', { id: event.actor_user_id })}</>}
+                              {event.reason_code && <> · {t(`labWorkspace.rejection_${event.reason_code}`)}</>}
+                              {event.reason && <> · {event.reason}</>}
+                            </li>
+                          ))}
+                        </ol>
+                      </details>}
+                    </div>
+                  </details>
                 </li>
               ))}
             </ul>
           </>
         )}
-      </CardContent>
+      </div>
     </Card>
   );
 }

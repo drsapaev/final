@@ -10031,7 +10031,7 @@ const en = {
     // LabPanel.jsx (lp_) manual: tabs
     lp_ochered: 'Queue',
     lp_shablony: 'Templates',
-    lp_otchety: 'Reports',
+    lp_otchety: 'Results',
     // LabPanel.jsx (lp_)
     lp_povtorit: 'Повторить',
     lp_sessiya_istekla_pozhaluysta_: 'Сессия истекла. Пожалуйста, войдите снова.',

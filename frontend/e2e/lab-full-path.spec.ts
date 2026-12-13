@@ -743,6 +743,7 @@ test.describe('Lab full-path (final gate, mocked)', () => {
 
   test('refreshes managed report holds after accepting its specimen and preserves draft edits', async ({ page }) => {
     const orderId = 501;
+    await page.setViewportSize({ width: 1280, height: 800 });
     const specimenId = 701;
     const record = {
       ...makeInstanceRecord(CREATED_INSTANCE_ID, 'IN_PROGRESS', {
@@ -807,6 +808,15 @@ test.describe('Lab full-path (final gate, mocked)', () => {
     await expect(finalize).toBeDisabled();
     expect(await finalize.evaluate((button) => (button as HTMLButtonElement).style.boxShadow)).toBe('');
     const result = report.getByRole('textbox', { name: /Лейкоциты/ });
+    // Disabled buttons ignore pointer events. Verify their bounds separately.
+    await expect(finalize).toBeInViewport({ ratio: 1 });
+    for (const control of [releaseHold, result]) {
+      await expect(control).toBeInViewport({ ratio: 1 });
+      await expect.poll(() => control.evaluate((element) => {
+        const rect = element.getBoundingClientRect();
+        return element.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
+      })).toBe(true);
+    }
     await result.fill('SYNTHETIC unsaved change');
     const acceptSpecimen = report.getByRole('button', { name: 'Принять пробу' });
     expect(await acceptSpecimen.evaluate((button) => (button as HTMLButtonElement).style.boxShadow)).toContain('0px 2px 8px');
@@ -817,6 +827,38 @@ test.describe('Lab full-path (final gate, mocked)', () => {
     await expect(result).toHaveValue('SYNTHETIC unsaved change');
     expect(reportReads).toBe(2);
     expect(bulkSavePostCount).toBe(0);
+  });
+
+  test('keeps five specimens compact and reveals the scanned specimen on a phone', async ({ page }) => {
+    await page.setViewportSize({ width: 375, height: 667 });
+    const orderId = 502;
+    const items = Array.from({ length: 5 }, (_, index) => ({
+      id: 701 + index, order_id: orderId, visit_id: VISIT_ID, barcode: `SYNTHETIC-SP-${index}`,
+      material_code: 'blood', container_code: 'tube', status: 'received', revision: 3,
+      visit_service_ids: [], report_instance_ids: [CREATED_INSTANCE_ID], events: [], available_actions: ['accept'],
+    }));
+    const record = { ...makeInstanceRecord(CREATED_INSTANCE_ID, 'IN_PROGRESS'), order_id: orderId };
+    state.instances.push(record);
+    await page.route('**/api/v1/lab/worklist/search', (route) => json(route, {
+      entries: [{ ...QUEUE_ENTRY, id: 'order:502', order_id: orderId, report_instance_id: record.id }],
+      total: 1, counts: { actionable: 1 }, next_cursor: null, date: '2026-09-26', timezone: 'Asia/Tashkent',
+    }));
+    await page.route('**/api/v1/lab/orders/502/specimens', (route) => json(route, { items, data_status: 'known' }));
+    await page.route('**/api/v1/lab/specimens/scan', (route) => json(route, items[4]));
+    await page.goto('/lab');
+    await page.getByRole('button', { name: new RegExp(QUEUE_ENTRY.patient_fio) }).click();
+    const list = page.locator('.lab-specimen-list');
+    await expect(list.locator('li > details[open]')).toHaveCount(1);
+    await expect(list.locator('li > details > summary')).toHaveCount(5);
+    expect(await list.evaluate((node) => node.clientHeight)).toBeLessThanOrEqual(210);
+    const scan = page.getByRole('textbox', { name: 'Штрихкод пробы этого заказа' });
+    await scan.fill(items[4].barcode);
+    await scan.press('Enter');
+    await expect(list.locator('.lab-specimen-selected button')).toBeInViewport();
+    await expect(list.locator('.lab-specimen-selected')).toContainText(items[4].barcode);
+    const field = page.locator('[data-lab-result-input]').first();
+    await field.click();
+    await expect(field).toBeFocused();
   });
 
   test('keeps identity and one save action available in a tall report with a critical finding', async ({ page }) => {
@@ -852,7 +894,7 @@ test.describe('Lab full-path (final gate, mocked)', () => {
     const appFrame = page.locator('#main-content');
     await expect(appFrame).toHaveCSS('overflow', 'auto');
     await page.getByRole('button', { name: new RegExp(QUEUE_ENTRY.patient_fio) }).click();
-    const report = page.getByRole('tabpanel', { name: /Отчёты/ });
+    const report = page.getByRole('tabpanel', { name: /Результаты/ });
     const identity = report.getByRole('heading', { name: QUEUE_ENTRY.patient_fio });
     const critical = report.getByRole('alert').filter({ hasText: 'Критические показатели' });
     const save = report.getByRole('button', { name: 'Сохранить черновик', exact: true });
@@ -950,7 +992,7 @@ test.describe('Lab full-path (final gate, mocked)', () => {
 
     await page.goto('/lab');
     await page.getByRole('button', { name: new RegExp(QUEUE_ENTRY.patient_fio) }).click();
-    const report = page.getByRole('tabpanel', { name: /Отчёты/ });
+    const report = page.getByRole('tabpanel', { name: /Результаты/ });
     const value = report.getByRole('textbox', { name: 'Результат: Лейкоциты' });
     const saveStatus = report.getByRole('status').filter({ hasText: /изменения|сохранен|сохранить/i });
     await expect(value).toHaveValue('4.2');

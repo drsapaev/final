@@ -11,6 +11,7 @@
   display: grid;
   gap: 16px;
   background: var(--mac-bg-primary);
+  align-content: start;
   min-height: 100%;
   min-width: 0;
 }
@@ -26,7 +27,7 @@
 
 .lab-workspace-report:not([hidden]) {
   display: grid;
-  gap: var(--mac-spacing-3, 12px);
+  gap: var(--mac-spacing-1, 4px);
   align-content: start;
 }
 
@@ -76,10 +77,11 @@
 }
 
 .lab-order-identity {
-  display: grid;
-  justify-items: start;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: var(--mac-spacing-2, 8px);
-  padding: var(--mac-spacing-3, 12px);
+  padding: var(--mac-spacing-1, 4px) var(--mac-spacing-2, 8px);
   background: var(--mac-bg-primary, Canvas);
   border: 1px solid var(--mac-border, GrayText);
   border-radius: var(--mac-radius-lg, 10px);
@@ -391,7 +393,7 @@
   }
 
   .lab-workspace--queue .lqw-virtualized-list-worklist {
-    max-height: var(--lab-queue-max-height, max(220px, calc(100dvh - 390px)));
+    max-height: var(--lab-queue-max-height, max(220px, calc(100dvh - 300px)));
   }
 
   .lab-workspace--reports > .lab-workspace-queue {
@@ -399,7 +401,7 @@
   }
 
   .lab-workspace:not([hidden]) {
-    --lab-queue-max-height: max(220px, calc(100dvh - 390px));
+    --lab-queue-max-height: max(220px, calc(100dvh - 300px));
 
     display: grid;
     grid-template-columns: minmax(260px, 1fr) minmax(0, 2.2fr);
@@ -465,7 +467,7 @@
     var(--mac-bg-tertiary)
   );
   border-bottom: 1px solid var(--mac-border);
-  padding: 18px 20px;
+  padding: 4px 12px;
 }
 
 /* ─── Header inner row: flex space-between with wrap ─── */
@@ -1593,5 +1595,217 @@
 
   .lab-worklist-scan-match {
     margin-inline: var(--mac-spacing-2, 8px);
+  }
+}
+
+/* Keep the queue controls compact without shrinking result inputs. */
+.lab-main header.lqw-card-header {
+  padding-block: 4px;
+}
+
+.lab-specimens {
+  /* Align the scan field and specimen names with the result editor. */
+  min-width: 0;
+}
+
+.lab-specimen-content,
+.lab-specimen-header {
+  padding-inline: var(--mac-spacing-2, 8px);
+  padding-bottom: var(--mac-spacing-1, 4px);
+}
+
+.lab-active-report-heading:not(:focus-within) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.lab-active-report .lab-save-status:not([data-failure]) {
+  padding-block: 0;
+}
+
+.lab-main .lqw-card-content {
+  padding-block: 0;
+}
+
+.lab-workspace--queue .lab-worklist-secondary-toolbar .lab-worklist-field {
+  display: flex;
+  align-items: center;
+}
+
+.lab-main :is(.lab-card-header, .lab-worklist-search-row, .lqw-meta-row) .mac-button > span {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--mac-spacing-1, 4px);
+}
+
+.lab-workspace--queue .lab-worklist-secondary-toolbar > .lab-worklist-field {
+  max-width: 22rem;
+}
+
+.lab-main .lab-worklist-secondary-toolbar select {
+  padding-inline: var(--mac-spacing-2, 8px);
+  min-height: 32px;
+  border: 1px solid var(--mac-border, GrayText);
+  border-radius: var(--mac-radius-md, 8px);
+  color: var(--mac-text-primary, CanvasText);
+  background: var(--mac-bg-primary, Canvas);
+  min-width: 0;
+}
+
+.lab-order-identity-details[open],
+.lab-report-metadata details[open] {
+  flex-basis: 100%;
+}
+
+.lab-active-report,
+.lab-report-context {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--mac-spacing-1, 4px);
+}
+
+.lab-report-metadata,
+.lab-report-metadata .lab-report-study-date,
+.lab-specimen-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--mac-spacing-2, 8px);
+}
+
+.lab-report-metadata details,
+.lab-report-metadata .lab-report-study-date {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.lab-specimen-list > li {
+  padding: var(--mac-spacing-1, 4px) var(--mac-spacing-2, 8px);
+  min-width: 0;
+}
+
+.lab-specimen-list summary {
+  cursor: pointer;
+  line-height: 2;
+}
+
+.lab-specimen-list summary strong {
+  margin-inline-end: var(--mac-spacing-2, 8px);
+}
+
+.lab-specimen-info > .lab-worklist-toolbar {
+  margin-inline-start: auto;
+}
+
+.lab-specimen-list:has(> li:nth-child(3)) {
+  max-height: 12rem;
+  overflow-y: auto;
+  scroll-padding: 4px;
+}
+
+@media (min-width: 1280px) {
+  .lab-report-context {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr));
+    align-items: start;
+  }
+
+  .lab-specimen-content > form:not(.lab-specimen-form) {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: var(--mac-spacing-2, 8px);
+  }
+
+  .lab-workspace--queue .lab-worklist-secondary-toolbar {
+    align-items: center;
+  }
+
+  .lab-workspace--queue .lab-worklist-secondary-toolbar .lab-worklist-field {
+    white-space: nowrap;
+  }
+
+  .lab-workflow-hold-near-action ul:has(> li:only-child),
+  .lab-workflow-hold-near-action li:only-child {
+    display: inline;
+    margin: 0;
+    padding-inline-start: 4px;
+  }
+
+  .lab-workflow-hold-near-action strong + ul + strong::before {
+    content: '';
+    display: block;
+  }
+
+  .lab-workflow-hold-near-action {
+    flex: 1 1 340px;
+    width: auto;
+  }
+}
+
+@media (max-width: 767px) {
+  .lab-main {
+    gap: var(--mac-spacing-1, 4px);
+  }
+
+  .lab-card-header .lab-panel-title,
+  .lab-config-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .lab-card-header .lab-flex-center-8,
+  .lab-workspace--queue .lab-worklist-search-row:not(:has(.lab-worklist-scan)) {
+    flex-wrap: nowrap;
+  }
+
+  .lab-card-header .lab-flex-center-8 .lab-tablist,
+  .lab-workspace--queue .lab-worklist-search-row > div:first-child {
+    flex: 1 1 0;
+  }
+
+  .lab-workspace--queue .lab-worklist-search-row:not(:has(.lab-worklist-scan)) > button {
+    flex: 0 0 auto;
+  }
+
+  .lab-workspace--queue .lqw-card-header {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    align-items: center;
+    gap: var(--mac-spacing-1, 4px);
+    padding-inline: var(--mac-spacing-2, 8px);
+  }
+
+  .lab-workspace--queue .lab-worklist-filters {
+    grid-column: 1 / -1;
+    margin-top: 0;
+    gap: var(--mac-spacing-1, 4px);
+  }
+
+  .lab-workspace--queue .lab-worklist-secondary-toolbar > .lab-worklist-field {
+    flex: 1 1 150px;
+    flex-wrap: wrap;
+  }
+
+  .lab-workspace--queue .lab-worklist-secondary-toolbar > .lab-worklist-date-filter {
+    flex: 0 1 auto;
+    font-size: var(--mac-font-size-sm, 14px);
+  }
+
+  .lab-workspace--queue .lab-worklist-secondary-toolbar > .lab-worklist-date-filter[open] {
+    flex-basis: 100%;
+  }
+
+  .lab-workspace--queue .lqw-virtualized-list-worklist {
+    max-height: max(340px, calc(100dvh - 380px));
+  }
+
+  .lab-specimen-list summary {
+    min-height: 40px;
   }
 }

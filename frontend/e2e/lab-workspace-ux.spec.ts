@@ -185,24 +185,27 @@ test.describe('Lab Panel v2 worklist UX', () => {
     }
   });
 
-  test('shows eight compact, fully visible worklist rows on a 1280×800 workstation', async ({ page }) => {
-    await page.setViewportSize({ width: 1280, height: 800 });
-    await page.getByRole('searchbox').fill('SYNTHETIC DENSITY');
-    const list = page.locator('.lqw-virtualized-list-worklist');
-    await expect(page.locator('.lqw-card-header .lqw-meta-row')).toContainText('Всего: 12');
-    const rows = list.locator('.lqw-worklist-row');
-    await expect.poll(() => rows.count()).toBeGreaterThanOrEqual(8);
-    const fullyVisibleRows = await rows.evaluateAll((items) => {
-      const bounds = items[0]?.closest('.lqw-virtualized-list-worklist')?.getBoundingClientRect();
-      if (!bounds) return 0;
-      return items.filter((row) => {
-        const rect = row.getBoundingClientRect();
-        return rect.top >= bounds.top && rect.bottom <= bounds.bottom
-          && rect.top >= 0 && rect.bottom <= window.innerHeight;
-      }).length;
+  for (const [width, height, minimum] of [
+    [1280, 800, 8], [1366, 768, 9], [1920, 1080, 12],
+    [768, 1024, 4], [375, 812, 2], [375, 667, 1],
+  ] as const) {
+    test(`shows at least ${minimum} complete orders at ${width}×${height}`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      await page.getByRole('searchbox').fill('SYNTHETIC DENSITY');
+      await expect(page.locator('.lqw-card-header .lqw-meta-row')).toContainText('Всего: 12');
+      await page.evaluate(() => document.fonts.ready);
+      const cards = page.locator('.lqw-virtualized-list-worklist .lqw-worklist-card');
+      await expect.poll(() => cards.evaluateAll((items) => {
+        const bounds = items[0]?.closest('.lqw-virtualized-list-worklist')?.getBoundingClientRect();
+        if (!bounds) return 0;
+        return items.filter((item) => {
+          const rect = item.getBoundingClientRect();
+          return rect.height > 0 && rect.top >= Math.max(bounds.top, 0)
+            && rect.bottom <= Math.min(bounds.bottom, window.innerHeight);
+        }).length;
+      })).toBeGreaterThanOrEqual(minimum);
     });
-    expect(fullyVisibleRows).toBeGreaterThanOrEqual(8);
-  });
+  }
 
   test('updates server views and explains a no-match search', async ({ page }) => {
     await page.getByRole('button', { name: /Просрочено/ }).click();
@@ -235,7 +238,7 @@ test.describe('Lab Panel v2 worklist UX', () => {
     if (await page.getByRole('button', { name: 'К рабочему списку' }).isVisible()) {
       await page.getByRole('button', { name: 'К рабочему списку' }).click();
     } else {
-      await page.getByRole('tab', { name: /Очередь/ }).click();
+      await page.getByRole('tab', { name: /Рабочий список/ }).click();
     }
     await expect(page.locator('#lab-panel-tabpanel-reports')).toBeHidden();
 
@@ -255,7 +258,7 @@ test.describe('Lab Panel v2 worklist UX', () => {
   test('keeps the selected order beside the list on desktop and returns to the list on phone', async ({ page }) => {
     for (const width of [1280, 1366, 1920, 768, 375]) {
       await page.setViewportSize({ width, height: 900 });
-      const queueTab = page.getByRole('tab', { name: /Очередь/ });
+      const queueTab = page.getByRole('tab', { name: /Рабочий список/ });
       if (await queueTab.isVisible()) await queueTab.click();
       await page.locator('#lab-panel-tabpanel-queue .lqw-worklist-row').first().click();
 

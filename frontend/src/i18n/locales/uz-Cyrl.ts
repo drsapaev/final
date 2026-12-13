@@ -10038,7 +10038,7 @@ const uzCyrl = {
     // LabPanel.jsx (lp_) manual: tabs
     lp_ochered: 'Навбат',
     lp_shablony: 'Андозалар',
-    lp_otchety: 'Ҳисоботлар',
+    lp_otchety: 'Натижалар',
     // LabPanel.jsx (lp_)
     lp_povtorit: 'Қайта уриниш',
     lp_sessiya_istekla_pozhaluysta_: 'Сессия муддати тугади. Тизимга қайта киринг.',
