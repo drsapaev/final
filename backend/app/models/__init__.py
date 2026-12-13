@@ -196,6 +196,7 @@ from .provider_reconciliation import (
     ProviderReconciliationConflict,
     ProviderReconciliationEvent,
 )
+from .public_booking_attempt_recovery import PublicBookingAttemptRecovery
 from .public_booking_request import (
     PublicBookingRequest,
     PublicBookingRequestEvent,
@@ -241,6 +242,7 @@ from .telegram_config import (
     TelegramTemplate,
     TelegramUser,
 )
+from .telegram_mini_app_session import TelegramMiniAppSession
 from .telegram_webhook_dedup import TelegramWebhookDedup  # noqa: F401
 from .two_factor_auth import (
     TwoFactorAuth,
@@ -404,6 +406,7 @@ __all__ = [
     "ProviderReconciliationEvent",
     "ProviderAttempt",
     "ProviderAttemptVisit",
+    "PublicBookingAttemptRecovery",
     "PublicBookingRequest",
     "PublicBookingRequestEvent",
     "PublicBookingRequestNotificationOutbox",
@@ -445,6 +448,7 @@ __all__ = [
     "AIPromptTemplate",
     "AIProvider",
     "AIUsageLog",
+    "TelegramMiniAppSession",
     "VisitInvitationDelivery",
     "VisitInvitationIssuerAuth",
     "VisitInvitationPriceApprovalAuth",

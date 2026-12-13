@@ -18,6 +18,16 @@ from app.models.visit import Visit
 logger = logging.getLogger(__name__)
 
 
+def _escape_like(value: str) -> str:
+    """Escape user input so ``%`` and ``_`` are matched literally.
+
+    NOTIFYDOCSPECWILDCARD-BE-001: specialty filters interpolated the raw
+    request value into ``ILIKE('%...%')``, so a user could match unrelated
+    rows with ``%``/``_`` patterns.
+    """
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 class DoctorInfoService:
     """Сервис для получения информации о врачах и отделениях"""
 
@@ -26,11 +36,21 @@ class DoctorInfoService:
 
     # ===================== ИНФОРМАЦИЯ О ВРАЧАХ =====================
 
-    def get_doctor_full_info(self, doctor_id: int) -> dict[str, Any]:
-        """Получает полную информацию о враче"""
+    def get_doctor_full_info(
+        self, doctor_id: int, *, strict: bool = False
+    ) -> dict[str, Any] | None:
+        """Получает полную информацию о враче.
+
+        ``strict=True`` is the API contract: a missing row returns ``None``
+        and an unexpected ORM/DB error is re-raised instead of being masked
+        by the notification-friendly synthetic profile. Callers that build
+        human-readable notification text keep the lenient default.
+        """
         try:
             doctor = self.db.query(Doctor).filter(Doctor.id == doctor_id).first()
             if not doctor:
+                if strict:
+                    return None
                 return {
                     "id": doctor_id,
                     "full_name": f"Врач #{doctor_id}",
@@ -46,9 +66,13 @@ class DoctorInfoService:
             # Получаем информацию о пользователе
             user_info = {}
             if doctor.user:
+                # NOTIFYDOCPHONEPROFILE-BE-001: User has no phone column;
+                # the contact number lives on the one-to-one UserProfile.
                 user_info = {
                     "full_name": doctor.user.full_name or doctor.user.username,
-                    "phone": getattr(doctor.user, "phone", None),
+                    "phone": (
+                        doctor.user.profile.phone if doctor.user.profile else None
+                    ),
                     "email": doctor.user.email,
                     "is_active": doctor.user.is_active,
                 }
@@ -91,6 +115,10 @@ class DoctorInfoService:
 
         except Exception as e:
             logger.error(f"Ошибка получения информации о враче {doctor_id}: {e}")
+            if strict:
+                # NOTIFYDOCDBFAILMASK-BE-001: a strict API read must not
+                # turn a database outage into a plausible synthetic doctor.
+                raise
             return {
                 "id": doctor_id,
                 "full_name": f"Врач #{doctor_id}",
@@ -115,35 +143,59 @@ class DoctorInfoService:
             return None
 
     def get_doctors_by_specialization(
-        self, specialization: str
+        self, specialization: str, *, active_only: bool = True
     ) -> list[dict[str, Any]]:
         """Получает список врачей по специализации"""
         try:
             # D-1 canonical vocabulary (Codex round-7 P2): every dental-family
             # spelling matches — a legacy 'stomatology' request still finds
             # canonical 'dentistry' rows after 0049.
+            # NOTIFYDOCSPECWILDCARD-BE-001: escape user input before wrapping
+            # it in wildcards so ``%``/``_`` cannot broaden the match.
             predicates = [
-                Doctor.specialty.ilike(f"%{variant}%")
+                Doctor.specialty.ilike(f"%{_escape_like(variant)}%", escape="\\")
                 for variant in specialty_variants(specialization)
             ]
+            filters = [or_(*predicates)]
+            if active_only:
+                filters.append(Doctor.active.is_(True))
             doctors = (
                 self.db.query(Doctor)
-                .filter(
-                    and_(
-                        or_(*predicates),
-                        Doctor.active == True,
-                    )
-                )
+                .filter(and_(*filters))
                 .order_by(Doctor.id.asc())
                 .all()
             )
 
-            return [self.get_doctor_full_info(doctor.id) for doctor in doctors]
+            return self._serialize_doctor_rows(doctors)
         except Exception as e:
             logger.error(
                 f"Ошибка получения врачей по специализации {specialization}: {e}"
             )
             return []
+
+    def get_all_doctors(self, *, active_only: bool = True) -> list[dict[str, Any]]:
+        """Получает всех врачей, не только по фильтру.
+
+        NOTIFYDOCLISTEMPTY-BE-001: the unfiltered API branch used to hardcode
+        an empty list instead of querying Doctor rows.
+        """
+        try:
+            query = self.db.query(Doctor)
+            if active_only:
+                query = query.filter(Doctor.active.is_(True))
+            doctors = query.order_by(Doctor.id.asc()).all()
+            return self._serialize_doctor_rows(doctors)
+        except Exception as e:
+            logger.error(f"Ошибка получения списка врачей: {e}")
+            return []
+
+    def _serialize_doctor_rows(self, doctors: list[Doctor]) -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = []
+        for doctor in doctors:
+            info = self.get_doctor_full_info(doctor.id)
+            if info is not None:
+                rows.append(info)
+        return rows
 
     # ===================== ИНФОРМАЦИЯ ОБ ОТДЕЛЕНИЯХ =====================
 
@@ -349,7 +401,9 @@ class DoctorInfoService:
                 "department": {"name": "Неизвестно"},
             }
 
-    def get_doctors_by_department(self, department_name: str) -> list[dict[str, Any]]:
+    def get_doctors_by_department(
+        self, department_name: str, *, active_only: bool = True
+    ) -> list[dict[str, Any]]:
         """Получает врачей по названию отделения"""
         try:
             # Сначала находим отделение
@@ -361,21 +415,21 @@ class DoctorInfoService:
             # remains the fallback for legacy rows without the FK.
             department_id = department.get("id")
             if department_id is not None:
+                filters = [Doctor.department_id == department_id]
+                if active_only:
+                    filters.append(Doctor.active.is_(True))
                 doctors = (
                     self.db.query(Doctor)
-                    .filter(
-                        and_(
-                            Doctor.department_id == department_id,
-                            Doctor.active == True,
-                        )
-                    )
+                    .filter(and_(*filters))
                     .order_by(Doctor.id.asc())
                     .all()
                 )
                 if doctors:
-                    return [self.get_doctor_full_info(d.id) for d in doctors]
+                    return self._serialize_doctor_rows(doctors)
 
-            return self.get_doctors_by_specialization(department["specialty"])
+            return self.get_doctors_by_specialization(
+                department["specialty"], active_only=active_only
+            )
 
         except Exception as e:
             logger.error(f"Ошибка получения врачей отделения {department_name}: {e}")

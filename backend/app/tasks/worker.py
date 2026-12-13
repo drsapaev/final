@@ -811,6 +811,22 @@ async def run_public_site_analytics_retention(_ctx) -> int:
     return removed
 
 
+def _purge_public_booking_attempt_recoveries() -> int:
+    from app.db.session import SessionLocal
+    from app.services.public_booking_attempt_recovery_service import (
+        PublicBookingAttemptRecoveryService,
+    )
+
+    with SessionLocal() as db:
+        return PublicBookingAttemptRecoveryService(db).delete_expired()
+
+
+async def run_public_booking_attempt_recovery_retention(_ctx) -> int:
+    removed = await asyncio.to_thread(_purge_public_booking_attempt_recoveries)
+    logger.info("job.run_public_booking_attempt_recovery_retention removed=%d", removed)
+    return removed
+
+
 def _process_public_booking_request_notification_outbox_batch(
     database_url: str,
 ) -> dict[str, int]:
@@ -847,10 +863,14 @@ async def run_public_booking_request_notification_outbox(ctx) -> None:
             result["deferred"],
         )
     except Exception as exc:
-        logger.warning(
+        # NOTIFYPBROUTWORKERFAIL-BE-001: a batch-wide failure must surface as a
+        # failed ARQ job so task-status monitoring sees it; swallowing the
+        # exception into a warning made a dead outbox sweep look healthy.
+        logger.exception(
             "job.public_booking_notification_outbox failed error_type=%s",
             type(exc).__name__,
         )
+        raise
 
 
 async def generate_scheduled_report(
@@ -954,6 +974,7 @@ class WorkerSettings:
         send_visit_reminder,
         run_data_retention,
         run_public_site_analytics_retention,
+        run_public_booking_attempt_recovery_retention,
         run_public_booking_request_notification_outbox,
         generate_scheduled_report,
         run_lab_follow_up_reminders,
@@ -984,6 +1005,12 @@ class WorkerSettings:
         # Hourly, so the purge follows the Tashkent day rollover independently of worker TZ.
         cron(run_public_site_analytics_retention, minute=0),
         cron(
+            run_public_booking_attempt_recovery_retention,
+            minute=set(
+                range(60)
+            ),  # Expired payloads are purged at least once a minute.
+        ),
+        cron(
             run_public_booking_request_notification_outbox,
             minute=set(range(60)),  # every minute, lease-safe across workers
         ),
@@ -1002,6 +1029,7 @@ __all__ = [
     "send_visit_reminder",
     "run_data_retention",
     "run_public_site_analytics_retention",
+    "run_public_booking_attempt_recovery_retention",
     "run_public_booking_request_notification_outbox",
     "generate_scheduled_report",
     "run_lab_follow_up_reminders",
