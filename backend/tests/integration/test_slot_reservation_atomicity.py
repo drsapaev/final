@@ -415,12 +415,9 @@ def test_v2_service_writers_take_slot_lock(db_session, monkeypatch):
 
 
 def test_telegram_confirm_wires_slot_lock():
-    """The telegram confirm writer imports and calls the lock before its
-    occupancy check (source-level check: the flow needs a full Mini App
-    session; repo precedent: test_pr34 source assertions)."""
-    source = open(
-        "app/api/v1/endpoints/telegram_webhook/_routes.py", encoding="utf-8"
-    ).read()
+    """The shared Telegram/Mini App appointment writer locks before checking
+    occupancy; its canonical implementation lives in patient_portal.py."""
+    source = open("app/api/v1/endpoints/patient_portal.py", encoding="utf-8").read()
     assert (
         "from app.services.appointment_slot_guard import lock_doctor_for_slot_reservation"
         in source
@@ -428,7 +425,7 @@ def test_telegram_confirm_wires_slot_lock():
     lock_pos = source.find(
         "lock_doctor_for_slot_reservation(db, preview.draft.doctor_id)"
     )
-    check_pos = source.find("slot_occupied = appointment_crud.is_time_slot_occupied(")
+    check_pos = source.find("if appointment_crud.is_time_slot_occupied(")
     assert (
         0 < lock_pos < check_pos
     ), "telegram confirm must lock BEFORE the occupancy check"
