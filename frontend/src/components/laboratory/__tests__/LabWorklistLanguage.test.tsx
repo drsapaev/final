@@ -25,17 +25,17 @@ const report = {
 
 it.each([
   {
-    language: 'ru', total: 'Всего', empty: 'На сегодня не найдено лабораторных записей.',
+    language: 'ru', total: 'Всего', empty: 'Сейчас нет заказов, требующих действий.',
     recent: 'Недавние лабораторные отчёты', critical: 'Критические',
     report: 'Отчёт', finalized: 'Утверждён', noVisit: 'Визит: без визита',
   },
   {
-    language: 'uz-Cyrl', total: 'Жами', empty: 'Бугунги кун учун лаборатория ёзувлари топилмади.',
+    language: 'uz-Cyrl', total: 'Жами', empty: 'Ҳозир амал талаб қиладиган буюртмалар йўқ.',
     recent: 'Сўнгги лаборатория ҳисоботлари', critical: 'Критик',
     report: 'Ҳисобот', finalized: 'Тасдиқланган', noVisit: 'Ташриф: ташрифсиз',
   },
   {
-    language: 'uz-Latn', total: 'Jami', empty: 'Bugun laboratoriya yozuvlari topilmadi.',
+    language: 'uz-Latn', total: 'Jami', empty: 'Hozir amal talab qiladigan buyurtmalar yo‘q.',
     recent: 'So\'nggi laboratoriya hisobotlari', critical: 'Kritik',
     report: 'Hisobot', finalized: 'Tasdiqlangan', noVisit: 'Tashrif: tashrifsiz',
   },

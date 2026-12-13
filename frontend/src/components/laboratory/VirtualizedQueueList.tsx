@@ -21,6 +21,7 @@ interface VirtualizedQueueListProps {
   worklist?: boolean;
 }
 
+/** STRAT#27: keep large daily queues responsive through virtualized rows. */
 const CARD_ESTIMATE_HEIGHT = 76;
 const OVERSCAN = 6;
 
@@ -67,6 +68,7 @@ export default function VirtualizedQueueList({
   }, [loadingMore]);
 
   const virtualItems = rowVirtualizer.getVirtualItems();
+  const measureElement = rowVirtualizer.measureElement;
 
   return (
     <div
@@ -100,7 +102,7 @@ export default function VirtualizedQueueList({
             <div
               key={appointment.id}
               data-index={virtualItem.index}
-              ref={rowVirtualizer.measureElement}
+              ref={measureElement}
               role="listitem"
               className="lqw-virtual-row"
               style={{
