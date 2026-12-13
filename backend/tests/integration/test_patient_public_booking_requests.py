@@ -27,6 +27,7 @@ from app.models.public_booking_request import (
     PublicBookingRequestNotificationOutbox,
 )
 from app.models.service import Service
+from app.models.telegram_config import TelegramUser
 from app.models.user import User
 from app.repositories.public_booking_request_repository import (
     PublicBookingRequestRepository,
@@ -47,6 +48,10 @@ from app.services.public_booking_request_service import (
 )
 from app.services.registrar_notification_service import RegistrarNotificationService
 from app.services.telegram_mini_app_init_data import TelegramMiniAppSessionScope
+from app.synthetic_seed import (
+    STAGING_BOOKING_MARKER,
+    seed_staging_booking_fixture,
+)
 from tests.conftest import mint_access_token
 
 pytestmark = pytest.mark.usefixtures("patient_ownership_epochs")
@@ -225,6 +230,61 @@ def _confirm_request(
         headers={"Authorization": f"Bearer {registrar_token}"},
         json={"expected_version": version},
     )
+
+
+def test_staging_booking_fixture_is_linked_and_does_not_reserve_an_appointment(
+    client: TestClient,
+    db_session: Session,
+):
+    chat_id = 1_000_000_000_000 + int(uuid4().hex[:10], 16)
+    fixture = seed_staging_booking_fixture(db_session, chat_id)
+
+    patient = db_session.query(Patient).filter_by(id=fixture["patient_id"]).one()
+    telegram_user = (
+        db_session.query(TelegramUser).filter_by(id=fixture["telegram_user_id"]).one()
+    )
+    assert patient.last_name.startswith("SYNTHETIC-")
+    assert patient.address == STAGING_BOOKING_MARKER
+    assert telegram_user.chat_id == chat_id
+    assert telegram_user.patient_id == patient.id
+    assert telegram_user.patient_link_epoch > 0
+    assert telegram_user.active is True
+    assert telegram_user.blocked is False
+    assert fixture["appointment_time"] == "09:00"
+    assert (
+        db_session.query(Appointment)
+        .filter(Appointment.patient_id == patient.id)
+        .count()
+        == 0
+    )
+
+    options = client.get("/api/v1/public-site/booking-options", params={"locale": "ru"})
+    assert options.status_code == 200, options.text
+    assert options.json()["available"] is True
+    assert options.json()["mode"] == "registrar_request"
+    assert options.json()["services"] == [
+        {"slug": fixture["service_slug"], "name": "SYNTHETIC staging consultation"}
+    ]
+    assert options.json()["doctors"] == [
+        {"slug": fixture["doctor_slug"], "name": "SYNTHETIC booking doctor"}
+    ]
+    assert options.json()["compatible_pairs"] == [
+        {
+            "service_slug": fixture["service_slug"],
+            "doctor_slug": fixture["doctor_slug"],
+        }
+    ]
+
+    availability = client.get(
+        "/api/v1/public-site/availability",
+        params={
+            "service_slug": fixture["service_slug"],
+            "doctor_slug": fixture["doctor_slug"],
+            "date": fixture["appointment_date"],
+        },
+    )
+    assert availability.status_code == 200, availability.text
+    assert "09:00:00" in availability.json()["slots"]
 
 
 @pytest.mark.asyncio
