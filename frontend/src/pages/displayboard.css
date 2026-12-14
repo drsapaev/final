@@ -365,7 +365,7 @@
 }
 
 /* Distance-readable ticket cards; leave compact layouts unchanged. */
-@media (min-width: 1000px) {
+@media (min-width: 1024px) {
   .displayboard-queue-grid {
     grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
   }
