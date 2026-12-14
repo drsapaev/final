@@ -857,10 +857,12 @@ async def run_public_booking_request_notification_outbox(ctx) -> None:
         )
         logger.info(
             "job.public_booking_notification_outbox complete claimed=%d "
-            "delivered=%d deferred=%d",
+            "delivered=%d deferred=%d superseded=%d dead_lettered=%d",
             result["claimed"],
             result["delivered"],
             result["deferred"],
+            result.get("superseded", 0),
+            result.get("dead_lettered", 0),
         )
     except Exception as exc:
         # NOTIFYPBROUTWORKERFAIL-BE-001: a batch-wide failure must surface as a
