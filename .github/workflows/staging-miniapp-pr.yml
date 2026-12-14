@@ -2006,9 +2006,45 @@ jobs:
               echo '::error::Protected staging bot or private chat verification failed in the backend.'
               exit 1
             fi
-            if ! printf '%s\n' "$STAGING_TELEGRAM_CHAT_ID" | "$d/compose" exec -T backend \
-              python -c "$(cat "$d/arq-check.py")" seed "$REVIEWED_SHA" >/dev/null 2>&1; then
-              echo '::error::The reviewed synthetic reminder fixture could not be seeded.'
+            seed_output=''
+            if ! seed_output="$(printf '%s\n' "$STAGING_TELEGRAM_CHAT_ID" | \
+              "$d/compose" exec -T backend python -c "$(cat "$d/arq-check.py")" seed "$REVIEWED_SHA" 2>&1)"; then
+              # The trusted helper emits static, scrubbed reasons. Forward only those
+              # exact messages or an enumerated exception class; never container logs.
+              case "$seed_output" in
+                'The runtime must be staging.'|'The runtime SHA does not match.'|\
+                'The runtime must use the isolated Redis service.'|\
+                'The runtime must use the isolated PostgreSQL service.'|\
+                'PostgreSQL reported an unexpected database or role.'|\
+                'Missing private test chat.'|'Invalid private test chat.'|\
+                'Staging fixture tables must be empty.')
+                  echo "::error::The reviewed synthetic reminder fixture could not be seeded: $seed_output"
+                  ;;
+                'Staging check failed (AssertionError).'|\
+                'Staging check failed (AttributeError).'|\
+                'Staging check failed (DataError).'|\
+                'Staging check failed (DatabaseError).'|\
+                'Staging check failed (IntegrityError).'|\
+                'Staging check failed (InterfaceError).'|\
+                'Staging check failed (InvalidRequestError).'|\
+                'Staging check failed (ModuleNotFoundError).'|\
+                'Staging check failed (MultipleResultsFound).'|\
+                'Staging check failed (NoResultFound).'|\
+                'Staging check failed (OperationalError).'|\
+                'Staging check failed (PendingRollbackError).'|\
+                'Staging check failed (ProgrammingError).'|\
+                'Staging check failed (RuntimeError).'|\
+                'Staging check failed (SQLAlchemyError).'|\
+                'Staging check failed (StatementError).'|\
+                'Staging check failed (TimeoutError).'|\
+                'Staging check failed (TypeError).'|\
+                'Staging check failed (ValueError).')
+                  echo "::error::The reviewed synthetic reminder fixture could not be seeded: $seed_output"
+                  ;;
+                *)
+                  echo '::error::The reviewed synthetic reminder fixture could not be seeded.'
+                  ;;
+              esac
               exit 1
             fi
             exit 0
