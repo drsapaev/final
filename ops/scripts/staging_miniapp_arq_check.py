@@ -8,6 +8,13 @@ import os
 import re
 import sys
 
+from arq import create_pool
+from arq.jobs import Job
+from arq.worker import Worker
+from sqlalchemy import select, text
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.orm import Session
+
 from app.core.config import settings
 from app.db.session import SessionLocal
 from app.models.patient import Patient
@@ -27,11 +34,6 @@ from app.synthetic_seed import (
 )
 from app.tasks.scheduler import build_reminder_schedule_version, enqueue_reminder
 from app.tasks.worker import WorkerSettings, send_visit_reminder
-from arq import create_pool
-from arq.jobs import Job
-from arq.worker import Worker
-from sqlalchemy import select, text
-from sqlalchemy.orm import Session
 
 DB_NAME = "miniapp_synthetic"
 CONTACT_NAME = "SYNTHETIC staging"
@@ -41,6 +43,56 @@ WAITING = 3
 
 class CheckFailed(Exception):
     """Only static, safe messages are written to the job log."""
+
+
+_SAFE_SEED_PHASES = frozenset(
+    {
+        "seed_runtime",
+        "seed_guard_patient",
+        "seed_guard_visit",
+        "seed_guard_telegram_user",
+        "seed_guard_onboarding_request",
+        "seed_guard_patient_audit",
+        "seed_fixture",
+        "seed_telegram_user",
+        "seed_commit",
+    }
+)
+_CURRENT_SEED_PHASE: str | None = None
+_SAFE_CLASS_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
+_SAFE_SQLSTATE = re.compile(r"[0-9A-Z]{5}")
+
+
+def _format_safe_seed_diagnostic(exc: Exception, phase: str) -> str:
+    """Return bounded DB error metadata without exception, SQL, or parameters."""
+    exception_name = type(exc).__name__
+    if not _SAFE_CLASS_NAME.fullmatch(exception_name):
+        exception_name = "UnknownError"
+
+    driver_name = "none"
+    sqlstate = "unknown"
+    if isinstance(exc, DBAPIError):
+        original = exc.orig
+        candidate_name = type(original).__name__
+        if _SAFE_CLASS_NAME.fullmatch(candidate_name):
+            driver_name = candidate_name
+        try:
+            candidate_state = getattr(original, "sqlstate", None)
+            if candidate_state is None:
+                candidate_state = getattr(original, "pgcode", None)
+        except Exception:  # noqa: BLE001 - never expose a driver property error.
+            candidate_state = None
+        if (
+            isinstance(candidate_state, str)
+            and _SAFE_SQLSTATE.fullmatch(candidate_state)
+        ):
+            sqlstate = candidate_state
+
+    safe_phase = phase if phase in _SAFE_SEED_PHASES else "seed_unknown"
+    return (
+        f"Staging check failed ({exception_name}). seed_phase={safe_phase}. "
+        f"db_error={driver_name}. sqlstate={sqlstate}."
+    )
 
 
 def require(condition: bool, message: str) -> None:
@@ -69,27 +121,32 @@ def verify_runtime(db: Session, source_sha: str) -> None:
 
 
 def seed(db: Session) -> None:
+    global _CURRENT_SEED_PHASE
+
     raw_chat = sys.stdin.readline(32).strip()
     require(
         bool(re.fullmatch(r"[1-9][0-9]{0,15}", raw_chat)), "Missing private test chat."
     )
     chat_id = int(raw_chat)
     require(chat_id < 2**52, "Invalid private test chat.")
-    for model in (
-        Patient,
-        Visit,
-        TelegramUser,
-        PatientOnboardingRequest,
-        PatientAccessAuditLog,
+    for phase, model in (
+        ("seed_guard_patient", Patient),
+        ("seed_guard_visit", Visit),
+        ("seed_guard_telegram_user", TelegramUser),
+        ("seed_guard_onboarding_request", PatientOnboardingRequest),
+        ("seed_guard_patient_audit", PatientAccessAuditLog),
     ):
+        _CURRENT_SEED_PHASE = phase
         require(
             db.scalar(select(model.id).limit(1)) is None,
             "Staging fixture tables must be empty.",
         )
 
+    _CURRENT_SEED_PHASE = "seed_fixture"
     seed_staging_reminder_fixture(db)
     # Provision a chat that already belongs to the allowed test account. Only
     # the canonical onboarding review below can link it to the fixture patient.
+    _CURRENT_SEED_PHASE = "seed_telegram_user"
     db.add(
         TelegramUser(
             chat_id=chat_id,
@@ -100,7 +157,9 @@ def seed(db: Session) -> None:
             lab_notifications=False,
         )
     )
+    _CURRENT_SEED_PHASE = "seed_commit"
     db.commit()
+    _CURRENT_SEED_PHASE = None
 
 
 def fixture(db: Session) -> tuple[Patient, Visit, TelegramUser]:
@@ -320,6 +379,8 @@ async def run_queue_check(
 
 
 def main() -> int:
+    global _CURRENT_SEED_PHASE
+
     logging.disable(logging.CRITICAL)
     require(
         len(sys.argv) == 3, "A staging phase and full verified source SHA are required."
@@ -330,6 +391,7 @@ def main() -> int:
         "Unknown check phase.",
     )
     require(bool(re.fullmatch(r"[a-f0-9]{40}", source_sha)), "Invalid source SHA.")
+    _CURRENT_SEED_PHASE = "seed_runtime" if command == "seed" else None
     with SessionLocal() as db:
         verify_runtime(db, source_sha)
         if command == "seed":
@@ -357,6 +419,10 @@ if __name__ == "__main__":
         exit_code = 1
     except Exception as exc:  # noqa: BLE001 - CI must never expose exception payloads.
         # Exception payloads can include SQL parameters and HTTP URLs.
-        print(f"Staging check failed ({type(exc).__name__}).", file=sys.stderr)
+        if _CURRENT_SEED_PHASE is not None:
+            diagnostic = _format_safe_seed_diagnostic(exc, _CURRENT_SEED_PHASE)
+        else:
+            diagnostic = f"Staging check failed ({type(exc).__name__})."
+        print(diagnostic, file=sys.stderr)
         exit_code = 1
     sys.exit(exit_code)

@@ -1025,13 +1025,15 @@ jobs:
               echo '::error::PR #4251 or main changed, or the candidate lacks the reviewed base.'
               exit 1
             fi
-            # Only the reviewed #4251 pin workflow and matching runbook may differ.
-            # The app, native dispatch workflow, trusted ARQ helper, and all other paths stay fixed.
+            # Only these exact Lab pin, diagnostic helper, test, and runbook paths may differ.
+            # The app, native dispatch workflow, and every other main path stay fixed.
             if ! git -C "$source" diff --quiet --no-ext-diff --no-textconv --no-renames \
               --ignore-submodules=none "$review_base" "$WORKFLOW_SHA" -- . \
               ':(top,exclude,literal).github/workflows/staging-miniapp-pr.yml' \
+              ':(top,exclude,literal)ops/scripts/staging_miniapp_arq_check.py' \
+              ':(top,exclude,literal)backend/tests/unit/test_staging_miniapp_arq_check.py' \
               ':(top,exclude,literal)docs/runbooks/STAGING_VALIDATION.md'; then
-              echo '::error::Current main differs from the reviewed base outside the #4251 pin workflow and matching runbook.'
+              echo '::error::Current main differs from the reviewed base outside the exact allowlisted Lab acceptance files.'
               exit 1
             fi
             git -C "$source" show "$WORKFLOW_SHA:ops/scripts/staging_miniapp_arq_check.py" > "$d/arq-check.py"
@@ -2119,11 +2121,13 @@ jobs:
               echo '::error::Protected staging bot or private chat verification failed in the backend.'
               exit 1
             fi
+            safe_seed_phase_pattern='seed_runtime|seed_guard_patient|seed_guard_visit|seed_guard_telegram_user|seed_guard_onboarding_request|seed_guard_patient_audit|seed_fixture|seed_telegram_user|seed_commit'
+            safe_seed_diagnostic_pattern="Staging check failed \(([A-Za-z_][A-Za-z0-9_]{0,63})\)\. seed_phase=($safe_seed_phase_pattern)\. db_error=([A-Za-z_][A-Za-z0-9_]{0,63})\. sqlstate=([0-9A-Z]{5}|unknown)\."
             seed_output=''
             if ! seed_output="$(printf '%s\n' "$STAGING_TELEGRAM_CHAT_ID" | \
               "$d/compose" exec -T backend python -c "$(cat "$d/arq-check.py")" seed "$REVIEWED_SHA" 2>&1)"; then
-              # The trusted helper emits fixed safe reasons or a class name only.
-              # Extract only those bounded tokens; never echo combined process output.
+              # The trusted helper emits fixed reasons or bounded diagnostic tokens.
+              # Extract only those allowlisted tokens; never echo combined process output.
               safe_seed_reason=''
               for safe_candidate in \
                 'The runtime must be staging.' \
@@ -2142,6 +2146,13 @@ jobs:
               if [[ -n "$safe_seed_reason" ]]; then
                 printf '::error::The reviewed synthetic reminder fixture could not be seeded: %s\n' \
                   "$safe_seed_reason"
+              elif [[ "$seed_output" =~ $safe_seed_diagnostic_pattern ]]; then
+                safe_exception_type="${BASH_REMATCH[1]}"
+                safe_seed_phase="${BASH_REMATCH[2]}"
+                safe_db_error="${BASH_REMATCH[3]}"
+                safe_sqlstate="${BASH_REMATCH[4]}"
+                printf '::error::The reviewed synthetic reminder fixture could not be seeded: exception=%s phase=%s db_error=%s sqlstate=%s.\n' \
+                  "$safe_exception_type" "$safe_seed_phase" "$safe_db_error" "$safe_sqlstate"
               elif [[ "$seed_output" =~ Staging\ check\ failed\ \(([A-Za-z_][A-Za-z0-9_]{0,63})\)\. ]]; then
                 safe_exception_type="${BASH_REMATCH[1]}"
                 printf '::error::The reviewed synthetic reminder fixture could not be seeded: Staging check failed (%s).\n' \
