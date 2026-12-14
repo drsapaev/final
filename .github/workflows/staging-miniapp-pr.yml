@@ -2009,27 +2009,33 @@ jobs:
             seed_output=''
             if ! seed_output="$(printf '%s\n' "$STAGING_TELEGRAM_CHAT_ID" | \
               "$d/compose" exec -T backend python -c "$(cat "$d/arq-check.py")" seed "$REVIEWED_SHA" 2>&1)"; then
-              # The trusted helper emits static, scrubbed reasons or a class name only.
-              # Forward exact reasons or a strict class identifier; never container logs.
-              case "$seed_output" in
-                'The runtime must be staging.'|'The runtime SHA does not match.'|\
-                'The runtime must use the isolated Redis service.'|\
-                'The runtime must use the isolated PostgreSQL service.'|\
-                'PostgreSQL reported an unexpected database or role.'|\
-                'Missing private test chat.'|'Invalid private test chat.'|\
-                'Staging fixture tables must be empty.')
-                  echo "::error::The reviewed synthetic reminder fixture could not be seeded: $seed_output"
-                  ;;
-                *)
-                  if [[ "$seed_output" =~ ^Staging\ check\ failed\ \(([A-Za-z_][A-Za-z0-9_]{0,63})\)\.$ ]]; then
-                    safe_exception_type="${BASH_REMATCH[1]}"
-                    printf '::error::The reviewed synthetic reminder fixture could not be seeded: Staging check failed (%s).\n' \
-                      "$safe_exception_type"
-                  else
-                    echo '::error::The reviewed synthetic reminder fixture could not be seeded.'
-                  fi
-                  ;;
-              esac
+              # The trusted helper emits fixed safe reasons or a class name only.
+              # Extract only those bounded tokens; never echo combined process output.
+              safe_seed_reason=''
+              for safe_candidate in \
+                'The runtime must be staging.' \
+                'The runtime SHA does not match.' \
+                'The runtime must use the isolated Redis service.' \
+                'The runtime must use the isolated PostgreSQL service.' \
+                'PostgreSQL reported an unexpected database or role.' \
+                'Missing private test chat.' \
+                'Invalid private test chat.' \
+                'Staging fixture tables must be empty.'; do
+                if [[ "$seed_output" == *"$safe_candidate"* ]]; then
+                  safe_seed_reason="$safe_candidate"
+                  break
+                fi
+              done
+              if [[ -n "$safe_seed_reason" ]]; then
+                printf '::error::The reviewed synthetic reminder fixture could not be seeded: %s\n' \
+                  "$safe_seed_reason"
+              elif [[ "$seed_output" =~ Staging\ check\ failed\ \(([A-Za-z_][A-Za-z0-9_]{0,63})\)\. ]]; then
+                safe_exception_type="${BASH_REMATCH[1]}"
+                printf '::error::The reviewed synthetic reminder fixture could not be seeded: Staging check failed (%s).\n' \
+                  "$safe_exception_type"
+              else
+                echo '::error::The reviewed synthetic reminder fixture could not be seeded.'
+              fi
               exit 1
             fi
             exit 0
