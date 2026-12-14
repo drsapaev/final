@@ -1343,16 +1343,18 @@ class OperationsMixin(QueueBusinessServiceMixinBase):
         # daily_queue_creation_lock_key.
         lock_daily_queue_creation(db, day, actual_specialist_id, queue_tag=queue_tag)
 
-        # PR-26: ARCHITECTURE FIX — queue is owned by DOCTOR, not by queue_tag.
+        # PR-26: ARCHITECTURE FIX — queue ownership is the doctor; queue_tag
+        # distinguishes that doctor's independent physical/direction queues.
         #
         # Previous code searched by (day, queue_tag) IGNORING specialist_id,
         # which caused all doctors of the same specialty to share ONE queue.
         # This broke multi-doctor clinics: second cardiologist got 403 when
         # calling patients from a queue owned by the first cardiologist.
         #
-        # New logic: search by (day, specialist_id) first.
-        # queue_tag is still stored for routing/display but does NOT
-        # override the per-doctor ownership.
+        # Resolve an existing row only by the complete owner key. A doctor
+        # can have more than one physical queue on the same day; silently
+        # falling back to any other row for that doctor merges its numbering
+        # streams and makes the requested queue_tag lie about queue identity.
         query = db.query(DailyQueue).filter(
             DailyQueue.day == day,
             DailyQueue.specialist_id == actual_specialist_id,
@@ -1363,35 +1365,6 @@ class OperationsMixin(QueueBusinessServiceMixinBase):
         daily_queue = query.first()
         if daily_queue:
             return daily_queue
-
-        # Per-doctor single-queue contract (PR-26 text made effective): a
-        # doctor owns ONE active queue per day. The exact-tag lookup above
-        # misses when another writer (wizard cart, online join, batch)
-        # already opened this doctor's queue under a different tag
-        # spelling ("cardio" vs "cardiology", "dermatology" vs
-        # "procedures"). Reusing the doctor's existing active queue of
-        # the day keeps the owner axis singular instead of forking
-        # parallel tag queues for one doctor — two queues meant two
-        # numbering sequences and the same patient holding two numbers
-        # in one doctor's worklist. The existing row's queue_tag stays
-        # the routing/display metadata of the first writer and does NOT
-        # override per-doctor ownership. Pre-existing parallel queues
-        # keep their committed entries; only NEW resolutions converge.
-        # The advisory lock above serializes (day, specialist) creators,
-        # so this read cannot race a concurrent doctor-queue insert.
-        if queue_tag:
-            doctor_day_queue = (
-                db.query(DailyQueue)
-                .filter(
-                    DailyQueue.day == day,
-                    DailyQueue.specialist_id == actual_specialist_id,
-                    DailyQueue.active == True,
-                )
-                .order_by(DailyQueue.id.asc())
-                .first()
-            )
-            if doctor_day_queue is not None:
-                return doctor_day_queue
 
         # Fallback: if no queue exists for this specific doctor on this day,
         # check if there's an active queue for the same queue_tag+day that

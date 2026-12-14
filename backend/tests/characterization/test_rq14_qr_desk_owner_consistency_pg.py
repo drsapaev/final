@@ -8,8 +8,8 @@ slice — defects pinned here are registered as plan children):
 
 1. ``test_desk_then_qr_aligned_tags_share_queue_row`` — positive control:
    with service.queue_tag == doctor.specialty == profile key the desk
-   wizard assignment and the QR join land in the SAME DailyQueue row and
-   numbering continues (1, 2) with preserved queue_time/status/source.
+   wizard assignment and the QR join land in the SAME DailyQueue row;
+   both live tickets start at 1 despite a preserved confirmation reserve #20.
 
 2. ``test_concurrent_desk_and_qr_numbering_can_duplicate_within_one_queue``
    — pins the numbering gap (plan child RQ-14.a): both writers resolve
@@ -503,11 +503,33 @@ def _queues_for_doctor(pg_engine, day) -> list[dict]:
 @pytest.mark.integration
 @pytest.mark.queue
 def test_desk_then_qr_aligned_tags_share_queue_row(pg_engine, pg_session):
-    """S-12 positive control: aligned tags → one queue row, numbering continues."""
+    """S-12 positive control: desk then QR share a row around reserve #20."""
+    from app.services.queue_service import queue_service
+
     _patch_online_window()
     world = _seed_join_world(
         pg_session, suffix="align", service_tag="cardiology_align"
     )
+
+    world["doctor"].start_number_online = 20
+    pg_session.commit()
+    queue = queue_service.get_or_create_daily_queue(
+        pg_session,
+        day=world["day"],
+        specialist_id=world["doctor"].id,
+        queue_tag=world["doctor"].specialty,
+    )
+    reservation = queue_service.create_queue_entry(
+        pg_session,
+        daily_queue=queue,
+        number=queue_service.get_next_queue_number(pg_session, daily_queue=queue),
+        source="confirmation",
+        patient_name="SYNTHETIC Online Reservation",
+        commit=False,
+    )
+    pg_session.commit()
+    reservation_id = reservation.id
+    assert reservation.number == 20
 
     desk = _desk_assignment(pg_engine, world["visit"].id, world["day"])
     assert desk["error"] is None, desk
@@ -515,6 +537,7 @@ def test_desk_then_qr_aligned_tags_share_queue_row(pg_engine, pg_session):
     desk_visit_id = world["visit"].id
     assert len(desk["assignments"][desk_visit_id]) == 1
     desk_number = desk["assignments"][desk_visit_id][0]["number"]
+    assert desk_number == 1
 
     qr = _qr_join(
         pg_engine,
@@ -525,6 +548,7 @@ def test_desk_then_qr_aligned_tags_share_queue_row(pg_engine, pg_session):
     )
     assert qr["error"] is None, qr
     assert qr["duplicate"] is False
+    assert qr["number"] == 2
 
     queues = [
         q
@@ -535,12 +559,13 @@ def test_desk_then_qr_aligned_tags_share_queue_row(pg_engine, pg_session):
     assert queues[0]["queue_tag"] == world["doctor"].specialty
 
     entries = _entries(pg_engine, queues[0]["id"])
-    assert len(entries) == 2
+    assert len(entries) == 3
     by_source = {e["source"]: e for e in entries}
-    assert set(by_source) == {"desk", "online"}
+    assert set(by_source) == {"desk", "online", "confirmation"}
     assert by_source["desk"]["number"] == desk_number
     assert by_source["online"]["number"] == qr["number"]
-    assert qr["number"] == max(e["number"] for e in entries)
+    assert by_source["confirmation"]["number"] == 20
+    assert pg_session.get(type(reservation), reservation_id).number == 20
     for e in entries:
         assert e["status"] == "waiting"
         assert e["queue_time"] is not None
@@ -548,7 +573,7 @@ def test_desk_then_qr_aligned_tags_share_queue_row(pg_engine, pg_session):
 
 @pytest.mark.integration
 @pytest.mark.queue
-@pytest.mark.parametrize(("online_start", "desk_number"), [(6, 2), (2, 3)])
+@pytest.mark.parametrize(("online_start", "desk_number"), [(6, 2), (2, 3), (20, 2)])
 def test_qr_then_desk_use_live_numbers_without_replacing_online_reservation(
     pg_engine, pg_session, online_start, desk_number
 ):
