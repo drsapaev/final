@@ -10,7 +10,9 @@ Add --offsite-r2 to upload only the encrypted local public archive and verify
 its size and SHA-256 through R2 HeadObject.
 
 The custom-format pg_dump archive stays in memory. Only its Fernet-encrypted
-form is written to the backup directory. The newest 14 backups are retained.
+form is written to the backup directory. Offsite runs retain the newest 14
+local archives only after verification and manifest replacement; local-only
+runs do not prune existing archives.
 """
 from __future__ import annotations
 
@@ -49,6 +51,7 @@ class _AttemptReport:
         self.started_at = datetime.now(timezone.utc).isoformat()
         self.stage = "preflight"
         self.warned = False
+        self.database_dump_error: dict[str, str | int] | None = None
         self._publish("running", None)
 
     def mark(self, stage: str) -> None:
@@ -64,7 +67,7 @@ class _AttemptReport:
         self, state: str, exit_code: int | None, failure_kind: str | None = None
     ) -> None:
         now = datetime.now(timezone.utc).isoformat()
-        record = {
+        record: dict[str, object] = {
             "version": 1,
             "run_id": self.run_id,
             "started_at_utc": self.started_at,
@@ -75,6 +78,12 @@ class _AttemptReport:
             "exit_code": exit_code,
             "failure_kind": failure_kind,
         }
+        if (
+            state == "failed"
+            and self.stage == "database_dump"
+            and self.database_dump_error is not None
+        ):
+            record["database_dump_error"] = self.database_dump_error
         temporary: Path | None = None
         try:
             with tempfile.NamedTemporaryFile(
@@ -114,7 +123,11 @@ def _ssl_mode(host: str) -> str:
 
 def _dump_failure_category(stderr: bytes) -> str:
     details = stderr.lower()
-    if b"permission denied" in details or b"must be owner" in details:
+    if (
+        b"permission denied" in details
+        or b"must be owner" in details
+        or b"query would be affected by row-level security policy" in details
+    ):
         return "permission"
     if b"authentication failed" in details or b"password authentication" in details:
         return "authentication"
@@ -230,14 +243,21 @@ def _run_backup(args: argparse.Namespace, attempt: _AttemptReport) -> int:
             check=False,
         )
     except OSError:
+        attempt.database_dump_error = {"reason": "not_started"}
         print("BACKUP FAILED: pg_dump could not start")
         return 1
 
     if result.returncode != 0:
         category = _dump_failure_category(result.stderr or b"")
+        attempt.database_dump_error = {
+            "reason": "nonzero_exit",
+            "category": category,
+            "return_code": result.returncode,
+        }
         print(f"BACKUP FAILED: pg_dump rc={result.returncode} category={category}")
         return 1
     if not result.stdout.startswith(b"PGDMP"):
+        attempt.database_dump_error = {"reason": "invalid_archive"}
         print("BACKUP FAILED: pg_dump returned an invalid archive")
         return 1
     archive = result.stdout
@@ -299,21 +319,7 @@ def _run_backup(args: argparse.Namespace, attempt: _AttemptReport) -> int:
             except OSError:
                 pass
 
-    attempt.mark("local_retention")
-    try:
-        older = sorted(
-            (
-                path for path in args.backup_dir.glob(f"{backup_prefix}_*.dump.enc")
-                if path != enc
-            ),
-            key=lambda path: path.stat().st_mtime,
-        )
-        for stale in older[:-(KEEP - 1)]:
-            stale.unlink()
-        kept = min(len(older), KEEP - 1) + 1
-    except OSError:
-        print(f"BACKUP SAVED: {enc.name}; retention cleanup failed")
-        return 1
+    retention_summary = "retention skipped (local-only)"
 
     if args.offsite_r2:
         attempt.mark("offsite_verification")
@@ -338,8 +344,9 @@ def _run_backup(args: argparse.Namespace, attempt: _AttemptReport) -> int:
             return 1
 
         # Success manifest — written ONLY after the full chain succeeded
-        # (identity check -> dump -> archive verify -> encrypt -> retention
+        # (identity check -> dump -> archive verify -> encrypt
         # -> R2 upload with size+SHA-256 HeadObject verification).
+        # Local pruning is permitted only after this report is published.
         # /health/detailed reads this file instead of scanning archive
         # mtimes, so a broken upload keeps the stale alarm active.
         import hashlib as _hashlib
@@ -367,10 +374,29 @@ def _run_backup(args: argparse.Namespace, attempt: _AttemptReport) -> int:
             print(f"backup ok: {enc.name}; manifest write failed ({type(exc).__name__})")
             return 1
 
+        attempt.mark("local_retention")
+        try:
+            older = sorted(
+                (
+                    path for path in args.backup_dir.glob(f"{backup_prefix}_*.dump.enc")
+                    if path != enc
+                ),
+                key=lambda path: path.stat().st_mtime,
+            )
+            for stale in older[:-(KEEP - 1)]:
+                stale.unlink()
+            kept = min(len(older), KEEP - 1) + 1
+        except OSError:
+            # Report failed maintenance without rolling back verified backup evidence.
+            print(f"BACKUP SAVED: {enc.name}; retention cleanup failed")
+            return 1
+
+        retention_summary = f"total kept {kept}"
+
     attempt.mark("completion_output")
     print(
         f"backup ok: {enc.name} | {enc.stat().st_size} bytes | "
-        f"dump {dump_secs:.0f}s | total kept {kept}"
+        f"dump {dump_secs:.0f}s | {retention_summary}"
         + (" | offsite verified" if args.offsite_r2 else "")
     )
     return 0
