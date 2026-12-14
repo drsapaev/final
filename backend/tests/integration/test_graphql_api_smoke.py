@@ -16,6 +16,12 @@ def _app_with_graphql(router: APIRouter = graphql_router) -> FastAPI:
     return app
 
 
+def _synthetic_graphql_settings(**overrides: object) -> Settings:
+    # CI sets TESTING=1, which the real validator rejects outside development.
+    # Keep that global unchanged and construct each synthetic router config explicitly.
+    return Settings(_env_file=None, TESTING=False, **overrides)
+
+
 def test_graphql_schema_mount_rejects_unauthenticated_request():
     app = _app_with_graphql()
 
@@ -34,7 +40,9 @@ def test_graphql_schema_mount_rejects_unauthenticated_request():
     ("environment", "ide_opt_in"), [("dev", True), ("production", False)]
 )
 def test_graphql_schema_mount_serves_typename_for_active_admin(environment, ide_opt_in):
-    config = Settings(_env_file=None, ENV=environment, GRAPHQL_IDE_ENABLED=ide_opt_in)
+    config = _synthetic_graphql_settings(
+        ENV=environment, GRAPHQL_IDE_ENABLED=ide_opt_in
+    )
     app = _app_with_graphql(_build_graphql_router(config))
     _use_synthetic_admin(app)
 
@@ -78,7 +86,7 @@ def test_graphql_ide_requires_explicit_development_opt_in(
         monkeypatch.delenv(key, raising=False)
         if value is not None:
             monkeypatch.setenv(key, value)
-    app = _app_with_graphql(_build_graphql_router(Settings(_env_file=None)))
+    app = _app_with_graphql(_build_graphql_router(_synthetic_graphql_settings()))
     _use_synthetic_admin(app)
 
     response = TestClient(app).get("/api/graphql", headers={"Accept": "text/html"})
@@ -100,7 +108,7 @@ def test_graphql_ide_requires_explicit_development_opt_in(
 def test_graphql_http_rejects_disallowed_synthetic_user(
     role, is_active, is_superuser, monkeypatch
 ):
-    config = Settings(_env_file=None, ENV="production", GRAPHQL_IDE_ENABLED=False)
+    config = _synthetic_graphql_settings(ENV="production", GRAPHQL_IDE_ENABLED=False)
     app = _app_with_graphql(_build_graphql_router(config))
     app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(
         id=1,
