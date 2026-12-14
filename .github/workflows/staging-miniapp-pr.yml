@@ -1953,6 +1953,119 @@ jobs:
           fi
           test "$("$d/compose" ps --services --status running | sort)" = "$expected_services"
           printf 'Loopback Mini App ingress and CSRF: PASS at `%s`. This step checks loopback only.\n' "$sha" >> "$GITHUB_STEP_SUMMARY"
+      - name: Provision isolated Lab reminder database roles
+        if: inputs.native-lab-arq
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          d="$RUNNER_TEMP/miniapp-native-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          source="$d/source"
+          files=(
+            scripts/provision_all_free_backend_role.py
+            scripts/provision_encounter_financial_role.py
+            scripts/provision_capability_namespace.py
+            backend/app/db/financial_capability_contract.py
+          )
+          # Execute only the reviewed copies from the workflow commit. The
+          # candidate, runtime secrets and unrelated archive members are not inputs.
+          provision=$(cat <<'PY'
+          import importlib.util
+          import os
+          import sys
+          import tarfile
+          import tempfile
+          from pathlib import Path
+          from sqlalchemy import create_engine, text
+          from sqlalchemy.engine import make_url
+
+          required = {
+              "scripts/provision_all_free_backend_role.py",
+              "scripts/provision_encounter_financial_role.py",
+              "scripts/provision_capability_namespace.py",
+              "backend/app/db/financial_capability_contract.py",
+          }
+          directories = {"scripts", "backend", "backend/app", "backend/app/db"}
+          stage = 41
+
+          def require(ok):
+              if not ok:
+                  raise ValueError("Isolated Lab database check failed")
+
+          def load(root, name):
+              spec = importlib.util.spec_from_file_location(name, root / "scripts" / (name + ".py"))
+              require(spec is not None and spec.loader is not None)
+              module = importlib.util.module_from_spec(spec)
+              spec.loader.exec_module(module)
+              return module
+
+          try:
+              require(len(sys.argv) == 2 and os.environ.get("ENV") == "staging")
+              require(os.environ.get("APP_VERSION") == sys.argv[1])
+              url = make_url(os.environ["DATABASE_URL"])
+              require((url.get_backend_name(), url.host, url.port, url.database, url.username)
+                      == ("postgresql", "postgres", 5432, "miniapp_synthetic", "miniapp_synthetic"))
+              require(not url.query)
+              with tempfile.TemporaryDirectory(prefix="lab-role-setup-") as temp:
+                  stage = 42
+                  root = Path(temp)
+                  seen = set()
+                  with tarfile.open(fileobj=sys.stdin.buffer, mode="r|") as archive:
+                      for member in archive:
+                          if member.isdir() and member.name in directories:
+                              continue
+                          require(member.isfile() and member.name in required and member.name not in seen
+                                  and 0 < member.size <= 128 * 1024)
+                          target = root / member.name
+                          target.parent.mkdir(parents=True, exist_ok=True)
+                          with archive.extractfile(member) as content:
+                              target.write_bytes(content.read())
+                          seen.add(member.name)
+                  require(seen == required)
+
+                  stage = 43
+                  engine = create_engine(url)
+                  try:
+                      with engine.begin() as db:
+                          require(tuple(db.execute(text("SELECT current_database(), current_user")).one())
+                                  == ("miniapp_synthetic", "miniapp_synthetic"))
+                          require(db.scalar(text("SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname='public'"))
+                                  == "pg_database_owner")
+                          for name in ("patients", "visits", "telegram_users"):
+                              require(not db.scalar(text(f"SELECT EXISTS (SELECT 1 FROM public.{name})")))
+                          db.exec_driver_sql("CREATE ROLE lab_seed_runtime LOGIN NOSUPERUSER NOBYPASSRLS")
+                          db.exec_driver_sql("CREATE ROLE lab_finance_capability NOLOGIN NOSUPERUSER NOBYPASSRLS")
+
+                      stage = 44
+                      load(root, "provision_all_free_backend_role").provision(
+                          engine, "public", "lab_seed_runtime", expected_owner="pg_database_owner")
+                      stage = 45
+                      load(root, "provision_encounter_financial_role").provision(
+                          engine, schema="public", backend_role="lab_seed_runtime",
+                          capability_role="lab_finance_capability", expected_owner="pg_database_owner")
+                  finally:
+                      engine.dispose()
+          except Exception:
+              sys.exit(stage)
+          PY
+          )
+          if git -C "$source" archive "$WORKFLOW_SHA" -- "${files[@]}" | \
+            "$d/compose" exec -T backend python -I -B -c "$provision" "$REVIEWED_SHA" >/dev/null 2>&1; then
+            printf 'Isolated Lab database role setup: PASS.\n' >> "$GITHUB_STEP_SUMMARY"
+          else
+            code=$?
+            case "$code" in
+              41) stage="runtime_identity" ;;
+              42) stage="trusted_source_archive" ;;
+              43) stage="synthetic_database_or_roles" ;;
+              44) stage="all_free_role_setup" ;;
+              45) stage="financial_capability_setup" ;;
+              *) stage="container_execution" ;;
+            esac
+            echo "::error::Isolated Lab database role setup failed at $stage."
+            exit 1
+          fi
+
       - name: Seed one approved synthetic Mini App identity
         if: inputs.native-live || inputs.native-arq || inputs.native-menu
         shell: bash
