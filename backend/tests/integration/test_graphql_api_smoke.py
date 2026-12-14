@@ -5,6 +5,7 @@ from fastapi import APIRouter, FastAPI
 from fastapi.testclient import TestClient
 
 from app.api.deps import get_current_user, get_db
+from app.core.config import Settings
 from app.core.roles import Roles
 from app.graphql.schema import _build_graphql_router, graphql_router, schema
 
@@ -29,9 +30,12 @@ def test_graphql_schema_mount_rejects_unauthenticated_request():
     assert response.status_code == 401
 
 
-@pytest.mark.parametrize("development", [True, False])
-def test_graphql_schema_mount_serves_typename_for_active_admin(development):
-    app = _app_with_graphql(_build_graphql_router(development=development))
+@pytest.mark.parametrize(
+    ("environment", "ide_opt_in"), [("dev", True), ("production", False)]
+)
+def test_graphql_schema_mount_serves_typename_for_active_admin(environment, ide_opt_in):
+    config = Settings(_env_file=None, ENV=environment, GRAPHQL_IDE_ENABLED=ide_opt_in)
+    app = _app_with_graphql(_build_graphql_router(config))
     _use_synthetic_admin(app)
 
     response = TestClient(app).post(
@@ -55,20 +59,32 @@ def _use_synthetic_admin(app: FastAPI) -> None:
 
 
 @pytest.mark.parametrize(
-    ("development", "expected_status"),
+    ("environment", "ide_opt_in", "expected_status"),
     [
-        (True, 200),
-        (False, 404),
+        pytest.param(None, None, 404, id="defaults"),
+        pytest.param(None, "true", 404, id="env-required"),
+        pytest.param("dev", None, 404, id="opt-in-required"),
+        pytest.param("dev", "false", 404, id="opted-out"),
+        pytest.param("development", "true", 200, id="development-opt-in"),
+        pytest.param("local", "true", 200, id="local-opt-in"),
+        pytest.param("staging", "true", 404, id="staging-denied"),
+        pytest.param("production", "true", 404, id="production-denied"),
     ],
 )
-def test_graphql_ide_is_served_only_in_development(development, expected_status):
-    app = _app_with_graphql(_build_graphql_router(development=development))
+def test_graphql_ide_requires_explicit_development_opt_in(
+    monkeypatch, environment, ide_opt_in, expected_status
+):
+    for key, value in (("ENV", environment), ("GRAPHQL_IDE_ENABLED", ide_opt_in)):
+        monkeypatch.delenv(key, raising=False)
+        if value is not None:
+            monkeypatch.setenv(key, value)
+    app = _app_with_graphql(_build_graphql_router(Settings(_env_file=None)))
     _use_synthetic_admin(app)
 
     response = TestClient(app).get("/api/graphql", headers={"Accept": "text/html"})
 
     assert response.status_code == expected_status
-    if development:
+    if expected_status == 200:
         assert "text/html" in response.headers["content-type"]
         assert "graphiql" in response.text.lower()
 
@@ -84,7 +100,8 @@ def test_graphql_ide_is_served_only_in_development(development, expected_status)
 def test_graphql_http_rejects_disallowed_synthetic_user(
     role, is_active, is_superuser, monkeypatch
 ):
-    app = _app_with_graphql(_build_graphql_router(development=False))
+    config = Settings(_env_file=None, ENV="production", GRAPHQL_IDE_ENABLED=False)
+    app = _app_with_graphql(_build_graphql_router(config))
     app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(
         id=1,
         role=role,

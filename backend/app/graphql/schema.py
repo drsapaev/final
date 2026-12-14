@@ -6,7 +6,7 @@ import strawberry
 from fastapi import Depends, Request
 from strawberry.fastapi import BaseContext, GraphQLRouter
 
-from app.core.config import settings
+from app.core.config import Settings, settings
 from app.core.roles import Roles
 from app.core.security import require_active_roles
 from app.graphql.mutations import Mutation
@@ -58,14 +58,20 @@ async def get_graphql_context(
 
 
 # Создаем GraphQL роутер для FastAPI
-def _build_graphql_router(*, development: bool) -> GraphQLRouter:
+def _build_graphql_router(config: Settings) -> GraphQLRouter:
+    # The global ENV default is "dev"; that must not implicitly expose the IDE.
+    ide_enabled = (
+        config.GRAPHQL_IDE_ENABLED
+        and "ENV" in config.model_fields_set
+        and config.is_development
+    )
     return GraphQLRouter(
         schema,
-        graphql_ide="graphiql" if development else None,
+        graphql_ide="graphiql" if ide_enabled else None,
         path="/graphql",
         context_getter=get_graphql_context,
         dependencies=[Depends(graphql_admin_required)],
     )
 
 
-graphql_router = _build_graphql_router(development=settings.is_development)
+graphql_router = _build_graphql_router(settings)
