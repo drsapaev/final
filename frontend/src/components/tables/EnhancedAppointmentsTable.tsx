@@ -153,6 +153,7 @@ const EnhancedAppointmentsTable = ({
       <div className="eat-toolbar">
         <div className="eat-toolbar-inner">
           
+          {!compactRegistrarWorklist && <>
           <div className="eat-search-input-wrap">
             <Input
               type="text"
@@ -180,6 +181,7 @@ const EnhancedAppointmentsTable = ({
             { value: 'paid', label: t('misc.eat_payment_paid') }]
             }
             className="eat-filter-select" />
+          </>}
 
 
           

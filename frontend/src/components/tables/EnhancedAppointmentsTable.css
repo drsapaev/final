@@ -1015,15 +1015,6 @@
 .eat-table-container--registrar-worklist th:nth-child(6),
 .eat-table-container--registrar-worklist td:nth-child(6) { width: 20%; }
 
-@media (max-width: 767px) {
-  /* Keep all six daily actions readable on narrow screens; the enclosing
-     .eat-table-scroll owns horizontal scrolling instead of shrinking every
-     cell until names, statuses and action buttons overlap. */
-  .eat-table-container--registrar-worklist {
-    min-width: 780px !important;
-  }
-}
-
 .enhanced-table--registrar-worklist .eat-cell--patient {
   min-width: 0 !important;
   white-space: normal;
@@ -1143,3 +1134,41 @@
 .eat-worklist-record:last-child { border-bottom: 0; padding-bottom: 0; }
 .eat-worklist-record-status { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .eat-worklist-record-status .status-badge { margin: 0; }
+
+.eat-identity { display: block; color: var(--mac-text-secondary); }
+.eat-daily-actions { display: flex; align-items: start; flex-wrap: wrap; gap: 4px; }
+.eat-daily-actions .action-button {
+  width: auto; min-height: 34px; height: auto; padding: 6px 10px;
+  white-space: normal; text-align: start; overflow-wrap: anywhere;
+}
+.eat-daily-actions > button { color: var(--mac-accent-blue); }
+.eat-daily-actions summary { cursor: pointer; padding: 4px 12px; font-size: 20px; list-style: none; }
+.eat-daily-actions details[open] { flex-basis: 100%; }
+.eat-daily-actions details > div { display: grid; gap: 4px; }
+.enhanced-table--registrar-worklist td:has(details[open]) {
+  overflow: visible; white-space: normal; height: auto;
+}
+.eat-worklist-disclosure-body { position: relative; z-index: 2; }
+
+@media (max-width: 768px) {
+  .eat-table-container--registrar-worklist,
+  .eat-table-container--registrar-worklist :is(table, tbody) {
+    display: block; width: 100%; min-width: 0 !important;
+  }
+  .eat-table-container--registrar-worklist thead {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
+  }
+  .eat-table-container--registrar-worklist tbody tr {
+    display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+    height: auto; padding: 8px; margin-bottom: 10px;
+    border: 1px solid var(--mac-border); border-radius: 12px;
+  }
+  .eat-table-container--registrar-worklist tbody tr td:nth-child(n) {
+    display: block; min-width: 0; width: auto; height: auto; white-space: normal;
+    padding: 6px; overflow-wrap: anywhere; border: none;
+  }
+  .eat-table-container--registrar-worklist tbody tr td:nth-child(n+3),
+  .eat-table-container--registrar-worklist tbody td:has(details[open]) { grid-column: 1 / -1; }
+  .enhanced-table--registrar-worklist .eat-worklist-disclosure-body { min-width: 0; width: auto; }
+  .eat-daily-actions .action-button { min-height: 44px; }
+}

@@ -5,7 +5,12 @@
 // language from localStorage (set by useTranslation hook). Previously every
 // function hardcoded 'ru-RU', ignoring the user's language selection.
 
-export const REGISTRAR_TIME_ZONE = 'Asia/Tashkent';
+export let REGISTRAR_TIME_ZONE = 'Asia/Tashkent';
+export function setRegistrarTimeZone(zone: unknown) {
+  if (typeof zone !== 'string' || !zone || zone === REGISTRAR_TIME_ZONE) return;
+  new Intl.DateTimeFormat('en', { timeZone: zone });
+  REGISTRAR_TIME_ZONE = zone;
+}
 
 /**
  * PR-40 / High-20: Returns the active locale based on the user's language

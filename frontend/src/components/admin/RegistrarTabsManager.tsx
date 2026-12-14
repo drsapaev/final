@@ -294,6 +294,19 @@ const RegistrarTabsManager = React.forwardRef<RegistrarTabsManagerHandle, Regist
             onValueChange={(value) => { setLayout(String(value) as RegistrarTabsLayout); setSaved(false); }} />
         </div>
         {draft.length === 0 ? <p>{t('registrarPanel.rt_empty')}</p> : <div className="admin-overflow-x-auto">
+          <section aria-label={t('registrarPanel.previewTabs')}>
+            <strong>{t('registrarPanel.previewTabs')}</strong>
+            <div className="reg-toolbar">
+              <span>{t('queue.all_departments')}</span>
+              {draft.filter(row => row.visible).map(row => {
+                const parent = layout === 'two_level' && row.target_kind === 'doctor'
+                  ? draft.find(p => p.visible && p.target_kind === 'profile' && p.target_id === row.parent_profile_id) : null;
+                return <span key={registrarTabIdentity(row)}>
+                  {parent && (parent.title || labelFor(parent.target)) + ' › '}{row.title || labelFor(row.target)}
+                </span>;
+              })}
+            </div>
+          </section>
           <table className="admin-qp-table" aria-label={t('registrarPanel.rt_title')}>
             <thead><tr>
               <th scope="col" className="admin-qp-th">{t('registrarPanel.rt_name')}</th>

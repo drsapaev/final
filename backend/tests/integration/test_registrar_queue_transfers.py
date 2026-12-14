@@ -111,6 +111,14 @@ def test_admin_can_transfer_and_source_ticket_number_stays_consumed(
     assert result["target_queue_id"] == target_queue.id
     assert result["source_number"] == 7
     assert result["target_number"] == 4
+    repeated = client.post(
+        f"/api/v1/registrar/queue-entries/{source_entry.id}/transfer",
+        json={"target_queue_id": target_queue.id, "source_queue_id": source_queue.id,
+              "source_number": 7, "reason_code": "doctor_replacement"},
+        headers=auth_headers,
+    )
+    assert repeated.status_code == 409
+    assert repeated.json()["detail"]["code"] == "entry_queue_changed"
 
     db_session.refresh(source_entry)
     assert (source_entry.queue_id, source_entry.number) == (target_queue.id, 4)
@@ -322,3 +330,27 @@ def test_doctor_cannot_use_registrar_transfer_route(
     ]
     source_row = next(row for row in worklist_rows if row["queue_entry_id"] == entry.id)
     assert "transfer_queue" not in source_row["available_actions"]
+
+
+def test_reception_locks_the_selected_queue_and_rejects_outdated_commands(
+    client, db_session, auth_headers, test_doctor
+):
+    first = _source_queue(db_session, test_doctor)
+    second = DailyQueue(day=first.day, specialist_id=test_doctor.id, queue_tag="other", active=True)
+    db_session.add(second)
+    db_session.commit()
+    query = {"day": first.day.isoformat(), "specialist_id": test_doctor.id}
+    path = "/api/v1/registrar/open-reception"
+    assert client.post(path, params=query, headers=auth_headers).status_code == 409
+    selection = dict(query, daily_queue_id=second.id)
+    assert client.post(path, params=selection, headers=auth_headers).status_code == 200
+    assert client.post(path, params=selection, headers=auth_headers).status_code == 409
+    state = client.get("/api/v1/registrar/reception", params=query, headers=auth_headers)
+    assert state.status_code == 200
+    opened = {row["id"]: row["opened_at"] for row in state.json()["queues"]}
+    assert opened[first.id] is None and opened[second.id]
+    close = "/api/v1/queue/legacy/close"
+    assert client.post(close, params=dict(selection, expected_opened_at="2020-01-01T01:00:00Z"),
+                       headers=auth_headers).status_code == 409
+    assert client.post(close, params=dict(selection, expected_opened_at=opened[second.id]),
+                       headers=auth_headers).status_code == 200

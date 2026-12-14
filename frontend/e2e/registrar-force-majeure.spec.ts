@@ -54,11 +54,7 @@ const accessToken = createJwt({
 });
 
 function localDateString(): string {
-  const now = new Date();
-  const yyyy = now.getFullYear();
-  const mm = String(now.getMonth() + 1).padStart(2, '0');
-  const dd = String(now.getDate()).padStart(2, '0');
-  return `${yyyy}-${mm}-${dd}`;
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tashkent' }).format(new Date());
 }
 
 function jsonResponse(body: unknown): { status: number; contentType: string; body: string } {
@@ -104,6 +100,15 @@ test.describe('Registrar force majeure (#3808 REG-FE-025)', () => {
         return;
       }
 
+      if (pathname === '/api/v1/registrar/tabs') {
+        const profile = { key: 'cardiology', title: 'Cardiology', title_ru: 'Кардиология', queue_tags: ['cardiology'] };
+        await route.fulfill(jsonResponse({
+          mode: 'configured', layout: 'one_level', version: 1, profile_filters: [profile],
+          tabs: [{ ...profile, target_kind: 'profile', target_id: 1, profile_key: profile.key,
+            visible: true, available: true, reason_code: null, custom_title: null, icon: null, color: null }],
+        }));
+        return;
+      }
       if (pathname === '/api/v1/queues/profiles') {
         await route.fulfill(jsonResponse({
           success: true,
@@ -153,6 +158,8 @@ test.describe('Registrar force majeure (#3808 REG-FE-025)', () => {
         // fields; the resource-owned row carries an INCIDENTAL doctor_id.
         await route.fulfill(jsonResponse({
           date: targetDate,
+          timezone: 'Asia/Tashkent',
+          clinic_date: targetDate,
           queues: [{
             specialty: 'Кардиология',
             queue_tag: 'cardiology',
@@ -237,7 +244,7 @@ test.describe('Registrar force majeure (#3808 REG-FE-025)', () => {
 
     // Open the row context menu and pick force majeure.
     await doctorRow.locator('[aria-label="Еще"]').click();
-    const menuItem = page.locator('.context-menu button', { hasText: 'Форс-мажор' });
+    const menuItem = page.locator('.eat-daily-actions details[open] button', { hasText: 'Форс-мажор' });
     await expect(menuItem).toBeVisible();
     await menuItem.click();
 
@@ -291,7 +298,7 @@ test.describe('Registrar force majeure (#3808 REG-FE-025)', () => {
     await expect(resourceRow).toBeVisible({ timeout: 20000 });
 
     await resourceRow.locator('[aria-label="Еще"]').click();
-    const menuItem = page.locator('.context-menu button', { hasText: 'Форс-мажор' });
+    const menuItem = page.locator('.eat-daily-actions details[open] button', { hasText: 'Форс-мажор' });
     await expect(menuItem).toBeVisible();
     await menuItem.click();
 

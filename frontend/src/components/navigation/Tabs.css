@@ -424,3 +424,16 @@
 .tab-button:active::before {
   opacity: 0.1;
 }
+
+.reg-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 12px; }
+.reg-toolbar :is(input, button), .reg-toolbar > span {
+  border-radius: 8px; padding: 7px 10px; color: var(--mac-text-primary);
+  border: 1px solid var(--mac-border); background: var(--mac-bg-primary); max-width: 100%;
+}
+.reg-toolbar button { cursor: pointer; }
+.reg-toolbar button:is(:hover, [aria-current], [aria-pressed="true"]) {
+  border-color: var(--mac-accent-blue); color: var(--mac-accent-blue);
+}
+.registrar-subtabs.reg-doctor-list {
+  display: grid; grid-template-columns: 1fr; overflow: auto; max-height: 200px;
+}

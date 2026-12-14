@@ -1,4 +1,5 @@
 
+import { normalizeIssuedQueueTicket } from '../../pages/registrar/registrarHelpers';
 import { Badge } from '../ui/macos';
 import { formatRegistrarTime } from '../../utils/dateUtils';
 import { DataTable, type DataTableColumn } from '../ui/DataTable';
@@ -59,6 +60,7 @@ export interface QueueTableT {
   pendingStatus?: string;
   sourceOnline?: string;
   sourceDesk?: string;
+  noTicket?: string;
   queueEmpty?: string;
   queueNotFound?: string;
   [key: string]: unknown;
@@ -207,7 +209,7 @@ const QueueTable = ({
             title: '№',
             render: (_v: unknown, entry: QueueTableEntry) => (
                 <span className="qt-table-cell-number">
-                    {entry.queue_number ?? entry.number ?? '—'}
+                    {normalizeIssuedQueueTicket(entry.number ?? entry.queue_number) ?? t?.noTicket ?? 'Без талона'}
                 </span>
             )
         },

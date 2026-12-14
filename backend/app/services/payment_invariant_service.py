@@ -351,6 +351,9 @@ class PaymentInvariantService:
         return Decimal("0.00")
 
     def compute_visit_quote(self, visit: Visit):
+        return self._visit_quote(visit)
+
+    def _visit_quote(self, visit: Visit, *, snapshots=None):
         """Read one complete benefit-aware snapshot with exact line totals.
 
         Each line total is an aggregate over quantity, so callers must not
@@ -373,7 +376,11 @@ class PaymentInvariantService:
         original_identity = (getattr(visit, "patient_id", None), getattr(visit, "encounter_id", None),
                              getattr(visit, "confirmation_context_epoch", None))
         try:
-            quote = visit_financial_quote(self.db, visit_id)
+            if snapshots is None:
+                quote = visit_financial_quote(self.db, visit_id)
+            else:
+                from app.services.encounter_benefit_net import quote_from_financial_snapshot
+                quote = quote_from_financial_snapshot(snapshots.get(visit_id), visit_id=visit_id)
         except BenefitQuoteError as exc:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Стоимость визита требует проверки") from exc
         if original_identity != (quote.patient_id, quote.encounter_id, quote.visit_context_epoch):
@@ -607,7 +614,7 @@ class PaymentInvariantService:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Распределение платежей требует сверки")
         return direct_payments, unresolved
 
-    def recorded_payment_states(self, visits: list[Visit]) -> dict[int, tuple[str, str | None]]:
+    def recorded_payment_states(self, visits: list[Visit], *, balances: dict | None = None) -> dict[int, tuple[str, str | None]]:
         """Project each visit's receipt status independently for registrar lists."""
         reconciliation = (PAYMENT_RECONCILIATION_REQUIRED, None)
         try:
@@ -623,14 +630,30 @@ class PaymentInvariantService:
         for payment in payments:
             payments_by_visit.setdefault(payment.visit_id, []).append(payment)
 
+        from app.services.encounter_benefit_net import BenefitQuoteError, registrar_financial_snapshots
+
         states = dict.fromkeys(unresolved, reconciliation)
+        snapshots = None
+        if balances is not None:
+            try:
+                snapshots = registrar_financial_snapshots(self.db, [visit.id for visit in visits])
+            except BenefitQuoteError:
+                return dict.fromkeys((visit.id for visit in visits), reconciliation)
         for visit in visits:
             visit_payments = payments_by_visit.get(visit.id)
-            if visit.id in unresolved or not visit_payments:
+            if visit.id in unresolved or (not visit_payments and balances is None):
                 continue
             try:
-                row = self._summarize_visits([visit], visit_payments)["visits"][0]
-                states[visit.id] = (row["payment_status"], row["payment_type"])
+                summary = self._summarize_visits([visit], visit_payments or [], snapshots=snapshots)
+                row = summary["visits"][0]
+                if balances is not None and summary["currency"]:
+                    balances[visit.id] = {
+                        "balance_visit_id": visit.id,
+                        "currency": summary["currency"],
+                        **{key: str(row[key]) for key in ("total_amount", "paid_amount", "remaining_amount")},
+                    }
+                if visit_payments:
+                    states[visit.id] = (row["payment_status"], row["payment_type"])
             except HTTPException as exc:
                 if exc.status_code != status.HTTP_409_CONFLICT:
                     raise
@@ -647,7 +670,7 @@ class PaymentInvariantService:
         payments, _ = self._read_payment_ledger([visit.id for visit in ordered_visits])
         return self._summarize_visits(ordered_visits, payments)
 
-    def _summarize_visits(self, visits: list[Visit], payments: Sequence[Row]) -> dict[str, Any]:
+    def _summarize_visits(self, visits: list[Visit], payments: Sequence[Row], *, snapshots=None) -> dict[str, Any]:
         settled_by_visit: dict[int, list[Row]] = {}
         for payment in payments:
             if payment.status in {"paid", "completed"}:
@@ -657,7 +680,7 @@ class PaymentInvariantService:
         currencies: set[str] = set()
         quote_contexts = []
         for visit in visits:
-            quote = self.compute_visit_quote(visit)
+            quote = self.compute_visit_quote(visit) if snapshots is None else self._visit_quote(visit, snapshots=snapshots)
             total = quote.total
             quote_contexts.append((visit.id, quote.snapshot_digest))
             settled = settled_by_visit.get(visit.id, [])

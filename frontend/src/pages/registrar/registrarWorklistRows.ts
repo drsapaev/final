@@ -46,9 +46,29 @@ export interface RegistrarDepartmentStats {
   };
 }
 
+const matchesFilter = (row: Appointment, filter: string | null) => {
+  const status = String(row.status);
+  switch (filter) {
+    case 'due': return Number(row.remaining_amount) > 0;
+    case 'partial': return row.payment_status === 'partial';
+    case 'waiting': return ['queued', 'waiting'].includes(status);
+    case 'in_progress': return ['in_progress', 'in_service', 'in_visit', 'in_cabinet'].includes(status);
+    case 'done': return ['done', 'completed', 'served'].includes(status);
+    default: return !filter || status === filter;
+  }
+};
+
 const belongsToDoctor = (entry: Appointment, doctorId: number): boolean => {
   return entry.queue_owner_kind === 'doctor' && entry.queue_owner_id === doctorId;
 };
+
+const hasActiveTicket = (entry: Appointment) =>
+  entry.queue_numbers?.some(ticket => normalizeIssuedQueueTicket(ticket.number) !== null) === true
+  && ['waiting', 'queued', 'called', 'in_service', 'in_cabinet'].includes(String(entry.status));
+
+const hasOutstandingPayment = (entry: Appointment) =>
+  Number(entry.remaining_amount) > 0 || entry.status === 'paid_pending'
+    || ['pending', 'partial', 'paid_pending'].includes(String(entry.payment_status));
 
 /** Doctor tabs use the entry's own queue owner, never a specialty bucket. */
 export const computeDoctorStats = (
@@ -56,14 +76,12 @@ export const computeDoctorStats = (
   date: string,
   doctorIds: number[],
 ): RegistrarDepartmentStats => Object.fromEntries(doctorIds.map((id) => {
-  const rows = appointments.filter((entry) => belongsToDoctor(entry, id));
+  const rows = appointments.filter((entry) => belongsToDoctor(entry, id)
+    && (entry.date || entry.appointment_date) === date);
   return [String(id), {
-    todayCount: rows.filter((entry) => (entry.date || entry.appointment_date) === date).length,
-    hasActiveQueue: rows.some((entry) =>
-      entry.queue_numbers && entry.queue_numbers.length > 0 &&
-      ['waiting', 'called', 'in_service'].includes(String(entry.status || ''))),
-    hasPendingPayments: rows.some((entry) =>
-      entry.status === 'paid_pending' || entry.payment_status === 'pending'),
+    todayCount: rows.length,
+    hasActiveQueue: rows.some(hasActiveTicket),
+    hasPendingPayments: rows.some(hasOutstandingPayment),
   }];
 })) as RegistrarDepartmentStats;
 
@@ -107,13 +125,8 @@ export const computeDepartmentStats = (
 
     stats[safeProfileKey] = {
       todayCount: todayAppointments.length,
-      hasActiveQueue: profileAppointments.some((a) =>
-      a.queue_numbers && a.queue_numbers.length > 0 &&
-      ['waiting', 'called', 'in_service'].includes(String(a.status || ''))
-      ),
-      hasPendingPayments: profileAppointments.some((a) =>
-      a.status === 'paid_pending' || a.payment_status === 'pending'
-      )
+      hasActiveQueue: todayAppointments.some(hasActiveTicket),
+      hasPendingPayments: todayAppointments.some(hasOutstandingPayment),
     };
   });
 
@@ -189,7 +202,7 @@ export const computeRegistrarWorklistRows = ({
       if (!matchesTab) return false;
 
       // Фильтр по статусу
-      if (statusFilter && entry.status !== statusFilter) return false;
+      if (!matchesFilter(entry, statusFilter)) return false;
 
       // Фильтр по поиску
       if (searchQuery) {
@@ -249,7 +262,7 @@ export const computeRegistrarWorklistRows = ({
     // Сначала фильтруем по статусу, если задан
     const filtered = sortRegistrarRowsForPresentation(appointments.filter((appointment: Appointment) => {
       // Фильтр по статусу (если задан)
-      if (statusFilter && appointment.status !== statusFilter) return false;
+      if (!matchesFilter(appointment, statusFilter)) return false;
       return true;
     }) as Record<string, unknown>[]);
 

@@ -332,6 +332,10 @@ def test_today_queues_projects_actions_from_the_linked_visit(
     assert response.status_code == 200, response.text
     rows = {row["visit_id"]: row for queue in response.json()["queues"] for row in queue["entries"]}
     for visit in visits[:2]:
+        assert rows[visit.id]["queue_status"] is None
+        assert rows[visit.id]["visit_status"] == visit.status
+        assert rows[visit.id]["canonical_status"] == "scheduled"
+        assert not rows[visit.id]["can_start_visit"]
         assert rows[visit.id]["can_reschedule"] and rows[visit.id]["can_cancel"]
         assert {"reschedule", "cancel"} <= set(rows[visit.id]["available_actions"])
     for visit in visits[2:4]:

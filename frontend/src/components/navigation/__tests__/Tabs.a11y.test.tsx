@@ -70,7 +70,7 @@ describe('unified configured registrar strip', () => {
 
   it('groups only explicitly assigned doctors below their direction and keeps unassigned doctors on the first level', async () => {
     vi.mocked(getRegistrarTabs).mockResolvedValue(response([
-      standard[0], doctor(7, 'SYNTHETIC Assigned doctor', 1), doctor(8, 'SYNTHETIC Unassigned doctor'), standard[1],
+      standard[0], doctor(7, 'SYNTHETIC Assigned doctor', 1), doctor(9, 'SYNTHETIC Colleague', 1), doctor(8, 'SYNTHETIC Unassigned doctor'), standard[1],
     ], 'two_level'));
     const onDoctorChange = vi.fn();
     render(<Tabs activeTab="cardiology" onDoctorChange={onDoctorChange} />);
@@ -82,7 +82,7 @@ describe('unified configured registrar strip', () => {
       'SYNTHETIC Cardiology', 'SYNTHETIC Unassigned doctor', 'SYNTHETIC ECG',
     ]);
     expect(within(tablists[1]).getAllByRole('tab').map((tab) => tab.getAttribute('aria-label'))).toEqual([
-      'SYNTHETIC Assigned doctor',
+      'SYNTHETIC Assigned doctor', 'SYNTHETIC Colleague',
     ]);
     expect(profileTab).toHaveAttribute('aria-selected', 'true');
     fireEvent.click(within(tablists[1]).getByRole('tab', { name: 'SYNTHETIC Assigned doctor' }));
@@ -91,7 +91,7 @@ describe('unified configured registrar strip', () => {
 
   it('keeps the parent direction selected when a nested doctor is the active worklist', async () => {
     vi.mocked(getRegistrarTabs).mockResolvedValue(response([
-      standard[0], doctor(7, 'SYNTHETIC Assigned doctor', 1), standard[1],
+      standard[0], doctor(7, 'SYNTHETIC Assigned doctor', 1), doctor(9, 'SYNTHETIC Colleague', 1), standard[1],
     ], 'two_level'));
     render(<Tabs activeDoctorId={7} />);
     expect(await screen.findByRole('tab', { name: 'SYNTHETIC Cardiology' })).toHaveAttribute('aria-selected', 'true');

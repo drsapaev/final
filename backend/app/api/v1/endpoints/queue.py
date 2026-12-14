@@ -435,11 +435,12 @@ def open_queue(
         if not staff_authorization_service.can_manage_queue(current_user):
             raise HTTPException(status_code=403, detail="Недостаточно прав")
 
-        # Получение или создание очереди
-        daily_queue = queue_api_service.get_or_create_daily_queue(
-            day=day,
-            specialist_id=specialist_id,
-        )
+        from app.crud.online_queue import lock_reception_queue
+        daily_queue = lock_reception_queue(db, day, specialist_id, None)
+        if daily_queue is None:
+            daily_queue = queue_api_service.get_or_create_daily_queue(
+                day=day, specialist_id=specialist_id,
+            )
 
         if daily_queue.opened_at:
             raise HTTPException(status_code=400, detail="Прием уже открыт")
@@ -461,6 +462,8 @@ def open_queue(
 # UX Audit Registrar #7: close_queue — закрытие приёма (reopen online QR booking).
 @router.post("/close", response_model=dict[str, Any])
 def close_queue(
+    daily_queue_id: int | None = Query(None, gt=0),
+    expected_opened_at: datetime | None = Query(None),
     day: date = Query(..., description="День очереди"),
     specialist_id: int = Query(..., description="ID специалиста"),
     db: Session = Depends(get_db),
@@ -476,10 +479,13 @@ def close_queue(
         if current_user.role not in ["Admin", "Registrar"]:
             raise HTTPException(status_code=403, detail="Недостаточно прав")
 
-        daily_queue = queue_api_service.get_daily_queue(
-            day=day,
-            specialist_id=specialist_id,
-        )
+        from app.crud.clinic import clinic_today
+        from app.crud.online_queue import lock_reception_queue
+
+        daily_queue = lock_reception_queue(db, day, specialist_id, daily_queue_id)
+        if day != clinic_today(db) or (expected_opened_at is not None and
+                (not daily_queue or daily_queue.opened_at != expected_opened_at)):
+            raise HTTPException(409, "Дата или состояние приёма изменились. Обновите список")
 
         if not daily_queue:
             raise HTTPException(status_code=404, detail="Очередь не найдена")

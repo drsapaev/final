@@ -102,7 +102,7 @@ def _snapshot_digest(snapshot: dict) -> str:
     return hashlib.sha256(b"visit-financial-quote-v1\0" + encoded).hexdigest()
 
 
-def _sqlite_snapshot(db: Session, visit_id: int) -> dict:
+def _sqlite_snapshot(db: Session, visit_id: int, *, lines_by_visit=None) -> dict:
     # Reserve the single writer before multiple reads so they share a stable
     # clinical/financial snapshot. No application commit is performed here.
     db.execute(text("UPDATE visits SET id=id WHERE 0"))
@@ -114,7 +114,10 @@ def _sqlite_snapshot(db: Session, visit_id: int) -> dict:
     visits = (db.query(Visit).filter(Visit.encounter_id == selected.encounter_id).order_by(Visit.id).populate_existing().all()
               if selected.encounter_id else [selected])
     visit_ids = [v.id for v in visits]
-    lines = db.query(VisitService).filter(VisitService.visit_id.in_(visit_ids)).order_by(VisitService.id).populate_existing().all()
+    if lines_by_visit is not None and all(key in lines_by_visit for key in visit_ids):
+        lines = sorted((line for key in visit_ids for line in lines_by_visit[key]), key=lambda line: line.id)
+    else:
+        lines = db.query(VisitService).filter(VisitService.visit_id.in_(visit_ids)).order_by(VisitService.id).populate_existing().all()
     apps = (db.query(EncounterBenefitApplication).filter(EncounterBenefitApplication.encounter_id == selected.encounter_id).populate_existing().all()
             if selected.encounter_id else [])
     ids = [a.id for a in apps]
@@ -199,6 +202,33 @@ def benefit_visit_quote(db: Session, visit_id: int) -> BenefitVisitQuote | None:
     return quote if quote.has_benefit else None
 
 
+def _require_clean_ledger(db: Session) -> None:
+    sensitive_models = (Visit, VisitService, Encounter, AllFreeRequest, AllFreeRequestLine, EncounterBenefitApplication,
+                        EncounterBenefitAllocation, EncounterBenefitVisitSnapshot, EncounterBenefitEvent)
+    if any(isinstance(obj, sensitive_models) for obj in (*db.new, *db.dirty, *db.deleted)):
+        raise BenefitQuoteError("Сначала сохраните изменения обращения")
+
+
+def registrar_financial_snapshots(db: Session, visit_ids: list[int]) -> dict[int, dict]:
+    """Batch the same protected quote function for authorized worklist visits."""
+    if not visit_ids:
+        return {}
+    _require_clean_ledger(db)
+    with db.no_autoflush:
+        if db.get_bind().dialect.name == "postgresql":
+            private = require_postgres_quote_capability(db)
+            query = text(f"SELECT v.id, {private}.encounter_benefit_quote(v.id) "
+                         "FROM unnest(CAST(:ids AS integer[])) AS v(id)")
+            return {key: snapshot for key, snapshot in db.execute(query, {"ids": visit_ids})}
+        if db.get_bind().dialect.name == "sqlite":
+            db.execute(text("UPDATE visits SET id=id WHERE 0"))
+            grouped = {key: [] for key in visit_ids}
+            for line in db.query(VisitService).filter(VisitService.visit_id.in_(visit_ids)).populate_existing():
+                grouped[line.visit_id].append(line)
+            return {key: _sqlite_snapshot(db, key, lines_by_visit=grouped) for key in visit_ids}
+    raise BenefitQuoteError("Неподдерживаемая база данных")
+
+
 def visit_financial_quote(db: Session, visit_id: int) -> BenefitVisitQuote:
     """Read exact aggregate line amounts from one complete visible snapshot.
 
@@ -206,10 +236,7 @@ def visit_financial_quote(db: Session, visit_id: int) -> BenefitVisitQuote:
     interprets a failed or filtered capability as absence of a decision.
     Unflushed changes are rejected, because they are not in the snapshot.
     """
-    sensitive_models = (Visit, VisitService, Encounter, AllFreeRequest, AllFreeRequestLine, EncounterBenefitApplication,
-                        EncounterBenefitAllocation, EncounterBenefitVisitSnapshot, EncounterBenefitEvent)
-    if any(isinstance(obj, sensitive_models) for obj in (*db.new, *db.dirty, *db.deleted)):
-        raise BenefitQuoteError("Сначала сохраните изменения обращения")
+    _require_clean_ledger(db)
     snapshot = _read_snapshot(db, visit_id)
     return quote_from_financial_snapshot(snapshot, visit_id=visit_id)
 

@@ -379,7 +379,7 @@ describe('RegistrarPanel command contract', () => {
     const rowsSource = normalizeSource(fs.readFileSync(registrarWorklistRowsPath, 'utf8'));
 
     expect(panelSource).toContain('computeRegistrarWorklistRows({');
-    expect(panelSource).toContain('computeDepartmentStats(appointments, todayStr, queueProfiles)');
+    expect(panelSource).toContain('computeDepartmentStats(appointments, loadedDate || selectedDate, queueProfiles)');
     // 5 presentation-only sorting call-sites live in the rows module now.
     expect(rowsSource).toContain('const sorted = sortRegistrarRowsForPresentation(entriesForTab');
     expect(rowsSource).toContain('const filtered = sortRegistrarRowsForPresentation(appointments.filter');

@@ -100,16 +100,14 @@ describe('computeDepartmentStats (PR-UI-13-2)', () => {
     expect(stats.cardio.todayCount).toBe(2);
   });
 
-  it('todayCount gates on date === todayStr; hasActiveQueue checks ALL profile entries (not date-gated) for active status + queue_numbers', () => {
-    // hasActiveQueue is intentionally NOT date-gated in the original logic:
-    // it scans every profile appointment (any day) for an active-queue state.
+  it('ignores active tickets from a different day and placeholders without a ticket', () => {
     const stats = computeDepartmentStats(asAppointments([
       appt({ queue_tag: 'lab', date: '2026-08-28', status: 'waiting', queue_numbers: [{ number: 1 }] }), // other day, active
       appt({ queue_tag: 'lab', date: TODAY, status: 'done', queue_numbers: [{ number: 2 }] }), // today, inactive status
-      appt({ queue_tag: 'lab', date: TODAY, status: 'waiting' }), // today, no queue_numbers
+      appt({ queue_tag: 'lab', date: TODAY, status: 'waiting', queue_numbers: [{ number: null }] }),
     ]), TODAY, [{ key: 'lab' }]);
     expect(stats.lab.todayCount).toBe(2);
-    expect(stats.lab.hasActiveQueue).toBe(true); // other-day waiting entry qualifies
+    expect(stats.lab.hasActiveQueue).toBe(false);
   });
 
   it('hasActiveQueue false when no entry has active status with queue_numbers', () => {

@@ -1025,3 +1025,17 @@ describe('REGAGG group100 — registrar aggregation integrity', () => {
     expect(records[1]).toMatchObject({ queue_number: 5, queue_tag: 'lab' });
   });
 });
+
+describe('registrar balance scope', () => {
+  it('counts a shared visit once and keeps clinic days separate', () => {
+    const row = { ...makeAppointment(), patient_id: 90, balance_visit_id: 10,
+      total_amount: '500.15', paid_amount: '100.10', remaining_amount: '400.05',
+      currency: 'UZS', payment_status: 'partial', record_date: '2026-12-12' };
+    const patients = aggregatePatientsForAllDepartments([row, { ...row, id: 2 },
+      { ...row, id: 3, record_date: '2026-12-13' }]);
+    expect(patients).toHaveLength(2);
+    expect(patients[0]).toMatchObject({ remaining_amount: 400.05, paid_amount: 100.10 });
+    const unknown = aggregatePatientsForAllDepartments([row, { ...row, id: 4, remaining_amount: null }]);
+    expect(unknown[0].remaining_amount).toBeNull();
+  });
+});

@@ -127,6 +127,7 @@ class RegistrarQueueTransferService:
             number=entry.number,
             doctor_id=source_doctor.id,
             doctor_name=_doctor_name(db, source_doctor),
+            cabinet=source_queue.cabinet_number or source_doctor.cabinet,
             queue_tag=source_queue.queue_tag,
             targets=[
                 QueueTransferTarget(
@@ -146,9 +147,15 @@ class RegistrarQueueTransferService:
         entry_id: int,
         target_queue_id: int,
         user: User,
+        expected_source_id: int | None = None,
+        expected_number: int | None = None,
+        reason_code: str = "doctor_replacement",
     ) -> QueueTransferResponse:
         _require_registrar_role(user)
         entry, initial_source, initial_doctor = _load_transferable_source(db, entry_id)
+        if (expected_source_id is not None and initial_source.id != expected_source_id
+                or expected_number is not None and entry.number != expected_number):
+            raise QueueTransferError(409, "entry_queue_changed")
         if target_queue_id == initial_source.id:
             raise QueueTransferError(422, "target_queue_must_differ")
 
@@ -178,7 +185,9 @@ class RegistrarQueueTransferService:
         )
         if entry is None:
             raise QueueTransferError(404, "queue_entry_not_found")
-        if entry.queue_id != source_queue.id:
+        if (entry.queue_id != source_queue.id
+                or (expected_source_id is not None and entry.queue_id != expected_source_id)
+                or (expected_number is not None and entry.number != expected_number)):
             raise QueueTransferError(409, "entry_queue_changed")
         if str(entry.status or "").strip().casefold() not in _WAITING:
             raise QueueTransferError(409, "entry_not_waiting")
@@ -290,10 +299,13 @@ class RegistrarQueueTransferService:
             target_number=target_number,
             actor_user_id=user.id,
             actor_role_snapshot=_role_value(user),
+            reason_code=reason_code,
         )
         db.add(transfer_record)
         entry.queue_id = target_queue.id
         entry.number = target_number
+        from datetime import UTC, datetime
+        entry.queue_time = datetime.now(UTC)
         if visit is not None:
             visit.doctor_id = target_doctor.id
             for appointment in linked_appointments:

@@ -111,7 +111,6 @@ import {
   STEP_PATIENT,
   STEP_CART,
   TOTAL_STEPS,
-  getLocalISODate,
   normalizeWizardContractValue,
   getWizardRecordKind,
   getWizardSourceKind,
@@ -889,7 +888,7 @@ const AppointmentWizardV2 = ({
   // read/write drift: каталог обещает resource-owned без врача, а
   // save-гейт на другой день требует врача → 400 на сохранении.
   const catalogTargetDate = useMemo(
-    () => (editMode ? resolveEditRecordDate(initialData) : null) ?? getLocalISODate(),
+    () => (editMode ? resolveEditRecordDate(initialData) : null) ?? getLocalDateString(),
     [editMode, initialData]
   );
 
@@ -1263,7 +1262,7 @@ const AppointmentWizardV2 = ({
       ...(quotePricingMode === 'edit_delta'
         ? {
             patientId: wizardData.patient?.id ?? null,
-            targetDate: editRecordDate ?? getLocalISODate(),
+            targetDate: editRecordDate ?? getLocalDateString(),
             preferredEntryIds: Array.from(editOriginalServiceIdentity.queueIds),
           }
         : {}),
@@ -1425,7 +1424,7 @@ const AppointmentWizardV2 = ({
           serviceFromData,
           doctor,
           createIdempotencyKey(),
-          getLocalISODate(),
+          getLocalDateString(),
         )
       }
     }));
@@ -2441,7 +2440,7 @@ const AppointmentWizardV2 = ({
               // W2-PR2: день редактируемой записи (зеркало edit-квоты и
               // backend-канонизации по preferred-записям) — правка будущей
               // записи больше не переносится в «сегодня».
-              targetDate: editRecordDate ?? getLocalISODate(),
+              targetDate: editRecordDate ?? getLocalDateString(),
               patientData: patientDataForEditDelta,
               paymentMethod: wizardData.payment.method,
               discountMode: wizardData.cart.discount_mode,

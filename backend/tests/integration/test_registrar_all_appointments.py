@@ -69,6 +69,14 @@ def test_legacy_payment_projection_uses_postgres_quote(guarded_pg, payment_curre
         assert _resolve_payment_truth(db, visit_id=ids["visit"]) == expected
         assert _resolve_queue_payment_truth(db, visit_id=ids["visit"]) == expected
         invariant = PaymentInvariantService(db)
+        balances = {}
+        states = invariant.recorded_payment_states([db.get(Visit, ids["visit"])], balances=balances)
+        assert states[ids["visit"]] == expected
+        if expected[0] == "paid":
+            assert Decimal(balances[ids["visit"]]["remaining_amount"]) == 0
+            assert Decimal(balances[ids["visit"]]["paid_amount"]) == Decimal("10")
+        else:
+            assert not balances
         if visible:
             assert invariant.compute_paid_amount(ids["visit"]) == Decimal("10.00")
             assert invariant.compute_net_paid_amounts_by_visit_id([ids["visit"]]) == {

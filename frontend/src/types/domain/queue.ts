@@ -129,6 +129,7 @@ export interface QueueData {
 }
 
 export interface QueuePayload {
+  date?: string;
   queues?: QueueData[];
 }
 
@@ -156,6 +157,7 @@ export interface QrData {
 // === Action args / responses (was local in useQueueManager.ts) =============
 
 export interface LoadQueueSnapshotArgs {
+  dailyQueueId?: number | null;
   specialistId: string | number;
   targetDate: string;
   doctor?: QueueSpecialist;
@@ -175,6 +177,8 @@ export interface GenerateClinicQRCodeArgs {
 }
 
 export interface ReceptionSlotArgs {
+  dailyQueueId?: number;
+  expectedOpenedAt?: string;
   specialistId: string | number;
   targetDate: string;
 }

@@ -15,7 +15,7 @@ const queueMocks = vi.hoisted(() => ({
   specialistsError: null as string | null,
   loadSpecialists: vi.fn(async () => []),
   queueData: { entries: [], is_open: true } as { entries: unknown[]; is_open: boolean },
-  fetchReceptionState: vi.fn(async () => ({ queue_open: true })),
+  fetchReceptionState: vi.fn(async () => ({ clinic_date: '2026-11-03', queues: [{ id: 22, tag: 'cardiology', active: true, cabinet: '201', opened_at: '2026-11-03T09:00:00+05:00' }] })),
   generateDoctorQRCode: vi.fn(),
   generateClinicQRCode: vi.fn(),
   openReceptionForDoctor: vi.fn(),
@@ -103,7 +103,7 @@ beforeEach(() => {
   queueMocks.specialistsLoading = false;
   queueMocks.specialistsError = null;
   queueMocks.queueData.is_open = true;
-  queueMocks.fetchReceptionState.mockResolvedValue({ queue_open: true });
+  queueMocks.fetchReceptionState.mockResolvedValue({ clinic_date: '2026-11-03', queues: [{ id: 22, tag: 'cardiology', active: true, cabinet: '201', opened_at: '2026-11-03T09:00:00+05:00' }] });
   queueMocks.getTodayQueue.mockResolvedValue(queueSnapshot());
   queueMocks.callNextPatientInQueue.mockImplementation(async () => {
     queueMocks.getTodayQueue.mockResolvedValue(queueSnapshot([CALLED_ENTRY]));
@@ -133,7 +133,7 @@ describe('QMAN-FE-002: called-patient list is owned by the current doctor/date s
 
   it('uses the selected doctor reception-status endpoint even when the queue list omits is_open', async () => {
     queueMocks.queueData.is_open = false;
-    queueMocks.fetchReceptionState.mockResolvedValue({ queue_open: true });
+    queueMocks.fetchReceptionState.mockResolvedValue({ clinic_date: '2026-11-03', queues: [{ id: 22, tag: 'cardiology', active: true, cabinet: '201', opened_at: '2026-11-03T09:00:00+05:00' }] });
     renderManager({ mode: 'registrar', onStartVisit: undefined });
 
     await screen.findByRole('button', { name: 'misc.mqm_btn_close_reception' });

@@ -84,29 +84,22 @@ export async function fetchQueuesToday(targetDate: string): Promise<QueuePayload
   return mapQueuePayloadDto(response.data as Record<string, unknown>);
 }
 
-export interface QueueReceptionState {
-  queue_open: boolean;
-  queue_exists?: boolean;
-  opened_at?: string | null;
-  queue_start_time?: string;
+export interface ReceptionQueue {
+  id: number;
+  tag: string | null;
+  cabinet: string | null;
+  active: boolean;
+  opened_at: string | null;
 }
 
-/** Read the authoritative open/closed state for one doctor's selected day. */
-export async function fetchQueueReceptionState({
-  targetDate,
-  specialistId,
-}: {
-  targetDate: string;
-  specialistId: string | number;
-}): Promise<QueueReceptionState> {
-  const response = await api.get('/online-queue/status', {
+export async function fetchQueueReceptionState({ targetDate, specialistId }: {
+  targetDate: string; specialistId: string | number;
+}): Promise<{ queues: ReceptionQueue[]; clinic_date: string }> {
+  const { data } = await api.get('/registrar/reception', {
     params: withParams({ day: targetDate, specialist_id: specialistId }),
   });
-  const payload = response.data as Partial<QueueReceptionState> | null;
-  if (!payload || typeof payload.queue_open !== 'boolean') {
-    throw new Error('Invalid reception state response');
-  }
-  return payload as QueueReceptionState;
+  if (!Array.isArray(data?.queues) || !data.clinic_date) throw new Error('Invalid reception state');
+  return data;
 }
 
 export interface QueueTransferTarget {
@@ -117,6 +110,7 @@ export interface QueueTransferTarget {
 }
 
 export interface QueueTransferTargets {
+  cabinet?: string | null;
   entry_id: number;
   queue_id: number;
   number: number;
@@ -148,10 +142,11 @@ export async function fetchQueueEntryTransferTargets(entryId: number): Promise<Q
 export async function transferQueueEntry(
   entryId: number,
   targetQueueId: number,
+  source: QueueTransferTargets, reason: string,
 ): Promise<QueueTransferResult> {
   const response = await api.post(
     `/registrar/queue/entries/${Number(entryId)}/transfer`,
-    { target_queue_id: Number(targetQueueId) },
+    { target_queue_id: Number(targetQueueId), source_queue_id: source.queue_id, source_number: source.number, reason_code: reason },
   );
   return response.data as QueueTransferResult;
 }
@@ -196,16 +191,16 @@ export async function generateClinicQrToken({
 }
 
 export async function openReceptionSlot({
-  day,
+  day, dailyQueueId,
   specialistId,
 }: {
-  day: string;
+  day: string; dailyQueueId?: number;
   specialistId: string | number;
 }): Promise<QueueActionResponse> {
   const response = await api.post('/registrar/open-reception', null, {
     params: {
       day,
-      specialist_id: specialistId,
+      specialist_id: specialistId, daily_queue_id: dailyQueueId,
     },
   });
   return mapQueueActionResponseDto(response.data as Record<string, unknown>);
@@ -216,16 +211,16 @@ export async function openReceptionSlot({
 // (queue.py is mounted with prefix="/queue/legacy" in api.py:389).
 // The previous /queue/close path was a frontend orphan — no backend match.
 export async function closeReceptionSlot({
-  day,
+  day, dailyQueueId, expectedOpenedAt,
   specialistId,
 }: {
-  day: string;
+  day: string; dailyQueueId?: number; expectedOpenedAt?: string;
   specialistId: string | number;
 }): Promise<QueueActionResponse> {
   const response = await api.post('/queue/legacy/close', null, {
     params: {
       day,
-      specialist_id: specialistId,
+      specialist_id: specialistId, daily_queue_id: dailyQueueId, expected_opened_at: expectedOpenedAt,
     },
   });
   return mapQueueActionResponseDto(response.data as Record<string, unknown>);

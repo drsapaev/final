@@ -40,7 +40,7 @@ import { api } from '../../api/client';
 import logger from '../../utils/logger';
 import tokenManager from '../../utils/tokenManager';
 import notify from '../../services/notify';
-import { getLocalDateString } from '../../utils/dateUtils';
+import { getLocalDateString, setRegistrarTimeZone } from '../../utils/dateUtils';
 import { getErrorMessage } from '../../utils/errorHandler';
 import type { HttpApiError } from '../../types/errors';
 import type { Appointment } from '../../types/domain/clinic';
@@ -293,9 +293,9 @@ export const useRegistrarWorklistData = ({
       }
 
       // Используем новый эндпоинт для получения очередей на указанную дату
-      const dateParam = calendarDate || getLocalDateString();
+      let dateParam = calendarDate || getLocalDateString();
 
-      const response = await api.get('/registrar/queues/today', { params: { target_date: dateParam } }) as import('axios').AxiosResponse<Record<string, unknown>>;
+      const response = await api.get('/registrar/queues/today', { params: { target_date: calendarDate || undefined } }) as import('axios').AxiosResponse<Record<string, unknown>>;
 
       // RQ-22 (S-19): a newer request has started while this one was in
       // flight — this response is stale and must not overwrite the sample.
@@ -305,6 +305,11 @@ export const useRegistrarWorklistData = ({
 
       // Axios successful response
       const data = response.data;
+      setRegistrarTimeZone(data.timezone);
+      if (typeof data.date === 'string') {
+        if (calendarDate && data.date !== calendarDate) throw new Error('Queue day changed');
+        dateParam = data.date;
+      }
 
       // REG-FE-034 (audit ledger 3803): контракт канонического ответа —
       // объект с массивом queues (backend _today_queues.py сериализует
@@ -479,6 +484,17 @@ export const useRegistrarWorklistData = ({
     // change effect re-run behavior on language switch, e.g. an extra
     // calendar-date reload while the calendar is open on a non-today date).
   }, [enrichAppointmentsWithPatientData, calendarDate, activeTab, appointmentsCount]);
+
+  useEffect(() => {
+    let day = getLocalDateString();
+    const refresh = () => { void loadAppointments({ source: 'clinic_day_refresh' }); };
+    const timer = window.setInterval(() => {
+      const next = getLocalDateString();
+      if (day !== next) { day = next; refresh(); }
+    }, 15000);
+    window.addEventListener('online', refresh);
+    return () => { window.clearInterval(timer); window.removeEventListener('online', refresh); };
+  }, [loadAppointments]);
 
   // Слушаем обновления отделений от админ-панели
   useEffect(() => {

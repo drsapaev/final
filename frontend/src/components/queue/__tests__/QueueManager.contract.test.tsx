@@ -18,7 +18,8 @@ describe('Queue manager command contract', () => {
     expect(managerSource).toContain('title="Backend call-next command"');
     expect(managerSource).toContain('{!isRegistrarMode && <Button');
     expect(managerSource).toContain('if (isRegistrarMode) return;');
-    expect(managerSource).toContain('{isRegistrarMode && queueData?.is_open && (');
+    expect(managerSource).toContain('{isRegistrarMode && canManage && receptionIsOpen && (');
+    expect(managerSource).not.toContain('queueData?.is_open');
     expect(managerSource).not.toContain('onCallPatient={callPatient}');
 
     expect(tableSource).not.toContain('Button');
@@ -78,7 +79,8 @@ describe('Queue manager command contract', () => {
     expect(managerSource).toContain('onClick={loadQueue}');
     expect(managerSource).toContain('onClick={callPatient}');
     expect(managerSource).toContain('{isRegistrarMode && <div className="mqm-actions">');
-    expect(managerSource).toContain('{isRegistrarMode && queueData?.is_open && (');
+    expect(managerSource).toContain('Boolean(selectedQueue?.opened_at)');
+    expect(managerSource).toContain('expectedOpenedAt: selectedQueue?.opened_at');
     expect(managerSource).toContain('onGenerateQR={isRegistrarMode ? generateQR : undefined}');
   });
 

@@ -84,6 +84,19 @@ test.describe('Registrar full workflow', () => {
         return;
       }
 
+      if (pathname === '/api/v1/registrar/tabs') {
+        const profile = { key: 'cardiology', title: 'Cardiology', title_ru: 'Кардиология', queue_tags: ['cardiology'] };
+        await route.fulfill(jsonResponse({
+          mode: 'configured', layout: 'one_level', version: 1, profile_filters: [profile],
+          tabs: [{ ...profile, target_kind: 'profile', target_id: 1, profile_key: profile.key,
+            visible: true, available: true, reason_code: null, custom_title: null, icon: null, color: null }],
+        }));
+        return;
+      }
+      if (pathname === '/api/v1/registrar/queues/today') {
+        await route.fulfill(jsonResponse({ queues: [], total_queues: 0 }));
+        return;
+      }
       if (pathname === '/api/v1/queues/profiles') {
         await route.fulfill(jsonResponse({
           success: true,
@@ -151,7 +164,7 @@ test.describe('Registrar full workflow', () => {
     await page.goto('/registrar');
 
     // Verify the registrar page loaded
-    await expect(page.locator('[role="main"]')).toBeVisible({ timeout: 10000 });
+    await expect(page.getByRole('main', { name: 'Панель регистратора' })).toBeVisible();
     await expect(page.locator('[aria-label="Панель регистратора"]')).toBeVisible();
   });
 
@@ -159,58 +172,65 @@ test.describe('Registrar full workflow', () => {
     await page.goto('/registrar');
 
     // Look for "Новая запись" button
-    const newButton = page.locator('text=Новая запись').first();
-    await expect(newButton).toBeVisible({ timeout: 10000 });
+    const newButton = page.getByRole('button', { name: 'Новая запись', exact: true });
+    await expect(newButton).toHaveCount(1);
+    await expect(newButton).toBeVisible();
   });
 
   test('registrar table renders without errors', async ({ page }) => {
     await page.goto('/registrar');
 
-    // Wait for table or empty state
-    await page.waitForTimeout(2000);
-
-    // Either table or empty state should be visible
-    const tableVisible = await page.locator('table').count();
-    const emptyStateVisible = await page.locator('text=Очередь пуста').count();
-    const emptyTableVisible = await page.locator('text=Нет записей').count();
-
-    expect(tableVisible > 0 || emptyStateVisible > 0 || emptyTableVisible > 0).toBeTruthy();
+    await expect(page.getByText('Очередь пуста', { exact: true })).toBeVisible();
   });
 
   test('Ctrl+N opens new appointment wizard', async ({ page }) => {
     await page.goto('/registrar');
-    await page.waitForTimeout(2000);
-
-    // Press Ctrl+N
+    await expect(page.getByText('Очередь пуста', { exact: true })).toBeVisible();
     await page.keyboard.press('Control+n');
-
-    // Wizard dialog should appear
-    await page.waitForTimeout(1000);
-    const wizardVisible = await page.locator('text=Регистрация пациента').count();
-    const dialogVisible = await page.locator('[role="dialog"]').count();
-
-    // At least one should be visible (wizard or dialog)
-    expect(wizardVisible > 0 || dialogVisible > 0).toBeTruthy();
+    await expect(page.locator('.patient-step-v2').first()).toBeVisible();
   });
 
   test('breadcrumb navigation works', async ({ page }) => {
     await page.goto('/registrar');
-    await page.waitForTimeout(2000);
 
     // Breadcrumb should be visible
-    const breadcrumb = page.locator('text=Регистратура').first();
-    await expect(breadcrumb).toBeVisible({ timeout: 5000 });
+    const breadcrumb = page.getByRole('navigation', { name: 'Навигация' }).getByRole('button', { name: 'Регистратура' });
+    await expect(breadcrumb).toBeVisible();
+  });
+
+  test('a registrar must choose a physical queue before transferring a ticket', async ({ page }) => {
+    const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tashkent' }).format(new Date());
+    const queues = [41, 42].map(id => ({ id, tag: 'cardiology', cabinet: String(id), active: true, opened_at: null }));
+    const entries = queues.map(({ id }) => ({
+      id, queue_entry_id: id, queue_owner_kind: 'doctor', queue_owner_id: 1, daily_queue_id: id,
+      record_date: day, number: 5, status: 'waiting', patient_name: 'SYNTHETIC ' + id, patient_id: id,
+      available_actions: ['transfer_queue'],
+    }));
+    await page.route('**/api/v1/registrar/reception*', route => route.fulfill(jsonResponse({ clinic_date: day, queues })));
+    await page.route('**/api/v1/registrar/queues/today*', route => route.fulfill(jsonResponse({
+      date: day, timezone: 'Asia/Tashkent', queues: [{ specialty: 'cardiology', entries }],
+    })));
+    await page.route('**/api/v1/registrar/queue/entries/42/transfer-targets', route => route.fulfill(jsonResponse({
+      entry_id: 42, queue_id: 42, number: 5, doctor_name: 'Dr Test', cabinet: '42',
+      targets: [{ queue_id: 43, doctor_id: 2, doctor_name: 'Dr Next', cabinet: '43' }],
+    })));
+    await page.goto('/registrar/queue?doctor=1');
+    const scope = page.getByRole('combobox', { name: /Дневная очередь/ });
+    await expect(scope).toBeVisible();
+    const transfer = page.getByRole('button', { name: 'Перевести в очередь другого врача' });
+    await expect(transfer).toHaveCount(0);
+    await scope.selectOption('42');
+    await expect(page.getByRole('button', { name: 'Форс-мажор' })).toBeVisible();
+    await expect(page.getByText('SYNTHETIC 41', { exact: false })).toHaveCount(0);
+    await expect(transfer).toBeDisabled();
+    await page.getByRole('combobox', { name: 'Какой талон перевести?' }).selectOption('42');
+    await transfer.click();
+    await expect(page.getByRole('dialog')).toContainText('Dr Next');
+    await expect(page.getByRole('button', { name: /Вызвать/ })).toHaveCount(0);
   });
 
   test('department tabs render', async ({ page }) => {
     await page.goto('/registrar');
-    await page.waitForTimeout(3000);
-
-    // Tabs should be rendered (ModernTabs component)
-    const tabs = page.locator('[role="tab"], button').filter({ hasText: /Кардио|Лабор|Стомат|Дерма/i });
-    const tabCount = await tabs.count();
-
-    // Should have at least one department tab
-    expect(tabCount).toBeGreaterThan(0);
+    await expect(page.getByRole('tab', { name: /Кардио|Cardio/i })).toBeVisible();
   });
 });

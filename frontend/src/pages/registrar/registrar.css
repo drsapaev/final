@@ -984,3 +984,8 @@
 .registrar-welcome-section summary {
   cursor: pointer;
 }
+
+/* The app header already provides a persistent create action for registrars. */
+body:has(.app-header[data-role="registrar"]) .registrar-page-root .registrar-local-create {
+  display: none;
+}

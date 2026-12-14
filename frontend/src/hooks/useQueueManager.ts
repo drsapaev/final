@@ -222,7 +222,7 @@ const buildStatsForDoctorEntries = (entries: QueueEntry[] = []): QueueStats => {
   const completed = count('completed') + count('served');
   return {
     total_entries: entries.length,
-    waiting: count('waiting'),
+    waiting: entries.filter(entry => ['waiting', 'queued'].includes(String(entry.status))).length,
     called: count('called'),
     in_service: count('in_service'),
     in_cabinet: count('in_cabinet'),
@@ -264,7 +264,7 @@ export const useQueueManager = (): UseQueueManagerReturn => {
   }, []);
 
   const loadQueueSnapshot = useCallback(
-    async ({ specialistId, targetDate, doctor }: LoadQueueSnapshotArgs): Promise<QueueData | null> => {
+    async ({ specialistId, targetDate, doctor, dailyQueueId }: LoadQueueSnapshotArgs): Promise<QueueData | null> => {
       // REG-FE-035 (audit ledger 3803): эпоха запроса — последний выбранный
       // врач/дата владеет состоянием. Запоздалый ответ сменённого запроса
       // (успех, отказ или finally) не должен ни перезаписать более новый
@@ -306,7 +306,22 @@ export const useQueueManager = (): UseQueueManagerReturn => {
         // QueueTable различает не-найденную очередь и реальную пустую.
         // Фабрика «пустой» очереди с id специалиста стирает это различие
         // и маскирует неверный выбор/владение — больше не подменяем.
-        const queue: QueueData | null = pickQueueForDoctor(payload, specialistId, doctor);
+        if (payload.date && payload.date !== targetDate) throw new Error('Queue date mismatch');
+        let queue: QueueData | null = null;
+        if (dailyQueueId === undefined) {
+          queue = pickQueueForDoctor(payload, specialistId, doctor);
+        } else if (dailyQueueId != null && dailyQueueId > 0) {
+          // The reception endpoint confirms even an empty physical queue.
+          // Never borrow specialty, cabinet or statistics from a sibling queue.
+          const entries = (payload.queues ?? []).flatMap(bucket => bucket.entries ?? [])
+            .filter(entry => Number(entry.daily_queue_id) === dailyQueueId);
+          if (entries.some(entry => entry.queue_owner_kind === 'doctor'
+              && Number(entry.queue_owner_id) !== Number(specialistId))) {
+            throw new Error('Queue owner mismatch');
+          }
+          const stats = buildStatsForDoctorEntries(entries);
+          queue = { daily_queue_id: dailyQueueId, queue_id: dailyQueueId, entries, stats, statistics: stats };
+        }
 
         setQueueData(queue);
 
@@ -424,7 +439,7 @@ export const useQueueManager = (): UseQueueManagerReturn => {
   );
 
   const openReceptionForDoctor = useCallback(
-    async ({ specialistId, targetDate }: ReceptionSlotArgs): Promise<QueueActionResponse> => {
+    async ({ specialistId, targetDate, dailyQueueId }: ReceptionSlotArgs): Promise<QueueActionResponse> => {
       if (!specialistId) {
         throw new Error('Выберите врача');
       }
@@ -433,7 +448,7 @@ export const useQueueManager = (): UseQueueManagerReturn => {
       try {
         const result = (await openReceptionSlot({
           day: targetDate,
-          specialistId,
+          specialistId, dailyQueueId,
         })) as QueueActionResponse;
         return result;
       } catch (err: unknown) {
@@ -447,7 +462,7 @@ export const useQueueManager = (): UseQueueManagerReturn => {
 
   // UX Audit Registrar #7: closeReceptionForDoctor — закрытие приёма.
   const closeReceptionForDoctor = useCallback(
-    async ({ specialistId, targetDate }: ReceptionSlotArgs): Promise<QueueActionResponse> => {
+    async ({ specialistId, targetDate, dailyQueueId, expectedOpenedAt }: ReceptionSlotArgs): Promise<QueueActionResponse> => {
       if (!specialistId) {
         throw new Error('Выберите врача');
       }
@@ -456,7 +471,7 @@ export const useQueueManager = (): UseQueueManagerReturn => {
       try {
         const result = (await closeReceptionSlot({
           day: targetDate,
-          specialistId,
+          specialistId, dailyQueueId, expectedOpenedAt,
         })) as QueueActionResponse;
         return result;
       } catch (err: unknown) {

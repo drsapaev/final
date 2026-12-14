@@ -105,6 +105,23 @@ describe('useQueueManager snapshot lifecycle (REG-FE-035 / REG-FE-042)', () => {
     vi.clearAllMocks();
   });
 
+  it('keeps two daily queues of one doctor separate and rejects stale responses', async () => {
+    const selected = { specialistId: CARDIO_DOCTOR_ID, targetDate: '2026-11-03', dailyQueueId: 42 };
+    const entry = { queue_owner_kind: 'doctor', queue_owner_id: CARDIO_DOCTOR_ID, status: 'queued' };
+    const data = { date: selected.targetDate, queues: [{ ...cardioQueue, entries: [
+      { ...entry, id: 1, daily_queue_id: 41 }, { ...entry, id: 2, daily_queue_id: 42 },
+    ] }] };
+    mockTodayQueue([Promise.resolve({ data }), Promise.resolve({ data: { ...data, date: '2026-11-02' } })]);
+    const { result } = renderHook(() => useQueueManager());
+    await act(async () => { await result.current.loadQueueSnapshot(selected); });
+    expect(result.current.queueData?.entries?.map(row => row.id)).toEqual([2]);
+    expect(result.current.statistics).toMatchObject({ waiting: 1, total_entries: 1 });
+    await act(async () => {
+      await expect(result.current.loadQueueSnapshot(selected)).rejects.toThrow('Queue date mismatch');
+    });
+    expect(result.current.queueData).toBeNull();
+  });
+
   it('REG-FE-042: a doctor absent from the payload keeps queueData null with zeroed stats — no fabricated empty queue', async () => {
     apiMock.get.mockResolvedValue({ data: { queues: [labQueue, cardioQueue] } });
     const { result } = renderHook(() => useQueueManager());

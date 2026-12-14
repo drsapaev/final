@@ -18,8 +18,11 @@
  * @param {Array} props.doctors - doctors list for ModernQueueManager
  */
 import React from 'react';
-import { Card, CardHeader, CardContent } from '@/components/ui/macos';
+import { Button, Card, CardHeader, CardContent } from '@/components/ui/macos';
 import { AnimatedTransition } from '@/components/ui';
+import type { QueueTableEntry } from '@/components/queue/QueueTable';
+import { normalizeIssuedQueueTicket } from '../registrarHelpers';
+import QueueTransferDialog from './QueueTransferDialog';
 import ModernQueueManager from '@/components/queue/ModernQueueManager';
 import { getLocalDateString } from '@/utils/dateUtils';
 import logger from '@/utils/logger';
@@ -27,7 +30,52 @@ import logger from '@/utils/logger';
 import { useTranslation } from '@/i18n/useTranslation';
 import type { RegistrarWorklistLoadOutcome } from '../useRegistrarWorklistData';
 
-interface QueueViewProps {
+interface QueueOperationsProps {
+  onForceMajeure?: (row: QueueTableEntry) => void;
+  onTransferred?: (entryId: number, queueId: number, number: number) => void;
+}
+
+function QueueOperations({ entries, ready, onForceMajeure, onTransferred }: QueueOperationsProps & {
+  entries: QueueTableEntry[];
+  ready: boolean;
+}) {
+  const { t } = useTranslation();
+  const [entryId, setEntryId] = React.useState('');
+  const [open, setOpen] = React.useState(false);
+  const owner = entries[0];
+  if (!owner || owner.queue_owner_kind !== 'doctor' || !owner.daily_queue_id ||
+    !owner.queue_owner_id || !owner.record_date || !entries.every(entry =>
+      entry.queue_owner_kind === 'doctor' && entry.queue_owner_id === owner.queue_owner_id
+      && entry.daily_queue_id === owner.daily_queue_id && entry.record_date === owner.record_date)) return null;
+  const candidates = entries.filter(entry => entry.queue_entry_id && Array.isArray(entry.available_actions)
+    && entry.available_actions.includes('transfer_queue'));
+  const chosen = candidates.find(entry => String(entry.queue_entry_id) === entryId);
+  return <div className="reg-toolbar">
+    {onTransferred && candidates.length > 0 && <>
+      <select aria-label={t('registrarPanel.rp_transfer_entry_label')} value={chosen ? entryId : ''}
+        disabled={!ready || open} onChange={event => setEntryId(event.target.value)}>
+        <option value="">{t('registrarPanel.rp_transfer_choose_entry')}</option>
+        {candidates.map(entry => <option key={String(entry.queue_entry_id)} value={String(entry.queue_entry_id)}>
+          {normalizeIssuedQueueTicket(entry.number) ?? t('registrarPanel.rp_queue_no_ticket')} · {entry.patient_name}
+        </option>)}
+      </select>
+      <Button disabled={!ready || !chosen} onClick={() => setOpen(true)}>
+        {t('registrarPanel.rp_transfer_action')}
+      </Button>
+      {open && chosen && <QueueTransferDialog isOpen row={chosen} tI18n={t}
+        onClose={() => setOpen(false)} onTransferred={(id, queue, ticket) => {
+          setOpen(false);
+          setEntryId('');
+          onTransferred(id, queue, ticket);
+        }} />}
+    </>}
+    {onForceMajeure && <Button disabled={!ready} onClick={() => onForceMajeure(owner)}>
+      {t('misc.acm_fors_mazhor')}
+    </Button>}
+  </div>;
+}
+
+interface QueueViewProps extends QueueOperationsProps {
   searchParams: URLSearchParams;
   setSearchParams: (params: URLSearchParams) => void;
   loadAppointments: () => void | Promise<RegistrarWorklistLoadOutcome | void>;
@@ -49,6 +97,8 @@ const QueueView = React.memo(({
   language,
   theme,
   doctors,
+  onForceMajeure,
+  onTransferred,
 }: QueueViewProps) => {
   // UX Audit R-3.8: используем t() для локализации заголовка и подзаголовка.
   // i18n-unification: t() now routes flat keys to registrarPanel.* namespace.
@@ -92,16 +142,29 @@ const QueueView = React.memo(({
             selectedDoctor={searchParams.get('doctor') || ''}
             searchQuery={searchParams.get('q') || ''}
             onQueueUpdate={() => { void loadAppointments(); }}
+            renderRegistrarOperations={(entries, refresh, ready) => (
+              <QueueOperations key={String(entries[0]?.daily_queue_id)} entries={entries} ready={ready}
+                onForceMajeure={onForceMajeure}
+                onTransferred={onTransferred && ((id, queue, number) => {
+                  onTransferred(id, queue, number);
+                  void refresh();
+                })} />
+            )}
             onDateChange={(newDate: string) => {
               logger.info('RegistrarPanel received date change:', newDate);
               const newParams = new URLSearchParams(searchParams);
-              newParams.set('date', newDate);
+              if (newDate && newDate !== getLocalDateString()) newParams.set('date', newDate);
+              else newParams.delete('date');
               setSearchParams(newParams);
             }}
             onDoctorChange={(newDoctorId: string) => {
               logger.info('RegistrarPanel received doctor change:', newDoctorId);
               const newParams = new URLSearchParams(searchParams);
               newParams.set('doctor', newDoctorId);
+              if (newDoctorId) {
+                newParams.set('doctor_id', newDoctorId);
+                newParams.delete('dept');
+              } else newParams.delete('doctor_id');
               setSearchParams(newParams);
             }}
             language={language}

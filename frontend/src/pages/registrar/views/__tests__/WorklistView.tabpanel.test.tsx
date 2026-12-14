@@ -376,13 +376,7 @@ describe('RQ-21.a — worklist "no matches" vs empty queue (S-18)', () => {
   });
 });
 
-// RQ-21.b (D-07 APPROVED): the worklist counters are SIGNED. Both counter
-// surfaces (the header meta line and the loading/status badge) render the
-// SAME composed descriptor from the SSOT module — unit word included,
-// narrowed scopes shown as «показано N из M», loaded pages never presented
-// as totals. Before the slice both surfaces printed
-// `${length} tabs_appointments` («3 Все записи») — a broken label that also
-// called aggregated PATIENTS «записи» on the all-departments view.
+// RQ-21.b: show one signed count with units, narrowed scope and pagination.
 describe('RQ-21.b — signed worklist counters', () => {
   const tStub = (key: string) => key;
 
@@ -396,8 +390,8 @@ describe('RQ-21.b — signed worklist counters', () => {
       />,
     );
 
-    // Both counter surfaces share the same descriptor → same signed string.
-    expect(screen.getAllByText(/3 registrarPanel\.rp_counter_records/).length).toBe(2);
+    // The header owns the single signed count. The badge only indicates loading.
+    expect(screen.getAllByText(/3 registrarPanel\.rp_counter_records/).length).toBe(1);
   });
 
   it('degraded fallback: all-departments rows render with the PATIENTS unit key (units never mixed)', () => {
@@ -410,7 +404,7 @@ describe('RQ-21.b — signed worklist counters', () => {
       />,
     );
 
-    expect(screen.getAllByText(/2 registrarPanel\.rp_counter_patients/).length).toBe(2);
+    expect(screen.getAllByText(/2 registrarPanel\.rp_counter_patients/).length).toBe(1);
     expect(screen.queryByText(/tabs_appointments/)).toBeNull();
   });
 
@@ -427,9 +421,9 @@ describe('RQ-21.b — signed worklist counters', () => {
       />,
     );
 
-    // tStub drops options, so the composition is key-level: both surfaces
-    // render the shown_of head (the unit word rides inside its options).
-    expect(screen.getAllByText(/rp_counter_shown_of/).length).toBe(2);
+    // tStub drops options, so the composition is key-level: the header
+    // renders the shown_of head (the unit word rides inside its options).
+    expect(screen.getAllByText(/rp_counter_shown_of/).length).toBe(1);
   });
 
   it('loaded page (hasMore) renders the loaded-prefix key — a page is never the total', () => {
@@ -443,7 +437,7 @@ describe('RQ-21.b — signed worklist counters', () => {
       />,
     );
 
-    expect(screen.getAllByText(/rp_counter_loaded/).length).toBe(2);
+    expect(screen.getAllByText(/rp_counter_loaded/).length).toBe(1);
   });
 
   it('loading badge keeps the loading label; the header meta keeps its (pre-slice) counter line', () => {

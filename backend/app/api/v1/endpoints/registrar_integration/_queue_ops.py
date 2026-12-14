@@ -33,6 +33,11 @@ _REGISTRAR_QUEUE_CACHE_KEY = "_registrar_queue_read_cache"
 
 
 @router.get(
+    "/registrar/queue-entries/{entry_id}/transfer-targets",
+    response_model=QueueTransferTargetsResponse,
+    operation_id="registrar_queue_transfer_targets",
+)
+@router.get(
     "/registrar/queue/entries/{entry_id}/transfer-targets",
     response_model=QueueTransferTargetsResponse,
 )
@@ -52,6 +57,11 @@ def get_queue_entry_transfer_targets(
 
 
 @router.post(
+    "/registrar/queue-entries/{entry_id}/transfer",
+    response_model=QueueTransferResponse,
+    operation_id="registrar_queue_transfer",
+)
+@router.post(
     "/registrar/queue/entries/{entry_id}/transfer",
     response_model=QueueTransferResponse,
 )
@@ -66,6 +76,9 @@ def transfer_queue_entry(
             db,
             entry_id=entry_id,
             target_queue_id=payload.target_queue_id,
+            expected_source_id=payload.source_queue_id,
+            expected_number=payload.source_number,
+            reason_code=payload.reason_code,
             user=current_user,
         )
     except QueueTransferError as exc:
@@ -305,11 +318,13 @@ def _prime_registrar_queue_read_cache(
                 appointment_queue_metadata[key] = candidates[0]
 
     payment_checked_visit_ids = set(all_visits)
+    balances = {}
     payment_truth_by_visit = PaymentInvariantService(db).recorded_payment_states(
-        list(all_visits.values())
+        list(all_visits.values()), balances=balances
     )
 
     return {
+        "balances": balances,
         "patients": patients_by_id,
         "patient_ids_checked": patient_ids,
         "services": services,
@@ -660,8 +675,30 @@ def generate_qr_for_registrar(
 # ===================== ОТКРЫТИЕ ПРИЕМА =====================
 
 
+@router.get("/registrar/reception")
+def reception_options(
+    day: date,
+    specialist_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles("Admin", "Registrar")),
+):
+    rows = crud_queue.reception_queues(db, day, specialist_id)
+    return {
+        "clinic_date": clinic_today(db),
+        "queues": [
+            {
+                "id": row.id, "tag": row.queue_tag,
+                "cabinet": queue_resource_routing.effective_queue_cabinet(row),
+                "opened_at": row.opened_at, "active": row.active,
+            }
+            for row in rows
+        ],
+    }
+
+
 @router.post("/registrar/open-reception", response_model=dict[str, Any])
 def open_reception(
+    daily_queue_id: int | None = Query(None, ge=0),
     day: date = Query(..., description="Дата"),
     specialist_id: int = Query(..., description="ID специалиста"),
     db: Session = Depends(get_db),
@@ -672,7 +709,9 @@ def open_reception(
     Из detail.md стр. 253: Кнопка «Открыть приём сейчас»
     """
     try:
-        result = crud_queue.open_daily_queue(db, day, specialist_id)
+        result = crud_queue.open_daily_queue(
+            db, day, specialist_id, daily_queue_id=daily_queue_id, check_current=True
+        )
 
         return {
             "success": True,
@@ -681,6 +720,8 @@ def open_reception(
             "online_entries_transferred": result["online_entries_count"],
         }
 
+    except HTTPException:
+        raise
     except Exception:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -1536,7 +1577,9 @@ def _build_queue_payload(
             dict.fromkeys(queue_data.get("integrity_warnings", []))
         ),
         "has_integrity_warnings": bool(queue_data.get("integrity_warnings")),
-        "opened_at": datetime.now(UTC).isoformat(),
+        "opened_at": entries[0].get("opened_at") if entries and len({
+            row.get("daily_queue_id") for row in entries
+        }) == 1 else None,
         "entries": entries,
         "stats": {
             "total": len(entries),
@@ -1920,7 +1963,7 @@ def _process_online_queue_entry(
             queue_entry_for_visit.id if queue_entry_for_visit else None
         )
         patient_id = visit.patient_id
-        entry_status = visit.status or "waiting"
+        entry_status = queue_entry_for_visit.status if queue_entry_for_visit else visit.status or "scheduled"
         source = visit.source or "online"
         discount_mode = visit.discount_mode or "none"
         visit_time = (

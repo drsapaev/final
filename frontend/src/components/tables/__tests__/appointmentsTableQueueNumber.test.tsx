@@ -90,7 +90,7 @@ describe('REG-FE-056: registrar ticket column', () => {
       queue_numbers: [],
       cabinet: '205',
     });
-    expect(screen.getByText('—')).toBeTruthy();
+    expect(screen.getByText('registrarPanel.rp_queue_no_ticket')).toBeTruthy();
     expect(screen.queryByText('1')).toBeNull();
     expect(screen.queryByText('205')).toBeNull();
   });
@@ -118,7 +118,7 @@ describe('REG-FE-056: registrar ticket column', () => {
       queue_numbers: [{ number: sentinel, queue_tag: 'cardiology', status: 'waiting' }],
       daily_queue_id: null,
     });
-    expect(screen.getByText('—')).toBeTruthy();
+    expect(screen.getByText('registrarPanel.rp_queue_no_ticket')).toBeTruthy();
     expect(screen.queryByText(String(sentinel))).toBeNull();
   });
 
@@ -457,6 +457,7 @@ describe('registrar daily worklist layout', () => {
       queue_numbers: [{ queue_entry_id: 101, available_actions: ['transfer_queue'] }],
     } as unknown as AppointmentRow;
     render(<div>{actionColumn?.render?.(null, row, 0)}</div>);
+    fireEvent.click(screen.getByLabelText('misc.eat_more'));
     fireEvent.click(screen.getByRole('button', { name: 'registrarPanel.rp_transfer_action' }));
     expect(onActionClick).toHaveBeenCalledWith('transfer_queue', row, expect.anything());
 

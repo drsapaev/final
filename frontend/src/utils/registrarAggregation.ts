@@ -228,8 +228,9 @@ const buildRecordRef = (appointment: Record<string, unknown>) => {
 
 const buildPatientGroupKey = (appointment: Record<string, unknown>, index: number = 0): string => {
   const patientId = appointment?.patient_id;
-  if (patientId !== null && patientId !== undefined && String(patientId).trim() !== '') {
-    return `patient:${patientId}`;
+  if (isLinkedPatientId(patientId)) {
+    const day = appointment.record_date ?? appointment.date ?? appointment.appointment_date;
+    return day ? `patient:${patientId}:${day}` : `patient:${patientId}`;
   }
 
   const fio = String(appointment?.patient_fio || '').trim().toLowerCase();
@@ -540,6 +541,11 @@ export const aggregatePatientsForAllDepartments = (appointments: Record<string, 
       // REGAGG-FE-002: per-record статус для honest breakdown карточки.
       status: appointment.status ?? null,
       payment_type: appointment.payment_type || null,
+      balance_visit_id: appointment.balance_visit_id,
+      currency: appointment.currency,
+      total_amount: appointment.total_amount,
+      paid_amount: appointment.paid_amount,
+      remaining_amount: appointment.remaining_amount,
       cost: appointmentCost,
       // Per-record queue facts support the registrar's expandable
       // all-departments row without guessing which ticket belongs to which
@@ -702,8 +708,28 @@ export const aggregatePatientsForAllDepartments = (appointments: Record<string, 
       aggregatePaymentType = 'mixed_payment';
     }
 
+    // One visit can issue several tickets. Sum its receipt only once.
+    const balances = new Map<number, Record<string, unknown>>();
+    const money = ['total_amount', 'paid_amount', 'remaining_amount'] as const;
+    const sameCurrency = new Set((records as Record<string, unknown>[]).map(row => row.currency)).size === 1;
+    const verified = sameCurrency && !needsPaymentReconciliation && (records as Record<string, unknown>[]).every(row => {
+      const id = Number(row.balance_visit_id);
+      if (!Number.isSafeInteger(id) || id <= 0 || !row.currency || money.some(key =>
+        row[key] == null || String(row[key]).trim() === '' || !Number.isFinite(Number(row[key])))) return false;
+      const previous = balances.get(id);
+      if (previous && money.some(key => previous[key] !== row[key])) return false;
+      balances.set(id, row);
+      return true;
+    });
+    const sum = (key: typeof money[number]) => verified
+      ? Array.from(balances.values()).reduce((n, row) => n + Math.round(Number(row[key]) * 100), 0) / 100
+      : null;
     return {
       ...groupPublic,
+      total_amount: sum('total_amount'),
+      paid_amount: sum('paid_amount'),
+      remaining_amount: sum('remaining_amount'),
+      currency: verified ? balances.values().next().value?.currency : null,
       visit_type: uniqueRegistrationModes.length === 1 ? group.visit_type : 'mixed',
       discount_mode: uniqueRegistrationModes.length === 1 ? uniqueRegistrationModes[0] : 'mixed',
       payment_type: needsPaymentReconciliation ? null : aggregatePaymentType,
@@ -717,7 +743,7 @@ export const aggregatePatientsForAllDepartments = (appointments: Record<string, 
         ? uniqueRecordStatuses[0]
         : (uniqueRecordStatuses.length === 0 ? group.status : 'mixed'),
       grouped_record_statuses: groupedRecordStatuses,
-      cost: Number(group.cost as number | string | undefined || 0),
+      cost: sum('total_amount') ?? Number(group.cost as number | string | undefined || 0),
       cost_display: Number(group.cost as number | string | undefined || 0) <= 0 && !allPendingAllFree ? 'free' : null,
     };
   });

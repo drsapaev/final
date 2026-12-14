@@ -10,11 +10,12 @@
  * Pure composition view: all state stays in the panel's hooks; row-action
  * routing is delegated to the panel via onActionClick.
  */
-import { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import EnhancedAppointmentsTable from '../../../components/tables/EnhancedAppointmentsTable';
 import { Button, Badge } from '../../../components/ui/macos';
 import { AnimatedLoader } from '../../../components/ui';
-import { formatRegistrarDate, getLocalDateString } from '../../../utils/dateUtils';
+import { generateCSV, downloadCSV } from '../registrarCsv';
+import { getLocalDateString } from '../../../utils/dateUtils';
 import type { WorklistPaginationInfo } from '../useRegistrarWorklistData';
 // RQ-21.a: scope fact ('queue-empty' vs 'filtered-empty') resolved by the
 // presentation-only SSOT module; the view only picks the empty state.
@@ -56,7 +57,8 @@ interface WorklistViewProps {
   paginationInfo: WorklistPaginationInfo;
   // callbacks
   onActionClick: (action: string, row: Record<string, unknown>, event?: unknown) => void | Promise<void>;
-  onTransferComplete?: () => void | Promise<void>;
+  onTransferComplete?: (entryId: number, queueId: number, number: number) => void | Promise<void>;
+  classic?: boolean;
   loadMoreAppointments: () => void | Promise<void>;
   /** New-appointment CTA (panel replays the original three-setter sequence). */
   onNewAppointment: () => void;
@@ -106,7 +108,7 @@ const WorklistView = ({
   dataSource,
   paginationInfo,
   onActionClick,
-  onTransferComplete,
+  onTransferComplete, classic,
   loadMoreAppointments,
   onNewAppointment,
   onEmptyStateCta,
@@ -119,13 +121,15 @@ const WorklistView = ({
   tI18n,
 }: WorklistViewProps) => {
   const [transferRow, setTransferRow] = useState<Record<string, unknown> | null>(null);
+  useEffect(() => { setTransferRow(null); }, [activeDoctorId, activeTab, selectedDate, stale]);
   const handleTableAction = useCallback((action: string, row: Record<string, unknown>, event?: unknown) => {
+    if ((stale || appointmentsLoading) && action !== 'view') return;
     if (action === 'transfer_queue') {
       setTransferRow(row);
       return;
     }
     return onActionClick(action, row, event);
-  }, [onActionClick]);
+  }, [onActionClick, stale, appointmentsLoading]);
   // RQ-21.b degraded fallback (out-of-panel consumers / tests): without the
   // panel descriptor the unit STILL follows the row kind (patients on the
   // aggregated all-departments view, records on a specific tab) and the
@@ -178,9 +182,9 @@ const WorklistView = ({
             {tI18n('registrarPanel.rp_worklist_title', { label: currentWorklistLabel })}
           </h2>
           <p className="registrar-workflow-meta">
-            {isDisplayedToday ? tI18n('registrarPanel.today') :
-            // Date-only values are clinic calendar days (Tashkent), not browser-local dates.
-            formatRegistrarDate(`${displayedDate}T00:00:00+05:00`, dateLocale)} · {formatRegistrarWorklistCounter(tI18n, effectiveCounter)}
+            <strong>{tI18n(isDisplayedToday ? 'registrarPanel.today' :
+              displayedDate < today ? 'registrarPanel.archiveDay' : 'registrarPanel.futureDay')}</strong>{' '}
+            {new Date(displayedDate + 'T12:00:00Z').toLocaleDateString(dateLocale, { timeZone: 'UTC' })} · {formatRegistrarWorklistCounter(tI18n, effectiveCounter)}
           </p>
         </div>
 
@@ -205,15 +209,13 @@ const WorklistView = ({
               )}
             </Badge>
           }
-          <Badge variant={appointmentsLoading ? 'info' : 'secondary'}>
-            {appointmentsLoading ? tI18n('registrarPanel.loading') : formatRegistrarWorklistCounter(tI18n, effectiveCounter)}
-          </Badge>
+          {appointmentsLoading && <Badge variant="info">{tI18n('registrarPanel.loading')}</Badge>}
           <Button
           variant="primary"
           size="default"
           onClick={onNewAppointment}
           aria-label={tI18n('registrarPanel.rp_aria_new_appointment')}
-          className="registrar-inline-flex registrar-inline-flex-shrink">
+          className="registrar-inline-flex registrar-inline-flex-shrink registrar-local-create">
             <Plus size={16} style={{ color: 'white' }} aria-hidden="true" />
             {tI18n('registrarPanel.new_appointment')}
           </Button>
@@ -320,7 +322,12 @@ const WorklistView = ({
       outerBorder={false}
       services={services}
       preferCanonicalQueueNumber
-      compactRegistrarWorklist
+      compactRegistrarWorklist={!classic}
+      filteredExport={{
+        label: tI18n('registrarPanel.rp_welcome_csv'),
+        disabled: Boolean(stale || appointmentsLoading || displayedDate !== selectedDate),
+        onExport: rows => downloadCSV(generateCSV(rows, { includeQueueNumber: true }), `appointments_${displayedDate}.csv`),
+      }}
       showCheckboxes={false} // UX Audit R-4.7: bulk-action UI удалён (QW-01 fix),
                             // поэтому чекбоксы отключены — они были dead UI
                             // (видны, но ничего не делают). Nielsen #2 + #4.
@@ -329,14 +336,14 @@ const WorklistView = ({
 
     }
 
-    {transferRow && (
+    {transferRow && !stale && (
       <QueueTransferDialog
         isOpen
         row={transferRow}
         onClose={() => setTransferRow(null)}
-        onTransferred={() => {
+        onTransferred={(entryId, queueId, number) => {
           setTransferRow(null);
-          void onTransferComplete?.();
+          void onTransferComplete?.(entryId, queueId, number);
         }}
         tI18n={tI18n}
       />

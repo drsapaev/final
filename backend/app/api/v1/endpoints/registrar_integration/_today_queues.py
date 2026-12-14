@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from typing import Any
+from decimal import Decimal
 
 from app.models.online_queue import DailyQueue
 from app.api.v1.endpoints.registrar_integration._helpers import *  # noqa
@@ -433,6 +434,9 @@ def _build_queue_result(
     """
     from datetime import datetime
 
+    from app.crud.clinic import clinic_today
+
+    current_day = clinic_today(db)
     result = []
     queue_number = 1
     seen_entry_keys = set()
@@ -643,7 +647,15 @@ def _build_queue_result(
                 visit_id=entry_visit_id,
                 legacy_paid_at=getattr(entry_data, "payment_processed_at", None),
             )
+            balance = queue_cache.get("balances", {}).get(entry_visit_id)
+            if balance and (entry_wrapper.get("awaits_all_free_decision") or (
+                payment_status == "paid" and Decimal(balance["remaining_amount"]) > 0
+            )):
+                balance = None
             canonical_status = _normalize_queue_status_for_registrar(entry_status)
+            if (not hasattr(entry_data, "queue_id") and not entry_wrapper.get("queue_entry_id")
+                    and not queue_entry_number and canonical_status in {"waiting", "queued"}):
+                canonical_status = "scheduled"
             available_actions = _registrar_available_actions(
                 user=current_user,
                 payment_status=payment_status,
@@ -674,7 +686,7 @@ def _build_queue_result(
                 and queue_owner_kind == "doctor"
                 and queue_row is not None
                 and queue_row.active
-                and queue_row.day == today
+                and queue_row.day == today == current_day
                 and canonical_status in {"waiting", "queued"}
             ):
                 available_actions.append("transfer_queue")
@@ -721,6 +733,14 @@ def _build_queue_result(
                 # W2-PR2: канонический день строки read-модели — день,
                 # для которого построен лист (target_date запроса).
                 record_date=today,
+            )
+            if balance and user_role in {"registrar", "admin", "cashier"}:
+                serialized_entry.update(balance)
+            serialized_entry["opened_at"] = queue_row.opened_at.isoformat() if queue_row and queue_row.opened_at else None
+            serialized_entry["queue_status"] = canonical_status if queue_entry_id else None
+            serialized_entry["visit_status"] = getattr(cached_visits.get(entry_visit_id), "status", None)
+            serialized_entry["appointment_status"] = (
+                entry_data.status if entry_type == "appointment" else None
             )
             serialized_entry["queue_cabinet"] = _resolve_registrar_queue_cabinet(
                 db, daily_queue_id
@@ -905,11 +925,19 @@ def _get_today_queues_payload(
                 offset=offset,
             )
 
+        from app.crud.clinic import clinic_today, get_queue_settings
+
+        timezone = get_queue_settings(db).get("timezone", "Asia/Tashkent")
+        for bucket in result:
+            bucket["timezone"] = timezone
+            for row in bucket["entries"]:
+                row["timezone"] = timezone
         payload = {
+            "clinic_date": clinic_today(db).isoformat(),
             "queues": result,
             "total_queues": len(result),
             "date": today.isoformat(),
-            "timezone": "Asia/Tashkent",
+            "timezone": timezone,
         }
         if total_entries is not None:
             payload["total_entries"] = total_entries

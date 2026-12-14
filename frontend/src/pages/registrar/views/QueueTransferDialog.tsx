@@ -50,7 +50,7 @@ interface QueueTransferDialogProps {
   isOpen: boolean;
   row: Record<string, unknown> | null;
   onClose: () => void;
-  onTransferred: () => void;
+  onTransferred: (entryId: number, queueId: number, number: number) => void;
   tI18n: (key: string, options?: Record<string, unknown>) => string;
 }
 
@@ -64,6 +64,7 @@ export default function QueueTransferDialog({
   const candidates = useMemo(() => transferCandidatesFor(row), [row]);
   const [entryId, setEntryId] = useState('');
   const [targets, setTargets] = useState<QueueTransferTargets | null>(null);
+  const [reason, setReason] = useState('doctor_replacement');
   const [targetQueueId, setTargetQueueId] = useState('');
   const [loadingTargets, setLoadingTargets] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -97,17 +98,22 @@ export default function QueueTransferDialog({
   const selectedCandidate = candidates.find((candidate) => String(candidate.queue_entry_id) === entryId);
 
   const submit = async () => {
-    if (!entryId || !targetQueueId) return;
+    if (!selectedCandidate || !targets || (selectedCandidate.daily_queue_id && selectedCandidate.daily_queue_id !== targets.queue_id)
+      || (selectedCandidate.number && selectedCandidate.number !== targets.number)) {
+      setError(true);
+      return;
+    }
+    if (!entryId || !targetQueueId || !targets || targets.entry_id !== Number(entryId) || saving || !navigator.onLine) return;
     setSaving(true);
     setError(false);
     try {
-      const result = await transferQueueEntry(Number(entryId), Number(targetQueueId));
+      const result = await transferQueueEntry(Number(entryId), Number(targetQueueId), targets, reason);
       const target = targets?.targets.find((item) => item.queue_id === result.target_queue_id);
       notify.success(tI18n('registrarPanel.rp_transfer_success', {
         doctor: target?.doctor_name ?? '—',
         number: result.target_number,
       }));
-      onTransferred();
+      onTransferred(result.entry_id, result.target_queue_id, result.target_number);
     } catch {
       setError(true);
     } finally {
@@ -161,7 +167,7 @@ export default function QueueTransferDialog({
         )}
         {selectedCandidate && targets && (
           <p>
-            {targets.doctor_name} · {targets.queue_tag || selectedCandidate.queue_name || '—'} · №{targets.number}
+            {targets.doctor_name} {targets.cabinet} · {targets.queue_tag || selectedCandidate.queue_name || '—'} · №{targets.number}
           </p>
         )}
         <label className="grid gap-1">
@@ -178,6 +184,13 @@ export default function QueueTransferDialog({
                 {target.doctor_name}{target.cabinet ? ` · ${tI18n('misc.aw_doctor_cabinet', { cabinet: target.cabinet })}` : ''}
               </option>
             ))}
+          </select>
+        </label>
+        <label className="grid gap-1">
+          {tI18n('registrarPanel.transferReason')}
+          <select value={reason} onChange={event => setReason(event.target.value)} disabled={saving}>
+            {['doctor_replacement', 'patient_request', 'registration_error'].map(key =>
+              <option key={key} value={key}>{tI18n('registrarPanel.' + key)}</option>)}
           </select>
         </label>
         {loadingTargets && <p role="status">{tI18n('common.loading')}</p>}

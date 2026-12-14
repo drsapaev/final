@@ -126,6 +126,14 @@ const Tabs = ({ activeTab, activeDoctorId = null, onTabChange, onDoctorChange, o
     };
   }, [loadTabs]);
 
+  const [doctorSearch, setDoctorSearch] = useState('');
+  const [narrow, setNarrow] = useState(() => window.innerWidth < 768);
+  useEffect(() => {
+    const update = () => setNarrow(window.innerWidth < 768);
+    window.addEventListener('resize', update);
+    return () => window.removeEventListener('resize', update);
+  }, []);
+  useEffect(() => setDoctorSearch(''), [activeTab, activeDoctorId]);
   const selectedDoctor = tabs.find((tab) => tab.target_kind === 'doctor' && tab.target_id === activeDoctorId);
   const isSelected = (tab: TabItem) => tab.target_kind === 'doctor'
     ? activeDoctorId === tab.target_id
@@ -145,9 +153,13 @@ const Tabs = ({ activeTab, activeDoctorId = null, onTabChange, onDoctorChange, o
     && visibleProfileIds.has(selectedDoctor.parent_profile_id)
     ? selectedDoctor.parent_profile_id
     : tabs.find((tab) => tab.target_kind === 'profile' && tab.key === activeTab)?.target_id ?? null;
-  const secondaryTabs = layout === 'two_level' && selectedProfileId != null
+  const children = layout === 'two_level' && selectedProfileId != null
     ? tabs.filter((tab) => tab.target_kind === 'doctor' && tab.parent_profile_id === selectedProfileId)
     : [];
+  const secondaryTabs = children.length === 1 && selectedDoctor ? [] : children;
+  const searchable = secondaryTabs.length > 5 || narrow;
+  const visibleDoctors = searchable ? secondaryTabs.filter(tab =>
+    tab.label.toLowerCase().includes(doctorSearch.trim().toLowerCase())) : secondaryTabs;
   useEffect(() => {
     const button = tabsRef.current?.querySelector<HTMLElement>('.department-tabs [role="tab"][aria-selected="true"]');
     if (!button || !tabsRef.current) { setIndicatorStyle({ opacity: 0 }); return; }
@@ -231,7 +243,12 @@ const Tabs = ({ activeTab, activeDoctorId = null, onTabChange, onDoctorChange, o
             aria-describedby={hasStatusFor(tab) ? statusIdFor(tab) : undefined} title={tab.label}
             tabIndex={active || isOverview || (hiddenFilter && index === 0) ? 0 : -1}
             onKeyDown={(event) => onTabKeyDown(event, index)}
-            onClick={() => doctor ? onDoctorChange?.(active ? null : tab.target_id) : onTabChange?.(active ? null : tab.key)}
+            onClick={() => {
+              if (doctor) return onDoctorChange?.(active ? null : tab.target_id);
+              const nested = tabs.filter(item => item.target_kind === 'doctor' && item.parent_profile_id === tab.target_id);
+              if (!active && layout === 'two_level' && nested.length === 1) return onDoctorChange?.(nested[0].target_id);
+              onTabChange?.(active ? null : tab.key);
+            }}
             className={`tab-button department ${doctor ? 'doctor' : ''} ${active ? 'active' : ''}`}
             style={{ '--tab-color': tab.color, '--tab-gradient': tab.gradient } as CSSProperties}>
             <div className="tab-content">
@@ -244,12 +261,23 @@ const Tabs = ({ activeTab, activeDoctorId = null, onTabChange, onDoctorChange, o
           </button>;
         })}
       </div>
+      {selectedDoctor && children.length === 1 &&
+        <span className="sr-only" id={doctorTabButtonIdFor(selectedDoctor.target_id)}>{selectedDoctor.label}</span>}
+      {secondaryTabs.length > 0 && <div className="reg-toolbar">
+        <button type="button" onClick={() => onTabChange?.(tabs.find(tab =>
+          tab.target_kind === 'profile' && tab.target_id === selectedProfileId)?.key ?? null)}>
+          {t('registrarPanel.allDoctors')}
+        </button>
+        {searchable && <input type="search" aria-label={t('registrarPanel.findDoctor')}
+          placeholder={t('registrarPanel.findDoctor')} value={doctorSearch}
+          onChange={event => setDoctorSearch(event.target.value)} />}
+      </div>}
       {secondaryTabs.length > 0 && (
-        <div className="registrar-subtabs" role="tablist" aria-label={tabs.find((tab) => tab.target_kind === 'profile' && tab.target_id === selectedProfileId)?.label}>
-          {secondaryTabs.map((tab, index) => {
+        <div className={searchable ? 'registrar-subtabs reg-doctor-list' : 'registrar-subtabs'} role="tablist" aria-label={tabs.find((tab) => tab.target_kind === 'profile' && tab.target_id === selectedProfileId)?.label}>
+          {visibleDoctors.map((tab, index) => {
             const Icon = tab.icon;
             const active = isSelected(tab);
-            const doctorTabs = secondaryTabs;
+            const doctorTabs = visibleDoctors;
             return <button key={`${tab.target_kind}:${tab.target_id}`} type="button"
               data-doctor-id={tab.target_id}
               id={doctorTabButtonIdFor(tab.target_id)}

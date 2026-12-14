@@ -622,28 +622,41 @@ def join_online_queue_multiple(
 # ===================== ОТКРЫТИЕ ПРИЕМА =====================
 
 
-def open_daily_queue(db: Session, day: date, specialist_id: int) -> dict[str, Any]:
-    """
-    Открытие приема и закрытие онлайн-набора
-    Из detail.md стр. 253: POST /api/online-queue/open?day&specialist_id
-    """
+def reception_queues(db: Session, day: date, specialist_id: int, *, lock=False):
+    """Resolve physical queues, including empty and registry-owned surfaces."""
+    resource = queue_resource_routing.prefer_registry_surface(db, None, day, specialist_id)
+    query = db.query(DailyQueue).filter(DailyQueue.day == day)
+    if resource is not None:
+        query = query.filter(DailyQueue.id == resource.id)
+    else:
+        query = query.filter(DailyQueue.specialist_id == specialist_id)
+    if lock:
+        query = query.populate_existing().with_for_update()
+    rows = query.order_by(DailyQueue.id).all()
+    return [row for row in rows if row.active] or rows
 
-    # Получаем дневную очередь
-    daily_queue = (
-        db.query(DailyQueue)
-        .filter(and_(DailyQueue.day == day, DailyQueue.specialist_id == specialist_id))
-        .first()
-    )
 
-    # QD-2C (Codex round-3 P1): очередь тега реестра может быть
-    # resource-owned — /online-queue/qrcode создаёт её с specialist
-    # NULL; без fallback открытие приёма создавало бы ПАРАЛЛЕЛЬНУЮ
-    # врачебную очередь, оставив ресурсную открытой для онлайна.
-    # Codex round-5 P1: неактивная легаси-строка не затеняет живую
-    # поверхность — открытие открывает РЕСУРСНУЮ очередь.
-    daily_queue = queue_resource_routing.prefer_registry_surface(
-        db, daily_queue, day, specialist_id
-    )
+def lock_reception_queue(db: Session, day: date, specialist_id: int, daily_queue_id: int | None):
+    from fastapi import HTTPException
+
+    queue_resource_routing.lock_daily_queue_creation(db, day, specialist_id)
+    rows = reception_queues(db, day, specialist_id, lock=True)
+    if daily_queue_id:
+        rows = [row for row in rows if row.id == daily_queue_id]
+    elif not rows:
+        return None
+    if len(rows) != 1 or daily_queue_id == 0 or not rows[0].active:
+        raise HTTPException(409, "Обновите список и выберите дневную очередь")
+    return rows[0]
+
+
+def open_daily_queue(db: Session, day: date, specialist_id: int, *,
+                     daily_queue_id: int | None = None, check_current: bool = False) -> dict[str, Any]:
+    from fastapi import HTTPException
+
+    daily_queue = lock_reception_queue(db, day, specialist_id, daily_queue_id)
+    if check_current and (day != crud_clinic.clinic_today(db) or (daily_queue and daily_queue.opened_at)):
+        raise HTTPException(409, "Дата или состояние приёма изменились. Обновите список")
 
     if not daily_queue:
         # Создаем очередь если не существует

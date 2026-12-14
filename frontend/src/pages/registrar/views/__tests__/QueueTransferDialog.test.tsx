@@ -26,21 +26,21 @@ describe('QueueTransferDialog', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(fetchQueueEntryTransferTargets).mockResolvedValue({
-      entry_id: 101,
-      queue_id: 3,
-      number: 12,
+      entry_id: 102,
+      queue_id: 4,
+      number: 13,
       doctor_id: 7,
       doctor_name: 'Исходный врач',
       queue_tag: 'cardiology_common',
       targets: [{ queue_id: 5, doctor_id: 9, doctor_name: 'Новый врач', cabinet: '302' }],
     });
     vi.mocked(transferQueueEntry).mockResolvedValue({
-      entry_id: 101,
-      source_queue_id: 3,
+      entry_id: 102,
+      source_queue_id: 4,
       target_queue_id: 5,
       source_doctor_id: 7,
       target_doctor_id: 9,
-      source_number: 12,
+      source_number: 13,
       target_number: 4,
     });
   });
@@ -75,7 +75,7 @@ describe('QueueTransferDialog', () => {
     expect(transferButton).toBeEnabled();
     fireEvent.click(transferButton);
 
-    await waitFor(() => expect(transferQueueEntry).toHaveBeenCalledWith(102, 5));
+    await waitFor(() => expect(transferQueueEntry).toHaveBeenCalledWith(102, 5, expect.objectContaining({ queue_id: 4, number: 13 }), 'doctor_replacement'));
     expect(onTransferred).toHaveBeenCalledOnce();
   });
 });
