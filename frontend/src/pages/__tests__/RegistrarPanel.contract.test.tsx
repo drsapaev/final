@@ -102,6 +102,12 @@ describe('RegistrarPanel command contract', () => {
     expect(source).not.toContain('/online-queue/entries/${targetId}/cancel');
   });
 
+  it('routes the compact QR same-day action through the shared context-menu guard', () => {
+    const source = fs.readFileSync(registrarPanelPath, 'utf8');
+    expect(source).toContain("if (action === 'add_service_today')");
+    expect(source).toContain("return handleContextMenuAction(action, row as Parameters<typeof handleContextMenuAction>[1]);");
+  });
+
   it('passes through registrar queue patient display fields before legacy patient fetch fallback', () => {
     const source = readRegistrarSourceTree();
     // Decomp 4: enrichAppointmentsWithPatientData moved to useRegistrarData.js.

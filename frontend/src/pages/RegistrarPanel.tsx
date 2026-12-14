@@ -245,6 +245,9 @@ const RegistrarPanel = () => {
     if (action === 'phone' || action === 'force_majeure') {
       return handleContextMenuAction(action === 'phone' ? 'call_patient' : action, row as Parameters<typeof handleContextMenuAction>[1]);
     }
+    if (action === 'add_service_today') {
+      return handleContextMenuAction(action, row as Parameters<typeof handleContextMenuAction>[1]);
+    }
     if (action === 'add_today') {
       const params = new URLSearchParams(searchParams);
       params.set('patientId', String(row.patient_id));

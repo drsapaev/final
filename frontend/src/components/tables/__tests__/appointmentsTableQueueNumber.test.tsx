@@ -315,7 +315,7 @@ describe('registrar online intake direction', () => {
 });
 
 describe('registrar daily worklist layout', () => {
-  const getColumns = (isDoctorView = false) => {
+  const getColumns = (isDoctorView = false, onActionClick = () => {}) => {
     const { result } = renderHook(() => useAppointmentsTableRenderers({
       t,
       services: {},
@@ -331,6 +331,7 @@ describe('registrar daily worklist layout', () => {
       paginatedData: [],
       handleRowSelect: () => {},
       handleSelectAll: () => {},
+      onActionClick,
       ...result.current,
       formatPhoneNumber: (phone) => phone,
       getDisplayAmount: () => 0,
@@ -427,6 +428,66 @@ describe('registrar daily worklist layout', () => {
     expect(disclosure?.textContent).toContain('Лаборатория: №5');
     expect(disclosure?.textContent).toContain('Общий анализ крови');
     expect(disclosure?.textContent).toContain('Тестовый адрес');
+  });
+
+  it('routes an unlinked single QR row from the compact list to the shared card-choice action', () => {
+    const onActionClick = vi.fn();
+    const row = {
+      id: 4317,
+      queue_entry_id: 4317,
+      record_kind: 'online_queue',
+      source_kind: 'online',
+      patient_id: null,
+      patient_fio: 'Synthetic QR',
+      grouped_records: [],
+    } as unknown as AppointmentRow;
+    const actionColumn = getColumns(false, onActionClick).find(({ key }) => key === 'actions');
+
+    render(<div>{actionColumn?.render?.(null, row, 0)}</div>);
+    fireEvent.click(screen.getByLabelText('misc.eat_more'));
+    fireEvent.click(screen.getByRole('button', { name: 'misc.acm_add_service_today' }));
+
+    expect(onActionClick).toHaveBeenCalledWith('add_service_today', row, expect.anything());
+  });
+
+  it('does not implicitly choose a patient from a multi-record aggregate row', () => {
+    const onActionClick = vi.fn();
+    const row = {
+      id: 4317,
+      record_kind: 'online_queue',
+      source_kind: 'online',
+      patient_id: 4317,
+      grouped_records: [{ record_id: 4317 }, { record_id: 4318 }],
+      grouped_record_refs: [
+        { record_kind: 'online_queue', record_id: 4317 },
+        { record_kind: 'online_queue', record_id: 4318 },
+      ],
+    } as unknown as AppointmentRow;
+    const actionColumn = getColumns(false, onActionClick).find(({ key }) => key === 'actions');
+
+    render(<div>{actionColumn?.render?.(null, row, 0)}</div>);
+    fireEvent.click(screen.getByLabelText('misc.eat_more'));
+
+    expect(screen.queryByRole('button', { name: 'misc.acm_add_service_today' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'registrarPanel.addToday' })).toBeNull();
+  });
+
+  it('keeps ordinary patient booking from the compact list for a non-QR record', () => {
+    const onActionClick = vi.fn();
+    const row = {
+      id: 99,
+      record_kind: 'visit',
+      source_kind: 'desk',
+      patient_id: 999,
+      grouped_records: [],
+    } as unknown as AppointmentRow;
+    const actionColumn = getColumns(false, onActionClick).find(({ key }) => key === 'actions');
+
+    render(<div>{actionColumn?.render?.(null, row, 0)}</div>);
+    fireEvent.click(screen.getByLabelText('misc.eat_more'));
+    fireEvent.click(screen.getByRole('button', { name: 'registrarPanel.addToday' }));
+
+    expect(onActionClick).toHaveBeenCalledWith('add_today', row, expect.anything());
   });
 
   it('offers transfer only for a backend-approved doctor ticket in the registrar worklist', () => {

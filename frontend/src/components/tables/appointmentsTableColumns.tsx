@@ -36,7 +36,7 @@ import type { RegistrarTimestampRecord } from '../../utils/dateUtils';
 import { getLocalDateString } from '../../utils/dateUtils';
 import { getServiceDisplayName } from '../../utils/serviceCodeResolver';
 import { isAllFreeApprovalPending, PAYMENT_RECONCILIATION_REQUIRED } from '../../utils/registrarAggregation';
-import { getRegistrarCancelTargets, getRegistrarRescheduleVisitIds } from '../../pages/registrar/registrarHelpers';
+import { canAddServiceTodayForRow, getRegistrarCancelTargets, getRegistrarRescheduleVisitIds, isMultiRecordAggregateRow } from '../../pages/registrar/registrarHelpers';
 import type { Appointment, QueueNumberInfo } from '../../types/domain/clinic';
 import { normalizeIssuedQueueTicket } from '../../pages/registrar/registrarHelpers';
 import {
@@ -1484,7 +1484,11 @@ export const buildAppointmentsTableColumns = ({
         if (canPay && Number(row.remaining_amount) > 0) actions.push(['payment', t('misc.eat_payment')]);
         if (canPrint && !multiple) actions.push(['print', t('misc.eat_print')]);
         actions.push(['view', t('misc.eat_view')]);
-        if (row.patient_id) actions.push(['add_today', t('registrarPanel.addToday')]);
+        if (canAddServiceTodayForRow(rowRecord)) {
+          actions.push(['add_service_today', t('misc.acm_add_service_today')]);
+        } else if (row.patient_id && !isMultiRecordAggregateRow(rowRecord)) {
+          actions.push(['add_today', t('registrarPanel.addToday')]);
+        }
         if (row.patient_phone) actions.push(['phone', t('misc.eat_phone')]);
         if (!multiple) actions.push(['edit', t('misc.eat_edit')]);
         if (canTransferQueue) actions.push(['transfer_queue', t('registrarPanel.rp_transfer_action')]);
