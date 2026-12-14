@@ -196,26 +196,29 @@ jobs. Those checks and the exact-SHA Cloud checklist remain required for full
 acceptance; this Telegram run only supplements them.
 
 Current `main` must descend from `review_base` and may differ from it only in
-`.github/workflows/staging-miniapp-pr.yml`,
-`ops/scripts/staging_miniapp_arq_check.py`,
-`backend/tests/unit/test_staging_miniapp_arq_check.py`, and this runbook.
-Current `main` supplies the trusted ARQ helper. Its Lab seed diagnostics expose
-only a fixed seed phase, validated exception class, driver class, and PostgreSQL
-SQLSTATE; raw SQL, exception text, parameters, URLs and identifiers remain
-suppressed. The workflow accepts only those exact fields. An app change requires
-review of its new SHA before updating the pin. Use the same
-`staging-integrations` environment and staging HTTPS hostname. Dispatch only
-with explicit authorization for the approved private test recipient and the
-single reminder. The result supplements the exact-SHA Cloud run with the
-Telegram evidence described below.
+`.github/workflows/staging-miniapp-pr.yml` and this runbook. Current `main`
+supplies the trusted ARQ helper. An app change requires review of its new SHA
+before updating the pin. Use the same `staging-integrations` environment and
+staging HTTPS hostname. Dispatch only with explicit authorization for the
+approved private test recipient and the single reminder. The result supplements
+the exact-SHA Cloud run with the Telegram evidence described below.
 
-Protected native Lab acceptance run
-[49300307378](https://github.com/drsapaev/final/actions/runs/49300307378)
-verified the PR metadata, candidate revision and isolated stack, then stopped
-at synthetic fixture seeding with SQLAlchemy `ProgrammingError`. The restore
-and isolated-stack teardown steps passed. The reminder and message-delivery
-steps did not run. The error payload was not collected; its driver class,
-SQLSTATE and seed phase remain unknown pending the bounded diagnostics above.
+For #4251 the seed step checks Telegram **before** writing the fixture. Only a
+fixed error category leaves the backend. A network or server failure gets one
+retry per read, never a retry of the reminder. For `active_webhook` or
+`pending_updates`, stop and preserve the webhook and queue. Do not send
+`/start`, poll, or discard updates to unblock this check. Resolve the reported
+condition before a new run and verify that the reminder step was skipped.
+For chat or bot errors, verify the protected staging configuration without
+publishing values, API responses or exception text.
+
+Wait for the **Lab Mini App button verified** notice after installation and
+readback in the approved private chat. Within 25 minutes tap the matching
+`Mini App [run.attempt]` next to the message field. No setup message is sent.
+In Appointments use only `SYNTHETIC staging`, `+998000000000`, tomorrow at
+09:30, then return to Cabinet after linkage. Verify one reminder, menu
+restoration and isolated teardown. A recovery receipt alone is not proof
+that the button was installed.
 
 For PR #4271 patient-menu acceptance, use the bounded
 `pr-4271-patient-menu` mode from the exact `codex/telegram-patient-menu` head.

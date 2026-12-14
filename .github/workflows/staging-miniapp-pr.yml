@@ -1025,15 +1025,13 @@ jobs:
               echo '::error::PR #4251 or main changed, or the candidate lacks the reviewed base.'
               exit 1
             fi
-            # Only these exact Lab pin, diagnostic helper, test, and runbook paths may differ.
-            # The app, native dispatch workflow, and every other main path stay fixed.
+            # Only the reviewed #4251 pin workflow and matching runbook may differ.
+            # The app, native dispatch workflow, trusted ARQ helper, and all other paths stay fixed.
             if ! git -C "$source" diff --quiet --no-ext-diff --no-textconv --no-renames \
               --ignore-submodules=none "$review_base" "$WORKFLOW_SHA" -- . \
               ':(top,exclude,literal).github/workflows/staging-miniapp-pr.yml' \
-              ':(top,exclude,literal)ops/scripts/staging_miniapp_arq_check.py' \
-              ':(top,exclude,literal)backend/tests/unit/test_staging_miniapp_arq_check.py' \
               ':(top,exclude,literal)docs/runbooks/STAGING_VALIDATION.md'; then
-              echo '::error::Current main differs from the reviewed base outside the exact allowlisted Lab acceptance files.'
+              echo '::error::Current main differs from the reviewed base outside the #4251 pin workflow and matching runbook.'
               exit 1
             fi
             git -C "$source" show "$WORKFLOW_SHA:ops/scripts/staging_miniapp_arq_check.py" > "$d/arq-check.py"
@@ -2086,48 +2084,83 @@ jobs:
           import asyncio
           import sys
 
+          from aiogram.exceptions import (
+              TelegramNetworkError, TelegramRetryAfter, TelegramServerError, TelegramUnauthorizedError,
+          )
           from app.services.telegram.bot import telegram_bot
+
+          async def read(method, failure_code, **kwargs):
+              # Only idempotent reads are retried. No API payload crosses the container boundary.
+              for attempt in range(2):
+                  try:
+                      return await method(request_timeout=10, **kwargs)
+                  except (TelegramNetworkError, TelegramServerError, TimeoutError):
+                      if attempt:
+                          raise SystemExit(61) from None
+                      await asyncio.sleep(2)
+                  except TelegramUnauthorizedError:
+                      raise SystemExit(62) from None
+                  except TelegramRetryAfter:
+                      raise SystemExit(63) from None
+                  except Exception:
+                      raise SystemExit(failure_code) from None
 
           async def verify():
               bot = telegram_bot.bot
               if bot is None:
-                  raise SystemExit("staging Telegram backend is unavailable")
-              value = sys.stdin.readline().strip()
-              if not value.isdecimal() or not 0 < int(value) < 2**52:
-                  raise SystemExit("approved private staging chat is invalid")
+                  return 51
               try:
+                  value = sys.stdin.readline().strip()
+                  if not value.isdecimal() or not 0 < int(value) < 2**52:
+                      return 52
                   chat_id = int(value)
-                  me = await bot.get_me()
-                  chat = await bot.get_chat(chat_id)
-                  webhook = await bot.get_webhook_info()
+                  me = await read(bot.get_me, 53)
+                  if not me.is_bot or not me.username or me.username.lower() != "kosmed_staging_bot":
+                      return 54
+                  chat = await read(bot.get_chat, 55, chat_id=chat_id)
                   chat_type = getattr(chat.type, "value", str(chat.type))
-                  if (not me.is_bot or not me.username or me.username.lower() != "kosmed_staging_bot"
-                          or int(chat.id) != chat_id or chat_type != "private"
-                          or webhook.url or int(webhook.pending_update_count or 0) != 0):
-                      raise SystemExit("staging bot or private chat verification failed")
-              except SystemExit:
-                  raise
-              except Exception:
-                  raise SystemExit("protected staging bot verification failed") from None
+                  if int(chat.id) != chat_id or chat_type != "private":
+                      return 56
+                  webhook = await read(bot.get_webhook_info, 57)
+                  if webhook.url:
+                      return 58
+                  if webhook.pending_update_count != 0:
+                      return 59
+                  return 0
               finally:
                   await bot.session.close()
 
-          asyncio.run(verify())
-          print("PASS: verified the staging bot, empty webhook queue and approved private chat from the backend; no message sent.")
+          raise SystemExit(asyncio.run(verify()))
           PY
           )
-            if ! printf '%s\n' "$STAGING_TELEGRAM_CHAT_ID" | \
+            # Never capture or forward backend output, including exception text and Telegram IDs.
+            if printf '%s\n' "$STAGING_TELEGRAM_CHAT_ID" | \
               "$d/compose" exec -T backend python -c "$verify_bot" >/dev/null 2>&1; then
-              echo '::error::Protected staging bot or private chat verification failed in the backend.'
+              echo 'Lab Telegram preflight passed: approved bot and private chat, no webhook or pending updates.'
+            else
+              case "$?" in
+                51) reason=backend_unavailable ;;
+                52) reason=invalid_chat_input ;;
+                53) reason=get_me_failed ;;
+                54) reason=bot_mismatch ;;
+                55) reason=get_chat_failed ;;
+                56) reason=private_chat_mismatch ;;
+                57) reason=get_webhook_info_failed ;;
+                58) reason=active_webhook ;;
+                59) reason=pending_updates ;;
+                61) reason=network_or_service_unavailable ;;
+                62) reason=unauthorized ;;
+                63) reason=rate_limited ;;
+                *)  reason=backend_execution ;;
+              esac
+              printf '::error::Lab Telegram preflight failed: %s.\n' "$reason"
               exit 1
             fi
-            safe_seed_phase_pattern='seed_runtime|seed_guard_patient|seed_guard_visit|seed_guard_telegram_user|seed_guard_onboarding_request|seed_guard_patient_audit|seed_fixture|seed_telegram_user|seed_commit'
-            safe_seed_diagnostic_pattern="Staging check failed \(([A-Za-z_][A-Za-z0-9_]{0,63})\)\. seed_phase=($safe_seed_phase_pattern)\. db_error=([A-Za-z_][A-Za-z0-9_]{0,63})\. sqlstate=([0-9A-Z]{5}|unknown)\."
             seed_output=''
             if ! seed_output="$(printf '%s\n' "$STAGING_TELEGRAM_CHAT_ID" | \
               "$d/compose" exec -T backend python -c "$(cat "$d/arq-check.py")" seed "$REVIEWED_SHA" 2>&1)"; then
-              # The trusted helper emits fixed reasons or bounded diagnostic tokens.
-              # Extract only those allowlisted tokens; never echo combined process output.
+              # The trusted helper emits fixed safe reasons or a class name only.
+              # Extract only those bounded tokens; never echo combined process output.
               safe_seed_reason=''
               for safe_candidate in \
                 'The runtime must be staging.' \
@@ -2146,13 +2179,6 @@ jobs:
               if [[ -n "$safe_seed_reason" ]]; then
                 printf '::error::The reviewed synthetic reminder fixture could not be seeded: %s\n' \
                   "$safe_seed_reason"
-              elif [[ "$seed_output" =~ $safe_seed_diagnostic_pattern ]]; then
-                safe_exception_type="${BASH_REMATCH[1]}"
-                safe_seed_phase="${BASH_REMATCH[2]}"
-                safe_db_error="${BASH_REMATCH[3]}"
-                safe_sqlstate="${BASH_REMATCH[4]}"
-                printf '::error::The reviewed synthetic reminder fixture could not be seeded: exception=%s phase=%s db_error=%s sqlstate=%s.\n' \
-                  "$safe_exception_type" "$safe_seed_phase" "$safe_db_error" "$safe_sqlstate"
               elif [[ "$seed_output" =~ Staging\ check\ failed\ \(([A-Za-z_][A-Za-z0-9_]{0,63})\)\. ]]; then
                 safe_exception_type="${BASH_REMATCH[1]}"
                 printf '::error::The reviewed synthetic reminder fixture could not be seeded: Staging check failed (%s).\n' \
@@ -2927,6 +2953,7 @@ jobs:
             done
             if [[ "$RUN_LAB_ARQ_ACCEPTANCE" == true ]]; then
               install_chat_menu
+              echo '::notice::Lab Mini App button verified. The private staging chat is ready for 25 minutes.'
               printf '### Native onboarding ready\n\nIn the verified private chat with `@kosmed_staging_bot`, tap **Mini App [%s.%s]** beside the message field. The temporary chat-only button opens the exact staging Appointments screen inside Telegram; no setup message is sent. Submit the synthetic contact SYNTHETIC staging with phone +998000000000, tomorrow’s date and the default 09:30 time. Return to Cabinet after the request is linked. The temporary button is restored during cleanup. Window: 25 minutes.\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_STEP_SUMMARY"
             else
               printf '### Native onboarding ready\n\nOpen the approved staging bot Mini App in Telegram. In Appointments submit the synthetic contact SYNTHETIC staging with phone +998000000000, tomorrow’s date and the default 09:30 time. Return to Cabinet after the request is linked. Window: 25 minutes.\n' >> "$GITHUB_STEP_SUMMARY"
