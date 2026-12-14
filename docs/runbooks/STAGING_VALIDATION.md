@@ -196,21 +196,40 @@ jobs. Those checks and the exact-SHA Cloud checklist remain required for full
 acceptance; this Telegram run only supplements them.
 
 Current `main` must descend from `review_base` and may differ from it only in
-`.github/workflows/staging-miniapp-pr.yml` and this runbook. Current `main`
-supplies the trusted ARQ helper. An app change requires review of its new SHA
-before updating the pin. Use the same `staging-integrations` environment and
-staging HTTPS hostname. Dispatch only with explicit authorization for the
-approved private test recipient and the single reminder. The result supplements
-the exact-SHA Cloud run with the Telegram evidence described below.
+`.github/workflows/staging-miniapp-pr.yml`,
+`.github/workflows/staging-miniapp-queue-clear.yml`,
+`ops/scripts/staging_miniapp_queue_clear.py`,
+`backend/tests/unit/test_staging_miniapp_queue_clear.py`, and this runbook.
+Current `main` supplies the trusted ARQ helper. An app change requires review
+of its new SHA before updating the pin. Use the same
+`staging-integrations` environment and staging HTTPS hostname. Dispatch only
+with explicit authorization for the approved private test recipient and the
+single reminder. The result supplements the exact-SHA Cloud run with the
+Telegram evidence described below.
 
 For #4251 the seed step checks Telegram **before** writing the fixture. Only a
 fixed error category leaves the backend. A network or server failure gets one
-retry per read, never a retry of the reminder. For `active_webhook` or
-`pending_updates`, stop and preserve the webhook and queue. Do not send
-`/start`, poll, or discard updates to unblock this check. Resolve the reported
-condition before a new run and verify that the reminder step was skipped.
-For chat or bot errors, verify the protected staging configuration without
-publishing values, API responses or exception text.
+retry per read, never a retry of the reminder. For `active_webhook`, stop and
+preserve the webhook. For `pending_updates`, preserve the queue unless the
+owner explicitly authorizes clearing it. Never send `/start`, poll, call
+`getUpdates`, or inspect update contents to unblock this check. For chat or bot
+errors, verify the protected staging configuration without publishing values,
+API responses or exception text.
+
+When clearing is explicitly authorized, dispatch **Clear pending staging
+Telegram updates for PR 4251** from protected `main`. Set `source-sha` to the
+full current #4251 head and `confirm-queue-clear=true`. The workflow verifies
+that the open same-repository PR head and remote branch tip still match, then
+checks the staging bot identity, approved private chat and an empty webhook
+inside the isolated backend. The Telegram token stays in that backend. It reads
+only the pending-update count, invokes the Bot API queue-drop action once, and
+verifies that the webhook remains empty and the queue is empty. If the webhook
+is active, identity differs, the request is ambiguous, or readback is not
+empty, it stops without an automatic retry. This clear-only workflow does not
+seed a fixture, install a menu/button, create a public tunnel or send a message.
+It shares the native acceptance concurrency lock. After a successful clear,
+rerun `pr-4251-arq-reminder` separately with the same exact current source SHA
+and the clear input disabled.
 
 Wait for the **Lab Mini App button verified** notice after installation and
 readback in the approved private chat. Within 25 minutes tap the matching

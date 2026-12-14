@@ -52,13 +52,19 @@ on:
       native-lab-arq:
         type: boolean
         default: false
+      native-queue-clear:
+        type: boolean
+        default: false
+      confirm-queue-clear:
+        type: boolean
+        default: false
     secrets:
       STAGING_TELEGRAM_BOT_TOKEN:
         required: true
       STAGING_TELEGRAM_CHAT_ID:
         required: true
       STAGING_MINIAPP_TUNNEL_TOKEN:
-        required: true
+        required: false
 
 permissions: {}
 
@@ -744,22 +750,30 @@ jobs:
           (github.workflow_ref == 'drsapaev/final/.github/workflows/staging-miniapp-native-live.yml@refs/heads/main' ||
            (github.workflow_ref == 'drsapaev/final/.github/workflows/staging-miniapp-native-live.yml@refs/heads/codex/telegram-miniapp-sessions-20261116' && inputs.source-sha == github.sha))) ||
          (inputs.native-arq && !inputs.native-live &&
-          github.workflow_ref == 'drsapaev/final/.github/workflows/staging-miniapp-native-live.yml@refs/heads/main')))) &&
+          ((inputs.native-queue-clear &&
+            github.workflow_ref == 'drsapaev/final/.github/workflows/staging-miniapp-queue-clear.yml@refs/heads/main') ||
+           (!inputs.native-queue-clear &&
+            github.workflow_ref == 'drsapaev/final/.github/workflows/staging-miniapp-native-live.yml@refs/heads/main')))))) &&
       (!inputs.native-menu ||
        (github.workflow_ref == 'drsapaev/final/.github/workflows/staging-miniapp-native-live.yml@refs/heads/codex/telegram-patient-menu' &&
         !inputs.native-protected && !inputs.native-live && !inputs.native-arq &&
-        !inputs.native-lab-arq))
+        !inputs.native-lab-arq)) &&
+      (!inputs.native-queue-clear ||
+       (inputs.confirm-queue-clear && inputs.native-arq && inputs.native-lab-arq &&
+        !inputs.native-live && !inputs.native-menu &&
+        github.workflow_ref == 'drsapaev/final/.github/workflows/staging-miniapp-queue-clear.yml@refs/heads/main'))
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ (inputs.native-live || inputs.native-arq || inputs.native-menu) && 65 || 35 }}
     environment: staging-integrations
     permissions:
       pull-requests: read
     env:
-      REVIEWED_SHA: ${{ (inputs.native-live || inputs.native-arq || inputs.native-menu) && inputs.source-sha || '33f35996a1f86726b17f8caa819d1ed99aa1729a' }}
+      REVIEWED_SHA: ${{ (inputs.native-live || inputs.native-arq || inputs.native-menu || inputs.native-queue-clear) && inputs.source-sha || '33f35996a1f86726b17f8caa819d1ed99aa1729a' }}
       RUN_LIVE_ACCEPTANCE: ${{ inputs.native-live }}
       RUN_MERGED_LIVE_ACCEPTANCE: ${{ inputs.native-live-merged }}
       RUN_ARQ_ACCEPTANCE: ${{ inputs.native-arq }}
       RUN_LAB_ARQ_ACCEPTANCE: ${{ inputs.native-lab-arq }}
+      RUN_QUEUE_CLEAR: ${{ inputs.native-queue-clear }}
       CLEAR_STAGING_MENU_QUEUE: ${{ inputs.native-menu && inputs.clear-staging-menu-queue }}
       RUN_MENU_ACCEPTANCE: ${{ inputs.native-menu }}
       WORKFLOW_SHA: ${{ github.workflow_sha }}
@@ -1025,17 +1039,25 @@ jobs:
               echo '::error::PR #4251 or main changed, or the candidate lacks the reviewed base.'
               exit 1
             fi
-            # Only the reviewed #4251 pin workflow and matching runbook may differ.
-            # The app, native dispatch workflow, trusted ARQ helper, and all other paths stay fixed.
+            # Only reviewed protected-workflow support, its test, and matching
+            # runbook may differ. The app, native dispatch workflow, trusted
+            # ARQ helper, and all other paths stay fixed.
             if ! git -C "$source" diff --quiet --no-ext-diff --no-textconv --no-renames \
               --ignore-submodules=none "$review_base" "$WORKFLOW_SHA" -- . \
               ':(top,exclude,literal).github/workflows/staging-miniapp-pr.yml' \
+              ':(top,exclude,literal).github/workflows/staging-miniapp-queue-clear.yml' \
+              ':(top,exclude,literal)ops/scripts/staging_miniapp_queue_clear.py' \
+              ':(top,exclude,literal)backend/tests/unit/test_staging_miniapp_queue_clear.py' \
               ':(top,exclude,literal)docs/runbooks/STAGING_VALIDATION.md'; then
-              echo '::error::Current main differs from the reviewed base outside the #4251 pin workflow and matching runbook.'
+              echo '::error::Current main differs from the reviewed base outside the exact #4251 support files and matching runbook.'
               exit 1
             fi
             git -C "$source" show "$WORKFLOW_SHA:ops/scripts/staging_miniapp_arq_check.py" > "$d/arq-check.py"
             test -s "$d/arq-check.py"
+            if [[ "$RUN_QUEUE_CLEAR" == true ]]; then
+              git -C "$source" show "$WORKFLOW_SHA:ops/scripts/staging_miniapp_queue_clear.py" > "$d/queue-clear.py"
+              test -s "$d/queue-clear.py"
+            fi
             printf 'PR #4251 source verification: PASS at `%s` (reviewed app `%s`, review base `%s`, current workflow `%s`).\n' \
               "$sha" "$pinned_app" "$review_base" "$WORKFLOW_SHA" >> "$GITHUB_STEP_SUMMARY"
           elif [[ "$RUN_ARQ_ACCEPTANCE" == true ]]; then
@@ -1953,8 +1975,88 @@ jobs:
           fi
           test "$("$d/compose" ps --services --status running | sort)" = "$expected_services"
           printf 'Loopback Mini App ingress and CSRF: PASS at `%s`. This step checks loopback only.\n' "$sha" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Clear pending updates through the isolated backend
+        if: inputs.native-queue-clear
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STAGING_TELEGRAM_CHAT_ID: ${{ secrets.STAGING_TELEGRAM_CHAT_ID }}
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/miniapp-native-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          source="$d/source"
+          origin=https://github.com/drsapaev/final.git
+          if [[ "$WORKFLOW_REF" != 'drsapaev/final/.github/workflows/staging-miniapp-queue-clear.yml@refs/heads/main' ]]; then
+            echo '::error::Queue clearing is accepted only through its protected main workflow.'
+            exit 1
+          fi
+          if ! git -C "$source" fetch -q --no-tags --depth=64 "$origin" \
+            refs/heads/main:refs/remotes/origin/main \
+            refs/heads/codex/laboratory-panel-v2:refs/remotes/origin/lab4251-queue-clear \
+            refs/pull/4251/head:refs/remotes/origin/pr4251-queue-clear; then
+            echo '::error::Could not refresh the exact PR 4251 source refs; no Telegram request was made.'
+            exit 1
+          fi
+          if [[ "$(git -C "$source" rev-parse refs/remotes/origin/main)" != "$WORKFLOW_SHA" ||
+                "$(git -C "$source" rev-parse refs/remotes/origin/lab4251-queue-clear)" != "$REVIEWED_SHA" ||
+                "$(git -C "$source" rev-parse refs/remotes/origin/pr4251-queue-clear)" != "$REVIEWED_SHA" ]]; then
+            echo '::error::Main or the exact PR 4251 candidate changed; no Telegram request was made.'
+            exit 1
+          fi
+          if ! gh api repos/drsapaev/final/pulls/4251 2>/dev/null | python3 -c '
+          import json
+          import re
+          import sys
+
+          reviewed_sha = sys.argv[1]
+          pr = json.load(sys.stdin)
+          head, base = pr["head"], pr["base"]
+          valid = (
+              pr.get("number") == 4251
+              and pr.get("state") == "open"
+              and head.get("repo", {}).get("full_name") == "drsapaev/final"
+              and base.get("repo", {}).get("full_name") == "drsapaev/final"
+              and head.get("ref") == "codex/laboratory-panel-v2"
+              and base.get("ref") == "main"
+              and head.get("sha") == reviewed_sha
+              and re.fullmatch(r"[a-f0-9]{40}", reviewed_sha)
+          )
+          raise SystemExit(0 if valid else 1)
+          ' "$REVIEWED_SHA"; then
+            echo '::error::PR 4251 is not open at the exact same-repository head and main base; no Telegram request was made.'
+            exit 1
+          fi
+          if [[ ! -s "$d/queue-clear.py" ]]; then
+            echo '::error::Trusted queue-clear helper is missing; no Telegram request was made.'
+            exit 1
+          fi
+          queue_output=''
+          if ! queue_output="$(printf '%s\n' "$STAGING_TELEGRAM_CHAT_ID" | \
+            "$d/compose" exec -T backend python -c "$(cat "$d/queue-clear.py")" 2>&1)"; then
+            reason=backend_execution_error
+            if [[ "$queue_output" =~ ^Lab\ staging\ Telegram\ queue\ clear\ failed:\ ([a-z_]+)\. ]]; then
+              case "${BASH_REMATCH[1]}" in
+                invalid_approved_private_chat|backend_bot_unavailable|get_me_failed|staging_bot_mismatch|get_chat_failed|approved_private_chat_mismatch|get_webhook_info_failed|invalid_webhook_state|active_webhook|queue_clear_outcome_unknown|queue_clear_not_confirmed|webhook_changed_during_clear|queue_not_empty_after_clear|backend_execution_error)
+                  reason="${BASH_REMATCH[1]}" ;;
+              esac
+            fi
+            printf '::error::Staging queue clear failed: %s. Do not retry until current webhook and queue state are checked.\n' "$reason"
+            exit 1
+          fi
+          if [[ "$queue_output" == *'Pending staging Telegram updates were cleared; webhook remains unset and queue is verified empty.'* ]]; then
+            queue_result=cleared
+          elif [[ "$queue_output" == *'The staging Telegram queue was already empty; no updates were changed.'* ]]; then
+            queue_result=already_empty
+          else
+            echo '::error::Queue clear returned an unrecognized result; verify current webhook and queue state before retrying.'
+            exit 1
+          fi
+          printf 'Staging queue result: `%s` for PR 4251 `%s`. No update contents were read; no message or public tunnel was created.\n' \
+            "$queue_result" "$REVIEWED_SHA" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Provision isolated Lab reminder database roles
-        if: inputs.native-lab-arq
+        if: inputs.native-lab-arq && !inputs.native-queue-clear
         shell: bash
         run: |
           set -euo pipefail
@@ -2067,7 +2169,7 @@ jobs:
           fi
 
       - name: Seed one approved synthetic Mini App identity
-        if: inputs.native-live || inputs.native-arq || inputs.native-menu
+        if: (inputs.native-live || inputs.native-arq || inputs.native-menu) && !inputs.native-queue-clear
         shell: bash
         env:
           STAGING_TELEGRAM_CHAT_ID: ${{ secrets.STAGING_TELEGRAM_CHAT_ID }}
@@ -2272,7 +2374,7 @@ jobs:
 
       - name: Snapshot the approved Lab menu without changing it
         id: lab-menu-snapshot
-        if: env.RUN_LAB_ARQ_ACCEPTANCE == 'true'
+        if: env.RUN_LAB_ARQ_ACCEPTANCE == 'true' && !inputs.native-queue-clear
         shell: bash
         env:
           STAGING_TELEGRAM_CHAT_ID: ${{ secrets.STAGING_TELEGRAM_CHAT_ID }}
@@ -2448,7 +2550,7 @@ jobs:
 
       - name: Secure the immutable Lab menu recovery receipt
         id: lab-menu-receipt
-        if: env.RUN_LAB_ARQ_ACCEPTANCE == 'true'
+        if: env.RUN_LAB_ARQ_ACCEPTANCE == 'true' && !inputs.native-queue-clear
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: lab-menu-receipt-${{ github.run_id }}-${{ github.run_attempt }}
@@ -2458,7 +2560,7 @@ jobs:
           retention-days: 7
 
       - name: Expose only the verified Mini App gateway and await session evidence
-        if: inputs.native-live || inputs.native-arq || inputs.native-menu
+        if: (inputs.native-live || inputs.native-arq || inputs.native-menu) && !inputs.native-queue-clear
         shell: bash
         env:
           MENU_RECEIPT_ID: ${{ steps.lab-menu-receipt.outputs.artifact-id }}
@@ -3475,7 +3577,7 @@ jobs:
           fi
 
       - name: Retry temporary Telegram menu restoration
-        if: always() && inputs.native-lab-arq
+        if: always() && inputs.native-lab-arq && !inputs.native-queue-clear
         shell: bash
         env:
           STAGING_TELEGRAM_CHAT_ID: ${{ secrets.STAGING_TELEGRAM_CHAT_ID }}
@@ -3514,7 +3616,7 @@ jobs:
           rm -f -- "$state" "$d/menu-install-armed"
           printf 'Temporary Telegram menu recovery retry: PASS.\n' >> "$GITHUB_STEP_SUMMARY"
       - name: Process one versioned visit reminder through ARQ and Telegram
-        if: env.RUN_ARQ_ACCEPTANCE == 'true'
+        if: env.RUN_ARQ_ACCEPTANCE == 'true' && !inputs.native-queue-clear
         shell: bash
         env:
           ARQ_STAGING_BOT_TOKEN: ${{ secrets.STAGING_TELEGRAM_BOT_TOKEN }}

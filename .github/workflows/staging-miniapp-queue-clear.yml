@@ -1,0 +1,58 @@
+name: Clear pending staging Telegram updates for PR 4251
+
+on:
+  workflow_dispatch:
+    inputs:
+      source-sha:
+        description: Full current PR 4251 head SHA
+        required: true
+        type: string
+      confirm-queue-clear:
+        description: Explicitly authorize dropping all pending updates for the verified staging bot
+        required: true
+        default: false
+        type: boolean
+
+permissions: {}
+
+concurrency:
+  group: miniapp-named-staging-tls
+  cancel-in-progress: false
+
+jobs:
+  validate-clear-request:
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - name: Require main, a full PR head SHA and explicit confirmation
+        shell: bash
+        env:
+          CONFIRM_QUEUE_CLEAR: ${{ inputs.confirm-queue-clear }}
+          REVIEWED_SHA: ${{ inputs.source-sha }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REPOSITORY" != 'drsapaev/final' ||
+                "$GITHUB_REF" != 'refs/heads/main' ||
+                "$CONFIRM_QUEUE_CLEAR" != true ||
+                ! "$REVIEWED_SHA" =~ ^[a-f0-9]{40}$ ]]; then
+            echo '::error::Queue clearing requires trusted main, a full PR 4251 SHA and confirm-queue-clear=true.'
+            exit 1
+          fi
+
+  clear-pending-updates:
+    needs: validate-clear-request
+    if: needs.validate-clear-request.result == 'success' && github.repository == 'drsapaev/final' && github.ref == 'refs/heads/main'
+    permissions:
+      pull-requests: read
+    uses: ./.github/workflows/staging-miniapp-pr.yml
+    with:
+      source-sha: ${{ inputs.source-sha }}
+      native-live: false
+      native-live-merged: false
+      native-arq: true
+      native-lab-arq: true
+      native-queue-clear: true
+      confirm-queue-clear: ${{ inputs.confirm-queue-clear }}
+    secrets:
+      STAGING_TELEGRAM_BOT_TOKEN: ${{ secrets.STAGING_TELEGRAM_BOT_TOKEN }}
+      STAGING_TELEGRAM_CHAT_ID: ${{ secrets.STAGING_TELEGRAM_CHAT_ID }}
