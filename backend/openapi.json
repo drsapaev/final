@@ -21131,6 +21131,214 @@
         }
       }
     },
+    "/api/v1/registrar/queue/entries/{entry_id}/transfer-targets": {
+      "get": {
+        "tags": [
+          "registrar"
+        ],
+        "summary": "Get Queue Entry Transfer Targets",
+        "operationId": "get_queue_entry_transfer_targets_api_v1_registrar_queue_entries__entry_id__transfer_targets_get",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "entry_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Entry Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueueTransferTargetsResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/registrar/queue-entries/{entry_id}/transfer-targets": {
+      "get": {
+        "tags": [
+          "registrar"
+        ],
+        "summary": "Get Queue Entry Transfer Targets",
+        "operationId": "registrar_queue_transfer_targets",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "entry_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Entry Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueueTransferTargetsResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/registrar/queue/entries/{entry_id}/transfer": {
+      "post": {
+        "tags": [
+          "registrar"
+        ],
+        "summary": "Transfer Queue Entry",
+        "operationId": "transfer_queue_entry_api_v1_registrar_queue_entries__entry_id__transfer_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "entry_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Entry Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QueueTransferRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueueTransferResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/registrar/queue-entries/{entry_id}/transfer": {
+      "post": {
+        "tags": [
+          "registrar"
+        ],
+        "summary": "Transfer Queue Entry",
+        "operationId": "registrar_queue_transfer",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "entry_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Entry Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QueueTransferRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueueTransferResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/registrar/queue-settings": {
       "get": {
         "tags": [
@@ -21224,6 +21432,61 @@
         }
       }
     },
+    "/api/v1/registrar/reception": {
+      "get": {
+        "tags": [
+          "registrar"
+        ],
+        "summary": "Reception Options",
+        "operationId": "reception_options_api_v1_registrar_reception_get",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "day",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date",
+              "title": "Day"
+            }
+          },
+          {
+            "name": "specialist_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Specialist Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/registrar/open-reception": {
       "post": {
         "tags": [
@@ -21238,6 +21501,23 @@
           }
         ],
         "parameters": [
+          {
+            "name": "daily_queue_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Daily Queue Id"
+            }
+          },
           {
             "name": "day",
             "in": "query",
@@ -55720,6 +56000,40 @@
         ],
         "parameters": [
           {
+            "name": "daily_queue_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "exclusiveMinimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Daily Queue Id"
+            }
+          },
+          {
+            "name": "expected_opened_at",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Expected Opened At"
+            }
+          },
+          {
             "name": "day",
             "in": "query",
             "required": true,
@@ -79256,6 +79570,15 @@
           "version": {
             "type": "integer",
             "title": "Version"
+          },
+          "layout": {
+            "type": "string",
+            "enum": [
+              "one_level",
+              "two_level"
+            ],
+            "title": "Layout",
+            "default": "one_level"
           },
           "tabs": {
             "items": {
@@ -114981,6 +115304,21 @@
           "status": {
             "$ref": "#/components/schemas/PublicBookingRequestStatus"
           },
+          "source_channel": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "patient_portal",
+                  "telegram_mini_app"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Channel"
+          },
           "settings_version": {
             "type": "integer",
             "title": "Settings Version"
@@ -118973,6 +119311,196 @@
         ],
         "title": "QueueTokenResponse"
       },
+      "QueueTransferRequest": {
+        "properties": {
+          "target_queue_id": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Target Queue Id"
+          },
+          "source_queue_id": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Queue Id"
+          },
+          "source_number": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Number"
+          },
+          "reason_code": {
+            "type": "string",
+            "enum": [
+              "doctor_replacement",
+              "patient_request",
+              "registration_error"
+            ],
+            "title": "Reason Code",
+            "default": "doctor_replacement"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "target_queue_id"
+        ],
+        "title": "QueueTransferRequest"
+      },
+      "QueueTransferResponse": {
+        "properties": {
+          "entry_id": {
+            "type": "integer",
+            "title": "Entry Id"
+          },
+          "source_queue_id": {
+            "type": "integer",
+            "title": "Source Queue Id"
+          },
+          "target_queue_id": {
+            "type": "integer",
+            "title": "Target Queue Id"
+          },
+          "source_doctor_id": {
+            "type": "integer",
+            "title": "Source Doctor Id"
+          },
+          "target_doctor_id": {
+            "type": "integer",
+            "title": "Target Doctor Id"
+          },
+          "source_number": {
+            "type": "integer",
+            "title": "Source Number"
+          },
+          "target_number": {
+            "type": "integer",
+            "title": "Target Number"
+          }
+        },
+        "type": "object",
+        "required": [
+          "entry_id",
+          "source_queue_id",
+          "target_queue_id",
+          "source_doctor_id",
+          "target_doctor_id",
+          "source_number",
+          "target_number"
+        ],
+        "title": "QueueTransferResponse"
+      },
+      "QueueTransferTarget": {
+        "properties": {
+          "queue_id": {
+            "type": "integer",
+            "title": "Queue Id"
+          },
+          "doctor_id": {
+            "type": "integer",
+            "title": "Doctor Id"
+          },
+          "doctor_name": {
+            "type": "string",
+            "title": "Doctor Name"
+          },
+          "cabinet": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cabinet"
+          }
+        },
+        "type": "object",
+        "required": [
+          "queue_id",
+          "doctor_id",
+          "doctor_name"
+        ],
+        "title": "QueueTransferTarget"
+      },
+      "QueueTransferTargetsResponse": {
+        "properties": {
+          "entry_id": {
+            "type": "integer",
+            "title": "Entry Id"
+          },
+          "queue_id": {
+            "type": "integer",
+            "title": "Queue Id"
+          },
+          "number": {
+            "type": "integer",
+            "title": "Number"
+          },
+          "doctor_id": {
+            "type": "integer",
+            "title": "Doctor Id"
+          },
+          "doctor_name": {
+            "type": "string",
+            "title": "Doctor Name"
+          },
+          "cabinet": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cabinet"
+          },
+          "queue_tag": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Queue Tag"
+          },
+          "targets": {
+            "items": {
+              "$ref": "#/components/schemas/QueueTransferTarget"
+            },
+            "type": "array",
+            "title": "Targets"
+          }
+        },
+        "type": "object",
+        "required": [
+          "entry_id",
+          "queue_id",
+          "number",
+          "doctor_id",
+          "doctor_name",
+          "queue_tag",
+          "targets"
+        ],
+        "title": "QueueTransferTargetsResponse"
+      },
       "QuickDiagnosisHelpRequest": {
         "properties": {
           "symptoms": {
@@ -120415,6 +120943,18 @@
             "exclusiveMinimum": 0.0,
             "title": "Target Id"
           },
+          "parent_profile_id": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Profile Id"
+          },
           "title": {
             "anyOf": [
               {
@@ -120480,6 +121020,15 @@
             "type": "integer",
             "title": "Version"
           },
+          "layout": {
+            "type": "string",
+            "enum": [
+              "one_level",
+              "two_level"
+            ],
+            "title": "Layout",
+            "default": "one_level"
+          },
           "tabs": {
             "items": {
               "$ref": "#/components/schemas/ResolvedRegistrarTab"
@@ -120510,6 +121059,21 @@
             "type": "integer",
             "minimum": 0.0,
             "title": "Expected Version"
+          },
+          "layout": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "one_level",
+                  "two_level"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Layout"
           },
           "tabs": {
             "items": {
@@ -121011,6 +121575,17 @@
           "target_id": {
             "type": "integer",
             "title": "Target Id"
+          },
+          "parent_profile_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Profile Id"
           },
           "custom_title": {
             "anyOf": [

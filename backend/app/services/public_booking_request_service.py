@@ -33,6 +33,7 @@ from app.schemas.public_booking_request import (
     PublicBookingRequestEventOut,
     PublicBookingRequestOut,
     PublicBookingRequestPatientOut,
+    PublicBookingRequestSourceChannel,
     PublicBookingRequestStatus,
 )
 from app.schemas.public_booking_settings import (
@@ -111,6 +112,7 @@ class PublicBookingRequestService:
         expected_settings_version: int,
         idempotency_key: str,
         operation_scope: str,
+        source_channel: PublicBookingRequestSourceChannel,
     ) -> PublicBookingRequestOut:
         key_hash, payload_hash = self._idempotency_hashes(
             patient_id=patient_id,
@@ -166,6 +168,7 @@ class PublicBookingRequestService:
             appointment_date=appointment_date,
             appointment_time=appointment_time,
             status=PublicBookingRequestStatus.PENDING.value,
+            source_channel=source_channel,
             settings_version=settings.version,
             version=1,
         )
@@ -971,6 +974,7 @@ class PublicBookingRequestService:
             appointment_time=request.appointment_time,
             appointment_id=request.appointment_id,
             status=request.status,
+            source_channel=request.source_channel,
             settings_version=request.settings_version,
             version=request.version,
             created_at=request.created_at,

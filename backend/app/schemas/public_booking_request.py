@@ -18,6 +18,9 @@ class PublicBookingRequestStatus(StrEnum):
     WITHDRAWN = "withdrawn"
 
 
+PublicBookingRequestSourceChannel = Literal["patient_portal", "telegram_mini_app"]
+
+
 class PublicBookingRequestCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -114,6 +117,7 @@ class PublicBookingRequestPatientOut(BaseModel):
     appointment_id: int | None = None
     timezone: Literal["Asia/Tashkent"] = "Asia/Tashkent"
     status: PublicBookingRequestStatus
+    source_channel: PublicBookingRequestSourceChannel | None = None
     settings_version: int
     version: int
     created_at: datetime

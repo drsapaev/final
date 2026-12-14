@@ -85,6 +85,12 @@ function statusVariant(status: StaffBookingRequestStatus): string {
   return 'primary';
 }
 
+function sourceLabelKey(sourceChannel: 'patient_portal' | 'telegram_mini_app' | null | undefined): string {
+  if (sourceChannel === 'patient_portal') return 'admin2.pbr_source_patient_portal';
+  if (sourceChannel === 'telegram_mini_app') return 'admin2.pbr_source_telegram_mini_app';
+  return 'admin2.pbr_source_unknown';
+}
+
 export default function PublicBookingRequestsManager() {
   const { t, language } = useTranslation();
   const [confirm, confirmDialog] = useConfirm();
@@ -328,6 +334,11 @@ export default function PublicBookingRequestsManager() {
                       <dd className="m-0 text-[var(--mac-text-primary, rgb(0 0 0))]">{formatCreatedAt(item.createdAt, locale)}</dd>
                     </div>
                   </dl>
+
+                  <p className="m-0 text-sm text-[var(--mac-text-secondary, rgb(69 85 104))]">
+                    <span className="font-medium">{t('admin2.pbr_source')}: </span>
+                    {t(sourceLabelKey(item.sourceChannel))}
+                  </p>
 
                   {(canConfirm || canRequestTime || canReject) && (
                     <div className="flex flex-wrap gap-2 border-t border-[var(--mac-border, rgb(184 200 218))] pt-3">

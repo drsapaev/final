@@ -714,6 +714,7 @@ def create_mini_app_booking_request(
             expected_settings_version=request_body.expected_settings_version,
             idempotency_key=idempotency_key,
             operation_scope=f"POST:{request.url.path}",
+            source_channel="telegram_mini_app",
         )
     except PublicBookingRequestError as exc:
         from app.services.patient_access_audit import log_patient_access

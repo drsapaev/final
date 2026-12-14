@@ -12,6 +12,7 @@ export const STAFF_BOOKING_REQUEST_PAGE_SIZE = 50;
 const requestsPath = '/admin/public-booking-requests';
 
 export type StaffBookingRequestStatus = PublicBookingRequestStatusDto;
+export type StaffBookingRequestSourceChannel = 'patient_portal' | 'telegram_mini_app' | null | undefined;
 
 export interface StaffPublicBookingRequest {
   id: string;
@@ -23,6 +24,7 @@ export interface StaffPublicBookingRequest {
   appointmentDate: string;
   appointmentTime: string;
   status: StaffBookingRequestStatus;
+  sourceChannel: StaffBookingRequestSourceChannel;
   version: number;
   createdAt: string;
 }
@@ -40,6 +42,7 @@ function toStaffPublicBookingRequest(
     appointmentDate: request.appointment_date,
     appointmentTime: request.appointment_time,
     status: request.status,
+    sourceChannel: request.source_channel,
     version: request.version,
     createdAt: request.created_at,
   };
