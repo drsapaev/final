@@ -203,6 +203,23 @@ staging HTTPS hostname. Dispatch only with explicit authorization for the
 approved private test recipient and the single reminder. The result supplements
 the exact-SHA Cloud run with the Telegram evidence described below.
 
+For #4251 the seed step checks Telegram **before** writing the fixture. Only a
+fixed error category leaves the backend. A network or server failure gets one
+retry per read, never a retry of the reminder. For `active_webhook` or
+`pending_updates`, stop and preserve the webhook and queue. Do not send
+`/start`, poll, or discard updates to unblock this check. Resolve the reported
+condition before a new run and verify that the reminder step was skipped.
+For chat or bot errors, verify the protected staging configuration without
+publishing values, API responses or exception text.
+
+Wait for the **Lab Mini App button verified** notice after installation and
+readback in the approved private chat. Within 25 minutes tap the matching
+`Mini App [run.attempt]` next to the message field. No setup message is sent.
+In Appointments use only `SYNTHETIC staging`, `+998000000000`, tomorrow at
+09:30, then return to Cabinet after linkage. Verify one reminder, menu
+restoration and isolated teardown. A recovery receipt alone is not proof
+that the button was installed.
+
 For PR #4271 patient-menu acceptance, use the bounded
 `pr-4271-patient-menu` mode from the exact `codex/telegram-patient-menu` head.
 The workflow verifies that PR #4271 is open, Ready for review, same-repository,
