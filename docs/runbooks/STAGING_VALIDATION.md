@@ -179,23 +179,29 @@ same-repository PR head and the remote `codex/laboratory-panel-v2` branch tip.
 The checkout verifies the live `refs/heads/main` against the workflow SHA.
 The PR's REST metadata identifies the base branch by name because its
 recorded `base.sha` can lag the live ref.
-The source SHA pinned for this acceptance is `4a36df33cb810f0eb265cd91fe5ac8767569d063`,
-the exact current head of open same-repository PR #4251. Its exact-head PR Review
-Quality Gate (run `45993439005`), Security scan (run `45993438786`), and Unified
-CI (run `45993438923`) succeeded. It descends from review base
-`11d4a5edd1979ed167ae4acb6b75e7d72eda9239`. The workflow also accepts an exact
-two-parent merge whose first parent is this pinned app and whose second parent
-is the verified current `main` that runs the workflow.
-For that merge, the current `main` must descend from the review base and may
-differ from it only in `.github/workflows/staging-miniapp-pr.yml`,
-`.github/workflows/staging-miniapp-native-live.yml` and this runbook.
-The merge must match current `main` at those three paths and match the reviewed
-app everywhere else. Verified current `main` also supplies the trusted ARQ
-helper. An app change requires review of its new SHA before updating the pin.
-Use the same `staging-integrations` environment and staging HTTPS hostname.
-Dispatch only with explicit authorization for the approved private test
-recipient and the single reminder. The result supplements the exact-SHA
-Cloud run with the Telegram evidence described below.
+
+The trusted workflow stores the exact app head in `pinned_app` and the shared
+review base in `review_base`. For the current candidate head,
+`pinned_app` is `f05d7866f482496a1619b99b3b132bf0671d66f7` and `review_base` is
+`91d4f224eaf463ebcd5648b6e78d81bc25a0f120`. Update pinned_app after an exact-head review. For a new candidate, verify
+that review_base is still the intended shared ancestor and change it only when
+the selected review baseline changes. The workflow
+rechecks the open PR, branch tip, full SHA, live main SHA, and ancestry from
+the review base before it builds the candidate.
+
+At this exact app head, PR Review Quality Gate (run `49203288742`), Security
+scan (run `49203288781`), and Unified CI (run `49203288680`) passed. Unified CI
+skipped staging readiness, production readiness, load, integration, and Docker
+jobs. Those checks and the exact-SHA Cloud checklist remain required for full
+acceptance; this Telegram run only supplements them.
+
+Current `main` must descend from `review_base` and may differ from it only in
+`.github/workflows/staging-miniapp-pr.yml` and this runbook. Current `main`
+supplies the trusted ARQ helper. An app change requires review of its new SHA
+before updating the pin. Use the same `staging-integrations` environment and
+staging HTTPS hostname. Dispatch only with explicit authorization for the
+approved private test recipient and the single reminder. The result supplements
+the exact-SHA Cloud run with the Telegram evidence described below.
 
 For PR #4271 patient-menu acceptance, use the bounded
 `pr-4271-patient-menu` mode from the exact `codex/telegram-patient-menu` head.

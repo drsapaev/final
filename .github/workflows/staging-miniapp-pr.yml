@@ -1000,9 +1000,9 @@ jobs:
                 "$sha" "$main_sha" >> "$GITHUB_STEP_SUMMARY"
             fi
           elif [[ "$RUN_LAB_ARQ_ACCEPTANCE" == true ]]; then
-            # One reviewed integration commit; it must also be the live PR head.
-            pinned_app=c151e709ceb3d5249d9c6de26e1d1da3ec125cde
-            review_base=c43400e35bc9efbf770d59212acea523d0bb967a
+            # One explicitly pinned integration commit; it must also be the live PR head.
+            pinned_app=f05d7866f482496a1619b99b3b132bf0671d66f7
+            review_base=91d4f224eaf463ebcd5648b6e78d81bc25a0f120
             for revision in "$sha" "$WORKFLOW_SHA"; do
               if [[ ! "$revision" =~ ^[a-f0-9]{40}$ ]]; then
                 echo '::error::Full PR #4251 app and workflow commit SHAs are required.'
@@ -1025,12 +1025,13 @@ jobs:
               echo '::error::PR #4251 or main changed, or the candidate lacks the reviewed base.'
               exit 1
             fi
-            # Main may add this reviewed pin, but may not change the application,
-            # the entry workflow, or its trusted runtime helper after review.
+            # Only the reviewed #4251 pin workflow and matching runbook may differ.
+            # The app, native dispatch workflow, trusted ARQ helper, and all other paths stay fixed.
             if ! git -C "$source" diff --quiet --no-ext-diff --no-textconv --no-renames \
               --ignore-submodules=none "$review_base" "$WORKFLOW_SHA" -- . \
-              ':(top,exclude,literal).github/workflows/staging-miniapp-pr.yml'; then
-              echo '::error::Current main differs from the reviewed base outside the single pin workflow.'
+              ':(top,exclude,literal).github/workflows/staging-miniapp-pr.yml' \
+              ':(top,exclude,literal)docs/runbooks/STAGING_VALIDATION.md'; then
+              echo '::error::Current main differs from the reviewed base outside the #4251 pin workflow and matching runbook.'
               exit 1
             fi
             git -C "$source" show "$WORKFLOW_SHA:ops/scripts/staging_miniapp_arq_check.py" > "$d/arq-check.py"
