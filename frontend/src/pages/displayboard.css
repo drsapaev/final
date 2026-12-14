@@ -364,6 +364,26 @@
   gap: 5px;
 }
 
+/* Distance-readable ticket cards; leave compact layouts unchanged. */
+@media (min-width: 1000px) {
+  .displayboard-queue-grid {
+    grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  }
+
+  .displayboard-queue-number {
+    font-size: 3rem;
+  }
+
+  .displayboard-queue-owner,
+  .displayboard-queue-cabinet,
+  .displayboard-queue-patient,
+  .displayboard-queue-badge,
+  .displayboard-queue-time,
+  .displayboard-queue-source {
+    font-size: 1.25rem;
+  }
+}
+
 /* ─── Windows / cabinets ─── */
 .displayboard-windows-wrap { margin-bottom: 30px; }
 .displayboard-windows-title {
