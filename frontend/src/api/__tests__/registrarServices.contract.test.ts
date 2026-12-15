@@ -40,7 +40,7 @@ describe('RQ-05.b: backend emits requires_doctor per registrar service (F-04)', 
   it('service_data includes requires_doctor as bool(...)', () => {
     const block = serializerServiceDataBlock();
     expect(block).toContain('"requires_doctor": bool(');
-    expect(block).toContain("getattr(service, 'requires_doctor', False)");
+    expect(block).toContain('getattr(service, \'requires_doctor\', False)');
   });
 
   it('keeps the RQ-05 (F-04) traceability marker', () => {
@@ -108,7 +108,7 @@ describe('RQ-05.b: wizard consumes the typed catalog (end-to-end linkage)', () =
       'const catalogTargetDate = useMemo('
     );
     expect(source).toContain(
-      '(editMode ? resolveEditRecordDate(initialData) : null) ?? getLocalISODate()'
+      '(editMode ? resolveEditRecordDate(initialData) : null) ?? getLocalDateString()'
     );
     expect(source).toContain('}, [catalogTargetDate]);');
   });
@@ -167,7 +167,7 @@ describe('RQ-05.b: api/registrar.ts types the catalog DTO', () => {
       source.indexOf('// =====================================================================\n// DEFAULT EXPORT')
     );
     expect(block).toContain('targetDate?: string | null');
-    expect(block).toContain("params: targetDate ? { target_date: targetDate } : undefined");
+    expect(block).toContain('params: targetDate ? { target_date: targetDate } : undefined');
   });
 
   it('documents requires_doctor as the mandatory-doctor flag (RQ-05 F-04 traceability)', () => {

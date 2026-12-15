@@ -624,7 +624,9 @@ def join_online_queue_multiple(
 
 def reception_queues(db: Session, day: date, specialist_id: int, *, lock=False):
     """Resolve physical queues, including empty and registry-owned surfaces."""
-    resource = queue_resource_routing.prefer_registry_surface(db, None, day, specialist_id)
+    resource = queue_resource_routing.prefer_registry_surface(
+        db, None, day, specialist_id
+    )
     query = db.query(DailyQueue).filter(DailyQueue.day == day)
     if resource is not None:
         query = query.filter(DailyQueue.id == resource.id)
@@ -636,7 +638,9 @@ def reception_queues(db: Session, day: date, specialist_id: int, *, lock=False):
     return [row for row in rows if row.active] or rows
 
 
-def lock_reception_queue(db: Session, day: date, specialist_id: int, daily_queue_id: int | None):
+def lock_reception_queue(
+    db: Session, day: date, specialist_id: int, daily_queue_id: int | None
+):
     from fastapi import HTTPException
 
     queue_resource_routing.lock_daily_queue_creation(db, day, specialist_id)
@@ -650,13 +654,23 @@ def lock_reception_queue(db: Session, day: date, specialist_id: int, daily_queue
     return rows[0]
 
 
-def open_daily_queue(db: Session, day: date, specialist_id: int, *,
-                     daily_queue_id: int | None = None, check_current: bool = False) -> dict[str, Any]:
+def open_daily_queue(
+    db: Session,
+    day: date,
+    specialist_id: int,
+    *,
+    daily_queue_id: int | None = None,
+    check_current: bool = False,
+) -> dict[str, Any]:
     from fastapi import HTTPException
 
     daily_queue = lock_reception_queue(db, day, specialist_id, daily_queue_id)
-    if check_current and (day != crud_clinic.clinic_today(db) or (daily_queue and daily_queue.opened_at)):
-        raise HTTPException(409, "Дата или состояние приёма изменились. Обновите список")
+    if check_current and (
+        day != crud_clinic.clinic_today(db) or (daily_queue and daily_queue.opened_at)
+    ):
+        raise HTTPException(
+            409, "Дата или состояние приёма изменились. Обновите список"
+        )
 
     if not daily_queue:
         # Создаем очередь если не существует
@@ -775,10 +789,8 @@ def check_queue_availability(
         DailyQueue.specialist_id == specialist_id,
     )
     if doctor is not None and doctor.specialty:
-        # Public status has no tag parameter; specialty is the canonical
-        # destination. The canonical creator may reuse an active queue for
-        # this doctor/day with another tag, so resolve that below; an inactive
-        # row with a different tag is not this QR's identity.
+        # Public status uses the same doctor/day/tag as the canonical creator.
+        # Another active tag has an independent quota, even for the same doctor.
         daily_queue = queue_identity.filter(
             DailyQueue.queue_tag == doctor.specialty,
             DailyQueue.active.is_(True),
@@ -791,24 +803,6 @@ def check_queue_availability(
     daily_queue = queue_resource_routing.prefer_registry_surface(
         db, daily_queue, day, specialist_id
     )
-
-    # Match QueueBusinessService.get_or_create_daily_queue's doctor-owner
-    # fallback: when no active resource owns the tag, any active doctor/day
-    # queue is reused even if its stored routing tag differs. Keep a resolved
-    # registry surface ahead of this fallback.
-    if (
-        doctor is not None
-        and doctor.specialty
-        and queue_resource_routing.resolve_tag_resource(db, doctor.specialty) is None
-        and (daily_queue is None or not daily_queue.active)
-    ):
-        active_doctor_day_queue = (
-            queue_identity.filter(DailyQueue.active.is_(True))
-            .order_by(DailyQueue.id.asc())
-            .first()
-        )
-        if active_doctor_day_queue is not None:
-            daily_queue = active_doctor_day_queue
 
     inactive_queue = None
     if daily_queue is not None and not daily_queue.active:

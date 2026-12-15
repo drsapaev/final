@@ -40,7 +40,7 @@ import { useQueueApi } from '../../hooks/useQueueApi';
 import { usePatientsApi } from '../../hooks/usePatientsApi';
 import { api } from '../../api/client';
 import { fetchRegistrarDoctors, fetchRegistrarServices } from '../../api/registrar';
-import { getSavedRegistrarBenefitCart, type SavedRegistrarBenefitCart } from '../../api/registrarBenefits';
+import { getSavedRegistrarBenefitCart } from '../../api/registrarBenefits';
 // UX Audit Stage 3 (Wizard issue 5.1):
 // Все 13 raw fetch() к /patients/* и /registrar/cart заменены на
 // централизованный patients API client. Это убирает дублирование
@@ -63,49 +63,12 @@ import type { CartService } from './CartStepV2';
 // PR-45 / High-15: extracted sub-components to reduce god component size
 import EditModeBanner from './EditModeBanner';
 import StepProgressIndicator from './StepProgressIndicator';
-import type { CartItem, DoctorData, PatientRecord, RepeatCandidate, VisitGroup, VisitServiceItem } from './wizardTypes';
+import type {
+  CartItem, DoctorData, PatientRecord, PendingBenefitReview, RepeatCandidate,
+  VisitGroup, VisitServiceItem, WizardAction, WizardData, WizardProps,
+} from './wizardTypes';
 import { getErrorMessage } from '../../utils/type-guards';
 
-// ============================================================================
-// Type definitions (TypeScript strict-mode migration)
-// ============================================================================
-
-interface WizardProps {
-  isOpen?: boolean;
-  onClose?: () => void;
-  onComplete?: (result: unknown) => void;
-  isProcessing?: boolean;
-  setIsProcessing?: (v: boolean) => void;
-  activeTab?: string | null;
-  editMode?: boolean;
-  initialData?: Record<string, unknown> | null;
-}
-
-interface PendingBenefitReview {
-  cart: SavedRegistrarBenefitCart;
-  patientId: number;
-  result: Record<string, unknown>;
-}
-
-interface WizardAction {
-  label?: string;
-  variant?: string;
-  onClick?: () => void;
-  disabled?: boolean;
-  loading?: boolean;
-  icon?: React.ReactNode;
-  [k: string]: unknown;
-}
-
-// UX Audit Stage 3 (Wizard issue 5.1):
-// API_BASE удалён — все вызовы идут через api-клиент, который сам
-// добавляет baseURL. Раньше API_BASE использовался в 13 raw fetch().
-// Константа оставлена закомментированной для исторического контекста.
-// const API_BASE = '/api/v1';
-
-// UX Audit Stage 3 (Wizard issue 5.2):
-// Все utility-функции и константы вынесены в wizardUtils.js для уменьшения
-// размера основного файла (с 4175 до ~3870 строк) и возможности переиспользования.
 import {
   PATIENT_NAME_PATTERN,
   MIXED_REPEAT_WARNING,
@@ -227,31 +190,7 @@ const AppointmentWizardV2 = ({
   const pendingBenefitReviewRef = useRef<PendingBenefitReview | null>(null);
 
   // Данные мастера
-  const [wizardData, setWizardData] = useState<{
-    patient: {
-      id: string | number | null;
-      fio: string;
-      birth_date: string;
-      phone: string;
-      address: string;
-      gender: string;
-      [k: string]: unknown;
-    };
-    cart: {
-      items: CartItem[];
-      discount_mode: string;
-      all_free: boolean;
-      notes: string;
-      [k: string]: unknown;
-    };
-    payment: {
-      method: string;
-      total_amount: number;
-      [k: string]: unknown;
-    };
-    doctors?: unknown[];
-    [k: string]: unknown;
-  }>({
+  const [wizardData, setWizardData] = useState<WizardData>({
     patient: {
       id: null,
       fio: '',
@@ -273,7 +212,6 @@ const AppointmentWizardV2 = ({
     doctors: [] as unknown[]
   });
 
-// wizardData now typed with explicit interface (was 'any' — see Type Debt Register)
 
   // Состояние UI
   const [errors, setErrors] = useState({} as Record<string, unknown>);

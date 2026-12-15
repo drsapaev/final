@@ -259,6 +259,7 @@ def test_v1_availability_uses_issued_counter_instead_of_live_queue_length(
     db_session.add(doctor)
     db_session.flush()
     queue = _make_v1_queue(db_session, day=date(2030, 1, 2), doctor=doctor)
+    queue.queue_tag = doctor.specialty
     queue.max_online_entries = 2
     queue.online_issued_count = 2
     db_session.flush()
@@ -1231,7 +1232,7 @@ def test_public_status_prefers_active_exact_tag_over_other_active_tag(
 
 
 @pytest.mark.unit
-def test_public_status_reuses_active_doctor_day_queue_with_another_tag(
+def test_public_status_ignores_active_doctor_day_queue_with_another_tag(
     db_session, monkeypatch
 ):
     import app.crud.clinic as clinic_crud
@@ -1286,12 +1287,15 @@ def test_public_status_reuses_active_doctor_day_queue_with_another_tag(
         db_session, day=day, specialist_id=doctor.id, queue_tag=doctor.specialty
     )
 
-    assert selected_queue.id == persisted_queue.id
-    assert report["available"] is False
-    assert report["reason"] == "QUEUE_FULL"
-    assert report["max_online_entries"] == persisted_queue.max_online_entries
-    assert report["online_issued_count"] == persisted_queue.online_issued_count
-    assert report["online_bookings_remaining"] == 0
+    assert selected_queue.id != persisted_queue.id
+    assert selected_queue.queue_tag == doctor.specialty
+    assert (
+        persisted_queue.online_issued_count == persisted_queue.max_online_entries == 2
+    )
+    assert report["available"] is True
+    assert report["online_issued_count"] == selected_queue.online_issued_count == 0
+    assert report["max_online_entries"] == selected_queue.max_online_entries
+    assert report["online_bookings_remaining"] == selected_queue.max_online_entries
 
 
 @pytest.mark.unit

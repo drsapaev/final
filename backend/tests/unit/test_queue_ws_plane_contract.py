@@ -35,6 +35,7 @@ Synthetic fixtures only: no real patient data, no network, no Redis, no
 PostgreSQL. The RED-first state of each finding was captured on the pre-fix
 source (see the fix PR's RED→GREEN transcript comment).
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -563,9 +564,7 @@ async def test_staff_role_can_subscribe(monkeypatch: pytest.MonkeyPatch) -> None
 # ---------------------------------------------------------------------------
 
 
-def _stub_doctor_resolver(
-    monkeypatch: pytest.MonkeyPatch, doctor
-) -> None:
+def _stub_doctor_resolver(monkeypatch: pytest.MonkeyPatch, doctor) -> None:
     monkeypatch.setattr(
         ws_auth_module, "_resolve_doctor_for_user", lambda db, user: doctor
     )
@@ -657,9 +656,7 @@ async def test_doctor_denied_foreign_department_name_room(
         headers={"origin": "http://localhost:5173", "authorization": f"Bearer {token}"}
     )
 
-    await asyncio.wait_for(
-        queue_ws.ws_queue(ws, "cardiology", "2026-11-11"), timeout=2
-    )
+    await asyncio.wait_for(queue_ws.ws_queue(ws, "cardiology", "2026-11-11"), timeout=2)
 
     manager.connect.assert_not_awaited()
     assert ws.closed and ws.closed[0]["code"] == 1008
@@ -673,7 +670,8 @@ async def test_established_queue_socket_closes_when_authorization_is_revoked(
     monkeypatch.delenv("TESTING", raising=False)
     monkeypatch.setenv("ENV", "dev")
     monkeypatch.setenv("CORS_DISABLE", "1")
-    monkeypatch.setattr(ws_auth_module, "QUEUE_WS_AUTH_RECHECK_SECONDS", 0.001)
+    # A receive timeout must trigger revalidation even on coarse monotonic clocks.
+    monkeypatch.setattr(ws_auth_module, "QUEUE_WS_AUTH_RECHECK_SECONDS", 0.0)
     calls = 0
     principal = SimpleNamespace(id=11, role="Registrar", username="syn-registrar")
 
@@ -688,7 +686,9 @@ async def test_established_queue_socket_closes_when_authorization_is_revoked(
         headers={"origin": "http://localhost:5173"}, slow_first_receive=True
     )
 
-    await asyncio.wait_for(queue_ws.ws_queue(ws, "specialist_7", "2026-11-11"), timeout=2)
+    await asyncio.wait_for(
+        queue_ws.ws_queue(ws, "specialist_7", "2026-11-11"), timeout=2
+    )
 
     manager.connect.assert_awaited_once_with(ws, _ROOM)
     manager.disconnect.assert_called_once_with(ws, _ROOM)

@@ -169,7 +169,7 @@ async def test_call_int_board_ids_deliver_to_string_named_room(db_session):
     from datetime import UTC, datetime
 
     day = datetime.now(UTC).date()
-    user = _make_user(db_session, "target_admin_1")
+    user = _make_user(db_session, "target_doctor_1", role="Doctor")
     doctor = _make_doctor(db_session, user.id, "cardiology")
     queue = _make_queue(db_session, day, specialist_id=doctor.id)
     entry = _make_entry(db_session, queue, 5, patient_name="SYNTHETIC-Petrov Ivan")
@@ -207,7 +207,7 @@ async def test_call_unresolvable_ids_reported_no_all_rooms_fallback(db_session):
     from datetime import UTC, datetime
 
     day = datetime.now(UTC).date()
-    user = _make_user(db_session, "target_admin_2")
+    user = _make_user(db_session, "target_doctor_2", role="Doctor")
     doctor = _make_doctor(db_session, user.id, "cardiology")
     queue = _make_queue(db_session, day, specialist_id=doctor.id)
     entry = _make_entry(db_session, queue, 6)
@@ -247,7 +247,7 @@ async def test_call_transport_failure_reported_not_swallowed(db_session):
     from datetime import UTC, datetime
 
     day = datetime.now(UTC).date()
-    user = _make_user(db_session, "target_admin_3")
+    user = _make_user(db_session, "target_doctor_3", role="Doctor")
     doctor = _make_doctor(db_session, user.id, "cardiology")
     queue = _make_queue(db_session, day, specialist_id=doctor.id)
     entry = _make_entry(db_session, queue, 7)
@@ -280,7 +280,7 @@ async def test_call_partial_delivery_mixed_rooms(db_session):
     from datetime import UTC, datetime
 
     day = datetime.now(UTC).date()
-    user = _make_user(db_session, "target_admin_4")
+    user = _make_user(db_session, "target_doctor_4", role="Doctor")
     doctor = _make_doctor(db_session, user.id, "cardiology")
     queue = _make_queue(db_session, day, specialist_id=doctor.id)
     entry = _make_entry(db_session, queue, 8)
@@ -317,7 +317,7 @@ async def test_call_published_only_reports_unknown(db_session):
     from datetime import UTC, datetime
 
     day = datetime.now(UTC).date()
-    user = _make_user(db_session, "target_admin_5")
+    user = _make_user(db_session, "target_doctor_5", role="Doctor")
     doctor = _make_doctor(db_session, user.id, "cardiology")
     queue = _make_queue(db_session, day, specialist_id=doctor.id)
     entry = _make_entry(db_session, queue, 9)
@@ -349,7 +349,7 @@ async def test_call_broadcast_all_with_no_connections_reports_unknown(db_session
     from datetime import UTC, datetime
 
     day = datetime.now(UTC).date()
-    user = _make_user(db_session, "target_admin_6")
+    user = _make_user(db_session, "target_doctor_6", role="Doctor")
     doctor = _make_doctor(db_session, user.id, "cardiology")
     queue = _make_queue(db_session, day, specialist_id=doctor.id)
     entry = _make_entry(db_session, queue, 10)
@@ -612,9 +612,7 @@ def test_resolve_name_format_valid_rows_cache_and_strict_priority(monkeypatch):
         "board_b": "initials",
         "board_c": "none",
     }
-    assert all(
-        isinstance(v[1], float) for v in mgr._name_format_cache.values()
-    )
+    assert all(isinstance(v[1], float) for v in mgr._name_format_cache.values())
 
 
 def test_patient_call_message_masks_when_resolution_fails(monkeypatch):
@@ -632,5 +630,7 @@ def test_patient_call_message_masks_when_resolution_fails(monkeypatch):
         queue=SimpleNamespace(specialist=SimpleNamespace(specialty="cardiology")),
     )
 
-    message = mgr.build_patient_call_message(entry, "Dr X", "10", board_ids=["main_board"])
+    message = mgr.build_patient_call_message(
+        entry, "Dr X", "10", board_ids=["main_board"]
+    )
     assert message["data"]["patient_name"] == "Пациент"

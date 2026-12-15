@@ -96,6 +96,7 @@ describe('ModernQueueManager dentist start-visit flow', () => {
     await waitFor(() => {
       expect(queueMocks.loadQueueSnapshot).toHaveBeenCalledWith({
         specialistId: '7',
+        dailyQueueId: null,
         targetDate: expect.any(String),
         doctor: { id: '7', full_name: 'Registrar test doctor', specialty: 'cardiology' },
       });

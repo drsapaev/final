@@ -237,7 +237,10 @@ async def test_established_notification_socket_closes_when_authorization_is_revo
     """
     principal = SimpleNamespace(id=41, username="synthetic-registrar")
     db, manager, user = wire_endpoint(monkeypatch, auth_results=[principal, None])
-    monkeypatch.setattr(endpoint, "NOTIFICATION_WS_AUTH_RECHECK_SECONDS", 0.001, raising=False)
+    # A receive timeout must trigger revalidation even on coarse monotonic clocks.
+    monkeypatch.setattr(
+        endpoint, "NOTIFICATION_WS_AUTH_RECHECK_SECONDS", 0.0, raising=False
+    )
     socket = FakeSocket(slow_first_receive=True)
 
     await endpoint.websocket_notifications(socket)
@@ -255,8 +258,13 @@ async def test_notification_socket_survives_valid_periodic_recheck(monkeypatch):
     processing messages across periodic re-checks, and the socket must end
     with the normal client-disconnect teardown (no policy close)."""
     principal = SimpleNamespace(id=41, username="synthetic-registrar")
-    db, manager, user = wire_endpoint(monkeypatch, auth_results=[principal, principal, principal])
-    monkeypatch.setattr(endpoint, "NOTIFICATION_WS_AUTH_RECHECK_SECONDS", 0.001, raising=False)
+    db, manager, user = wire_endpoint(
+        monkeypatch, auth_results=[principal, principal, principal]
+    )
+    # A receive timeout must trigger revalidation even on coarse monotonic clocks.
+    monkeypatch.setattr(
+        endpoint, "NOTIFICATION_WS_AUTH_RECHECK_SECONDS", 0.0, raising=False
+    )
     socket = FakeSocket(
         messages=['{"type": "notification_sync", "cursor": null, "limit": 50}'],
         slow_first_receive=True,
