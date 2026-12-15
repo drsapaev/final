@@ -17157,7 +17157,7 @@ export type paths = {
         };
         /**
          * Get Email Sms Statistics
-         * @description Получить статистику Email/SMS отправки
+         * @description Получить статистику Email/SMS отправки (из БД, по дням и каналам)
          */
         get: operations["get_email_sms_statistics_api_v1_email_sms_statistics_get"];
         put?: never;
@@ -17197,7 +17197,7 @@ export type paths = {
         };
         /**
          * Get Available Templates
-         * @description Получить список доступных шаблонов
+         * @description Получить активные шаблоны из БД с проверкой рендеримости.
          */
         get: operations["get_available_templates_api_v1_email_sms_templates_get"];
         put?: never;

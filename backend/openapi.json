@@ -53688,7 +53688,7 @@
           "email-sms-enhanced"
         ],
         "summary": "Get Email Sms Statistics",
-        "description": "Получить статистику Email/SMS отправки",
+        "description": "Получить статистику Email/SMS отправки (из БД, по дням и каналам)",
         "operationId": "get_email_sms_statistics_api_v1_email_sms_statistics_get",
         "responses": {
           "200": {
@@ -53746,7 +53746,7 @@
           "email-sms-enhanced"
         ],
         "summary": "Get Available Templates",
-        "description": "Получить список доступных шаблонов",
+        "description": "Получить активные шаблоны из БД с проверкой рендеримости.",
         "operationId": "get_available_templates_api_v1_email_sms_templates_get",
         "security": [
           {
