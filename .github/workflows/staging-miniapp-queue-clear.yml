@@ -33,9 +33,10 @@ jobs:
           set -euo pipefail
           if [[ "$GITHUB_REPOSITORY" != 'drsapaev/final' ||
                 "$GITHUB_REF" != 'refs/heads/main' ||
+                "$GITHUB_RUN_ATTEMPT" != 1 ||
                 "$CONFIRM_QUEUE_CLEAR" != true ||
                 ! "$REVIEWED_SHA" =~ ^[a-f0-9]{40}$ ]]; then
-            echo '::error::Queue clearing requires trusted main, a full PR 4251 SHA and confirm-queue-clear=true.'
+            echo '::error::Queue clearing requires a new dispatch on trusted main, a full PR 4251 SHA and confirm-queue-clear=true.'
             exit 1
           fi
 

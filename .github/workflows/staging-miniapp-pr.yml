@@ -1017,6 +1017,7 @@ jobs:
             # One explicitly pinned integration commit; it must also be the live PR head.
             pinned_app=f05d7866f482496a1619b99b3b132bf0671d66f7
             review_base=91d4f224eaf463ebcd5648b6e78d81bc25a0f120
+            reviewed_main=61db19634d2bbd47553ae653cb3a83bcb29c0594
             for revision in "$sha" "$WORKFLOW_SHA"; do
               if [[ ! "$revision" =~ ^[a-f0-9]{40}$ ]]; then
                 echo '::error::Full PR #4251 app and workflow commit SHAs are required.'
@@ -1035,21 +1036,29 @@ jobs:
                   "$(git -C "$source" rev-parse refs/remotes/origin/laboratory-panel-v2)" != "$sha" ||
                   "$(git -C "$source" rev-parse refs/remotes/origin/pr-4251)" != "$sha" ]] ||
               ! git -C "$source" merge-base --is-ancestor "$review_base" "$sha" ||
-              ! git -C "$source" merge-base --is-ancestor "$review_base" "$WORKFLOW_SHA"; then
+              ! git -C "$source" merge-base --is-ancestor "$review_base" "$reviewed_main" ||
+              ! git -C "$source" merge-base --is-ancestor "$reviewed_main" "$WORKFLOW_SHA"; then
               echo '::error::PR #4251 or main changed, or the candidate lacks the reviewed base.'
               exit 1
             fi
-            # Only reviewed protected-workflow support, its test, and matching
-            # runbook may differ. The app, native dispatch workflow, trusted
-            # ARQ helper, and all other paths stay fixed.
+            # Every main-side input to the candidate must still match the shared base.
             if ! git -C "$source" diff --quiet --no-ext-diff --no-textconv --no-renames \
-              --ignore-submodules=none "$review_base" "$WORKFLOW_SHA" -- . \
+              --ignore-submodules=none "$review_base" "$WORKFLOW_SHA" -- \
+              .github/workflows/staging-miniapp-native-live.yml ops/scripts/staging_miniapp_arq_check.py \
+              scripts/provision_all_free_backend_role.py scripts/provision_encounter_financial_role.py \
+              scripts/provision_capability_namespace.py backend/app/db/financial_capability_contract.py; then
+              echo '::error::Trusted PR 4251 dispatcher or backend inputs changed since the shared review base.'
+              exit 1
+            fi
+            # Pin all other paths to the reviewed main snapshot, including #4414 and #4439.
+            if ! git -C "$source" diff --quiet --no-ext-diff --no-textconv --no-renames \
+              --ignore-submodules=none "$reviewed_main" "$WORKFLOW_SHA" -- . \
               ':(top,exclude,literal).github/workflows/staging-miniapp-pr.yml' \
               ':(top,exclude,literal).github/workflows/staging-miniapp-queue-clear.yml' \
               ':(top,exclude,literal)ops/scripts/staging_miniapp_queue_clear.py' \
               ':(top,exclude,literal)backend/tests/unit/test_staging_miniapp_queue_clear.py' \
               ':(top,exclude,literal)docs/runbooks/STAGING_VALIDATION.md'; then
-              echo '::error::Current main differs from the reviewed base outside the exact #4251 support files and matching runbook.'
+              echo '::error::Current main differs from reviewed main outside the exact #4251 support files and matching runbook.'
               exit 1
             fi
             git -C "$source" show "$WORKFLOW_SHA:ops/scripts/staging_miniapp_arq_check.py" > "$d/arq-check.py"
@@ -1987,8 +1996,9 @@ jobs:
           d="$RUNNER_TEMP/miniapp-native-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           source="$d/source"
           origin=https://github.com/drsapaev/final.git
-          if [[ "$WORKFLOW_REF" != 'drsapaev/final/.github/workflows/staging-miniapp-queue-clear.yml@refs/heads/main' ]]; then
-            echo '::error::Queue clearing is accepted only through its protected main workflow.'
+          if [[ "$WORKFLOW_REF" != 'drsapaev/final/.github/workflows/staging-miniapp-queue-clear.yml@refs/heads/main' ||
+                "$GITHUB_RUN_ATTEMPT" != 1 ]]; then
+            echo '::error::Queue clearing requires a new confirmed dispatch from protected main. Re-runs are forbidden.'
             exit 1
           fi
           if ! git -C "$source" fetch -q --no-tags --depth=64 "$origin" \

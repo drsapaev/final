@@ -195,7 +195,12 @@ skipped staging readiness, production readiness, load, integration, and Docker
 jobs. Those checks and the exact-SHA Cloud checklist remain required for full
 acceptance; this Telegram run only supplements them.
 
-Current `main` must descend from `review_base` and may differ from it only in
+The candidate and the reviewed workflow baseline must both descend from
+`review_base`. The native dispatcher, ARQ helper and four role provisioning
+inputs must match that shared base. The separate `reviewed_main` pin
+`61db19634d2bbd47553ae653cb3a83bcb29c0594` includes #4414 and #4439 on
+the workflow side only. This run tests the pinned app before those changes.
+Current `main` must descend from `reviewed_main` and may differ from it only in
 `.github/workflows/staging-miniapp-pr.yml`,
 `.github/workflows/staging-miniapp-queue-clear.yml`,
 `ops/scripts/staging_miniapp_queue_clear.py`,
@@ -225,7 +230,9 @@ inside the isolated backend. The Telegram token stays in that backend. It reads
 only the pending-update count, invokes the Bot API queue-drop action once, and
 verifies that the webhook remains empty and the queue is empty. If the webhook
 is active, identity differs, the request is ambiguous, or readback is not
-empty, it stops without an automatic retry. This clear-only workflow does not
+empty, it stops without an automatic retry. GitHub re-runs cannot clear the
+queue. A drop affects all pending updates for the bot across chats and cannot
+be undone. This clear-only workflow does not
 seed a fixture, install a menu/button, create a public tunnel or send a message.
 It shares the native acceptance concurrency lock. After a successful clear,
 rerun `pr-4251-arq-reminder` separately with the same exact current source SHA
