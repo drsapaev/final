@@ -1,0 +1,114 @@
+"""Exercise the isolated registrar checkout guards without a remote or credentials."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import textwrap
+from pathlib import Path
+
+import pytest
+
+WORKFLOWS = Path(__file__).resolve().parents[3] / ".github" / "workflows"
+DISPATCH = (WORKFLOWS / "staging-miniapp-native-live.yml").read_text(encoding="utf-8")
+PROTECTED = (WORKFLOWS / "staging-miniapp-pr.yml").read_text(encoding="utf-8")
+SHA = "6032573b5324ea9229d9ebf6c145b04570976dd3"
+TREE = "78e15c6fedf7e54dc959e4aef2916ea9c71434c7"
+HELPER = "706ecb114ed1994c33ec552dd1514d9d6b787eaa"
+MAIN = "b" * 40
+
+
+def test_dispatch_is_manual_and_isolated():
+    mode = "registrar-6032573-arq"
+    assert f"native-registrar-arq: ${{{{ inputs.acceptance == '{mode}' }}}}" in DISPATCH
+    assert f"native-arq: ${{{{ inputs.acceptance == '{mode}' ||" in DISPATCH
+    for workflow in (DISPATCH, PROTECTED):
+        assert f"inputs.source-sha == '{SHA}'" in workflow
+        assert "github.run_attempt == '1'" in workflow
+        assert "github.actor == github.repository_owner" in workflow
+        assert "github.triggering_actor == github.repository_owner" in workflow
+    gate = PROTECTED.split("(!inputs.native-registrar-arq ||", 1)[1].split(")) &&", 1)[
+        0
+    ]
+    assert (
+        "inputs.native-arq && !inputs.native-lab-arq && !inputs.native-queue-clear"
+        in gate
+    )
+    assert "github.ref == 'refs/heads/main'" in gate
+    assert "environment: staging-integrations" in PROTECTED
+
+
+@pytest.mark.parametrize(
+    "bad_field",
+    [None, "sha", "GITHUB_RUN_ATTEMPT", "candidate", "main", "tree", "helper_blob"],
+)
+def test_exact_checkout_fails_closed(tmp_path, bad_field):
+    shell = "C:/Program Files/Git/bin/bash.exe" if os.name == "nt" else "bash"
+    executable = shutil.which(shell)
+    if not executable:
+        pytest.skip("Bash is required for the Actions checkout fragment")
+    start = 'elif [[ "$RUN_REGISTRAR_ARQ" == true ]]; then\n'
+    fragment = PROTECTED.split(start, 1)[1].split("          elif ", 1)[0]
+    env = {
+        "sha": SHA,
+        "candidate": SHA,
+        "GITHUB_RUN_ATTEMPT": "1",
+        "WORKFLOW_SHA": MAIN,
+        "main": MAIN,
+        "tree": TREE,
+        "helper_blob": HELPER,
+    }
+    if bad_field:
+        env[bad_field] = "2" if bad_field == "GITHUB_RUN_ATTEMPT" else "0" * 40
+    stub = r"""
+        set -euo pipefail
+        source=source origin=offline d=. GITHUB_STEP_SUMMARY=summary
+        git() {
+            case "$3" in
+                fetch) [[ "$*" == *refs/heads/codex/registrar-candidate-6032573:refs/remotes/origin/registrar* ]] ;;
+                rev-parse)
+                    case "$4" in
+                        refs/remotes/origin/main) echo "$main" ;;
+                        refs/remotes/origin/registrar) echo "$candidate" ;;
+                        "$sha^{tree}") echo "$tree" ;;
+                        "$WORKFLOW_SHA:ops/scripts/staging_miniapp_arq_check.py") echo "$helper_blob" ;;
+                        *) return 1 ;;
+                    esac ;;
+                show) test "$4" = "$WORKFLOW_SHA:ops/scripts/staging_miniapp_arq_check.py" && echo trusted ;;
+                *) return 1 ;;
+            esac
+        }
+    """
+    result = subprocess.run(
+        [executable, "--noprofile", "--norc", "-s"],
+        cwd=tmp_path,
+        input=textwrap.dedent(stub) + textwrap.dedent(fragment),
+        env={
+            **env,
+            **{k: os.environ[k] for k in ("PATH", "SystemRoot") if k in os.environ},
+        },
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert (result.returncode == 0) == (bad_field is None), result.stderr
+    assert (tmp_path / "arq-check.py").exists() == (bad_field is None)
+
+
+def test_private_menu_and_final_identity_check_precede_dispatch():
+    assert (
+        "USE_PRIVATE_ARQ_MENU: ${{ inputs.native-lab-arq || inputs.native-registrar-arq }}"
+        in PROTECTED
+    )
+    assert 'for check in link ready; do' in PROTECTED
+    step = PROTECTED.split("- name: Process one versioned visit reminder", 1)[1]
+    assert step.index('test ! -e "$d/menu-install-armed"') < step.index(
+        'cat "$d/recheck-bot.py"'
+    )
+    assert step.index("user.chat_id != int(sys.stdin.readline())") < step.index(
+        'enqueue "$REVIEWED_SHA"'
+    )
+    assert step.index('enqueue "$REVIEWED_SHA"') < step.index('worker "$REVIEWED_SHA"')
+    assert step.index('worker "$REVIEWED_SHA"') < step.index('verify "$REVIEWED_SHA"')
