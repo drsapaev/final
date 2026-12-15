@@ -271,9 +271,10 @@ def gql_data(test_db, gql_session_factory, monkeypatch):
                     synchronize_session=False
                 )
             from app.models.encounter import Encounter
-            cleanup.query(Encounter).filter(Encounter.patient_id.in_(patient_ids)).delete(
-                synchronize_session=False
-            )
+
+            cleanup.query(Encounter).filter(
+                Encounter.patient_id.in_(patient_ids)
+            ).delete(synchronize_session=False)
             if queue_ids:
                 cleanup.query(OnlineQueueEntry).filter(
                     OnlineQueueEntry.queue_id.in_(queue_ids)
@@ -335,7 +336,9 @@ def _execute(
         )
     )
     token = mint_access_token(actor)
-    context.request = Request({"type": "http", "headers": [(b"authorization", f"Bearer {token}".encode())]})
+    context.request = Request(
+        {"type": "http", "headers": [(b"authorization", f"Bearer {token}".encode())]}
+    )
 
     async def _run():
         return await schema.execute(
@@ -606,11 +609,19 @@ def test_graphql_mutations_succeed_against_real_db(gql_data, monkeypatch):
     with db_session_module.SessionLocal() as s:
         # A repeat discount now requires immutable completion-time evidence;
         # the earlier open visit is intentionally insufficient.
-        s.add(Visit(patient_id=linked_patient_id, doctor_id=d["doctor"].id,
-                    visit_date=_queue_day(), status="completed", discount_mode="none",
-                    repeat_evidence_generation=1, repeat_proof_generation=1,
-                    repeat_proof_consultation=True,
-                    repeat_proof_doctor_user_id=d["user"].id))
+        s.add(
+            Visit(
+                patient_id=linked_patient_id,
+                doctor_id=d["doctor"].id,
+                visit_date=_queue_day(),
+                status="completed",
+                discount_mode="none",
+                repeat_evidence_generation=1,
+                repeat_proof_generation=1,
+                repeat_proof_consultation=True,
+                repeat_proof_doctor_user_id=d["user"].id,
+            )
+        )
         row = (
             s.query(ClinicSettings)
             .filter(ClinicSettings.key == "repeat_visit_discount")
@@ -751,7 +762,11 @@ def test_join_queue_broadcasts_to_display_and_ws(gql_data, monkeypatch):
     class FixedClinicClock(datetime):
         @classmethod
         def now(cls, tz=None):
-            return fixed_now.replace(tzinfo=None) if tz is None else fixed_now.astimezone(tz)
+            return (
+                fixed_now.replace(tzinfo=None)
+                if tz is None
+                else fixed_now.astimezone(tz)
+            )
 
     # The v1 admission window ends before midnight. Keep the successful
     # broadcast scenario inside that window regardless of the runner clock.
@@ -914,46 +929,58 @@ def test_graphql_round6_guards(gql_data, monkeypatch):
             s.merge(d["queue"])
             s.commit()
 
-    # --- 2) Workstream A (per-doctor single queue): tagged-join резолвится
-    # в ЕДИНУЮ очередь врача дня — пациент, waiting в этой очереди,
-    # ДУБЛИКАТ (раньше тег форкал параллельную очередь врача, и пациент
-    # держал два номера одного врача). Верное поведение — ALREADY_IN_QUEUE.
-    data = _execute(
-        """
-        mutation($input: QueueEntryInput!) {
-          joinQueue(input: $input) { success errors queueEntry { number } }
-        }
-        """,
-        {
-            "input": {
-                "patientId": d["patient"].id,
-                "doctorId": d["doctor"].id,
-                "queueTag": f"r6-{suffix}",
+    # --- 2) У одного врача могут быть разные физические очереди в один день.
+    # Повтор запрещён и в исходной очереди без тега, и в выбранной по тегу.
+    def join_patient(**routing):
+        return _execute(
+            """
+            mutation($input: QueueEntryInput!) {
+              joinQueue(input: $input) { success errors queueEntry { id number } }
             }
-        },
-    )
-    tagged_join = data["joinQueue"]
-    assert tagged_join["success"] is False, tagged_join
-    assert "ALREADY_IN_QUEUE" in tagged_join["errors"], tagged_join
+            """,
+            {
+                "input": {
+                    "patientId": d["patient"].id,
+                    "doctorId": d["doctor"].id,
+                    **routing,
+                }
+            },
+        )["joinQueue"]
 
-    # а в самой tagged-очереди второй join того же пациента — дубликат
-    data = _execute(
-        """
-        mutation($input: QueueEntryInput!) {
-          joinQueue(input: $input) { success errors }
-        }
-        """,
-        {
-            "input": {
-                "patientId": d["patient"].id,
-                "doctorId": d["doctor"].id,
-                "queueTag": f"r6-{suffix}",
-            }
-        },
-    )
-    dup = data["joinQueue"]
+    original_dup = join_patient()
+    assert original_dup["success"] is False, original_dup
+    assert "ALREADY_IN_QUEUE" in original_dup["errors"], original_dup
+
+    tag = f"r6-{suffix}"
+    tagged_join = join_patient(queueTag=tag)
+    assert tagged_join["success"] is True, tagged_join
+    ticket = tagged_join["queueEntry"]
+    assert ticket["id"] != d["entry"].id
+
+    dup = join_patient(queueTag=tag)
     assert dup["success"] is False, dup
     assert "ALREADY_IN_QUEUE" in dup["errors"], dup
+
+    with S() as s:
+        rows = (
+            s.query(OnlineQueueEntry, DailyQueue)
+            .join(DailyQueue, DailyQueue.id == OnlineQueueEntry.queue_id)
+            .filter(
+                DailyQueue.day == d["queue"].day,
+                DailyQueue.specialist_id == d["doctor"].id,
+                OnlineQueueEntry.patient_id == d["patient"].id,
+            )
+            .all()
+        )
+        assert len({queue.id for _, queue in rows}) == 2
+        assert s.get(OnlineQueueEntry, d["entry"].id).queue_id == d["queue"].id
+        assert {
+            (entry.id, entry.number, entry.status, queue.queue_tag)
+            for entry, queue in rows
+        } == {
+            (d["entry"].id, d["entry"].number, "waiting", None),
+            (ticket["id"], ticket["number"], "waiting", tag),
+        }
 
     # --- 3) пагинация: per_page=0 больше не делит на ноль (clamp до 1),
     # гигантский per_page ограничен серверным максимумом 1000.
