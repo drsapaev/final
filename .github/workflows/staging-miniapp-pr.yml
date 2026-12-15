@@ -1017,7 +1017,7 @@ jobs:
             # One explicitly pinned integration commit; it must also be the live PR head.
             pinned_app=f05d7866f482496a1619b99b3b132bf0671d66f7
             review_base=91d4f224eaf463ebcd5648b6e78d81bc25a0f120
-            reviewed_main=61db19634d2bbd47553ae653cb3a83bcb29c0594
+            reviewed_main=ee0c721b969b0ce187775e2b434f7c85ef120ef2
             for revision in "$sha" "$WORKFLOW_SHA"; do
               if [[ ! "$revision" =~ ^[a-f0-9]{40}$ ]]; then
                 echo '::error::Full PR #4251 app and workflow commit SHAs are required.'
@@ -1045,18 +1045,21 @@ jobs:
             if ! git -C "$source" diff --quiet --no-ext-diff --no-textconv --no-renames \
               --ignore-submodules=none "$review_base" "$WORKFLOW_SHA" -- \
               .github/workflows/staging-miniapp-native-live.yml ops/scripts/staging_miniapp_arq_check.py \
+              scripts/provision_encounter_benefit_role.py \
               scripts/provision_all_free_backend_role.py scripts/provision_encounter_financial_role.py \
               scripts/provision_capability_namespace.py backend/app/db/financial_capability_contract.py; then
               echo '::error::Trusted PR 4251 dispatcher or backend inputs changed since the shared review base.'
               exit 1
             fi
-            # Pin all other paths to the reviewed main snapshot, including #4414 and #4439.
+            # Pin all other paths to the reviewed main snapshot through #4441.
             if ! git -C "$source" diff --quiet --no-ext-diff --no-textconv --no-renames \
               --ignore-submodules=none "$reviewed_main" "$WORKFLOW_SHA" -- . \
               ':(top,exclude,literal).github/workflows/staging-miniapp-pr.yml' \
               ':(top,exclude,literal).github/workflows/staging-miniapp-queue-clear.yml' \
               ':(top,exclude,literal)ops/scripts/staging_miniapp_queue_clear.py' \
               ':(top,exclude,literal)backend/tests/unit/test_staging_miniapp_queue_clear.py' \
+              ':(top,exclude,literal)ops/scripts/staging_lab_arq_worker.py' \
+              ':(top,exclude,literal)backend/tests/unit/test_staging_lab_arq_worker.py' \
               ':(top,exclude,literal)docs/runbooks/STAGING_VALIDATION.md'; then
               echo '::error::Current main differs from reviewed main outside the exact #4251 support files and matching runbook.'
               exit 1
@@ -1066,6 +1069,13 @@ jobs:
             if [[ "$RUN_QUEUE_CLEAR" == true ]]; then
               git -C "$source" show "$WORKFLOW_SHA:ops/scripts/staging_miniapp_queue_clear.py" > "$d/queue-clear.py"
               test -s "$d/queue-clear.py"
+            else
+              if [[ "$(git -C "$source" rev-parse "$WORKFLOW_SHA:ops/scripts/staging_lab_arq_worker.py")" != 699cda43433e8623fb2455e819ccc4eb9cca819d ]]; then
+                echo '::error::Lab worker differs from the reviewed staging helper.'
+                exit 1
+              fi
+              git -C "$source" show "$WORKFLOW_SHA:ops/scripts/staging_lab_arq_worker.py" > "$d/lab-worker.py"
+              test -s "$d/lab-worker.py"
             fi
             printf 'PR #4251 source verification: PASS at `%s` (reviewed app `%s`, review base `%s`, current workflow `%s`).\n' \
               "$sha" "$pinned_app" "$review_base" "$WORKFLOW_SHA" >> "$GITHUB_STEP_SUMMARY"
@@ -2114,6 +2124,7 @@ jobs:
           files=(
             scripts/provision_all_free_backend_role.py
             scripts/provision_encounter_financial_role.py
+            scripts/provision_encounter_benefit_role.py
             scripts/provision_capability_namespace.py
             backend/app/db/financial_capability_contract.py
           )
@@ -2132,6 +2143,7 @@ jobs:
           required = {
               "scripts/provision_all_free_backend_role.py",
               "scripts/provision_encounter_financial_role.py",
+              "scripts/provision_encounter_benefit_role.py",
               "scripts/provision_capability_namespace.py",
               "backend/app/db/financial_capability_contract.py",
           }
@@ -2193,6 +2205,11 @@ jobs:
                       load(root, "provision_encounter_financial_role").provision(
                           engine, schema="public", backend_role="lab_seed_runtime",
                           capability_role="lab_finance_capability", expected_owner="pg_database_owner")
+                      stage = 46
+                      load(root, "provision_encounter_benefit_role").provision(
+                          engine, schema="public", backend_role="lab_seed_runtime",
+                          capability_role="lab_finance_capability", expected_owner="pg_database_owner",
+                          enable_registrar_decisions=False)
                   finally:
                       engine.dispose()
           except Exception:
@@ -2210,6 +2227,7 @@ jobs:
               43) stage="synthetic_database_or_roles" ;;
               44) stage="all_free_role_setup" ;;
               45) stage="financial_capability_setup" ;;
+              46) stage="benefit_quote_setup" ;;
               *) stage="container_execution" ;;
             esac
             echo "::error::Isolated Lab database role setup failed at $stage."
@@ -3764,7 +3782,21 @@ jobs:
                 config:
                   - subnet: 172.30.242.0/28
           YAML
-          ARQ_STAGING_BOT_TOKEN=arq-synthetic-marker "$d/compose" -f "$d/arq.yml" config --format json | python3 -c '
+          arq_files=(-f "$d/arq.yml")
+          if [[ "$RUN_LAB_ARQ_ACCEPTANCE" == true ]]; then
+            cat > "$d/lab-worker.yml" <<'YAML'
+          services:
+            worker:
+              environment:
+                DATABASE_URL: postgresql+psycopg://lab_seed_runtime@postgres:5432/miniapp_synthetic
+                TRUSTED_DB_RUNTIME_ROLE: lab_seed_runtime
+                TRUSTED_DB_SCHEMA: public
+                TRUSTED_DB_SCHEMA_OWNER: pg_database_owner
+                PGTZ: UTC
+          YAML
+            arq_files+=(-f "$d/lab-worker.yml")
+          fi
+          ARQ_STAGING_BOT_TOKEN=arq-synthetic-marker "$d/compose" "${arq_files[@]}" config --format json | python3 -c '
           import json, sys
           c = json.load(sys.stdin)
           s = c["services"]
@@ -3773,6 +3805,9 @@ jobs:
           assert all(c["networks"][n]["internal"] is True for n in ("default", "reminder"))
           if sys.argv[1] == "true":
               assert c["networks"]["lab-egress"]["internal"] is True
+              env = worker["environment"]
+              assert env["DATABASE_URL"] == "postgresql+psycopg://lab_seed_runtime@postgres:5432/miniapp_synthetic"
+              assert env["PGTZ"] == "UTC" and "PGPASSWORD" not in env
           assert set(worker["networks"]) == {"default", "reminder"}
           expected_relay_networks = {"reminder", "ingress"}
           if sys.argv[1] == "true":
@@ -3787,8 +3822,8 @@ jobs:
           assert all("arq-synthetic-marker" not in json.dumps(v) for k, v in s.items() if k != "worker")
           ' "$RUN_LAB_ARQ_ACCEPTANCE"
 
-          "$d/compose" -f "$d/arq.yml" up -d --no-deps --no-build --pull never telegram-relay
-          run_worker=("$d/compose" -f "$d/arq.yml" run --rm --no-deps --pull never -T --entrypoint python worker)
+          "$d/compose" "${arq_files[@]}" up -d --no-deps --no-build --pull never telegram-relay
+          run_worker=("$d/compose" "${arq_files[@]}" run --rm --no-deps --pull never -T --entrypoint python worker)
           "${run_worker[@]}" -c '
           import os, socket, ssl, time
           assert not os.environ.get("TELEGRAM_BOT_TOKEN")
@@ -3809,7 +3844,28 @@ jobs:
             echo '::error::Could not enqueue the single versioned synthetic reminder.'
             exit 1
           fi
-          if ! ARQ_STAGING_BOT_TOKEN="$token" "${run_worker[@]}" -c "$helper" worker "$REVIEWED_SHA" >/dev/null 2>&1; then
+          if [[ "$RUN_LAB_ARQ_ACCEPTANCE" == true ]]; then
+            lab_worker=$(cat "$d/lab-worker.py")
+            # Supply the one-use password via stdin only, never in argv or compose config.
+            worker_password=$(openssl rand -hex 32)
+            lab_input() {
+              printf '%s\n' "$worker_password"
+              cat "$d/arq-check.py"
+            }
+            if ! lab_input | "$d/compose" exec -T -e TELEGRAM_BOT_TOKEN= backend python -c "$lab_worker" provision "$REVIEWED_SHA" >/dev/null 2>&1; then
+              echo '::error::Lab worker role setup failed. No reminder attempted.'
+              exit 1
+            fi
+            if ! lab_input | "${run_worker[@]}" -c "$lab_worker" preflight "$REVIEWED_SHA" >/dev/null 2>&1; then
+              echo '::error::Lab worker preflight failed. No reminder attempted.'
+              exit 1
+            fi
+            if ! lab_input | ARQ_STAGING_BOT_TOKEN="$token" "${run_worker[@]}" -c "$lab_worker" worker "$REVIEWED_SHA" >/dev/null 2>&1; then
+              echo '::error::Lab worker failed or delivery is uncertain. Investigate before another attempt.'
+              exit 1
+            fi
+            unset worker_password
+          elif ! ARQ_STAGING_BOT_TOKEN="$token" "${run_worker[@]}" -c "$helper" worker "$REVIEWED_SHA" >/dev/null 2>&1; then
             echo '::error::ARQ worker failed or delivery is uncertain; investigate before another attempt.'
             exit 1
           fi

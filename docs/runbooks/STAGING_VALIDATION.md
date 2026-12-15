@@ -196,21 +196,43 @@ jobs. Those checks and the exact-SHA Cloud checklist remain required for full
 acceptance; this Telegram run only supplements them.
 
 The candidate and the reviewed workflow baseline must both descend from
-`review_base`. The native dispatcher, ARQ helper and four role provisioning
+`review_base`. The native dispatcher, ARQ helper and five role provisioning
 inputs must match that shared base. The separate `reviewed_main` pin
-`61db19634d2bbd47553ae653cb3a83bcb29c0594` includes #4414 and #4439 on
-the workflow side only. This run tests the pinned app before those changes.
+`ee0c721b969b0ce187775e2b434f7c85ef120ef2` includes #4441 on
+the workflow side only. The pinned app does not include its field labels.
 Current `main` must descend from `reviewed_main` and may differ from it only in
 `.github/workflows/staging-miniapp-pr.yml`,
 `.github/workflows/staging-miniapp-queue-clear.yml`,
 `ops/scripts/staging_miniapp_queue_clear.py`,
+`ops/scripts/staging_lab_arq_worker.py`,
+`backend/tests/unit/test_staging_lab_arq_worker.py`,
 `backend/tests/unit/test_staging_miniapp_queue_clear.py`, and this runbook.
-Current `main` supplies the trusted ARQ helper. An app change requires review
+Current `main` supplies the trusted ARQ helper. The Lab worker must match
+the reviewed Git blob pinned in the workflow. An app change requires review
 of its new SHA before updating the pin. Use the same
 `staging-integrations` environment and staging HTTPS hostname. Dispatch only
 with explicit authorization for the approved private test recipient and the
 single reminder. The result supplements the exact-SHA Cloud run with the
 Telegram evidence described below.
+
+Only the Lab reminder job provisions the existing benefit quote capability
+without registrar decisions. After ingress closes and the single job is
+queued, the isolated database owner narrows the staging login
+`lab_seed_runtime` in one transaction. RLS confines direct visit access to the
+linked synthetic visit. Only its claim time, sent time, confirmation token
+and expiry are writable. A random password travels on stdin. Never persist
+it or grant this role on a shared database. The canonical quote function
+uses its own definer permissions and requires a complete financial view.
+Keep the owner check for exactly one synthetic patient and one visit before
+enabling the worker login. Never add other data to this disposable stack.
+
+Before the worker receives the bot token, a separate tokenless container
+checks the effective connection, UTC, quote capability, write grants,
+fixture and cabinet audit. Stop on setup or preflight failure. A failure
+in the credentialed worker may mean delivery already happened. Check the
+run and recipient evidence before any retry. Always tear down the disposable
+project and volumes. To roll back, revert the Lab worker PR and review
+the workflow baseline again before dispatch.
 
 For #4251 the seed step checks Telegram **before** writing the fixture. Only a
 fixed error category leaves the backend. A network or server failure gets one
