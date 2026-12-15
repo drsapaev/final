@@ -31,6 +31,8 @@ import { useConfirm } from '../../common/ConfirmDialog';
 // CANCELLED) забыли бы обновить LabResultsSection — пациенту показалось бы
 // 'Unknown'. Теперь используется единый источник истины.
 import { formatLabStatus, getLabStatusVariant } from '../../laboratory/labUiLabels';
+import LabCriticalAcknowledgement from '../../laboratory/LabCriticalAcknowledgement';
+import { getLabOperationsLabels } from '../../laboratory/labOperationsLabels';
 // STRAT#12: t() и tInterpolate() для i18n — order confirm dialog мигрирован.
 import logger from '@/utils/logger';
 import notify from '@/services/notify';
@@ -53,6 +55,8 @@ interface LabReportInstance {
   finalized_at?: string;
   updated_at?: string;
   flagged_findings_count?: number;
+  managed_release?: boolean;
+  supersedes_instance_id?: number | null;
   status?: string;
 }
 
@@ -93,7 +97,8 @@ function formatDate(dateStr: unknown): string {
 }
 
 export function LabResultsSection({ patientId, visitId, disabled = false, reviewerId }: LabResultsSectionProps) {
-  const { t: rawT } = useTranslation(); const t = rawT;
+  const { t, language } = useTranslation();
+  const labLabels = getLabOperationsLabels(language);
   // ADR-0015: lab reporting API accessed via hook.
   const labReportingApi = useLabReporting();
   const { listInstances } = labReportingApi;
@@ -117,6 +122,14 @@ export function LabResultsSection({ patientId, visitId, disabled = false, review
   const resultsFailed = !loading && activeResultList?.rows === null;
   const metadataFailed = activeLabState?.refresh === labReload && activeLabState.error;
   const canReview = !loading && !resultsFailed && activeLabState?.refresh === labReload && !activeLabState.error;
+  const criticalVisitId = Number(visitId);
+  // Exact-chart rows keep in-flight acknowledgements mounted during a refresh.
+  const criticalReports = patientId != null
+    && Number.isSafeInteger(criticalVisitId) && criticalVisitId > 0
+    ? instances.filter((instance) => String(instance.patient_id) === String(patientId)
+      && String(instance.visit_id) === String(visitId)
+      && Number.isSafeInteger(Number(instance.id)) && Number(instance.id) > 0)
+    : [];
 
   // UX-AUDIT-FIX9: useConfirm для подтверждения создания заказа на анализы.
   // Ранее один клик в модалке «Заказать анализы» мгновенно создавал заказ
@@ -354,6 +367,10 @@ export function LabResultsSection({ patientId, visitId, disabled = false, review
     const reportDetails = new Map([
       ...(labs?.orders.flatMap(order => order.reports) ?? []), ...(labs?.unlinked_reports ?? []),
     ].map(report => [report.id, report]));
+    const replacedIds = new Set(instances.flatMap((instance) => {
+      const prior = instance.supersedes_instance_id ?? reportDetails.get(Number(instance.id))?.supersedes_instance_id;
+      return prior == null ? [] : [String(prior)];
+    }));
     const groups = new Map<number | undefined, LabReportInstance[]>();
     for (const instance of instances) {
       const orderId = reportOrder.get(Number(instance.id))?.id;
@@ -370,6 +387,7 @@ export function LabResultsSection({ patientId, visitId, disabled = false, review
           )}</h4>}
           {group.map((instance) => {
             const details = reportDetails.get(Number(instance.id));
+            const prior = instance.supersedes_instance_id ?? details?.supersedes_instance_id;
             const pdfPhase = pdfDownloads?.scope === labScope ? pdfDownloads.phases[String(instance.id)] : undefined;
             const reportTitle = instance.template?.name || instance.template?.code || details?.template_name
               || instance.template_name || instance.template_code || t('emr_workspace.lab_report', { id: instance.id });
@@ -403,6 +421,11 @@ export function LabResultsSection({ patientId, visitId, disabled = false, review
               </div>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+              {replacedIds.has(String(instance.id)) ? (
+                <Badge variant="default" size="small">{labLabels.replaced}</Badge>
+              ) : prior != null ? (
+                <Badge variant="default" size="small">{labLabels.corrected} #{prior}</Badge>
+              ) : null}
               <Badge variant={getLabStatusVariant(instance.status || '') || 'default'} size="small">
                 {formatLabStatus(instance.status || '') || instance.status}
               </Badge>
@@ -456,6 +479,17 @@ export function LabResultsSection({ patientId, visitId, disabled = false, review
         </div> : null}
       >
         {renderContent()}
+        {/* Critical follow-up applies to both standard and managed releases. */}
+        {criticalReports.length > 0 && (
+          <LabCriticalAcknowledgement
+            key={labScope}
+            visitId={criticalVisitId}
+            refresh={labReload}
+            reportsReady={!loading && !resultsFailed}
+            reportIds={criticalReports.map((instance) => Number(instance.id))}
+            labels={labLabels}
+          />
+        )}
       </EMRSection>
 
       {/* P1 fix: Order lab tests modal */}

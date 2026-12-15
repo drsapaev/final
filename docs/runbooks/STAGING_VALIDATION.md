@@ -216,18 +216,18 @@ recorded `base.sha` can lag the live ref.
 
 The trusted workflow stores the exact app head in `pinned_app` and the shared
 review base in `review_base`. For the current candidate head,
-`pinned_app` is `a76ce870c00b4f53f3f2af0c7ec00e9f1b0bf040` and `review_base` is
+`pinned_app` is `f18538ea35d0f010d1238178237812b8af424d09` and `review_base` is
 `e57a4f7912cf9419ba298531050601f99687bf65`. Update pinned_app after an exact-head review. For a new candidate, verify
 that review_base is still the intended shared ancestor and change it only when
 the selected review baseline changes. The workflow
 rechecks the open PR, branch tip, full SHA, live main SHA, and ancestry from
 the review base before it builds the candidate.
 
-At this exact app head, PR Review Quality Gate (run `49532670781`), Security
-scan (run `49532670662`), and Unified CI (run `49532670793`) passed. Unified CI
-skipped staging readiness, production readiness, load, integration, and Docker
-jobs. Those checks and the exact-SHA Cloud checklist remain required for full
-acceptance; this Telegram run only supplements them.
+At this exact app head, PR Review Quality Gate (run `49620142147`), Security
+scan (run `49620141963`), and Unified CI (run `49620141833`) passed. The
+extended run `49620302096` passed Docker, integration, and load checks.
+Staging and production readiness reports were skipped. The Telegram run
+supplements the exact-SHA Cloud checklist and does not authorize deployment.
 
 The candidate and the reviewed workflow baseline must both descend from
 `review_base`. The native dispatcher, ARQ helper and five role provisioning
