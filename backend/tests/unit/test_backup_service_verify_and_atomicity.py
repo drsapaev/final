@@ -120,6 +120,7 @@ def test_verify_routes_pg_custom_gz_archive_via_private_extraction(
     """BR-019: a gzip-wrapped PostgreSQL dump must be verified after private
     extraction, and no temp file may leak."""
     svc = _make_service(tmp_path)
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
     archive = tmp_path / "backup_manual_20260101_140000.db.gz"
     archive.write_bytes(_gzip_bytes(b"PGDMP" + b"\x00" * 32))
 
@@ -140,6 +141,20 @@ def test_verify_routes_pg_custom_gz_archive_via_private_extraction(
     assert leftovers == [], f"extraction temp leaked: {leftovers}"
 
 
+def test_corrupt_gzip_cleans_partial_extraction(tmp_path, monkeypatch):
+    svc = _make_service(tmp_path)
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+    monkeypatch.setattr(svc, "create_backup", lambda *_: {"filename": "safety.db"})
+    monkeypatch.setattr(backup_service_module, "_get_database_url", lambda: "synthetic")
+    archive = tmp_path / "backup_manual_20260101_150000.db.gz"
+    archive.write_bytes(_gzip_bytes(b"PGDMP-SYNTHETIC")[:-4])
+    assert svc.verify_backup(archive.name)["valid"] is False
+    assert list(tmp_path.iterdir()) == [archive]
+    with pytest.raises(EOFError):
+        svc.restore_backup(archive.name)
+    assert list(tmp_path.iterdir()) == [archive]
+
+
 def test_verify_fails_closed_on_unknown_archive_content(tmp_path, monkeypatch):
     """BR-019: unreadable bytes under a backup name are invalid with an
     explicit unknown-format error — never the historical ``valid: size > 0``."""
@@ -147,11 +162,15 @@ def test_verify_fails_closed_on_unknown_archive_content(tmp_path, monkeypatch):
     archive = tmp_path / "backup_manual_20260101_150000.db"
     archive.write_bytes(b"NOT-AN-ARCHIVE-HEADER-AT-ALL")
 
-    monkeypatch.setattr(backup_service_module, "_resolve_pg_tool", lambda name: f"synthetic_{name}")
+    monkeypatch.setattr(
+        backup_service_module, "_resolve_pg_tool", lambda name: f"synthetic_{name}"
+    )
     monkeypatch.setattr(
         backup_service_module.subprocess,
         "run",
-        lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, "", "pg_restore: not a PostgreSQL archive"),
+        lambda cmd, **kw: subprocess.CompletedProcess(
+            cmd, 1, "", "pg_restore: not a PostgreSQL archive"
+        ),
     )
 
     result = svc.verify_backup(archive.name)
@@ -229,12 +248,22 @@ def test_restore_backup_pins_single_transaction(tmp_path, monkeypatch):
     ), f"clean-if-exists semantics lost: {pg_cmd}"
 
 
-def test_restore_backup_reports_failure_without_success_verdict(tmp_path, monkeypatch):
+@pytest.mark.parametrize("compressed", [False, True])
+def test_restore_backup_reports_failure_without_success_verdict(
+    tmp_path, monkeypatch, compressed
+):
     """BR-020 keeper: a nonzero pg_restore status must still abort the
     restore with an exception — no success dict may be returned."""
     svc = _make_service(tmp_path)
-    archive = tmp_path / "backup_manual_20260101_180000.db"
-    archive.write_bytes(b"PGDMP-SYNTHETIC")
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+    archive = tmp_path / (
+        "backup_manual_20260101_180000.db.gz"
+        if compressed
+        else "backup_manual_20260101_180000.db"
+    )
+    archive.write_bytes(
+        _gzip_bytes(b"PGDMP-SYNTHETIC") if compressed else b"PGDMP-SYNTHETIC"
+    )
 
     monkeypatch.setattr(
         backup_service_module,
@@ -257,6 +286,7 @@ def test_restore_backup_reports_failure_without_success_verdict(tmp_path, monkey
 
     with pytest.raises(Exception, match="pg_restore failed"):
         svc.restore_backup(archive.name)
+    assert list(tmp_path.iterdir()) == [archive]
 
 
 # ---------------------------------------------------------------------------
