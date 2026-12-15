@@ -1,7 +1,7 @@
 
 /**
  * ForceMajeureModal - Modal for mass queue operations
- * 
+ *
  * Features:
  * - Transfer all waiting patients to tomorrow
  * - Mass cancellation with refund
@@ -500,7 +500,7 @@ const ForceMajeureModal = ({
             type="button"
             onClick={loadPendingEntries}
             className="fmm-refresh-btn"
-            aria-label={t('misc.fm_aria_refresh')}>
+            aria-label={t('misc.fm_preview_refresh')}>
             <RefreshCw size={16} />
           </button>
         </div>
@@ -527,7 +527,7 @@ const ForceMajeureModal = ({
             type="button"
             onClick={loadPendingEntries}
             className="fmm-refresh-btn"
-            aria-label={t('misc.fm_aria_refresh')}>
+            aria-label={t('misc.fm_preview_refresh')}>
             <RefreshCw size={18} />
           </button>
         </div>
@@ -538,7 +538,7 @@ const ForceMajeureModal = ({
             {t('misc.fm_reason_label')}
           </label>
           <textarea
-            aria-label="Force majeure reason"
+            aria-label={t('misc.fm_reason_label')}
             value={reason}
             onChange={(e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => setReason(e.target.value)}
             placeholder={t('misc.fm_reason_placeholder')}
@@ -561,7 +561,7 @@ const ForceMajeureModal = ({
                 type="radio"
                 name="refundType"
                 value="deposit"
-                aria-label="Refund to deposit"
+                aria-label={t('misc.fm_refund_deposit')}
                 checked={refundType === 'deposit'}
                 onChange={(e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => setRefundType(e.target.value)}
                 style={{ display: 'none' }} />
@@ -578,7 +578,7 @@ const ForceMajeureModal = ({
                 type="radio"
                 name="refundType"
                 value="bank_transfer"
-                aria-label="Refund to bank card"
+                aria-label={t('misc.fm_refund_card')}
                 checked={refundType === 'bank_transfer'}
                 onChange={(e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => setRefundType(e.target.value)}
                 style={{ display: 'none' }} />
@@ -594,16 +594,16 @@ const ForceMajeureModal = ({
         </div>
         }
 
-        <div className="fmm-error-box" style={{ borderRadius: "14px" }}>
+        <div className="fmm-error-box" style={{ borderRadius: '14px' }}>
           <p className="fmm-warning-text">
             {t('misc.fm_warning_irreversible')}
           </p>
-          <label className="fmm-field-label" style={{ fontSize: "var(--mac-font-size-sm)", color: "var(--mac-error)" }}>
+          <label className="fmm-field-label" style={{ fontSize: 'var(--mac-font-size-sm)', color: 'var(--mac-error)' }}>
             {t('misc.fm_confirm_prefix')}<strong>ПОДТВЕРЖДАЮ</strong>{t('misc.fm_confirm_suffix')}
           </label>
           <Input
             type="text"
-            aria-label="Type confirmation phrase"
+            aria-label={t('misc.fm_confirmation_label')}
             value={confirmText}
             onChange={(e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => setConfirmText(e.target.value.toUpperCase())}
             placeholder="ПОДТВЕРЖДАЮ"

@@ -264,7 +264,7 @@ test.describe('Registrar force majeure (#3808 REG-FE-025)', () => {
     await expect(page.getByText('2 записей')).toBeVisible({ timeout: 10000 });
 
     // Fill reason + confirmation phrase.
-    await page.locator('[aria-label="Force majeure reason"]').fill('Затопление кабинета');
+    await page.getByRole('textbox', { name: 'Причина *' }).fill('Затопление кабинета');
     await page.locator('[placeholder="ПОДТВЕРЖДАЮ"]').fill('ПОДТВЕРЖДАЮ');
 
     // The destructive action is enabled after the successful preview.

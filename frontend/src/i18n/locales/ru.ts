@@ -9844,6 +9844,8 @@ const ru = {
     fm_cancel_button: 'Отменить и вернуть',
     fm_title: 'Форс-мажор',
     fm_aria_close: 'Закрыть диалог',
+    fm_preview_refresh: 'Обновить предпросмотр очереди',
+    fm_confirmation_label: 'Фраза подтверждения',
     fm_action_cancel: 'Отмена',
     fm_tab_transfer: 'Перенести на завтра',
     fm_tab_cancel: 'Отменить с возвратом',
