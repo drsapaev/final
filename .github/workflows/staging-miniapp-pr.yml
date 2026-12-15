@@ -1015,9 +1015,9 @@ jobs:
             fi
           elif [[ "$RUN_LAB_ARQ_ACCEPTANCE" == true ]]; then
             # One explicitly pinned integration commit; it must also be the live PR head.
-            pinned_app=f05d7866f482496a1619b99b3b132bf0671d66f7
-            review_base=91d4f224eaf463ebcd5648b6e78d81bc25a0f120
-            reviewed_main=ee0c721b969b0ce187775e2b434f7c85ef120ef2
+            pinned_app=a76ce870c00b4f53f3f2af0c7ec00e9f1b0bf040
+            review_base=e57a4f7912cf9419ba298531050601f99687bf65
+            reviewed_main=e57a4f7912cf9419ba298531050601f99687bf65
             for revision in "$sha" "$WORKFLOW_SHA"; do
               if [[ ! "$revision" =~ ^[a-f0-9]{40}$ ]]; then
                 echo '::error::Full PR #4251 app and workflow commit SHAs are required.'
@@ -1051,7 +1051,7 @@ jobs:
               echo '::error::Trusted PR 4251 dispatcher or backend inputs changed since the shared review base.'
               exit 1
             fi
-            # Pin all other paths to the reviewed main snapshot through #4441.
+            # Pin all other paths to the reviewed main snapshot through #4442.
             if ! git -C "$source" diff --quiet --no-ext-diff --no-textconv --no-renames \
               --ignore-submodules=none "$reviewed_main" "$WORKFLOW_SHA" -- . \
               ':(top,exclude,literal).github/workflows/staging-miniapp-pr.yml' \
