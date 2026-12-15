@@ -246,6 +246,17 @@ In Appointments use only `SYNTHETIC staging`, `+998000000000`, tomorrow at
 restoration and isolated teardown. A recovery receipt alone is not proof
 that the button was installed.
 
+If the #4251 native `link` phase fails, check **Lab onboarding last POST
+outcome** in the job notices. The gateway keeps only fixed outcome names for
+the exact onboarding POST in temporary memory. No body, URL, headers or client
+identifiers are recorded. `no_submit_seen` means the gateway saw no completed
+matching POST. `unavailable` means the diagnostic could not be read.
+`accepted` means HTTP success only. Always require verified linkage and the
+Cabinet audit. For `csrf`, `unauthorized` or `forbidden`, check session and
+cookie handling without collecting launch data. For `validation`, compare
+the synthetic fields with the request schema. Never replay a live POST to
+investigate an uncertain result.
+
 For PR #4271 patient-menu acceptance, use the bounded
 `pr-4271-patient-menu` mode from the exact `codex/telegram-patient-menu` head.
 The workflow verifies that PR #4271 is open, Ready for review, same-repository,
