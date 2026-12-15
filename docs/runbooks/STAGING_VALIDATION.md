@@ -161,6 +161,40 @@ staging Mini App from that one-time button and completes the sequence in
 separately; those checks do not prove patient session behavior. The workflow
 stops its temporary HTTPS ingress and removes the isolated stack on exit.
 
+### Registrar candidate 6032573 — one private ARQ reminder
+
+The repository owner runs **Mini App native staging acceptance** from protected `main`.
+Select `registrar-6032573-arq` and supply
+`6032573b5324ea9229d9ebf6c145b04570976dd3` as `source-sha`.
+Keep queue clearing off. Verify the operator has authorized one synthetic
+reminder to the configured private staging chat and can use the test device.
+Check previous attempts and the staging hostname before dispatch. Never
+rerun the job or dispatch again to check delivery.
+
+The workflow checks the current main and `codex/registrar-candidate-6032573`
+refs, exact commit, tree and trusted ARQ helper. It uses the staging-integrations
+environment, a restricted Telegram relay and the ordinary synthetic ARQ fixture.
+It does not provision Lab roles. The bot and private chat must match, with no
+active webhook or pending updates. Stop on a mismatch and preserve the queue.
+
+After the **Mini App button verified** notice, use the temporary **Mini App
+[run.attempt]** button in the verified private chat with `@kosmed_staging_bot`.
+No launch message is sent. Within 25 minutes submit only `SYNTHETIC staging`,
+`+998000000000`, tomorrow and 09:30. Leave optional fields empty. After the
+request is linked, reopen Cabinet to record the signed access audit.
+The existing private menu receipt and restoration steps apply. A failed
+restoration blocks the worker. Follow the protected menu recovery procedure
+if cleanup fails.
+
+The worker step rechecks the refs, recipient, bot and link after ingress
+shutdown. Record the successful cabinet audit, one ARQ attempt,
+`reminder_sent_at`, operator confirmation of a single notification, restored
+menu and clean teardown separately. Mark missing evidence as blocked. If
+delivery is ambiguous, inspect the existing run and chat without resending.
+No receipt, raw ID, token or patient content belongs in a public report.
+
+### Other protected Mini App acceptance runs
+
 For PR #4195, the reviewed **Mini App native staging acceptance**
 workflow can supplement an exact-SHA Cloud run that is otherwise complete.
 Dispatch from `main` with `acceptance=pr-4195-arq-reminder` and `source-sha`

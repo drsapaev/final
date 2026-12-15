@@ -49,6 +49,9 @@ on:
       native-arq:
         type: boolean
         default: false
+      native-registrar-arq:
+        type: boolean
+        default: false
       native-lab-arq:
         type: boolean
         default: false
@@ -741,6 +744,12 @@ jobs:
       (inputs.native-protected || inputs.native-live || inputs.native-arq || inputs.native-menu) &&
       !inputs.native-rehearsal &&
       (!inputs.native-lab-arq || inputs.native-arq) &&
+      (!inputs.native-registrar-arq ||
+       (inputs.native-arq && !inputs.native-lab-arq && !inputs.native-queue-clear &&
+        github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
+        !inputs.clear-staging-menu-queue && !inputs.confirm-queue-clear &&
+        github.run_attempt == '1' && github.ref == 'refs/heads/main' &&
+        inputs.source-sha == '6032573b5324ea9229d9ebf6c145b04570976dd3')) &&
       (!inputs.native-live-merged ||
        (inputs.native-live && !inputs.native-arq &&
         github.workflow_ref == 'drsapaev/final/.github/workflows/staging-miniapp-native-live.yml@refs/heads/main')) &&
@@ -773,6 +782,8 @@ jobs:
       RUN_MERGED_LIVE_ACCEPTANCE: ${{ inputs.native-live-merged }}
       RUN_ARQ_ACCEPTANCE: ${{ inputs.native-arq }}
       RUN_LAB_ARQ_ACCEPTANCE: ${{ inputs.native-lab-arq }}
+      RUN_REGISTRAR_ARQ: ${{ inputs.native-registrar-arq }}
+      USE_PRIVATE_ARQ_MENU: ${{ inputs.native-lab-arq || inputs.native-registrar-arq }}
       RUN_QUEUE_CLEAR: ${{ inputs.native-queue-clear }}
       CLEAR_STAGING_MENU_QUEUE: ${{ inputs.native-menu && inputs.clear-staging-menu-queue }}
       RUN_MENU_ACCEPTANCE: ${{ inputs.native-menu }}
@@ -912,7 +923,7 @@ jobs:
           fi
 
       - name: Verify the current PR 4195 metadata
-        if: env.RUN_ARQ_ACCEPTANCE == 'true' && env.RUN_LAB_ARQ_ACCEPTANCE != 'true'
+        if: env.RUN_ARQ_ACCEPTANCE == 'true' && env.RUN_LAB_ARQ_ACCEPTANCE != 'true' && !inputs.native-registrar-arq
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1079,6 +1090,21 @@ jobs:
             fi
             printf 'PR #4251 source verification: PASS at `%s` (reviewed app `%s`, review base `%s`, current workflow `%s`).\n' \
               "$sha" "$pinned_app" "$review_base" "$WORKFLOW_SHA" >> "$GITHUB_STEP_SUMMARY"
+          elif [[ "$RUN_REGISTRAR_ARQ" == true ]]; then
+            # Registrar release candidate. Always use the current protected dispatcher and helper.
+            test "$sha" = 6032573b5324ea9229d9ebf6c145b04570976dd3
+            test "$GITHUB_RUN_ATTEMPT" = 1
+            git -C "$source" fetch -q --no-tags --depth=1 "$origin" \
+              refs/heads/main:refs/remotes/origin/main \
+              refs/heads/codex/registrar-candidate-6032573:refs/remotes/origin/registrar
+            test "$(git -C "$source" rev-parse refs/remotes/origin/main)" = "$WORKFLOW_SHA"
+            test "$(git -C "$source" rev-parse refs/remotes/origin/registrar)" = "$sha"
+            test "$(git -C "$source" rev-parse "$sha^{tree}")" = 78e15c6fedf7e54dc959e4aef2916ea9c71434c7
+            helper=ops/scripts/staging_miniapp_arq_check.py
+            test "$(git -C "$source" rev-parse "$WORKFLOW_SHA:$helper")" = 706ecb114ed1994c33ec552dd1514d9d6b787eaa
+            git -C "$source" show "$WORKFLOW_SHA:$helper" > "$d/arq-check.py"
+            test -s "$d/arq-check.py"
+            printf 'Registrar source, tree and trusted ARQ helper verified at `%s`.\n' "$sha" >> "$GITHUB_STEP_SUMMARY"
           elif [[ "$RUN_ARQ_ACCEPTANCE" == true ]]; then
             approved=10a8cac30b21b9885ef320257d7add032c6ef5ac
             for revision in "$sha" "$WORKFLOW_SHA" "$approved"; do
@@ -1217,7 +1243,7 @@ jobs:
             -f "$d/native.yml")
           if [[ "$RUN_MENU_ACCEPTANCE" == true ]]; then
             args+=(-f "$d/menu.yml")
-          elif [[ "$RUN_LAB_ARQ_ACCEPTANCE" == true ]]; then
+          elif [[ "$USE_PRIVATE_ARQ_MENU" == true ]]; then
             args+=(-f "$d/lab-telegram.yml")
           elif [[ "$RUN_MERGED_LIVE_ACCEPTANCE" == true ]]; then
             args+=(-f "$d/merged-live-telegram.yml")
@@ -1499,7 +1525,7 @@ jobs:
           YAML
             chmod 600 "$d/menu.yml"
           fi
-          if [[ "$RUN_LAB_ARQ_ACCEPTANCE" == true ]]; then
+          if [[ "$USE_PRIVATE_ARQ_MENU" == true ]]; then
             upstream=$(getent ahostsv4 api.telegram.org | awk '$2 == "STREAM" && !seen++ {print $1}')
             python3 -c 'import ipaddress, sys; assert ipaddress.IPv4Address(sys.argv[1]).is_global' "$upstream"
             cat > "$d/lab-telegram-relay.py" <<'PY'
@@ -1722,7 +1748,7 @@ jobs:
               if not menu:
                   assert all("synthetic-marker" not in json.dumps(v) for k, v in s.items() if k != "backend")
           print("PASS: loopback gateway only; token remains backend-only.")
-          ' "$RUN_MENU_ACCEPTANCE" "$RUN_LAB_ARQ_ACCEPTANCE" "$RUN_MERGED_LIVE_ACCEPTANCE"
+          ' "$RUN_MENU_ACCEPTANCE" "$USE_PRIVATE_ARQ_MENU" "$RUN_MERGED_LIVE_ACCEPTANCE"
           "$d/compose" pull postgres redis
           "$d/compose" build backend frontend
       - name: Start protected synthetic stack with token only in sealed backend
@@ -1826,7 +1852,7 @@ jobs:
               emit_startup_failure telegram_tls
               exit 1
             fi
-          elif [[ "$RUN_LAB_ARQ_ACCEPTANCE" == true ]]; then
+          elif [[ "$USE_PRIVATE_ARQ_MENU" == true ]]; then
             if ! "$d/compose" up -d --no-deps --no-build --pull never telegram-relay >/dev/null 2>&1; then
               echo '::error::Protected laboratory Telegram relay failed to start; runtime logs were not collected.'
               emit_startup_failure menu_services
@@ -2025,7 +2051,7 @@ jobs:
           expected_services=$'backend\nfrontend\ngateway\npostgres\nredis'
           if [[ "$RUN_MENU_ACCEPTANCE" == true ]]; then
             expected_services=$'backend\nfrontend\ngateway\nmenu-webhook-proxy\npostgres\nredis\ntelegram-relay'
-          elif [[ "$RUN_LAB_ARQ_ACCEPTANCE" == true ]]; then
+          elif [[ "$USE_PRIVATE_ARQ_MENU" == true ]]; then
             expected_services=$'backend\nfrontend\ngateway\npostgres\nredis\ntelegram-relay'
           elif [[ "$RUN_MERGED_LIVE_ACCEPTANCE" == true ]]; then
             expected_services=$'backend\nfrontend\ngateway\npostgres\nredis\ntelegram-relay'
@@ -2239,7 +2265,7 @@ jobs:
         shell: bash
         env:
           STAGING_TELEGRAM_CHAT_ID: ${{ secrets.STAGING_TELEGRAM_CHAT_ID }}
-          STAGING_TELEGRAM_BOT_TOKEN: ${{ inputs.native-arq && !inputs.native-lab-arq && secrets.STAGING_TELEGRAM_BOT_TOKEN || '' }}
+          STAGING_TELEGRAM_BOT_TOKEN: ${{ inputs.native-arq && !inputs.native-lab-arq && !inputs.native-registrar-arq && secrets.STAGING_TELEGRAM_BOT_TOKEN || '' }}
         run: |
           set -euo pipefail
           d="$RUNNER_TEMP/miniapp-native-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
@@ -2247,7 +2273,7 @@ jobs:
             echo '::error::A verified private STAGING_TELEGRAM_CHAT_ID is required in staging-integrations.'
             exit 1
           fi
-          if [[ "$RUN_LAB_ARQ_ACCEPTANCE" == true ]]; then
+          if [[ "$USE_PRIVATE_ARQ_MENU" == true ]]; then
             verify_bot=$(cat <<'PY'
           import asyncio
           import sys
@@ -2301,6 +2327,9 @@ jobs:
           raise SystemExit(asyncio.run(verify()))
           PY
           )
+            if [[ "$RUN_REGISTRAR_ARQ" == true ]]; then
+              printf '%s\n' "$verify_bot" > "$d/recheck-bot.py"
+            fi
             # Never capture or forward backend output, including exception text and Telegram IDs.
             if printf '%s\n' "$STAGING_TELEGRAM_CHAT_ID" | \
               "$d/compose" exec -T backend python -c "$verify_bot" >/dev/null 2>&1; then
@@ -2440,7 +2469,7 @@ jobs:
 
       - name: Snapshot the approved Lab menu without changing it
         id: lab-menu-snapshot
-        if: env.RUN_LAB_ARQ_ACCEPTANCE == 'true' && !inputs.native-queue-clear
+        if: env.USE_PRIVATE_ARQ_MENU == 'true' && !inputs.native-queue-clear
         shell: bash
         env:
           STAGING_TELEGRAM_CHAT_ID: ${{ secrets.STAGING_TELEGRAM_CHAT_ID }}
@@ -2616,7 +2645,7 @@ jobs:
 
       - name: Secure the immutable Lab menu recovery receipt
         id: lab-menu-receipt
-        if: env.RUN_LAB_ARQ_ACCEPTANCE == 'true' && !inputs.native-queue-clear
+        if: env.USE_PRIVATE_ARQ_MENU == 'true' && !inputs.native-queue-clear
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: lab-menu-receipt-${{ github.run_id }}-${{ github.run_attempt }}
@@ -2633,7 +2662,7 @@ jobs:
           MENU_RECEIPT_DIGEST: ${{ steps.lab-menu-receipt.outputs.artifact-digest }}
           MENU_SNAPSHOT_SHA: ${{ steps.lab-menu-snapshot.outputs.sha }}
           TUNNEL_TOKEN: ${{ secrets.STAGING_MINIAPP_TUNNEL_TOKEN }}
-          STAGING_TELEGRAM_CHAT_ID: ${{ (inputs.native-live || inputs.native-menu || inputs.native-lab-arq) && secrets.STAGING_TELEGRAM_CHAT_ID || '' }}
+          STAGING_TELEGRAM_CHAT_ID: ${{ (inputs.native-live || inputs.native-menu || inputs.native-lab-arq || inputs.native-registrar-arq) && secrets.STAGING_TELEGRAM_CHAT_ID || '' }}
         run: |
           set -euo pipefail
           umask 077
@@ -2662,7 +2691,7 @@ jobs:
           (cd "$d"; printf '%s  cloudflared\n' 1f99fb518b83dec2ba8d870a7cc991d82a77e6196295a3d2754ba17ab9f91872 | sha256sum --check -)
           chmod 700 "$d/cloudflared"
 
-          if [[ "$RUN_LAB_ARQ_ACCEPTANCE" == true ]]; then
+          if [[ "$USE_PRIVATE_ARQ_MENU" == true ]]; then
             if [[ ! "$STAGING_TELEGRAM_CHAT_ID" =~ ^[1-9][0-9]{0,15}$ ]]; then
               echo '::error::A verified private STAGING_TELEGRAM_CHAT_ID is required in staging-integrations.'
               exit 1
@@ -2995,7 +3024,7 @@ jobs:
             local result=$? stopped=false
             trap - EXIT
             delete_session_launch_message || result=1
-            if [[ "$RUN_LAB_ARQ_ACCEPTANCE" == true && -e "$d/menu-install-armed" ]]; then
+            if [[ "$USE_PRIVATE_ARQ_MENU" == true && -e "$d/menu-install-armed" ]]; then
               if ! restore_chat_menu; then result=1; fi
             fi
             cleanup_menu_webhook || result=1
@@ -3119,9 +3148,9 @@ jobs:
               test "$(http_status "$staff_route")" = 404
               test "$(curl --noproxy '*' --silent --max-time 5 --proto '=https' -X POST --output /dev/null --write-out '%{http_code}' "$origin$staff_route")" = 404
             done
-            if [[ "$RUN_LAB_ARQ_ACCEPTANCE" == true ]]; then
+            if [[ "$USE_PRIVATE_ARQ_MENU" == true ]]; then
               install_chat_menu
-              echo '::notice::Lab Mini App button verified. The private staging chat is ready for 25 minutes.'
+              echo '::notice::Mini App button verified. The private staging chat is ready for 25 minutes.'
               printf '### Native onboarding ready\n\nIn the verified private chat with `@kosmed_staging_bot`, tap **Mini App [%s.%s]** beside the message field. The temporary chat-only button opens the exact staging Appointments screen inside Telegram; no setup message is sent. Submit the synthetic contact SYNTHETIC staging with phone +998000000000, tomorrow’s date and the default 09:30 time. Return to Cabinet after the request is linked. The temporary button is restored during cleanup. Window: 25 minutes.\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_STEP_SUMMARY"
             else
               printf '### Native onboarding ready\n\nOpen the approved staging bot Mini App in Telegram. In Appointments submit the synthetic contact SYNTHETIC staging with phone +998000000000, tomorrow’s date and the default 09:30 time. Return to Cabinet after the request is linked. Window: 25 minutes.\n' >> "$GITHUB_STEP_SUMMARY"
@@ -3655,7 +3684,7 @@ jobs:
           fi
 
       - name: Retry temporary Telegram menu restoration
-        if: always() && inputs.native-lab-arq && !inputs.native-queue-clear
+        if: always() && env.USE_PRIVATE_ARQ_MENU == 'true' && !inputs.native-queue-clear
         shell: bash
         env:
           STAGING_TELEGRAM_CHAT_ID: ${{ secrets.STAGING_TELEGRAM_CHAT_ID }}
@@ -3698,6 +3727,7 @@ jobs:
         shell: bash
         env:
           ARQ_STAGING_BOT_TOKEN: ${{ secrets.STAGING_TELEGRAM_BOT_TOKEN }}
+          REGISTRAR_CHAT: ${{ inputs.native-registrar-arq && secrets.STAGING_TELEGRAM_CHAT_ID || '' }}
         run: |
           set -euo pipefail
           umask 077
@@ -3707,9 +3737,36 @@ jobs:
           token=$ARQ_STAGING_BOT_TOKEN
           unset ARQ_STAGING_BOT_TOKEN
 
+          if [[ "$RUN_REGISTRAR_ARQ" == true ]]; then
+            test ! -e "$d/menu-install-armed"
+            test -s "$d/recheck-bot.py"
+            test "$GITHUB_RUN_ATTEMPT" = 1
+            git -C "$d/source" fetch -q --no-tags --depth=1 https://github.com/drsapaev/final.git \
+              refs/heads/main:refs/remotes/origin/main \
+              refs/heads/codex/registrar-candidate-6032573:refs/remotes/origin/registrar
+            test "$(git -C "$d/source" rev-parse refs/remotes/origin/main)" = "$WORKFLOW_SHA"
+            test "$(git -C "$d/source" rev-parse refs/remotes/origin/registrar)" = "$REVIEWED_SHA"
+            printf '%s\n' "$REGISTRAR_CHAT" | "$d/compose" exec -T backend \
+              python -c "$(cat "$d/recheck-bot.py")" >/dev/null 2>&1
+            # The signed user and canonical token must still match the approved destination.
+            printf '%s\n' "$REGISTRAR_CHAT" | "$d/compose" exec -T backend python -c '
+          import os, sys
+          from app.db.session import SessionLocal
+          from app.models.telegram_config import TelegramUser
+          from app.services.telegram_token_store import resolve_patient_bot_token
+          with SessionLocal() as db:
+              user = db.query(TelegramUser).one()
+              if (user.chat_id != int(sys.stdin.readline()) or not user.active or user.blocked
+                      or not user.patient_id or not os.environ.get("TELEGRAM_BOT_TOKEN")
+                      or resolve_patient_bot_token(db) != os.environ["TELEGRAM_BOT_TOKEN"]):
+                  raise SystemExit(1)
+          ' >/dev/null 2>&1
+            unset REGISTRAR_CHAT
+          fi
+
           # The preceding step verified the public connector shut down. Stop
           # the local ingress too before granting the isolated worker egress.
-          if [[ "$RUN_LAB_ARQ_ACCEPTANCE" == true ]]; then
+          if [[ "$USE_PRIVATE_ARQ_MENU" == true ]]; then
             "$d/compose" stop gateway telegram-relay >/dev/null
           else
             "$d/compose" stop gateway >/dev/null
@@ -3803,24 +3860,25 @@ jobs:
           worker, relay = s["worker"], s["telegram-relay"]
           assert not any(n.get("external") for n in c["networks"].values())
           assert all(c["networks"][n]["internal"] is True for n in ("default", "reminder"))
-          if sys.argv[1] == "true":
+          if sys.argv[2] == "true":
               assert c["networks"]["lab-egress"]["internal"] is True
+          if sys.argv[1] == "true":
               env = worker["environment"]
               assert env["DATABASE_URL"] == "postgresql+psycopg://lab_seed_runtime@postgres:5432/miniapp_synthetic"
               assert env["PGTZ"] == "UTC" and "PGPASSWORD" not in env
           assert set(worker["networks"]) == {"default", "reminder"}
           expected_relay_networks = {"reminder", "ingress"}
-          if sys.argv[1] == "true":
+          if sys.argv[2] == "true":
               expected_relay_networks.add("lab-egress")
           assert set(relay["networks"]) == expected_relay_networks
-          if sys.argv[1] == "true":
+          if sys.argv[2] == "true":
               assert relay["networks"]["lab-egress"].get("aliases") == ["api.telegram.org"]
           assert all(not s[n].get("ports") and not s[n].get("privileged") for n in ("worker", "telegram-relay"))
           assert not worker.get("build") and not worker.get("volumes") and worker["dns"] == ["127.0.0.1"]
           assert relay["volumes"][0]["read_only"] is True
           assert worker["environment"]["TELEGRAM_BOT_TOKEN"] == "arq-synthetic-marker"
           assert all("arq-synthetic-marker" not in json.dumps(v) for k, v in s.items() if k != "worker")
-          ' "$RUN_LAB_ARQ_ACCEPTANCE"
+          ' "$RUN_LAB_ARQ_ACCEPTANCE" "$USE_PRIVATE_ARQ_MENU"
 
           "$d/compose" "${arq_files[@]}" up -d --no-deps --no-build --pull never telegram-relay
           run_worker=("$d/compose" "${arq_files[@]}" run --rm --no-deps --pull never -T --entrypoint python worker)
