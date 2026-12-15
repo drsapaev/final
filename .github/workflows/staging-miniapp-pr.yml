@@ -1015,7 +1015,7 @@ jobs:
             fi
           elif [[ "$RUN_LAB_ARQ_ACCEPTANCE" == true ]]; then
             # One explicitly pinned integration commit; it must also be the live PR head.
-            pinned_app=a76ce870c00b4f53f3f2af0c7ec00e9f1b0bf040
+            pinned_app=f18538ea35d0f010d1238178237812b8af424d09
             review_base=e57a4f7912cf9419ba298531050601f99687bf65
             reviewed_main=e57a4f7912cf9419ba298531050601f99687bf65
             for revision in "$sha" "$WORKFLOW_SHA"; do
