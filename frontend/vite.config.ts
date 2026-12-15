@@ -109,7 +109,9 @@ function createPlugins(enableBundleVisualizer: boolean, enableNitro: boolean): P
   return plugins;
 }
 
-export default defineConfig(({ mode }) => ({
+export default defineConfig(({ command, mode }) => ({
+  // Keep development diagnostics, but strip console calls and debugger in builds.
+  esbuild: command === 'build' ? { drop: ['console', 'debugger'] } : {},
   plugins: createPlugins(
     mode === "analyze" ||
       process.env.ANALYZE_BUNDLE === "true" ||
@@ -150,14 +152,7 @@ export default defineConfig(({ mode }) => ({
   build: {
     // Увеличиваем лимит для больших файлов (vendor чанк может быть большим)
     chunkSizeWarningLimit: 1500,
-    // Минификация
-    minify: 'terser',
-    terserOptions: {
-      compress: {
-        drop_console: true,
-        drop_debugger: true
-      }
-    },
+    minify: 'esbuild',
     // audit/phase-final, BS-63: manualChunks splits vendor bundle.
     // Previously all vendor code landed in one chunk via Vite's default
     // heuristic. recharts (300KB+) was eagerly imported in CashierPanel;
