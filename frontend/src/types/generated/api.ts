@@ -1463,6 +1463,40 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/public-booking-requests/notification-outbox/dead-letters": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List dead-lettered public-booking notifications for Admin replay */
+        get: operations["admin_list_public_booking_notification_dead_letters"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/public-booking-requests/notification-outbox/dead-letters/{outbox_id}/replay": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reset a dead-lettered public-booking notification for the next sweep */
+        post: operations["admin_replay_public_booking_notification_dead_letter"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/departments": {
         parameters: {
             query?: never;
@@ -17123,7 +17157,7 @@ export type paths = {
         };
         /**
          * Get Email Sms Statistics
-         * @description Получить статистику Email/SMS отправки
+         * @description Получить статистику Email/SMS отправки (из БД, по дням и каналам)
          */
         get: operations["get_email_sms_statistics_api_v1_email_sms_statistics_get"];
         put?: never;
@@ -17163,7 +17197,7 @@ export type paths = {
         };
         /**
          * Get Available Templates
-         * @description Получить список доступных шаблонов
+         * @description Получить активные шаблоны из БД с проверкой рендеримости.
          */
         get: operations["get_available_templates_api_v1_email_sms_templates_get"];
         put?: never;
@@ -38369,6 +38403,31 @@ export type components = {
             /** Compatible Pairs */
             compatible_pairs: components["schemas"]["PublicBookingCompatiblePairOut"][];
         };
+        /** PublicBookingOutboxDeadLetterListOut */
+        PublicBookingOutboxDeadLetterListOut: {
+            /** Items */
+            items: components["schemas"]["PublicBookingOutboxDeadLetterOut"][];
+        };
+        /** PublicBookingOutboxDeadLetterOut */
+        PublicBookingOutboxDeadLetterOut: {
+            /** Id */
+            id: number;
+            /**
+             * Request Id
+             * Format: uuid
+             */
+            request_id: string;
+            /** Request Version */
+            request_version: number;
+            /** Event Type */
+            event_type: string;
+            /** Attempt Count */
+            attempt_count: number;
+            /** Last Error Code */
+            last_error_code?: string | null;
+            /** Dead Lettered At */
+            dead_lettered_at?: string | null;
+        };
         /** PublicBookingRequestAction */
         PublicBookingRequestAction: {
             /** Expected Version */
@@ -49783,6 +49842,104 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["PublicBookingRequestErrorOut"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    admin_list_public_booking_notification_dead_letters: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicBookingOutboxDeadLetterListOut"];
+                };
+            };
+            /** @description Authentication required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Admin role required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    admin_replay_public_booking_notification_dead_letter: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                outbox_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicBookingOutboxDeadLetterOut"];
+                };
+            };
+            /** @description Authentication required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Admin role required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No dead-lettered notification with this id. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
