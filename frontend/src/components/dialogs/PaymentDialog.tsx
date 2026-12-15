@@ -11,6 +11,7 @@ import { Input } from '../ui/macos';
 import { useTranslation } from '../../i18n/useTranslation';
 import type { Appointment } from '../../types/domain/clinic';
 import { getRegistrarPaymentSummary } from '../../api/registrarPayments';
+import { formatPreviewList } from '../../pages/registrar/registrarHelpers';
 import type { RegistrarPaymentInput, RegistrarPaymentSummary } from '../../api/registrarPayments';
 
 interface PaymentDialogProps {
@@ -129,6 +130,10 @@ const PaymentDialog = ({
 
   if (!appointment) return null;
 
+  const records = appointment.grouped_records ?? [];
+  const visits = summary?.visits.filter(visit => Number(visit.remaining_amount) > 0) ?? [];
+  const services = formatPreviewList(appointment.services);
+
   const actions = isPaid
     ? [
         {
@@ -215,12 +220,27 @@ const PaymentDialog = ({
             <p className="payment-patient-name">
               {String(appointment.patient_fio ?? '')}
             </p>
-            {!!appointment.services && (
+            {records.length > 0 ? (
+              <ul className="payment-patient-services">
+                {visits.map(visit => {
+                  const names = records.flatMap(record => {
+                    const row = record as { visit_id?: number | string; services?: unknown[] };
+                    return Number(row?.visit_id) === visit.visit_id && Array.isArray(row.services)
+                      ? row.services : [];
+                  });
+                  const label = formatPreviewList(names);
+                  return (
+                    <li key={visit.visit_id}>
+                      {t('emr_workspace.visit_number', { id: visit.visit_id })}
+                      {typeof label === 'string' && label && ` · ${label}`}
+                      {' · '}{t('admin2.bill_balance_due')} {money(visit.remaining_amount)} {t('admin2.bill_currency')}
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : typeof services === 'string' && services && (
               <p className="payment-patient-services">
-                Услуги:{' '}
-                {Array.isArray(appointment.services)
-                  ? (appointment.services as unknown[]).map((s) => String(s)).join(', ')
-                  : String(appointment.services ?? '')}
+                {t('nav.services')}: {services}
               </p>
             )}
           </div>

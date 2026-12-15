@@ -8,7 +8,9 @@ import { toast } from 'react-toastify';
 import type { AppointmentId } from '../../../types/domain/branded';
 
 vi.mock('../../../api/registrarPayments', () => ({ getRegistrarPaymentSummary: vi.fn() }));
-vi.mock('../../../i18n/useTranslation', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('../../../i18n/useTranslation', () => ({ useTranslation: () => ({
+  t: (key: string, args?: { id?: number }) => args?.id ? `${key} ${args.id}` : key,
+}) }));
 vi.mock('../../../hooks/usePaymentMethods', () => ({ usePaymentMethods: () => ({ paymentMethods: [{ value: 'cash', label: 'SYNTHETIC cash' }] }) }));
 vi.mock('../../../utils/logger', () => ({ default: { error: vi.fn() } }));
 vi.mock('react-toastify', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
@@ -63,6 +65,37 @@ describe('PaymentDialog', () => {
     expect(onPaymentSuccess).toHaveBeenCalledOnce();
     expect(onClose).not.toHaveBeenCalled();
     await act(async () => { finish(after); });
+  });
+
+  it('shows only outstanding summary visits and matches services by visit, never queue id or position', async () => {
+    vi.mocked(getRegistrarPaymentSummary).mockResolvedValue({
+      ...before, visits: [
+        { visit_id: 503, remaining_amount: '40000' },
+        { visit_id: 501, remaining_amount: 60000 },
+        { visit_id: 502, remaining_amount: '0.00' },
+      ],
+    });
+    const grouped_records = [
+      { visit_id: 501, services: [{ name: 'SYNTHETIC-A' }] },
+      { visit_id: 502, record_ref: { record_id: 503 }, services: ['SYNTHETIC-settled'] },
+      { visit_id: 503, services: [{ code: 'SYNTHETIC-C' }] },
+      { visit_id: 503, services: ['SYNTHETIC-D'] },
+    ];
+    render(<PaymentDialog isOpen onClose={vi.fn()} appointment={{ ...appointment, grouped_records }}
+      onPaymentSuccess={vi.fn()} />);
+    const rows = await screen.findAllByRole('listitem');
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toHaveTextContent(/503.*SYNTHETIC-C.*SYNTHETIC-D/);
+    expect(rows[1]).toHaveTextContent(/501.*SYNTHETIC-A/);
+    expect(screen.queryByText(/SYNTHETIC-settled|object Object/)).toBeNull();
+  });
+
+  it('formats service objects on a single booking without showing object placeholders', async () => {
+    render(<PaymentDialog isOpen onClose={vi.fn()}
+      appointment={{ ...appointment, services: [{ name: 'SYNTHETIC-A' }, { code: 'SYNTHETIC-B' }] }}
+      onPaymentSuccess={vi.fn()} />);
+    await screen.findByText(/SYNTHETIC-A, SYNTHETIC-B/);
+    expect(screen.queryByText(/object Object/)).toBeNull();
   });
 
   it('does not accept payment when loading the balance failed', async () => {
