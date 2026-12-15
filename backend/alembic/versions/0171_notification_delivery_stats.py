@@ -61,6 +61,12 @@ def upgrade() -> None:
         ["id"],
         unique=False,
     )
+    op.execute(
+        sa.text(
+            "ALTER TABLE public.notification_delivery_stats "
+            "ENABLE ROW LEVEL SECURITY"
+        )
+    )
 
 
 def downgrade() -> None:
