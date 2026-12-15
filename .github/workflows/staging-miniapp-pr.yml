@@ -1873,7 +1873,7 @@ jobs:
           "$d/compose" exec -T backend python -c "import urllib.request,json; assert json.load(urllib.request.urlopen('http://127.0.0.1:18000/', timeout=10))['version'] == '$sha'"
           "$d/compose" exec -T frontend grep -Fq "const BUILD_VERSION = '$sha';" /usr/share/nginx/html/sw.js
           "$d/compose" exec -T frontend find /usr/share/nginx/html/assets -type f > "$d/asset-list"
-          python3 - "$d" "$RUN_ARQ_ACCEPTANCE" "$RUN_MENU_ACCEPTANCE" <<'PY'
+          python3 - "$d" "$RUN_ARQ_ACCEPTANCE" "$RUN_MENU_ACCEPTANCE" "$RUN_LAB_ARQ_ACCEPTANCE" "$RUN_QUEUE_CLEAR" <<'PY'
           from pathlib import Path
           import re
           import sys
@@ -1937,6 +1937,30 @@ jobs:
               }
           }
           """
+          if sys.argv[4:] == ["true", "false"]:
+              # Lab only. Never use the default request format, even for failures.
+              # Keep just a fixed outcome in gateway shared memory until teardown.
+              lab_maps = r"""
+          map "$request_method:$request_uri" $lab_submit {
+              default 0;
+              "POST:/api/v1/telegram/mini-app/onboarding/requests" 1;
+          }
+          map "$status:$upstream_status:$upstream_http_x_csrf_status" $lab_result {
+              default other;
+              "403:403:rejected" csrf;
+              "401:401:" unauthorized;
+              "403:403:" forbidden;
+              "404:404:" backend_not_found;
+              "422:422:" validation;
+              "429:429:" rate_limited;
+              ~^499: disconnected;
+              ~^2[0-9][0-9]:2[0-9][0-9]: accepted;
+              ~^5[0-9][0-9]: server_error;
+          }
+          log_format lab_outcome '$lab_result';
+          """
+              conf = conf.replace("server {", lab_maps + "server {", 1).replace(
+                  "access_log off;", "access_log /dev/shm/lab-submit lab_outcome if=$lab_submit;")
           (d / "ingress.conf").write_text(conf.replace("ROUTES", "\n".join(routes)))
           PY
           "$d/compose" up -d --no-deps --no-build --pull never gateway
@@ -1968,6 +1992,20 @@ jobs:
           status="$(curl -sS --max-time 5 -H "Host: $host" -H 'Content-Type: application/json' --data '{}' -o "$d/csrf.json" -w '%{http_code}' "http://127.0.0.1:18086/api/v1/telegram/mini-app/auth/exchange")"
           test "$status" = 403
           python3 -c 'import json, sys; assert json.load(open(sys.argv[1]))["reason"] == "missing_cookie"' "$d/csrf.json"
+          if [[ "$RUN_LAB_ARQ_ACCEPTANCE" == true && "$RUN_QUEUE_CLEAR" == false ]]; then
+            # Before opening the tunnel, prove the exact route rejects an empty,
+            # cookie-less request and that the unrelated exchange above was ignored.
+            status="$(curl -sS --max-time 5 -H "Host: $host" -H 'Content-Type: application/json' --data '{}' -o /dev/null -w '%{http_code}' "http://127.0.0.1:18086/api/v1/telegram/mini-app/onboarding/requests")"
+            test "$status" = 403
+            "$d/compose" exec -T gateway sh -ec '
+              for attempt in 1 2 3 4 5; do
+                test -s /dev/shm/lab-submit && break
+                sleep 0.2
+              done
+              test "$(cat /dev/shm/lab-submit)" = csrf
+              : > /dev/shm/lab-submit
+            '
+          fi
           curl -fsS --max-time 5 -H "Host: $host" "http://127.0.0.1:18086/api/v1/auth/csrf-token" -o "$d/bootstrap.json"
           python3 -c 'import json, sys; assert json.load(open(sys.argv[1]))["csrf_token"]' "$d/bootstrap.json"
           if [[ "$RUN_MENU_ACCEPTANCE" == true ]]; then
@@ -3081,6 +3119,18 @@ jobs:
                   result=$?
                 fi
                 if [[ "$result" != 3 ]] || (( SECONDS >= deadline )); then
+                  if [[ "$RUN_LAB_ARQ_ACCEPTANCE" == true && "$check" == link ]]; then
+                    # A gateway response is diagnostic only. Never treat it as linkage.
+                    if ! outcome="$(timeout 10 "$d/compose" exec -T gateway tail -n 1 /dev/shm/lab-submit 2>/dev/null)"; then
+                      outcome=unavailable
+                    fi
+                    case "$outcome" in
+                      '') outcome=no_submit_seen ;;
+                      csrf|unauthorized|forbidden|backend_not_found|validation|rate_limited|disconnected|accepted|server_error|other) ;;
+                      *) outcome=unavailable ;;
+                    esac
+                    printf '::notice::Lab onboarding last POST outcome: %s.\n' "$outcome"
+                  fi
                   echo "::error::Native onboarding phase '$check' did not pass."
                   exit 1
                 fi
