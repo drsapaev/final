@@ -206,6 +206,39 @@ describe('TelegramMiniAppPatientShell SDK bootstrap', () => {
     delete window.Telegram;
   });
 
+  it.each([
+    { code: 'ru', labels: ['Имя', 'Телефон', 'Услуга или направление', 'Филиал', 'Дата', 'Время', 'Заметка для регистратуры'] },
+    { code: 'uz', labels: ['Ism', 'Telefon', 'Xizmat yoki yo\'nalish', 'Filial', 'Sana', 'Vaqt', 'Registratura uchun izoh'] },
+  ])('keeps visible labels associated with the onboarding fields in $code', async ({ code, labels }) => {
+    window.Telegram = {
+      WebApp: {
+        initData: 'synthetic-launch', initDataUnsafe: {},
+        openLink: vi.fn(), ready: vi.fn(), expand: vi.fn(), close: vi.fn(),
+      },
+    };
+    apiPost.mockResolvedValue({
+      data: {
+        scope: { type: 'onboarding' },
+        language: { code },
+        capabilities: { appointments: { onboarding_request_enabled: true } },
+      },
+    });
+    renderBookSurface('?section=appointments');
+    const name = await screen.findByLabelText(labels[0]);
+    fireEvent.change(name, { target: { value: 'SYNTHETIC' } });
+    expect(name).toHaveValue('SYNTHETIC');
+    const controls = document.querySelectorAll('#miniapp-onboarding-form input, #miniapp-onboarding-form textarea');
+    expect(controls).toHaveLength(labels.length);
+    for (const [index, text] of labels.entries()) {
+      const label = screen.getByText(text, { selector: 'label' }) as HTMLLabelElement;
+      expect(label).toBeVisible();
+      expect(label.control).toBe(controls[index]);
+      expect(label.control).toHaveAccessibleName(new RegExp(text));
+    }
+    expect(controls[1]).toBeRequired();
+    expect(controls[4]).toBeRequired();
+  });
+
   it('waits for delayed SDK initialization before manifest and booking requests, including StrictMode replay', async () => {
     renderBookSurface('?section=appointments', true);
     const script = document.querySelector(sdkSelector)!;
