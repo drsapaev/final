@@ -5328,6 +5328,129 @@
         }
       }
     },
+    "/api/v1/admin/public-booking-requests/notification-outbox/dead-letters": {
+      "get": {
+        "tags": [
+          "public-booking-requests"
+        ],
+        "summary": "List dead-lettered public-booking notifications for Admin replay",
+        "operationId": "admin_list_public_booking_notification_dead_letters",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicBookingOutboxDeadLetterListOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required."
+          },
+          "403": {
+            "description": "Admin role required."
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/public-booking-requests/notification-outbox/dead-letters/{outbox_id}/replay": {
+      "post": {
+        "tags": [
+          "public-booking-requests"
+        ],
+        "summary": "Reset a dead-lettered public-booking notification for the next sweep",
+        "operationId": "admin_replay_public_booking_notification_dead_letter",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "outbox_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Outbox Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicBookingOutboxDeadLetterOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required."
+          },
+          "403": {
+            "description": "Admin role required."
+          },
+          "404": {
+            "description": "No dead-lettered notification with this id."
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/departments": {
       "get": {
         "tags": [
@@ -53565,7 +53688,7 @@
           "email-sms-enhanced"
         ],
         "summary": "Get Email Sms Statistics",
-        "description": "Получить статистику Email/SMS отправки",
+        "description": "Получить статистику Email/SMS отправки (из БД, по дням и каналам)",
         "operationId": "get_email_sms_statistics_api_v1_email_sms_statistics_get",
         "responses": {
           "200": {
@@ -53623,7 +53746,7 @@
           "email-sms-enhanced"
         ],
         "summary": "Get Available Templates",
-        "description": "Получить список доступных шаблонов",
+        "description": "Получить активные шаблоны из БД с проверкой рендеримости.",
         "operationId": "get_available_templates_api_v1_email_sms_templates_get",
         "security": [
           {
@@ -119971,6 +120094,81 @@
         ],
         "title": "PublicBookingOptionsOut",
         "description": "Safe public projection of Admin-approved booking options."
+      },
+      "PublicBookingOutboxDeadLetterListOut": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/PublicBookingOutboxDeadLetterOut"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "PublicBookingOutboxDeadLetterListOut"
+      },
+      "PublicBookingOutboxDeadLetterOut": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "request_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Request Id"
+          },
+          "request_version": {
+            "type": "integer",
+            "title": "Request Version"
+          },
+          "event_type": {
+            "type": "string",
+            "title": "Event Type"
+          },
+          "attempt_count": {
+            "type": "integer",
+            "title": "Attempt Count"
+          },
+          "last_error_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Error Code"
+          },
+          "dead_lettered_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dead Lettered At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "request_id",
+          "request_version",
+          "event_type",
+          "attempt_count"
+        ],
+        "title": "PublicBookingOutboxDeadLetterOut"
       },
       "PublicBookingRequestAction": {
         "properties": {

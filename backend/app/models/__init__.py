@@ -169,6 +169,7 @@ from .medical_specialty import MedicalSpecialty  # noqa: F401
 from .message import Message
 from .notification import (
     NotificationDelivery,
+    NotificationDeliveryStat,  # noqa: F401  # manual-review: model registry re-export
     NotificationEvent,
     NotificationHistory,
     NotificationTemplate,
