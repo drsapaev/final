@@ -182,24 +182,25 @@ recorded `base.sha` can lag the live ref.
 
 The trusted workflow stores the exact app head in `pinned_app` and the shared
 review base in `review_base`. For the current candidate head,
-`pinned_app` is `f05d7866f482496a1619b99b3b132bf0671d66f7` and `review_base` is
-`91d4f224eaf463ebcd5648b6e78d81bc25a0f120`. Update pinned_app after an exact-head review. For a new candidate, verify
+`pinned_app` is `f18538ea35d0f010d1238178237812b8af424d09` and `review_base` is
+`e57a4f7912cf9419ba298531050601f99687bf65`. Update pinned_app after an exact-head review. For a new candidate, verify
 that review_base is still the intended shared ancestor and change it only when
 the selected review baseline changes. The workflow
 rechecks the open PR, branch tip, full SHA, live main SHA, and ancestry from
 the review base before it builds the candidate.
 
-At this exact app head, PR Review Quality Gate (run `49203288742`), Security
-scan (run `49203288781`), and Unified CI (run `49203288680`) passed. Unified CI
-skipped staging readiness, production readiness, load, integration, and Docker
-jobs. Those checks and the exact-SHA Cloud checklist remain required for full
-acceptance; this Telegram run only supplements them.
+At this exact app head, PR Review Quality Gate (run `49620142147`), Security
+scan (run `49620141963`), and Unified CI (run `49620141833`) passed. The
+extended run `49620302096` passed Docker, integration, and load checks.
+Staging and production readiness reports were skipped. The Telegram run
+supplements the exact-SHA Cloud checklist and does not authorize deployment.
 
 The candidate and the reviewed workflow baseline must both descend from
 `review_base`. The native dispatcher, ARQ helper and five role provisioning
 inputs must match that shared base. The separate `reviewed_main` pin
-`ee0c721b969b0ce187775e2b434f7c85ef120ef2` includes #4441 on
-the workflow side only. The pinned app does not include its field labels.
+`e57a4f7912cf9419ba298531050601f99687bf65` matches the shared base through #4442.
+The pinned app includes the appointment labels from #4441 and Alembic merge
+revision `0172_merge_main_lab_heads`.
 Current `main` must descend from `reviewed_main` and may differ from it only in
 `.github/workflows/staging-miniapp-pr.yml`,
 `.github/workflows/staging-miniapp-queue-clear.yml`,
