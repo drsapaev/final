@@ -133,6 +133,8 @@ export interface EnhancedAppointmentsTableProps {
   preferCanonicalQueueNumber?: boolean;
   /** Compact, daily-action layout used only by the registrar's main worklist. */
   compactRegistrarWorklist?: boolean;
+  /** Retained registrar rows may be previewed while fresh data is unavailable. */
+  viewOnly?: boolean;
   /** Caller-controlled CSV contract, using table-filtered rows across pages. */
   filteredExport?: {
     label: string;

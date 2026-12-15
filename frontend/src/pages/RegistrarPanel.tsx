@@ -359,7 +359,7 @@ const RegistrarPanel = () => {
             today={todayStr}
             selectedDate={selectedDate}
             loadedDate={loadedDate}
-            stale={worklistStale}
+            stale={offline || worklistStale}
             hasUrlFilters={Boolean(searchQuery || statusFilter)}
             showCalendar={welcomeCalendarOpen}
             loadAppointments={loadAppointments}

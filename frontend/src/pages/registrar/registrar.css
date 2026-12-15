@@ -985,7 +985,20 @@
   cursor: pointer;
 }
 
-/* The app header already provides a persistent create action for registrars. */
-body:has(.app-header[data-role="registrar"]) .registrar-page-root .registrar-local-create {
-  display: none;
+/* The macOS button sets display inline. Keep one reachable create action,
+   preferring the panel when the header navigation can scroll off screen. */
+body:has(.registrar-page-root .registrar-welcome-actions) .registrar-header-create {
+  display: none !important;
+}
+
+@media (max-width: 900px) {
+  body:has(.registrar-page-root .registrar-local-create) .registrar-header-create {
+    display: none !important;
+  }
+}
+
+@media (width > 900px) {
+  body:has(.registrar-header-create) .registrar-page-root .registrar-local-create {
+    display: none !important;
+  }
 }

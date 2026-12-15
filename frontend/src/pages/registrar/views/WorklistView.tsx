@@ -120,16 +120,19 @@ const WorklistView = ({
   counter,
   tI18n,
 }: WorklistViewProps) => {
+  // A retained sample belongs to its last verified clinic day.
+  const displayedDate = loadedDate || selectedDate || (showCalendar ? historyDate : today);
+  const viewOnly = Boolean(stale || appointmentsLoading || displayedDate !== selectedDate);
   const [transferRow, setTransferRow] = useState<Record<string, unknown> | null>(null);
   useEffect(() => { setTransferRow(null); }, [activeDoctorId, activeTab, selectedDate, stale]);
   const handleTableAction = useCallback((action: string, row: Record<string, unknown>, event?: unknown) => {
-    if ((stale || appointmentsLoading) && action !== 'view') return;
+    if (viewOnly && action !== 'view') return;
     if (action === 'transfer_queue') {
       setTransferRow(row);
       return;
     }
     return onActionClick(action, row, event);
-  }, [onActionClick, stale, appointmentsLoading]);
+  }, [onActionClick, viewOnly]);
   // RQ-21.b degraded fallback (out-of-panel consumers / tests): without the
   // panel descriptor the unit STILL follows the row kind (patients on the
   // aggregated all-departments view, records on a specific tab) and the
@@ -142,9 +145,6 @@ const WorklistView = ({
     narrowed: false,
     loadedPage: paginationInfo.hasMore,
   };
-  // A stale sample remains tied to its last verified clinic day. Showing the
-  // newly selected day here would label yesterday's retained rows as today.
-  const displayedDate = loadedDate || selectedDate || (showCalendar ? historyDate : today);
   const isDisplayedToday = displayedDate === today;
   const dateLocale = language?.startsWith('ru') ? 'ru-RU' : language?.startsWith('en') ? 'en-US' : 'uz-UZ';
   const worklistRef = useRef<HTMLDivElement>(null);
@@ -323,9 +323,10 @@ const WorklistView = ({
       services={services}
       preferCanonicalQueueNumber
       compactRegistrarWorklist={!classic}
+      viewOnly={viewOnly}
       filteredExport={{
         label: tI18n('registrarPanel.rp_welcome_csv'),
-        disabled: Boolean(stale || appointmentsLoading || displayedDate !== selectedDate),
+        disabled: viewOnly,
         onExport: rows => downloadCSV(generateCSV(rows, { includeQueueNumber: true }), `appointments_${displayedDate}.csv`),
       }}
       showCheckboxes={false} // UX Audit R-4.7: bulk-action UI удалён (QW-01 fix),

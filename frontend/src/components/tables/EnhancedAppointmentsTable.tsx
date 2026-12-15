@@ -55,6 +55,7 @@ const EnhancedAppointmentsTable = ({
   showCheckboxes = true,
   preferCanonicalQueueNumber = false,
   compactRegistrarWorklist = false,
+  viewOnly = false,
   filteredExport,
   view = 'registrar'
 }: EnhancedAppointmentsTableProps): React.JSX.Element | null => {
@@ -125,6 +126,7 @@ const EnhancedAppointmentsTable = ({
     t,
     isDoctorView,
     compactRegistrarWorklist,
+    viewOnly,
     showCheckboxes,
     selectedRows,
     paginatedData,
@@ -149,10 +151,10 @@ const EnhancedAppointmentsTable = ({
         border: outerBorder ? '1px solid var(--mac-border)' : 'none',
         borderRadius: outerBorder ? 'var(--mac-radius-lg)' : '0'
       }}>
-      
+
       <div className="eat-toolbar">
         <div className="eat-toolbar-inner">
-          
+
           {!compactRegistrarWorklist && <>
           <div className="eat-search-input-wrap">
             <Input
@@ -165,7 +167,7 @@ const EnhancedAppointmentsTable = ({
 
           </div>
 
-          
+
           <Select
             value={filterConfig.status}
             onChange={(e: SelectChangeEvent) => setFilterConfig((prev) => ({ ...prev, status: e.target.value }))}
@@ -184,7 +186,7 @@ const EnhancedAppointmentsTable = ({
           </>}
 
 
-          
+
           <Button
             variant="outline"
             onClick={handleExport}
@@ -195,7 +197,7 @@ const EnhancedAppointmentsTable = ({
             {filteredExport?.label ?? t('misc.eat_export')}
           </Button>
 
-          
+
           {showCheckboxes && selectedRows.size > 0 &&
           <Badge variant="info">
               {t('misc.eat_selected')}: {selectedRows.size}
@@ -204,7 +206,7 @@ const EnhancedAppointmentsTable = ({
         </div>
       </div>
 
-      
+
       {loading ? loaderNode : null}
       <div className="eat-table-scroll" aria-busy={loading} aria-live="polite">
         <div className="admin-table-wrapper">
@@ -245,7 +247,7 @@ const EnhancedAppointmentsTable = ({
         </div>
       </div>
 
-      
+
       {totalPages > 1 &&
       <div className="eat-pagination">
           <div className="eat-pagination-info">

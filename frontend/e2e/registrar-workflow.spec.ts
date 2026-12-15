@@ -168,14 +168,18 @@ test.describe('Registrar full workflow', () => {
     await expect(page.locator('[aria-label="Панель регистратора"]')).toBeVisible();
   });
 
-  test('new appointment button is visible', async ({ page }) => {
-    await page.goto('/registrar');
-
-    // Look for "Новая запись" button
-    const newButton = page.getByRole('button', { name: 'Новая запись', exact: true });
-    await expect(newButton).toHaveCount(1);
-    await expect(newButton).toBeVisible();
-  });
+  for (const width of [1280, 768, 375]) {
+    test(`one new appointment button is visible at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 850 });
+      await page.goto('/registrar');
+      await expect(page.locator('.registrar-workflow-header')).toBeVisible();
+      const create = page.getByRole('button', { name: /нов(ая|ую) запись/i });
+      await expect(create).toHaveCount(1);
+      await expect(create).toBeInViewport();
+      await create.click();
+      await expect(page.locator('.patient-step-v2').first()).toBeVisible();
+    });
+  }
 
   test('registrar table renders without errors', async ({ page }) => {
     await page.goto('/registrar');

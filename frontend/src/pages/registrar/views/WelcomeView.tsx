@@ -148,6 +148,7 @@ const WelcomeView = React.memo(({
   const canSummarize = dateMatches && dataSource === 'api' && !stale && !sessionExpired;
   const loadError = !appointmentsLoading && (dataSource === 'error' || (!dateMatches && stale));
   const loading = !sessionExpired && !loadError && (!dateMatches || appointmentsLoading || dataSource === 'loading');
+  const viewOnly = !canSummarize || loading;
   // Kept data is shown only under its own date, and cannot be exported until refreshed.
   const showRows = dateMatches && !sessionExpired && filteredAppointments.length > 0;
   const empty = canSummarize && !loading && !showRows;
@@ -325,17 +326,19 @@ const WelcomeView = React.memo(({
               outerBorder
               services={services}
               preferCanonicalQueueNumber
+              viewOnly={viewOnly}
               showCheckboxes={false}
               onRowClick={openRecordPreview}
               filteredExport={{
                 label: t('rp_welcome_csv'),
-                disabled: !canSummarize || loading,
+                disabled: viewOnly,
                 onExport: rows => {
                   const csv = generateCSV(rows, { includeQueueNumber: true });
                   downloadCSV(csv, `appointments_${selectedDate}.csv`);
                 },
               }}
               onActionClick={(action, row, event) => {
+                if (viewOnly && action !== 'view') return;
                 switch (action) {
                   case 'view':
                     logger.info('[Welcome] Row action: view', { recordId: row.id });

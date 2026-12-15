@@ -53,6 +53,9 @@ vi.mock('@/components/tables/EnhancedAppointmentsTable', () => ({
       {data?.map((row, index) => (
         <div key={String(row.id ?? index)}>
           <button type="button" onClick={() => onRowClick?.(row)}>Open {index}</button>
+          {['view', 'edit', 'payment', 'call', 'more', 'print'].map(action =>
+            <button key={action} onClick={() => onActionClick?.(action, row)}>test-{action}</button>
+          )}
           <button type="button" onClick={() => onActionClick?.('in_cabinet', row)}>test-in-cabinet</button>
           <button type="button" onClick={() => onActionClick?.('complete', row)}>test-complete</button>
         </div>
@@ -437,6 +440,29 @@ describe('REG-FE-006 — Welcome clinical actions share the confirm-gated router
 });
 
 describe('Welcome workflow', () => {
+  it.each([{ stale: true }, { appointmentsLoading: true }])(
+    'only previews retained rows until a successful refresh (%o)',
+    blocked => {
+      const row = { id: 'SYNTHETIC-1' };
+      const props = makeProps({ appointments: [row], filteredAppointments: [row] });
+      const view = render(<WelcomeView {...props} {...blocked} />);
+      const click = (action: string) => fireEvent.click(screen.getByText(`test-${action}`));
+      for (const action of ['view', 'edit', 'payment', 'call', 'more', 'print', 'in-cabinet', 'complete']) {
+        click(action);
+      }
+      expect(props.openRecordPreview).toHaveBeenCalledWith(row);
+      for (const handler of [props.openRecordEditor, props.setPaymentDialog, props.handleStartVisit,
+        props.setContextMenu, props.setPrintDialog, props.handleTableAction]) {
+        expect(handler).not.toHaveBeenCalled();
+      }
+      view.rerender(<WelcomeView {...props} />);
+      click('edit');
+      click('payment');
+      expect(props.openRecordEditor).toHaveBeenCalledWith(row);
+      expect(props.setPaymentDialog).toHaveBeenCalledWith(expect.objectContaining({ open: true, row }));
+    },
+  );
+
   it('exposes the three start-of-shift actions first and uses the existing routes', () => {
     const props = makeProps();
     render(<WelcomeView {...props} />);

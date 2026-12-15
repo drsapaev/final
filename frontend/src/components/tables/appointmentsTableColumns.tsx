@@ -851,6 +851,7 @@ export interface AppointmentsTableColumnsDeps {
   t: AppointmentsTranslationFn;
   isDoctorView: boolean;
   compactRegistrarWorklist?: boolean;
+  viewOnly?: boolean;
   showCheckboxes: boolean;
   selectedRows: Set<unknown>;
   paginatedData: AppointmentRow[];
@@ -870,6 +871,7 @@ export const buildAppointmentsTableColumns = ({
   t,
   isDoctorView,
   compactRegistrarWorklist = false,
+  viewOnly = false,
   showCheckboxes,
   selectedRows,
   paginatedData,
@@ -1451,6 +1453,17 @@ export const buildAppointmentsTableColumns = ({
     sortable: false,
     title: <div className="eat-th-content eat-cell--center" style={{ minWidth: isDoctorView ? '15%' : '200px' }}>{t('misc.eat_actions')}</div>,
     render: (_value: unknown, row: AppointmentRow) => {
+      if (viewOnly) {
+        return (
+          <button type="button" className="action-button" aria-label={t('misc.eat_view')}
+            onClick={event => {
+              event.stopPropagation();
+              onActionClick?.('view', row, event);
+            }}>
+            <Eye size={14} aria-hidden="true" />
+          </button>
+        );
+      }
       const rowRecord = row as Record<string, unknown>;
       const backendCanPay = getBackendActionAvailability(rowRecord, 'payment', 'can_mark_paid');
       const backendCanCall = getBackendActionAvailability(rowRecord, 'call', 'can_start_visit');

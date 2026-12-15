@@ -490,6 +490,23 @@ describe('registrar daily worklist layout', () => {
     expect(onActionClick).toHaveBeenCalledWith('add_today', row, expect.anything());
   });
 
+  it.each([true, false])('offers only preview for retained rows (compact=%s)', compactRegistrarWorklist => {
+    const { result } = renderHook(() => useAppointmentsTableRenderers({
+      t, services: {}, data: [], preferCanonicalQueueNumber: true,
+    }));
+    const onActionClick = vi.fn();
+    const columns = buildAppointmentsTableColumns({
+      t, isDoctorView: false, compactRegistrarWorklist, viewOnly: true, showCheckboxes: false,
+      selectedRows: new Set(), paginatedData: [], handleRowSelect: vi.fn(), handleSelectAll: vi.fn(),
+      onActionClick, ...result.current, formatPhoneNumber: phone => phone, getDisplayAmount: () => 0,
+    });
+    const row = { id: 7, remaining_amount: 50000, available_actions: ['payment', 'transfer_queue'] } as AppointmentRow;
+    render(<div>{columns.find(column => column.key === 'actions')?.render?.(null, row, 0)}</div>);
+    expect(screen.getAllByRole('button')).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: 'misc.eat_view' }));
+    expect(onActionClick).toHaveBeenCalledWith('view', row, expect.anything());
+  });
+
   it('offers transfer only for a backend-approved doctor ticket in the registrar worklist', () => {
     const { result } = renderHook(() => useAppointmentsTableRenderers({
       t,

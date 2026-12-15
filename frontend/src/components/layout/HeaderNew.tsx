@@ -421,6 +421,7 @@ export default function HeaderNew() {
         variant="primary"
         size="small"
         title={t('legacy.hn_new_appointment_title')}
+        className="registrar-header-create"
         aria-label={t('legacy.hn_new_appointment_title')}
         onClick={() => {
           // HDR-FX-1 (P2-4): uniform behavior on every registrar surface —
