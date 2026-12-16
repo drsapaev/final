@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
-from app.api.deps import get_current_user
+from app.api.deps import get_current_user, oauth2_scheme
 from app.core.rate_limiter import limiter
 from app.crud.authentication import (
     user_activity,
@@ -632,7 +632,9 @@ async def get_user_activity(
 
 @router.get("/status", response_model=AuthStatusResponse)
 async def get_auth_status(
-    db: Session = Depends(get_db), current_user: User = Depends(get_current_user)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    access_token: str = Depends(oauth2_scheme),
 ):
     """Получить статус аутентификации"""
     try:
@@ -647,6 +649,13 @@ async def get_auth_status(
                 two_factor_required=False,
                 two_factor_verified=False,
             )
+
+        # AUTH-BE-004: the second-factor state belongs to the presented
+        # session, not to the account profile. The profile flag only says
+        # whether 2FA is currently required; the signed claim (set at login,
+        # post-2FA exchange or verify-setup) says whether this session proved it.
+        token_claims = service.verify_token(access_token, "access") or {}
+        session_two_factor_verified = token_claims.get("two_factor_verified") is True
 
         # Получаем текущую сессию (упрощенно)
         sessions = user_session.get_active_sessions(db, current_user.id)
@@ -678,8 +687,7 @@ async def get_auth_status(
                 else None
             ),
             two_factor_required=profile.get("two_factor_enabled", False),
-            # 2FA-статус сессии не сохраняется отдельно; используем флаг профиля.
-            two_factor_verified=profile.get("two_factor_enabled", False),
+            two_factor_verified=session_two_factor_verified,
         )
 
     except Exception as e:

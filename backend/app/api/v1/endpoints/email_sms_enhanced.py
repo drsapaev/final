@@ -10,8 +10,9 @@ app.schemas.notifications. Endpoints that previously took individual
 query params now take a single Pydantic body model.
 """
 
+import logging
 from collections.abc import Callable
-from datetime import datetime
+from datetime import UTC, datetime
 from html import escape as html_escape
 from typing import Any
 
@@ -33,6 +34,7 @@ from app.core.roles import is_doctor_role_spelling, normalize_role_value
 from app.crud import appointment as crud_appointment
 from app.crud import patient as crud_patient
 from app.models.clinic import Doctor
+from app.models.notification import NotificationTemplate
 from app.models.payment import Payment
 from app.models.user import User
 from app.models.visit import Visit
@@ -48,8 +50,15 @@ from app.schemas.notifications import (
 )
 from app.services.email_sms_enhanced import get_email_sms_enhanced_service
 from app.services.lab_notification_scope import resolve_lab_notification
+from app.services.notification_delivery_stats import (
+    record_delivery_counts,
+    reset_delivery_stats,
+    statistics_payload,
+)
+from app.services.notification_template_catalog import template_catalog_entry
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 
 class NotificationDeliveryError(BaseModel):
@@ -155,7 +164,8 @@ def _delivery_response(result: dict[str, Any], delivered: str) -> dict[str, Any]
     )
     failure_message = (
         "Уведомление доставлено не по всем выбранным каналам"
-        if any_delivered else "Не удалось отправить уведомление"
+        if any_delivered
+        else "Не удалось отправить уведомление"
     )
     return {
         "success": success,
@@ -164,9 +174,41 @@ def _delivery_response(result: dict[str, Any], delivered: str) -> dict[str, Any]
     }
 
 
-def _bulk_delivery_response(
-    result: dict[str, Any], channel: str
-) -> dict[str, Any]:
+def _persist_delivery_stats(db: Session, counts: dict[str, tuple[int, int]]) -> None:
+    """Persist counters best-effort; a stats write never changes send truth."""
+    try:
+        record_delivery_counts(db, counts)
+    except Exception as exc:
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        logger.warning(
+            "Failed to persist Email/SMS delivery stats error_type=%s",
+            type(exc).__name__,
+        )
+
+
+def _record_channel_results(db: Session, result: dict[str, Any]) -> None:
+    counts: dict[str, tuple[int, int]] = {}
+    channels = result.get("channels")
+    if not isinstance(channels, dict):
+        return
+    for channel, detail in channels.items():
+        if channel not in ("email", "sms") or not isinstance(detail, dict):
+            continue
+        if detail.get("attempted", True) is False:
+            continue
+        sent, failed = counts.get(channel, (0, 0))
+        if detail.get("success") is True:
+            sent += 1
+        else:
+            failed += 1
+        counts[channel] = (sent, failed)
+    _persist_delivery_stats(db, counts)
+
+
+def _bulk_delivery_response(result: dict[str, Any], channel: str) -> dict[str, Any]:
     """Report the already-completed batch truthfully, not as "launched"."""
     sent = int(result.get("sent", 0) or 0)
     failed = int(result.get("failed", 0) or 0)
@@ -174,8 +216,7 @@ def _bulk_delivery_response(
     success = sent > 0 and failed == 0
     if success:
         message = (
-            f"Массовая рассылка {channel} "
-            f"завершена: отправлено {sent} из {total}"
+            f"Массовая рассылка {channel} " f"завершена: отправлено {sent} из {total}"
         )
     elif sent:
         message = (
@@ -185,8 +226,7 @@ def _bulk_delivery_response(
         )
     else:
         message = (
-            f"Массовая рассылка {channel} "
-            f"не выполнена: отправлено 0 из {total}"
+            f"Массовая рассылка {channel} " f"не выполнена: отправлено 0 из {total}"
         )
     return {"success": success, "message": message, "details": result}
 
@@ -211,9 +251,12 @@ def _delivery_guard(
     def allow(channel: str) -> bool:
         try:
             db.expire_all()
-            actor = db.query(User).filter(User.id == actor_id).populate_existing().first()
+            actor = (
+                db.query(User).filter(User.id == actor_id).populate_existing().first()
+            )
             if (
-                not actor or not actor.is_active
+                not actor
+                or not actor.is_active
                 or normalize_role_value(actor.role) != role
                 or bool(actor.is_superuser) != superuser
             ):
@@ -238,16 +281,21 @@ def _delivery_guard(
 
 def _appointment_notification_data(db: Session, appointment: Any) -> dict[str, Any]:
     if (appointment.status or '').lower() not in {
-        'scheduled', 'pending', 'paid', 'confirmed'
+        'scheduled',
+        'pending',
+        'paid',
+        'confirmed',
     }:
         raise HTTPException(status_code=409, detail="Запись не ожидает напоминания")
     doctor = (
         db.query(Doctor).filter(Doctor.id == appointment.doctor_id).first()
-        if appointment.doctor_id else None
+        if appointment.doctor_id
+        else None
     )
     return {
         'id': appointment.id,
-        'doctor_name': (doctor.user.full_name if doctor and doctor.user else None) or 'Врач',
+        'doctor_name': (doctor.user.full_name if doctor and doctor.user else None)
+        or 'Врач',
         'specialty': (doctor.specialty if doctor else None) or 'Специалист',
         'date': appointment.appointment_date.strftime('%d.%m.%Y'),
         'time': appointment.appointment_time or '',
@@ -259,7 +307,9 @@ def _lab_notification_data(result: Any, order: Any) -> dict[str, Any]:
     return {
         'id': result.id,
         'test_type': result.test_name,
-        'collection_date': order.created_at.strftime('%d.%m.%Y') if order.created_at else '',
+        'collection_date': (
+            order.created_at.strftime('%d.%m.%Y') if order.created_at else ''
+        ),
         'has_abnormalities': bool(result.abnormal),
     }
 
@@ -270,18 +320,33 @@ def _payment_notification_data(payment: Payment) -> dict[str, Any]:
         'amount': payment.amount,
         'currency': payment.currency,
         'payment_method': payment.method,
-        'payment_date': payment.paid_at.strftime('%d.%m.%Y %H:%M') if payment.paid_at else '',
+        'payment_date': (
+            payment.paid_at.strftime('%d.%m.%Y %H:%M') if payment.paid_at else ''
+        ),
         'transaction_id': payment.receipt_no or '',
     }
 
 
 @router.post(
-    "/send-appointment-reminder-enhanced", response_model=dict[str, Any],
+    "/send-appointment-reminder-enhanced",
+    response_model=dict[str, Any],
     responses={
-        403: {"model": NotificationDeliveryError, "description": "Visit is not assigned to the doctor"},
-        404: {"model": NotificationDeliveryError, "description": "Appointment or patient not found"},
-        409: {"model": NotificationDeliveryError, "description": "Appointment is not eligible for a reminder"},
-        500: {"model": NotificationDeliveryError, "description": "Notification processing failed"},
+        403: {
+            "model": NotificationDeliveryError,
+            "description": "Visit is not assigned to the doctor",
+        },
+        404: {
+            "model": NotificationDeliveryError,
+            "description": "Appointment or patient not found",
+        },
+        409: {
+            "model": NotificationDeliveryError,
+            "description": "Appointment is not eligible for a reminder",
+        },
+        500: {
+            "model": NotificationDeliveryError,
+            "description": "Notification processing failed",
+        },
     },
 )
 async def send_appointment_reminder_enhanced(
@@ -309,9 +374,7 @@ async def send_appointment_reminder_enhanced(
             )
 
         # Получаем данные пациента
-        _ensure_doctor_can_send_appointment_reminder(
-            db, appointment, current_user
-        )
+        _ensure_doctor_can_send_appointment_reminder(db, appointment, current_user)
         patient = crud_patient.get(db, id=appointment.patient_id)
         if not patient:
             raise HTTPException(
@@ -329,9 +392,14 @@ async def send_appointment_reminder_enhanced(
 
         appointment_data = _appointment_notification_data(db, appointment)
         doctor_id = appointment.doctor_id
+
         def appointment_current(actor: User) -> bool:
             refreshed = crud_appointment.get(db, appointment_id)
-            if not refreshed or refreshed.patient_id != patient_data['id'] or refreshed.doctor_id != doctor_id:
+            if (
+                not refreshed
+                or refreshed.patient_id != patient_data['id']
+                or refreshed.doctor_id != doctor_id
+            ):
                 return False
             _ensure_doctor_can_send_appointment_reminder(db, refreshed, actor)
             return _appointment_notification_data(db, refreshed) == appointment_data
@@ -344,12 +412,18 @@ async def send_appointment_reminder_enhanced(
             patient_data=patient_data,
             appointment_data=appointment_data,
             channels=channels,
-            template_data=template_data.model_dump(exclude_none=True) if template_data else None,
+            template_data=(
+                template_data.model_dump(exclude_none=True) if template_data else None
+            ),
             delivery_guard=_delivery_guard(
-                db, current_user=current_user, patient_data=patient_data,
+                db,
+                current_user=current_user,
+                patient_data=patient_data,
                 resource_is_current=appointment_current,
             ),
+            db=db,
         )
+        _record_channel_results(db, result)
 
         return _delivery_response(result, "Напоминание отправлено")
 
@@ -360,12 +434,25 @@ async def send_appointment_reminder_enhanced(
 
 
 @router.post(
-    "/send-lab-results-enhanced", response_model=dict[str, Any],
+    "/send-lab-results-enhanced",
+    response_model=dict[str, Any],
     responses={
-        403: {"model": NotificationDeliveryError, "description": "Result is not assigned to the requested patient or doctor"},
-        404: {"model": NotificationDeliveryError, "description": "Patient or result not found"},
-        409: {"model": NotificationDeliveryError, "description": "Lab result is not ready"},
-        500: {"model": NotificationDeliveryError, "description": "Notification processing failed"},
+        403: {
+            "model": NotificationDeliveryError,
+            "description": "Result is not assigned to the requested patient or doctor",
+        },
+        404: {
+            "model": NotificationDeliveryError,
+            "description": "Patient or result not found",
+        },
+        409: {
+            "model": NotificationDeliveryError,
+            "description": "Lab result is not ready",
+        },
+        500: {
+            "model": NotificationDeliveryError,
+            "description": "Notification processing failed",
+        },
     },
 )
 async def send_lab_results_enhanced(
@@ -394,7 +481,9 @@ async def send_lab_results_enhanced(
             )
 
         lab_result, order, _ = resolve_lab_notification(
-            db, lab_result_id=lab_results_id, patient_id=patient_id,
+            db,
+            lab_result_id=lab_results_id,
+            patient_id=patient_id,
             current_user=current_user,
         )
         lab_data = _lab_notification_data(lab_result, order)
@@ -407,9 +496,12 @@ async def send_lab_results_enhanced(
             'phone': patient.phone,
             'email': patient.email,
         }
+
         def lab_current(actor: User) -> bool:
             refreshed_result, refreshed_order, _ = resolve_lab_notification(
-                db, lab_result_id=lab_results_id, patient_id=patient_id,
+                db,
+                lab_result_id=lab_results_id,
+                patient_id=patient_id,
                 current_user=actor,
             )
             return _lab_notification_data(refreshed_result, refreshed_order) == lab_data
@@ -422,12 +514,18 @@ async def send_lab_results_enhanced(
             patient_data=patient_data,
             lab_data=lab_data,
             channels=channels,
-            template_data=template_data.model_dump(exclude_none=True) if template_data else None,
+            template_data=(
+                template_data.model_dump(exclude_none=True) if template_data else None
+            ),
             delivery_guard=_delivery_guard(
-                db, current_user=current_user, patient_data=patient_data,
+                db,
+                current_user=current_user,
+                patient_data=patient_data,
                 resource_is_current=lab_current,
             ),
+            db=db,
         )
+        _record_channel_results(db, result)
 
         return _delivery_response(result, "Результаты анализов отправлены")
 
@@ -438,13 +536,26 @@ async def send_lab_results_enhanced(
 
 
 @router.post(
-    "/send-payment-confirmation-enhanced", response_model=dict[str, Any],
+    "/send-payment-confirmation-enhanced",
+    response_model=dict[str, Any],
     responses={
-        400: {"model": NotificationDeliveryError, "description": "Missing or conflicting payment ID"},
-        403: {"model": NotificationDeliveryError, "description": "Payment belongs to another patient"},
-        404: {"model": NotificationDeliveryError, "description": "Patient or payment not found"},
+        400: {
+            "model": NotificationDeliveryError,
+            "description": "Missing or conflicting payment ID",
+        },
+        403: {
+            "model": NotificationDeliveryError,
+            "description": "Payment belongs to another patient",
+        },
+        404: {
+            "model": NotificationDeliveryError,
+            "description": "Patient or payment not found",
+        },
         409: {"model": NotificationDeliveryError, "description": "Payment is not paid"},
-        500: {"model": NotificationDeliveryError, "description": "Notification processing failed"},
+        500: {
+            "model": NotificationDeliveryError,
+            "description": "Notification processing failed",
+        },
     },
 )
 async def send_payment_confirmation_enhanced(
@@ -479,6 +590,7 @@ async def send_payment_confirmation_enhanced(
         )
         payment_data_snapshot = _payment_notification_data(payment)
         payment_id = payment.id
+
         def payment_current(_actor: User) -> bool:
             refreshed = _ensure_payment_confirmation_belongs_to_patient(
                 db, patient_id=patient_id, payment_data={'payment_id': payment_id}
@@ -501,12 +613,18 @@ async def send_payment_confirmation_enhanced(
             patient_data=patient_data,
             payment_data=payment_data_snapshot,
             channels=channels,
-            template_data=template_data.model_dump(exclude_none=True) if template_data else None,
+            template_data=(
+                template_data.model_dump(exclude_none=True) if template_data else None
+            ),
             delivery_guard=_delivery_guard(
-                db, current_user=current_user, patient_data=patient_data,
+                db,
+                current_user=current_user,
+                patient_data=patient_data,
                 resource_is_current=payment_current,
             ),
+            db=db,
         )
+        _record_channel_results(db, result)
 
         return _delivery_response(result, "Подтверждение платежа отправлено")
 
@@ -521,9 +639,7 @@ async def send_payment_confirmation_enhanced(
 async def send_bulk_email(
     request: Request,
     body: SendBulkEmailRequest,
-    batch_size: int = Query(
-        50, ge=1, le=500, description="Размер батча (1-500)"
-    ),
+    batch_size: int = Query(50, ge=1, le=500, description="Размер батча (1-500)"),
     delay_between_batches: float = Query(
         1.0,
         ge=0,
@@ -547,11 +663,25 @@ async def send_bulk_email(
             recipients=recipients,
             subject=body.subject,
             template_name=body.template_name,
-            template_data=body.template_data.model_dump(exclude_none=True) if body.template_data else None,
+            template_data=(
+                body.template_data.model_dump(exclude_none=True)
+                if body.template_data
+                else None
+            ),
             html_content=body.html_content,
             text_content=body.text_content,
             batch_size=batch_size,
             delay_between_batches=delay_between_batches,
+            db=db,
+        )
+        _persist_delivery_stats(
+            db,
+            {
+                "email": (
+                    int(result.get("sent", 0) or 0),
+                    int(result.get("failed", 0) or 0),
+                )
+            },
         )
 
         return _bulk_delivery_response(result, "email")
@@ -570,9 +700,7 @@ async def send_bulk_email(
 async def send_bulk_sms(
     request: Request,
     body: SendBulkSmsRequest,
-    batch_size: int = Query(
-        100, ge=1, le=500, description="Размер батча (1-500)"
-    ),
+    batch_size: int = Query(100, ge=1, le=500, description="Размер батча (1-500)"),
     delay_between_batches: float = Query(
         0.5,
         ge=0,
@@ -596,9 +724,23 @@ async def send_bulk_sms(
             recipients=recipients,
             message=body.message,
             template_name=body.template_name,
-            template_data=body.template_data.model_dump(exclude_none=True) if body.template_data else None,
+            template_data=(
+                body.template_data.model_dump(exclude_none=True)
+                if body.template_data
+                else None
+            ),
             batch_size=batch_size,
             delay_between_batches=delay_between_batches,
+            db=db,
+        )
+        _persist_delivery_stats(
+            db,
+            {
+                "sms": (
+                    int(result.get("sent", 0) or 0),
+                    int(result.get("failed", 0) or 0),
+                )
+            },
         )
 
         return _bulk_delivery_response(result, "sms")
@@ -613,8 +755,14 @@ async def send_bulk_sms(
 
 
 @router.post(
-    "/send-custom-email", response_model=dict[str, Any],
-    responses={403: {"model": NotificationDeliveryError, "description": "Unscoped doctor destination is forbidden"}},
+    "/send-custom-email",
+    response_model=dict[str, Any],
+    responses={
+        403: {
+            "model": NotificationDeliveryError,
+            "description": "Unscoped doctor destination is forbidden",
+        }
+    },
 )
 async def send_custom_email(
     body: SendCustomEmailRequest,
@@ -633,12 +781,18 @@ async def send_custom_email(
             to_email=str(body.to_email),
             subject=body.subject,
             template_name=body.template_name,
-            template_data=body.template_data.model_dump(exclude_none=True) if body.template_data else None,
+            template_data=(
+                body.template_data.model_dump(exclude_none=True)
+                if body.template_data
+                else None
+            ),
             html_content=body.html_content,
             text_content=body.text_content,
             attachments=body.attachments,
             priority=body.priority,
+            db=db,
         )
+        _persist_delivery_stats(db, {"email": (1, 0) if success else (0, 1)})
 
         return {
             "success": success,
@@ -655,8 +809,14 @@ async def send_custom_email(
 
 
 @router.post(
-    "/send-custom-sms", response_model=dict[str, Any],
-    responses={403: {"model": NotificationDeliveryError, "description": "Unscoped doctor destination is forbidden"}},
+    "/send-custom-sms",
+    response_model=dict[str, Any],
+    responses={
+        403: {
+            "model": NotificationDeliveryError,
+            "description": "Unscoped doctor destination is forbidden",
+        }
+    },
 )
 async def send_custom_sms(
     body: SendCustomSmsRequest,
@@ -675,10 +835,16 @@ async def send_custom_sms(
             phone=body.phone,
             message=body.message,
             template_name=body.template_name,
-            template_data=body.template_data.model_dump(exclude_none=True) if body.template_data else None,
+            template_data=(
+                body.template_data.model_dump(exclude_none=True)
+                if body.template_data
+                else None
+            ),
             sender=body.sender,
             priority=body.priority,
+            db=db,
         )
+        _persist_delivery_stats(db, {"sms": (1, 0) if success else (0, 1)})
 
         return {"success": success, "message": message, "phone": body.phone}
 
@@ -693,18 +859,13 @@ async def send_custom_sms(
 async def get_email_sms_statistics(
     db: Session = Depends(get_db), current_user: User = Depends(require_roles("Admin"))
 ):
-    """Получить статистику Email/SMS отправки"""
+    """Получить статистику Email/SMS отправки (из БД, по дням и каналам)"""
     try:
-        # Получаем сервис
-        service = get_email_sms_enhanced_service()
-
-        # Получаем статистику
-        stats = service.get_statistics()
-
+        stats = statistics_payload(db)
         return {
             "success": True,
             "statistics": stats,
-            "timestamp": datetime.now().isoformat(),
+            "timestamp": datetime.now(UTC).isoformat(),
         }
 
     except Exception:
@@ -720,16 +881,21 @@ async def reset_email_sms_statistics(
 ):
     """Сбросить статистику Email/SMS отправки"""
     try:
-        # Получаем сервис
-        service = get_email_sms_enhanced_service()
-
-        # Сбрасываем статистику
-        service.reset_statistics()
+        reset_delivery_stats(db)
+        # Keep the in-process compatibility counters aligned when the real
+        # service is configured; DB rows remain the source of truth.
+        try:
+            service = get_email_sms_enhanced_service()
+            reset = getattr(service, "reset_statistics", None)
+            if callable(reset):
+                reset()
+        except Exception:
+            logger.warning("In-memory Email/SMS stats reset skipped")
 
         return {
             "success": True,
             "message": "Статистика сброшена",
-            "timestamp": datetime.now().isoformat(),
+            "timestamp": datetime.now(UTC).isoformat(),
         }
 
     except Exception:
@@ -740,88 +906,51 @@ async def reset_email_sms_statistics(
 
 
 @router.get("/templates", response_model=dict[str, Any])
-async def get_available_templates(    limit: int = Query(default=100, ge=1, le=500, description="Количество записей"),
+async def get_available_templates(
+    limit: int = Query(default=100, ge=1, le=500, description="Количество записей"),
     offset: int = Query(default=0, ge=0, description="Смещение"),
-template_type: str = Query("all", description="Тип шаблона: email, sms, all"),
+    template_type: str = Query("all", description="Тип шаблона: email, sms, all"),
     db: Session = Depends(get_db),
     current_user: User = Depends(require_roles("Admin", "Registrar", "Doctor")),
 ):
-    """Получить список доступных шаблонов"""
+    """Получить активные шаблоны из БД с проверкой рендеримости."""
+    if template_type not in {"all", "email", "sms"}:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Неверный тип шаблона",
+        )
     try:
-        # Здесь должна быть логика получения шаблонов из БД или файловой системы
-        # Пока возвращаем заглушку
-        templates = {
-            "email": [
-                {
-                    "name": "appointment_reminder",
-                    "title": "Напоминание о записи",
-                    "description": "Шаблон для напоминания о записи к врачу",
-                    "variables": [
-                        "patient_name",
-                        "doctor_name",
-                        "appointment_date",
-                        "appointment_time",
-                    ],
-                },
-                {
-                    "name": "lab_results_ready",
-                    "title": "Результаты анализов готовы",
-                    "description": "Шаблон для уведомления о готовности результатов",
-                    "variables": [
-                        "patient_name",
-                        "test_type",
-                        "ready_date",
-                        "download_link",
-                    ],
-                },
-                {
-                    "name": "payment_confirmation",
-                    "title": "Подтверждение платежа",
-                    "description": "Шаблон для подтверждения оплаты",
-                    "variables": ["patient_name", "amount", "currency", "payment_date"],
-                },
-            ],
-            "sms": [
-                {
-                    "name": "appointment_reminder_sms",
-                    "title": "Напоминание о записи (SMS)",
-                    "description": "Краткий шаблон для SMS напоминания",
-                    "variables": [
-                        "patient_name",
-                        "doctor_name",
-                        "appointment_date",
-                        "appointment_time",
-                    ],
-                },
-                {
-                    "name": "lab_results_ready_sms",
-                    "title": "Результаты анализов готовы (SMS)",
-                    "description": "Краткий шаблон для SMS уведомления",
-                    "variables": ["patient_name", "test_type", "ready_date"],
-                },
-                {
-                    "name": "payment_confirmation_sms",
-                    "title": "Подтверждение платежа (SMS)",
-                    "description": "Краткий шаблон для SMS подтверждения",
-                    "variables": ["patient_name", "amount", "currency"],
-                },
-            ],
-        }
-
-        if template_type == "all":
-            return {"success": True, "templates": templates}
-        elif template_type in templates:
-            return {
-                "success": True,
-                "templates": {template_type: templates[template_type]},
-            }
-        else:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST, detail="Неверный тип шаблона"
+        channels = ("email", "sms") if template_type == "all" else (template_type,)
+        rows = (
+            db.query(NotificationTemplate)
+            .filter(
+                NotificationTemplate.is_active.is_(True),
+                NotificationTemplate.channel.in_(channels),
             )
+            .order_by(
+                NotificationTemplate.channel.asc(),
+                NotificationTemplate.name.asc(),
+            )
+            .offset(offset)
+            .limit(limit)
+            .all()
+        )
+        templates: dict[str, list[dict[str, Any]]] = {"email": [], "sms": []}
+        for row in rows:
+            bucket = templates.get(row.channel)
+            if bucket is None:
+                continue
+            bucket.append(
+                template_catalog_entry(
+                    name=row.name,
+                    subject=row.subject,
+                    template_type=row.type,
+                    channel=row.channel,
+                    source=row.template,
+                )
+            )
+        return {"success": True, "templates": templates}
 
-    except HTTPException:
-        raise
     except Exception:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -874,7 +1003,9 @@ async def test_email_sending(
                 f"{body.message}\n\n"
                 f"Время отправки: {sent_at}"
             ),
+            db=db,
         )
+        _persist_delivery_stats(db, {"email": (1, 0) if success else (0, 1)})
 
         return {
             "success": success,
@@ -905,10 +1036,11 @@ async def test_sms_sending(
         success, result_message = await service.send_sms_enhanced(
             phone=body.phone,
             message=(
-                f"{body.message} - "
-                f"{datetime.now().strftime('%d.%m.%Y %H:%M:%S')}"
+                f"{body.message} - " f"{datetime.now().strftime('%d.%m.%Y %H:%M:%S')}"
             ),
+            db=db,
         )
+        _persist_delivery_stats(db, {"sms": (1, 0) if success else (0, 1)})
 
         return {
             "success": success,

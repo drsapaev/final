@@ -132,6 +132,24 @@ function ensureDermatologyCacheOwner(entry: DermatologyCacheEntry): boolean {
   return false;
 }
 
+// DERMAGALLERY-FE-008: appointment/queue/visit statuses that mean the visit
+// is over. The gallery stays browsable (and AI-assisted) but no longer
+// accepts uploads or deletions; the server enforces the same boundary.
+const DERMA_GALLERY_READ_ONLY_STATUSES = new Set([
+  'completed',
+  'closed',
+  'canceled',
+  'cancelled',
+  'expired',
+  'no_show',
+  'served',
+]);
+
+function isDermaGalleryReadOnlyStatus(value: unknown): boolean {
+  return typeof value === 'string' &&
+    DERMA_GALLERY_READ_ONLY_STATUSES.has(value.trim().toLowerCase());
+}
+
 interface DermatologyPatient {
   id?: number | string | null;
   patient_id?: number | string | null;
@@ -1155,6 +1173,7 @@ const DermatologistPanelUnified = () => {
   currentVisitContextRef.current = currentVisitContext;
   const selectedPatientRef = useRef(selectedPatient);
   selectedPatientRef.current = selectedPatient;
+  const galleryReadOnly = isDermaGalleryReadOnlyStatus(currentAppointment?.status);
 
   const updateSelectedPatient = useCallback((update: (patient: DermatologyPatient | null) => DermatologyPatient | null) => {
     const previous = selectedPatientRef.current;
@@ -1764,7 +1783,8 @@ const DermatologistPanelUnified = () => {
                   <div className="derma-mt-24">
                     <DermaVisitGallery
                       patientId={currentAppointment.patient_id}
-                      visitId={currentAppointment.visit_id} />
+                      visitId={currentAppointment.visit_id}
+                      readOnly={galleryReadOnly} />
                   </div>
                 )}
 

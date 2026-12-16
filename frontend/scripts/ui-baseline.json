@@ -1,8 +1,8 @@
 {
   "version": 1,
   "description": "UI_AUDIT_PLAN.md Phase 0 baseline. Ratchet: values may only improve (decrease). To move the baseline intentionally run: node scripts/ui-baseline.mjs --write-baseline and justify the change in the PR description.",
-  "generatedAt": "2026-11-11T17:53:57.958Z",
-  "gitCommit": "72fca61dc",
+  "generatedAt": "2026-12-12T22:14:11.189Z",
+  "gitCommit": "431adae98",
   "metrics": {
     "tokenSourceFiles": [
       {
@@ -45,7 +45,7 @@
     "tokenSourceFileCount": 9,
     "tokenFamilies": {
       "admin": 1,
-      "other": 170,
+      "other": 179,
       "surface": 7,
       "text-legacy": 10,
       "mac": 133,
@@ -215,13 +215,13 @@
       "--warning-border",
       "--warning-text"
     ],
-    "varUsagesTotal": 13014,
-    "varUsagesNoFallback": 11233,
-    "cssHexOutsideTokens": 743,
-    "tsxHex": 396,
-    "tsxHexFiles": 65,
-    "inlineStyles": 2240,
-    "inlineStyleFiles": 206,
+    "varUsagesTotal": 13343,
+    "varUsagesNoFallback": 11222,
+    "cssHexOutsideTokens": 722,
+    "tsxHex": 394,
+    "tsxHexFiles": 64,
+    "inlineStyles": 2191,
+    "inlineStyleFiles": 204,
     "cssImportant": 309,
     "tsxImportant": 47,
     "modalFilesOutsideKit": [
@@ -250,10 +250,10 @@
       "src/hooks/useModal.tsx"
     ],
     "modalFilesOutsideKitCount": 23,
-    "kitModalImporters": 16,
-    "kitDialogImporters": 12,
-    "reactToastifyImporters": 45,
-    "notifyServiceImporters": 58,
+    "kitModalImporters": 23,
+    "kitDialogImporters": 13,
+    "reactToastifyImporters": 43,
+    "notifyServiceImporters": 59,
     "customToastProviderImporters": 3,
     "macTabImporters": 7,
     "modernTabsImporters": 0,
@@ -270,6 +270,7 @@
       640,
       720,
       760,
+      767,
       768,
       769,
       900,
@@ -277,10 +278,11 @@
       1024,
       1180,
       1200,
+      1279,
       1280,
       1536
     ],
-    "breakpointsUniqueCount": 16,
+    "breakpointsUniqueCount": 18,
     "duplicateKeyframes": [
       {
         "name": "spin",
@@ -354,11 +356,11 @@
       "src/components/mobile/MobileNotifications.tsx",
       "src/components/mobile/OfflineIndicator.tsx",
       "src/components/mobile/QueuePositionCard.tsx",
-      "src/components/patient/WebAuthnRegistration.tsx",
       "src/components/registrar/IntegratedDoctorSelector.tsx",
       "src/components/registrar/IntegratedServiceSelector.tsx",
       "src/components/registrar/PriceOverrideApproval.tsx",
       "src/components/security/SMSEmail2FA.tsx",
+      "src/components/statistics/ModernStatistics.tsx",
       "src/components/statistics/ModernStatisticsSimple.tsx",
       "src/components/tables/AppointmentPagination.tsx",
       "src/components/ui/DataTable-features/index.ts",
@@ -380,7 +382,6 @@
       "src/hooks/useUserPreferences.ts",
       "src/hooks/useUsers.ts",
       "src/hooks/useUtils.ts",
-      "src/hooks/useWebAuthn.tsx",
       "src/hooks/useWizardSettings.ts",
       "src/pages/FileSystemPage.tsx",
       "src/pages/Landing.tsx",
@@ -414,7 +415,7 @@
       "src/utils/websocketAuth.ts",
       "src/utils/wizardTester.ts"
     ],
-    "unreferencedFileCount": 96,
+    "unreferencedFileCount": 95,
     "navCyrillicLabels": 0,
     "a11yCssImported": false,
     "cssFilesWithDarkSelectors": 13,

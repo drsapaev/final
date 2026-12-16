@@ -155,6 +155,24 @@ class PublicBookingRequestStaffListOut(BaseModel):
     items: list[PublicBookingRequestPatientOut]
 
 
+class PublicBookingOutboxDeadLetterOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: int
+    request_id: UUID
+    request_version: int
+    event_type: str
+    attempt_count: int
+    last_error_code: str | None = None
+    dead_lettered_at: datetime | None = None
+
+
+class PublicBookingOutboxDeadLetterListOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    items: list[PublicBookingOutboxDeadLetterOut]
+
+
 class PublicBookingRequestErrorDetail(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

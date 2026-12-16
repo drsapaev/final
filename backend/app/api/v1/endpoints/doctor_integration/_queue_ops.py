@@ -24,6 +24,7 @@ from app.api.v1.endpoints.doctor_integration._helpers import (  # noqa: F401
     _ensure_schedule_next_patient_access,
     _ensure_visit_doctor_access,
     _normalize_queue_specialty,
+    _resolve_complete_doctor_access,
     _resolve_queue_allowed_tags,
     _resolve_queue_specialty_variants,
     _serialize_queue_doctor,
@@ -56,12 +57,19 @@ from app.services.emr_completion_policy import (
 )
 
 
-def _stage_locked_appointment_completion(appointment) -> None:
+def _stage_locked_appointment_completion(
+    appointment,
+    *,
+    completed_by_user_id: int | None = None,
+    completed_as_covering: bool = False,
+) -> None:
     """Validate the legacy paid-to-completed shortcut without reopening terminals.
 
     Existing queue flows complete paid appointments directly. Validate both
     canonical legs in memory in the same transaction, without emitting a
-    separate in-visit commit or its side effects.
+    separate in-visit commit or its side effects. Fresh completions record the
+    actual performer and covering flag; idempotent re-stages keep the first
+    attribution untouched.
     """
     raw = appointment.status
     if raw not in {"paid", "confirmed", "in_visit", "completed"}:
@@ -75,6 +83,9 @@ def _stage_locked_appointment_completion(appointment) -> None:
         current = AppointmentStatus.IN_VISIT
     if not can_transition_status(current, AppointmentStatus.COMPLETED):
         raise HTTPException(status_code=409, detail="Завершение записи недоступно")
+    if completed_by_user_id is not None:
+        appointment.completed_by_user_id = completed_by_user_id
+        appointment.completed_as_covering = bool(completed_as_covering)
     appointment.status = AppointmentStatus.COMPLETED.value
 
 
@@ -1136,7 +1147,7 @@ def complete_patient_visit(
                 )
                 visit = None
         if visit:
-            _ensure_legacy_complete_doctor_access(
+            completed_as_covering = _ensure_legacy_complete_doctor_access(
                 db,
                 record_doctor_id=visit.doctor_id,
                 current_user=current_user,
@@ -1151,6 +1162,8 @@ def complete_patient_visit(
                 visit_id=visit.id,
                 current_user=current_user,
                 commit=False,
+                completed_by_user_id=current_user.id,
+                completed_as_covering=completed_as_covering,
             )
             # DOCCOMP-BE-001: attach the legacy payload inside the same
             # transaction as the status transition. A payload that cannot
@@ -1191,7 +1204,7 @@ def complete_patient_visit(
                 )
                 appointment = None
         if appointment:
-            _ensure_legacy_complete_doctor_access(
+            completed_as_covering = _ensure_legacy_complete_doctor_access(
                 db,
                 record_doctor_id=appointment.doctor_id,
                 current_user=current_user,
@@ -1233,7 +1246,11 @@ def complete_patient_visit(
             # Validate the refreshed locked state, not an earlier identity-map
             # snapshot that may predate a patient's cancellation.
             try:
-                _stage_locked_appointment_completion(appointment)
+                _stage_locked_appointment_completion(
+                    appointment,
+                    completed_by_user_id=current_user.id,
+                    completed_as_covering=completed_as_covering,
+                )
             except HTTPException:
                 db.rollback()
                 raise
@@ -1258,13 +1275,14 @@ def complete_patient_visit(
             # synthetic-владельца (владелец-врач не совпадал ни с одним
             # человеком → проходил только Admin): этот доктор-командой
             # ресурсную запись завершает ТОЛЬКО Admin.
-            if current_user.role != "Admin" and (
-                doctor is None or doctor.user_id != current_user.id
-            ):
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="Нет прав для работы с этой очередью",
-                )
+            # DOCWORKFLOW-BE-001: an active same-specialty covering doctor
+            # admitted by call/start can also complete the queue record.
+            completed_as_covering = _resolve_complete_doctor_access(
+                db,
+                record_doctor_id=doctor.id if doctor is not None else None,
+                current_user=current_user,
+                forbidden_detail="Нет прав для работы с этой очередью",
+            )
 
             # Отмечаем запись очереди как обслуженную
             if "complete" not in _doctor_queue_available_actions(queue_entry):
@@ -1352,6 +1370,8 @@ def complete_patient_visit(
                 current_user=current_user,
                 commit=False,
                 completion_specialty=completion_specialty,
+                completed_by_user_id=current_user.id,
+                completed_as_covering=completed_as_covering,
             )
             resolved_visit.updated_at = changed_at
 
@@ -1383,7 +1403,11 @@ def complete_patient_visit(
             if appointment is not None:
                 db.refresh(appointment)
                 try:
-                    _stage_locked_appointment_completion(appointment)
+                    _stage_locked_appointment_completion(
+                        appointment,
+                        completed_by_user_id=current_user.id,
+                        completed_as_covering=completed_as_covering,
+                    )
                 except HTTPException:
                     db.rollback()
                     raise

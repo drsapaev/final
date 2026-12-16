@@ -1618,7 +1618,7 @@ class TestDoctorGeneralQueue:
 
         other_doctor = Doctor(
             user_id=other_user.id,
-            specialty="general",
+            specialty="cardiology",
             active=True,
             cabinet="303",
         )
@@ -1693,7 +1693,7 @@ class TestDoctorGeneralQueue:
 
         other_doctor = Doctor(
             user_id=other_user.id,
-            specialty="general",
+            specialty="cardiology",
             active=True,
             cabinet="304",
         )

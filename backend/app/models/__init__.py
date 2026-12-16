@@ -143,7 +143,11 @@ from .lab import (
     LabCatalogAnalyte,
     LabCatalogReferenceRange,
     LabCatalogUnit,
+    LabClinicalConfigurationVersion,
+    LabEquipmentIntegrationProfile,
+    LabEquipmentIntegrationProfileVersion,
     LabOrder,
+    LabOrderTest,
     LabReportFieldDef,
     LabReportInstance,
     LabReportSection,
@@ -154,10 +158,18 @@ from .lab import (
     LabResultReview,  # noqa: F401  # manual-review: model registry re-export
     LabTemplateServiceBinding,
 )
+from .lab_critical_communication import (
+    LabCriticalCommunication,
+    LabCriticalCommunicationEvent,
+)
+from .lab_import import LabImportReceipt
+from .lab_release import LabReportWorkflowEvent
+from .lab_specimen import LabSpecimen, LabSpecimenAssignment, LabSpecimenEvent
 from .medical_specialty import MedicalSpecialty  # noqa: F401
 from .message import Message
 from .notification import (
     NotificationDelivery,
+    NotificationDeliveryStat,  # noqa: F401  # manual-review: model registry re-export
     NotificationEvent,
     NotificationHistory,
     NotificationTemplate,
@@ -326,9 +338,13 @@ __all__ = [
     "UserGroup",
     "UserPermissionOverride",
     "LabCatalogUnit",
+    "LabClinicalConfigurationVersion",
+    "LabEquipmentIntegrationProfile",
+    "LabEquipmentIntegrationProfileVersion",
     "LabCatalogAnalyte",
     "LabCatalogReferenceRange",
     "LabOrder",
+    "LabOrderTest",
     "LabReportTemplate",
     "LabTemplateServiceBinding",
     "LabReportTemplateVersion",
@@ -337,6 +353,13 @@ __all__ = [
     "LabReportInstance",
     "LabReportValue",
     "LabResult",
+    "LabCriticalCommunication",
+    "LabCriticalCommunicationEvent",
+    "LabImportReceipt",
+    "LabReportWorkflowEvent",
+    "LabSpecimen",
+    "LabSpecimenAssignment",
+    "LabSpecimenEvent",
     "AuditLog",
     "NotificationEvent",
     "NotificationDelivery",

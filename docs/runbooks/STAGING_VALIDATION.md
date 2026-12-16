@@ -169,6 +169,63 @@ staging Mini App from that one-time button and completes the sequence in
 separately; those checks do not prove patient session behavior. The workflow
 stops its temporary HTTPS ingress and removes the isolated stack on exit.
 
+### Registrar candidate 6032573 — one private ARQ reminder
+
+The repository owner runs **Mini App native staging acceptance** from protected `main`.
+Select `registrar-6032573-arq` and supply
+`6032573b5324ea9229d9ebf6c145b04570976dd3` as `source-sha`.
+Keep queue clearing off. Verify the operator has authorized one synthetic
+reminder to the configured private staging chat and can use the test device.
+Check previous attempts and the staging hostname before dispatch. Never
+rerun the job or dispatch again to check delivery.
+
+The workflow checks the current main and `codex/registrar-candidate-6032573`
+refs, exact commit, tree and trusted ARQ helper. It uses the staging-integrations
+environment, a restricted Telegram relay and the ordinary synthetic ARQ fixture.
+The bot and private chat must match, with no
+active webhook or pending updates. Stop on a mismatch and preserve the queue.
+
+On the empty disposable database only, the reviewed workflow installs the
+financial quote capability with a non-login owner and a separate
+`registrar_reminder_runtime` login without a password. It enables no
+registrar decisions. The backend verifies the signed link and cabinet audit
+and enqueues the single job before the login receives a password on stdin.
+At that point the owner removes bootstrap grants in one transaction. Direct
+reads are confined by RLS to the synthetic fixture. Configuration tables
+return no rows. Only `reminder_claimed_at`, `reminder_sent_at`,
+`confirmation_token` and `confirmation_expires_at` on the selected visit
+are writable. The private quote function and its two required financial
+guards keep their canonical access checks.
+
+The worker must connect as that login, with the matching trusted role,
+schema `public`, owner `pg_database_owner` and UTC. Before giving it a bot
+credential, run the tokenless preflight with the same restricted login.
+It verifies privileges, the linked fixture, audit and the actual quote.
+Stop on failure. Never substitute the database owner or a Lab role. For an
+offline check, use an isolated PostgreSQL and Redis, substitute only the
+Telegram transport and verify one simulated delivery, one attempt, a sent
+timestamp, released claim and empty queue. Record this separately from
+device receipt. To roll back, stop dispatches, verify menu restoration and
+teardown, then revert the workflow and matching helper pin together.
+
+After the **Mini App button verified** notice, use the temporary **Mini App
+[run.attempt]** button in the verified private chat with `@kosmed_staging_bot`.
+No launch message is sent. Within 25 minutes submit only `SYNTHETIC staging`,
+`+998000000000`, tomorrow and 09:30. Leave optional fields empty. After the
+request is linked, reopen Cabinet to record the signed access audit.
+The existing private menu receipt and restoration steps apply. A failed
+restoration blocks the worker. Follow the protected menu recovery procedure
+if cleanup fails.
+
+The worker step rechecks the refs, recipient, bot and link after ingress
+shutdown. Record the successful cabinet audit, one ARQ attempt,
+`reminder_sent_at`, operator confirmation of a single notification, restored
+menu and clean teardown separately. Mark missing evidence as blocked. If
+delivery is ambiguous, inspect the existing run and chat without resending.
+No receipt, raw ID, token or patient content belongs in a public report.
+
+### Other protected Mini App acceptance runs
+
 For PR #4195, the reviewed **Mini App native staging acceptance**
 workflow can supplement an exact-SHA Cloud run that is otherwise complete.
 Dispatch from `main` with `acceptance=pr-4195-arq-reminder` and `source-sha`
@@ -187,23 +244,106 @@ same-repository PR head and the remote `codex/laboratory-panel-v2` branch tip.
 The checkout verifies the live `refs/heads/main` against the workflow SHA.
 The PR's REST metadata identifies the base branch by name because its
 recorded `base.sha` can lag the live ref.
-The source SHA pinned for this acceptance is `4a36df33cb810f0eb265cd91fe5ac8767569d063`,
-the exact current head of open same-repository PR #4251. Its exact-head PR Review
-Quality Gate (run `45993439005`), Security scan (run `45993438786`), and Unified
-CI (run `45993438923`) succeeded. It descends from review base
-`11d4a5edd1979ed167ae4acb6b75e7d72eda9239`. The workflow also accepts an exact
-two-parent merge whose first parent is this pinned app and whose second parent
-is the verified current `main` that runs the workflow.
-For that merge, the current `main` must descend from the review base and may
-differ from it only in `.github/workflows/staging-miniapp-pr.yml`,
-`.github/workflows/staging-miniapp-native-live.yml` and this runbook.
-The merge must match current `main` at those three paths and match the reviewed
-app everywhere else. Verified current `main` also supplies the trusted ARQ
-helper. An app change requires review of its new SHA before updating the pin.
-Use the same `staging-integrations` environment and staging HTTPS hostname.
-Dispatch only with explicit authorization for the approved private test
-recipient and the single reminder. The result supplements the exact-SHA
-Cloud run with the Telegram evidence described below.
+
+The trusted workflow stores the exact app head in `pinned_app` and the shared
+review base in `review_base`. For the current candidate head,
+`pinned_app` is `f18538ea35d0f010d1238178237812b8af424d09` and `review_base` is
+`e57a4f7912cf9419ba298531050601f99687bf65`. Update pinned_app after an exact-head review. For a new candidate, verify
+that review_base is still the intended shared ancestor and change it only when
+the selected review baseline changes. The workflow
+rechecks the open PR, branch tip, full SHA, live main SHA, and ancestry from
+the review base before it builds the candidate.
+
+At this exact app head, PR Review Quality Gate (run `49620142147`), Security
+scan (run `49620141963`), and Unified CI (run `49620141833`) passed. The
+extended run `49620302096` passed Docker, integration, and load checks.
+Staging and production readiness reports were skipped. The Telegram run
+supplements the exact-SHA Cloud checklist and does not authorize deployment.
+
+The candidate and the reviewed workflow baseline must both descend from
+`review_base`. The native dispatcher, ARQ helper and five role provisioning
+inputs must match that shared base. The separate `reviewed_main` pin
+`e57a4f7912cf9419ba298531050601f99687bf65` matches the shared base through #4442.
+The pinned app includes the appointment labels from #4441 and Alembic merge
+revision `0172_merge_main_lab_heads`.
+Current `main` must descend from `reviewed_main` and may differ from it only in
+`.github/workflows/staging-miniapp-pr.yml`,
+`.github/workflows/staging-miniapp-queue-clear.yml`,
+`ops/scripts/staging_miniapp_queue_clear.py`,
+`ops/scripts/staging_lab_arq_worker.py`,
+`backend/tests/unit/test_staging_lab_arq_worker.py`,
+`backend/tests/unit/test_staging_miniapp_queue_clear.py`, and this runbook.
+Current `main` supplies the trusted ARQ helper. The Lab worker must match
+the reviewed Git blob pinned in the workflow. An app change requires review
+of its new SHA before updating the pin. Use the same
+`staging-integrations` environment and staging HTTPS hostname. Dispatch only
+with explicit authorization for the approved private test recipient and the
+single reminder. The result supplements the exact-SHA Cloud run with the
+Telegram evidence described below.
+
+The Lab reminder job provisions the existing benefit quote capability
+without registrar decisions. After ingress closes and the single job is
+queued, the isolated database owner narrows the staging login
+`lab_seed_runtime` in one transaction. RLS confines direct visit access to the
+linked synthetic visit. Only its claim time, sent time, confirmation token
+and expiry are writable. A random password travels on stdin. Never persist
+it or grant this role on a shared database. The canonical quote function
+uses its own definer permissions and requires a complete financial view.
+Keep the owner check for exactly one synthetic patient and one visit before
+enabling the worker login. Never add other data to this disposable stack.
+
+Before the worker receives the bot token, a separate tokenless container
+checks the effective connection, UTC, quote capability, write grants,
+fixture and cabinet audit. Stop on setup or preflight failure. A failure
+in the credentialed worker may mean delivery already happened. Check the
+run and recipient evidence before any retry. Always tear down the disposable
+project and volumes. To roll back, revert the Lab worker PR and review
+the workflow baseline again before dispatch.
+
+For #4251 the seed step checks Telegram **before** writing the fixture. Only a
+fixed error category leaves the backend. A network or server failure gets one
+retry per read, never a retry of the reminder. For `active_webhook`, stop and
+preserve the webhook. For `pending_updates`, preserve the queue unless the
+owner explicitly authorizes clearing it. Never send `/start`, poll, call
+`getUpdates`, or inspect update contents to unblock this check. For chat or bot
+errors, verify the protected staging configuration without publishing values,
+API responses or exception text.
+
+When clearing is explicitly authorized, dispatch **Clear pending staging
+Telegram updates for PR 4251** from protected `main`. Set `source-sha` to the
+full current #4251 head and `confirm-queue-clear=true`. The workflow verifies
+that the open same-repository PR head and remote branch tip still match, then
+checks the staging bot identity, approved private chat and an empty webhook
+inside the isolated backend. The Telegram token stays in that backend. It reads
+only the pending-update count, invokes the Bot API queue-drop action once, and
+verifies that the webhook remains empty and the queue is empty. If the webhook
+is active, identity differs, the request is ambiguous, or readback is not
+empty, it stops without an automatic retry. GitHub re-runs cannot clear the
+queue. A drop affects all pending updates for the bot across chats and cannot
+be undone. This clear-only workflow does not
+seed a fixture, install a menu/button, create a public tunnel or send a message.
+It shares the native acceptance concurrency lock. After a successful clear,
+rerun `pr-4251-arq-reminder` separately with the same exact current source SHA
+and the clear input disabled.
+
+Wait for the **Lab Mini App button verified** notice after installation and
+readback in the approved private chat. Within 25 minutes tap the matching
+`Mini App [run.attempt]` next to the message field. No setup message is sent.
+In Appointments use only `SYNTHETIC staging`, `+998000000000`, tomorrow at
+09:30, then return to Cabinet after linkage. Verify one reminder, menu
+restoration and isolated teardown. A recovery receipt alone is not proof
+that the button was installed.
+
+If the #4251 native `link` phase fails, check **Lab onboarding last POST
+outcome** in the job notices. The gateway keeps only fixed outcome names for
+the exact onboarding POST in temporary memory. No body, URL, headers or client
+identifiers are recorded. `no_submit_seen` means the gateway saw no completed
+matching POST. `unavailable` means the diagnostic could not be read.
+`accepted` means HTTP success only. Always require verified linkage and the
+Cabinet audit. For `csrf`, `unauthorized` or `forbidden`, check session and
+cookie handling without collecting launch data. For `validation`, compare
+the synthetic fields with the request schema. Never replay a live POST to
+investigate an uncertain result.
 
 For PR #4271 patient-menu acceptance, use the bounded
 `pr-4271-patient-menu` mode from the exact `codex/telegram-patient-menu` head.

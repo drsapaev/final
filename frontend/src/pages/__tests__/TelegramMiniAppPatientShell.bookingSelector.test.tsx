@@ -1,8 +1,40 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { StrictMode } from 'react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { ThemeProvider } from '@/contexts/ThemeContext';
+import i18n from '../../i18n';
+import uzLocale from '../../i18n/locales/uz-Latn';
+import { tInterpolate } from '../../i18n/useTranslation';
+
+const realGetFixedT = i18n.getFixedT.bind(i18n) as (
+  lng: string,
+  ns?: unknown,
+  opts?: unknown,
+) => ReturnType<typeof i18n.getFixedT>;
+
+function resolveLocaleValue(locale: Record<string, unknown>, key: string): string {
+  const value = key
+    .split('.')
+    .reduce<unknown>((acc, part) => (acc && typeof acc === 'object' ? (acc as Record<string, unknown>)[part] : undefined), locale);
+  return typeof value === 'string' ? value : key;
+}
+
+beforeAll(() => {
+  vi.spyOn(i18n, 'loadLanguages').mockResolvedValue(undefined);
+  vi.spyOn(i18n, 'getFixedT').mockImplementation(((lng: string, ns?: string, opts?: Record<string, unknown>) => {
+    if (lng === 'uz-Latn') {
+      const uzT = (key: string, params?: Record<string, unknown>) =>
+        tInterpolate(resolveLocaleValue(uzLocale as unknown as Record<string, unknown>, String(key)), params || {});
+      return uzT as unknown as ReturnType<typeof realGetFixedT>;
+    }
+    return realGetFixedT(lng, ns, opts);
+  }) as typeof i18n.getFixedT);
+});
+
+afterAll(() => {
+  vi.restoreAllMocks();
+});
 
 const { apiPost, apiGet } = vi.hoisted(() => ({ apiPost: vi.fn(), apiGet: vi.fn() }));
 vi.mock('../../api/client', () => ({ api: { post: apiPost, get: apiGet } }));
@@ -94,21 +126,58 @@ describe('TelegramMiniAppPatientShell Registrar-reviewed booking entry', () => {
     delete window.Telegram;
   });
 
-  it('waits for Telegram SDK initialization before loading the protected request panel', async () => {
+  it.each([
+    { code: 'ru', labels: ['Имя', 'Телефон', 'Услуга или направление', 'Филиал', 'Дата', 'Время', 'Заметка для регистратуры'] },
+    { code: 'uz', labels: ['Ism', 'Telefon', 'Xizmat yoki yo\'nalish', 'Filial', 'Sana', 'Vaqt', 'Registratura uchun izoh'] },
+  ])('keeps visible labels associated with the onboarding fields in $code', async ({ code, labels }) => {
+    window.Telegram = {
+      WebApp: {
+        initData: 'synthetic-launch', initDataUnsafe: {},
+        openLink: vi.fn(), ready: vi.fn(), expand: vi.fn(), close: vi.fn(),
+      },
+    };
+    apiPost.mockResolvedValue({
+      data: {
+        scope: { type: 'onboarding' },
+        language: { code },
+        capabilities: { appointments: { onboarding_request_enabled: true } },
+      },
+    });
+    renderBookSurface('?section=appointments');
+    const name = await screen.findByLabelText(labels[0]);
+    fireEvent.change(name, { target: { value: 'SYNTHETIC' } });
+    expect(name).toHaveValue('SYNTHETIC');
+    const controls = document.querySelectorAll('#miniapp-onboarding-form input, #miniapp-onboarding-form textarea');
+    expect(controls).toHaveLength(labels.length);
+    for (const [index, text] of labels.entries()) {
+      const label = screen.getByText(text, { selector: 'label' }) as HTMLLabelElement;
+      expect(label).toBeVisible();
+      expect(label.control).toBe(controls[index]);
+      expect(label.control).toHaveAccessibleName(new RegExp(text));
+    }
+    expect(controls[1]).toBeRequired();
+    expect(controls[4]).toBeRequired();
+  });
+
+  it('waits for delayed Telegram SDK initialization and loads the protected booking request panel once under StrictMode', async () => {
     renderBookSurface('?section=appointments', true);
     const script = document.querySelector(sdkSelector)!;
     expect(script).not.toBeNull();
+    expect(document.querySelectorAll(sdkSelector)).toHaveLength(1);
     expect(apiPost).not.toHaveBeenCalled();
     expect(apiGet).not.toHaveBeenCalled();
 
+    const ready = vi.fn();
+    const expand = vi.fn();
     await act(async () => {
       (window as unknown as { Telegram?: unknown }).Telegram = {
-        WebApp: { initData: 'synthetic-init-data', ready: vi.fn(), expand: vi.fn() },
+        WebApp: { initData: 'synthetic-init-data', ready, expand },
       };
       script.dispatchEvent(new Event('load'));
     });
 
     expect(await screen.findByTestId('telegram-booking-request-panel')).toBeInTheDocument();
+    expect(apiPost.mock.calls.filter(([url]) => url === MANIFEST_URL)).toHaveLength(1);
     expect(apiPost).toHaveBeenCalledWith(
       MANIFEST_URL,
       { initData: 'synthetic-init-data', section: 'appointments' },
@@ -130,6 +199,8 @@ describe('TelegramMiniAppPatientShell Registrar-reviewed booking entry', () => {
       expect.anything(),
       expect.anything(),
     );
+    expect(ready).toHaveBeenCalledOnce();
+    expect(expand).toHaveBeenCalledOnce();
   });
 
   it('keeps the booking request surface unavailable after SDK failure until retry succeeds', async () => {

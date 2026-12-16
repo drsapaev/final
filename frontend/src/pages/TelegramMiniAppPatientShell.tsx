@@ -1,9 +1,9 @@
 import i18n from '../i18n';
-import { useEffect, useRef, useState } from 'react';
-import type { CSSProperties } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
+import type { ComponentProps, CSSProperties } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
-  Alert, Badge, Button, Card, CardContent, Input, Textarea,
+  Alert, Badge, Button, Card, CardContent, Input, Label, Select, Textarea,
   Checkbox } from '../components/ui/macos';
 import { api } from '../api/client';
 import { telegramMiniAppApi } from '../api/telegramMiniAppSession';
@@ -399,6 +399,16 @@ function getMiniAppReportFileName(report: Record<string, any> | null) {
     .replace(/[\\/:*?"<>|]+/g, '-')
     .slice(0, 80);
   return `${safeName || 'report'}.pdf`;
+}
+
+function OnboardingInput({ label, ...props }: ComponentProps<typeof Input>) {
+  const id = useId();
+  return (
+    <div style={miniAppOnboardingFieldStyle}>
+      <Label htmlFor={id} required={props.required} style={miniAppOnboardingLabelStyle}>{label}</Label>
+      <Input {...props} id={id} style={miniAppAppointmentInputStyle} />
+    </div>
+  );
 }
 
 function TelegramMiniAppPatientShell() {
@@ -1218,66 +1228,66 @@ const handlePatientFormFieldChange = (formId: string, field: Record<string, any>
                       onSubmit={handleOnboardingRequestSubmit}
                     >
                       <div style={miniAppAppointmentFormGridStyle}>
-                        <Input
+                        <OnboardingInput
                           label={t('contactName')}
                           aria-label={t('contactName')}
                           value={appointmentPreviewForm.contactName}
                           onChange={handleAppointmentPreviewFieldChange('contactName')}
                           maxLength={256}
-                          style={miniAppAppointmentInputStyle}
                         />
-                        <Input
+                        <OnboardingInput
+                          type="tel"
                           label={t('contactPhone')}
                           aria-label={t('contactPhone')}
                           value={appointmentPreviewForm.contactPhone}
                           onChange={handleAppointmentPreviewFieldChange('contactPhone')}
                           maxLength={32}
                           required
-                          style={miniAppAppointmentInputStyle}
                         />
-                        <Input
+                        <OnboardingInput
                           label={t('desiredService')}
                           aria-label={t('desiredService')}
                           value={appointmentPreviewForm.desiredService}
                           onChange={handleAppointmentPreviewFieldChange('desiredService')}
                           maxLength={128}
-                          style={miniAppAppointmentInputStyle}
                         />
-                        <Input
+                        <OnboardingInput
                           label={t('desiredBranch')}
                           aria-label={t('desiredBranch')}
                           value={appointmentPreviewForm.desiredBranch}
                           onChange={handleAppointmentPreviewFieldChange('desiredBranch')}
                           maxLength={128}
-                          style={miniAppAppointmentInputStyle}
                         />
-                        <Input
+                        <OnboardingInput
                           type="date"
                           label={t('date')}
                           aria-label={t('date')}
                           value={appointmentPreviewForm.appointmentDate}
                           onChange={handleAppointmentPreviewFieldChange('appointmentDate')}
                           required
-                          style={miniAppAppointmentInputStyle}
                         />
-                        <Input
+                        <OnboardingInput
                           type="time"
                           label={t('time')}
                           aria-label={t('time')}
                           value={appointmentPreviewForm.appointmentTime}
                           onChange={handleAppointmentPreviewFieldChange('appointmentTime')}
-                          style={miniAppAppointmentInputStyle}
                         />
                       </div>
-                      <Textarea
-                        label={t('registrarNote')}
-                        aria-label={t('registrarNote')}
-                        value={appointmentPreviewForm.notes}
-                        onChange={handleAppointmentPreviewFieldChange('notes')}
-                        placeholder={t('noMedicalData')}
-                        maxLength={1000}
-                        minRows={2}
-                      />
+                      <div style={miniAppOnboardingFieldStyle}>
+                        <Label htmlFor="miniapp-onboarding-note" style={miniAppOnboardingLabelStyle}>
+                          {t('registrarNote')}
+                        </Label>
+                        <Textarea
+                          id="miniapp-onboarding-note"
+                          aria-label={t('registrarNote')}
+                          value={appointmentPreviewForm.notes}
+                          onChange={handleAppointmentPreviewFieldChange('notes')}
+                          placeholder={t('noMedicalData')}
+                          maxLength={1000}
+                          minRows={2}
+                        />
+                      </div>
                       <Alert severity="warning" style={miniAppNoticeStyle}>
                         {t('onboardingPrivacy')}
                       </Alert>
@@ -1986,6 +1996,18 @@ const miniAppAppointmentFormGridStyle: CSSProperties = {
   display: 'grid',
   gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
   gap: 'var(--mac-spacing-3)',
+};
+
+const miniAppOnboardingFieldStyle: CSSProperties = {
+  display: 'flex',
+  flexDirection: 'column',
+  justifyContent: 'flex-end',
+  minWidth: 0,
+  gap: 'var(--mac-spacing-1)',
+};
+
+const miniAppOnboardingLabelStyle: CSSProperties = {
+  lineHeight: 1.35,
 };
 
 const miniAppAppointmentInputStyle: CSSProperties = {
