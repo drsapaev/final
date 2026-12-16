@@ -548,3 +548,34 @@ def test_reject_invalid_scheduled_tool_pair_before_dump(backup, bad):
     assert backup.runner.main(backup.argv + args) == 1
     backup.process.assert_not_called()
     backup.upload.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "mode", ["dedicated", "mixed", "legacy", "missing", "wrong-role"]
+)
+def test_dedicated_backup_has_its_own_login(backup, monkeypatch, mode):
+    runner = backup.runner
+    values = dict(runner.dotenv_values(None))
+    previous = values.pop("DATABASE_URL")
+    values["BACKUP_DATABASE_URL"] = previous.replace(
+        "clinic_local_app", "clinic_prod_backup"
+    ).replace("postgresql://", "postgresql+psycopg://")
+    if mode == "mixed":
+        values["DATABASE_URL"] = previous
+    elif mode == "missing":
+        values.pop("BACKUP_DATABASE_URL")
+    elif mode == "wrong-role":
+        values["BACKUP_DATABASE_URL"] = previous
+    monkeypatch.setattr(runner, "dotenv_values", lambda *_args, **_kwargs: values)
+    monkeypatch.setattr(runner, "ROOT", Path(__file__).resolve().parents[3])
+    argv = backup.argv + ([] if mode == "legacy" else ["--dedicated-reader"])
+    result = runner.main(argv)
+    if mode == "dedicated":
+        assert result == 0
+        command = backup.process.call_args_list[0].args[0]
+        assert command[command.index("-U") + 1] == "clinic_prod_backup"
+        backup.upload.assert_called_once()
+    else:
+        assert result == 1
+        backup.process.assert_not_called()
+        backup.upload.assert_not_called()

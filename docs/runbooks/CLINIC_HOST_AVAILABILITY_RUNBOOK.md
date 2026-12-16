@@ -105,6 +105,11 @@ task errors that were not recorded.
 
 ### Windows PostgreSQL archive coverage
 
+Before changing the application's database login, follow
+[Windows PostgreSQL role separation](WINDOWS_POSTGRES_ROLE_SEPARATION.md).
+A split installation uses its own scheduled reader and separate profile.
+The backend scheduler and in-process dump and restore cannot use that login.
+
 For local public backups the runner checks read access in a read-only,
 repeatable-read transaction. Where RLS applies it requires a literal
 unconditional permissive SELECT policy for this login and rejects filtering

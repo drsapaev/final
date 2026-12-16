@@ -55,6 +55,7 @@ class Settings(BaseSettings):
     # --- DB ---
     # Uses absolute path to prevent multiple copies when running from different directories
     DATABASE_URL: str = _DEFAULT_DATABASE_URL
+    WINDOWS_POSTGRES_ROLE_SPLIT: bool = False
     # Explicit PostgreSQL runtime anchor used before authentication reads.
     # Owner members are an independently reviewed JSON array in the environment.
     TRUSTED_DB_SCHEMA: str | None = None
