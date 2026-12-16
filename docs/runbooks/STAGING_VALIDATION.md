@@ -174,8 +174,31 @@ rerun the job or dispatch again to check delivery.
 The workflow checks the current main and `codex/registrar-candidate-6032573`
 refs, exact commit, tree and trusted ARQ helper. It uses the staging-integrations
 environment, a restricted Telegram relay and the ordinary synthetic ARQ fixture.
-It does not provision Lab roles. The bot and private chat must match, with no
+The bot and private chat must match, with no
 active webhook or pending updates. Stop on a mismatch and preserve the queue.
+
+On the empty disposable database only, the reviewed workflow installs the
+financial quote capability with a non-login owner and a separate
+`registrar_reminder_runtime` login without a password. It enables no
+registrar decisions. The backend verifies the signed link and cabinet audit
+and enqueues the single job before the login receives a password on stdin.
+At that point the owner removes bootstrap grants in one transaction. Direct
+reads are confined by RLS to the synthetic fixture. Configuration tables
+return no rows. Only `reminder_claimed_at`, `reminder_sent_at`,
+`confirmation_token` and `confirmation_expires_at` on the selected visit
+are writable. The private quote function and its two required financial
+guards keep their canonical access checks.
+
+The worker must connect as that login, with the matching trusted role,
+schema `public`, owner `pg_database_owner` and UTC. Before giving it a bot
+credential, run the tokenless preflight with the same restricted login.
+It verifies privileges, the linked fixture, audit and the actual quote.
+Stop on failure. Never substitute the database owner or a Lab role. For an
+offline check, use an isolated PostgreSQL and Redis, substitute only the
+Telegram transport and verify one simulated delivery, one attempt, a sent
+timestamp, released claim and empty queue. Record this separately from
+device receipt. To roll back, stop dispatches, verify menu restoration and
+teardown, then revert the workflow and matching helper pin together.
 
 After the **Mini App button verified** notice, use the temporary **Mini App
 [run.attempt]** button in the verified private chat with `@kosmed_staging_bot`.
@@ -250,7 +273,7 @@ with explicit authorization for the approved private test recipient and the
 single reminder. The result supplements the exact-SHA Cloud run with the
 Telegram evidence described below.
 
-Only the Lab reminder job provisions the existing benefit quote capability
+The Lab reminder job provisions the existing benefit quote capability
 without registrar decisions. After ingress closes and the single job is
 queued, the isolated database owner narrows the staging login
 `lab_seed_runtime` in one transaction. RLS confines direct visit access to the

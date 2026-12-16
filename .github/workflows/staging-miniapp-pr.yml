@@ -1080,13 +1080,6 @@ jobs:
             if [[ "$RUN_QUEUE_CLEAR" == true ]]; then
               git -C "$source" show "$WORKFLOW_SHA:ops/scripts/staging_miniapp_queue_clear.py" > "$d/queue-clear.py"
               test -s "$d/queue-clear.py"
-            else
-              if [[ "$(git -C "$source" rev-parse "$WORKFLOW_SHA:ops/scripts/staging_lab_arq_worker.py")" != 699cda43433e8623fb2455e819ccc4eb9cca819d ]]; then
-                echo '::error::Lab worker differs from the reviewed staging helper.'
-                exit 1
-              fi
-              git -C "$source" show "$WORKFLOW_SHA:ops/scripts/staging_lab_arq_worker.py" > "$d/lab-worker.py"
-              test -s "$d/lab-worker.py"
             fi
             printf 'PR #4251 source verification: PASS at `%s` (reviewed app `%s`, review base `%s`, current workflow `%s`).\n' \
               "$sha" "$pinned_app" "$review_base" "$WORKFLOW_SHA" >> "$GITHUB_STEP_SUMMARY"
@@ -1153,6 +1146,12 @@ jobs:
           else
             git -C "$source" fetch -q --no-tags --depth=1 "$origin" "$sha"
             test "$(git -C "$source" rev-parse FETCH_HEAD)" = "$sha"
+          fi
+          if [[ ( "$RUN_LAB_ARQ_ACCEPTANCE" == true || "$RUN_REGISTRAR_ARQ" == true ) && "$RUN_QUEUE_CLEAR" == false ]]; then
+            worker_path=ops/scripts/staging_lab_arq_worker.py
+            test "$(git -C "$source" rev-parse "$WORKFLOW_SHA:$worker_path")" = 803de21f60d16b921ef51c27615ba91e47cb8d30
+            git -C "$source" show "$WORKFLOW_SHA:$worker_path" > "$d/limited-worker.py"
+            test -s "$d/limited-worker.py"
           fi
           git -C "$source" checkout -q --detach "$sha"
           test "$(git -C "$source" rev-parse HEAD)" = "$sha"
@@ -2139,8 +2138,8 @@ jobs:
           printf 'Staging queue result: `%s` for PR 4251 `%s`. No update contents were read; no message or public tunnel was created.\n' \
             "$queue_result" "$REVIEWED_SHA" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Provision isolated Lab reminder database roles
-        if: inputs.native-lab-arq && !inputs.native-queue-clear
+      - name: Provision isolated reminder database roles
+        if: (inputs.native-lab-arq || inputs.native-registrar-arq) && !inputs.native-queue-clear
         shell: bash
         run: |
           set -euo pipefail
@@ -2178,7 +2177,7 @@ jobs:
 
           def require(ok):
               if not ok:
-                  raise ValueError("Isolated Lab database check failed")
+                  raise ValueError("Isolated reminder database check failed")
 
           def load(root, name):
               spec = importlib.util.spec_from_file_location(name, root / "scripts" / (name + ".py"))
@@ -2194,7 +2193,11 @@ jobs:
               require((url.get_backend_name(), url.host, url.port, url.database, url.username)
                       == ("postgresql", "postgres", 5432, "miniapp_synthetic", "miniapp_synthetic"))
               require(not url.query)
-              with tempfile.TemporaryDirectory(prefix="lab-role-setup-") as temp:
+              require(not os.environ.get("TELEGRAM_BOT_TOKEN"))
+              registrar = sys.argv[1] == "6032573b5324ea9229d9ebf6c145b04570976dd3"
+              runtime = "registrar_reminder_runtime" if registrar else "lab_seed_runtime"
+              capability = "registrar_finance_capability" if registrar else "lab_finance_capability"
+              with tempfile.TemporaryDirectory(prefix="reminder-role-setup-") as temp:
                   stage = 42
                   root = Path(temp)
                   seen = set()
@@ -2221,20 +2224,21 @@ jobs:
                                   == "pg_database_owner")
                           for name in ("patients", "visits", "telegram_users"):
                               require(not db.scalar(text(f"SELECT EXISTS (SELECT 1 FROM public.{name})")))
-                          db.exec_driver_sql("CREATE ROLE lab_seed_runtime LOGIN NOSUPERUSER NOBYPASSRLS")
-                          db.exec_driver_sql("CREATE ROLE lab_finance_capability NOLOGIN NOSUPERUSER NOBYPASSRLS")
+                          quote = db.dialect.identifier_preparer.quote_identifier
+                          db.exec_driver_sql(f"CREATE ROLE {quote(runtime)} LOGIN NOSUPERUSER NOBYPASSRLS")
+                          db.exec_driver_sql(f"CREATE ROLE {quote(capability)} NOLOGIN NOSUPERUSER NOBYPASSRLS")
 
                       stage = 44
                       load(root, "provision_all_free_backend_role").provision(
-                          engine, "public", "lab_seed_runtime", expected_owner="pg_database_owner")
+                          engine, "public", runtime, expected_owner="pg_database_owner")
                       stage = 45
                       load(root, "provision_encounter_financial_role").provision(
-                          engine, schema="public", backend_role="lab_seed_runtime",
-                          capability_role="lab_finance_capability", expected_owner="pg_database_owner")
+                          engine, schema="public", backend_role=runtime,
+                          capability_role=capability, expected_owner="pg_database_owner")
                       stage = 46
                       load(root, "provision_encounter_benefit_role").provision(
-                          engine, schema="public", backend_role="lab_seed_runtime",
-                          capability_role="lab_finance_capability", expected_owner="pg_database_owner",
+                          engine, schema="public", backend_role=runtime,
+                          capability_role=capability, expected_owner="pg_database_owner",
                           enable_registrar_decisions=False)
                   finally:
                       engine.dispose()
@@ -2243,8 +2247,8 @@ jobs:
           PY
           )
           if git -C "$source" archive "$WORKFLOW_SHA" -- "${files[@]}" | \
-            "$d/compose" exec -T backend python -I -B -c "$provision" "$REVIEWED_SHA" >/dev/null 2>&1; then
-            printf 'Isolated Lab database role setup: PASS.\n' >> "$GITHUB_STEP_SUMMARY"
+            "$d/compose" exec -T -e TELEGRAM_BOT_TOKEN= backend python -I -B -c "$provision" "$REVIEWED_SHA" >/dev/null 2>&1; then
+            printf 'Isolated reminder database role setup: PASS.\n' >> "$GITHUB_STEP_SUMMARY"
           else
             code=$?
             case "$code" in
@@ -2256,7 +2260,7 @@ jobs:
               46) stage="benefit_quote_setup" ;;
               *) stage="container_execution" ;;
             esac
-            echo "::error::Isolated Lab database role setup failed at $stage."
+            echo "::error::Isolated reminder database role setup failed at $stage."
             exit 1
           fi
 
@@ -3840,18 +3844,22 @@ jobs:
                   - subnet: 172.30.242.0/28
           YAML
           arq_files=(-f "$d/arq.yml")
-          if [[ "$RUN_LAB_ARQ_ACCEPTANCE" == true ]]; then
-            cat > "$d/lab-worker.yml" <<'YAML'
+          if [[ "$RUN_LAB_ARQ_ACCEPTANCE" == true || "$RUN_REGISTRAR_ARQ" == true ]]; then
+            runtime=lab_seed_runtime
+            if [[ "$RUN_REGISTRAR_ARQ" == true ]]; then
+              runtime=registrar_reminder_runtime
+            fi
+            cat > "$d/limited-worker.yml" <<YAML
           services:
             worker:
               environment:
-                DATABASE_URL: postgresql+psycopg://lab_seed_runtime@postgres:5432/miniapp_synthetic
-                TRUSTED_DB_RUNTIME_ROLE: lab_seed_runtime
+                DATABASE_URL: postgresql+psycopg://$runtime@postgres:5432/miniapp_synthetic
+                TRUSTED_DB_RUNTIME_ROLE: $runtime
                 TRUSTED_DB_SCHEMA: public
                 TRUSTED_DB_SCHEMA_OWNER: pg_database_owner
                 PGTZ: UTC
           YAML
-            arq_files+=(-f "$d/lab-worker.yml")
+            arq_files+=(-f "$d/limited-worker.yml")
           fi
           ARQ_STAGING_BOT_TOKEN=arq-synthetic-marker "$d/compose" "${arq_files[@]}" config --format json | python3 -c '
           import json, sys
@@ -3862,9 +3870,12 @@ jobs:
           assert all(c["networks"][n]["internal"] is True for n in ("default", "reminder"))
           if sys.argv[2] == "true":
               assert c["networks"]["lab-egress"]["internal"] is True
-          if sys.argv[1] == "true":
+          if sys.argv[1] == "true" or sys.argv[3] == "true":
+              role = "registrar_reminder_runtime" if sys.argv[3] == "true" else "lab_seed_runtime"
               env = worker["environment"]
-              assert env["DATABASE_URL"] == "postgresql+psycopg://lab_seed_runtime@postgres:5432/miniapp_synthetic"
+              assert env["DATABASE_URL"] == f"postgresql+psycopg://{role}@postgres:5432/miniapp_synthetic"
+              assert env["TRUSTED_DB_RUNTIME_ROLE"] == role
+              assert env["TRUSTED_DB_SCHEMA"] == "public" and env["TRUSTED_DB_SCHEMA_OWNER"] == "pg_database_owner"
               assert env["PGTZ"] == "UTC" and "PGPASSWORD" not in env
           assert set(worker["networks"]) == {"default", "reminder"}
           expected_relay_networks = {"reminder", "ingress"}
@@ -3878,7 +3889,7 @@ jobs:
           assert relay["volumes"][0]["read_only"] is True
           assert worker["environment"]["TELEGRAM_BOT_TOKEN"] == "arq-synthetic-marker"
           assert all("arq-synthetic-marker" not in json.dumps(v) for k, v in s.items() if k != "worker")
-          ' "$RUN_LAB_ARQ_ACCEPTANCE" "$USE_PRIVATE_ARQ_MENU"
+          ' "$RUN_LAB_ARQ_ACCEPTANCE" "$USE_PRIVATE_ARQ_MENU" "$RUN_REGISTRAR_ARQ"
 
           "$d/compose" "${arq_files[@]}" up -d --no-deps --no-build --pull never telegram-relay
           run_worker=("$d/compose" "${arq_files[@]}" run --rm --no-deps --pull never -T --entrypoint python worker)
@@ -3902,24 +3913,24 @@ jobs:
             echo '::error::Could not enqueue the single versioned synthetic reminder.'
             exit 1
           fi
-          if [[ "$RUN_LAB_ARQ_ACCEPTANCE" == true ]]; then
-            lab_worker=$(cat "$d/lab-worker.py")
+          if [[ "$RUN_LAB_ARQ_ACCEPTANCE" == true || "$RUN_REGISTRAR_ARQ" == true ]]; then
+            limited_worker=$(cat "$d/limited-worker.py")
             # Supply the one-use password via stdin only, never in argv or compose config.
             worker_password=$(openssl rand -hex 32)
-            lab_input() {
+            worker_input() {
               printf '%s\n' "$worker_password"
               cat "$d/arq-check.py"
             }
-            if ! lab_input | "$d/compose" exec -T -e TELEGRAM_BOT_TOKEN= backend python -c "$lab_worker" provision "$REVIEWED_SHA" >/dev/null 2>&1; then
-              echo '::error::Lab worker role setup failed. No reminder attempted.'
+            if ! worker_input | "$d/compose" exec -T -e TELEGRAM_BOT_TOKEN= backend python -c "$limited_worker" provision "$REVIEWED_SHA" >/dev/null 2>&1; then
+              echo '::error::Worker role setup failed. No reminder attempted.'
               exit 1
             fi
-            if ! lab_input | "${run_worker[@]}" -c "$lab_worker" preflight "$REVIEWED_SHA" >/dev/null 2>&1; then
-              echo '::error::Lab worker preflight failed. No reminder attempted.'
+            if ! worker_input | "${run_worker[@]}" -c "$limited_worker" preflight "$REVIEWED_SHA" >/dev/null 2>&1; then
+              echo '::error::Worker preflight failed. No reminder attempted.'
               exit 1
             fi
-            if ! lab_input | ARQ_STAGING_BOT_TOKEN="$token" "${run_worker[@]}" -c "$lab_worker" worker "$REVIEWED_SHA" >/dev/null 2>&1; then
-              echo '::error::Lab worker failed or delivery is uncertain. Investigate before another attempt.'
+            if ! worker_input | ARQ_STAGING_BOT_TOKEN="$token" "${run_worker[@]}" -c "$limited_worker" worker "$REVIEWED_SHA" >/dev/null 2>&1; then
+              echo '::error::ARQ worker failed or delivery is uncertain. Investigate before another attempt.'
               exit 1
             fi
             unset worker_password

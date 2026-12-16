@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
 import subprocess
@@ -102,7 +103,7 @@ def test_private_menu_and_final_identity_check_precede_dispatch():
         "USE_PRIVATE_ARQ_MENU: ${{ inputs.native-lab-arq || inputs.native-registrar-arq }}"
         in PROTECTED
     )
-    assert 'for check in link ready; do' in PROTECTED
+    assert "for check in link ready; do" in PROTECTED
     step = PROTECTED.split("- name: Process one versioned visit reminder", 1)[1]
     assert step.index('test ! -e "$d/menu-install-armed"') < step.index(
         'cat "$d/recheck-bot.py"'
@@ -112,3 +113,46 @@ def test_private_menu_and_final_identity_check_precede_dispatch():
     )
     assert step.index('enqueue "$REVIEWED_SHA"') < step.index('worker "$REVIEWED_SHA"')
     assert step.index('worker "$REVIEWED_SHA"') < step.index('verify "$REVIEWED_SHA"')
+
+
+def test_registrar_uses_the_reviewed_limited_worker_before_any_send():
+    path = "ops/scripts/staging_lab_arq_worker.py"
+    source = (WORKFLOWS.parents[1] / path).read_bytes().replace(b"\r\n", b"\n")
+    blob = hashlib.sha1(
+        b"blob %d\0" % len(source) + source, usedforsecurity=False
+    ).hexdigest()
+    assert f"worker_path={path}" in PROTECTED
+    assert f'rev-parse "$WORKFLOW_SHA:$worker_path")" = {blob}' in PROTECTED
+    assert 'show "$WORKFLOW_SHA:$worker_path" > "$d/limited-worker.py"' in PROTECTED
+    assert f'REGISTRAR_SHA = "{SHA}"' in source.decode()
+    bootstrap = PROTECTED.split(
+        "- name: Provision isolated reminder database roles", 1
+    )[1].split("- name:", 1)[0]
+    assert (
+        "(inputs.native-lab-arq || inputs.native-registrar-arq) && !inputs.native-queue-clear"
+        in bootstrap
+    )
+    assert "enable_registrar_decisions=False" in bootstrap
+    assert "exec -T -e TELEGRAM_BOT_TOKEN= backend" in bootstrap
+    assert f'registrar = sys.argv[1] == "{SHA}"' in bootstrap
+    step = PROTECTED.split("- name: Process one versioned visit reminder", 1)[1]
+    guard = 'if [[ "$RUN_LAB_ARQ_ACCEPTANCE" == true || "$RUN_REGISTRAR_ARQ" == true ]]; then'
+    assert step.count(guard) == 2
+    assert "runtime=registrar_reminder_runtime" in step
+    assert "TRUSTED_DB_RUNTIME_ROLE: $runtime" in step
+    assert (
+        "DATABASE_URL: postgresql+psycopg://$runtime@postgres:5432/miniapp_synthetic"
+        in step
+    )
+    assert "PGTZ: UTC" in step
+    limited = step.rsplit(guard, 1)[1].split("elif !", 1)[0]
+    assert limited.index('provision "$REVIEWED_SHA"') < limited.index(
+        'preflight "$REVIEWED_SHA"'
+    )
+    assert limited.index('preflight "$REVIEWED_SHA"') < limited.index(
+        'ARQ_STAGING_BOT_TOKEN="$token"'
+    )
+    assert limited.count('worker "$REVIEWED_SHA"') == 1
+    assert (
+        "exit 1" in limited.split('preflight "$REVIEWED_SHA"', 1)[1].split("fi\n", 1)[0]
+    )
