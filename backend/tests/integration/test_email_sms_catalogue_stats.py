@@ -615,7 +615,7 @@ def test_inactive_and_sandbox_blocked_db_templates_are_not_sent(
     assert sms_http_env.instances == []
 
 
-def test_notification_stats_migration_is_the_single_head():
+def test_notification_stats_migration_is_in_the_single_head_history():
     from alembic.config import Config
     from alembic.script import ScriptDirectory
 
@@ -624,4 +624,8 @@ def test_notification_stats_migration_is_the_single_head():
 
     revision = script.get_revision("0171_notification_stats")
     assert revision.down_revision == "0170_booking_outbox_dead_letter"
-    assert script.get_heads() == ["0171_notification_stats"]
+    heads = script.get_heads()
+    assert len(heads) == 1
+    assert revision.revision in {
+        step.revision for step in script.walk_revisions(head=heads[0])
+    }
