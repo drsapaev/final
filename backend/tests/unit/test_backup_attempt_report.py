@@ -8,6 +8,7 @@ import json
 import runpy
 import subprocess
 import sys
+from contextlib import nullcontext
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -37,9 +38,19 @@ def backup(tmp_path, monkeypatch):
     for name in (*r2_uploader._REQUIRED_VARS, "R2_BUCKET"):
         monkeypatch.setenv(name, "SYNTHETIC-placeholder")
     monkeypatch.setattr(runner, "dotenv_values", lambda _: values)
+    monkeypatch.setattr(
+        runner,
+        "_verified_snapshot",
+        lambda url, schemas: nullcontext(
+            ("SYNTHETIC", {("public", "fixture"): 1}, set())
+        ),
+    )
 
     def fake_subprocess(command, **kwargs):
         assert command[0] in (runner.PG_DUMP, runner.PG_RESTORE)
+        if "--data-only" in command:
+            data = b'COPY "public"."fixture" ("id") FROM stdin;\n1\n\\.\n'
+            return subprocess.CompletedProcess(command, 0, data, b"")
         return subprocess.CompletedProcess(command, 0, b"PGDMP-SYNTHETIC-archive", b"")
 
     process = Mock(side_effect=fake_subprocess)
@@ -244,11 +255,72 @@ def test_interruption_records_exit_130(backup):
     )
 
 
+def test_verified_dump_pins_snapshot_and_limits_schemas(backup, monkeypatch):
+    monkeypatch.setenv("PGOPTIONS", "-c role=SYNTHETIC")
+    assert backup.runner.main(backup.argv) == 0
+    command = backup.process.call_args_list[0]
+    assert "--snapshot=SYNTHETIC" in command.args[0]
+    assert "--enable-row-security" in command.args[0]
+    assert [v for v in command.args[0] if v.startswith("--schema=")] == [
+        "--schema=public"
+    ]
+    assert "PGOPTIONS" not in command.kwargs["env"]
+
+
+@pytest.mark.parametrize("reason", ["policy", "rows", "sequence"])
+def test_no_publication_or_retention_if_coverage_unknown(backup, monkeypatch, reason):
+    def proof(url, schemas):
+        if reason == "policy":
+            raise backup.runner._CoverageError
+        counts = {("public", "fixture"): 2 if reason == "rows" else 1}
+        sequences = {("public", "required")} if reason == "sequence" else set()
+        return nullcontext(("SYNTHETIC", counts, sequences))
+
+    manifest = backup.directory / "last_backup_report.json"
+    manifest.write_bytes(b"SYNTHETIC-prior")
+    monkeypatch.setattr(backup.runner, "_verified_snapshot", proof)
+    assert backup.runner.main(backup.argv) == 1
+    assert manifest.read_bytes() == b"SYNTHETIC-prior"
+    assert not list(backup.directory.glob("*.dump.enc"))
+    backup.upload.assert_not_called()
+    if reason == "policy":
+        backup.process.assert_not_called()
+
+
 def test_local_only_success_is_not_cloud_success_evidence(backup):
     assert backup.runner.main(backup.argv[:-1]) == 0
     assert read_attempt(backup)["state"] == "succeeded"
     backup.upload.assert_not_called()
     assert not (backup.directory / "last_backup_report.json").exists()
+
+
+def test_paired_backup_requires_opt_in_and_has_its_own_retention(backup, monkeypatch):
+    root = Path(__file__).resolve().parents[3]
+    monkeypatch.setattr(backup.runner, "ROOT", root)
+    public = backup.directory / "local_prod_schema_public_old.dump.enc"
+    public.write_bytes(b"SYNTHETIC-previous")
+    monkeypatch.setattr(backup.runner, "KEEP", 1)
+    assert backup.runner.main([*backup.argv, "--include-capabilities"]) == 0
+    command = backup.process.call_args_list[0].args[0]
+    assert [v for v in command if v.startswith("--schema=")] == [
+        "--schema=public",
+        "--schema=clinic_internal_5fb2309029087ddd402703a4392c9faa",
+    ]
+    assert public.exists()
+    report = json.loads((backup.directory / "last_backup_report.json").read_text())
+    assert report["schema"] == "public+capabilities"
+    assert report["r2_key"].startswith("daily/encrypted-paired/local_prod_paired_")
+
+
+def test_invalid_paired_scope_never_connects(backup):
+    assert (
+        backup.runner.main(
+            ["--include-capabilities", "--backup-dir", str(backup.directory)]
+        )
+        == 1
+    )
+    backup.process.assert_not_called()
+    backup.upload.assert_not_called()
 
 
 def test_cli_exit_code_and_preflight_failure_are_recorded(backup, monkeypatch):
@@ -418,3 +490,61 @@ def test_partial_retention_failure_preserves_the_verified_new_archive(
     assert "retention cleanup failed" in output
     assert "offsite verification failed" not in output
     assert "SYNTHETIC-SECOND-UNLINK-FAILED" not in output
+
+
+def test_scheduled_command_preserves_every_archive_and_uses_the_tool_pair(
+    backup, monkeypatch
+):
+    runner = backup.runner
+    tools = [backup.directory / name for name in ("pg_dump.exe", "pg_restore.exe")]
+    for tool in tools:
+        tool.touch()
+    old = [
+        backup.directory / f"local_prod_schema_public_{i}.dump.enc" for i in range(16)
+    ]
+    for path in old:
+        path.write_bytes(b"SYNTHETIC")
+    fake = backup.process.side_effect
+
+    def explicit(command, **kwargs):
+        default = runner.PG_DUMP if "--format=custom" in command else runner.PG_RESTORE
+        return fake([default, *command[1:]], **kwargs)
+
+    monkeypatch.setattr(backup.process, "side_effect", explicit)
+    args = [
+        "--pg-dump",
+        str(tools[0]),
+        "--pg-restore",
+        str(tools[1]),
+        "--preserve-existing",
+    ]
+    assert runner.main(backup.argv + args) == 0
+    assert [c.args[0][0] for c in backup.process.call_args_list] == [
+        str(tools[0]),
+        str(tools[1]),
+        str(tools[1]),
+    ]
+    backup.upload.assert_called_once()
+    assert all(path.read_bytes() == b"SYNTHETIC" for path in old)
+    assert len(list(backup.directory.glob("*.dump.enc"))) == 17
+    report = read_attempt(backup)
+    independent = backup.directory / f"backup_attempt_{report['run_id']}.json"
+    assert json.loads(independent.read_text()) == report
+
+
+@pytest.mark.parametrize("bad", ["missing", "different", "wrong_name", "relative"])
+def test_reject_invalid_scheduled_tool_pair_before_dump(backup, bad):
+    dump = backup.directory / "pg_dump.exe"
+    restore = backup.directory / "pg_restore.exe"
+    if bad == "different":
+        restore = backup.directory.parent / restore.name
+    if bad == "wrong_name":
+        restore = backup.directory / "unknown.exe"
+    dump.touch()
+    restore.touch()
+    args = ["--pg-dump", dump.name if bad == "relative" else str(dump)]
+    if bad != "missing":
+        args.extend(["--pg-restore", str(restore)])
+    assert backup.runner.main(backup.argv + args) == 1
+    backup.process.assert_not_called()
+    backup.upload.assert_not_called()
