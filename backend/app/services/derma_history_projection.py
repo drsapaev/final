@@ -76,6 +76,11 @@ _EMR_SOURCE_COLUMNS = (
     EMRRecord.__table__.c.created_at,
     EMRRecord.__table__.c.updated_at,
     EMRRecord.__table__.c.is_active,
+    # DERMAHIST-BE-002: provenance of the source EMR travels with the
+    # projected row, so history can distinguish a draft from a signed
+    # record without re-reading the EMR on every request.
+    EMRRecord.__table__.c.status,
+    EMRRecord.__table__.c.signed_at,
 )
 _VISIT_SOURCE_COLUMNS = (
     Visit.__table__.c.id,
@@ -124,6 +129,12 @@ _LEGACY_PROCEDURE_COLUMNS = tuple(
 # SQL-фильтр эндпоинта и Python-фильтр listener'а обязаны совпадать)
 DERMATOLOGY_SPECIALTY = "dermatology"
 
+# DERMAHIST-BE-002: EMR lifecycle states that have passed the signature
+# boundary. ``amended`` and ``locked`` are post-signature states; a record
+# that was never signed cannot be amended/locked, so every one of them is
+# exposed to history as signed.
+SIGNED_EMR_STATUSES = frozenset({"signed", "amended", "locked"})
+
 EXAM_TEXT_FIELDS = (
     "skin_type",
     "skin_condition",
@@ -156,6 +167,70 @@ def parse_iso_date(value: Any) -> date | None:
         except ValueError:
             return None
     return None
+
+
+def emr_provenance_payload(record: Any) -> dict[str, Any]:
+    """DERMAHIST-BE-002: lifecycle provenance of the source EMR record."""
+    status = getattr(record, "status", None)
+    normalized_status = status if isinstance(status, str) else None
+    return {
+        "emr_status": normalized_status,
+        "is_signed": normalized_status in SIGNED_EMR_STATUSES,
+        "signed_at": getattr(record, "signed_at", None),
+    }
+
+
+def emr_record_id_from_history_id(value: Any) -> int | None:
+    """Extract the EMR id from ``emr-<id>`` / ``emr-<id>-<position>``."""
+    if not isinstance(value, str) or not value.startswith("emr-"):
+        return None
+    parts = value.split("-")
+    if len(parts) < 2:
+        return None
+    try:
+        return int(parts[1])
+    except (TypeError, ValueError):
+        return None
+
+
+def emr_provenance_map(
+    db: Session, record_ids: Iterable[int]
+) -> dict[int, dict[str, Any]]:
+    """Bulk live provenance for stored rows with pre-upgrade payloads.
+
+    The read model keeps the payload projected at write time. Rows written
+    before this contract carry no provenance keys, so the history endpoints
+    overlay the current EMR status/signature on read. A missing source row is
+    left untouched (the stored payload, if any, stays authoritative).
+    """
+    ids = {int(record_id) for record_id in record_ids if record_id is not None}
+    if not ids:
+        return {}
+    rows = (
+        db.query(EMRRecord.id, EMRRecord.status, EMRRecord.signed_at)
+        .filter(EMRRecord.id.in_(ids))
+        .all()
+    )
+    return {
+        record_id: {
+            "emr_status": status,
+            "is_signed": status in SIGNED_EMR_STATUSES,
+            "signed_at": signed_at,
+        }
+        for record_id, status, signed_at in rows
+    }
+
+
+def apply_emr_provenance(
+    items: Iterable[Any], provenance: dict[int, dict[str, Any]]
+) -> list[Any]:
+    """Overlay live EMR provenance onto history response rows."""
+    enriched = []
+    for item in items:
+        record_id = emr_record_id_from_history_id(getattr(item, "id", None))
+        values = provenance.get(record_id) if record_id is not None else None
+        enriched.append(item.model_copy(update=values) if values else item)
+    return enriched
 
 
 def history_exam_date(visit: Visit | None, record: Any) -> date:
@@ -211,6 +286,7 @@ def _emr_examination_items(
                 DermaExaminationHistoryOut(
                     id=f"emr-{record.id}",
                     source="emr",
+                    **emr_provenance_payload(record),
                     patient_id=record.patient_id,
                     visit_id=record.visit_id,
                     doctor_id=getattr(visit, "doctor_id", None),
@@ -249,6 +325,7 @@ def _procedure_history_row(
     return DermaProcedureHistoryOut(
         id=f"emr-{record.id}-{id_suffix}",
         source="emr",
+        **emr_provenance_payload(record),
         patient_id=record.patient_id,
         visit_id=record.visit_id,
         doctor_id=getattr(visit, "doctor_id", None),
@@ -675,7 +752,7 @@ def _sync_derma_history(session: Session) -> None:
 
     for obj in session.dirty:
         if not (
-            isinstance(obj, (EMRRecord, DermaExamination, DermaProcedure, Visit))
+            isinstance(obj, EMRRecord | DermaExamination | DermaProcedure | Visit)
             and session.is_modified(obj)
         ):
             continue

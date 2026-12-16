@@ -89128,6 +89128,34 @@
             ],
             "title": "Source",
             "default": "legacy"
+          },
+          "emr_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Emr Status"
+          },
+          "is_signed": {
+            "type": "boolean",
+            "title": "Is Signed",
+            "default": false
+          },
+          "signed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Signed At"
           }
         },
         "type": "object",
@@ -89558,6 +89586,34 @@
             ],
             "title": "Source",
             "default": "legacy"
+          },
+          "emr_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Emr Status"
+          },
+          "is_signed": {
+            "type": "boolean",
+            "title": "Is Signed",
+            "default": false
+          },
+          "signed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Signed At"
           }
         },
         "type": "object",

@@ -28878,6 +28878,15 @@ export type components = {
              * @enum {string}
              */
             source: "emr" | "legacy";
+            /** Emr Status */
+            emr_status?: string | null;
+            /**
+             * Is Signed
+             * @default false
+             */
+            is_signed: boolean;
+            /** Signed At */
+            signed_at?: string | null;
         };
         /** DermaExaminationHistoryPage */
         DermaExaminationHistoryPage: {
@@ -28989,6 +28998,15 @@ export type components = {
              * @enum {string}
              */
             source: "emr" | "legacy";
+            /** Emr Status */
+            emr_status?: string | null;
+            /**
+             * Is Signed
+             * @default false
+             */
+            is_signed: boolean;
+            /** Signed At */
+            signed_at?: string | null;
         };
         /** DermaProcedureHistoryPage */
         DermaProcedureHistoryPage: {
