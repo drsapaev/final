@@ -158,8 +158,19 @@ sequence values or a complete disaster-recovery rehearsal.
 ## 5. Known operational boundaries
 
 - Host sleep/hibernate on AC = **forbidden** (§1).
-- No process supervisor yet: a killed uvicorn stays dead until reboot or
-  manual start — chaos-scenario #1 in #2774 measures this deliberately
-  before any watchdog decision.
+- The Windows launcher runs `app.windows_server` on 127.0.0.1:18000. A
+  disconnect during AcceptEx (WinError 64) gets up to four retries, 50 ms
+  apart. Other accept errors propagate immediately. If the listener closes,
+  Uvicorn drains requests and exits with a failure code. Its graceful
+  connection drain has a 30 second timeout.
+- Verify the scheduled watchdog is active. The recovery path in
+  `ops/windows/watchdog_runtime.ps1` uses the deployment mutex and
+  `-RestartRuntime` after consecutive failures. Check the listener and
+  `/api/v1/health` locally and through the public API. Record a continued
+  outage if either check fails. A running Python process alone is insufficient.
+- Validate changes on an ephemeral loopback port using
+  `scripts/tests/test_windows_uvicorn_accept.py` and the launcher harness.
+  Roll out only via the guarded main deployment. To roll back this fix,
+  revert the launcher and entry point together and revalidate the release.
 - Offsite copies live in R2 (`daily/` ×30d, `weekly/` ×84d lifecycle,
   owner-managed). Local copies are convenience, not the backup of record.
