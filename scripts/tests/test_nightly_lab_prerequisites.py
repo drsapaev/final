@@ -96,3 +96,18 @@ def test_registrar_workflows_in_mutation_collection():
     assert source.index(copy) < source.index("mutmut run 2>&1")
     for name in ("native-live", "pr"):
         assert (WORKFLOWS / f"staging-miniapp-{name}.yml").is_file()
+
+
+def test_mutation_provisioners_cannot_shadow_backend_scripts():
+    source = (WORKFLOWS / "mutation.yml").read_text(encoding="utf-8")
+    helpers = {path.name for path in (ROOT / "scripts").glob("provision_*")}
+    assert "provision_all_free_backend_role.py" in helpers
+    assert helpers.isdisjoint(
+        path.name for path in (ROOT / "backend/scripts").iterdir()
+    )
+    start = source.index("for helper in ../scripts/provision_*")
+    assert source.index("cp -r scripts mutants/scripts") < start
+    assert source.index("cp -r scripts backend/scripts") < start
+    assert source.index("ln -s ../mutants/app backend/app") < start
+    copy = source.index('cp "$helper" scripts/')
+    assert start < copy < source.index("mutmut run 2>&1")

@@ -131,6 +131,16 @@ jobs:
           # Keep the registrar checkout-contract tests in mutation collection.
           mkdir -p .github/workflows
           cp ../.github/workflows/staging-miniapp-{native-live,pr}.yml .github/workflows/
+          # Preserve backend/scripts before adding the repository provisioners.
+          # Some of these readers import app via <root>/backend. Never put a
+          # second, unmutated app ahead of the sandbox on sys.path.
+          cp -r scripts backend/scripts
+          cp openapi.json backend/openapi.json
+          ln -s ../mutants/app backend/app
+          for helper in ../scripts/provision_*; do
+            test ! -e "scripts/${helper##*/}"
+            cp "$helper" scripts/
+          done
 
       - name: Run mutmut on critical modules
         working-directory: backend
