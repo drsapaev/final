@@ -3,17 +3,23 @@ Database Backup Service
 
 ✅ SECURITY: Automated database backup strategy for disaster recovery
 """
+
+import gzip
 import logging
 import os
 import re
 import secrets
 import shutil
+import stat as file_stat
 import subprocess
+import tempfile
 import uuid
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from sqlalchemy.orm import Session
+
 from app.services import r2_uploader
 
 logger = logging.getLogger(__name__)
@@ -60,7 +66,9 @@ def _validate_backup_filename(filename: str) -> None:
     if not filename or not _SAFE_BACKUP_FILENAME_RE.match(filename):
         raise BackupSecurityError(f"Invalid backup filename: {filename!r}")
     if ".." in filename or "/" in filename or "\\" in filename or "\x00" in filename:
-        raise BackupSecurityError(f"Backup filename contains forbidden sequence: {filename!r}")
+        raise BackupSecurityError(
+            f"Backup filename contains forbidden sequence: {filename!r}"
+        )
 
 
 def _resolve_backup_path(backup_dir: Path, filename: str) -> Path:
@@ -158,9 +166,50 @@ def _resolve_pg_tool(tool: str) -> str:
     return tool
 
 
+def _select_restore_archive(
+    directory: Path, filename: str
+) -> tuple[Path, os.stat_result]:
+    """Only select an existing, single-link regular file within the configured directory."""
+    _validate_backup_filename(filename)
+    for entry in directory.resolve(strict=True).iterdir():
+        if entry.name != filename:
+            continue
+        info = entry.lstat()
+        if (
+            not file_stat.S_ISREG(info.st_mode)
+            or info.st_nlink != 1
+            or getattr(info, "st_file_attributes", 0)
+            & file_stat.FILE_ATTRIBUTE_REPARSE_POINT
+        ):
+            raise BackupSecurityError("A regular backup archive is required")
+        return entry, info
+    raise FileNotFoundError("Backup not found")
+
+
+@contextmanager
+def _restore_archive(path: Path, selected: os.stat_result):
+    """Do not allow a replacement during the pre-restore safety backup."""
+    with path.open("rb") as source:
+        opened = os.fstat(source.fileno())
+        if not os.path.samestat(selected, opened) or opened.st_nlink != 1:
+            raise BackupSecurityError("Selected backup changed")
+        if path.suffix == ".gz":
+            with tempfile.TemporaryFile() as decoded:
+                with gzip.GzipFile(fileobj=source, mode="rb") as wrapped:
+                    shutil.copyfileobj(wrapped, decoded)
+                decoded.seek(0)
+                yield decoded
+        else:
+            yield source
+
+
 def _get_database_url() -> str:
     from app.core.config import settings
 
+    if getattr(settings, "WINDOWS_POSTGRES_ROLE_SPLIT", False):
+        raise BackupSecurityError(
+            "Database backups and restores require an isolated operator"
+        )
     db_url = getattr(settings, "DATABASE_URL", "")
     if not db_url:
         raise ValueError("DATABASE_URL must be configured before backup operations.")
@@ -260,12 +309,15 @@ class BackupService:
             # Create backup based on database type
             if db_url.startswith("sqlite"):
                 # SQLite backup
-                source_db = db_url.replace("sqlite:///", "").replace("sqlite+aiosqlite://", "")
+                source_db = db_url.replace("sqlite:///", "").replace(
+                    "sqlite+aiosqlite://", ""
+                )
                 if not os.path.isabs(source_db):
                     source_db = os.path.join(os.getcwd(), source_db)
 
                 # Use SQLite backup API for atomic copy
                 import sqlite3
+
                 source_conn = sqlite3.connect(source_db)
                 backup_conn = sqlite3.connect(str(backup_path))
                 source_conn.backup(backup_conn)
@@ -275,14 +327,21 @@ class BackupService:
             elif db_url.startswith("postgresql"):
                 # PostgreSQL backup using pg_dump
                 import urllib.parse
-                parsed = urllib.parse.urlparse(db_url.replace("postgresql://", "http://"))
+
+                parsed = urllib.parse.urlparse(
+                    db_url.replace("postgresql://", "http://")
+                )
 
                 # SECURITY: validate each parsed component to prevent argument
                 # injection via a hostile DATABASE_URL. Even though DATABASE_URL
                 # is server-side env, CodeQL py/command-line-injection flagged
                 # this call site (alert #1179). We harden defensively.
-                pg_host = _validate_pg_component(parsed.hostname, "hostname") or "localhost"
-                pg_user = _validate_pg_component(parsed.username, "username") or "postgres"
+                pg_host = (
+                    _validate_pg_component(parsed.hostname, "hostname") or "localhost"
+                )
+                pg_user = (
+                    _validate_pg_component(parsed.username, "username") or "postgres"
+                )
                 pg_db = _validate_pg_component(parsed.path.lstrip("/"), "database")
                 pg_port = parsed.port or 5432
                 if not isinstance(pg_port, int) or not (1 <= pg_port <= 65535):
@@ -293,12 +352,18 @@ class BackupService:
 
                 cmd = [
                     _resolve_pg_tool("pg_dump"),
-                    "-h", pg_host,
-                    "-p", str(pg_port),
-                    "-U", pg_user,
-                    "-d", pg_db,
-                    "-F", "c",  # Custom format
-                    "-f", str(backup_path),
+                    "-h",
+                    pg_host,
+                    "-p",
+                    str(pg_port),
+                    "-U",
+                    pg_user,
+                    "-d",
+                    pg_db,
+                    "-F",
+                    "c",  # Custom format
+                    "-f",
+                    str(backup_path),
                 ]
 
                 # subprocess.run with list argv (no shell=True) is the safe
@@ -308,7 +373,9 @@ class BackupService:
                 # cannot trace through our custom validator, so we suppress
                 # the false-positive alert with rationale.
                 # codeql[py/command-line-injection]
-                result = subprocess.run(cmd, env=env, capture_output=True, text=True, check=False)
+                result = subprocess.run(
+                    cmd, env=env, capture_output=True, text=True, check=False
+                )
                 if result.returncode != 0:
                     raise Exception(f"pg_dump failed: {result.stderr}")
 
@@ -353,14 +420,18 @@ class BackupService:
                 "compressed": compressed_path is not None,
             }
 
-            logger.info(f"✅ Backup created: {backup_path.name} ({backup_info['size_mb']} MB)")
+            logger.info(
+                f"✅ Backup created: {backup_path.name} ({backup_info['size_mb']} MB)"
+            )
 
             # Offsite (#2772): после успешного gzip. Никогда не валим
             # локальный бэкап из-за сети и никогда не удаляем предыдущую
             # копию до успешной загрузки новой (код uploader'а не содержит
             # Delete/List вовсе).
-            backup_info["offsite"] = {"status": "skipped",
-                                      "reason": "R2_* not configured"}
+            backup_info["offsite"] = {
+                "status": "skipped",
+                "reason": "R2_* not configured",
+            }
             if r2_uploader.r2_configured():
                 try:
                     uploaded = r2_uploader.upload_file(
@@ -479,7 +550,9 @@ class BackupService:
 
         compressed_path = backup_path.with_suffix(backup_path.suffix + ".gz")
         if compressed_path.exists():
-            logger.error("Refusing to overwrite an existing archive: %s", compressed_path.name)
+            logger.error(
+                "Refusing to overwrite an existing archive: %s", compressed_path.name
+            )
             return None
 
         temp_gz: Path | None = self.backup_dir / (compressed_path.name + ".tmp")
@@ -543,7 +616,7 @@ class BackupService:
                     for p in self.backup_dir.glob(pattern)
                 },
                 key=lambda p: p.stat().st_mtime,
-                reverse=True
+                reverse=True,
             )
 
             # Remove backups older than retention period
@@ -567,7 +640,7 @@ class BackupService:
             # retention error while the outcome was actually correct).
             survivors = [b for b in backups if b not in removed_paths]
             if len(survivors) > self.max_backups:
-                for backup in survivors[self.max_backups:]:
+                for backup in survivors[self.max_backups :]:
                     backup.unlink()
                     removed_count += 1
                     logger.info(f"🗑️  Removed backup (max limit): {backup.name}")
@@ -601,17 +674,19 @@ class BackupService:
                 for p in self.backup_dir.glob(pattern)
             },
             key=lambda p: p.stat().st_mtime,
-            reverse=True
+            reverse=True,
         ):
             stat = backup_path.stat()
-            backups.append({
-                "filename": backup_path.name,
-                "path": str(backup_path),
-                "size": stat.st_size,
-                "size_mb": round(stat.st_size / (1024 * 1024), 2),
-                "created_at": datetime.fromtimestamp(stat.st_mtime).isoformat(),
-                "compressed": backup_path.suffix == ".gz",
-            })
+            backups.append(
+                {
+                    "filename": backup_path.name,
+                    "path": str(backup_path),
+                    "size": stat.st_size,
+                    "size_mb": round(stat.st_size / (1024 * 1024), 2),
+                    "created_at": datetime.fromtimestamp(stat.st_mtime).isoformat(),
+                    "compressed": backup_path.suffix == ".gz",
+                }
+            )
 
         return backups
 
@@ -622,11 +697,9 @@ class BackupService:
         ⚠️ WARNING: This will overwrite the current database!
         """
         try:
-            # SECURITY: validate filename before joining to backup_dir.
-            # Closes CodeQL py/path-injection #1187-#1190 (restore path).
-            backup_path = _resolve_backup_path(self.backup_dir, backup_filename)
-            if not backup_path.exists():
-                raise FileNotFoundError(f"Backup not found: {backup_filename}")
+            backup_path, selected = _select_restore_archive(
+                self.backup_dir, backup_filename
+            )
 
             # Create a backup before restore
             logger.warning("⚠️  Creating safety backup before restore...")
@@ -635,22 +708,11 @@ class BackupService:
             # Get database URL
             db_url = _get_database_url()
 
-            # Decompress if needed
-            if backup_path.suffix == ".gz":
-                import gzip
-                import tempfile
-
-                temp_path = tempfile.NamedTemporaryFile(delete=False, suffix=".db")
-                with gzip.open(backup_path, "rb") as f_in:
-                    with open(temp_path.name, "wb") as f_out:
-                        shutil.copyfileobj(f_in, f_out)
-                restore_source = temp_path.name
-            else:
-                restore_source = str(backup_path)
-
             # Restore based on database type
             if db_url.startswith("sqlite"):
-                target_db = db_url.replace("sqlite:///", "").replace("sqlite+aiosqlite://", "")
+                target_db = db_url.replace("sqlite:///", "").replace(
+                    "sqlite+aiosqlite://", ""
+                )
                 if not os.path.isabs(target_db):
                     target_db = os.path.join(os.getcwd(), target_db)
 
@@ -658,17 +720,33 @@ class BackupService:
                 self.db.close()
 
                 # Copy backup to target
-                shutil.copy(restore_source, target_db)
+                with _restore_archive(backup_path, selected) as source:
+                    if os.path.exists(target_db) and os.path.samestat(
+                        selected, os.stat(target_db)
+                    ):
+                        raise shutil.SameFileError("Cannot restore over the archive")
+                    with tempfile.TemporaryDirectory() as directory:
+                        decoded = Path(directory) / "restore.db"
+                        with decoded.open("xb") as destination:
+                            shutil.copyfileobj(source, destination)
+                        shutil.copy(decoded, target_db)
 
             elif db_url.startswith("postgresql"):
                 # PostgreSQL restore using pg_restore
                 import urllib.parse
-                parsed = urllib.parse.urlparse(db_url.replace("postgresql://", "http://"))
+
+                parsed = urllib.parse.urlparse(
+                    db_url.replace("postgresql://", "http://")
+                )
 
                 # SECURITY: same component validation as create_backup -
                 # closes CodeQL py/command-line-injection #1180 on pg_restore.
-                pg_host = _validate_pg_component(parsed.hostname, "hostname") or "localhost"
-                pg_user = _validate_pg_component(parsed.username, "username") or "postgres"
+                pg_host = (
+                    _validate_pg_component(parsed.hostname, "hostname") or "localhost"
+                )
+                pg_user = (
+                    _validate_pg_component(parsed.username, "username") or "postgres"
+                )
                 pg_db = _validate_pg_component(parsed.path.lstrip("/"), "database")
                 pg_port = parsed.port or 5432
                 if not isinstance(pg_port, int) or not (1 <= pg_port <= 65535):
@@ -679,10 +757,14 @@ class BackupService:
 
                 cmd = [
                     _resolve_pg_tool("pg_restore"),
-                    "-h", pg_host,
-                    "-p", str(pg_port),
-                    "-U", pg_user,
-                    "-d", pg_db,
+                    "-h",
+                    pg_host,
+                    "-p",
+                    str(pg_port),
+                    "-U",
+                    pg_user,
+                    "-d",
+                    pg_db,
                     "-c",  # Clean (drop) database objects before recreating
                     "--if-exists",
                     # BR-020: --single-transaction wraps the whole restore
@@ -692,22 +774,23 @@ class BackupService:
                     # broader maintenance-gate/isolated-target protocol stays
                     # an operator policy decision tracked in the ledger.
                     "--single-transaction",
-                    restore_source,
                 ]
-
-                # Same hardening as pg_dump above: list argv (no shell) +
-                # component validation rejects argument injection.
-                # codeql[py/command-line-injection]
-                result = subprocess.run(cmd, env=env, capture_output=True, text=True, check=False)
+                with _restore_archive(backup_path, selected) as archive:
+                    result = subprocess.run(
+                        cmd,
+                        stdin=archive,
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
                 if result.returncode != 0:
-                    raise Exception(f"pg_restore failed: {result.stderr}")
+                    raise RuntimeError(
+                        f"pg_restore failed with exit code {result.returncode}"
+                    )
 
             else:
                 raise ValueError(f"Unsupported database type: {db_url}")
-
-            # Cleanup temp file if created
-            if backup_path.suffix == ".gz" and os.path.exists(restore_source):
-                os.unlink(restore_source)
 
             logger.info(f"✅ Database restored from: {backup_filename}")
 
@@ -755,13 +838,11 @@ class BackupService:
             temp_db = None
             try:
                 if is_gz:
-                    import gzip
-                    import tempfile
-
-                    temp_db = tempfile.NamedTemporaryFile(delete=False, suffix=".db")
-                    with gzip.open(backup_path, "rb") as f_in:
-                        with open(temp_db.name, "wb") as f_out:
-                            shutil.copyfileobj(f_in, f_out)
+                    with tempfile.NamedTemporaryFile(
+                        delete=False, suffix=".db"
+                    ) as temp_db:
+                        with gzip.open(backup_path, "rb") as f_in:
+                            shutil.copyfileobj(f_in, temp_db)
                     check_path = temp_db.name
 
                 import sqlite3
@@ -774,7 +855,13 @@ class BackupService:
                         conn.close()
                     return {
                         "valid": integrity == "ok",
-                        **({} if integrity == "ok" else {"error": f"SQLite integrity check failed: {integrity}"}),
+                        **(
+                            {}
+                            if integrity == "ok"
+                            else {
+                                "error": f"SQLite integrity check failed: {integrity}"
+                            }
+                        ),
                         "format": "sqlite",
                         "verify_mode": "sqlite PRAGMA integrity_check",
                         "size": size,
@@ -786,7 +873,9 @@ class BackupService:
 
                 list_result = subprocess.run(
                     [_resolve_pg_tool("pg_restore"), "-l", check_path],
-                    capture_output=True, text=True, check=False,
+                    capture_output=True,
+                    text=True,
+                    check=False,
                 )
                 if list_result.returncode == 0:
                     return {

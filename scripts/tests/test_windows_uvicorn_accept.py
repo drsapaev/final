@@ -1,0 +1,123 @@
+"""Exercise the real Windows IOCP loop without importing the clinic application."""
+
+from __future__ import annotations
+
+import asyncio
+import ctypes
+import importlib.util
+import sys
+from pathlib import Path
+
+import pytest
+
+pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Windows IOCP only")
+
+
+@pytest.fixture
+def runtime():
+    path = Path(__file__).resolve().parents[2] / "backend/app/windows_server.py"
+    spec = importlib.util.spec_from_file_location("clinic_windows_server", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+async def synthetic_app(scope, receive, send):
+    await send({"type": "http.response.start", "status": 200, "headers": []})
+    await send({"type": "http.response.body", "body": b"synthetic-ok"})
+
+
+@pytest.mark.parametrize(
+    "error,failures,expected",
+    [(64, 2, 0), (64, 99, 5), (10022, 1, 1)],
+)
+def test_accept_recovery(runtime, monkeypatch, error, failures, expected):
+    from asyncio.windows_events import IocpProactor
+
+    original = IocpProactor.accept
+    injected = []
+
+    def accept(self, listener):
+        if len(injected) >= failures:
+            return original(self, listener)
+        injected.append(error)
+        future = asyncio.get_running_loop().create_future()
+        future.set_exception(ctypes.WinError(error))
+        return future
+
+    monkeypatch.setattr(IocpProactor, "accept", accept)
+
+    async def exercise():
+        loop = asyncio.get_running_loop()
+        errors = []
+        loop.set_exception_handler(lambda _, ctx: errors.append(ctx.get("exception")))
+        config = runtime.uvicorn.Config(
+            synthetic_app, host="127.0.0.1", port=0, lifespan="off", log_level="warning"
+        )
+        server = runtime.WindowsServer(config)
+        task = asyncio.create_task(server.serve())
+        try:
+            while not server.started and not task.done():
+                await asyncio.sleep(0.01)
+            assert server.started
+            if expected:
+                await task
+                assert server.listener_lost
+                assert len(injected) == expected
+                assert any(getattr(exc, "winerror", None) == error for exc in errors)
+            else:
+                address = server.servers[0].sockets[0].getsockname()
+                for _ in range(12):
+                    reader, writer = await asyncio.open_connection(*address)
+                    try:
+                        writer.write(
+                            b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+                        )
+                        await writer.drain()
+                        data = await reader.read()
+                        assert data.startswith(b"HTTP/1.1 200") and b"synthetic-ok" in data
+                    finally:
+                        writer.close()
+                        await writer.wait_closed()
+                assert len(injected) == failures
+                assert not errors and not task.done() and not server.listener_lost
+        finally:
+            server.should_exit = True
+            await asyncio.wait_for(task, timeout=3)
+        assert not server.servers[0].sockets
+
+    with asyncio.Runner(loop_factory=runtime.create_loop) as runner:
+        runner.run(asyncio.wait_for(exercise(), timeout=8))
+
+
+def test_pending_accept_cancels(runtime):
+    import socket
+
+    async def exercise():
+        loop = asyncio.get_running_loop()
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.setblocking(False)
+            listener.listen()
+            task = asyncio.create_task(loop.sock_accept(listener))
+            await asyncio.sleep(0.01)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+    with asyncio.Runner(loop_factory=runtime.create_loop) as runner:
+        runner.run(asyncio.wait_for(exercise(), timeout=3))
+
+
+@pytest.mark.parametrize("started,lost,code", [(False, False, 1), (True, True, 1), (True, False, 0)])
+def test_launcher_config_and_exit_status(runtime, monkeypatch, started, lost, code):
+    async def serve(self):
+        assert self.config.app == "app.main:app"
+        assert self.config.host == "127.0.0.1" and self.config.port == 18000
+        assert self.config.log_level == "warning"
+        assert self.config.timeout_graceful_shutdown == 30
+        self.started = started
+        self.listener_lost = lost
+
+    monkeypatch.setattr(runtime.WindowsServer, "serve", serve)
+    assert runtime.main() == code
