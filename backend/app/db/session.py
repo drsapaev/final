@@ -9,14 +9,15 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 from sqlalchemy.orm import sessionmaker as orm_sessionmaker
 
+from app.core.config import settings
+from app.db.windows_roles import RUNTIME, guard_engine, split_enabled
+
 logger = logging.getLogger(__name__)
 
 
 def _get_db_url_from_env_or_settings() -> str:
     # 1) settings (если есть)
     try:
-        from app.core.config import settings  # type: ignore
-
         url = getattr(settings, "SQLALCHEMY_DATABASE_URI", None) or getattr(
             settings, "DATABASE_URL", None
         )
@@ -85,6 +86,7 @@ def _get_int_env(name: str, default: int) -> int:
 DATABASE_URL = _get_db_url_from_env_or_settings()
 _validate_runtime_database_url(DATABASE_URL)
 DATABASE_URL = _normalize_sqlite_to_sync(DATABASE_URL)
+_split_roles = split_enabled(settings, DATABASE_URL)
 
 # небольшая диагностика при импорте
 logger.info(
@@ -187,6 +189,8 @@ if _is_sqlite:
     _connect_args: dict[str, object] = {"check_same_thread": False}
 elif DATABASE_URL.startswith("postgresql"):
     _connect_args = _postgres_connect_args()
+    if _split_roles:
+        _connect_args["hostaddr"] = "127.0.0.1"
 else:
     _connect_args = {}
 
@@ -200,6 +204,9 @@ engine = create_engine(
 if _is_sqlite:
     event.listen(engine, "connect", _enable_sqlite_fk)
     logger.info("SQLite foreign key enforcement registered via event listener")
+
+if _split_roles:
+    guard_engine(engine, RUNTIME, owner=settings.TRUSTED_DB_SCHEMA_OWNER)
 
 # sync session factory
 SessionLocal = orm_sessionmaker(

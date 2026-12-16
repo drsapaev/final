@@ -201,6 +201,10 @@ FROM (
 """
 
 
+def _reader_contract():
+    return runpy.run_path(str(ROOT / "backend/app/db/windows_roles.py"))
+
+
 @contextmanager
 def _verified_snapshot(url, schemas):
     """Keep the read transaction open until pg_dump has finished importing it."""
@@ -220,6 +224,12 @@ def _verified_snapshot(url, schemas):
             (url.username,),
         ).fetchone()[0]:
             raise _CoverageError
+        if url.username == "clinic_prod_backup":
+            contract = _reader_contract()
+            try:
+                contract["verify_connection"](db, contract["READER"])
+            except contract["RoleBoundaryError"]:
+                raise _CoverageError from None
         inventory = db.execute(_INVENTORY, (schemas,)).fetchall()
         if {item[0] for item in inventory} != set(schemas):
             raise _CoverageError
@@ -329,6 +339,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--source", choices=("supabase", "local"), default="supabase")
     parser.add_argument("--offsite-r2", action="store_true")
     parser.add_argument("--include-capabilities", action="store_true")
+    parser.add_argument("--dedicated-reader", action="store_true",
+                        help="Require an isolated read-only PostgreSQL backup profile")
     parser.add_argument("--pg-dump", type=Path, help="Explicit local PostgreSQL dump tool")
     parser.add_argument("--pg-restore", type=Path, help="Explicit local PostgreSQL restore tool")
     parser.add_argument(
@@ -362,7 +374,7 @@ def _run_backup(args: argparse.Namespace, attempt: _AttemptReport) -> int:
     if args.schema is not None and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", args.schema):
         print("BACKUP FAILED: schema name must be a simple identifier")
         return 1
-    if (args.offsite_r2 or args.include_capabilities) and (
+    if (args.offsite_r2 or args.include_capabilities or args.dedicated_reader) and (
         args.source != "local" or args.schema != "public"
     ):
         print("BACKUP FAILED: offsite upload requires the local public schema")
@@ -375,8 +387,20 @@ def _run_backup(args: argparse.Namespace, attempt: _AttemptReport) -> int:
     pg_dump, pg_restore = tools
     attempt.mark("configuration")
     try:
-        env = dotenv_values(args.env_file)
-        url = make_url(env["DATABASE_URL"])
+        if args.dedicated_reader:
+            env = dotenv_values(args.env_file, interpolate=False)
+            if "DATABASE_URL" in env or "MIGRATION_DATABASE_URL" in env:
+                raise ValueError("mixed backup credentials")
+            contract = _reader_contract()
+            try:
+                url = contract["local_url"](env["BACKUP_DATABASE_URL"], contract["READER"])
+            except contract["RoleBoundaryError"]:
+                raise ValueError("unexpected backup identity") from None
+        else:
+            env = dotenv_values(args.env_file)
+            if "BACKUP_DATABASE_URL" in env:
+                raise ValueError("dedicated reader required")
+            url = make_url(env["DATABASE_URL"])
         fernet = Fernet(env["ENCRYPTION_KEY"])
         host = url.host or "localhost"
         if not url.username:
@@ -386,7 +410,7 @@ def _run_backup(args: argparse.Namespace, attempt: _AttemptReport) -> int:
         return 1
 
     if args.source == "local":
-        if (host, url.port, url.username, url.database) != (
+        if not args.dedicated_reader and (host, url.port, url.username, url.database) != (
             "127.0.0.1", 5432, "clinic_local_app", "clinic_prod_local"
         ):
             print("BACKUP FAILED: local database identity mismatch")
