@@ -97,11 +97,25 @@ class TokensMixin(AuthenticationServiceMixinBase):
         return encoded_jwt
 
 
-    def create_refresh_token(self, user_id: int, jti: str, auth_epoch: int = 0) -> str:
+    def create_refresh_token(
+        self,
+        user_id: int,
+        jti: str,
+        auth_epoch: int = 0,
+        two_factor_verified: bool = False,
+    ) -> str:
         """Создает JWT refresh токен"""
         if type(auth_epoch) is not int or not 0 <= auth_epoch <= 2**63 - 1:
             raise ValueError("Invalid authentication epoch")
-        data = {"user_id": user_id, "jti": jti, "type": "refresh", "auth_epoch": auth_epoch}
+        data = {
+            "user_id": user_id,
+            "jti": jti,
+            "type": "refresh",
+            "auth_epoch": auth_epoch,
+            # AUTH-BE-004: the session-level second-factor state is signed into
+            # the refresh token so rotation can carry it into the next pair.
+            "two_factor_verified": bool(two_factor_verified),
+        }
         expire = datetime.now(UTC) + timedelta(days=self.refresh_token_expire_days)
         data.update({"exp": expire})
 
@@ -491,9 +505,13 @@ class TokensMixin(AuthenticationServiceMixinBase):
                 "is_active": user.is_active,
                 "is_superuser": user.is_superuser,
                 "auth_epoch": user.auth_epoch,
+                # AUTH-BE-004: no second factor was presented in this session.
+                "two_factor_verified": False,
             }
         )
-        refresh_token = self.create_refresh_token(user.id, jti, auth_epoch=user.auth_epoch)
+        refresh_token = self.create_refresh_token(
+            user.id, jti, auth_epoch=user.auth_epoch, two_factor_verified=False
+        )
         refresh_token_obj = RefreshToken(
             user_id=user.id,
             token=refresh_token,
@@ -537,6 +555,10 @@ class TokensMixin(AuthenticationServiceMixinBase):
             payload = self.verify_token(refresh_token, "refresh")
             if not payload or type(payload.get("user_id")) is not int or payload["user_id"] <= 0 or not isinstance(payload.get("jti"), str) or not payload["jti"] or parse_user_auth_epoch(payload) is None:
                 return {"success": False, "message": "Недействительный refresh токен"}
+
+            # AUTH-BE-004: rotation preserves the session's second-factor state.
+            # Legacy refresh tokens without the claim stay conservatively false.
+            two_factor_verified = payload.get("two_factor_verified") is True
 
             # All account-wide revocation and minting takes this lock first.
             user = self._lock_auth_user(db, payload["user_id"])
@@ -623,9 +645,15 @@ class TokensMixin(AuthenticationServiceMixinBase):
                     "is_active": user.is_active,
                     "is_superuser": user.is_superuser,
                     "auth_epoch": user.auth_epoch,
+                    "two_factor_verified": two_factor_verified,
                 }
             )
-            new_refresh_token = self.create_refresh_token(user.id, new_jti, auth_epoch=user.auth_epoch)
+            new_refresh_token = self.create_refresh_token(
+                user.id,
+                new_jti,
+                auth_epoch=user.auth_epoch,
+                two_factor_verified=two_factor_verified,
+            )
 
             # 6) Отзываем старый refresh-токен и записываем новый в БД.
             token_obj.revoked = True
@@ -829,5 +857,3 @@ class TokensMixin(AuthenticationServiceMixinBase):
             logger.error("Error revoking user sessions: %s", type(e).__name__)
             db.rollback()
             return 0
-
-

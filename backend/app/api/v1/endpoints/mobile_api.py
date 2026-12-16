@@ -246,12 +246,21 @@ def mobile_login(
         # the refresh-token record. A failure never returns a usable bearer.
         auth_service = get_authentication_service()
         auth_service.revoke_all_for_new_login_locked(db, user)
+        # AUTH-BE-004: the mobile session proves TOTP only when it was required.
+        mobile_two_factor_verified = bool(two_factor and two_factor.totp_enabled)
         access_token = auth_service.create_access_token(
-            {"sub": str(user.id), "auth_epoch": user.auth_epoch}
+            {
+                "sub": str(user.id),
+                "auth_epoch": user.auth_epoch,
+                "two_factor_verified": mobile_two_factor_verified,
+            }
         )
         jti = str(uuid4())
         refresh_token = auth_service.create_refresh_token(
-            user.id, jti, auth_epoch=user.auth_epoch
+            user.id,
+            jti,
+            auth_epoch=user.auth_epoch,
+            two_factor_verified=mobile_two_factor_verified,
         )
         db.add(
             RefreshToken(
