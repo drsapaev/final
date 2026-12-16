@@ -6,8 +6,8 @@ Run by Task Scheduler "Final Supabase Backup" (daily 03:00) or manually:
 After the local database cutover, use --source local --schema public. This
 checks the database identity and keeps local archives separate from Supabase
 archives and their retention window.
-Add --offsite-r2 to upload only the encrypted local public archive and verify
-its size and SHA-256 through R2 HeadObject.
+Add --offsite-r2 for encrypted upload with size and SHA-256 verification.
+Only --include-capabilities opts into the paired private schema.
 
 The custom-format pg_dump archive stays in memory. Only its Fernet-encrypted
 form is written to the backup directory. Offsite runs retain the newest 14
@@ -22,10 +22,12 @@ import ipaddress
 import json
 import os
 import re
+import runpy
 import subprocess
 import sys
 import tempfile
 import time
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
@@ -152,6 +154,120 @@ def _dump_failure_category(stderr: bytes) -> str:
     return "other"
 
 
+class _CoverageError(Exception):
+    """The runner cannot prove that all selected rows are visible."""
+
+
+def _local_schemas(include_capabilities):
+    if not include_capabilities:
+        return ["public"]
+    # Load the pure naming function without importing the app's DB session.
+    namespace = runpy.run_path(str(ROOT / "backend/app/db/capability_namespace.py"))
+    return ["public", namespace["capability_schema_name"]("public")]
+
+
+_INVENTORY = """
+SELECT n.nspname, c.relname, c.relkind, c.oid,
+       has_table_privilege(c.oid, 'SELECT'),
+       CASE WHEN c.relkind = 'r' THEN row_security_active(c.oid) ELSE false END
+FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = ANY(%s) AND c.relkind IN ('r','p','S','m','f')
+ORDER BY n.nspname, c.relname
+"""
+
+# Accept only a literal unconditional SELECT policy applicable to this login.
+# Never infer visibility from a successful COPY or an empty result.
+_VISIBLE = """
+SELECT coalesce(bool_or(polpermissive AND unrestricted), false)
+       AND NOT coalesce(bool_or(NOT polpermissive AND NOT unrestricted), false)
+FROM (
+    SELECT polpermissive, pg_get_expr(polqual, polrelid) IS NOT DISTINCT FROM 'true'
+           AS unrestricted
+    FROM pg_policy
+    WHERE polrelid = %s AND polcmd IN ('r', '*')
+      AND (0 = ANY(polroles) OR EXISTS (
+          SELECT FROM unnest(polroles) AS r
+          WHERE CASE WHEN r <> 0 THEN pg_has_role(current_user, r, 'USAGE') ELSE false END
+      ))
+) AS applicable
+"""
+
+
+@contextmanager
+def _verified_snapshot(url, schemas):
+    """Keep the read transaction open until pg_dump has finished importing it."""
+    import psycopg
+    from psycopg import sql
+
+    with psycopg.connect(
+        host=url.host, hostaddr=url.host, port=url.port, user=url.username,
+        dbname=url.database, password=url.password, sslmode=_ssl_mode(url.host),
+        connect_timeout=5, options="-c search_path=pg_catalog -c lock_timeout=3000 "
+        "-c statement_timeout=30000 -c row_security=on",
+    ) as db:
+        db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        if not db.execute(
+            "SELECT current_user = session_user AND current_user = %s "
+            "AND NOT rolsuper AND NOT rolbypassrls FROM pg_roles WHERE rolname = current_user",
+            (url.username,),
+        ).fetchone()[0]:
+            raise _CoverageError
+        inventory = db.execute(_INVENTORY, (schemas,)).fetchall()
+        if {item[0] for item in inventory} != set(schemas):
+            raise _CoverageError
+        counts = {}
+        sequences = set()
+        for schema, name, kind, oid, readable, active in inventory:
+            if not readable or kind not in ("r", "S") or not re.fullmatch(r"[a-zA-Z_]\w*", name, re.ASCII):
+                raise _CoverageError
+            if kind == "S":
+                sequences.add((schema, name))
+                continue
+            if active and not db.execute(_VISIBLE, (oid,)).fetchone()[0]:
+                raise _CoverageError
+            # AccessShare locks survive through the dump, without blocking DML.
+            counts[(schema, name)] = db.execute(
+                sql.SQL("SELECT count(*) FROM ONLY {}").format(sql.Identifier(schema, name))
+            ).fetchone()[0]
+        snapshot = db.execute("SELECT pg_export_snapshot()").fetchone()[0]
+        yield snapshot, counts, sequences
+
+
+def _verify_contents(archive, toc, counts, sequences):
+    """Inspect COPY framing in memory only. Do not log or persist plaintext."""
+    listed = {
+        (a.decode("ascii"), b.decode("ascii"))
+        for a, b in re.findall(rb" SEQUENCE SET (\w+) (\w+) ", toc)
+    }
+    if listed != sequences:
+        raise _CoverageError
+    restored = subprocess.run(
+        [PG_RESTORE, "--data-only", "--file=-"], input=archive,
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False,
+    )
+    if restored.returncode:
+        raise _CoverageError
+    actual = {}
+    current = None
+    for line in restored.stdout.split(b"\n"):
+        line = line.removesuffix(b"\r")
+        if current is not None:
+            if line == b"\\.":
+                current = None
+            else:
+                actual[current] += 1
+        elif line.startswith(b"COPY "):
+            match = re.fullmatch(rb'COPY "(\w+)"\."(\w+)" .* FROM stdin;', line)
+            if not match:
+                raise _CoverageError
+            current = tuple(part.decode("ascii") for part in match.groups())
+            if current in actual:
+                raise _CoverageError
+            actual[current] = 0
+    if current is not None or actual != counts:
+        raise _CoverageError
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--env-file", type=Path, default=ROOT / "backend" / ".env")
@@ -159,6 +275,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--schema", help="Back up only this schema (default: all schemas)")
     parser.add_argument("--source", choices=("supabase", "local"), default="supabase")
     parser.add_argument("--offsite-r2", action="store_true")
+    parser.add_argument("--include-capabilities", action="store_true")
     args = parser.parse_args(argv)
 
     attempt = _AttemptReport(args.backup_dir)
@@ -185,7 +302,9 @@ def _run_backup(args: argparse.Namespace, attempt: _AttemptReport) -> int:
     if args.schema is not None and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", args.schema):
         print("BACKUP FAILED: schema name must be a simple identifier")
         return 1
-    if args.offsite_r2 and (args.source != "local" or args.schema != "public"):
+    if (args.offsite_r2 or args.include_capabilities) and (
+        args.source != "local" or args.schema != "public"
+    ):
         print("BACKUP FAILED: offsite upload requires the local public schema")
         return 1
 
@@ -217,7 +336,11 @@ def _run_backup(args: argparse.Namespace, attempt: _AttemptReport) -> int:
         print("BACKUP FAILED: offsite configuration is missing")
         return 1
 
+    verified = args.source == "local" and args.schema == "public"
     sub_env = os.environ.copy()
+    if verified:
+        # Never inherit another service, role or search path for the dump.
+        sub_env = {k: v for k, v in sub_env.items() if not k.upper().startswith("PG")}
     sub_env["PGPASSWORD"] = url.password or ""
     sub_env["PGSSLMODE"] = _ssl_mode(host)
     t0 = time.monotonic()
@@ -231,17 +354,29 @@ def _run_backup(args: argparse.Namespace, attempt: _AttemptReport) -> int:
         "--no-owner",
         "--no-privileges",
     ]
-    if args.schema is not None:
+    if verified:
+        schemas = _local_schemas(args.include_capabilities)
+        dump_command.extend(f"--schema={s}" for s in schemas)
+        dump_command.extend(["--strict-names", "--quote-all-identifiers", "--no-password"])
+        sub_env["PGHOSTADDR"] = host
+    elif args.schema is not None:
         dump_command.append(f"--schema={args.schema}")
-    attempt.mark("database_dump")
+    attempt.mark("snapshot_validation")
     try:
-        result = subprocess.run(
-            dump_command,
-            env=sub_env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            check=False,
-        )
+        with (_verified_snapshot(url, schemas) if verified else nullcontext()) as proof:
+            if verified:
+                snapshot, counts, sequences = proof
+                dump_command.extend(["--enable-row-security", f"--snapshot={snapshot}"])
+            attempt.mark("database_dump")
+            result = subprocess.run(
+                dump_command,
+                env=sub_env,
+                capture_output=True,
+                check=False,
+            )
+    except _CoverageError:
+        print("BACKUP FAILED: selected schema visibility is not proven")
+        return 1
     except OSError:
         attempt.database_dump_error = {"reason": "not_started"}
         print("BACKUP FAILED: pg_dump could not start")
@@ -269,7 +404,7 @@ def _run_backup(args: argparse.Namespace, attempt: _AttemptReport) -> int:
         check = subprocess.run(
             [PG_RESTORE, "--list"],
             input=archive,
-            stdout=subprocess.DEVNULL,
+            stdout=subprocess.PIPE if verified else subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             check=False,
         )
@@ -280,11 +415,21 @@ def _run_backup(args: argparse.Namespace, attempt: _AttemptReport) -> int:
         print(f"BACKUP FAILED: archive verification rc={check.returncode}")
         return 1
 
+    if verified:
+        attempt.mark("archive_coverage")
+        try:
+            _verify_contents(archive, check.stdout, counts, sequences)
+        except (_CoverageError, OSError):
+            print("BACKUP FAILED: archive coverage mismatch")
+            return 1
+
     attempt.mark("encryption")
     encrypted = fernet.encrypt(archive)
     del archive
-    ts = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-    if args.source == "local":
+    ts = datetime.now(timezone.utc).astimezone().strftime("%Y%m%d_%H%M%S_%f")
+    if args.include_capabilities:
+        backup_prefix = "local_prod_paired"
+    elif args.source == "local":
         backup_prefix = (
             "local_prod" if args.schema is None else f"local_prod_schema_{args.schema}"
         )
@@ -333,9 +478,10 @@ def _run_backup(args: argparse.Namespace, attempt: _AttemptReport) -> int:
                 os.environ["R2_BUCKET"] = env["R2_BUCKET"].strip()
             else:
                 os.environ.pop("R2_BUCKET", None)
-            r2_key = f"daily/encrypted-public/{enc.name}"
+            folder = "encrypted-paired" if args.include_capabilities else "encrypted-public"
+            r2_key = f"daily/{folder}/{enc.name}"
             r2_uploader.upload_file(key=r2_key, filepath=enc)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - never disclose provider details
             # Manifest is intentionally NOT updated on failure: health reads
             # it as "the whole chain (dump -> local archive -> R2 verify)
             # succeeded", so a broken upload must age the old manifest out
@@ -356,7 +502,7 @@ def _run_backup(args: argparse.Namespace, attempt: _AttemptReport) -> int:
         manifest = {
             "completed_at_utc": datetime.now(timezone.utc).isoformat(),
             "source": args.source,
-            "schema": args.schema,
+            "schema": "public+capabilities" if args.include_capabilities else args.schema,
             "archive": enc.name,
             "size_bytes": enc.stat().st_size,
             "sha256": _hashlib.sha256(enc.read_bytes()).hexdigest(),
