@@ -130,6 +130,11 @@ class TestDermaHistoryReadModelProjection:
         assert exam_entry.payload["source"] == "emr"
         assert exam_entry.payload["skin_type"] == "combination"
         assert exam_entry.payload["diagnosis"] == "Розацеа"
+        # DERMAHIST-BE-002: draft provenance travels with the projected row.
+        assert exam_entry.payload["emr_status"] == "draft"
+        assert exam_entry.payload["is_signed"] is False
+        assert exam_entry.payload["signed_at"] is None
+        assert [p.payload["emr_status"] for p in procs] == ["draft", "draft"]
 
         # порядок внутри записи = порядок массива (position asc)
         assert [e.position for e in procs] == [0, 1]
@@ -137,6 +142,100 @@ class TestDermaHistoryReadModelProjection:
             "Процедура 0",
             "Процедура 1",
         ]
+
+    def test_signed_provenance_and_stale_payload_enrichment(
+        self, client, db_session, auth_headers, test_patient, test_doctor, admin_user
+    ):
+        """DERMAHIST-BE-002: история несёт провенанс подписи ЭМК.
+
+        Свежая проекция пишет emr_status/is_signed/signed_at сразу, а
+        строки, сохранённые до контракта (payload без ключей провенанса),
+        обогащаются на чтении из живой ЭМК: черновик не может выглядеть
+        подписанным, а подписанная запись — черновиком.
+        """
+        visit = _add_visit(db_session, patient=test_patient, doctor=test_doctor)
+        emr = _add_emr(
+            db_session,
+            visit=visit,
+            data=_derma_emr_data(procedures=1, with_exam=True),
+            created_by=admin_user.id,
+        )
+        exam_id = f"emr-{emr.id}"
+        proc_id = f"emr-{emr.id}-0"
+
+        def read_history(path: str) -> dict:
+            response = client.get(
+                f"{path}?patient_id={test_patient.id}&page=1&size=50",
+                headers=auth_headers,
+            )
+            assert response.status_code == 200
+            return {item["id"]: item for item in response.json()["items"]}
+
+        exams = read_history("/api/v1/derma/examinations")
+        procs = read_history("/api/v1/derma/procedures")
+        assert exams[exam_id]["emr_status"] == "draft"
+        assert exams[exam_id]["is_signed"] is False
+        assert exams[exam_id]["signed_at"] is None
+        assert procs[proc_id]["is_signed"] is False
+
+        # Pre-upgrade rows: the stored payload has no provenance keys.
+        for kind in ("examination", "procedure"):
+            for entry in _entries(
+                db_session, kind=kind, source="emr", record_id=emr.id
+            ):
+                payload = dict(entry.payload)
+                for key in ("emr_status", "is_signed", "signed_at"):
+                    payload.pop(key, None)
+                entry.payload = payload
+        db_session.commit()
+
+        stale = read_history("/api/v1/derma/examinations")
+        assert stale[exam_id]["emr_status"] == "draft"
+        assert stale[exam_id]["is_signed"] is False
+        assert stale[exam_id]["signed_at"] is None
+
+        signed_at = datetime.now(UTC).replace(microsecond=0)
+        emr.status = "signed"
+        emr.signed_at = signed_at
+        db_session.commit()
+
+        signed = read_history("/api/v1/derma/examinations")
+        signed_procs = read_history("/api/v1/derma/procedures")
+        assert signed[exam_id]["emr_status"] == "signed"
+        assert signed[exam_id]["is_signed"] is True
+        # SQLite can omit the UTC suffix when it reads the timestamp back.
+        returned = datetime.fromisoformat(signed[exam_id]["signed_at"])
+        assert returned.replace(tzinfo=None) == signed_at.replace(tzinfo=None)
+        assert signed_procs[proc_id]["emr_status"] == "signed"
+        assert signed_procs[proc_id]["is_signed"] is True
+
+        # A stored "signed" payload never overrides a live draft source:
+        # the read-time overlay is authoritative in both directions.
+        forged_visit = _add_visit(
+            db_session, patient=test_patient, doctor=test_doctor
+        )
+        forged_emr = _add_emr(
+            db_session,
+            visit=forged_visit,
+            data=_derma_emr_data(procedures=0, with_exam=True),
+            created_by=admin_user.id,
+        )
+        forged_id = f"emr-{forged_emr.id}"
+        (forged_entry,) = _entries(
+            db_session, kind="examination", source="emr", record_id=forged_emr.id
+        )
+        forged_entry.payload = {
+            **forged_entry.payload,
+            "emr_status": "signed",
+            "is_signed": True,
+            "signed_at": signed_at.isoformat(),
+        }
+        db_session.commit()
+
+        corrected = read_history("/api/v1/derma/examinations")
+        assert corrected[forged_id]["emr_status"] == "draft"
+        assert corrected[forged_id]["is_signed"] is False
+        assert corrected[forged_id]["signed_at"] is None
 
     def test_non_derma_and_empty_emr_project_nothing(
         self, db_session, test_patient, test_doctor, admin_user
