@@ -451,6 +451,43 @@ def test_archive_restore_success_does_not_prove_complete_rls_rows(scratch_pg):
         pytest.fail("a restrictive policy must block the dump")
 
 
+def _reservation(invoke):
+    assert invoke.port != 5432
+    path = (
+        Path(__file__).resolve().parents[3]
+        / "scripts/provision_windows_postgres_roles.psql"
+    )
+    script = path.read_text(encoding="utf-8")
+    assert script.count("'clinic_prod_local'") == script.count("= 5432") == 1
+    return script.replace("'clinic_prod_local'", "'synthetic_source'").replace(
+        "= 5432", f"= {invoke.port}"
+    )
+
+
+def test_windows_role_reservation_is_atomic(scratch_pg):
+    sql, invoke, _ = scratch_pg
+    target = "synthetic_source"
+    reserve = _reservation(invoke)
+    inventory = """SELECT count(*) FROM pg_roles WHERE rolname IN
+        ('clinic_prod_runtime','clinic_prod_backup','clinic_prod_migrator')"""
+    assert sql("synthetic_negative", reserve, success=False).returncode
+    assert sql(target, inventory).stdout.strip() == b"0"
+    sql(target, "GRANT CREATE ON SCHEMA public TO PUBLIC")
+    assert sql(target, reserve, success=False).returncode
+    assert sql(target, inventory).stdout.strip() == b"0"
+    sql(target, "REVOKE CREATE ON SCHEMA public FROM PUBLIC")
+    sql(target, "CREATE ROLE clinic_prod_migrator NOLOGIN CREATEDB")
+    assert sql(target, reserve, success=False).returncode
+    assert sql(target, inventory).stdout.strip() == b"1"
+    assert (
+        sql(
+            target,
+            "SELECT rolcreatedb FROM pg_roles WHERE rolname='clinic_prod_migrator'",
+        ).stdout.strip()
+        == b"t"
+    )
+
+
 def test_isolated_windows_database_roles(scratch_pg, monkeypatch, tmp_path):
     """Use real LOGIN sessions, never SET ROLE as a substitute for authentication."""
     import shutil
@@ -474,12 +511,24 @@ def test_isolated_windows_database_roles(scratch_pg, monkeypatch, tmp_path):
         role: secrets.token_hex(24)
         for role in (roles.RUNTIME, roles.READER, roles.MIGRATOR)
     }
-    for role, secret in secrets_by_role.items():
+    reserve = _reservation(invoke)
+    sql(target, reserve)
+    assert sql(target, reserve, success=False).returncode
+    assert (
         sql(
             target,
-            f"CREATE ROLE {role} LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS "
-            f"NOCREATEDB NOCREATEROLE PASSWORD '{secret}'",
-        )
+            """SELECT count(*) FROM pg_authid r WHERE rolname IN
+           ('clinic_prod_runtime','clinic_prod_backup','clinic_prod_migrator')
+           AND rolpassword IS NULL AND NOT (rolcanlogin OR rolinherit OR rolsuper
+           OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)
+           AND NOT EXISTS (SELECT FROM pg_auth_members m
+                           WHERE m.member=r.oid OR m.roleid=r.oid)""",
+        ).stdout.strip()
+        == b"3"
+    )
+    # Activation is strictly a fixture operation on the disposable cluster.
+    for role, secret in secrets_by_role.items():
+        sql(target, f"ALTER ROLE {role} LOGIN PASSWORD '{secret}'")
     sql(
         target,
         """
@@ -677,6 +726,24 @@ def test_isolated_windows_database_roles(scratch_pg, monkeypatch, tmp_path):
     sql(
         target,
         "REVOKE UPDATE (visible) ON public.synthetic_probe FROM clinic_prod_backup",
+    )
+    sql(
+        target,
+        "CREATE POLICY synthetic_hidden ON public.synthetic_probe AS RESTRICTIVE "
+        "FOR SELECT TO clinic_prod_backup USING (visible)",
+    )
+    with reader.connect() as conn:
+        assert conn.scalar(text("SELECT count(*) FROM public.synthetic_probe")) == 1
+    assert runner["main"](args) == 1
+    assert not list(tmp_path.glob("*.dump.enc"))
+    sql(target, "DROP POLICY synthetic_hidden ON public.synthetic_probe")
+    sql(target, "DROP POLICY archive_read ON public.synthetic_probe")
+    assert runner["main"](args) == 1
+    assert not list(tmp_path.glob("*.dump.enc"))
+    sql(
+        target,
+        "CREATE POLICY archive_read ON public.synthetic_probe FOR SELECT "
+        "TO clinic_prod_backup USING (true)",
     )
     assert runner["main"](args) == 0
     (archive,) = list(tmp_path.glob("*.dump.enc"))
