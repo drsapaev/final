@@ -10,6 +10,7 @@ import os
 import re
 import secrets
 import shutil
+import stat as file_stat
 import subprocess
 import tempfile
 import uuid
@@ -165,17 +166,40 @@ def _resolve_pg_tool(tool: str) -> str:
     return tool
 
 
+def _select_restore_archive(
+    directory: Path, filename: str
+) -> tuple[Path, os.stat_result]:
+    """Only select an existing, single-link regular file within the configured directory."""
+    _validate_backup_filename(filename)
+    for entry in directory.resolve(strict=True).iterdir():
+        if entry.name != filename:
+            continue
+        info = entry.lstat()
+        if (
+            not file_stat.S_ISREG(info.st_mode)
+            or info.st_nlink != 1
+            or getattr(info, "st_file_attributes", 0)
+            & file_stat.FILE_ATTRIBUTE_REPARSE_POINT
+        ):
+            raise BackupSecurityError("A regular backup archive is required")
+        return entry, info
+    raise FileNotFoundError("Backup not found")
+
+
 @contextmanager
-def _postgres_archive(path: Path):
-    """Pass a seekable file as stdin, never an operator-supplied command argument."""
-    if path.suffix == ".gz":
-        with tempfile.TemporaryFile() as decoded:
-            with gzip.open(path, "rb") as source:
-                shutil.copyfileobj(source, decoded)
-            decoded.seek(0)
-            yield decoded
-    else:
-        with path.open("rb") as source:
+def _restore_archive(path: Path, selected: os.stat_result):
+    """Do not allow a replacement during the pre-restore safety backup."""
+    with path.open("rb") as source:
+        opened = os.fstat(source.fileno())
+        if not os.path.samestat(selected, opened) or opened.st_nlink != 1:
+            raise BackupSecurityError("Selected backup changed")
+        if path.suffix == ".gz":
+            with tempfile.TemporaryFile() as decoded:
+                with gzip.GzipFile(fileobj=source, mode="rb") as wrapped:
+                    shutil.copyfileobj(wrapped, decoded)
+                decoded.seek(0)
+                yield decoded
+        else:
             yield source
 
 
@@ -673,11 +697,9 @@ class BackupService:
         ⚠️ WARNING: This will overwrite the current database!
         """
         try:
-            # SECURITY: validate filename before joining to backup_dir.
-            # Closes CodeQL py/path-injection #1187-#1190 (restore path).
-            backup_path = _resolve_backup_path(self.backup_dir, backup_filename)
-            if not backup_path.exists():
-                raise FileNotFoundError(f"Backup not found: {backup_filename}")
+            backup_path, selected = _select_restore_archive(
+                self.backup_dir, backup_filename
+            )
 
             # Create a backup before restore
             logger.warning("⚠️  Creating safety backup before restore...")
@@ -685,17 +707,6 @@ class BackupService:
 
             # Get database URL
             db_url = _get_database_url()
-
-            # Only the legacy file-copy branch needs a named path.
-            if db_url.startswith("sqlite") and backup_path.suffix == ".gz":
-                with tempfile.NamedTemporaryFile(
-                    delete=False, suffix=".db"
-                ) as temp_path:
-                    with gzip.open(backup_path, "rb") as f_in:
-                        shutil.copyfileobj(f_in, temp_path)
-                restore_source = temp_path.name
-            else:
-                restore_source = str(backup_path)
 
             # Restore based on database type
             if db_url.startswith("sqlite"):
@@ -709,7 +720,16 @@ class BackupService:
                 self.db.close()
 
                 # Copy backup to target
-                shutil.copy(restore_source, target_db)
+                with _restore_archive(backup_path, selected) as source:
+                    if os.path.exists(target_db) and os.path.samestat(
+                        selected, os.stat(target_db)
+                    ):
+                        raise shutil.SameFileError("Cannot restore over the archive")
+                    with tempfile.TemporaryDirectory() as directory:
+                        decoded = Path(directory) / "restore.db"
+                        with decoded.open("xb") as destination:
+                            shutil.copyfileobj(source, destination)
+                        shutil.copy(decoded, target_db)
 
             elif db_url.startswith("postgresql"):
                 # PostgreSQL restore using pg_restore
@@ -755,7 +775,7 @@ class BackupService:
                     # an operator policy decision tracked in the ledger.
                     "--single-transaction",
                 ]
-                with _postgres_archive(backup_path) as archive:
+                with _restore_archive(backup_path, selected) as archive:
                     result = subprocess.run(
                         cmd,
                         stdin=archive,
@@ -771,14 +791,6 @@ class BackupService:
 
             else:
                 raise ValueError(f"Unsupported database type: {db_url}")
-
-            # Cleanup temp file if created
-            if (
-                db_url.startswith("sqlite")
-                and backup_path.suffix == ".gz"
-                and os.path.exists(restore_source)
-            ):
-                os.unlink(restore_source)
 
             logger.info(f"✅ Database restored from: {backup_filename}")
 
