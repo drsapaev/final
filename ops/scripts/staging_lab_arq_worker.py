@@ -1,4 +1,4 @@
-"""One synthetic Lab reminder. Run only from the protected staging workflow."""
+"""One synthetic Lab or Registrar reminder from the protected staging workflow."""
 
 from __future__ import annotations
 
@@ -18,6 +18,8 @@ from sqlalchemy.engine import make_url
 
 DB = "miniapp_synthetic"
 ROLE = "lab_seed_runtime"
+REGISTRAR_SHA = "6032573b5324ea9229d9ebf6c145b04570976dd3"
+REGISTRAR_ROLE = "registrar_reminder_runtime"
 SHARED_SHA256 = "717db15e74769649732fa33d0716b8431a13d507579abf0faa16fa6521464be0"
 LEASE_COLUMNS = {
     "reminder_claimed_at",
@@ -29,7 +31,11 @@ LEASE_COLUMNS = {
 
 def require(ok):
     if not ok:
-        raise ValueError("Lab staging worker guard failed.")
+        raise ValueError("Staging worker guard failed.")
+
+
+def runtime_role(sha):
+    return REGISTRAR_ROLE if sha == REGISTRAR_SHA else ROLE
 
 
 def check_environment(phase, sha, env):
@@ -47,8 +53,10 @@ def check_environment(phase, sha, env):
     if phase == "provision":
         require(url.username == DB)
         return
-    require(url.username == ROLE and url.password is None)
-    require(env.get("TRUSTED_DB_RUNTIME_ROLE") == ROLE)
+    role = runtime_role(sha)
+    require(url.username == role and url.password is None)
+    require("PGPASSWORD" not in env)
+    require(env.get("TRUSTED_DB_RUNTIME_ROLE") == role)
     require(env.get("TRUSTED_DB_SCHEMA") == "public")
     require(env.get("TRUSTED_DB_SCHEMA_OWNER") == "pg_database_owner")
     require(env.get("PGTZ") == "UTC")
@@ -67,38 +75,89 @@ def load_shared(source):
         return module
 
 
-def provision(db, password):
+def revoke_lab_writes(cur):
+    cur.execute("REVOKE USAGE ON ALL SEQUENCES IN SCHEMA public FROM lab_seed_runtime")
+    cur.execute(
+        "REVOKE INSERT ON public.all_free_requests, public.all_free_request_lines, "
+        "public.all_free_request_events FROM lab_seed_runtime"
+    )
+    cur.execute("REVOKE UPDATE (status) ON public.payments FROM lab_seed_runtime")
+    cur.execute(
+        "REVOKE UPDATE (total_amount, updated_at) ON public.payment_invoices FROM lab_seed_runtime"
+    )
+    cur.execute(
+        "REVOKE UPDATE (visit_amount) ON public.payment_invoice_visits FROM lab_seed_runtime"
+    )
+
+
+def narrow_registrar(cur):
+    from app.db.capability_namespace import capability_schema_name
+
+    private = sql.Identifier(capability_schema_name("public"))
+    cur.execute(
+        "REVOKE ALL ON ALL TABLES IN SCHEMA public FROM registrar_reminder_runtime"
+    )
+    cur.execute(
+        "REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM registrar_reminder_runtime"
+    )
+    cur.execute(
+        sql.SQL(
+            "REVOKE ALL ON ALL FUNCTIONS IN SCHEMA {} FROM registrar_reminder_runtime"
+        ).format(private)
+    )
+    # The canonical quote checks the ACLs of its two financial guards as well.
+    cur.execute(
+        sql.SQL(
+            "GRANT EXECUTE ON FUNCTION {0}.financial_lock_rows(text,integer[]), "
+            "{0}.financial_probe_group(integer), {0}.encounter_benefit_quote(integer) "
+            "TO registrar_reminder_runtime"
+        ).format(private)
+    )
+    cur.execute("GRANT SELECT ON public.visits TO registrar_reminder_runtime")
+
+
+def provision(db, password, role):
     """Narrow the pre-created passwordless role after ingress closes, in one transaction."""
     require(re.fullmatch(rb"[0-9a-f]{64}", password))
+    require(role in (ROLE, REGISTRAR_ROLE))
+    grantee = sql.Identifier(role)
     require(
         db.execute(
-            text("""
+            text(
+                """
         SELECT current_database(), current_user, session_user
-    """)
+    """
+            )
         ).one()
         == (DB, DB, DB)
     )
     require(
         db.scalar(
-            text("""
+            text(
+                """
         SELECT rolcanlogin AND NOT (rolsuper OR rolbypassrls OR rolcreaterole
           OR rolcreatedb OR rolreplication) AND rolpassword IS NULL
-        FROM pg_catalog.pg_authid WHERE rolname='lab_seed_runtime'
-    """)
+        FROM pg_catalog.pg_authid WHERE rolname=:role
+    """
+            ),
+            {"role": role},
         )
         is True
     )
     # The staging environment credential must be the only possible source.
     require(
         db.scalar(
-            text("""
+            text(
+                """
         SELECT NOT EXISTS (SELECT FROM public.telegram_configs)
           AND NOT EXISTS (SELECT FROM public.clinic_settings WHERE key='bot_token')
-    """)
+    """
+            )
         )
     )
     ids = db.execute(
-        text("""
+        text(
+            """
         SELECT p.id,v.id,t.id,d.id,u.id FROM public.visits v
         JOIN public.patients p ON p.id=v.patient_id
         JOIN public.doctors d ON d.id=v.doctor_id
@@ -109,7 +168,8 @@ def provision(db, password):
           AND v.confirmation_channel='telegram' AND v.reminder_sent_at IS NULL
           AND v.reminder_claimed_at IS NULL AND t.active AND NOT t.blocked
           AND t.notifications_enabled AND t.appointment_reminders
-    """)
+    """
+        )
     ).one()
     require(all(type(value) is int and value > 0 for value in ids))
     patient, visit, link, doctor, user = map(sql.Literal, ids)
@@ -131,114 +191,179 @@ def provision(db, password):
         "telegram_configs": None,
         "clinic_settings": None,
     }
+    registrar = role == REGISTRAR_ROLE
+    if registrar:
+        policies["visit_services"] = sql.SQL("visit_id={}").format(visit)
     require(
         db.scalar(
-            text("""
+            text(
+                """
         SELECT count(*) FROM pg_catalog.pg_class
         WHERE relnamespace='public'::regnamespace AND relrowsecurity
           AND relname=ANY(:tables)
-    """),
+    """
+            ),
             {"tables": [*policies, "visits"]},
         )
         == len(policies) + 1
     )
     connection = db.connection().connection.driver_connection
     with connection.cursor() as cur:
+        if registrar:
+            # The canonical bootstrap installs finance access before seeding.
+            # Drop its table/column grants before the role receives a password.
+            narrow_registrar(cur)
         for table, predicate in policies.items():
             target = sql.Identifier("public", table)
-            cur.execute(
-                sql.SQL("GRANT SELECT ON {} TO lab_seed_runtime").format(target)
-            )
+            cur.execute(sql.SQL("GRANT SELECT ON {} TO {}").format(target, grantee))
+            if registrar:
+                # A permissive bootstrap SELECT must not widen this scope.
+                cur.execute(
+                    sql.SQL(
+                        "CREATE POLICY registrar_scope ON {} AS RESTRICTIVE "
+                        "FOR SELECT TO {} USING ({})"
+                    ).format(
+                        target,
+                        grantee,
+                        predicate if predicate is not None else sql.SQL("false"),
+                    )
+                )
             if predicate is not None:
                 cur.execute(
                     sql.SQL(
-                        "CREATE POLICY lab_read ON {} FOR SELECT TO lab_seed_runtime USING ({})"
-                    ).format(target, predicate)
+                        "CREATE POLICY reminder_read ON {} FOR SELECT TO {} USING ({})"
+                    ).format(target, grantee, predicate)
                 )
-        # Remove write grants inherited from the canonical setup scripts.
+        if not registrar:
+            revoke_lab_writes(cur)
         cur.execute(
-            "REVOKE USAGE ON ALL SEQUENCES IN SCHEMA public FROM lab_seed_runtime"
-        )
-        cur.execute(
-            "REVOKE INSERT ON public.all_free_requests, public.all_free_request_lines, "
-            "public.all_free_request_events FROM lab_seed_runtime"
-        )
-        cur.execute("REVOKE UPDATE (status) ON public.payments FROM lab_seed_runtime")
-        cur.execute(
-            "REVOKE UPDATE (total_amount, updated_at) ON public.payment_invoices FROM lab_seed_runtime"
-        )
-        cur.execute(
-            "REVOKE UPDATE (visit_amount) ON public.payment_invoice_visits FROM lab_seed_runtime"
-        )
-        cur.execute(
-            "GRANT UPDATE (reminder_claimed_at, reminder_sent_at, confirmation_token, "
-            "confirmation_expires_at) ON public.visits TO lab_seed_runtime"
+            sql.SQL(
+                "GRANT UPDATE (reminder_claimed_at, reminder_sent_at, confirmation_token, "
+                "confirmation_expires_at) ON public.visits TO {}"
+            ).format(grantee)
         )
         identity = sql.SQL("id={} AND patient_id={} AND doctor_id={}").format(
             visit, patient, doctor
         )
         cur.execute(
             sql.SQL(
-                "CREATE POLICY lab_one_visit ON public.visits AS RESTRICTIVE "
-                "FOR SELECT TO lab_seed_runtime USING ({})"
-            ).format(identity)
+                "CREATE POLICY reminder_one_visit ON public.visits AS RESTRICTIVE "
+                "FOR SELECT TO {} USING ({})"
+            ).format(grantee, identity)
         )
         scope = sql.SQL(
             "{} AND status='pending_confirmation' AND confirmation_channel='telegram' "
             "AND EXISTS (SELECT FROM public.patients p WHERE p.id=visits.patient_id)"
         ).format(identity)
+        if registrar:
+            # Restrict even a blind UPDATE if another permissive policy exists.
+            cur.execute(
+                sql.SQL(
+                    "CREATE POLICY registrar_update_scope ON public.visits AS RESTRICTIVE "
+                    "FOR UPDATE TO {} USING ({}) WITH CHECK ({})"
+                ).format(grantee, scope, scope)
+            )
         cur.execute(
             sql.SQL(
-                "CREATE POLICY lab_lease ON public.visits FOR UPDATE TO lab_seed_runtime "
+                "CREATE POLICY reminder_lease ON public.visits FOR UPDATE TO {} "
                 "USING ({}) WITH CHECK ({})"
-            ).format(scope, scope)
+            ).format(grantee, scope, scope)
         )
         verifier = connection.pgconn.encrypt_password(
-            password, ROLE.encode(), b"scram-sha-256"
+            password, role.encode(), b"scram-sha-256"
         )
         cur.execute(
-            sql.SQL("ALTER ROLE lab_seed_runtime PASSWORD {}").format(
-                sql.Literal(verifier.decode("ascii"))
+            sql.SQL("ALTER ROLE {} PASSWORD {}").format(
+                grantee, sql.Literal(verifier.decode("ascii"))
             )
         )
 
 
-def check_worker(db):
+def check_worker(db, role):
     from app.services.encounter_benefit_net import require_postgres_quote_capability
 
     require(
         db.execute(
-            text("""
+            text(
+                """
         SELECT current_database(),current_user,session_user,current_setting('TimeZone'),
                current_setting('row_security')
-    """)
+    """
+            )
         ).one()
-        == (DB, ROLE, ROLE, "UTC", "on")
+        == (DB, role, role, "UTC", "on")
     )
     require_postgres_quote_capability(db)
+    if role == REGISTRAR_ROLE:
+        from app.db.capability_namespace import capability_schema_name
+
+        reads = set(
+            db.scalars(
+                text(
+                    """
+            SELECT DISTINCT table_name FROM information_schema.column_privileges
+            WHERE table_schema='public' AND grantee IN (current_user,'PUBLIC')
+              AND privilege_type='SELECT'
+        """
+                )
+            )
+        )
+        require(
+            reads
+            == {
+                "patients",
+                "visits",
+                "doctors",
+                "users",
+                "telegram_users",
+                "patient_onboarding_requests",
+                "patient_access_audit_logs",
+                "telegram_configs",
+                "clinic_settings",
+                "visit_services",
+            }
+        )
+        require(db.scalar(text("SELECT row_security_active('public.visit_services')")))
+        require(
+            db.scalar(
+                text(
+                    """
+            SELECT count(*) = 3 FROM pg_catalog.pg_proc p
+            JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
+            WHERE n.nspname=:private AND has_function_privilege(p.oid,'EXECUTE')
+        """
+                ),
+                {"private": capability_schema_name("public")},
+            )
+        )
     writes = set(
         db.execute(
-            text("""
+            text(
+                """
         SELECT table_name,column_name,privilege_type
         FROM information_schema.column_privileges
         WHERE table_schema='public' AND grantee IN (current_user,'PUBLIC')
           AND privilege_type IN ('UPDATE','INSERT')
-    """)
+    """
+            )
         )
     )
     require(writes == {("visits", column, "UPDATE") for column in LEASE_COLUMNS})
     require(
         not db.scalar(
-            text("""
+            text(
+                """
         SELECT EXISTS (SELECT FROM information_schema.table_privileges
         WHERE table_schema='public' AND grantee IN (current_user,'PUBLIC')
           AND privilege_type IN ('DELETE','TRUNCATE','TRIGGER'))
-    """)
+    """
+            )
         )
     )
     require(
         db.scalar(
-            text("""
+            text(
+                """
         SELECT NOT EXISTS (SELECT FROM pg_catalog.pg_auth_members
                            WHERE member=current_user::regrole)
           AND NOT EXISTS (SELECT FROM pg_catalog.pg_class
@@ -254,7 +379,8 @@ def check_worker(db):
           )
           AND NOT EXISTS (SELECT FROM public.telegram_configs)
           AND NOT EXISTS (SELECT FROM public.clinic_settings)
-    """)
+    """
+            )
         )
     )
 
@@ -269,6 +395,7 @@ def check_quote(db, visit):
 
 def run(phase, sha, stream):
     check_environment(phase, sha, os.environ)
+    role = runtime_role(sha)
     password = stream.readline(66).rstrip(b"\n")
     require(re.fullmatch(rb"[0-9a-f]{64}", password))
     if phase != "provision":
@@ -281,11 +408,11 @@ def run(phase, sha, stream):
         if phase == "provision":
             shared.verify_runtime(db, sha)
         else:
-            check_worker(db)
+            check_worker(db, role)
         patient, visit, user = shared.fixture(db)
         require(shared.native_cabinet_view(db, patient, user))
         if phase == "provision":
-            provision(db, password)
+            provision(db, password, role)
             db.commit()
             return
         require(

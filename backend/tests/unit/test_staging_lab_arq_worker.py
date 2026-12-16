@@ -89,8 +89,16 @@ def test_shared_source_is_pinned_before_import():
     "failure",
     [None, "role", "audit", "preference", "sent", "database", "redis", "quote"],
 )
-def test_only_verified_worker_can_dispatch(phase, failure):
+@pytest.mark.parametrize("registrar", [False, True])
+def test_only_verified_worker_can_dispatch(phase, failure, registrar):
     env = environment()
+    sha = worker.REGISTRAR_SHA if registrar else SHA
+    role = worker.REGISTRAR_ROLE if registrar else worker.ROLE
+    env.update(
+        APP_VERSION=sha,
+        TRUSTED_DB_RUNTIME_ROLE=role,
+        DATABASE_URL=URL.replace(worker.ROLE, role),
+    )
     if phase == "worker":
         env["TELEGRAM_BOT_TOKEN"] = "synthetic-marker"
     shared = MagicMock()
@@ -100,7 +108,7 @@ def test_only_verified_worker_can_dispatch(phase, failure):
     shared.settings.TELEGRAM_BOT_TOKEN = env.get("TELEGRAM_BOT_TOKEN")
     db = shared.SessionLocal.return_value.__enter__.return_value
     db.get_bind.return_value.url = make_url(
-        URL + ("_other" if failure == "database" else "")
+        env["DATABASE_URL"] + ("_other" if failure == "database" else "")
     )
     visit = SimpleNamespace(
         confirmation_channel="telegram",
@@ -125,10 +133,10 @@ def test_only_verified_worker_can_dispatch(phase, failure):
             quote.side_effect = ValueError
         if failure:
             with pytest.raises(ValueError):
-                worker.run(phase, SHA, stream)
+                worker.run(phase, sha, stream)
         else:
-            worker.run(phase, SHA, stream)
-            check.assert_called_once_with(db)
+            worker.run(phase, sha, stream)
+            check.assert_called_once_with(db, role)
             quote.assert_called_once_with(db, visit)
         load.assert_called_once_with(b"source")
         if phase == "worker" and not failure:
@@ -136,3 +144,72 @@ def test_only_verified_worker_can_dispatch(phase, failure):
         else:
             shared.run_queue_check.assert_not_called()
         db.commit.assert_not_called()
+
+
+@pytest.mark.parametrize("bad_role", [worker.ROLE, worker.DB, "postgres"])
+def test_registrar_rejects_other_roles_even_when_settings_agree(bad_role):
+    env = environment()
+    env.update(
+        APP_VERSION=worker.REGISTRAR_SHA,
+        TRUSTED_DB_RUNTIME_ROLE=bad_role,
+        DATABASE_URL=URL.replace(worker.ROLE, bad_role),
+    )
+    with pytest.raises(ValueError):
+        worker.check_environment("preflight", worker.REGISTRAR_SHA, env)
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("TRUSTED_DB_SCHEMA", ""),
+        ("TRUSTED_DB_SCHEMA_OWNER", "postgres"),
+        ("PGPASSWORD", "unexpected"),
+        ("TRUSTED_DB_RUNTIME_ROLE", ""),
+        ("PGTZ", "Asia/Tashkent"),
+        ("TELEGRAM_BOT_TOKEN", "unexpected"),
+        (
+            "DATABASE_URL",
+            URL.replace(worker.ROLE, worker.REGISTRAR_ROLE) + "?options=x",
+        ),
+    ],
+)
+def test_registrar_preflight_rejects_misconfiguration(key, value):
+    env = environment()
+    env.update(
+        APP_VERSION=worker.REGISTRAR_SHA,
+        TRUSTED_DB_RUNTIME_ROLE=worker.REGISTRAR_ROLE,
+        DATABASE_URL=URL.replace(worker.ROLE, worker.REGISTRAR_ROLE),
+    )
+    env[key] = value
+    with pytest.raises(ValueError):
+        worker.check_environment("preflight", worker.REGISTRAR_SHA, env)
+
+
+def test_registrar_refuses_extra_reads_before_checking_the_visit():
+    """A bootstrap grant left in place must stop the worker before dispatch."""
+    db = MagicMock()
+    db.execute.return_value.one.return_value = (
+        worker.DB,
+        worker.REGISTRAR_ROLE,
+        worker.REGISTRAR_ROLE,
+        "UTC",
+        "on",
+    )
+    db.scalars.return_value = [
+        "patients",
+        "visits",
+        "doctors",
+        "users",
+        "telegram_users",
+        "patient_onboarding_requests",
+        "patient_access_audit_logs",
+        "telegram_configs",
+        "clinic_settings",
+        "visit_services",
+        "payments",
+    ]
+    with patch("app.services.encounter_benefit_net.require_postgres_quote_capability"):
+        with pytest.raises(ValueError):
+            worker.check_worker(db, worker.REGISTRAR_ROLE)
+    db.scalars.assert_called_once()
+    db.scalar.assert_not_called()
