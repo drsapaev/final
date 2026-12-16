@@ -4,13 +4,16 @@ Database Backup Service
 ✅ SECURITY: Automated database backup strategy for disaster recovery
 """
 
+import gzip
 import logging
 import os
 import re
 import secrets
 import shutil
 import subprocess
+import tempfile
 import uuid
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -160,6 +163,20 @@ def _resolve_pg_tool(tool: str) -> str:
         if os.path.isfile(candidate):
             return candidate
     return tool
+
+
+@contextmanager
+def _postgres_archive(path: Path):
+    """Pass a seekable file as stdin, never an operator-supplied command argument."""
+    if path.suffix == ".gz":
+        with tempfile.TemporaryFile() as decoded:
+            with gzip.open(path, "rb") as source:
+                shutil.copyfileobj(source, decoded)
+            decoded.seek(0)
+            yield decoded
+    else:
+        with path.open("rb") as source:
+            yield source
 
 
 def _get_database_url() -> str:
@@ -669,15 +686,13 @@ class BackupService:
             # Get database URL
             db_url = _get_database_url()
 
-            # Decompress if needed
-            if backup_path.suffix == ".gz":
-                import gzip
-                import tempfile
-
-                temp_path = tempfile.NamedTemporaryFile(delete=False, suffix=".db")
-                with gzip.open(backup_path, "rb") as f_in:
-                    with open(temp_path.name, "wb") as f_out:
-                        shutil.copyfileobj(f_in, f_out)
+            # Only the legacy file-copy branch needs a named path.
+            if db_url.startswith("sqlite") and backup_path.suffix == ".gz":
+                with tempfile.NamedTemporaryFile(
+                    delete=False, suffix=".db"
+                ) as temp_path:
+                    with gzip.open(backup_path, "rb") as f_in:
+                        shutil.copyfileobj(f_in, temp_path)
                 restore_source = temp_path.name
             else:
                 restore_source = str(backup_path)
@@ -739,23 +754,30 @@ class BackupService:
                     # broader maintenance-gate/isolated-target protocol stays
                     # an operator policy decision tracked in the ledger.
                     "--single-transaction",
-                    restore_source,
                 ]
-
-                # Same hardening as pg_dump above: list argv (no shell) +
-                # component validation rejects argument injection.
-                # codeql[py/command-line-injection]
-                result = subprocess.run(
-                    cmd, env=env, capture_output=True, text=True, check=False
-                )
+                with _postgres_archive(backup_path) as archive:
+                    result = subprocess.run(
+                        cmd,
+                        stdin=archive,
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
                 if result.returncode != 0:
-                    raise Exception(f"pg_restore failed: {result.stderr}")
+                    raise RuntimeError(
+                        f"pg_restore failed with exit code {result.returncode}"
+                    )
 
             else:
                 raise ValueError(f"Unsupported database type: {db_url}")
 
             # Cleanup temp file if created
-            if backup_path.suffix == ".gz" and os.path.exists(restore_source):
+            if (
+                db_url.startswith("sqlite")
+                and backup_path.suffix == ".gz"
+                and os.path.exists(restore_source)
+            ):
                 os.unlink(restore_source)
 
             logger.info(f"✅ Database restored from: {backup_filename}")
@@ -804,13 +826,11 @@ class BackupService:
             temp_db = None
             try:
                 if is_gz:
-                    import gzip
-                    import tempfile
-
-                    temp_db = tempfile.NamedTemporaryFile(delete=False, suffix=".db")
-                    with gzip.open(backup_path, "rb") as f_in:
-                        with open(temp_db.name, "wb") as f_out:
-                            shutil.copyfileobj(f_in, f_out)
+                    with tempfile.NamedTemporaryFile(
+                        delete=False, suffix=".db"
+                    ) as temp_db:
+                        with gzip.open(backup_path, "rb") as f_in:
+                            shutil.copyfileobj(f_in, temp_db)
                     check_path = temp_db.name
 
                 import sqlite3
