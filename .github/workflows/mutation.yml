@@ -127,6 +127,10 @@ jobs:
           #/*.ts via parents-traversal resolving to backend/frontend/src.
           mkdir -p frontend/src
           cp -r ../frontend/src/. frontend/src/
+          # From mutants/tests/unit the repository root resolves to backend/.
+          # Keep the registrar checkout-contract tests in mutation collection.
+          mkdir -p .github/workflows
+          cp ../.github/workflows/staging-miniapp-{native-live,pr}.yml .github/workflows/
 
       - name: Run mutmut on critical modules
         working-directory: backend
