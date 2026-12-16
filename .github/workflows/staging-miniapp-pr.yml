@@ -1907,6 +1907,11 @@ jobs:
                   assert all("synthetic-marker" not in json.dumps(v) for k, v in s.items() if k != "backend")
           print("PASS: isolated Docker network and token boundary verified.")
           ' "$RUN_MENU_ACCEPTANCE" "$USE_PRIVATE_ARQ_MENU" "$RUN_MERGED_LIVE_ACCEPTANCE" "$RUN_BOOKING_ACCEPTANCE"
+          docker_config="$d/docker-config"
+          install -d -m 700 "$docker_config"
+          printf '%s\n' '{"auths":{}}' > "$docker_config/config.json"
+          chmod 600 "$docker_config/config.json"
+          export DOCKER_CONFIG="$docker_config"
           "$d/compose" pull postgres redis
           "$d/compose" build backend frontend
       - name: Start protected synthetic stack with token only in sealed backend

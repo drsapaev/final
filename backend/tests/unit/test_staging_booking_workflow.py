@@ -94,3 +94,22 @@ def test_non_booking_preflight_does_not_expose_booking_routes(tmp_path):
     assert "booking-options" not in config
     assert "public-site/availability" not in config
     assert "booking-requests" not in config
+
+
+def test_protected_image_pull_uses_isolated_anonymous_docker_config():
+    start = WORKFLOW.rfind(
+        "- name: Prepare exact isolated backend, frontend and ingress\n"
+    )
+    assert start >= 0
+    step = WORKFLOW[start:].split("\n      - name:", 1)[0]
+
+    assert 'docker_config="$d/docker-config"' in step
+    assert "printf '%s\\n' '{\"auths\":{}}' > \"$docker_config/config.json\"" in step
+    assert 'export DOCKER_CONFIG="$docker_config"' in step
+    assert '"$d/compose" pull postgres redis' in step
+    assert '"$d/compose" build backend frontend' in step
+    assert step.index('export DOCKER_CONFIG="$docker_config"') < step.index(
+        '"$d/compose" pull postgres redis'
+    )
+    assert "docker login" not in step.lower()
+    assert "STAGING_TELEGRAM_BOT_TOKEN" not in step
