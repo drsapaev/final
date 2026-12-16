@@ -103,6 +103,43 @@ No task settings change is required, but diagnostics become active only after
 the tracked runner reaches the Windows host. This does not explain historical
 task errors that were not recorded.
 
+### Windows PostgreSQL archive coverage
+
+For local public backups the runner checks read access in a read-only,
+repeatable-read transaction. Where RLS applies it requires a literal
+unconditional permissive SELECT policy for this login and rejects filtering
+restrictive policies. It exports the snapshot to pg_dump, compares each
+table's row count against the archive COPY stream in memory and checks all
+sequence entries before encryption. The counts include empty tables.
+Unproven visibility, unsupported relation types, missing schemas or mismatched
+coverage stop publication. Investigate the fixed stage in the attempt report.
+Never add a bare --enable-row-security to work around a failed dump.
+
+Check the actual Task Scheduler action and installed script before manual recovery.
+Pass both local executables together with --pg-dump and --pg-restore. Use
+--preserve-existing for scheduled and manual recovery runs. This retains all
+local encrypted files and records an independent report for each run. Without
+this flag a successful offsite run rotates local archives to the most recent 14.
+Monitor free space before running the job.
+
+The original --source local --schema public command remains public only.
+When private capabilities exist, public by itself cannot restore their
+cross-schema dependencies. Use --include-capabilities with those two options
+to select exactly public and its derived capability namespace. First test
+locally without --offsite-r2. With approval for this expanded offsite scope,
+add --offsite-r2 and check the verified public+capabilities manifest,
+local_prod_paired_ archive and daily/encrypted-paired/ key. These archives
+have separate retention. To roll back the scope, remove the opt-in flag
+and preserve the last verified paired archive. Do not treat public-only
+success as proof of full recovery.
+
+Run backend/tests/integration/test_windows_backup_restore_scope_pg.py with
+BACKUP_SCOPE_PG_BIN set to the PostgreSQL bin directory for an isolated
+synthetic rehearsal. Check role provisioning and restore dependencies
+separately before a recovery. Sequence values are nontransactional.
+The snapshot proves table visibility and counts, not a global freeze of
+sequence values or a complete disaster-recovery rehearsal.
+
 ## 4. Morning-after checklist
 
 1. `curl https://api.finalclinic.fyi/api/v1/health` → `{"ok":true,"db":"ok"}`.
@@ -110,7 +147,7 @@ task errors that were not recorded.
    `checks.backup.status == "ok"` (the manifest-based check: the scheduled
    task writes `backups/last_backup_report.json` only after the full chain
    — dump → archive verify → encrypt → R2 upload with SHA-256 — succeeded;
-   `archive` names today's `local_prod_schema_public_*.dump.enc`).
+   the archive name matches the configured public or paired scope).
 3. R2 bucket `finalclinic-db-backups` lists the same key under
    `daily/encrypted-public/`.
 4. `tools/cloudflared.log` tail shows 4× `Registered tunnel connection`

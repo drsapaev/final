@@ -7,6 +7,7 @@ file with pytest --noconftest -o addopts=. Only a new scratch cluster is used.
 from __future__ import annotations
 
 import os
+import runpy
 import secrets
 import socket
 import subprocess
@@ -123,6 +124,8 @@ def scratch_pg(tmp_path):
             password_override=secret,
         )
 
+    invoke.port = port
+    invoke.pg_restore = tools["pg_restore"]
     try:
         run(
             "pg_ctl",
@@ -351,6 +354,23 @@ def test_archive_restore_success_does_not_prove_complete_rls_rows(scratch_pg):
         f"--schema={_PRIVATE}",
     )
     login = (reader, password)
+    from sqlalchemy.engine import URL
+
+    runner = runpy.run_path(
+        str(Path(__file__).resolve().parents[3] / "ops/scripts/backup_local_to_r2.py")
+    )
+    snapshot = runner["_verified_snapshot"]
+    verify = runner["_verify_contents"]
+    url = URL.create(
+        "postgresql",
+        username=reader,
+        password=password,
+        host="127.0.0.1",
+        port=invoke.port,
+        database="synthetic_source",
+    )
+    with pytest.raises(runner["_CoverageError"]), snapshot(url, [_PUBLIC, _PRIVATE]):
+        pytest.fail("must not export a snapshot for a filtered reader")
     default = invoke(
         "pg_dump", "synthetic_source", *flags, as_reader=login, success=False
     )
@@ -396,3 +416,36 @@ def test_archive_restore_success_does_not_prove_complete_rls_rows(scratch_pg):
     )
     assert restore("synthetic_restore") == expected
     assert reader_rights() == b"f|f|f"
+
+    with snapshot(url, [_PUBLIC, _PRIVATE]) as (token, counts, sequences):
+        # Concurrent inserts belong to the next backup, not the exported view.
+        sql("synthetic_source", "INSERT INTO public.closed_rows VALUES (3, 'later')")
+        archive = invoke(
+            "pg_dump",
+            "synthetic_source",
+            *flags,
+            "--enable-row-security",
+            "--quote-all-identifiers",
+            f"--snapshot={token}",
+            as_reader=login,
+        ).stdout
+    toc = run("pg_restore", "--list", archive=archive).stdout
+    verify(archive, toc, counts, sequences, str(invoke.pg_restore))
+    invoke(
+        "pg_restore",
+        "synthetic_restore",
+        "--single-transaction",
+        "--clean",
+        "--if-exists",
+        "--no-owner",
+        "--no-privileges",
+        archive=archive,
+    )
+    assert inventory("synthetic_restore") == expected
+    sql(
+        "synthetic_source",
+        f"CREATE POLICY hidden ON {_PRIVATE}.scoped_rows AS RESTRICTIVE "
+        f"FOR SELECT TO {reader} USING (cohort = 1)",
+    )
+    with pytest.raises(runner["_CoverageError"]), snapshot(url, [_PUBLIC, _PRIVATE]):
+        pytest.fail("a restrictive policy must block the dump")
