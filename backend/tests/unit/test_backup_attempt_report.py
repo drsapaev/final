@@ -490,3 +490,61 @@ def test_partial_retention_failure_preserves_the_verified_new_archive(
     assert "retention cleanup failed" in output
     assert "offsite verification failed" not in output
     assert "SYNTHETIC-SECOND-UNLINK-FAILED" not in output
+
+
+def test_scheduled_command_preserves_every_archive_and_uses_the_tool_pair(
+    backup, monkeypatch
+):
+    runner = backup.runner
+    tools = [backup.directory / name for name in ("pg_dump.exe", "pg_restore.exe")]
+    for tool in tools:
+        tool.touch()
+    old = [
+        backup.directory / f"local_prod_schema_public_{i}.dump.enc" for i in range(16)
+    ]
+    for path in old:
+        path.write_bytes(b"SYNTHETIC")
+    fake = backup.process.side_effect
+
+    def explicit(command, **kwargs):
+        default = runner.PG_DUMP if "--format=custom" in command else runner.PG_RESTORE
+        return fake([default, *command[1:]], **kwargs)
+
+    monkeypatch.setattr(backup.process, "side_effect", explicit)
+    args = [
+        "--pg-dump",
+        str(tools[0]),
+        "--pg-restore",
+        str(tools[1]),
+        "--preserve-existing",
+    ]
+    assert runner.main(backup.argv + args) == 0
+    assert [c.args[0][0] for c in backup.process.call_args_list] == [
+        str(tools[0]),
+        str(tools[1]),
+        str(tools[1]),
+    ]
+    backup.upload.assert_called_once()
+    assert all(path.read_bytes() == b"SYNTHETIC" for path in old)
+    assert len(list(backup.directory.glob("*.dump.enc"))) == 17
+    report = read_attempt(backup)
+    independent = backup.directory / f"backup_attempt_{report['run_id']}.json"
+    assert json.loads(independent.read_text()) == report
+
+
+@pytest.mark.parametrize("bad", ["missing", "different", "wrong_name", "relative"])
+def test_reject_invalid_scheduled_tool_pair_before_dump(backup, bad):
+    dump = backup.directory / "pg_dump.exe"
+    restore = backup.directory / "pg_restore.exe"
+    if bad == "different":
+        restore = backup.directory.parent / restore.name
+    if bad == "wrong_name":
+        restore = backup.directory / "unknown.exe"
+    dump.touch()
+    restore.touch()
+    args = ["--pg-dump", dump.name if bad == "relative" else str(dump)]
+    if bad != "missing":
+        args.extend(["--pg-restore", str(restore)])
+    assert backup.runner.main(backup.argv + args) == 1
+    backup.process.assert_not_called()
+    backup.upload.assert_not_called()

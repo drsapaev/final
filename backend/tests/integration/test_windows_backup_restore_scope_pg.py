@@ -361,7 +361,6 @@ def test_archive_restore_success_does_not_prove_complete_rls_rows(scratch_pg):
     )
     snapshot = runner["_verified_snapshot"]
     verify = runner["_verify_contents"]
-    verify.__globals__["PG_RESTORE"] = str(invoke.pg_restore)
     url = URL.create(
         "postgresql",
         username=reader,
@@ -431,7 +430,7 @@ def test_archive_restore_success_does_not_prove_complete_rls_rows(scratch_pg):
             as_reader=login,
         ).stdout
     toc = run("pg_restore", "--list", archive=archive).stdout
-    verify(archive, toc, counts, sequences)
+    verify(archive, toc, counts, sequences, str(invoke.pg_restore))
     invoke(
         "pg_restore",
         "synthetic_restore",

@@ -115,6 +115,13 @@ Unproven visibility, unsupported relation types, missing schemas or mismatched
 coverage stop publication. Investigate the fixed stage in the attempt report.
 Never add a bare --enable-row-security to work around a failed dump.
 
+Check the actual Task Scheduler action and installed script before manual recovery.
+Pass both local executables together with --pg-dump and --pg-restore. Use
+--preserve-existing for scheduled and manual recovery runs. This retains all
+local encrypted files and records an independent report for each run. Without
+this flag a successful offsite run rotates local archives to the most recent 14.
+Monitor free space before running the job.
+
 The original --source local --schema public command remains public only.
 When private capabilities exist, public by itself cannot restore their
 cross-schema dependencies. Use --include-capabilities with those two options

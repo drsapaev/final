@@ -18,11 +18,13 @@ from __future__ import annotations
 
 import argparse
 import binascii
+import ctypes
 import ipaddress
 import json
 import os
 import re
 import runpy
+import stat
 import subprocess
 import sys
 import tempfile
@@ -47,7 +49,8 @@ ATTEMPT_FILENAME = "last_backup_attempt.json"
 class _AttemptReport:
     """Bounded diagnostic state; never store runtime inputs or exception text."""
 
-    def __init__(self, directory: Path):
+    def __init__(self, directory: Path, *, per_run: bool = False):
+        self.per_run = per_run
         self.path = directory / ATTEMPT_FILENAME
         self.run_id = uuid4().hex
         self.started_at = datetime.now(timezone.utc).isoformat()
@@ -86,6 +89,11 @@ class _AttemptReport:
             and self.database_dump_error is not None
         ):
             record["database_dump_error"] = self.database_dump_error
+        if self.per_run:
+            self._write_snapshot(self.path.with_name(f"backup_attempt_{self.run_id}.json"), record)
+        self._write_snapshot(self.path, record)
+
+    def _write_snapshot(self, path: Path, record: dict[str, object]) -> None:
         temporary: Path | None = None
         try:
             with tempfile.NamedTemporaryFile(
@@ -96,7 +104,7 @@ class _AttemptReport:
                 json.dump(record, output, sort_keys=True)
                 output.flush()
                 os.fsync(output.fileno())
-            os.replace(temporary, self.path)
+            os.replace(temporary, path)
             temporary = None
         except OSError:
             # Observability must not change the backup's own exit status.
@@ -233,7 +241,7 @@ def _verified_snapshot(url, schemas):
         yield snapshot, counts, sequences
 
 
-def _verify_contents(archive, toc, counts, sequences):
+def _verify_contents(archive, toc, counts, sequences, pg_restore):
     """Inspect COPY framing in memory only. Do not log or persist plaintext."""
     listed = {
         (a.decode("ascii"), b.decode("ascii"))
@@ -242,7 +250,7 @@ def _verify_contents(archive, toc, counts, sequences):
     if listed != sequences:
         raise _CoverageError
     restored = subprocess.run(
-        [PG_RESTORE, "--data-only", "--file=-"], input=archive,
+        [pg_restore, "--data-only", "--file=-"], input=archive,
         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False,
     )
     if restored.returncode:
@@ -268,6 +276,51 @@ def _verify_contents(archive, toc, counts, sequences):
         raise _CoverageError
 
 
+def _is_local_tool(path: Path, expected_name: str) -> bool:
+    if not path.is_absolute() or path.name.lower() != expected_name:
+        return False
+    parts = path.parts[1:]
+    if any(
+        part == ".."
+        or part.rstrip(" .") != part
+        or re.search(r'[\x00-\x1f:<>?"|*]', part)
+        for part in parts
+    ):
+        return False
+    try:
+        if os.name == "nt":
+            if not re.fullmatch(r"[A-Za-z]:", path.drive) or path.is_reserved():
+                return False
+            drive_type = ctypes.windll.kernel32.GetDriveTypeW
+            drive_type.argtypes = [ctypes.c_wchar_p]
+            drive_type.restype = ctypes.c_uint
+            if drive_type(path.anchor) != 3:  # DRIVE_FIXED, not remote or removable
+                return False
+        for item in (path, *path.parents):
+            info = item.lstat()
+            if stat.S_ISLNK(info.st_mode) or (
+                getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            ):
+                return False
+        return stat.S_ISREG(path.lstat().st_mode)
+    except OSError:
+        return False
+
+
+def _backup_tools(
+    dump: Path | None, restore: Path | None
+) -> tuple[str, str] | None:
+    if dump is None and restore is None:
+        return PG_DUMP, PG_RESTORE
+    if dump is None or restore is None or dump.parent != restore.parent:
+        return None
+    if not _is_local_tool(dump, "pg_dump.exe") or not _is_local_tool(
+        restore, "pg_restore.exe"
+    ):
+        return None
+    return str(dump), str(restore)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--env-file", type=Path, default=ROOT / "backend" / ".env")
@@ -276,9 +329,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--source", choices=("supabase", "local"), default="supabase")
     parser.add_argument("--offsite-r2", action="store_true")
     parser.add_argument("--include-capabilities", action="store_true")
+    parser.add_argument("--pg-dump", type=Path, help="Explicit local PostgreSQL dump tool")
+    parser.add_argument("--pg-restore", type=Path, help="Explicit local PostgreSQL restore tool")
+    parser.add_argument(
+        "--preserve-existing",
+        action="store_true",
+        help="Do not delete any previous local encrypted backups",
+    )
     args = parser.parse_args(argv)
 
-    attempt = _AttemptReport(args.backup_dir)
+    attempt = _AttemptReport(args.backup_dir, per_run=args.preserve_existing)
     exit_code = 1
     failure_kind = "stage_failure"
     try:
@@ -308,6 +368,11 @@ def _run_backup(args: argparse.Namespace, attempt: _AttemptReport) -> int:
         print("BACKUP FAILED: offsite upload requires the local public schema")
         return 1
 
+    tools = _backup_tools(args.pg_dump, args.pg_restore)
+    if tools is None:
+        print("BACKUP FAILED: invalid PostgreSQL tool pair")
+        return 1
+    pg_dump, pg_restore = tools
     attempt.mark("configuration")
     try:
         env = dotenv_values(args.env_file)
@@ -343,9 +408,10 @@ def _run_backup(args: argparse.Namespace, attempt: _AttemptReport) -> int:
         sub_env = {k: v for k, v in sub_env.items() if not k.upper().startswith("PG")}
     sub_env["PGPASSWORD"] = url.password or ""
     sub_env["PGSSLMODE"] = _ssl_mode(host)
+    sub_env["PGAPPNAME"] = attempt.run_id
     t0 = time.monotonic()
     dump_command = [
-        PG_DUMP,
+        pg_dump,
         "-h", host,
         "-p", str(url.port or 5432),
         "-U", url.username,
@@ -402,7 +468,7 @@ def _run_backup(args: argparse.Namespace, attempt: _AttemptReport) -> int:
     attempt.mark("archive_validation")
     try:
         check = subprocess.run(
-            [PG_RESTORE, "--list"],
+            [pg_restore, "--list"],
             input=archive,
             stdout=subprocess.PIPE if verified else subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -418,7 +484,7 @@ def _run_backup(args: argparse.Namespace, attempt: _AttemptReport) -> int:
     if verified:
         attempt.mark("archive_coverage")
         try:
-            _verify_contents(archive, check.stdout, counts, sequences)
+            _verify_contents(archive, check.stdout, counts, sequences, pg_restore)
         except (_CoverageError, OSError):
             print("BACKUP FAILED: archive coverage mismatch")
             return 1
@@ -529,9 +595,11 @@ def _run_backup(args: argparse.Namespace, attempt: _AttemptReport) -> int:
                 ),
                 key=lambda path: path.stat().st_mtime,
             )
-            for stale in older[:-(KEEP - 1)]:
-                stale.unlink()
-            kept = min(len(older), KEEP - 1) + 1
+            kept = len(older) + 1
+            if not args.preserve_existing:
+                for stale in older[:-(KEEP - 1)]:
+                    stale.unlink()
+                kept = min(kept, KEEP)
         except OSError:
             # Report failed maintenance without rolling back verified backup evidence.
             print(f"BACKUP SAVED: {enc.name}; retention cleanup failed")
