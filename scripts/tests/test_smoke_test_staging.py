@@ -58,6 +58,7 @@ class SmokeVerdictTests(unittest.TestCase):
             ((), {"SENTRY_DSN": ""}, 0),
             (("--strict",), {"SENTRY_DSN": ""}, 2),
             (("--strict",), {"ARQ_TEST_REDIS_URL": ""}, 2),
+            ((), {"ARQ_TEST_REDIS_URL": ""}, 0),
             (("--strict",), {}, 0),
             (("--strict",), {"STUB_SENTRY_RC": "2"}, 1),
             (("--strict",), {"STUB_AI_RC": "1"}, 1),
@@ -83,6 +84,8 @@ class SmokeVerdictTests(unittest.TestCase):
                         self.assertEqual(verdicts["AI_WIRING"], "FAIL")
                     if "STUB_PII_TEST_RC" in env:
                         self.assertEqual(verdicts["PII_UNIT"], "FAIL")
+                    if env.get("ARQ_TEST_REDIS_URL") == "":
+                        self.assertEqual(verdicts["ARQ_PIPELINE"], "SKIP")
                     if env.get("SENTRY_DSN") == "":
                         self.assertEqual(verdicts["SENTRY_CAPTURE"], "SKIP")
                 if args == ("--strict",) and expected == 0:

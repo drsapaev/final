@@ -27,9 +27,13 @@
  * covered by evaluation pipelines.
  *
  * Run:
- *   QA_DOCTOR_USERNAME=doctor@clinic.com \
+ *   BACKEND_URL=http://127.0.0.1:18001 \
+ *   QA_ADMIN_USERNAME=admin@example.com \
+ *   QA_ADMIN_PASSWORD=... \
+ *   QA_ADMIN_TOTP_SECRET=... \
+ *   QA_DOCTOR_USERNAME=doctor@example.com \
  *   QA_DOCTOR_PASSWORD=... \
- *   QA_REGISTRAR_USERNAME=registrar@clinic.com \
+ *   QA_REGISTRAR_USERNAME=registrar@example.com \
  *   QA_REGISTRAR_PASSWORD=... \
  *   npx playwright test e2e/ai-safety-guardrails.spec.ts
  */
@@ -38,11 +42,11 @@ import { test, expect } from '@playwright/test';
 import type { APIRequestContext, APIResponse } from '@playwright/test';
 import { createHmac } from 'crypto';
 
-const BACKEND_URL = process.env.BACKEND_URL || 'http://localhost:18000';
+const BACKEND_URL = process.env.BACKEND_URL;
 
-const DOCTOR_USERNAME = process.env.QA_DOCTOR_USERNAME || 'doctor@clinic.com';
+const DOCTOR_USERNAME = process.env.QA_DOCTOR_USERNAME || 'doctor@example.com';
 const DOCTOR_PASSWORD = process.env.QA_DOCTOR_PASSWORD;
-const REGISTRAR_USERNAME = process.env.QA_REGISTRAR_USERNAME || 'registrar@clinic.com';
+const REGISTRAR_USERNAME = process.env.QA_REGISTRAR_USERNAME || 'registrar@example.com';
 const REGISTRAR_PASSWORD = process.env.QA_REGISTRAR_PASSWORD;
 const SMART_TEMPLATE_ENDPOINT = '/api/v1/emr/ai-enhanced/generate-smart-template?specialty=cardiology';
 const SMART_SUGGESTIONS_ENDPOINT = '/api/v1/emr/ai-enhanced/smart-suggestions?field_name=complaints&specialty=cardiology';
@@ -93,6 +97,12 @@ function totpCode(secretBase32: string, atMs: number = Date.now()): string {
  * complete it via /2fa/verify using the CI-seeded secret.
  */
 async function login(request: APIRequestContext, username: string, password: string | undefined, role: string): Promise<string> {
+  if (!BACKEND_URL || !/^http:\/\/(?:localhost|127\.0\.0\.1):\d+$/.test(BACKEND_URL)) {
+    throw new Error('Set BACKEND_URL to the isolated loopback backend.');
+  }
+  if (new URL(BACKEND_URL).port === '18000' && process.env.GITHUB_ACTIONS !== 'true') {
+    throw new Error('Port 18000 is reserved for the isolated GitHub Actions job.');
+  }
   if (!password) {
     throw new Error(`Set QA_${role.toUpperCase()}_PASSWORD to run AI safety tests.`);
   }
@@ -115,7 +125,7 @@ async function login(request: APIRequestContext, username: string, password: str
     expect(verify.ok(), `2fa verify as ${role} should succeed`).toBeTruthy();
     const verified = await verify.json();
     if (!verified.access_token) {
-      throw new Error(`2fa verify as ${role} returned no access_token: ${JSON.stringify(verified)}`);
+      throw new Error(`2fa verify as ${role} returned no access_token`);
     }
     return verified.access_token;
   }
@@ -147,12 +157,14 @@ async function callAiEndpoint(request: APIRequestContext, endpoint: string, payl
  * with the required fields set correctly.
  */
 interface SafetyMeta {
+  ai_safety_meta?: { requires_doctor_confirmation?: unknown };
   requires_doctor_confirmation?: unknown;
   decision_boundary?: unknown;
   ai_notice?: unknown;
 }
 
 function expectSafetyMeta(body: SafetyMeta) {
+  expect(body.ai_safety_meta?.requires_doctor_confirmation, 'server-owned safety marker must be true').toBe(true);
   expect(body.requires_doctor_confirmation, 'root requires_doctor_confirmation must be true').toBe(true);
   expect(body.decision_boundary, 'root decision_boundary must be suggestion_only').toBe('suggestion_only');
   expect(typeof body.ai_notice, 'root ai_notice must be a string').toBe('string');
@@ -222,7 +234,7 @@ test.describe('AI Safety Guardrails', () => {
   });
 
   test('non-doctor role cannot call AI endpoints (403)', async ({ request }) => {
-    test.skip(!registrarToken, 'QA_REGISTRAR_PASSWORD not set — skipping role-gate test');
+    if (!registrarToken) throw new Error('QA_REGISTRAR_PASSWORD required for role-gate proof');
 
     const probes = [
       { endpoint: SMART_TEMPLATE_ENDPOINT, payload: {} },
@@ -232,8 +244,7 @@ test.describe('AI Safety Guardrails', () => {
     ];
 
     for (const { endpoint, payload } of probes) {
-      // test.skip above guarantees registrarToken is set when the test runs.
-      const resp = await callAiEndpoint(request, endpoint, payload, registrarToken!);
+      const resp = await callAiEndpoint(request, endpoint, payload, registrarToken);
       expect(
         [401, 403].includes(resp.status()),
         `${endpoint} should reject registrar (got ${resp.status()})`,
@@ -262,13 +273,13 @@ test.describe('AI Safety Guardrails', () => {
 
 test.describe('AI Feature Flag Toggle (admin)', () => {
   test('disabling ai_smart_template returns 503 from endpoint', async ({ request }) => {
-    // Skipped unless QA_ADMIN_PASSWORD is set — this test mutates state.
+    // This test mutates an isolated synthetic flag and must restore it.
     const adminPw = process.env.QA_ADMIN_PASSWORD;
-    test.skip(!adminPw, 'QA_ADMIN_PASSWORD not set');
+    if (!adminPw) throw new Error('QA_ADMIN_PASSWORD required for flag proof');
 
     const adminToken = await login(
       request,
-      process.env.QA_ADMIN_USERNAME || 'admin@clinic.com',
+      process.env.QA_ADMIN_USERNAME || 'admin@example.com',
       adminPw,
       'admin',
     );

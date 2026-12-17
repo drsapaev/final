@@ -66,30 +66,30 @@ run_check() {
     local num=$1
     local name=$2
     local cmd=$3 id=$4 rc verdict
-    echo -e "${BLUE}Check $num: $name${NC}"
+    echo -e "${BLUE}Probe $num: $name${NC}"
     "$cmd" 2>&1 | sed 's/^/    /'
     rc=$?
     if [ "$rc" -eq 0 ]; then
-        echo -e "  ${GREEN}✓ Check $num passed${NC}"
+        echo -e "  ${GREEN}✓ Probe $num passed${NC}"
         verdict=PASS
         PASS=$((PASS + 1))
     elif [ "$rc" -eq 2 ]; then
-        echo -e "  ${YELLOW}⊘ Check $num skipped${NC}"
+        echo -e "  ${YELLOW}⊘ Probe $num skipped${NC}"
         verdict=SKIP
         SKIP=$((SKIP + 1))
-        SKIPPED+=("Check $num: $name")
+        SKIPPED+=("Probe $num: $name")
     else
-        echo -e "  ${RED}✗ Check $num failed${NC}"
+        echo -e "  ${RED}✗ Probe $num failed${NC}"
         verdict=FAIL
         FAIL=$((FAIL + 1))
-        FAILURES+=("Check $num: $name")
+        FAILURES+=("Probe $num: $name")
     fi
     printf 'SMOKE_JSON {"id":"%s","scope":"smoke","result":"%s"}\n' "$id" "$verdict" || exit 1
     echo ""
 }
 
 # ---------------------------------------------------------------------------
-# Check 1: Sentry backend smoke test
+# Smoke probe 1: Sentry backend smoke test
 # ---------------------------------------------------------------------------
 sentry_backend_check() {
     if [ -z "${SENTRY_DSN:-}" ]; then
@@ -124,7 +124,7 @@ print(event_id)
 run_check 1 "Sentry backend smoke test" sentry_backend_check SENTRY_CAPTURE
 
 # ---------------------------------------------------------------------------
-# Check 2: DR drill (backup restore)
+# Smoke probe 2: DR drill (backup restore)
 # ---------------------------------------------------------------------------
 dr_drill_check() {
     if [ -z "${DATABASE_URL:-}" ]; then
@@ -133,6 +133,7 @@ dr_drill_check() {
     fi
     (
         cd backend || exit 1
+        export DRILL_DB_DROP_ON_START=0 DRILL_KEEP_DB=0 DRILL_DB_NAME="staging_dr_${BASHPID}_${RANDOM}"
         python -m app.scripts.dr_drill 2>&1 | tail -10 || exit 1
     )
 }
@@ -140,7 +141,7 @@ dr_drill_check() {
 run_check 2 "DR drill (backup restore)" dr_drill_check DR_RESTORE
 
 # ---------------------------------------------------------------------------
-# Check 3: AI feature flag kill-switch
+# Smoke probe 3: AI feature flag kill-switch
 # ---------------------------------------------------------------------------
 feature_flag_check() {
     if [ -z "${DATABASE_URL:-}" ]; then
@@ -177,7 +178,7 @@ print('    RequireAiFeature dependency instantiated correctly.')
 run_check 3 "AI feature flag kill-switch wiring" feature_flag_check AI_WIRING
 
 # ---------------------------------------------------------------------------
-# Check 4: AI safety contract tests
+# Smoke probe 4: AI safety contract tests
 # ---------------------------------------------------------------------------
 ai_safety_check() {
     if [ ! -d backend/tests ]; then
@@ -198,7 +199,7 @@ ai_safety_check() {
 run_check 4 "PII masker unit tests (AI-safety subset)" ai_safety_check PII_UNIT
 
 # ---------------------------------------------------------------------------
-# Check 5: arq worker setup
+# Smoke probe 5: arq worker setup
 # ---------------------------------------------------------------------------
 arq_check() {
     (
@@ -220,9 +221,7 @@ print(f'    Cron jobs: {len(WorkerSettings.cron_jobs)} defined')
             echo "    NOTE: proves module wiring only."
             echo "    Set ARQ_TEST_REDIS_URL (or REDIS_URL) to run the live"
             echo "    enqueue+process proof; otherwise it stays manual (runbook Check 5)."
-            if [ "$STRICT" -eq 1 ]; then
-                exit 2
-            fi
+            exit 2
         fi
     )
 }
@@ -230,7 +229,7 @@ print(f'    Cron jobs: {len(WorkerSettings.cron_jobs)} defined')
 run_check 5 "arq worker wiring (+ live enqueue/process when Redis URL set)" arq_check ARQ_PIPELINE
 
 # ---------------------------------------------------------------------------
-# Check 6: PII scrubbing
+# Smoke probe 6: PII scrubbing
 # ---------------------------------------------------------------------------
 pii_check() {
     (
@@ -265,7 +264,7 @@ print('    PII scrubbing: all assertions passed.')
 run_check 6 "PII masker (fields and free text)" pii_check PII_FIELDS
 
 # ---------------------------------------------------------------------------
-# Check 7: Pre-commit hooks installed
+# Smoke probe 7: Pre-commit hooks installed
 # ---------------------------------------------------------------------------
 precommit_check() {
     # Resolve the hook through Git instead of assuming .git is a directory.
@@ -289,16 +288,14 @@ precommit_check() {
         pre-commit run --files README.md 2>&1 | tail -5 | sed 's/^/    /' || return 1
     else
         echo "    pre-commit command not in PATH (but hook is installed)"
-        if [ "$STRICT" -eq 1 ]; then
-            return 2
-        fi
+        return 2
     fi
 }
 
 run_check 7 "Pre-commit hooks installed" precommit_check HOOK_INSTALL
 
 # ---------------------------------------------------------------------------
-# Check 8: Backend unit tests
+# Smoke probe 8: Backend unit tests
 # ---------------------------------------------------------------------------
 backend_tests_check() {
     if [ ! -d backend/tests/unit ]; then
@@ -315,7 +312,7 @@ backend_tests_check() {
 run_check 8 "Backend unit tests" backend_tests_check BACKEND_UNIT
 
 # ---------------------------------------------------------------------------
-# Check 9: Bandit security scan
+# Smoke probe 9: Bandit security scan
 # ---------------------------------------------------------------------------
 bandit_check() {
     if ! command -v bandit >/dev/null 2>&1; then
@@ -330,7 +327,7 @@ bandit_check() {
 run_check 9 "Bandit security scan (MEDIUM+)" bandit_check BANDIT
 
 # ---------------------------------------------------------------------------
-# Check 10: Frontend build + unit tests (if node available)
+# Smoke probe 10: Frontend build + unit tests (if node available)
 # ---------------------------------------------------------------------------
 frontend_check() {
     if [ ! -d frontend/node_modules ]; then
