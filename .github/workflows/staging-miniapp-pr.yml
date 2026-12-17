@@ -2155,12 +2155,20 @@ jobs:
               conf = conf.replace("server {", lab_maps + "server {", 1).replace(
                   "access_log off;", "access_log /dev/shm/lab-submit lab_outcome if=$lab_submit;")
           if sys.argv[6] == "true":
-              # Record a fixed outcome class only for this single booking POST.
-              # Never log the URI, request headers/body, IP, user agent or response.
+              # Record fixed method/path classes only for this synthetic booking endpoint.
+              # $uri excludes query args; never log the URI, headers/body, IP, user agent or response.
               booking_maps = r"""
-          map "$request_method:$request_uri" $booking_submit {
-              default 0;
-              "POST:/api/v1/telegram/mini-app/booking-requests" 1;
+          map "$request_method:$uri" $booking_attempt {
+              default "";
+              "POST:/api/v1/telegram/mini-app/booking-requests" post_exact;
+              "OPTIONS:/api/v1/telegram/mini-app/booking-requests" options_exact;
+              "GET:/api/v1/telegram/mini-app/booking-requests" get_exact;
+              "POST:/api/v1/telegram/mini-app/booking-requests/" post_trailing_slash;
+              "OPTIONS:/api/v1/telegram/mini-app/booking-requests/" options_trailing_slash;
+              "POST:/telegram/mini-app/booking-requests" post_missing_api_prefix;
+              "OPTIONS:/telegram/mini-app/booking-requests" options_missing_api_prefix;
+              "POST:/api/v1/api/v1/telegram/mini-app/booking-requests" post_duplicate_api_prefix;
+              "OPTIONS:/api/v1/api/v1/telegram/mini-app/booking-requests" options_duplicate_api_prefix;
           }
           map $status $booking_result {
               default other;
@@ -2177,11 +2185,11 @@ jobs:
               ~^4[0-9][0-9]$ client_error;
               ~^5[0-9][0-9]$ server_error;
           }
-          log_format booking_outcome '$booking_result';
+          log_format booking_outcome '$booking_attempt:$booking_result';
           """
               conf = conf.replace("server {", booking_maps + "server {", 1).replace(
                   "access_log off;",
-                  "access_log /dev/shm/booking-submit-status booking_outcome if=$booking_submit;",
+                  "access_log /dev/shm/booking-submit-status booking_outcome if=$booking_attempt;",
               )
           (d / "ingress.conf").write_text(conf.replace("ROUTES", "\n".join(routes)))
           PY
@@ -3807,7 +3815,7 @@ jobs:
             chmod 600 "$d/booking-check.py"
 
             booking_outcome() {
-              local outcome
+              local outcome route result
               outcome="$("$d/compose" exec -T gateway sh -ec '
                 if [ -s /dev/shm/booking-submit-status ]; then
                   tail -n 1 /dev/shm/booking-submit-status
@@ -3816,8 +3824,23 @@ jobs:
                 fi
               ' 2>/dev/null || true)"
               case "$outcome" in
-                accepted|bad_request|unauthorized|forbidden|backend_not_found|conflict|validation|rate_limited|disconnected|redirect|client_error|server_error|other|no_request)
+                no_request|unavailable)
                   printf '%s' "$outcome"
+                  ;;
+                post_exact:*|options_exact:*|get_exact:*|post_trailing_slash:*|\
+                options_trailing_slash:*|post_missing_api_prefix:*|\
+                options_missing_api_prefix:*|post_duplicate_api_prefix:*|\
+                options_duplicate_api_prefix:*)
+                  route="${outcome%%:*}"
+                  result="${outcome#*:}"
+                  case "$result" in
+                    accepted|bad_request|unauthorized|forbidden|backend_not_found|conflict|validation|rate_limited|disconnected|redirect|client_error|server_error|other)
+                      printf '%s:%s' "$route" "$result"
+                      ;;
+                    *)
+                      printf 'unavailable'
+                      ;;
+                  esac
                   ;;
                 *)
                   printf 'unavailable'
@@ -3856,7 +3879,7 @@ jobs:
               if [[ "$booking_status" == 3 ]]; then
                 latest_outcome="$(booking_outcome)"
                 case "$latest_outcome" in
-                  no_request|accepted|unavailable)
+                  no_request|unavailable|*:accepted)
                     ;;
                   *)
                     denial_reason="$(booking_denial_reason)"

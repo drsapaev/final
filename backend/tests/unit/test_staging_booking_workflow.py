@@ -105,15 +105,36 @@ def test_booking_acceptance_exposes_only_synthetic_booking_routes(tmp_path):
     ) in config
     assert '"POST:/api/v1/telegram/mini-app/booking-requests" api;' in config
     assert '"POST:/api/v1/telegram/mini-app/booking-requests/list" api;' in config
-    assert '"POST:/api/v1/telegram/mini-app/booking-requests" 1;' in config
+    assert 'map "$request_method:$uri" $booking_attempt' in config
+    assert '"POST:/api/v1/telegram/mini-app/booking-requests" post_exact;' in config
+    assert (
+        '"OPTIONS:/api/v1/telegram/mini-app/booking-requests" options_exact;' in config
+    )
+    assert '"GET:/api/v1/telegram/mini-app/booking-requests" get_exact;' in config
+    assert (
+        '"POST:/api/v1/telegram/mini-app/booking-requests/" post_trailing_slash;'
+        in config
+    )
+    assert (
+        '"OPTIONS:/api/v1/telegram/mini-app/booking-requests/" options_trailing_slash;'
+        in config
+    )
+    assert (
+        '"POST:/telegram/mini-app/booking-requests" post_missing_api_prefix;' in config
+    )
+    assert (
+        '"POST:/api/v1/api/v1/telegram/mini-app/booking-requests" post_duplicate_api_prefix;'
+        in config
+    )
     assert "map $status $booking_result" in config
-    assert "log_format booking_outcome '$booking_result';" in config
+    assert "log_format booking_outcome '$booking_attempt:$booking_result';" in config
     assert (
         "access_log /dev/shm/booking-submit-status booking_outcome "
-        "if=$booking_submit;"
+        "if=$booking_attempt;"
     ) in config
     assert "$remote_addr" not in config
     assert "$http_user_agent" not in config
+    assert "$request_body" not in config
     assert "POST:/api/v1/telegram/webhook" not in config
     assert '"GET:/api/v1/auth/me"' not in config
     assert '"GET:/api/v1/public-site/booking-options?locale=fr"' not in config
@@ -133,7 +154,7 @@ def test_non_booking_preflight_does_not_expose_booking_routes(tmp_path):
     assert "booking-options" not in config
     assert "public-site/availability" not in config
     assert "booking-requests" not in config
-    assert "booking_submit" not in config
+    assert "booking_attempt" not in config
     assert "booking_outcome" not in config
 
 
