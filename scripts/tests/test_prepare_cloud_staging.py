@@ -37,7 +37,15 @@ def test_overlay_preserves_sources_and_limits_trust_to_installs(tmp_path):
             rendered = rendered.replace(f"RUN {prefix}{command}\n", f"RUN {command}\n")
         assert rendered == original
     for name in ("backend", "worker"):
-        assert "../backend:/app:ro" in services[name]["volumes"]
+        mount = services[name]["volumes"][0]
+        assert mount.endswith(":/app:ro")
+        app = Path(mount.removesuffix(":/app:ro"))
+        assert app.is_relative_to(tmp_path.resolve())
+        assert (app / "Dockerfile.staging").read_bytes() == (
+            ROOT / "backend/Dockerfile.staging"
+        ).read_bytes()
+        for directory in ("backups", "storage", "uploads", "logs"):
+            assert not list((app / directory).iterdir())
         assert set(services[name]["tmpfs"]) == {
             "/app/storage",
             "/app/uploads",

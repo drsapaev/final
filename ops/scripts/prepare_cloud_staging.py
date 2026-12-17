@@ -2,6 +2,7 @@
 
 import json
 import ssl
+import subprocess
 import tempfile
 from pathlib import Path
 
@@ -35,6 +36,29 @@ def with_ca(source: str, installs: tuple[str, ...]) -> str:
     return "".join(lines)
 
 
+def export_backend(root: Path, work: Path) -> Path:
+    """Export only clean tracked files into a new directory, never the checkout."""
+    subprocess.run(
+        ["git", "diff", "--quiet", "HEAD", "--", "backend"], cwd=root, check=True
+    )
+    files = subprocess.check_output(
+        ["git", "ls-files", "-z", "--", "backend"], cwd=root
+    )
+    if not files:
+        raise ValueError("No tracked backend files")
+    subprocess.run(
+        ["git", "checkout-index", "--stdin", "-z", f"--prefix={work.as_posix()}/"],
+        input=files,
+        cwd=root,
+        check=True,
+    )
+    app = work / "backend"
+    # Docker cannot create a nested mount point after binding /app read-only.
+    for name in ("backups", "storage", "uploads", "logs"):
+        (app / name).mkdir()
+    return app
+
+
 def prepare(root: Path, scratch: Path) -> Path:
     dockerfiles = {
         name: with_ca((root / path).read_text(encoding="utf-8"), commands)
@@ -50,8 +74,9 @@ def prepare(root: Path, scratch: Path) -> Path:
 
     # Compose merges mounts by target. Keep the application read-only and
     # replace the checkout's backups bind with an empty, project-local one.
+    app = export_backend(root, work)
     for name in ("backend", "worker"):
-        services[name]["volumes"] = ["../backend:/app:ro"]
+        services[name]["volumes"] = [f"{app}:/app:ro"]
         services[name]["tmpfs"] = ["/app/storage", "/app/uploads", "/app/logs"]
     backups = work / "backups"
     backups.mkdir()

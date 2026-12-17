@@ -139,7 +139,9 @@ trust and the scoped commands before proceeding. Never disable TLS checks.
 Use a cold build after CA changes. BuildKit does not key its cache on the
 contents of a secret.
 
-Application source is read-only. Uploads, logs and storage are temporary.
+Use a clean Git checkout. The helper exports tracked backend files to a
+private copy and creates empty mount points there before Docker binds the
+copy read-only. Uploads, logs and storage are temporary.
 The backup bind is isolated under the generated directory. Only the loopback
 frontend probe bypasses the proxy. This overlay grants no database privileges
 and does not configure or authorize delivery. Follow Check 5 separately.
