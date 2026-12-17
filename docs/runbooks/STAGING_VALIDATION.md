@@ -942,7 +942,34 @@ or `REDIS_URL` set, the smoke script runs
 `smoke_echo` job on a dedicated scratch queue (`arq:smoke-check`), processes it
 with an in-process worker, verifies the result, and cleans up its keys. This
 proves enqueue+process plumbing without touching real jobs or patient data.
-The reminder-delivery proof below remains manual.
+### Isolated reminder delivery in Cloud (no live sends)
+
+For release acceptance use the current checkout's staging backend image
+after Compose has started the backend. With the `dc` array from the Cloud
+setup above and the local PostgreSQL 17 and Redis 7 staging images, run
+
+```bash
+backend_image=$("${dc[@]}" images -q backend)
+bash ops/scripts/check_staging_reminder.sh "$backend_image"
+```
+
+The check exports tracked sources from HEAD, creates fresh PostgreSQL and
+Redis containers with loopback only and runs migrations there. Before the
+first synthetic visit, a passwordless setup role and a separate NOLOGIN
+financial function owner receive the canonical provisioning. After the
+fixture is ready, setup login is disabled. A different worker login receives
+only the existing restricted quote, read and reminder lease permissions.
+The worker container receives only its own credential on stdin.
+
+Require a zero exit status including teardown. The worker must see only
+the selected visit, fail to update control rows, use the built-in
+`MockSMSProvider` exactly once and leave one stamp, no claim and no queued
+job. Stop on any failure. Do not grant access to encounters, relax RLS or
+substitute the database owner. This check makes no external delivery and
+does not satisfy Check 6. The separate manual path below requires a
+provisioned staging database and dedicated, restricted worker.
+
+### Manual check on a provisioned staging environment
 
 ```bash
 # Terminal 1: start worker
