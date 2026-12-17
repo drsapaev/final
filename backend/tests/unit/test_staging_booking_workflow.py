@@ -7,13 +7,36 @@ import sys
 import textwrap
 from pathlib import Path
 
-WORKFLOW = (
-    Path(__file__).resolve().parents[3]
-    / ".github"
-    / "workflows"
-    / "staging-miniapp-pr.yml"
-).read_text(encoding="utf-8")
+WORKFLOWS = Path(__file__).resolve().parents[3] / ".github" / "workflows"
+WORKFLOW = (WORKFLOWS / "staging-miniapp-pr.yml").read_text(encoding="utf-8")
 STEP_MARKER = "- name: Verify Mini App revision and reject out-of-scope requests\n"
+
+
+def test_booking_dispatch_requires_the_reviewed_branch_and_sha():
+    dispatch = (WORKFLOWS / "staging-miniapp-native-live.yml").read_text(
+        encoding="utf-8"
+    )
+    condition = dispatch.split("    if: >-", 1)[1].split("    permissions:", 1)[0]
+    main = condition.split("((github.ref == 'refs/heads/main'", 1)[1]
+    assert "inputs.acceptance != 'pr-4408-booking-request'" in main.split(") ||", 1)[0]
+    assert (
+        "github.ref == 'refs/heads/codex/telegram-miniapp-booking-request-20261213' "
+        "&& inputs.acceptance == 'pr-4408-booking-request' && inputs.source-sha == github.sha"
+    ) in " ".join(condition.split())
+
+
+def test_booking_rechecks_approval_and_refs_after_protected_teardown():
+    protected = WORKFLOW.split("\n  native-protected-rehearsal:\n", 1)[1]
+    recheck = "- name: Recheck PR 4408 head, approval and main after booking acceptance"
+    assert WORKFLOW.count(recheck) == 1
+    teardown = protected.index("- name: Remove exactly this isolated stack")
+    assert protected.index(recheck) > teardown
+    step = protected.split(recheck, 1)[1].split("\n      - name:", 1)[0]
+    assert "if: inputs.native-booking && success()" in step
+    assert 'test -n "${CURRENT_MAIN_SHA:-}"' in step
+    assert 'head["sha"] == reviewed_sha' in step
+    assert 'base["sha"] == main_sha' in step
+    assert 'latest.get("state") != "APPROVED"' in step
 
 
 def _booking_gateway_step() -> str:

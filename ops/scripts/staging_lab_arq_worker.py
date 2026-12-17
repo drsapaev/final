@@ -19,6 +19,7 @@ from sqlalchemy.engine import make_url
 DB = "miniapp_synthetic"
 ROLE = "lab_seed_runtime"
 REGISTRAR_SHA = "6032573b5324ea9229d9ebf6c145b04570976dd3"
+LAB_RELEASE_SHA = "a86c017840dc4a323d079e10ee401a39f05341e8"
 REGISTRAR_ROLE = "registrar_reminder_runtime"
 SHARED_SHA256 = "717db15e74769649732fa33d0716b8431a13d507579abf0faa16fa6521464be0"
 LEASE_COLUMNS = {
@@ -35,7 +36,7 @@ def require(ok):
 
 
 def runtime_role(sha):
-    return REGISTRAR_ROLE if sha == REGISTRAR_SHA else ROLE
+    return REGISTRAR_ROLE if sha in (REGISTRAR_SHA, LAB_RELEASE_SHA) else ROLE
 
 
 def check_environment(phase, sha, env):

@@ -22,7 +22,7 @@ MAIN = "b" * 40
 
 def test_dispatch_is_manual_and_isolated():
     mode = "registrar-6032573-arq"
-    assert f"native-registrar-arq: ${{{{ inputs.acceptance == '{mode}' }}}}" in DISPATCH
+    assert f"native-registrar-arq: ${{{{ inputs.acceptance == '{mode}' ||" in DISPATCH
     assert f"native-arq: ${{{{ inputs.acceptance == '{mode}' ||" in DISPATCH
     for workflow in (DISPATCH, PROTECTED):
         assert f"inputs.source-sha == '{SHA}'" in workflow
@@ -156,3 +156,181 @@ def test_registrar_uses_the_reviewed_limited_worker_before_any_send():
     assert (
         "exit 1" in limited.split('preflight "$REVIEWED_SHA"', 1)[1].split("fi\n", 1)[0]
     )
+
+
+LAB_RELEASE = "a86c017840dc4a323d079e10ee401a39f05341e8"
+LAB_TREE = "1a48b7526f22207158b62ad9eb2ed07867d0ba87"
+LAB_SUPPORT = "e9ebe0cd8eb4a60ec53ab60f0451401f7bab8dae"
+LAB_AUDIT = "9acc0113dca199bada82097007f2f5b2c4812f52"
+REGISTRY_BLOB = "093968f1364b9eb8004d6c5bf6bfa753e6f85045"
+
+
+def test_lab_release_is_owner_only_and_bound_to_the_restricted_worker():
+    mode = "lab-a86c0178-arq"
+    assert f"native-lab-release: ${{{{ inputs.acceptance == '{mode}' }}}}" in DISPATCH
+    for key in ("native-registrar-arq", "native-arq"):
+        binding = DISPATCH.split(f"      {key}: ", 1)[1].splitlines()[0]
+        assert f"inputs.acceptance == '{mode}'" in binding
+    owner = DISPATCH.split(f"(inputs.acceptance != '{mode}' ||", 1)[1].split(
+        ")) &&", 1
+    )[0]
+    guard = PROTECTED.split("(!inputs.native-registrar-arq ||", 1)[1].split(
+        ")))) &&", 1
+    )[0]
+    for rule in (owner, guard):
+        for required in (
+            "github.actor == github.repository_owner",
+            "github.triggering_actor == github.repository_owner",
+            "github.run_attempt == '1'",
+            "!inputs.clear-staging-menu-queue",
+            "github.ref == 'refs/heads/main'",
+            f"inputs.source-sha == '{LAB_RELEASE}'",
+        ):
+            assert required in rule
+    assert "(!inputs.native-lab-release || inputs.native-registrar-arq)" in PROTECTED
+    assert "!inputs.native-lab-release &&" in guard
+    assert "(inputs.native-lab-release &&" in guard
+    assert (
+        "!inputs.native-queue-clear" in guard and "!inputs.confirm-queue-clear" in guard
+    )
+    assert f' or sys.argv[1] == "{LAB_RELEASE}"' in PROTECTED
+    step = PROTECTED.split("- name: Process one versioned visit reminder", 1)[1]
+    before_send = step.split('if [[ "$RUN_LAB_RELEASE" == true ]]; then', 1)[1].split(
+        "else", 1
+    )[0]
+    assert f'test "$REVIEWED_SHA" = {LAB_RELEASE}' in before_send
+    assert 'rev-parse HEAD)" = "$REVIEWED_SHA"' in before_send
+    assert 'rev-parse refs/remotes/origin/main)" = "$WORKFLOW_SHA"' in before_send
+    assert f"lab_support={LAB_SUPPORT}" in before_send
+    assert f"lab_audit={LAB_AUDIT}" in before_send
+    assert "--depth=4" in before_send
+    for child, parent in (
+        ("WORKFLOW_SHA", "lab_audit"),
+        ("lab_audit", "lab_support"),
+        ("lab_support", "REVIEWED_SHA"),
+    ):
+        assert (
+            f'rev-list --parents -n1 "${child}")" = "${child} ${parent}"' in before_send
+        )
+    assert step.index(before_send) < step.index('cat "$d/recheck-bot.py"')
+
+
+@pytest.mark.parametrize(
+    "bad_field",
+    [
+        None,
+        "sha",
+        "main",
+        "parent",
+        "audit_parent",
+        "support_parent",
+        "registry_blob",
+        "audit_delta",
+        "workflow_delta",
+        "tree",
+        "helper_blob",
+        "delta",
+        "GITHUB_RUN_ATTEMPT",
+    ],
+)
+def test_lab_release_checkout_rejects_drift(tmp_path, bad_field):
+    shell = "C:/Program Files/Git/bin/bash.exe" if os.name == "nt" else "bash"
+    executable = shutil.which(shell)
+    if not executable:
+        pytest.skip("Bash is required for Actions checkout")
+    start = 'elif [[ "$RUN_LAB_RELEASE" == true ]]; then\n'
+    fragment = PROTECTED.split(start, 1)[1].split("          elif ", 1)[0]
+    support, audit, workflow = fragment.split('git -C "$source" diff --quiet')[1:]
+    assert '"$sha" "$lab_support" -- .' in support
+    assert '"$lab_support" "$lab_audit" -- .' in audit
+    assert '"$lab_audit" "$WORKFLOW_SHA" -- .' in workflow
+    assert {
+        line.strip().split("'", 2)[1]
+        for line in support.splitlines()
+        if ":(exclude,literal)" in line
+    } == {
+        ":(exclude,literal)" + path
+        for path in (
+            ".github/workflows/staging-miniapp-native-live.yml",
+            ".github/workflows/staging-miniapp-pr.yml",
+            "backend/tests/unit/test_staging_lab_arq_worker.py",
+            "backend/tests/unit/test_staging_registrar_arq_workflow.py",
+            "ops/scripts/staging_lab_arq_worker.py",
+            "docs/runbooks/STAGING_VALIDATION.md",
+        )
+    }
+    assert [s.strip().split("'")[1] for s in audit.splitlines() if "exclude" in s] == [
+        ":(exclude,literal)docs/audit-registry/registry.json"
+    ]
+    assert {
+        s.strip().split("'")[1] for s in workflow.splitlines() if "exclude" in s
+    } == {
+        ":(exclude,literal).github/workflows/staging-miniapp-pr.yml",
+        ":(exclude,literal)backend/tests/unit/test_staging_registrar_arq_workflow.py",
+        ":(exclude,literal)docs/runbooks/STAGING_VALIDATION.md",
+    }
+    env = {
+        "sha": LAB_RELEASE,
+        "main": MAIN,
+        "WORKFLOW_SHA": MAIN,
+        "parent": LAB_AUDIT,
+        "audit_parent": LAB_SUPPORT,
+        "support_parent": LAB_RELEASE,
+        "registry_blob": REGISTRY_BLOB,
+        "audit_delta": "clean",
+        "workflow_delta": "clean",
+        "tree": LAB_TREE,
+        "delta": "clean",
+        "helper_blob": HELPER,
+        "GITHUB_RUN_ATTEMPT": "1",
+    }
+    if bad_field:
+        env[bad_field] = "2" if bad_field == "GITHUB_RUN_ATTEMPT" else "0" * 40
+    stub = r"""
+        set -euo pipefail
+        source=source origin=offline d=. GITHUB_STEP_SUMMARY=summary
+        git() {
+            case "$3" in
+                fetch) [[ "$*" == *refs/heads/main:refs/remotes/origin/main* ]] ;;
+                rev-list)
+                    case "$6" in
+                        "$WORKFLOW_SHA") echo "$main $parent" ;;
+                        "$lab_audit") echo "$lab_audit $audit_parent" ;;
+                        "$lab_support") echo "$lab_support $support_parent" ;;
+                        *) return 1 ;;
+                    esac ;;
+                rev-parse)
+                    case "$4" in
+                        refs/remotes/origin/main) echo "$main" ;;
+                        "$lab_audit:docs/audit-registry/registry.json") echo "$registry_blob" ;;
+                        "$sha^{tree}") echo "$tree" ;;
+                        "$WORKFLOW_SHA:ops/scripts/staging_miniapp_arq_check.py") echo "$helper_blob" ;;
+                        *) return 1 ;;
+                    esac ;;
+                diff)
+                    case "$8" in
+                        "$sha") test "$delta" = clean ;;
+                        "$lab_support") test "$audit_delta" = clean ;;
+                        "$lab_audit") test "$workflow_delta" = clean ;;
+                        *) return 1 ;;
+                    esac ;;
+                show) test "$4" = "$WORKFLOW_SHA:ops/scripts/staging_miniapp_arq_check.py" && echo trusted ;;
+                *) return 1 ;;
+            esac
+        }
+    """
+    result = subprocess.run(
+        [executable, "--noprofile", "--norc", "-s"],
+        cwd=tmp_path,
+        input=textwrap.dedent(stub) + textwrap.dedent(fragment),
+        env={
+            **env,
+            **{k: os.environ[k] for k in ("PATH", "SystemRoot") if k in os.environ},
+        },
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert (result.returncode == 0) == (bad_field is None), result.stderr
+    assert (tmp_path / "arq-check.py").exists() == (bad_field is None)
