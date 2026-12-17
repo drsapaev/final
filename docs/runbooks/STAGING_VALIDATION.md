@@ -114,6 +114,42 @@ and as `APP_VERSION` to the backend and worker. Set
 `VERCEL_GIT_COMMIT_SHA` to the same SHA for the service worker and artifact
 source check.
 
+#### Compose in the published Linux Cloud environment
+
+Use a disposable checkout and the prerequisites below. Set a unique project
+name, loopback ports and the path to a private synthetic env file. Keep that
+file outside the build contexts. From the checkout root run
+
+```bash
+set -euo pipefail
+: "${COMPOSE_PROJECT_NAME:?unique staging project required}" "${STAGING_ENV_FILE:?}"
+overlay=$(python3 ops/scripts/prepare_cloud_staging.py)
+dc=(docker compose --project-name "$COMPOSE_PROJECT_NAME" --env-file "$STAGING_ENV_FILE"
+    -f ops/compose.staging.yml -f "$overlay")
+"${dc[@]}" config --quiet
+"${dc[@]}" build backend worker frontend
+"${dc[@]}" up -d --no-build --wait backend frontend
+```
+
+Keep both files in this order for every operation, including teardown.
+The helper generates isolated Dockerfile copies in a new `.scratch` directory.
+Only the reviewed pip and npm install steps mount the Linux CA bundle as a
+required BuildKit secret. If the bundle or install commands change, verify
+trust and the scoped commands before proceeding. Never disable TLS checks.
+Use a cold build after CA changes. BuildKit does not key its cache on the
+contents of a secret.
+
+Application source is read-only. Uploads, logs and storage are temporary.
+The backup bind is isolated under the generated directory. Only the loopback
+frontend probe bypasses the proxy. This overlay grants no database privileges
+and does not configure or authorize delivery. Follow Check 5 separately.
+On completion or failure run `"${dc[@]}" down -v --remove-orphans --rmi local`,
+verify that the project's resources are gone, then remove only this run's
+generated directory with the disposable checkout. Keep any required evidence
+outside it. Run the Check 7 Nginx probe from the same checkout.
+
+#### Staging frontend artifact
+
 The GitHub staging frontend artifact workflow takes the dedicated frontend DSN
 from `staging-integrations`. It verifies the destination and checks the
 compiled release before publishing the artifact. Use an artifact from the
