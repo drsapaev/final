@@ -1,0 +1,90 @@
+"""Exercise real isolated Git + DevBrain and guard both launcher recipes."""
+
+import json
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+CLI = ROOT / "scripts/agent_handoff.py"
+MEMORY = ROOT / "scripts/devbrain_memory.py"
+
+
+class Transfer(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.cmd("git", "init", "-q")
+        self.commit()
+        self.task = json.loads(self.cmd(sys.executable, str(MEMORY), "begin", "--query", "Synthetic docs check"))["task_id"]
+        self.capture(1)
+
+    def cmd(self, *args, data="", rc=0):
+        result = subprocess.run(args, cwd=self.root, input=data, capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, rc, result.stderr)
+        return result.stdout
+
+    def commit(self):
+        self.cmd("git", "-c", "user.name=Fixture", "-c", "user.email=ci@example.invalid",
+                 "commit", "--allow-empty", "-qm", "test fixture")
+
+    def capture(self, revision):
+        cp = {"allowed_paths": ["AGENTS.md"], "denied_paths": ["backend"],
+              "next_step": "review only", "status": "handed_off", "blockers": ["local only"]}
+        data = json.dumps({"task_id": self.task, "expected_revision": revision, "checkpoint": cp})
+        out = self.cmd(sys.executable, str(MEMORY), "capture", data=data)
+        self.assertEqual(json.loads(out)["result"], "OK")
+
+    def packet(self, action="export", **options):
+        return self.cmd(sys.executable, str(CLI), action, "--task", self.task, "--revision", "2", **options)
+
+    def test_binding_and_minimization(self):
+        value = self.packet()
+        self.assertNotIn("review only", value)
+        self.assertNotIn("AGENTS.md", value)
+        self.assertEqual(json.loads(value)["blocker_count"], 1)
+        self.packet("verify", data=value)
+        self.packet("verify", data=value.replace('"revision":2', '"revision":3'), rc=1)
+        self.packet("verify", data="x" * 1025, rc=1)
+        self.capture(2)
+        self.packet("verify", data=value, rc=1)
+
+    def test_dirty_and_different_head(self):
+        value = self.packet()
+        stray = self.root / "untracked"
+        stray.touch()
+        self.packet(rc=1)
+        stray.unlink()
+        self.commit()
+        self.packet("verify", data=value, rc=1)
+
+
+class Policy(unittest.TestCase):
+    def test_references_and_commands(self):
+        rules = (ROOT / "AGENTS.md").read_text("utf-8")
+        procedures = (ROOT / "docs/runbooks/AGENT_POLICIES.md").read_text("utf-8")
+        cycle = (ROOT / "docs/runbooks/AGENT_CYCLIC_WORKFLOW.md").read_text("utf-8")
+        for phrase in ("gate not run; do not merge or deploy", "AI-authored by ChatGPT: yes",
+                       "ai_safety_meta.requires_doctor_confirmation: true", "mandatory admin 2FA"):
+            self.assertIn(phrase, rules)
+        for text in (rules, cycle):
+            self.assertNotIn("GPT-6 may", text)
+            self.assertIn("AGENT_POLICIES.md#gate-recipes", text)
+        for anchor in re.findall(r"AGENT_POLICIES\.md#([a-z-]+)", rules):
+            self.assertIn(anchor, [re.sub("[^a-z -]", "", h.lower()).replace(" ", "-")
+                                   for h in re.findall(r"^## (.+)$", procedures, re.M)])
+        examples = re.findall(r"^\./scripts/run_agent_gate\.ps1 .*", procedures, re.M)
+        self.assertEqual(len(examples), 2)
+        self.assertEqual(examples[0].count("--scope "), 2)
+        self.assertNotIn("--scope", examples[1])
+        self.assertIn("Alembic migration", examples[1])
+        for command in examples:
+            self.assertIn("--handoff", command)
+
+
+if __name__ == "__main__":
+    unittest.main()
