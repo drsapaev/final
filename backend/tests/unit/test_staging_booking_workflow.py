@@ -91,10 +91,10 @@ def test_booking_acceptance_exposes_only_synthetic_booking_routes(tmp_path):
     assert '"GET:/api/v1/public-site/booking-options?locale=en" api;' in config
     assert '"GET:/api/v1/public-site/booking-options?locale=kk" api;' in config
     assert (
-        r"~^GET:/api/v1/public-site/availability\?service_slug="
+        r'~"^GET:/api/v1/public-site/availability\?service_slug='
         r"synthetic-booking-service-[a-f0-9]{10}&doctor_slug="
         r"synthetic-booking-doctor-[a-f0-9]{10}&date="
-        r"[0-9]{4}-[0-9]{2}-[0-9]{2}$ api;"
+        r'[0-9]{4}-[0-9]{2}-[0-9]{2}$" api;'
     ) in config
     assert '"POST:/api/v1/telegram/mini-app/booking-requests" api;' in config
     assert '"POST:/api/v1/telegram/mini-app/booking-requests/list" api;' in config
