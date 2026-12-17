@@ -161,11 +161,9 @@ test.describe('Lab Panel v2 worklist UX', () => {
     await revealApplicationError(page);
   });
 
-  test('shows a full-width worklist with visible columns and counted quick views', async ({ page }) => {
+  test('shows a full-width worklist with responsive orders and counted quick views', async ({ page }) => {
     const queue = page.locator('#lab-panel-tabpanel-queue');
     await expect(queue.locator('.lqw-worklist-row')).toHaveCount(3);
-    await expect(page.getByText('Пациент / заказ')).toBeVisible();
-    await expect(page.getByText('Исследования', { exact: true })).toBeVisible();
     const patientIdDisclosure = queue.locator('.lqw-worklist-patient-id').first();
     await expect(patientIdDisclosure.locator('summary')).toBeVisible();
     await patientIdDisclosure.locator('summary').click();
@@ -178,8 +176,20 @@ test.describe('Lab Panel v2 worklist UX', () => {
     const listWidth = await queue.locator('.lqw-virtualized-list-worklist').evaluate((element) => element.getBoundingClientRect().width);
     expect(listWidth).toBeGreaterThanOrEqual(workspaceWidth * 0.9);
 
-    for (const width of [375, 768, 1280, 1366, 1920]) {
+    const columns = queue.locator('.lqw-worklist-column-head');
+    const order = queue.getByRole('button', { name: /SYNTHETIC Patient One/ });
+    for (const width of [375, 767, 768, 1280, 1366, 1920]) {
       await page.setViewportSize({ width, height: 900 });
+      if (width < 768) {
+        await expect(columns).toBeHidden();
+        await expect(order.getByText(ENTRIES[0].patient_fio, { exact: true })).toBeVisible();
+        await expect(order.getByText(ENTRIES[0].service_details[0].name, { exact: true })).toBeVisible();
+        await expect(order.getByText('Ожидается проба')).toBeVisible();
+        await expect(order.getByText('Открыть заказ')).toBeVisible();
+      } else {
+        await expect(columns.getByText('Пациент / заказ')).toBeVisible();
+        await expect(columns.getByText('Исследования', { exact: true })).toBeVisible();
+      }
       const scrollWidth = await page.evaluate(() => document.documentElement.scrollWidth);
       expect(scrollWidth).toBeLessThanOrEqual(width);
     }
