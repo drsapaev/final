@@ -2154,6 +2154,35 @@ jobs:
           """
               conf = conf.replace("server {", lab_maps + "server {", 1).replace(
                   "access_log off;", "access_log /dev/shm/lab-submit lab_outcome if=$lab_submit;")
+          if sys.argv[6] == "true":
+              # Record a fixed outcome class only for this single booking POST.
+              # Never log the URI, request headers/body, IP, user agent or response.
+              booking_maps = r"""
+          map "$request_method:$request_uri" $booking_submit {
+              default 0;
+              "POST:/api/v1/telegram/mini-app/booking-requests" 1;
+          }
+          map $status $booking_result {
+              default other;
+              ~^2[0-9][0-9]$ accepted;
+              400 bad_request;
+              401 unauthorized;
+              403 forbidden;
+              404 backend_not_found;
+              409 conflict;
+              422 validation;
+              429 rate_limited;
+              499 disconnected;
+              ~^3[0-9][0-9]$ redirect;
+              ~^4[0-9][0-9]$ client_error;
+              ~^5[0-9][0-9]$ server_error;
+          }
+          log_format booking_outcome '$booking_result';
+          """
+              conf = conf.replace("server {", booking_maps + "server {", 1).replace(
+                  "access_log off;",
+                  "access_log /dev/shm/booking-submit-status booking_outcome if=$booking_submit;",
+              )
           (d / "ingress.conf").write_text(conf.replace("ROUTES", "\n".join(routes)))
           PY
           "$d/compose" up -d --no-deps --no-build --pull never gateway
@@ -3665,15 +3694,27 @@ jobs:
           from app.db.session import SessionLocal
           from app.models.appointment import Appointment
           from app.models.patient import Patient
+          from app.models.patient_access_audit import PatientAccessAuditLog
           from app.models.public_booking_request import PublicBookingRequest, PublicBookingRequestEvent
           from app.models.telegram_config import TelegramUser
           from app.synthetic_seed import STAGING_BOOKING_MARKER
+
+          SAFE_BOOKING_DENIAL_CODES = {
+              "booking_settings_version_conflict",
+              "public_booking_unavailable",
+              "booking_mode_changed",
+              "booking_request_rate_limited",
+              "booking_request_duplicate",
+              "booking_time_unavailable",
+              "public_content_not_found",
+              "booking_request_idempotency_conflict",
+          }
 
           mode = sys.argv[1]
           fixture = json.loads(sys.stdin.readline())
           request_state = json.loads(sys.stdin.readline()) if mode == "verify" else None
           raw_chat_id = sys.stdin.readline().strip()
-          if mode not in {"pending", "verify"} or not raw_chat_id.isdecimal():
+          if mode not in {"pending", "verify", "diagnose"} or not raw_chat_id.isdecimal():
               raise SystemExit("booking acceptance input invalid")
           chat_id = int(raw_chat_id)
           if not 0 < chat_id < 2**52:
@@ -3692,6 +3733,29 @@ jobs:
                   or not link.active or link.blocked
               ):
                   raise SystemExit("synthetic patient link verification failed")
+              if mode == "diagnose":
+                  audit_rows = db.scalars(
+                      select(PatientAccessAuditLog.extra_data)
+                      .where(
+                          PatientAccessAuditLog.subject_patient_id == patient.id,
+                          PatientAccessAuditLog.resource_type == "public_booking_request",
+                          PatientAccessAuditLog.action == "create",
+                          PatientAccessAuditLog.outcome == "denied",
+                      )
+                      .order_by(PatientAccessAuditLog.timestamp.desc())
+                      .limit(5)
+                  )
+                  diagnostic = "no_denial_audit"
+                  for extra_data in audit_rows:
+                      raw_reason = extra_data.get("reason") if isinstance(extra_data, dict) else None
+                      diagnostic = (
+                          raw_reason
+                          if isinstance(raw_reason, str) and raw_reason in SAFE_BOOKING_DENIAL_CODES
+                          else "other"
+                      )
+                      break
+                  print(diagnostic)
+                  raise SystemExit(0)
               requests = list(db.scalars(
                   select(PublicBookingRequest)
                   .where(PublicBookingRequest.patient_id == patient.id)
@@ -3742,6 +3806,41 @@ jobs:
             cat > "$d/booking-check.py" <<<"$booking_check"
             chmod 600 "$d/booking-check.py"
 
+            booking_outcome() {
+              local outcome
+              outcome="$("$d/compose" exec -T gateway sh -ec '
+                if [ -s /dev/shm/booking-submit-status ]; then
+                  tail -n 1 /dev/shm/booking-submit-status
+                else
+                  printf "no_request"
+                fi
+              ' 2>/dev/null || true)"
+              case "$outcome" in
+                accepted|bad_request|unauthorized|forbidden|backend_not_found|conflict|validation|rate_limited|disconnected|redirect|client_error|server_error|other|no_request)
+                  printf '%s' "$outcome"
+                  ;;
+                *)
+                  printf 'unavailable'
+                  ;;
+              esac
+            }
+
+            booking_denial_reason() {
+              local reason
+              reason="$( { cat "$d/booking-fixture.json"; printf '%s\n' "$STAGING_TELEGRAM_CHAT_ID"; } | \
+                "$d/compose" exec -T backend python -c "$(cat "$d/booking-check.py")" diagnose 2>/dev/null || true)"
+              case "$reason" in
+                booking_settings_version_conflict|public_booking_unavailable|booking_mode_changed|\
+                booking_request_rate_limited|booking_request_duplicate|booking_time_unavailable|\
+                public_content_not_found|booking_request_idempotency_conflict|no_denial_audit|other)
+                  printf '%s' "$reason"
+                  ;;
+                *)
+                  printf 'unavailable'
+                  ;;
+              esac
+            }
+
             deadline=$((SECONDS + 1500))
             request_state=
             while (( SECONDS < deadline )); do
@@ -3754,6 +3853,22 @@ jobs:
               if [[ "$booking_status" == 0 ]]; then
                 break
               fi
+              if [[ "$booking_status" == 3 ]]; then
+                latest_outcome="$(booking_outcome)"
+                case "$latest_outcome" in
+                  no_request|accepted|unavailable)
+                    ;;
+                  *)
+                    denial_reason="$(booking_denial_reason)"
+                    printf 'Mini App booking POST diagnostic: outcome=%s; safe backend reason=%s.\n' \
+                      "$latest_outcome" "$denial_reason"
+                    printf 'Mini App booking POST diagnostic: outcome %s; safe backend reason %s.\n' \
+                      "$latest_outcome" "$denial_reason" >> "$GITHUB_STEP_SUMMARY"
+                    echo "::error::The synthetic booking POST did not complete successfully. Only its fixed outcome class and allowlisted reason were recorded."
+                    exit 1
+                    ;;
+                esac
+              fi
               if [[ "$booking_status" != 3 ]]; then
                 echo '::error::The synthetic booking request failed its pending/no-appointment checks.'
                 exit 1
@@ -3761,7 +3876,13 @@ jobs:
               sleep 5
             done
             if [[ ! "$request_state" =~ ^\{.*\}$ ]]; then
-              echo '::error::The operator did not submit the synthetic booking request within 25 minutes.'
+              latest_outcome="$(booking_outcome)"
+              denial_reason="$(booking_denial_reason)"
+              printf 'No pending request was observed within 25 minutes; latest Mini App POST outcome=%s; safe backend reason=%s.\n' \
+                "$latest_outcome" "$denial_reason"
+              printf 'No pending request observed within 25 minutes; latest Mini App POST outcome %s; safe backend reason %s.\n' \
+                "$latest_outcome" "$denial_reason" >> "$GITHUB_STEP_SUMMARY"
+              echo '::error::No synthetic booking request reached the verified pending state within 25 minutes.'
               exit 1
             fi
             printf '%s\n' "$request_state" > "$d/booking-request.json"
