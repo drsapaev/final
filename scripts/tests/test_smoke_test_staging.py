@@ -1,5 +1,6 @@
 """Verify shell smoke verdicts without touching real services or credentials."""
 
+import json
 import os
 import shutil
 import subprocess
@@ -68,5 +69,21 @@ class SmokeVerdictTests(unittest.TestCase):
                 result = staging(Path(tmp))(*args, **env)
                 self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
                 self.assertNotIn("System is ready for production deploy", result.stdout)
+                if expected != 64:
+                    records = [
+                        json.loads(line.removeprefix("SMOKE_JSON "))
+                        for line in result.stdout.splitlines()
+                        if line.startswith("SMOKE_JSON ")
+                    ]
+                    verdicts = {row["id"]: row["result"] for row in records}
+                    self.assertEqual(len(records), 10)
+                    self.assertEqual(len(verdicts), 10)
+                    self.assertTrue(all(row["scope"] == "smoke" for row in records))
+                    if "STUB_AI_RC" in env:
+                        self.assertEqual(verdicts["AI_WIRING"], "FAIL")
+                    if "STUB_PII_TEST_RC" in env:
+                        self.assertEqual(verdicts["PII_UNIT"], "FAIL")
+                    if env.get("SENTRY_DSN") == "":
+                        self.assertEqual(verdicts["SENTRY_CAPTURE"], "SKIP")
                 if args == ("--strict",) and expected == 0:
                     self.assertIn("not full staging validation", result.stdout)

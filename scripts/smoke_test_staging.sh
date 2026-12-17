@@ -23,9 +23,9 @@
 #   exactly what it does NOT prove; the uncovered part stays manual or in
 #   nightly CI (see docs/runbooks/STAGING_VALIDATION.md).
 #
-# This script is safe to run multiple times. It does NOT modify data.
-# It only reads, sends test events to Sentry, and creates a throwaway
-# drill DB (cleaned up automatically).
+# Only run in an owned disposable synthetic project. A configured Sentry
+# probe sends an event. The drill creates and drops a scratch database.
+# Verify authorization and targets before each run.
 
 set -uo pipefail
 
@@ -52,7 +52,7 @@ FAILURES=()
 SKIPPED=()
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-cd "$REPO_ROOT"
+cd "$REPO_ROOT" || exit 1
 
 echo -e "${BLUE}═══════════════════════════════════════════════════════════════════════${NC}"
 echo -e "${BLUE}  Staging Smoke Test — $(date -u +"%Y-%m-%dT%H:%M:%SZ")${NC}"
@@ -65,23 +65,26 @@ echo ""
 run_check() {
     local num=$1
     local name=$2
-    local cmd=$3
-    local rc
+    local cmd=$3 id=$4 rc verdict
     echo -e "${BLUE}Check $num: $name${NC}"
-    eval "$cmd" 2>&1 | sed 's/^/    /'
+    "$cmd" 2>&1 | sed 's/^/    /'
     rc=$?
     if [ "$rc" -eq 0 ]; then
         echo -e "  ${GREEN}✓ Check $num passed${NC}"
+        verdict=PASS
         PASS=$((PASS + 1))
     elif [ "$rc" -eq 2 ]; then
         echo -e "  ${YELLOW}⊘ Check $num skipped${NC}"
+        verdict=SKIP
         SKIP=$((SKIP + 1))
         SKIPPED+=("Check $num: $name")
     else
         echo -e "  ${RED}✗ Check $num failed${NC}"
+        verdict=FAIL
         FAIL=$((FAIL + 1))
         FAILURES+=("Check $num: $name")
     fi
+    printf 'SMOKE_JSON {"id":"%s","scope":"smoke","result":"%s"}\n' "$id" "$verdict" || exit 1
     echo ""
 }
 
@@ -118,7 +121,7 @@ print(event_id)
     )
 }
 
-run_check 1 "Sentry backend smoke test" sentry_backend_check
+run_check 1 "Sentry backend smoke test" sentry_backend_check SENTRY_CAPTURE
 
 # ---------------------------------------------------------------------------
 # Check 2: DR drill (backup restore)
@@ -134,7 +137,7 @@ dr_drill_check() {
     )
 }
 
-run_check 2 "DR drill (backup restore)" dr_drill_check
+run_check 2 "DR drill (backup restore)" dr_drill_check DR_RESTORE
 
 # ---------------------------------------------------------------------------
 # Check 3: AI feature flag kill-switch
@@ -171,7 +174,7 @@ print('    RequireAiFeature dependency instantiated correctly.')
     )
 }
 
-run_check 3 "AI feature flag kill-switch wiring" feature_flag_check
+run_check 3 "AI feature flag kill-switch wiring" feature_flag_check AI_WIRING
 
 # ---------------------------------------------------------------------------
 # Check 4: AI safety contract tests
@@ -192,7 +195,7 @@ ai_safety_check() {
     )
 }
 
-run_check 4 "PII masker unit tests (AI-safety subset)" ai_safety_check
+run_check 4 "PII masker unit tests (AI-safety subset)" ai_safety_check PII_UNIT
 
 # ---------------------------------------------------------------------------
 # Check 5: arq worker setup
@@ -224,7 +227,7 @@ print(f'    Cron jobs: {len(WorkerSettings.cron_jobs)} defined')
     )
 }
 
-run_check 5 "arq worker wiring (+ live enqueue/process when Redis URL set)" arq_check
+run_check 5 "arq worker wiring (+ live enqueue/process when Redis URL set)" arq_check ARQ_PIPELINE
 
 # ---------------------------------------------------------------------------
 # Check 6: PII scrubbing
@@ -233,12 +236,13 @@ pii_check() {
     (
         cd backend || exit 1
         python -c "
+if not __debug__: raise SystemExit(1)
 from app.core.pii_masker import mask_pii, mask_pii_text, mask_phone, mask_email, mask_name
 
 phone = '+000000000000'
 assert mask_phone(phone) == '•••000'
 assert mask_pii_text('phone: ' + phone) == 'phone: •••000'
-assert mask_email('synthetic@example.invalid').startswith('s')
+assert mask_email('synthetic@example.invalid') == 's•••@example.invalid'
 assert mask_name('SYNTHETIC CHECK') == 'S.C.'
 
 patient = {
@@ -250,14 +254,15 @@ masked = mask_pii(patient)
 assert masked['first_name'] == 'S.'
 assert masked['phone'] == '•••000'
 assert masked['iin'] == '[REDACTED]'
+assert masked['diagnosis'] == '[REDACTED]'
 assert masked['id'] == 42
 
 print('    PII scrubbing: all assertions passed.')
 " 2>&1
-    )
+    ) || return 1
 }
 
-run_check 6 "PII masker (fields and free text)" pii_check
+run_check 6 "PII masker (fields and free text)" pii_check PII_FIELDS
 
 # ---------------------------------------------------------------------------
 # Check 7: Pre-commit hooks installed
@@ -290,7 +295,7 @@ precommit_check() {
     fi
 }
 
-run_check 7 "Pre-commit hooks installed" precommit_check
+run_check 7 "Pre-commit hooks installed" precommit_check HOOK_INSTALL
 
 # ---------------------------------------------------------------------------
 # Check 8: Backend unit tests
@@ -307,7 +312,7 @@ backend_tests_check() {
     )
 }
 
-run_check 8 "Backend unit tests" backend_tests_check
+run_check 8 "Backend unit tests" backend_tests_check BACKEND_UNIT
 
 # ---------------------------------------------------------------------------
 # Check 9: Bandit security scan
@@ -322,7 +327,7 @@ bandit_check() {
     bandit -r backend -ll 2>&1 | tail -10 | sed 's/^/    /' || return 1
 }
 
-run_check 9 "Bandit security scan (MEDIUM+)" bandit_check
+run_check 9 "Bandit security scan (MEDIUM+)" bandit_check BANDIT
 
 # ---------------------------------------------------------------------------
 # Check 10: Frontend build + unit tests (if node available)
@@ -340,7 +345,7 @@ frontend_check() {
     )
 }
 
-run_check 10 "Frontend build + unit tests" frontend_check
+run_check 10 "Frontend build + unit tests" frontend_check FRONTEND_BUILD_TEST
 
 # ---------------------------------------------------------------------------
 # Summary

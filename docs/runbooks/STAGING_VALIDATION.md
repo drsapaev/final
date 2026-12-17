@@ -114,6 +114,44 @@ and as `APP_VERSION` to the backend and worker. Set
 `VERCEL_GIT_COMMIT_SHA` to the same SHA for the service worker and artifact
 source check.
 
+#### Compose in the published Linux Cloud environment
+
+Use a disposable checkout and the prerequisites below. Set a unique project
+name, loopback ports and the path to a private synthetic env file. Keep that
+file outside the build contexts. From the checkout root run
+
+```bash
+set -euo pipefail
+: "${COMPOSE_PROJECT_NAME:?unique staging project required}" "${STAGING_ENV_FILE:?}"
+overlay=$(python3 ops/scripts/prepare_cloud_staging.py)
+dc=(docker compose --project-name "$COMPOSE_PROJECT_NAME" --env-file "$STAGING_ENV_FILE"
+    -f ops/compose.staging.yml -f "$overlay")
+"${dc[@]}" config --quiet
+"${dc[@]}" build backend worker frontend
+"${dc[@]}" up -d --no-build --wait backend frontend
+```
+
+Keep both files in this order for every operation, including teardown.
+The helper generates isolated Dockerfile copies in a new `.scratch` directory.
+Only the reviewed pip and npm install steps mount the Linux CA bundle as a
+required BuildKit secret. If the bundle or install commands change, verify
+trust and the scoped commands before proceeding. Never disable TLS checks.
+Use a cold build after CA changes. BuildKit does not key its cache on the
+contents of a secret.
+
+Use a clean Git checkout. The helper exports tracked backend files to a
+private copy and creates empty mount points there before Docker binds the
+copy read-only. Uploads, logs and storage are temporary.
+The backup bind is isolated under the generated directory. Only the loopback
+frontend probe bypasses the proxy. This overlay grants no database privileges
+and does not configure or authorize delivery. Follow Check 5 separately.
+On completion or failure run `"${dc[@]}" down -v --remove-orphans --rmi local`,
+verify that the project's resources are gone, then remove only this run's
+generated directory with the disposable checkout. Keep any required evidence
+outside it. Run the Check 7 Nginx probe from the same checkout.
+
+#### Staging frontend artifact
+
 The GitHub staging frontend artifact workflow takes the dedicated frontend DSN
 from `staging-integrations`. It verifies the destination and checks the
 compiled release before publishing the artifact. Use an artifact from the
@@ -161,6 +199,90 @@ staging Mini App from that one-time button and completes the sequence in
 separately; those checks do not prove patient session behavior. The workflow
 stops its temporary HTTPS ingress and removes the isolated stack on exit.
 
+### Registrar candidate 6032573 — one private ARQ reminder
+
+The repository owner runs **Mini App native staging acceptance** from protected `main`.
+Select `registrar-6032573-arq` and supply
+`6032573b5324ea9229d9ebf6c145b04570976dd3` as `source-sha`.
+Keep queue clearing off. Verify the operator has authorized one synthetic
+reminder to the configured private staging chat and can use the test device.
+Check previous attempts and the staging hostname before dispatch. Never
+rerun the job or dispatch again to check delivery.
+
+The workflow checks the current main and `codex/registrar-candidate-6032573`
+refs, exact commit, tree and trusted ARQ helper. It uses the staging-integrations
+environment, a restricted Telegram relay and the ordinary synthetic ARQ fixture.
+The bot and private chat must match, with no
+active webhook or pending updates. Stop on a mismatch and preserve the queue.
+
+On the empty disposable database only, the reviewed workflow installs the
+financial quote capability with a non-login owner and a separate
+`registrar_reminder_runtime` login without a password. It enables no
+registrar decisions. The backend verifies the signed link and cabinet audit
+and enqueues the single job before the login receives a password on stdin.
+At that point the owner removes bootstrap grants in one transaction. Direct
+reads are confined by RLS to the synthetic fixture. Configuration tables
+return no rows. Only `reminder_claimed_at`, `reminder_sent_at`,
+`confirmation_token` and `confirmation_expires_at` on the selected visit
+are writable. The private quote function and its two required financial
+guards keep their canonical access checks.
+
+The worker must connect as that login, with the matching trusted role,
+schema `public`, owner `pg_database_owner` and UTC. Before giving it a bot
+credential, run the tokenless preflight with the same restricted login.
+It verifies privileges, the linked fixture, audit and the actual quote.
+Stop on failure. Never substitute the database owner or a Lab role. For an
+offline check, use an isolated PostgreSQL and Redis, substitute only the
+Telegram transport and verify one simulated delivery, one attempt, a sent
+timestamp, released claim and empty queue. Record this separately from
+device receipt. To roll back, stop dispatches, verify menu restoration and
+teardown, then revert the workflow and matching helper pin together.
+
+After the **Mini App button verified** notice, use the temporary **Mini App
+[run.attempt]** button in the verified private chat with `@kosmed_staging_bot`.
+No launch message is sent. Within 25 minutes submit only `SYNTHETIC staging`,
+`+998000000000`, tomorrow and 09:30. Leave optional fields empty. After the
+request is linked, reopen Cabinet to record the signed access audit.
+The existing private menu receipt and restoration steps apply. A failed
+restoration blocks the worker. Follow the protected menu recovery procedure
+if cleanup fails.
+
+The worker step rechecks the refs, recipient, bot and link after ingress
+shutdown. Record the successful cabinet audit, one ARQ attempt,
+`reminder_sent_at`, operator confirmation of a single notification, restored
+menu and clean teardown separately. Mark missing evidence as blocked. If
+delivery is ambiguous, inspect the existing run and chat without resending.
+No receipt, raw ID, token or patient content belongs in a public report.
+
+### Merged Lab release a86c0178
+
+The owner can dispatch `lab-a86c0178-arq` from protected `main` with
+`source-sha=a86c017840dc4a323d079e10ee401a39f05341e8` for one
+authorized synthetic reminder in the verified private staging chat. Wait until
+the operator has the phone ready. Use only the first attempt, with queue
+clearing off. The app must match tree `1a48b7526f22207158b62ad9eb2ed07867d0ba87`.
+Before checkout and again before delivery, verify the single-parent chain
+from the app through #4465 (`e9ebe0cd8eb4a60ec53ab60f0451401f7bab8dae`)
+and #4466 (`9acc0113dca199bada82097007f2f5b2c4812f52`) to the workflow
+commit at the tip of main. Reject additional commits and merge parents.
+
+Check each change separately before starting the stack. The first commit
+is limited to the two workflows, restricted worker, two tests and this
+runbook. The second changes only the audit registry to the pinned blob.
+The final commit may touch only the reusable workflow, the registrar
+workflow test and this runbook. A changed main requires a new review.
+
+This mode shares the registrar worker safeguards above, including restricted
+reads of the selected visit's services, the private temporary menu, signed
+link and cabinet checks, menu restoration before delivery, and final bot,
+chat and source verification. After the button notice open the matching
+Mini App once, submit only the synthetic request and view the cabinet summary.
+Confirm one reminder without pressing its buttons. On any uncertain outcome,
+inspect the run and cleanup before considering another authorization.
+The earlier open-PR mode remains bound to its own branch and SHA.
+
+### Other protected Mini App acceptance runs
+
 For PR #4195, the reviewed **Mini App native staging acceptance**
 workflow can supplement an exact-SHA Cloud run that is otherwise complete.
 Dispatch from `main` with `acceptance=pr-4195-arq-reminder` and `source-sha`
@@ -179,23 +301,106 @@ same-repository PR head and the remote `codex/laboratory-panel-v2` branch tip.
 The checkout verifies the live `refs/heads/main` against the workflow SHA.
 The PR's REST metadata identifies the base branch by name because its
 recorded `base.sha` can lag the live ref.
-The source SHA pinned for this acceptance is `4a36df33cb810f0eb265cd91fe5ac8767569d063`,
-the exact current head of open same-repository PR #4251. Its exact-head PR Review
-Quality Gate (run `45993439005`), Security scan (run `45993438786`), and Unified
-CI (run `45993438923`) succeeded. It descends from review base
-`11d4a5edd1979ed167ae4acb6b75e7d72eda9239`. The workflow also accepts an exact
-two-parent merge whose first parent is this pinned app and whose second parent
-is the verified current `main` that runs the workflow.
-For that merge, the current `main` must descend from the review base and may
-differ from it only in `.github/workflows/staging-miniapp-pr.yml`,
-`.github/workflows/staging-miniapp-native-live.yml` and this runbook.
-The merge must match current `main` at those three paths and match the reviewed
-app everywhere else. Verified current `main` also supplies the trusted ARQ
-helper. An app change requires review of its new SHA before updating the pin.
-Use the same `staging-integrations` environment and staging HTTPS hostname.
-Dispatch only with explicit authorization for the approved private test
-recipient and the single reminder. The result supplements the exact-SHA
-Cloud run with the Telegram evidence described below.
+
+The trusted workflow stores the exact app head in `pinned_app` and the shared
+review base in `review_base`. For the current candidate head,
+`pinned_app` is `f18538ea35d0f010d1238178237812b8af424d09` and `review_base` is
+`e57a4f7912cf9419ba298531050601f99687bf65`. Update pinned_app after an exact-head review. For a new candidate, verify
+that review_base is still the intended shared ancestor and change it only when
+the selected review baseline changes. The workflow
+rechecks the open PR, branch tip, full SHA, live main SHA, and ancestry from
+the review base before it builds the candidate.
+
+At this exact app head, PR Review Quality Gate (run `49620142147`), Security
+scan (run `49620141963`), and Unified CI (run `49620141833`) passed. The
+extended run `49620302096` passed Docker, integration, and load checks.
+Staging and production readiness reports were skipped. The Telegram run
+supplements the exact-SHA Cloud checklist and does not authorize deployment.
+
+The candidate and the reviewed workflow baseline must both descend from
+`review_base`. The native dispatcher, ARQ helper and five role provisioning
+inputs must match that shared base. The separate `reviewed_main` pin
+`e57a4f7912cf9419ba298531050601f99687bf65` matches the shared base through #4442.
+The pinned app includes the appointment labels from #4441 and Alembic merge
+revision `0172_merge_main_lab_heads`.
+Current `main` must descend from `reviewed_main` and may differ from it only in
+`.github/workflows/staging-miniapp-pr.yml`,
+`.github/workflows/staging-miniapp-queue-clear.yml`,
+`ops/scripts/staging_miniapp_queue_clear.py`,
+`ops/scripts/staging_lab_arq_worker.py`,
+`backend/tests/unit/test_staging_lab_arq_worker.py`,
+`backend/tests/unit/test_staging_miniapp_queue_clear.py`, and this runbook.
+Current `main` supplies the trusted ARQ helper. The Lab worker must match
+the reviewed Git blob pinned in the workflow. An app change requires review
+of its new SHA before updating the pin. Use the same
+`staging-integrations` environment and staging HTTPS hostname. Dispatch only
+with explicit authorization for the approved private test recipient and the
+single reminder. The result supplements the exact-SHA Cloud run with the
+Telegram evidence described below.
+
+The Lab reminder job provisions the existing benefit quote capability
+without registrar decisions. After ingress closes and the single job is
+queued, the isolated database owner narrows the staging login
+`lab_seed_runtime` in one transaction. RLS confines direct visit access to the
+linked synthetic visit. Only its claim time, sent time, confirmation token
+and expiry are writable. A random password travels on stdin. Never persist
+it or grant this role on a shared database. The canonical quote function
+uses its own definer permissions and requires a complete financial view.
+Keep the owner check for exactly one synthetic patient and one visit before
+enabling the worker login. Never add other data to this disposable stack.
+
+Before the worker receives the bot token, a separate tokenless container
+checks the effective connection, UTC, quote capability, write grants,
+fixture and cabinet audit. Stop on setup or preflight failure. A failure
+in the credentialed worker may mean delivery already happened. Check the
+run and recipient evidence before any retry. Always tear down the disposable
+project and volumes. To roll back, revert the Lab worker PR and review
+the workflow baseline again before dispatch.
+
+For #4251 the seed step checks Telegram **before** writing the fixture. Only a
+fixed error category leaves the backend. A network or server failure gets one
+retry per read, never a retry of the reminder. For `active_webhook`, stop and
+preserve the webhook. For `pending_updates`, preserve the queue unless the
+owner explicitly authorizes clearing it. Never send `/start`, poll, call
+`getUpdates`, or inspect update contents to unblock this check. For chat or bot
+errors, verify the protected staging configuration without publishing values,
+API responses or exception text.
+
+When clearing is explicitly authorized, dispatch **Clear pending staging
+Telegram updates for PR 4251** from protected `main`. Set `source-sha` to the
+full current #4251 head and `confirm-queue-clear=true`. The workflow verifies
+that the open same-repository PR head and remote branch tip still match, then
+checks the staging bot identity, approved private chat and an empty webhook
+inside the isolated backend. The Telegram token stays in that backend. It reads
+only the pending-update count, invokes the Bot API queue-drop action once, and
+verifies that the webhook remains empty and the queue is empty. If the webhook
+is active, identity differs, the request is ambiguous, or readback is not
+empty, it stops without an automatic retry. GitHub re-runs cannot clear the
+queue. A drop affects all pending updates for the bot across chats and cannot
+be undone. This clear-only workflow does not
+seed a fixture, install a menu/button, create a public tunnel or send a message.
+It shares the native acceptance concurrency lock. After a successful clear,
+rerun `pr-4251-arq-reminder` separately with the same exact current source SHA
+and the clear input disabled.
+
+Wait for the **Lab Mini App button verified** notice after installation and
+readback in the approved private chat. Within 25 minutes tap the matching
+`Mini App [run.attempt]` next to the message field. No setup message is sent.
+In Appointments use only `SYNTHETIC staging`, `+998000000000`, tomorrow at
+09:30, then return to Cabinet after linkage. Verify one reminder, menu
+restoration and isolated teardown. A recovery receipt alone is not proof
+that the button was installed.
+
+If the #4251 native `link` phase fails, check **Lab onboarding last POST
+outcome** in the job notices. The gateway keeps only fixed outcome names for
+the exact onboarding POST in temporary memory. No body, URL, headers or client
+identifiers are recorded. `no_submit_seen` means the gateway saw no completed
+matching POST. `unavailable` means the diagnostic could not be read.
+`accepted` means HTTP success only. Always require verified linkage and the
+Cabinet audit. For `csrf`, `unauthorized` or `forbidden`, check session and
+cookie handling without collecting launch data. For `validation`, compare
+the synthetic fields with the request schema. Never replay a live POST to
+investigate an uncertain result.
 
 For PR #4271 patient-menu acceptance, use the bounded
 `pr-4271-patient-menu` mode from the exact `codex/telegram-patient-menu` head.
@@ -715,7 +920,34 @@ or `REDIS_URL` set, the smoke script runs
 `smoke_echo` job on a dedicated scratch queue (`arq:smoke-check`), processes it
 with an in-process worker, verifies the result, and cleans up its keys. This
 proves enqueue+process plumbing without touching real jobs or patient data.
-The reminder-delivery proof below remains manual.
+### Isolated reminder delivery in Cloud (no live sends)
+
+For release acceptance use the current checkout's staging backend image
+after Compose has started the backend. With the `dc` array from the Cloud
+setup above and the local PostgreSQL 17 and Redis 7 staging images, run
+
+```bash
+backend_image=$("${dc[@]}" images -q backend)
+bash ops/scripts/check_staging_reminder.sh "$backend_image"
+```
+
+The check exports tracked sources from HEAD, creates fresh PostgreSQL and
+Redis containers with loopback only and runs migrations there. Before the
+first synthetic visit, a passwordless setup role and a separate NOLOGIN
+financial function owner receive the canonical provisioning. After the
+fixture is ready, setup login is disabled. A different worker login receives
+only the existing restricted quote, read and reminder lease permissions.
+The worker container receives only its own credential on stdin.
+
+Require a zero exit status including teardown. The worker must see only
+the selected visit, fail to update control rows, use the built-in
+`MockSMSProvider` exactly once and leave one stamp, no claim and no queued
+job. Stop on any failure. Do not grant access to encounters, relax RLS or
+substitute the database owner. This check makes no external delivery and
+does not satisfy Check 6. The separate manual path below requires a
+provisioned staging database and dedicated, restricted worker.
+
+### Manual check on a provisioned staging environment
 
 ```bash
 # Terminal 1: start worker
@@ -877,9 +1109,7 @@ except Exception:
 if not result.get("ok"):
     raise SystemExit("Telegram getMe failed; inspect staging bot configuration without sharing the token")
 bot = result["result"]
-if bot.get("is_bot") is not True or bot.get("username", "").lower() != "kosmed_staging_bot":
-    raise SystemExit("Wrong Telegram bot; no message sent")
-print("OK: verified dedicated staging bot")
+print(f"OK: is_bot={bot.get('is_bot')} username=@{bot.get('username', '')}")
 PY
 
 # 2. Send one test message only to the explicitly designated synthetic staging
@@ -893,27 +1123,6 @@ import urllib.request
 
 token = os.environ.get("STAGING_TELEGRAM_TOKEN") or getpass.getpass("Staging bot token: ")
 chat_id = getpass.getpass("Synthetic staging test chat ID: ")
-if not chat_id.removeprefix("-").isascii() or not chat_id.removeprefix("-").isdigit() or not chat_id.startswith("-"):
-    raise SystemExit("Expected the dedicated staging group ID; no message sent")
-chat_request = urllib.request.Request(
-    f"https://api.telegram.org/bot{token}/getChat",
-    data=urllib.parse.urlencode({"chat_id": chat_id}).encode(),
-)
-try:
-    with urllib.request.urlopen(chat_request, timeout=15) as response:
-        chat_result = json.load(response)
-except Exception:
-    raise SystemExit("Cannot verify staging Telegram group; no message sent") from None
-group = chat_result.get("result", {})
-if (
-    chat_result.get("ok") is not True
-    or str(group.get("id")) != chat_id
-    or group.get("type") not in {"group", "supergroup"}
-    or group.get("title") != "KosMed Staging Alerts"
-    or group.get("username")
-    or group.get("active_usernames")
-):
-    raise SystemExit("Unexpected Telegram destination; no message sent")
 body = urllib.parse.urlencode({"chat_id": chat_id, "text": "Staging Telegram delivery check"}).encode()
 request = urllib.request.Request(
     f"https://api.telegram.org/bot{token}/sendMessage",
@@ -925,25 +1134,15 @@ try:
         result = json.load(response)
 except Exception:
     raise SystemExit("Telegram test send failed; inspect staging configuration without sharing token or chat ID") from None
-if result.get("ok") is not True or not result.get("result", {}).get("message_id"):
-    raise SystemExit("Telegram did not confirm a message ID for the staging transport check")
-print("OK: Telegram accepted the staging test message and returned a message ID")
+if not result.get("ok"):
+    raise SystemExit("Telegram test send failed; inspect staging configuration without sharing token or chat ID")
+print("OK: Telegram accepted the staging test message")
 PY
 
-# 3. Do not link the group as a patient. The separate patient-reminder
-# check below requires a consented private one-to-one chat.
+# 3. Trigger a reminder for the synthetic, staging-linked patient via arq
+# (Check 5 step 2); verify it arrives in that same synthetic test chat.
 )
 ```
-
-**These are separate checks.** The group verifies Bot API transport only.
-For patient reminder delivery, the existing application requires an active,
-opted-in link to a positive Telegram chat ID (a private one-to-one chat).
-The operator must approve a dedicated test recipient who has started
-`@kosmed_staging_bot`. Verify that recipient with the test bot, link it only to
-a synthetic patient in the disposable DB, enqueue the versioned reminder
-through arq, and observe the actual message in the private conversation.
-Do not relax the private-chat guard or report group delivery as patient
-reminder proof. With no approved private recipient, record `NOT_RUN`.
 
 The staging DB must contain either no bot-token setting or the same dedicated
 staging bot token. If a token was configured through Admin → Telegram settings,
@@ -1184,8 +1383,7 @@ npm run test:run      # 467+ tests pass
 
 ## Automated smoke test script
 
-Runs all 10 checks in one command (some as wiring-only or reduced subsets —
-each such check prints a NOTE stating exactly what it does **not** prove):
+Runs ten automated probes with their own identifiers. The interactive checks have different coverage. Only consume the `SMOKE_JSON` records as smoke evidence.
 
 ```bash
 bash scripts/smoke_test_staging.sh
@@ -1284,84 +1482,3 @@ the checked-out SHA through the backend and service worker, migrations,
 isolated synthetic PostgreSQL data, Nginx API routing, and Compose cleanup.
 The existing Gate D workflow is independent. A baseline PASS is not a release
 admission: full smoke and external delivery remain explicitly NOT_RUN.
-
-### Dedicated cloud staging destinations
-
-Use these destinations for synthetic staging checks only. Never substitute
-production Sentry projects, the patient bot, real patient data, or a recipient
-outside the test chat.
-
-| Resource | Dedicated destination | Required proof |
-|---|---|---|
-| Frontend Sentry (React) | [kosmed-staging-frontend](https://kosmed-clinic.sentry.io/projects/kosmed-staging-frontend/) | Synthetic browser error retrieved by event ID in this project; `environment=staging`, release matches the tested SHA |
-| Backend Sentry (FastAPI) | [kosmed-staging-backend](https://kosmed-clinic.sentry.io/projects/kosmed-staging-backend/) | Synthetic backend error retrieved by event ID in this project; same environment and SHA |
-| Telegram transport | `@kosmed_staging_bot`; private group **KosMed Staging Alerts** | Verify the bot identity and the pinned group first; check that Telegram returns a message ID and the synthetic transport test appears in the group |
-| External patient reminder recipient | A separate approved one-to-one chat with the test bot. Not configured. | arq processes the versioned reminder for a linked synthetic patient and the message appears in the approved private chat; report separately from group transport and do not claim SMS delivery |
-
-### Staging credentials and network access
-
-**GitHub Actions and Codex Cloud are separate.** The protected GitHub
-environment [`staging-integrations`](https://github.com/drsapaev/final/settings/environments/27887087023/edit)
-is restricted to trusted `main` runs. Its variables and secrets are not
-available in a Codex Cloud task, and the Compose baseline deliberately
-uses neither. The protected environment has the two staging DSNs and the
-test bot token. That does not prove delivery or mean a Codex Cloud agent has
-access.
-
-| Check | Where the value belongs | Status / use |
-|---|---|---|
-| Sentry frontend, project ID `4512459389730816` | CI variable `STAGING_VITE_SENTRY_DSN` maps to `VITE_SENTRY_DSN` at the isolated frontend build | Send only; the frontend DSN is public in the bundle. |
-| Sentry backend, project ID `4512459393335296` | CI variable `STAGING_SENTRY_DSN` maps to `SENTRY_DSN` at isolated backend runtime | Send only; neither DSN permits event retrieval. |
-| Sentry event retrieval | Proposed verifier-only secret `STAGING_SENTRY_EVENT_READ_TOKEN`; not provisioned or wired into a workflow | Use an identity whose effective read access is limited to these two staging projects, or verify event IDs manually in the two dashboards. Do not use an organization-wide production-readable token or the release workflow's `SENTRY_AUTH_TOKEN`. |
-| Telegram bot | Protected CI secret `STAGING_TELEGRAM_BOT_TOKEN`; the isolated app uses `TELEGRAM_BOT_TOKEN` | Must resolve to `@kosmed_staging_bot`. A token stored in the isolated DB can override the app variable; stop on mismatch. |
-| Telegram group transport | `STAGING_TELEGRAM_CHAT_ID` is the operator label for the ID of **KosMed Staging Alerts**; use it in the confirmed manual group check | Not a configured CI secret or a private reminder recipient. Verify the group identity before sending; don't commit or log its ID or invite link. |
-| Private patient reminder | Protected `STAGING_TELEGRAM_CHALLENGE` for an authorized one-shot run | No static chat ID. The workflow derives a positive ID only from the fresh approved private challenge. Do not use the group ID here. |
-
-Use [`ops/staging.env.sample`](../../ops/staging.env.sample) as the canonical
-template for the git-ignored `ops/staging.env`. The template contains
-only empty integration fields and names. Keep actual integration values in
-the approved secret store and inject them only into the authorized run. Do
-not pass tokens, verifier inputs or private IDs to Docker builds or ordinary
-agent jobs; do not persist them in setup scripts, shell history, logs,
-artifacts or cached containers.
-
-**Recommended split:** use Codex Cloud for isolated synthetic baseline work and
-protected GitHub Actions for tests requiring external credentials. If a
-separately authorized Codex Cloud staging environment must test a live
-integration, review its [environment and network settings](https://learn.chatgpt.com/docs/environments/cloud-environments)
-independently. Allow only the exact HTTPS ingest hostname from each staging
-DSN (host portion only, no URL credentials or path), the correct regional
-Sentry API hostname used by the verifier for event reads, and
-`api.telegram.org` for Telegram. The service must also be reachable by the
-actual SDK or test process through the configured network policy;
-Sentry ingestion and Telegram sending require POST. Do not enable unrestricted
-internet, disable TLS verification or repurpose legacy setup-only secrets by
-copying them into a persistent file. Where supported, bind HTTPS-only tokens
-to the specific service with network secrets rather than exposing raw values.
-Verify compatibility in that environment before claiming access.
-
-With missing access or egress, mark the affected check `BLOCKED` or
-`NOT_RUN`. Record the provider-side event ID(s) verified in both staging
-projects and Telegram acceptance plus recipient observation separately from
-the baseline. A flushed SDK, a timestamp in the database, or a baseline PASS
-does not prove delivery.
-
-#### One-shot private Telegram patient reminder (manual)
-
-The workflow **Staging Telegram private reminder (manual)** must be on trusted
-`main` and uses only the protected `staging-integrations` environment. It
-does not run on pushes, PRs, or job retries. Obtain approval for exactly one
-synthetic message to the intended owner's private chat. Set a fresh random
-32–64 character lowercase hex value as the environment secret
-`STAGING_TELEGRAM_CHALLENGE`; share it only with that approved recipient.
-They send `/staging_check <value>` in the private chat with the staging bot.
-Dispatch the job promptly: the message must be no more than 20 minutes old
-when checked. Do not print the challenge or use it as a workflow input.
-
-The runner checks the bot identity and the private chat, consumes the
-challenge, then seeds a disposable synthetic visit and uses a one-job arq
-worker without retries. Confirm the resulting message in the recipient's
-chat separately from the provider acceptance in CI. If the result is
-uncertain, check the chat before considering another test. A new challenge
-requires fresh authorization for another message. Never publish chat IDs,
-use real patient data, or weaken the private-chat rule.

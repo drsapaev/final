@@ -110,6 +110,24 @@ class Visit(Base):
         DateTime(timezone=True), nullable=True, default=lambda: datetime.now(UTC)
     )
 
+    # DOCWORKFLOW-BE-001: actual completion performer (nullable; historical
+    # rows stay unknown) and whether they covered for the routing owner.
+    completed_by_user_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey(
+            "users.id",
+            ondelete="SET NULL",
+            name="fk_visits_completed_by_user",
+        ),
+        nullable=True,
+    )
+    completed_as_covering: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default=false(),
+    )
+
     # ✅ ПОЛЯ ДЛЯ МАСТЕРА РЕГИСТРАЦИИ
     discount_mode: Mapped[str] = mapped_column(
         String(16), nullable=False, default="none", index=True

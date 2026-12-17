@@ -1,5 +1,6 @@
 
 import { Button } from '../ui/macos';
+import type { MouseEventHandler } from 'react';
 import { useTranslation } from '../../i18n/useTranslation';
 import { Download, Eye, GitBranch, Lock, Printer, Send } from 'lucide-react';
 
@@ -15,7 +16,7 @@ interface LabReportActionsBarProps {
   canPreview?: boolean;
   onSaveDraft: () => void;
   onFinalize: () => void;
-  onRevise: () => void;
+  onRevise: MouseEventHandler<HTMLButtonElement>;
   onPrint: () => void;
   onNotify?: () => void;
   onPreview?: () => void;
@@ -26,7 +27,7 @@ interface LabReportActionsBarProps {
  *
  * WF-round5: Mark Ready убран (был функционально пустой операцией —
  * backend разрешал одинаковые действия для DRAFT/IN_PROGRESS/READY).
- * Теперь только: Save Draft → Finalize (primary), затем: Revise → Print → Notify (primary).
+ * Теперь только: Save Draft → Finalize (primary только когда действие доступно), затем: Revise → Print → Notify (primary).
  *
  * P1 fix: добавлена кнопка "Отправить пациенту" — вызывает POST /telegram/send-lab-results
  * для push-уведомления результатов через Telegram бот.
@@ -61,8 +62,8 @@ export default function LabReportActionsBar({
   onPreview,
 }: LabReportActionsBarProps) {
   const { t: rawT } = useTranslation(); const t = rawT;
-  const showPrimaryGroup = canSaveDraft || canFinalize;
-  const showSecondaryGroup = canRevise || canPrint || canNotify || canPreview;
+  const showPrimaryGroup = canSaveDraft || canFinalize || canPreview;
+  const showSecondaryGroup = canRevise || canPrint || canNotify;
 
   if (!showPrimaryGroup && !showSecondaryGroup) {
     return null;
@@ -89,7 +90,7 @@ export default function LabReportActionsBar({
               {busyAction === 'preview' ? t('actions.previewing') : t('actions.preview')}
             </Button>
           )}
-          <Button variant="primary" onClick={onFinalize} disabled={saving || !canFinalize}>
+          <Button variant={canFinalize ? 'primary' : 'outline'} onClick={onFinalize} disabled={saving || !canFinalize}>
             <Lock size={16} aria-hidden="true" />
             {busyAction === 'finalize' ? t('actions.finalizing') : t('actions.finalize')}
           </Button>
@@ -119,4 +120,3 @@ export default function LabReportActionsBar({
     </div>
   );
 }
-

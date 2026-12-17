@@ -3708,6 +3708,59 @@ def test_full_update_independent_entry_uses_resource_floor(
     assert created_doctor.number == 1  # empty doctor queue: MAX+1
 
 
+@pytest.mark.parametrize("tag", ["lab", "ecg", "procedures"])
+def test_first_fill_qr_additional_service_uses_live_resource_sequence(
+    db_session: Session, tag: str
+) -> None:
+    from types import SimpleNamespace
+
+    from app.api.v1.endpoints.qr_queue._online_entries import (
+        _full_update_create_independent_entries,
+    )
+
+    doc_user = _make_user(db_session, username="dr_qr_live_extra", role="Doctor")
+    doctor = _make_doctor(db_session, user_id=doc_user.id, specialty="cardiology")
+    source_queue = _make_queue(
+        db_session, specialist_id=doctor.id, queue_tag="cardiology"
+    )
+    source = _make_waiting_entry(db_session, source_queue, number=5)
+    source.source = "online"
+    source.queue_time = datetime(2026, 9, 7, 8, 0)
+    qr_time = source.queue_time
+
+    resource = _make_resource(
+        db_session, code=tag, queue_tag=tag, start_number_online=6
+    )
+    target_queue = _make_queue(
+        db_session, specialist_id=None, queue_tag=tag, queue_resource_id=resource.id
+    )
+    target_queue.start_number = 6
+    reserved = _make_waiting_entry(db_session, target_queue, number=6)
+    reserved.source = "confirmation"
+    service = _make_service(db_session, queue_tag=tag, name=f"SYNTHETIC {tag}")
+    request = SimpleNamespace(
+        services=[{"service_id": service.id, "quantity": 1}],
+        discount_mode=None,
+        all_free=False,
+    )
+
+    returned_time, new_ids = _full_update_create_independent_entries(
+        db_session, source, request, set(), {}, False, True, []
+    )
+
+    assert new_ids == [service.id]
+    assert returned_time == source.queue_time == qr_time
+    assert source.number == 5
+    created = (
+        db_session.query(OnlineQueueEntry)
+        .filter(OnlineQueueEntry.queue_id == target_queue.id, OnlineQueueEntry.id != reserved.id)
+        .one()
+    )
+    assert created.number == 1
+    assert created.queue_time.replace(tzinfo=None) > qr_time
+    assert reserved.number == 6
+
+
 def test_cabinet_sync_rejects_existing_day_snapshots(db_session: Session) -> None:
     """Legacy sync cannot replace saved day snapshots from current defaults."""
     try:
