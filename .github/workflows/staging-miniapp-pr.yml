@@ -1092,21 +1092,34 @@ jobs:
             printf 'PR #4251 source verification: PASS at `%s` (reviewed app `%s`, review base `%s`, current workflow `%s`).\n' \
               "$sha" "$pinned_app" "$review_base" "$WORKFLOW_SHA" >> "$GITHUB_STEP_SUMMARY"
           elif [[ "$RUN_LAB_RELEASE" == true ]]; then
-            # A single support-only squash may follow the accepted release.
+            # Verify the two reviewed ancestors and the new guard-only squash separately.
+            lab_support=e9ebe0cd8eb4a60ec53ab60f0451401f7bab8dae
+            lab_audit=9acc0113dca199bada82097007f2f5b2c4812f52
             test "$sha" = a86c017840dc4a323d079e10ee401a39f05341e8
             test "$GITHUB_RUN_ATTEMPT" = 1
-            git -C "$source" fetch -q --no-tags --depth=2 "$origin" \
+            git -C "$source" fetch -q --no-tags --depth=4 "$origin" \
               refs/heads/main:refs/remotes/origin/main
             test "$(git -C "$source" rev-parse refs/remotes/origin/main)" = "$WORKFLOW_SHA"
-            test "$(git -C "$source" rev-list --parents -n1 "$WORKFLOW_SHA")" = "$WORKFLOW_SHA $sha"
+            test "$(git -C "$source" rev-list --parents -n1 "$WORKFLOW_SHA")" = "$WORKFLOW_SHA $lab_audit"
+            test "$(git -C "$source" rev-list --parents -n1 "$lab_audit")" = "$lab_audit $lab_support"
+            test "$(git -C "$source" rev-list --parents -n1 "$lab_support")" = "$lab_support $sha"
             test "$(git -C "$source" rev-parse "$sha^{tree}")" = 1a48b7526f22207158b62ad9eb2ed07867d0ba87
             git -C "$source" diff --quiet --no-ext-diff --no-renames --ignore-submodules=none \
-              "$sha" "$WORKFLOW_SHA" -- . \
+              "$sha" "$lab_support" -- . \
               ':(exclude,literal).github/workflows/staging-miniapp-native-live.yml' \
               ':(exclude,literal).github/workflows/staging-miniapp-pr.yml' \
               ':(exclude,literal)ops/scripts/staging_lab_arq_worker.py' \
               ':(exclude,literal)backend/tests/unit/test_staging_registrar_arq_workflow.py' \
               ':(exclude,literal)backend/tests/unit/test_staging_lab_arq_worker.py' \
+              ':(exclude,literal)docs/runbooks/STAGING_VALIDATION.md'
+            test "$(git -C "$source" rev-parse "$lab_audit:docs/audit-registry/registry.json")" = 093968f1364b9eb8004d6c5bf6bfa753e6f85045
+            git -C "$source" diff --quiet --no-ext-diff --no-renames --ignore-submodules=none \
+              "$lab_support" "$lab_audit" -- . \
+              ':(exclude,literal)docs/audit-registry/registry.json'
+            git -C "$source" diff --quiet --no-ext-diff --no-renames --ignore-submodules=none \
+              "$lab_audit" "$WORKFLOW_SHA" -- . \
+              ':(exclude,literal).github/workflows/staging-miniapp-pr.yml' \
+              ':(exclude,literal)backend/tests/unit/test_staging_registrar_arq_workflow.py' \
               ':(exclude,literal)docs/runbooks/STAGING_VALIDATION.md'
             helper=ops/scripts/staging_miniapp_arq_check.py
             test "$(git -C "$source" rev-parse "$WORKFLOW_SHA:$helper")" = 706ecb114ed1994c33ec552dd1514d9d6b787eaa
@@ -3777,11 +3790,15 @@ jobs:
             test "$GITHUB_RUN_ATTEMPT" = 1
             if [[ "$RUN_LAB_RELEASE" == true ]]; then
               test "$REVIEWED_SHA" = a86c017840dc4a323d079e10ee401a39f05341e8
-              git -C "$d/source" fetch -q --no-tags --depth=2 https://github.com/drsapaev/final.git \
+              lab_support=e9ebe0cd8eb4a60ec53ab60f0451401f7bab8dae
+              lab_audit=9acc0113dca199bada82097007f2f5b2c4812f52
+              git -C "$d/source" fetch -q --no-tags --depth=4 https://github.com/drsapaev/final.git \
                 refs/heads/main:refs/remotes/origin/main
               test "$(git -C "$d/source" rev-parse refs/remotes/origin/main)" = "$WORKFLOW_SHA"
               test "$(git -C "$d/source" rev-parse HEAD)" = "$REVIEWED_SHA"
-              test "$(git -C "$d/source" rev-list --parents -n1 "$WORKFLOW_SHA")" = "$WORKFLOW_SHA $REVIEWED_SHA"
+              test "$(git -C "$d/source" rev-list --parents -n1 "$WORKFLOW_SHA")" = "$WORKFLOW_SHA $lab_audit"
+              test "$(git -C "$d/source" rev-list --parents -n1 "$lab_audit")" = "$lab_audit $lab_support"
+              test "$(git -C "$d/source" rev-list --parents -n1 "$lab_support")" = "$lab_support $REVIEWED_SHA"
             else
               git -C "$d/source" fetch -q --no-tags --depth=1 https://github.com/drsapaev/final.git \
                 refs/heads/main:refs/remotes/origin/main \
