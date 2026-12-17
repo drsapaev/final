@@ -2091,7 +2091,7 @@ jobs:
                   '    "GET:/api/v1/public-site/booking-options?locale=uz-Cyrl" api;',
                   '    "GET:/api/v1/public-site/booking-options?locale=en" api;',
                   '    "GET:/api/v1/public-site/booking-options?locale=kk" api;',
-                  r'    ~"^GET:/api/v1/public-site/availability\?service_slug=synthetic-booking-service-[a-f0-9]{10}&doctor_slug=synthetic-booking-doctor-[a-f0-9]{10}&date=[0-9]{4}-[0-9]{2}-[0-9]{2}$" api;',
+                  r'    "~^GET:/api/v1/public-site/availability\?service_slug=synthetic-booking-service-[a-f0-9]{10}&doctor_slug=synthetic-booking-doctor-[a-f0-9]{10}&date=[0-9]{4}-[0-9]{2}-[0-9]{2}$" api;',
               ])
           if sys.argv[3] == "true":
               routes.append('    "POST:/api/v1/telegram/webhook" webhook;')
