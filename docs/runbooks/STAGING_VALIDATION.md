@@ -216,6 +216,26 @@ menu and clean teardown separately. Mark missing evidence as blocked. If
 delivery is ambiguous, inspect the existing run and chat without resending.
 No receipt, raw ID, token or patient content belongs in a public report.
 
+### Merged Lab release a86c0178
+
+The owner can dispatch `lab-a86c0178-arq` from protected `main` with
+`source-sha=a86c017840dc4a323d079e10ee401a39f05341e8` for one
+authorized synthetic reminder in the verified private staging chat. Wait until
+the operator has the phone ready. Use only the first attempt, with queue
+clearing off. The app must be the sole parent of the workflow commit and
+match tree `1a48b7526f22207158b62ad9eb2ed07867d0ba87`. The only allowed
+differences are the two workflows, the pinned restricted worker, its two
+test files and this runbook. A changed main requires a new review.
+
+This mode shares the registrar worker safeguards above, including restricted
+reads of the selected visit's services, the private temporary menu, signed
+link and cabinet checks, menu restoration before delivery, and final bot,
+chat and source verification. After the button notice open the matching
+Mini App once, submit only the synthetic request and view the cabinet summary.
+Confirm one reminder without pressing its buttons. On any uncertain outcome,
+inspect the run and cleanup before considering another authorization.
+The earlier open-PR mode remains bound to its own branch and SHA.
+
 ### Other protected Mini App acceptance runs
 
 For PR #4195, the reviewed **Mini App native staging acceptance**

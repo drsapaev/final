@@ -89,11 +89,16 @@ def test_shared_source_is_pinned_before_import():
     "failure",
     [None, "role", "audit", "preference", "sent", "database", "redis", "quote"],
 )
-@pytest.mark.parametrize("registrar", [False, True])
-def test_only_verified_worker_can_dispatch(phase, failure, registrar):
+@pytest.mark.parametrize(
+    "sha,role",
+    [
+        (SHA, worker.ROLE),
+        (worker.REGISTRAR_SHA, worker.REGISTRAR_ROLE),
+        (worker.LAB_RELEASE_SHA, worker.REGISTRAR_ROLE),
+    ],
+)
+def test_only_verified_worker_can_dispatch(phase, failure, sha, role):
     env = environment()
-    sha = worker.REGISTRAR_SHA if registrar else SHA
-    role = worker.REGISTRAR_ROLE if registrar else worker.ROLE
     env.update(
         APP_VERSION=sha,
         TRUSTED_DB_RUNTIME_ROLE=role,
