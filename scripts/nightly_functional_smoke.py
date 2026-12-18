@@ -8,8 +8,8 @@ analytics scenario with SYNTHETIC-tagged data only (repo synthetic data policy).
 Steps:
   1.  GET  /api/v1/health
   2.  login smoke_registrar / smoke_doctor (+ optional TOTP)
-  3.  POST /api/v1/patients/                        (registrar)
-  4.  GET  /api/v1/registrar/doctors                (registrar)
+  3.  GET  /api/v1/doctor-info/doctors/by-user/{id} and /api/v1/registrar/doctors
+  4.  POST /api/v1/patients/                        (registrar, deep only)
   5.  POST /api/v1/visits/visits                    (doctor)
   6.  GET  /api/v1/lab/templates                    (doctor)
   7.  POST /api/v1/lab/orders                       (doctor)
@@ -27,20 +27,19 @@ aggregation) availability under the canonical Doctor role. Admin-only
 advanced-analytics coverage lives in the backend integration suite
 (test_manager_deprecation.py + test_analytics_contracts.py).
 
-Accounts must exist first (backend/app/scripts/ensure_smoke_users.py).
+Use pre-existing synthetic accounts on the target.
 Credentials come from backend/.env: SMOKE_USER_PASSWORD, optional
 SMOKE_CASHIER_USERNAME / SMOKE_CASHIER_TOTP_SECRET, optional SMOKE_BASE_URL.
 
 SMOKE_MODE contract (P1):
-- safe (default, production scheduled task): health + login + auth/me +
-  doctor-profile invariant + READ-ONLY endpoint checks only. Clinical
-  tables are never written.
-- deep (staging only, SMOKE_MODE=deep): additionally exercises the write
-  path - patient create, visit create, lab order create, payment create.
+- safe (default, production scheduled task): require an inactive linked
+  synthetic profile and its absence from a populated registrar directory.
+  Clinical tables are never written.
+- deep (staging only, SMOKE_MODE=deep): require exactly one active match
+  before patient, visit, lab order or payment creation.
 
-A FAIL in safe mode is an environment/availability signal, never something
-the smoke repairs. Provision accounts/profiles via
-backend/app/scripts/ensure_smoke_users.py (controlled ops operation).
+The smoke never provisions accounts. Do not activate a production test doctor
+to resolve a failure. Investigate the profile and roster separately.
 
 Exit codes: 0 = no FAIL, 2 = at least one FAIL. FAILs are also reported to
 Sentry (backend DSN) so the nightly run is visible in the usual dashboard.
@@ -253,6 +252,85 @@ def write_artifact() -> Path:
 # scenario
 # --------------------------------------------------------------------------
 
+def _valid_id(value: object) -> bool:
+    return type(value) is int and value > 0
+
+
+def _doctor_profile(token: str, user_id: int | None) -> int | None:
+    step = "doctor profile invariant"
+    if not token or not _valid_id(user_id):
+        record(step, "FAIL", "Missing authenticated doctor identity")
+        return None
+
+    status, profile = http("GET", f"/api/v1/doctor-info/doctors/by-user/{user_id}", token=token)
+    if status != 200 or not isinstance(profile, dict) or not _valid_id(profile.get("id")):
+        record(step, "FAIL", f"Doctor profile unavailable or malformed (HTTP {status})")
+        return None
+
+    # The legacy read service may substitute an inactive placeholder on error.
+    name = profile.get("full_name")
+    if not isinstance(name, str) or not name.strip() or name.strip() == f"Врач #{profile['id']}":
+        record(step, "FAIL", "Missing doctor identity or fallback profile")
+        return None
+    expected = "active" if DEEP_WRITES else "inactive"
+    if profile.get("is_active") is not DEEP_WRITES:
+        record(step, "FAIL", f"Expected an explicitly {expected} synthetic doctor profile")
+        return None
+    record(step, "PASS", f"Linked synthetic doctor profile is {expected}")
+    return profile["id"]
+
+
+def _check_roster(token: str, user_id: int | None, profile_id: int | None) -> bool:
+    step = "doctors list"
+    if not token:
+        record(step, "FAIL", "Missing registrar session")
+        return False
+    status, body = http("GET", "/api/v1/registrar/doctors", token=token)
+    entries = body
+    if isinstance(body, dict):
+        entries = body.get("doctors", body.get("items", body.get("data")))
+    if status != 200 or not isinstance(entries, list) or not entries:
+        record(step, "FAIL", f"Doctor roster unavailable, empty or malformed (HTTP {status})")
+        return False
+    if isinstance(body, dict) and "total_doctors" in body:
+        total = body["total_doctors"]
+        if not _valid_id(total) or total != len(entries):
+            record(step, "FAIL", "Incomplete doctor roster")
+            return False
+
+    matches = 0
+    for row in entries:
+        if not isinstance(row, dict):
+            record(step, "FAIL", "Malformed doctor roster entry")
+            return False
+        owner = row.get("user_id")
+        doctor = row.get("id", row.get("doctor_id"))
+        if ("doctor_id" in row and row["doctor_id"] != doctor) or not (
+            _valid_id(owner) and _valid_id(doctor)
+        ):
+            record(step, "FAIL", "Missing or invalid doctor roster identity")
+            return False
+        user = row.get("user")
+        if not DEEP_WRITES and isinstance(user, dict) and user.get("username") == "smoke_doctor":
+            record(step, "FAIL", "Synthetic login visible in the production roster")
+            return False
+        if owner == user_id or doctor == profile_id:
+            if not DEEP_WRITES:
+                record(step, "FAIL", "Synthetic doctor visible in the production roster")
+                return False
+            if owner != user_id or doctor != profile_id:
+                record(step, "FAIL", "Doctor and user identities disagree")
+                return False
+            matches += 1
+
+    if profile_id is None or (DEEP_WRITES and matches != 1):
+        record(step, "FAIL", "Cannot verify the synthetic doctor against the roster")
+        return False
+    detail = "One matching staging doctor" if DEEP_WRITES else "Populated roster excludes synthetic doctor"
+    record(step, "PASS", detail)
+    return True
+
+
 def main() -> int:
     print(f"Nightly functional smoke — {RUN_TAG} UTC — target {BASE_URL}")
     print("=" * 70)
@@ -286,30 +364,18 @@ def main() -> int:
     reg = tokens.get("smoke_registrar", "")
     doc = tokens.get("smoke_doctor", "")
 
-    # 2b. doctor profile invariant (read-only, P1 smoke contract) -----------
-    # Login proves the user exists and credentials work; this step proves
-    # role=Doctor still resolves to a linked ACTIVE Doctor profile. A FAIL
-    # here is an ENVIRONMENT MISCONFIGURATION: run backend/app/scripts/
-    # ensure_smoke_users.py (provisioning) - the smoke never fixes the DB.
-    if doc and user_ids.get("smoke_doctor"):
-        status, body = http(
-            "GET", f"/api/v1/doctor-info/doctors/by-user/{user_ids['smoke_doctor']}", token=doc
-        )
-        # /doctors/by-user exposes is_active (DoctorOut), not `active`.
-        active = isinstance(body, dict) and body.get("is_active") is True
-        record(
-            "doctor profile invariant",
-            "PASS" if (status == 200 and active) else "FAIL",
-            f"ENVIRONMENT {'OK' if (status == 200 and active) else 'MISCONFIGURATION'}"
-            f" — GET /doctors/by-user/{user_ids['smoke_doctor']} -> {status}"
-            f"{'' if active else ' (profile missing or inactive)'}",
-        )
+    # 3. Verify the profile and roster before any staging writes.
+    doctor_user_id = user_ids.get("smoke_doctor")
+    doctor_id = _doctor_profile(doc, doctor_user_id)
+    roster_ok = _check_roster(reg, doctor_user_id, doctor_id)
 
-    # 3. patient create (registrar) — DEEP WRITE (staging only) -------------
+    # 4. patient create (registrar) — DEEP WRITE (staging only) -------------
     patient_id = None
     if not DEEP_WRITES:
         record("patient create", "SKIP",
                "deep write - staging only (SMOKE_MODE=deep)")
+    elif not roster_ok:
+        record("patient create", "SKIP", "doctor identity or roster check failed")
     else:
         # phone must be unique per run: backend enforces patient phone uniqueness
         run_digits = RUN_TAG.replace("-", "")
@@ -328,33 +394,6 @@ def main() -> int:
             record("patient create", "PASS", f"id={patient_id}")
         else:
             record("patient create", "FAIL", f"HTTP {status}: {json.dumps(body, ensure_ascii=False)[:200]}")
-
-    # 4. doctors list (registrar) ------------------------------------------
-    doctor_id = None
-    doctor_user_id = user_ids.get("smoke_doctor")
-    status, body = http("GET", "/api/v1/registrar/doctors", token=reg)
-    if status == 200:
-        entries = body if isinstance(body, list) else (
-            body.get("doctors") or body.get("items") or body.get("data") or [] if isinstance(body, dict) else [])
-        # The visits write-guard requires the ACTING doctor's own active
-        # profile: pick the smoke doctor's row, not just the first one.
-        own = next(
-            (e for e in entries if isinstance(e, dict)
-             and doctor_user_id is not None and e.get("user_id") == doctor_user_id),
-            None,
-        )
-        if own is not None:
-            doctor_id = own.get("id") or own.get("doctor_id")
-        if doctor_id is not None:
-            record("doctors list", "PASS", f"smoke doctor profile id={doctor_id}")
-        elif entries:
-            record("doctors list", "FAIL",
-                   "smoke_doctor has no active Doctor profile — run ensure_smoke_users")
-        else:
-            record("doctors list", "FAIL",
-                   f"HTTP 200 but no doctor rows found — production has no doctors? body={json.dumps(body, ensure_ascii=False)[:160]}")
-    else:
-        record("doctors list", "FAIL", f"HTTP {status}: {json.dumps(body, ensure_ascii=False)[:200]}")
 
     # 5. visit create (doctor) — DEEP WRITE (staging only) ------------------
     visit_id = None
@@ -387,7 +426,7 @@ def main() -> int:
             record("lab templates", "SKIP",
                    "no lab templates exist — lab catalog empty in this deployment (consider seeding)")
     else:
-        record("lab templates", "FAIL", f"HTTP {status}: {json.dumps(body, ensure_ascii=False)[:200]}")
+        record("lab templates", "FAIL", f"Invalid template list or HTTP error (HTTP {status})")
 
     # 7. lab order create (doctor) — DEEP WRITE (staging only) --------------
     if not DEEP_WRITES:
