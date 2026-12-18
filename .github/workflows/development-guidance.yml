@@ -1,0 +1,119 @@
+name: Development guidance
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.ai-factory/PLAN.md'
+      - '.ai-factory/RULES.md'
+      - '.github/workflows/development-guidance.yml'
+      - 'README.md'
+      - 'ai/langgraph/scripts/agent_gate.py'
+      - 'ai/langgraph/scripts/run_agent_gate.ps1'
+      - 'backend/alembic/versions/0025_telegram_staff_link_tokens.py'
+      - 'backend/alembic/versions/0076_derma_history_read_order.py'
+      - 'backend/app/api/v1/endpoints/derma.py'
+      - 'backend/app/models/derma_history.py'
+      - 'backend/app/models/telegram_config.py'
+      - 'backend/app/services/billing_service_pkg/_payments.py'
+      - 'backend/app/ws/queue_ws.py'
+      - 'backend/tests/integration/test_derma_history_read_model.py'
+      - 'backend/tests/unit/test_queue_ws_disconnect.py'
+      - 'backend/tests/unit/test_record_payment_migration.py'
+      - 'docs/ARCHITECTURE.md'
+      - 'docs/AUTHENTICATION_SECURITY_POLICY.md'
+      - 'docs/README.md'
+      - 'docs/ROLE_SYSTEM_PROTECTION.md'
+      - 'docs/TESTING.md'
+      - 'docs/adr/ADR-0012-typescript-migration.md'
+      - 'docs/devbrain/AUTOMATIC_MEMORY.md'
+      - 'docs/devbrain/DEVBRAIN_STATUS.md'
+      - 'docs/devbrain/DEV_BRAIN_ROLE_MAP.md'
+      - 'docs/devbrain/MEMORY_CAPTURE_TEMPLATE.md'
+      - 'docs/devbrain/MEMORY_ROUTING.md'
+      - 'docs/devbrain/memory/curated.json'
+      - 'docs/runbooks/AGENT_SESSION_WORKTREES.md'
+      - 'docs/runbooks/CLINIC_RELEASE_CANDIDATE_SUMMARY.md'
+      - 'docs/runbooks/LOCAL_DEV_ONBOARDING.md'
+      - 'docs/runbooks/POSTGRES_DR_RUNBOOK.md'
+      - 'docs/runbooks/STAGING_VALIDATION.md'
+      - 'docs/runbooks/pr-review-samples/*.md'
+      - 'frontend/src/api/runtime.ts'
+      - 'frontend/src/api/ws.ts'
+      - 'scripts/check_pr_review_template.py'
+      - 'scripts/devbrain_inventory.ps1'
+      - 'scripts/devbrain_memory.py'
+      - 'scripts/recommend_pr_lifecycle.py'
+      - 'scripts/run_python.ps1'
+      - 'scripts/tests/test_devbrain_memory.py'
+      - 'scripts/tests/test_development_guidance.py'
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify reviewed tooling scope with the repository launcher
+        shell: pwsh
+        working-directory: ai/langgraph
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((git rev-parse HEAD) -ne $env:EXPECTED) { throw 'Unexpected revision' }
+          $reviewed = @(
+            '.ai-factory/PLAN.md'
+            '.ai-factory/RULES.md'
+            '.github/workflows/development-guidance.yml'
+            'README.md'
+            'docs/ARCHITECTURE.md'
+            'docs/AUTHENTICATION_SECURITY_POLICY.md'
+            'docs/README.md'
+            'docs/ROLE_SYSTEM_PROTECTION.md'
+            'docs/TESTING.md'
+            'docs/adr/ADR-0012-typescript-migration.md'
+            'docs/devbrain/AUTOMATIC_MEMORY.md'
+            'docs/devbrain/DEVBRAIN_STATUS.md'
+            'docs/devbrain/DEV_BRAIN_ROLE_MAP.md'
+            'docs/devbrain/MEMORY_CAPTURE_TEMPLATE.md'
+            'docs/devbrain/MEMORY_ROUTING.md'
+            'docs/devbrain/memory/curated.json'
+            'docs/runbooks/CLINIC_RELEASE_CANDIDATE_SUMMARY.md'
+            'docs/runbooks/LOCAL_DEV_ONBOARDING.md'
+            'docs/runbooks/POSTGRES_DR_RUNBOOK.md'
+            'scripts/devbrain_inventory.ps1'
+            'scripts/devbrain_memory.py'
+            'scripts/recommend_pr_lifecycle.py'
+            'scripts/tests/test_devbrain_memory.py'
+            'scripts/tests/test_development_guidance.py'
+          )
+          $paths = @(git -C ../.. diff --no-renames --name-only "$env:BASE...HEAD")
+          if ($LASTEXITCODE -ne 0 -or !$paths.Count) { throw 'Missing change list' }
+          if (@($paths | Where-Object { $_ -cnotin $reviewed }).Count) {
+            Write-Output 'Different scope. No launcher evidence for this PR.'
+            exit 0
+          }
+          $task = 'Repair scripts/devbrain_memory.py freshness and align developer guidance, reviewed claims and PR classification'
+          $params = @($task, '--known-root-cause', 'scripts/devbrain_memory.py', '--handoff')
+          foreach ($path in $reviewed) { $params += @('--scope', $path) }
+          Write-Output ("HEAD={0} UTC={1:o}" -f $env:EXPECTED, [datetime]::UtcNow)
+          Write-Output ("scripts/run_agent_gate.ps1 '{0}' {1}" -f $task, ($params[1..($params.Count-1)] -join ' '))
+          $raw = & ./scripts/run_agent_gate.ps1 @params
+          Write-Output "launcher exit=$LASTEXITCODE"
+          if ($LASTEXITCODE -ne 0) { throw 'Launcher stopped' }
+          $gate = $raw | ConvertFrom-Json
+          $raw
+          if ($gate.result -ne 'gate_ok' -or $gate.override_used -or $gate.gate_misroute -or
+              !$gate.execution_prompt -or (Compare-Object $reviewed $gate.first_touch_files -CaseSensitive)) {
+            throw 'Stop and review scope and launcher verdict'
+          }
+          git -C ../.. diff --check "$env:BASE...HEAD"
+          if ($LASTEXITCODE) { throw 'Whitespace errors' }
