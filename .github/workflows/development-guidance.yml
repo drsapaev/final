@@ -131,6 +131,8 @@ jobs:
           $py = @($paths | Where-Object { $_ -like '*.py' } | ForEach-Object { "../../$_" })
           & ../../scripts/run_python.ps1 -PythonArgs (@('-m', 'py_compile') + $py)
           if ($LASTEXITCODE) { throw 'Compilation failed' }
+          & ../../scripts/run_python.ps1 -PythonArgs @('../../scripts/devbrain_benchmark/runner.py', 'validate')
+          if ($LASTEXITCODE) { throw 'Offline benchmark validation failed' }
       - name: Check memory and PR examples without application services
         run: |
           python3 -m unittest scripts.tests.test_development_guidance scripts.tests.test_devbrain_memory \

@@ -220,19 +220,35 @@ def checkpoint_data(x,old=None):
     if not isinstance(cp["validation_reported"],(bool,str,dict,list)): raise MemError("invalid checkpoint field")
     if len(compact(cp).encode("utf-8"))>2600: raise MemError("checkpoint exceeds size limit")
     return cp
-def source_state(root,a,*,portable=False):
+def clean_catalog_paths(root, curated):
+    """Batch the clean case. On any change, identify affected anchors individually."""
+    paths = sorted({a["path"] for item in curated for a in item["anchors"]})
+    if paths:
+        try:
+            changes = git("--literal-pathspecs", "status", "--porcelain", "--untracked-files=all",
+                          "--ignored=matching", "--", *paths, cwd=root)
+            if not changes:
+                return set(paths)
+        except MemError:
+            pass  # Fall back to individual path checks, including long lists on Windows.
+    return set()
+
+
+def source_state(root,a,*,catalog_paths=None):
     try:
         p,rel=no_anchor(root,a["path"])
         if a.get("state")=="worktree_only": return "worktree_only"
         if a.get("worktree") and Path(a["worktree"]).resolve()!=root: return "worktree_only"
-        dirty=bool(git("status","--porcelain","--untracked-files=all","--ignored=matching","--",rel,cwd=root))
-        if dirty: return "worktree_only"
+        if catalog_paths is None or rel not in catalog_paths:
+            if git("--literal-pathspecs", "status", "--porcelain", "--untracked-files=all",
+                   "--ignored=matching", "--", rel, cwd=root):
+                return "worktree_only"
         raw = p.read_bytes()
         if hashlib.sha256(raw).hexdigest() == a.get("sha256"):
             return "sources_match"
         # Only portable records may pin the LF Git blob behind a clean CRLF
         # checkout. Keep local captures byte-exact and reject mixed endings.
-        if portable and b"\r\n" in raw:
+        if catalog_paths is not None and b"\r\n" in raw:
             eol = git("--literal-pathspecs", "ls-files", "--eol", "--", rel, cwd=root).split()
             if eol[:2] == ["i/lf", "w/crlf"]:
                 if hashlib.sha256(raw.replace(b"\r\n", b"\n")).hexdigest() == a.get("sha256"):
@@ -302,8 +318,9 @@ def provenance(states):
 def status(root,base):
     rows,err=records(base); curated,curated_err=curated_records(root); errors=err+curated_err
     counts = dict.fromkeys(("sources_match", "source_changed", "source_missing", "worktree_only"), 0)
+    clean = clean_catalog_paths(root, curated)
     for record in curated:
-        states = [source_state(root, anchor, portable=True) for anchor in record["anchors"]]
+        states = [source_state(root, anchor, catalog_paths=clean) for anchor in record["anchors"]]
         counts[provenance(states)] += 1
     return {
         "status": "DEGRADED" if errors else "OK",
@@ -399,12 +416,14 @@ def recall(root,base,q,include_active_tasks=True):
         query_text+=" "+str(goal)
     terms=search_terms(query_text)
     selected=[e for e in rows if task is None or e.get("task_id")==task or any(k.get("scope")=="repo" for k in e.get("knowledge",[]))]
+    clean = clean_catalog_paths(root, curated)
     candidates=[]; latest_by_key={}
     sources=[(e,k,"local") for e in selected for k in e.get("knowledge",[])] + [(None,k,"curated") for k in curated]
     for e,k,origin in sources:
         if task is not None and e and e.get("task_id")!=task and k.get("scope")!="repo": continue
         if not task and k.get("scope")=="task": continue
-        state=[source_state(root,a,portable=origin=="curated") for a in k.get("anchors",[])]
+        paths = clean if origin == "curated" else None
+        state = [source_state(root, a, catalog_paths=paths) for a in k.get("anchors", [])]
         if k.get("scope")=="worktree" and e and e.get("worktree"):
             try:
                 if Path(e["worktree"]).resolve()!=root: state.append("worktree_only")
@@ -446,10 +465,11 @@ def recall(root,base,q,include_active_tasks=True):
     return result
 def export(root,base):
     rows,errs=records(base); curated,curated_err=curated_records(root); errs.extend(curated_err); chosen={}
-    source_items = [(k, False) for e in rows for k in e.get("knowledge", [])]
-    source_items.extend((k, True) for k in curated)
-    for k, is_curated in source_items:
-        states = [source_state(root, a, portable=is_curated) for a in k.get("anchors", [])]
+    clean = clean_catalog_paths(root, curated)
+    source_items = [(k, None) for e in rows for k in e.get("knowledge", [])]
+    source_items.extend((k, clean) for k in curated)
+    for k, paths in source_items:
+        states = [source_state(root, a, catalog_paths=paths) for a in k.get("anchors", [])]
         if k.get("scope")!="repo" or any(s in ("source_changed","source_missing","worktree_only") for s in states): continue
         portable={a:v for a,v in k.items() if a not in {"provenance_state","current_assertion"}}
         portable["anchors"]=[{a:v for a,v in anc.items() if a in ("path","sha256","state")} for anc in portable.get("anchors",[])]

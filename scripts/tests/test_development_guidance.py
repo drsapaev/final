@@ -1,6 +1,7 @@
 """Development guidance contracts. Only repository files and synthetic PRs."""
 from dataclasses import replace
 from pathlib import Path
+import json
 import re
 import unittest
 
@@ -42,6 +43,10 @@ class Recommendations(unittest.TestCase):
                 self.assertIn("domain:" + label, recommend(replace(ctx, files=(path,))).domain_labels)
         self.assertIn("domain:queue", recommend(replace(ctx, title="Document queue ordering")).domain_labels)
 
+    def test_websocket_and_auth_components_keep_impact(self):
+        ctx = replace(example(), files=("frontend/src/WebSocketClient.ts", "frontend/src/auth/AuthPanel.tsx"))
+        self.assertEqual(set(recommend(ctx).domain_labels), {"domain:contract", "domain:realtime", "domain:rbac"})
+
     def test_migration_is_runtime_even_with_a_docs_body(self):
         result = recommend(replace(example(), files=("backend/alembic/versions/0001_example.py",)))
         self.assertIn("risk:runtime", result.risk_labels)
@@ -55,10 +60,19 @@ class Recommendations(unittest.TestCase):
             with self.subTest(prefix=prefix):
                 result = recommend(replace(ctx, body=prefix + "\n\n" + ctx.body))
                 self.assertEqual("source:ai" in result.source_labels, expected)
+                self.assertNotIn("possible-duplicate", result.decisions)
                 self.assertEqual(result.domain_labels, ())
 
 
 class DevelopmentGuidance(unittest.TestCase):
+    def test_catalog_sources_trigger_the_coverage_check(self):
+        data = json.loads((ROOT / "docs/devbrain/memory/curated.json").read_text(encoding="utf-8"))
+        workflow = (ROOT / ".github/workflows/development-guidance.yml").read_text(encoding="utf-8")
+        triggers = workflow.split("permissions:", 1)[0]
+        for record in data["knowledge"]:
+            for anchor in record["anchors"]:
+                self.assertIn(f"- '{anchor['path']}'", triggers)
+
     def test_documented_frontend_targets_exist(self):
         for name in ("README.md", "docs/TESTING.md", ".ai-factory/RULES.md",
                      "docs/ARCHITECTURE.md", "docs/runbooks/LOCAL_DEV_ONBOARDING.md"):

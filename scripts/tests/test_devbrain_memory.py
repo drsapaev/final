@@ -215,6 +215,21 @@ class MemoryTests(unittest.TestCase):
   source.write_bytes(b"x = 2\r\n")
   self.assertEqual(self.runmem("status")["curated_freshness"]["worktree_only"],1)
   self.assertEqual(self.runmem("export")["knowledge"],[])
+ def test_one_dirty_source_does_not_disqualify_the_other_record(self):
+  self.curated()
+  path=self.root/"docs/devbrain/memory/curated.json"
+  other=self.root/"another.py"
+  other.write_bytes(b"initial")
+  data=json.loads(path.read_text(encoding="utf-8"))
+  data["knowledge"].append(dict(KN, anchors=[{"path":"another.py","sha256":hashlib.sha256(b"initial").hexdigest()}]))
+  path.write_text(json.dumps(data),encoding="utf-8")
+  subprocess.run(["git","add","another.py","docs/devbrain/memory/curated.json"],cwd=self.root,check=True)
+  subprocess.run(["git","commit","-qm","two independent records"],cwd=self.root,check=True)
+  self.assertEqual(self.runmem("status")["curated_freshness"]["sources_match"],2)
+  other.write_bytes(b"local edit")
+  counts=self.runmem("status")["curated_freshness"]
+  self.assertEqual((counts["sources_match"],counts["worktree_only"]),(1,1))
+  self.assertEqual([item["key"] for item in self.runmem("export")["knowledge"]],["api-origin"])
  def test_curated_memory_is_portable_ranked_and_source_checked(self):
   item=self.curated()
   result=self.runmem("recall",extra=("--query","API origin"))

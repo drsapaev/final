@@ -161,10 +161,7 @@ def _is_ai_pr(ctx: PullRequestContext) -> bool:
 
 
 def _is_possible_duplicate(ctx: PullRequestContext) -> bool:
-    body = HTML_COMMENT_RE.sub("", ctx.body)
-    if re.search(r"(?im)^[ \t]*AI-authored by ChatGPT:[ \t]*yes[ \t]*\r?$", body):
-        return True
-    text = " ".join((ctx.title, body, ctx.head_ref)).lower()
+    text = " ".join((ctx.title, ctx.body, ctx.head_ref)).lower()
     return _contains_any(
         text,
         (
@@ -204,7 +201,8 @@ def _impact_text(ctx: PullRequestContext) -> str:
         lines.append(line)
     # Keep ownership hints in QueuePanel, queue_ws.py and /api/ paths.
     text = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", " ".join(lines))
-    return text.replace("_", " ").lower()
+    text = re.sub(r"([A-Z])([A-Z][a-z])", r"\1 \2", text)
+    return text.replace("_", " ").lower().replace("web socket", "websocket")
 
 
 def classify_risk(ctx: PullRequestContext) -> tuple[tuple[str, ...], tuple[str, ...]]:
