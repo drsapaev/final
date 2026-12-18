@@ -5,8 +5,8 @@
 ## ⚠️ ВАЖНО ДЛЯ РАЗРАБОТЧИКОВ И ИИ-АГЕНТОВ
 
 **ПЕРЕД ЛЮБЫМ ДЕПЛОЕМ ИЛИ ЗАЯВКОЙ "СИСТЕМА РАБОТАЕТ" — ОБЯЗАТЕЛЬНО:**
-- 📖 `docs/runbooks/STAGING_VALIDATION.md` — **10 проверок** (Sentry, DR drill, AI kill-switch, AI safety, arq, PII, pre-commit, tests, build)
-- 🤖 `bash scripts/smoke_test_staging.sh` — автоматическая версия проверок
+- 📖 [Матрица приёмки](docs/runbooks/STAGING_VALIDATION.md#release-checklist) задаёт обязательные проверки и условия для Telegram.
+- 🤖 `bash scripts/smoke_test_staging.sh --strict` выполняет часть проверок. Сначала [подготовьте изолированный стенд](docs/runbooks/STAGING_VALIDATION.md#automated-smoke-test-script). Для допуска нужны результаты всей применимой матрицы.
 - 📖 `AGENTS.md` — операционные правила для ИИ-агентов (читать первым)
 
 **ПЕРЕД РАБОТОЙ С СИСТЕМОЙ АУТЕНТИФИКАЦИИ ОБЯЗАТЕЛЬНО ПРОЧИТАТЬ:**
@@ -156,7 +156,7 @@ cd frontend
 npm run test
 npx playwright test
 ```
-В CI фронтенд gate дополнительно включает `frontend/e2e/registrar-time.spec.js` для проверки времени регистрации пациента в `Asia/Tashkent`.
+В CI фронтенд gate дополнительно включает `frontend/e2e/registrar-time.spec.ts` для проверки времени регистрации пациента в `Asia/Tashkent`.
 
 ### CI/CD
 Система включает полный CI/CD пайплайн с:
@@ -169,14 +169,9 @@ npx playwright test
 
 ### Branch protection для `main`
 
-Require these GitHub-native checks:
+Проверяйте обязательные статусы для текущего SHA в GitHub. Параметры защиты ветки определяет репозиторий. [Основной процесс CI](.github/workflows/ci-cd-unified.yml) объединяет применимые проверки в `PR Required Gate`. Для фронтенда есть отдельные задачи `Frontend lint`, `Frontend unit tests`, `Frontend build` и `Frontend e2e`. [Проверка ролей](.github/workflows/role-system-check.yml) запускается по своим условиям.
 
-- `🔍 Качество кода`
-- `🐍 Backend тесты`
-- `🎨 Frontend тесты`
-- `🧱 Context Boundary Integrity`
-- `🔄 Frontend-Backend Parity`
-- `role-system-check`
+Перед слиянием следуйте [порядку ревью](docs/runbooks/AGENT_CYCLIC_WORKFLOW.md#codex-review-and-merge). Проверьте текущую версию PR, обязательные статусы и подтверждение запуска проверок агента, когда оно требуется.
 
 Не делать обязательными:
 
