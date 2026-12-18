@@ -756,7 +756,7 @@ jobs:
         ((!inputs.native-lab-release &&
           inputs.source-sha == '6032573b5324ea9229d9ebf6c145b04570976dd3') ||
          (inputs.native-lab-release &&
-          inputs.source-sha == 'a86c017840dc4a323d079e10ee401a39f05341e8')))) &&
+          inputs.source-sha == '15d0f5ad2fbd83bc4601c011ee76d4fb948854b7')))) &&
       (!inputs.native-live-merged ||
        (inputs.native-live && !inputs.native-arq &&
         github.workflow_ref == 'drsapaev/final/.github/workflows/staging-miniapp-native-live.yml@refs/heads/main')) &&
@@ -1092,35 +1092,21 @@ jobs:
             printf 'PR #4251 source verification: PASS at `%s` (reviewed app `%s`, review base `%s`, current workflow `%s`).\n' \
               "$sha" "$pinned_app" "$review_base" "$WORKFLOW_SHA" >> "$GITHUB_STEP_SUMMARY"
           elif [[ "$RUN_LAB_RELEASE" == true ]]; then
-            # Verify the two reviewed ancestors and the new guard-only squash separately.
-            lab_support=e9ebe0cd8eb4a60ec53ab60f0451401f7bab8dae
-            lab_audit=9acc0113dca199bada82097007f2f5b2c4812f52
-            test "$sha" = a86c017840dc4a323d079e10ee401a39f05341e8
+            # Only the reviewed staging update may follow the tested release on main.
+            test "$sha" = 15d0f5ad2fbd83bc4601c011ee76d4fb948854b7
             test "$GITHUB_RUN_ATTEMPT" = 1
-            git -C "$source" fetch -q --no-tags --depth=4 "$origin" \
+            git -C "$source" fetch -q --no-tags --depth=2 "$origin" \
               refs/heads/main:refs/remotes/origin/main
             test "$(git -C "$source" rev-parse refs/remotes/origin/main)" = "$WORKFLOW_SHA"
-            test "$(git -C "$source" rev-list --parents -n1 "$WORKFLOW_SHA")" = "$WORKFLOW_SHA $lab_audit"
-            test "$(git -C "$source" rev-list --parents -n1 "$lab_audit")" = "$lab_audit $lab_support"
-            test "$(git -C "$source" rev-list --parents -n1 "$lab_support")" = "$lab_support $sha"
-            test "$(git -C "$source" rev-parse "$sha^{tree}")" = 1a48b7526f22207158b62ad9eb2ed07867d0ba87
+            test "$(git -C "$source" rev-list --parents -n1 "$WORKFLOW_SHA")" = "$WORKFLOW_SHA $sha"
+            test "$(git -C "$source" rev-parse "$sha^{tree}")" = 1572e2c982b739cd3e385250d1bbd60923ad670c
+            test "$(git -C "$source" rev-parse "$sha:docs/audit-registry/registry.json")" = 093968f1364b9eb8004d6c5bf6bfa753e6f85045
             git -C "$source" diff --quiet --no-ext-diff --no-renames --ignore-submodules=none \
-              "$sha" "$lab_support" -- . \
+              "$sha" "$WORKFLOW_SHA" -- . \
               ':(exclude,literal).github/workflows/staging-miniapp-native-live.yml' \
               ':(exclude,literal).github/workflows/staging-miniapp-pr.yml' \
               ':(exclude,literal)ops/scripts/staging_lab_arq_worker.py' \
-              ':(exclude,literal)backend/tests/unit/test_staging_registrar_arq_workflow.py' \
-              ':(exclude,literal)backend/tests/unit/test_staging_lab_arq_worker.py' \
-              ':(exclude,literal)docs/runbooks/STAGING_VALIDATION.md'
-            test "$(git -C "$source" rev-parse "$lab_audit:docs/audit-registry/registry.json")" = 093968f1364b9eb8004d6c5bf6bfa753e6f85045
-            git -C "$source" diff --quiet --no-ext-diff --no-renames --ignore-submodules=none \
-              "$lab_support" "$lab_audit" -- . \
-              ':(exclude,literal)docs/audit-registry/registry.json'
-            git -C "$source" diff --quiet --no-ext-diff --no-renames --ignore-submodules=none \
-              "$lab_audit" "$WORKFLOW_SHA" -- . \
-              ':(exclude,literal).github/workflows/staging-miniapp-pr.yml' \
-              ':(exclude,literal)backend/tests/unit/test_staging_registrar_arq_workflow.py' \
-              ':(exclude,literal)docs/runbooks/STAGING_VALIDATION.md'
+              ':(exclude,literal)backend/tests/unit/test_staging_registrar_arq_workflow.py'
             helper=ops/scripts/staging_miniapp_arq_check.py
             test "$(git -C "$source" rev-parse "$WORKFLOW_SHA:$helper")" = 706ecb114ed1994c33ec552dd1514d9d6b787eaa
             git -C "$source" show "$WORKFLOW_SHA:$helper" > "$d/arq-check.py"
@@ -1192,7 +1178,7 @@ jobs:
           fi
           if [[ ( "$RUN_LAB_ARQ_ACCEPTANCE" == true || "$RUN_REGISTRAR_ARQ" == true ) && "$RUN_QUEUE_CLEAR" == false ]]; then
             worker_path=ops/scripts/staging_lab_arq_worker.py
-            test "$(git -C "$source" rev-parse "$WORKFLOW_SHA:$worker_path")" = af1df81aeb18d3a606eb1b4fbb8f8005f2e71f59
+            test "$(git -C "$source" rev-parse "$WORKFLOW_SHA:$worker_path")" = 8067a2addd815b9328a6f683fd4a9cc4fc1f4500
             git -C "$source" show "$WORKFLOW_SHA:$worker_path" > "$d/limited-worker.py"
             test -s "$d/limited-worker.py"
           fi
@@ -2237,7 +2223,7 @@ jobs:
                       == ("postgresql", "postgres", 5432, "miniapp_synthetic", "miniapp_synthetic"))
               require(not url.query)
               require(not os.environ.get("TELEGRAM_BOT_TOKEN"))
-              registrar = sys.argv[1] == "6032573b5324ea9229d9ebf6c145b04570976dd3" or sys.argv[1] == "a86c017840dc4a323d079e10ee401a39f05341e8"
+              registrar = sys.argv[1] == "6032573b5324ea9229d9ebf6c145b04570976dd3" or sys.argv[1] == "15d0f5ad2fbd83bc4601c011ee76d4fb948854b7"
               runtime = "registrar_reminder_runtime" if registrar else "lab_seed_runtime"
               capability = "registrar_finance_capability" if registrar else "lab_finance_capability"
               with tempfile.TemporaryDirectory(prefix="reminder-role-setup-") as temp:
@@ -3789,16 +3775,15 @@ jobs:
             test -s "$d/recheck-bot.py"
             test "$GITHUB_RUN_ATTEMPT" = 1
             if [[ "$RUN_LAB_RELEASE" == true ]]; then
-              test "$REVIEWED_SHA" = a86c017840dc4a323d079e10ee401a39f05341e8
-              lab_support=e9ebe0cd8eb4a60ec53ab60f0451401f7bab8dae
-              lab_audit=9acc0113dca199bada82097007f2f5b2c4812f52
-              git -C "$d/source" fetch -q --no-tags --depth=4 https://github.com/drsapaev/final.git \
+              test "$REVIEWED_SHA" = 15d0f5ad2fbd83bc4601c011ee76d4fb948854b7
+              git -C "$d/source" fetch -q --no-tags --depth=2 https://github.com/drsapaev/final.git \
                 refs/heads/main:refs/remotes/origin/main
               test "$(git -C "$d/source" rev-parse refs/remotes/origin/main)" = "$WORKFLOW_SHA"
               test "$(git -C "$d/source" rev-parse HEAD)" = "$REVIEWED_SHA"
-              test "$(git -C "$d/source" rev-list --parents -n1 "$WORKFLOW_SHA")" = "$WORKFLOW_SHA $lab_audit"
-              test "$(git -C "$d/source" rev-list --parents -n1 "$lab_audit")" = "$lab_audit $lab_support"
-              test "$(git -C "$d/source" rev-list --parents -n1 "$lab_support")" = "$lab_support $REVIEWED_SHA"
+              test "$(git -C "$d/source" rev-list --parents -n1 "$WORKFLOW_SHA")" = "$WORKFLOW_SHA $REVIEWED_SHA"
+              test "$(git -C "$d/source" rev-parse "HEAD^{tree}")" = 1572e2c982b739cd3e385250d1bbd60923ad670c
+              test "$(git hash-object --no-filters "$d/limited-worker.py")" = 8067a2addd815b9328a6f683fd4a9cc4fc1f4500
+              test "$(git hash-object --no-filters "$d/arq-check.py")" = 706ecb114ed1994c33ec552dd1514d9d6b787eaa
             else
               git -C "$d/source" fetch -q --no-tags --depth=1 https://github.com/drsapaev/final.git \
                 refs/heads/main:refs/remotes/origin/main \
