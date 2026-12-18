@@ -332,6 +332,11 @@ test.describe('AI Feature Flag Toggle (admin)', () => {
         const restoredFlag = await restoreResp.json();
         expect(restoredFlag.enabled, 'restore response must match original flag state').toBe(originallyEnabled);
       }
+      // Verify the persisted value independently, including a pre-disabled flag.
+      const finalState = await request.get(flagUrl, { headers });
+      expect(finalState.ok(), 'readback of the original flag should succeed').toBeTruthy();
+      const finalFlag = await finalState.json();
+      expect(finalFlag.enabled, 'persisted flag state should match the initial state').toBe(originallyEnabled);
     }
   });
 });
