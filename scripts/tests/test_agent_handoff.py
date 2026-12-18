@@ -64,6 +64,15 @@ class Transfer(unittest.TestCase):
 
 
 class Policy(unittest.TestCase):
+    def test_guard_uses_shared_risk_rules(self):
+        guard = (ROOT / "docs/runbooks/CODEX_SUPERPOWERS_GUARD.md").read_text("utf-8")
+        root = (ROOT / "AGENTS.md").read_text("utf-8")
+        self.assertIn("docs/runbooks/CODEX_SUPERPOWERS_GUARD.md", root)
+        self.assertIn("../../AGENTS.md#task-execution", guard)
+        self.assertIn("AGENT_POLICIES.md#gate-recipes", guard)
+        self.assertIn("AGENT_POLICIES.md#skill-routing", guard)
+        self.assertNotRegex(guard, r"(?i)\bGPT-\d|--known-root-cause")
+
     def test_references_and_commands(self):
         rules = (ROOT / "AGENTS.md").read_text("utf-8")
         procedures = (ROOT / "docs/runbooks/AGENT_POLICIES.md").read_text("utf-8")

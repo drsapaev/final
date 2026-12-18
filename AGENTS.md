@@ -11,6 +11,8 @@ Clinic EMR and operations. Backend uses FastAPI, Python 3.11+, PostgreSQL, Alemb
 
 ## Task execution
 
+When the task calls for the [Codex workflow guard](docs/runbooks/CODEX_SUPERPOWERS_GUARD.md), use it with the risk table below.
+
 Apply the strictest relevant row first, including policy changes in documentation. Use the same risk criteria for every model.
 
 | Risk | Execution rule |
