@@ -5,8 +5,8 @@
 ## ⚠️ ВАЖНО ДЛЯ РАЗРАБОТЧИКОВ И ИИ-АГЕНТОВ
 
 **ПЕРЕД ЛЮБЫМ ДЕПЛОЕМ ИЛИ ЗАЯВКОЙ "СИСТЕМА РАБОТАЕТ" — ОБЯЗАТЕЛЬНО:**
-- 📖 `docs/runbooks/STAGING_VALIDATION.md` — **10 проверок** (Sentry, DR drill, AI kill-switch, AI safety, arq, PII, pre-commit, tests, build)
-- 🤖 `bash scripts/smoke_test_staging.sh` — автоматическая версия проверок
+- 📖 [Матрица приёмки](docs/runbooks/STAGING_VALIDATION.md#release-checklist) задаёт обязательные проверки и условия для Telegram.
+- 🤖 `bash scripts/smoke_test_staging.sh --strict` выполняет часть проверок. Сначала [подготовьте изолированный стенд](docs/runbooks/STAGING_VALIDATION.md#automated-smoke-test-script). Для допуска нужны результаты всей применимой матрицы.
 - 📖 `AGENTS.md` — операционные правила для ИИ-агентов (читать первым)
 
 **ПЕРЕД РАБОТОЙ С СИСТЕМОЙ АУТЕНТИФИКАЦИИ ОБЯЗАТЕЛЬНО ПРОЧИТАТЬ:**
