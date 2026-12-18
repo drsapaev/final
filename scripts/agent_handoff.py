@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import sys
+from pathlib import Path
 
 if __package__:
     from . import devbrain_memory as memory
@@ -50,13 +51,22 @@ def main():
     parser.add_argument("action", choices=("export", "verify"))
     parser.add_argument("--task", required=True)
     parser.add_argument("--revision", required=True, type=int)
+    parser.add_argument("--packet-file", type=Path, help="Verify a private local packet instead of stdin")
     args = parser.parse_args()
+    if args.packet_file is not None and args.action != "verify":
+        parser.error("--packet-file is only valid for verify")
     try:
         expected = encode(reference(args.task, args.revision))
         if args.action == "export":
             print(expected)
         else:
-            packet = sys.stdin.buffer.read(1025)
+            if args.packet_file is None:
+                packet = sys.stdin.buffer.read(1025)
+            else:
+                if args.packet_file.is_symlink() or not args.packet_file.is_file():
+                    raise ValueError
+                with args.packet_file.open("rb") as source:
+                    packet = source.read(1025)
             if len(packet) > 1024 or packet.decode("ascii").strip() != expected:
                 raise ValueError
             print("Checkpoint matched. Recall the exact task and review scope before editing.")

@@ -50,12 +50,19 @@ Protocol and curated-memory schema: [automatic memory](../devbrain/AUTOMATIC_MEM
 
 ### Transfer a checkpoint
 
-Capture a checkpoint at a clean commit with status `handed_off`, allowed and denied paths and the next step. After a successful capture, pass the exact ID and revision only to the authorized next writer. Run from the same clone at the reviewed clean commit. In PowerShell, keep the exported JSON in `$packet` and use the same task ID and positive revision on each side. Use an approved local channel for the compact record. Never include it in a public PR.
+Capture a checkpoint at a clean commit with status `handed_off`, allowed and denied paths and the next step. After a successful capture, pass the exact ID and revision only to the authorized next writer. Run from the same clone at the reviewed clean commit. Use an approved local channel to share the compact JSON with that writer. Never include it in a public PR. In PowerShell, set `$id` and `$revision` to the exact values. The sender exports one JSON object.
 
 ```powershell
-./scripts/run_python.ps1 scripts/agent_handoff.py export --task $id --revision $revision
-# At the recipient, pipe the single JSON object on stdin.
-$packet | ./scripts/run_python.ps1 scripts/agent_handoff.py verify --task $id --revision $revision
+$packet = & ./scripts/run_python.ps1 -PythonArgs @('scripts/agent_handoff.py','export','--task',$id,'--revision',"$revision")
+if ($LASTEXITCODE -ne 0 -or !$packet) { throw 'Export failed' }
+```
+
+The recipient saves the received JSON as a private ASCII or UTF-8 file without BOM under the ignored `.scratch/` directory. Use a fresh file and remove only that file after verification. The launcher accepts arguments. Use `--packet-file` through PowerShell and reserve stdin for direct CLI callers.
+
+```powershell
+$file = Join-Path $PWD '.scratch/proof.json'
+& ./scripts/run_python.ps1 -PythonArgs @('scripts/agent_handoff.py','verify','--task',$id,'--revision',"$revision",'--packet-file',$file)
+if ($LASTEXITCODE -ne 0) { throw 'Handoff blocked' }
 ```
 
 The helper reads exact-ID memory and binds the record to a clean commit and checkpoint digest. It reports counts without copying free text, paths or knowledge. Verification never assigns a task or grants permission. The recipient must separately recall the exact ID, review goal and allowed/denied paths, reconcile blockers and dependencies and confirm ownership. Stop if the record is missing, stale or degraded. For different clones use reviewed evidence and an explicit handoff through the established procedure.

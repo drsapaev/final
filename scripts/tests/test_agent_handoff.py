@@ -1,7 +1,9 @@
 """Exercise real isolated Git + DevBrain and guard both launcher recipes."""
 
 import json
+import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -52,6 +54,48 @@ class Transfer(unittest.TestCase):
         self.packet("verify", data="x" * 1025, rc=1)
         self.capture(2)
         self.packet("verify", data=value, rc=1)
+
+    def test_file_transport(self):
+        value = self.packet()
+        source = self.root / ".git" / "fixture.json"
+        command = [sys.executable, str(CLI), "verify", "--task", self.task,
+                   "--revision", "2", "--packet-file", str(source)]
+        self.cmd(*command, rc=1)
+        source.write_text(value, encoding="ascii")
+        self.cmd(*command)
+        for bad in (value.replace('"revision":2', '"revision":1'), value + " " * 1025):
+            source.write_text(bad, encoding="ascii")
+            self.cmd(*command, rc=1)
+
+    def test_powershell_transport(self):
+        if not shutil.which("pwsh") and os.environ.get("GITHUB_ACTIONS") != "true":
+            self.skipTest("PowerShell Core required for the hosted wrapper test")
+        # Keep generated data inside the disposable Git fixture. Use the same
+        # wrapper and argument binding as the operator, never shell interpolation.
+        fixture = self.root / ".scratch"
+        fixture.mkdir()
+        (self.root / ".git/info/exclude").write_text("/.scratch/\n", encoding="ascii")
+        (self.root / "scripts").mkdir()
+        for path in (CLI, MEMORY, ROOT / "scripts/run_python.ps1"):
+            shutil.copy2(path, self.root / "scripts")
+        self.cmd("git", "add", "scripts")
+        self.commit()
+        self.capture(2)
+        env = dict(os.environ, TEST_TASK=self.task, PYTHONDONTWRITEBYTECODE="1")
+        result = subprocess.run(
+            ["pwsh", "-NoProfile", "-NonInteractive", "-Command", r"""
+$ErrorActionPreference = 'Stop'
+$id = $env:TEST_TASK
+$revision = 3
+$file = Join-Path $PWD '.scratch/proof.json'
+$packet = & ./scripts/run_python.ps1 -PythonArgs @('scripts/agent_handoff.py','export','--task',$id,'--revision',"$revision")
+if ($LASTEXITCODE -ne 0 -or !$packet) { throw 'Export failed' }
+[IO.File]::WriteAllText($file, $packet, [Text.Encoding]::ASCII)
+& ./scripts/run_python.ps1 -PythonArgs @('scripts/agent_handoff.py','verify','--task',$id,'--revision',"$revision",'--packet-file',$file)
+exit $LASTEXITCODE
+"""], cwd=self.root, capture_output=True, text=True, env=env, timeout=60, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Checkpoint matched", result.stdout)
 
     def test_dirty_and_different_head(self):
         value = self.packet()
