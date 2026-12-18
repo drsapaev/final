@@ -101,7 +101,7 @@
       "evidence_summary": "The session worktree and staging runbooks define environment isolation, cleanup and validation boundaries.",
       "anchors": [
         {"path": "docs/runbooks/AGENT_SESSION_WORKTREES.md", "sha256": "31f45a2dd64cb116917e625addf09e58a6ee2340e1cf95dc5e5694577765ae3b"},
-        {"path": "docs/runbooks/STAGING_VALIDATION.md", "sha256": "f57f05310ddd45d8d70a171d4ce356f01e86c69696dd1efc4978bd944db6dff6"}
+        {"path": "docs/runbooks/STAGING_VALIDATION.md", "sha256": "854ed556a6bd8fa9e249c5b41455e3425401a1f2dd00228c1893e316ac4045d3"}
       ],
       "supersedes": []
     }
