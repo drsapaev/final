@@ -237,9 +237,29 @@ The script verifies branch == `main` and a clean tracked/untracked tree.
 migrations before starting the runtime. No arguments also selects `-Deploy`;
 it is not a restart-only invocation. `-CheckOnly` fetches remote refs and checks
 the branch, cleanliness and synchronization without updating checkout files or
-restarting. The production mutex covers the sequence. It stops the uvicorn process tree
-on :18000, starts a detached uvicorn from `backend\.venv` with a hidden window,
-then polls `/api/v1/health` (90s budget).
+restarting. The production mutex covers the sequence.
+
+For a deploy with migrations, the script checks `backend/alembic.ini` and
+`backend/alembic/env.py`, then runs the following from `C:\final\backend`
+before stopping the listener on :18000. The command can also be used on
+its own to check the selected interpreter without connecting to the database.
+
+```powershell
+.\.venv\Scripts\python.exe -I -B -m alembic -c alembic.ini --version
+```
+
+A missing file, failed launch, nonzero exit or unexpected version response
+aborts the deploy with the listener untouched. A completed Git fast-forward
+remains in place. Verify the selected checkout and venv before retrying.
+The probe checks CLI availability only. Database credentials, connectivity
+and revision compatibility require separate release checks.
+
+After confirming the listener is stopped, the script runs the same command
+with `upgrade head` in place of `--version`. If that fails, keep the service
+stopped pending operator review. Never skip migrations to clear a failed
+probe. Neither `-RestartRuntime` nor `-CheckOnly` invokes Alembic.
+On success, the script starts a detached uvicorn from `backend\.venv` with
+a hidden window, then polls `/api/v1/health` (90s budget).
 
 Set `$reviewedSha` to the full commit tested in release staging. With
 `-ExpectedRevision`, a different fetched main stops the deploy before
