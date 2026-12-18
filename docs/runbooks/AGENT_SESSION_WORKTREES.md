@@ -299,6 +299,29 @@ behaviour is unchanged and `-x capability_owner_members=...` remains the
 manual fallback. Never list `public`, `anon` or `authenticated`, and never
 grant schema `CREATE` to a role outside the owner.
 
+## Nightly functional smoke
+
+The Windows task `ClinicNightlyFunctionalSmoke` runs
+`scripts/run_nightly_smoke.cmd` from the production checkout. The wrapper
+pins `SMOKE_MODE=safe` for its child process. Check the exit code and the
+timestamped results under `output/nightly_smoke`. A worktree rehearsal
+does not update the scheduled copy.
+
+- **Production** requires successful synthetic logins, a linked inactive
+  doctor profile, and a populated registrar roster containing neither its
+  user ID nor its doctor ID. The four clinical writes are skipped. An active
+  test doctor, a placeholder profile, a failed lookup, an empty or malformed
+  directory or a visible synthetic doctor fails the check.
+- **Isolated staging** uses an explicit `SMOKE_MODE=deep` invocation of
+  `scripts/nightly_functional_smoke.py` with synthetic credentials and an
+  isolated target. The linked doctor must be active. Exactly one roster
+  entry must match both identities before any clinical write.
+
+On failure, inspect the login, profile and directory results separately.
+Do not publish a test doctor, run `ensure_smoke_users.py` on production,
+or enable deep writes to clear a production failure. Keep clinical
+payloads and account identifiers out of incident reports.
+
 ## Historical note
 
 Before this convention (2026-09-01) two sessions shared the main tree:
