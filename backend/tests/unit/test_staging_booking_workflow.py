@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 import sys
 import textwrap
 from pathlib import Path
+
+import pytest
 
 WORKFLOWS = Path(__file__).resolve().parents[3] / ".github" / "workflows"
 WORKFLOW = (WORKFLOWS / "staging-miniapp-pr.yml").read_text(encoding="utf-8")
@@ -220,6 +223,54 @@ def test_booking_switches_from_sealed_bootstrap_before_opening_tunnel():
         "exit 1"
         in bootstrap.split('python -c "$booking_preflight"', 1)[1].split("fi\n", 1)[0]
     )
+
+
+@pytest.mark.parametrize(
+    ("failure", "expected_exit", "expected_reads"),
+    [("reset_once", 0, 2), ("reset_always", 1, 15), ("wrong_page", 1, 1)],
+)
+def test_booking_restart_retries_only_page_reads(
+    tmp_path, failure, expected_exit, expected_reads
+):
+    bash = shutil.which("bash")
+    if not bash:
+        pytest.skip("The protected workflow runs on Bash")
+    start = WORKFLOW.index("            booking_gateway_ready=false")
+    end = WORKFLOW.index("            csrf_status=", start)
+    probe = textwrap.dedent(WORKFLOW[start:end])
+    assert "--data" not in probe and "auth/exchange" not in probe
+    assert "section=appointments" in probe
+    (tmp_path / "page").write_text("reviewed")
+    script = """
+set -euo pipefail
+d=.
+patient=/telegram/mini-app/patient
+host=miniapp-staging.finalclinic.fyi
+mode=$1
+sleep() { :; }
+curl() {
+  echo read >&2
+  if [[ $mode == reset_always || ($mode == reset_once && $attempt == 1) ]]; then
+    printf 000
+    return 56
+  fi
+  if [[ $mode == wrong_page ]]; then
+    printf wrong > "$d/booking-page"
+  else
+    cp "$d/page" "$d/booking-page"
+  fi
+  printf 200
+}
+"""
+    run = subprocess.run(
+        [bash, "--noprofile", "--norc", "-s", "--", failure],
+        cwd=tmp_path,
+        input=(script + probe).encode(),
+        capture_output=True,
+        timeout=20,
+    )
+    assert run.returncode == expected_exit, run.stderr
+    assert run.stderr.splitlines().count(b"read") == expected_reads
 
 
 def test_protected_image_pull_uses_isolated_anonymous_docker_config():

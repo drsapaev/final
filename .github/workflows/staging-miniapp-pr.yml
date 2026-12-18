@@ -3491,10 +3491,32 @@ jobs:
               exit 1
             fi
             "$d/compose" up -d --no-deps --force-recreate --no-build --pull never gateway >/dev/null 2>&1
-            curl -fsS --retry 8 --retry-connrefused --max-time 5 -H "Host: $host" \
-              -o /dev/null "http://127.0.0.1:18086$patient?section=appointments"
-            test "$(curl -sS --max-time 5 -H "Host: $host" -H 'Content-Type: application/json' \
-              --data '{}' -o /dev/null -w '%{http_code}' "http://127.0.0.1:18086/api/v1/telegram/mini-app/auth/exchange")" = 403
+            # The published loopback port can reset a connection before nginx is ready.
+            # Repeat only the static GET, never the auth check or a Telegram operation.
+            booking_gateway_ready=false
+            for attempt in {1..15}; do
+              if status=$(curl -s --noproxy '*' --max-time 2 -H "Host: $host" \
+                -o "$d/booking-page" -w '%{http_code}' "http://127.0.0.1:18086$patient?section=appointments"); then
+                if [[ "$status" == 200 ]]; then
+                  cmp -s "$d/page" "$d/booking-page" || {
+                    echo '::error::Unexpected booking page after gateway restart.'
+                    exit 1
+                  }
+                  booking_gateway_ready=true
+                  break
+                fi
+                [[ "$status" =~ ^50[234]$ ]] || break
+              fi
+              sleep 1
+            done
+            if [[ "$booking_gateway_ready" != true ]]; then
+              echo '::error::The restarted booking gateway did not become ready before ingress.'
+              exit 1
+            fi
+            csrf_status=$(curl -sS --noproxy '*' --max-time 5 -H "Host: $host" -H 'Content-Type: application/json' \
+              --data '{}' -o "$d/booking-csrf.json" -w '%{http_code}' "http://127.0.0.1:18086/api/v1/telegram/mini-app/auth/exchange")
+            test "$csrf_status" = 403
+            python3 -c 'import json, sys; assert json.load(open(sys.argv[1]))["reason"] == "missing_cookie"' "$d/booking-csrf.json"
             printf 'Restricted booking API and synthetic patient lock verified before ingress.\n' >> "$GITHUB_STEP_SUMMARY"
           fi
           TUNNEL_TOKEN="$token" "$d/cloudflared" tunnel --no-autoupdate --protocol http2 \
