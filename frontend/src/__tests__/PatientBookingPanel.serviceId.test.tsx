@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ThemeProvider } from '@/contexts/ThemeContext';
+import i18n from '../i18n';
 
 const { apiGet, miniAppPost } = vi.hoisted(() => ({
   apiGet: vi.fn(),
@@ -68,6 +69,29 @@ describe('PatientBookingPanel Registrar-reviewed requests', () => {
 
   afterEach(() => {
     delete (window as unknown as { Telegram?: unknown }).Telegram;
+  });
+
+  it.each([
+    ['ru', 'ru'],
+    ['uz-Latn', 'uz-Latn'],
+    ['uz-Cyrl', 'uz-Latn'],
+    ['en', 'ru'],
+    ['kk', 'ru'],
+  ])('requests booking options for %s using %s without changing the UI language', async (language, locale) => {
+    const previousLanguage = i18n.language;
+    await i18n.changeLanguage(language);
+    const { unmount } = render(
+      <ThemeProvider>
+        <PatientBookingPanel />
+      </ThemeProvider>,
+    );
+    try {
+      await waitFor(() => expect(apiGet).toHaveBeenCalledWith(`/public-site/booking-options?locale=${locale}`));
+      expect(i18n.language).toBe(language);
+    } finally {
+      unmount();
+      await i18n.changeLanguage(previousLanguage);
+    }
   });
 
   it('submits a non-reserving request with the active Mini App identity and idempotency key', async () => {

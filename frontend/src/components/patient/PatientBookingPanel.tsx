@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Calendar, CheckCircle2, RotateCw } from 'lucide-react';
 import { api } from '../../api/client';
+import type { PublicBookingLocale } from '../../api/publicBooking';
 import { telegramMiniAppApi } from '../../api/telegramMiniAppSession';
 import { useTranslation } from '../../i18n/useTranslation';
 import type { HttpApiError } from '../../types/errors';
@@ -73,11 +74,8 @@ const STATUS_KEYS: Record<BookingStatus, string> = {
   withdrawn: 'publicBookingRequests.status.withdrawn',
 };
 
-function localeFor(language: string): string {
-  const normalized = String(language || '').trim().toLowerCase();
-  if (normalized.startsWith('uz')) return 'uz';
-  if (normalized === 'en') return 'en';
-  return 'ru';
+function bookingOptionsLocale(language: string): PublicBookingLocale {
+  return language.trim().toLowerCase().split('-')[0] === 'uz' ? 'uz-Latn' : 'ru';
 }
 
 function formatRequestedSlot(request: PatientBookingRequest, language: string): string {
@@ -156,7 +154,7 @@ function PatientBookingPanel({ authPayload: suppliedAuthPayload }: PatientBookin
   const idempotencyAttempt = useRef<{ fingerprint: string; key: string } | null>(null);
   const activeInitDataRef = useRef(initData);
   activeInitDataRef.current = initData;
-  const locale = localeFor(language || 'ru');
+  const locale = bookingOptionsLocale(language || 'ru');
 
   useEffect(() => {
     // Do not carry a pending submission or its idempotency key across patients.
