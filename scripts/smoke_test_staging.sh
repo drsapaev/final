@@ -131,8 +131,44 @@ dr_drill_check() {
         echo "    DATABASE_URL not set — skipping DR drill"
         return 2
     fi
+    if [ -z "${BACKUP_FILE:-}" ]; then
+        echo "    Explicit synthetic BACKUP_FILE missing — skipping DR drill"
+        return 2
+    fi
+    # dr_drill otherwise discovers the latest backup. Never let this probe
+    # select a file implicitly or inherit a different PostgreSQL target.
+    if ! python3 -I - <<'PY'
+import os
+import re
+from pathlib import Path
+from urllib.parse import unquote, urlsplit
+
+try:
+    raw = os.environ["BACKUP_FILE"]
+    archive = Path(raw)
+    url = urlsplit(os.environ["DATABASE_URL"])
+    db = os.environ["POSTGRES_DB"]
+    user = os.environ["POSTGRES_USER"]
+    valid = (
+        raw.strip() == raw and archive.is_absolute() and not archive.is_symlink()
+        and archive.is_file() and archive.stat().st_size > 0 and os.access(archive, os.R_OK)
+        and url.scheme in {"postgresql", "postgresql+psycopg"}
+        and url.hostname == "127.0.0.1" and url.port
+        and url.port == int(os.environ["STAGING_POSTGRES_HOST_PORT"])
+        and user and url.username == user and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", db)
+        and unquote(url.path) == "/" + db and not url.query and not url.fragment
+    )
+except (KeyError, OSError, ValueError):
+    valid = False
+raise SystemExit(0 if valid else 1)
+PY
+    then
+        echo "    Refusing unverified restore archive or database target"
+        return 1
+    fi
     (
         cd backend || exit 1
+        unset PGSERVICE PGSERVICEFILE PGPASSWORD
         export DRILL_DB_DROP_ON_START=0 DRILL_KEEP_DB=0 DRILL_DB_NAME="staging_dr_${BASHPID}_${RANDOM}"
         python -m app.scripts.dr_drill 2>&1 | tail -10 || exit 1
     )

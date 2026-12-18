@@ -19,10 +19,13 @@ def staging(tmp_path):
     (tmp_path / ".git/hooks/pre-commit").touch()
     (tmp_path / ".pre-commit-config.yaml").touch()
 
+    archive = tmp_path / "synthetic.dump"
+    archive.write_bytes(b"PGDMP-fixture")
     python = tmp_path / "bin/python"
     python.write_text(
         "#!/usr/bin/env bash\n"
         "case \"$*\" in\n"
+        '  *app.scripts.dr_drill*) touch "$DRILL_MARKER"; exit "${STUB_DR_RC:-0}" ;;\n'
         '  *capture_exception*) exit "${STUB_SENTRY_RC:-0}" ;;\n'
         '  *RequireAiFeature*) exit "${STUB_AI_RC:-0}" ;;\n'
         '  *test_pii_masker.py*) exit "${STUB_PII_TEST_RC:-0}" ;;\n'
@@ -36,7 +39,12 @@ def staging(tmp_path):
         env = {
             "PATH": f"{tmp_path / 'bin'}:{os.defpath}",
             "SENTRY_DSN": "stub",
-            "DATABASE_URL": "stub",
+            "DATABASE_URL": "postgresql://fixture@127.0.0.1:15432/fixture",
+            "STAGING_POSTGRES_HOST_PORT": "15432",
+            "POSTGRES_DB": "fixture",
+            "POSTGRES_USER": "fixture",
+            "BACKUP_FILE": str(archive),
+            "DRILL_MARKER": str(tmp_path / "drill-invoked"),
             "ARQ_TEST_REDIS_URL": "stub",
             **overrides,
         }
@@ -53,6 +61,40 @@ def staging(tmp_path):
 
 
 class SmokeVerdictTests(unittest.TestCase):
+    def test_restore_requires_an_explicit_local_target_and_archive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            run = staging(root)
+            marker = root / "drill-invoked"
+            empty = root / "empty.dump"
+            empty.touch()
+            link = root / "symlink"
+            link.symlink_to(root / "synthetic.dump")
+            cases = [
+                ({"BACKUP_FILE": ""}, 2, "SKIP"),
+                ({"BACKUP_FILE": " "}, 1, "FAIL"),
+                ({"BACKUP_FILE": "synthetic.dump"}, 1, "FAIL"),
+                ({"BACKUP_FILE": str(empty)}, 1, "FAIL"),
+                ({"BACKUP_FILE": str(link)}, 1, "FAIL"),
+                ({"BACKUP_FILE": str(root / "absent.dump")}, 1, "FAIL"),
+                ({"BACKUP_FILE": str(root / "synthetic.dump") + " "}, 1, "FAIL"),
+                ({"STAGING_POSTGRES_HOST_PORT": "5432"}, 1, "FAIL"),
+                ({"POSTGRES_DB": "other"}, 1, "FAIL"),
+                ({"POSTGRES_USER": "other"}, 1, "FAIL"),
+                ({"DATABASE_URL": "postgresql://fixture@example.invalid:15432/fixture"}, 1, "FAIL"),
+                ({"DATABASE_URL": "postgresql://fixture@127.0.0.1:15432/fixture?host=other"}, 1, "FAIL"),
+            ]
+            for env, status, verdict in cases:
+                with self.subTest(env=env):
+                    result = run("--strict", **env)
+                    self.assertEqual(result.returncode, status)
+                    self.assertIn('"id":"DR_RESTORE","scope":"smoke","result":"' + verdict + '"', result.stdout)
+                    self.assertFalse(marker.exists())
+            result = run("--strict", STUB_DR_RC="3")
+            self.assertTrue(marker.exists())
+            self.assertEqual(result.returncode, 1)
+            self.assertIn('"id":"DR_RESTORE","scope":"smoke","result":"FAIL"', result.stdout)
+
     def test_smoke_verdict(self):
         cases = [
             ((), {"SENTRY_DSN": ""}, 0),

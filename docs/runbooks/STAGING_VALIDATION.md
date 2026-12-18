@@ -155,6 +155,8 @@ In `frontend` run `npm ci`, `npm run lint:check`, `npm run build`, then `npm run
 
 Run `python3 scripts/check_staging_contract.py --json` from the root for the current coverage matrix and consistency check without live inputs. Run `bash scripts/smoke_test_staging.sh --strict` only after verifying the owned synthetic environment, explicit isolated database and Redis URLs, fresh synthetic archive, private scratch database and authorization for Sentry ingestion. The command can send a backend canary. Never point it at production. The isolated Compose baseline is independent and supplies no external proof.
 
+For `DR_RESTORE` export the verified loopback `DATABASE_URL`, `POSTGRES_DB`, `POSTGRES_USER` and `STAGING_POSTGRES_HOST_PORT` from [Check 2](staging/OPERATIONS.md#check-2--dr-drill-backup-restore). Set `BACKUP_FILE` to the absolute path of the same fresh synthetic dump while its private directory still exists. Confirm provenance independently. A missing path skips the probe. A relative path, symbolic link, empty or unreadable file, or mismatched target fails it. The smoke probe never selects the latest backup automatically.
+
 Each `SMOKE_JSON` line has an ID, scope and verdict. Code 0 means all runnable probes passed. Default mode allows disclosed skips. Strict mode returns 2 for skipped probes without failures, 1 for any failure and 64 for invalid arguments. A smoke pass never approves release. Record every missing dependency separately.
 
 ## Agent contract

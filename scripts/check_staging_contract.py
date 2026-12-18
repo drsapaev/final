@@ -77,6 +77,12 @@ def validate_sources():
                 headings = re.findall("^#+ (.+)$", file.read_text(encoding="utf-8"), re.M)
                 slugs = [re.sub(r"[^\w -]", "", h.lower()).replace(" ", "-") for h in headings]
                 require(anchor in slugs, "broken heading " + anchor)
+    for entry in (ROOT / "README.md", GUIDE.parent / "DEPLOYMENT_NEW_CLINIC.md"):
+        text = entry.read_text(encoding="utf-8")
+        for anchor in ("release-checklist", "automated-smoke-test-script"):
+            require("STAGING_VALIDATION.md#" + anchor in text, "missing staging link in " + entry.name)
+            require("## " + anchor.replace("-", " ") in guide.lower(), "missing heading " + anchor)
+        require("bash scripts/smoke_test_staging.sh --strict" in text, "non-strict smoke in " + entry.name)
     spec = (ROOT / "frontend/e2e/ai-safety-guardrails.spec.ts").read_text(encoding="utf-8")
     for item in ("QA_ADMIN_TOTP_SECRET", "ai_safety_meta", "requires_doctor_confirmation",
                  "ai_feature_unavailable", "feature_disabled", "decision_boundary"):

@@ -55,8 +55,6 @@ jobs:
             Write-Output 'Different scope. This probe supplies no launcher evidence for this PR.'
             exit 0
           }
-          # Draft preflight. Check the planned adjacent references before editing them.
-          $paths = @($paths + @('README.md', 'docs/runbooks/DEPLOYMENT_NEW_CLINIC.md') | Sort-Object -CaseSensitive -Unique)
           $task = 'Reconcile synthetic staging evidence, AI safety, release procedures and CI for scripts/smoke_test_staging.sh'
           $params = @($task, '--known-root-cause', 'scripts/smoke_test_staging.sh', '--handoff')
           foreach ($path in $paths) { $params += @('--scope', $path) }
