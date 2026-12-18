@@ -197,12 +197,31 @@ class MemoryTests(unittest.TestCase):
   self.capture("russian",knowledge=[russian])
   result=self.runmem("recall",extra=("--query","\u0440\u0435\u0433\u0438\u0441\u0442\u0440\u0430\u0442\u0443\u0440\u0430"))
   self.assertEqual(result["knowledge"][0]["id"],"ru")
+ def test_portable_lf_pin_accepts_git_crlf_checkout_only_when_clean(self):
+  def git(*args):
+   subprocess.run(["git","-C",str(self.root),*args],check=True,capture_output=True)
+  (self.root/".gitattributes").write_text("source.py text eol=crlf\n")
+  git("add",".gitattributes")
+  git("commit","-qm","force CRLF in the checkout")
+  source=self.root/"source.py"
+  source.unlink()
+  git("restore","source.py")
+  self.assertEqual(source.read_bytes(),b"x = 1\r\n")
+  pin=hashlib.sha256(b"x = 1\n").hexdigest()
+  self.curated(dict(KN,anchors=[{"path":"source.py","sha256":pin}]))
+  self.assertEqual(self.runmem("status")["curated_freshness"]["sources_match"],1)
+  self.assertEqual(len(self.runmem("export")["knowledge"]),1)
+  self.assertTrue(self.runmem("recall",extra=("--query","queue",))["knowledge"][0]["current_assertion"])
+  source.write_bytes(b"x = 2\r\n")
+  self.assertEqual(self.runmem("status")["curated_freshness"]["worktree_only"],1)
+  self.assertEqual(self.runmem("export")["knowledge"],[])
  def test_curated_memory_is_portable_ranked_and_source_checked(self):
   item=self.curated()
   result=self.runmem("recall",extra=("--query","API origin"))
   self.assertEqual(result["knowledge"][0]["id"],item["id"]); self.assertEqual(result["knowledge"][0]["origin"],"curated")
   self.assertTrue(result["knowledge"][0]["current_assertion"])
   self.assertEqual(self.runmem("status")["curated_count"],1)
+  self.assertEqual(self.runmem("status")["curated_freshness"],{"sources_match":1,"source_changed":0,"source_missing":0,"worktree_only":0})
   self.assertIn(item["id"],[record["id"] for record in self.runmem("export")["knowledge"]])
   linked=self.base/"curated-linked"; subprocess.run(["git","-C",str(self.root),"worktree","add","-qb","curated-branch",str(linked)],check=True)
   self.assertEqual(self.runmem("recall",cwd=linked,extra=("--query","API origin"))["knowledge"][0]["id"],item["id"])
@@ -218,7 +237,12 @@ class MemoryTests(unittest.TestCase):
   (linked/"source.py").write_text("committed source changed\n"); subprocess.run(["git","-C",str(linked),"add","source.py"],check=True); subprocess.run(["git","-C",str(linked),"commit","-qm","stale curated anchor"],check=True)
   changed=self.runmem("recall",cwd=linked,extra=("--query","API origin"))["knowledge"][0]
   self.assertEqual(changed["provenance_state"],"source_changed"); self.assertNotIn("summary",changed)
+  status=self.runmem("status",cwd=linked)
+  self.assertEqual(status["status"],"OK")
+  self.assertEqual(status["curated_freshness"]["source_changed"],1)
+  self.assertEqual(self.runmem("export",cwd=linked)["knowledge"],[])
   (linked/"source.py").unlink()
+  self.assertEqual(self.runmem("status",cwd=linked)["curated_freshness"]["source_missing"],1)
   missing=self.runmem("recall",cwd=linked,extra=("--query","API origin"))["knowledge"][0]
   self.assertEqual(missing["provenance_state"],"source_missing"); self.assertNotIn("summary",missing)
   (self.root/"docs"/"devbrain"/"memory"/"curated.json").write_text("{",encoding="utf-8")
@@ -229,6 +253,7 @@ class MemoryTests(unittest.TestCase):
   data=json.loads(path.read_text(encoding="utf-8")); data["knowledge"][0]["summary"]="Uncommitted curated note"
   path.write_text(json.dumps(data),encoding="utf-8")
   item=self.runmem("recall",extra=("--query","API origin"))["knowledge"][0]
+  self.assertEqual(self.runmem("status")["curated_freshness"]["worktree_only"],1)
   self.assertEqual(item["provenance_state"],"worktree_only"); self.assertEqual(item["scope"],"worktree"); self.assertFalse(item["current_assertion"])
  def test_exact_task_recall_uses_checkpoint_goal_and_keeps_task_local_knowledge(self):
   api_item=self.curated()

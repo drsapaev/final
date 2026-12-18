@@ -220,15 +220,24 @@ def checkpoint_data(x,old=None):
     if not isinstance(cp["validation_reported"],(bool,str,dict,list)): raise MemError("invalid checkpoint field")
     if len(compact(cp).encode("utf-8"))>2600: raise MemError("checkpoint exceeds size limit")
     return cp
-def source_state(root,a):
+def source_state(root,a,*,portable=False):
     try:
         p,rel=no_anchor(root,a["path"])
         if a.get("state")=="worktree_only": return "worktree_only"
         if a.get("worktree") and Path(a["worktree"]).resolve()!=root: return "worktree_only"
-        current=hashlib.sha256(p.read_bytes()).hexdigest()
         dirty=bool(git("status","--porcelain","--untracked-files=all","--ignored=matching","--",rel,cwd=root))
         if dirty: return "worktree_only"
-        return "sources_match" if current==a.get("sha256") else "source_changed"
+        raw = p.read_bytes()
+        if hashlib.sha256(raw).hexdigest() == a.get("sha256"):
+            return "sources_match"
+        # Only portable records may pin the LF Git blob behind a clean CRLF
+        # checkout. Keep local captures byte-exact and reject mixed endings.
+        if portable and b"\r\n" in raw:
+            eol = git("--literal-pathspecs", "ls-files", "--eol", "--", rel, cwd=root).split()
+            if eol[:2] == ["i/lf", "w/crlf"]:
+                if hashlib.sha256(raw.replace(b"\r\n", b"\n")).hexdigest() == a.get("sha256"):
+                    return "sources_match"
+        return "source_changed"
     except Exception: return "source_missing"
 
 def curated_records(root):
@@ -283,9 +292,25 @@ def curated_records(root):
 def ranking(item,terms):
     words=norm(" ".join([item.get("key",""),item.get("topic",""),item.get("summary","")," ".join(item.get("tags",[]))," ".join(a.get("path","") for a in item.get("anchors",[]))]))
     return len(words&terms)
+def provenance(states):
+    for state in ("source_changed", "source_missing", "worktree_only"):
+        if state in states:
+            return state
+    return "sources_match"
+
+
 def status(root,base):
     rows,err=records(base); curated,curated_err=curated_records(root); errors=err+curated_err
-    return {"status":"DEGRADED" if errors else "OK","event_count":len(rows),"corrupt_count":len(err),"curated_count":len(curated),"errors":errors[:20]}
+    counts = dict.fromkeys(("sources_match", "source_changed", "source_missing", "worktree_only"), 0)
+    for record in curated:
+        states = [source_state(root, anchor, portable=True) for anchor in record["anchors"]]
+        counts[provenance(states)] += 1
+    return {
+        "status": "DEGRADED" if errors else "OK",
+        "event_count": len(rows), "corrupt_count": len(err),
+        "curated_count": len(curated), "curated_freshness": counts, "errors": errors[:20],
+    }
+
 def main():
     if hasattr(sys.stdout,"reconfigure"): sys.stdout.reconfigure(encoding="utf-8")
     ap=argparse.ArgumentParser(); ap.add_argument("action",choices=["begin","recall","capture","status","export"]); ap.add_argument("--task-id"); ap.add_argument("--query",default=""); ap.add_argument("--topics",default=""); ap.add_argument("--input-file"); ap.add_argument("--json",action="store_true"); args=ap.parse_args()
@@ -379,12 +404,12 @@ def recall(root,base,q,include_active_tasks=True):
     for e,k,origin in sources:
         if task is not None and e and e.get("task_id")!=task and k.get("scope")!="repo": continue
         if not task and k.get("scope")=="task": continue
-        state=[source_state(root,a) for a in k.get("anchors",[])]
+        state=[source_state(root,a,portable=origin=="curated") for a in k.get("anchors",[])]
         if k.get("scope")=="worktree" and e and e.get("worktree"):
             try:
                 if Path(e["worktree"]).resolve()!=root: state.append("worktree_only")
             except OSError: state.append("worktree_only")
-        k=dict(k); k["provenance_state"]="source_changed" if "source_changed" in state else ("source_missing" if "source_missing" in state else ("worktree_only" if "worktree_only" in state else "sources_match"))
+        k=dict(k); k["provenance_state"]=provenance(state)
         k["origin"]=origin; k["_task_id"]=e.get("task_id") if e else None
         k["current_assertion"]=k["provenance_state"]=="sources_match" and k.get("scope")=="repo" and k.get("kind") in {"fact","lesson"} and bool(k.get("anchors"))
         if k["provenance_state"] in ("source_changed","source_missing"):
@@ -421,9 +446,10 @@ def recall(root,base,q,include_active_tasks=True):
     return result
 def export(root,base):
     rows,errs=records(base); curated,curated_err=curated_records(root); errs.extend(curated_err); chosen={}
-    source_items=[k for e in rows for k in e.get("knowledge",[])] + curated
-    for k in source_items:
-        states=[source_state(root,a) for a in k.get("anchors",[])]
+    source_items = [(k, False) for e in rows for k in e.get("knowledge", [])]
+    source_items.extend((k, True) for k in curated)
+    for k, is_curated in source_items:
+        states = [source_state(root, a, portable=is_curated) for a in k.get("anchors", [])]
         if k.get("scope")!="repo" or any(s in ("source_changed","source_missing","worktree_only") for s in states): continue
         portable={a:v for a,v in k.items() if a not in {"provenance_state","current_assertion"}}
         portable["anchors"]=[{a:v for a,v in anc.items() if a in ("path","sha256","state")} for anc in portable.get("anchors",[])]
