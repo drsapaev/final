@@ -105,6 +105,7 @@ def test_booking_acceptance_exposes_only_synthetic_booking_routes(tmp_path):
     ) in config
     assert '"POST:/api/v1/telegram/mini-app/booking-requests" api;' in config
     assert '"POST:/api/v1/telegram/mini-app/booking-requests/list" api;' in config
+    assert 'POST:/api/v1/telegram/mini-app/cabinet/summary' not in config
     assert 'map "$request_method:$uri" $booking_attempt' in config
     assert '"POST:/api/v1/telegram/mini-app/booking-requests" post_exact;' in config
     assert (
@@ -168,6 +169,57 @@ def test_booking_diagnostic_script_emits_only_allowlisted_reason_codes():
     assert "print(diagnostic)" in script
     assert 'diagnostic = "no_denial_audit"' in script
     assert "resource_id" not in script
+    assert '("create", "self", None, link.id) not in audit' in script
+    assert '("confirm", "staff", events[1].actor_user_id, None) not in audit' in script
+
+
+def test_booking_switches_from_sealed_bootstrap_before_opening_tunnel():
+    step = WORKFLOW.split("- name: Expose only the verified Mini App gateway", 1)[1]
+    step = step.split("\n      - name:", 1)[0]
+    before, after = step.split('"$d/cloudflared" tunnel', 1)
+    bootstrap = before.split("# Staff TOTP enrollment belongs to bootstrap.", 1)[1]
+    assert 'if [[ "$RUN_BOOKING_ACCEPTANCE" == true ]]' in bootstrap
+    assert 'if [[ "$RUN_BOOKING_ACCEPTANCE" != true ]]' in after
+    ordered = (
+        "login_synthetic_staff",
+        "stop gateway backend",
+        'archive "$REVIEWED_SHA"',
+        "run --rm -T --no-deps --pull never -e TELEGRAM_BOT_TOKEN=",
+        "python -B /review/scripts/provision_staging_booking_role.py",
+        'cat > "$d/booking.yml"',
+        "unset booking_password",
+        'TELEGRAM_BOT_TOKEN="$booking_backend_token"',
+        "unset booking_backend_token",
+        'python -c "$booking_preflight"',
+        "gateway >/dev/null",
+        "/auth/exchange",
+    )
+    cursor = 0
+    for marker in ordered:
+        cursor = bootstrap.index(marker, cursor) + len(marker)
+    overlay = textwrap.dedent(
+        bootstrap.split("<<YAML\n", 1)[1].split("\n          YAML", 1)[0]
+    )
+    assert (
+        "miniapp_booking:$booking_password@postgres:5432/miniapp_synthetic" in overlay
+    )
+    assert 'ADMIN_PASSWORD: ""' in overlay
+    assert 'RUN_ALEMBIC_ON_START: "0"' in overlay and 'ENSURE_ADMIN: "0"' in overlay
+    assert "TRUSTED_DB_RUNTIME_ROLE: miniapp_booking" in overlay
+    assert "TRUSTED_DB_SCHEMA_OWNER: pg_database_owner" in overlay
+    assert "TRUSTED_AUTH_TABLE_OWNER: miniapp_synthetic" in overlay
+    assert "TRUSTED_AUTH_USERS_OWNER: miniapp_synthetic" in overlay
+    assert "POSTGRES_PASSWORD" not in overlay and "TELEGRAM_BOT_TOKEN" not in overlay
+    probe = bootstrap.split("booking_preflight=$(cat <<'PY'\n", 1)[1].split(
+        "\n          PY", 1
+    )[0]
+    compile(textwrap.dedent(probe), "<booking-preflight>", "exec")
+    assert "lock_patient_subject(db, patient, for_booking=True)" in probe
+    assert "db.rollback()" in probe
+    assert (
+        "exit 1"
+        in bootstrap.split('python -c "$booking_preflight"', 1)[1].split("fi\n", 1)[0]
+    )
 
 
 def test_protected_image_pull_uses_isolated_anonymous_docker_config():

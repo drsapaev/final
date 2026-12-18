@@ -2070,6 +2070,8 @@ jobs:
           if sys.argv[2] == "true":
               exact_api = ("auth/exchange", "patient/manifest", "cabinet/summary", "onboarding/requests")
           elif sys.argv[6] == "true":
+              # Booking does not require the cabinet's queue or clinical data.
+              exact_api = tuple(path for path in exact_api if path != "cabinet/summary")
               exact_api += ("booking-requests", "booking-requests/list")
           routes = [
               '    "GET:/telegram/mini-app/patient" static;',
@@ -2911,9 +2913,12 @@ jobs:
           MENU_RECEIPT_DIGEST: ${{ steps.lab-menu-receipt.outputs.artifact-digest }}
           MENU_SNAPSHOT_SHA: ${{ steps.lab-menu-snapshot.outputs.sha }}
           TUNNEL_TOKEN: ${{ secrets.STAGING_MINIAPP_TUNNEL_TOKEN }}
+          BOOKING_BACKEND_TOKEN: ${{ inputs.native-booking && github.ref == 'refs/heads/codex/telegram-miniapp-booking-request-20261213' && inputs.source-sha == github.sha && secrets.STAGING_TELEGRAM_BOT_TOKEN || '' }}
           STAGING_TELEGRAM_CHAT_ID: ${{ (inputs.native-live || inputs.native-menu || inputs.native-lab-arq || inputs.native-registrar-arq || inputs.native-booking) && secrets.STAGING_TELEGRAM_CHAT_ID || '' }}
         run: |
           set -euo pipefail
+          booking_backend_token=$BOOKING_BACKEND_TOKEN
+          unset BOOKING_BACKEND_TOKEN
           umask 077
           d="$RUNNER_TEMP/miniapp-native-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           host=miniapp-staging.finalclinic.fyi
@@ -3297,6 +3302,201 @@ jobs:
           trap cleanup_connector EXIT
           trap 'exit 130' INT
           trap 'exit 143' TERM
+          login_synthetic_staff() {
+            admin_credentials=()
+            mapfile -t admin_credentials < <(
+              awk -F= '$1 == "ADMIN_USERNAME" || $1 == "ADMIN_PASSWORD" { print substr($0, index($0, "=") + 1) }' \
+                "$d/runtime.env"
+            )
+            if [[ "${#admin_credentials[@]}" != 2 ]]; then
+              echo '::error::The isolated synthetic Admin credentials are unavailable.'
+              exit 1
+            fi
+            staff_login_helper=$(cat <<'PY'
+          import http.client
+          import json
+          import sys
+
+          from app.services.two_factor_service import TwoFactorService
+
+          credentials = sys.stdin.read().splitlines()
+          if len(credentials) != 2 or not all(credentials):
+              raise SystemExit("Synthetic Admin authentication failed.")
+          username, password = credentials
+          csrf_token = None
+          csrf_cookie = None
+
+          def request(method, path, payload=None, token=None):
+              connection = http.client.HTTPConnection("127.0.0.1", 18000, timeout=10)
+              headers = {}
+              body = None
+              if csrf_token and csrf_cookie:
+                  headers["Cookie"] = csrf_cookie
+                  headers["X-CSRF-Token"] = csrf_token
+              if payload is not None:
+                  headers["Content-Type"] = "application/json"
+                  body = json.dumps(payload).encode()
+              if token:
+                  headers["Authorization"] = f"Bearer {token}"
+              connection.request(method, path, body=body, headers=headers)
+              response = connection.getresponse()
+              status = response.status
+              raw = response.read(1_000_000)
+              connection.close()
+              if status != 200:
+                  raise SystemExit("Synthetic Admin authentication failed.")
+              return json.loads(raw)
+
+          base = "/api/v1"
+          connection = http.client.HTTPConnection("127.0.0.1", 18000, timeout=10)
+          connection.request("GET", f"{base}/auth/csrf-token")
+          csrf_response = connection.getresponse()
+          csrf_status = csrf_response.status
+          csrf_headers = csrf_response.getheaders()
+          csrf_payload = json.loads(csrf_response.read(1_000_000))
+          connection.close()
+          csrf_header = next((value for name, value in csrf_headers if name.lower() == "set-cookie"), "")
+          csrf_cookie = csrf_header.split(";", 1)[0]
+          csrf_token = csrf_payload.get("csrf_token")
+          if (
+              csrf_status != 200
+              or not csrf_cookie.startswith("csrf_token=")
+              or csrf_cookie.split("=", 1)[1] != csrf_token
+          ):
+              raise SystemExit("Synthetic Admin CSRF bootstrap failed.")
+          first = request("POST", f"{base}/authentication/login", {
+              "username": username, "password": password,
+          })
+          enrollment = first.get("enrollment_token")
+          if first.get("requires_2fa_setup") is not True or not enrollment:
+              raise SystemExit("Mandatory synthetic Admin TOTP enrollment was not required.")
+
+          setup = request("POST", f"{base}/2fa/setup", {
+              "enrollment_token": enrollment,
+              "device_name": "Synthetic native acceptance",
+              "device_type": "desktop",
+          })
+          secret = setup.get("secret_key")
+          if not secret:
+              raise SystemExit("Synthetic Admin TOTP enrollment failed.")
+          totp = TwoFactorService()
+          code = totp.generate_totp_code(secret)
+          setup_result = request("POST", f"{base}/2fa/verify-setup", {
+              "enrollment_token": enrollment, "totp_code": code,
+          })
+          if setup_result.get("success") is not True:
+              raise SystemExit("Synthetic Admin TOTP enrollment failed.")
+
+          second = request("POST", f"{base}/authentication/login", {
+              "username": username, "password": password,
+          })
+          pending = second.get("pending_2fa_token")
+          if second.get("requires_2fa") is not True or not pending:
+              raise SystemExit("Synthetic Admin TOTP login was not required.")
+          verified = request("POST", f"{base}/2fa/verify", {
+              "pending_2fa_token": pending,
+              "totp_code": totp.generate_totp_code(secret),
+          })
+          access_token = verified.get("access_token")
+          if verified.get("success") is not True or not access_token:
+              raise SystemExit("Synthetic Admin TOTP login failed.")
+          profile = request("GET", f"{base}/auth/me", token=access_token)
+          if profile.get("role") != "Admin" or profile.get("is_active") is not True:
+              raise SystemExit("Synthetic Admin profile verification failed.")
+          print(access_token)
+          PY
+            )
+            if ! staff_access_token="$(
+              printf '%s\n%s\n' "${admin_credentials[0]}" "${admin_credentials[1]}" |
+                "$d/compose" exec -T backend python -c "$staff_login_helper" 2>/dev/null
+            )" || [[ ! "$staff_access_token" =~ ^[A-Za-z0-9._-]+$ ]]; then
+              echo '::error::Synthetic Admin login and mandatory TOTP verification failed.'
+              exit 1
+            fi
+            unset admin_credentials
+            printf 'Synthetic Admin password login, mandatory TOTP enrollment, and TOTP login: PASS. Credentials remain on the isolated runner.\n' >> "$GITHUB_STEP_SUMMARY"
+          }
+
+          # Staff TOTP enrollment belongs to bootstrap. The public-facing API
+          # never needs to edit credentials or connect as the database owner.
+          if [[ "$RUN_BOOKING_ACCEPTANCE" == true ]]; then
+            test -n "$booking_backend_token"
+            test "$(git -C "$d/source" rev-parse HEAD)" = "$REVIEWED_SHA"
+            login_synthetic_staff
+            "$d/compose" stop gateway backend >/dev/null 2>&1
+            mkdir -m 700 "$d/booking-setup"
+            git -C "$d/source" archive "$REVIEWED_SHA" -- \
+              scripts/provision_staging_booking_role.py \
+              scripts/provision_confirmation_subject_role.py \
+              scripts/provision_capability_namespace.py \
+              backend/alembic/versions/0116_patient_owner_confirmation.py \
+              backend/alembic/versions/0140_booking_patient_lock.py \
+              backend/alembic/versions/0141_confirmation_financial_trigger.py |
+              tar -x -C "$d/booking-setup"
+            booking_password=$(openssl rand -hex 32)
+            if ! printf '%s\n' "$booking_password" |
+              "$d/compose" run --rm -T --no-deps --pull never -e TELEGRAM_BOT_TOKEN= \
+                -v "$d/booking-setup:/review:ro" backend \
+                python -B /review/scripts/provision_staging_booking_role.py "$REVIEWED_SHA" >/dev/null 2>&1; then
+              echo '::error::Isolated booking role setup failed before ingress.'
+              exit 1
+            fi
+            cat > "$d/booking.yml" <<YAML
+          services:
+            backend:
+              environment:
+                DATABASE_URL: postgresql+psycopg://miniapp_booking:$booking_password@postgres:5432/miniapp_synthetic
+                RUN_ALEMBIC_ON_START: "0"
+                ENSURE_ADMIN: "0"
+                ADMIN_PASSWORD: ""
+                TRUSTED_DB_SCHEMA: public
+                TRUSTED_DB_SCHEMA_OWNER: pg_database_owner
+                TRUSTED_DB_RUNTIME_ROLE: miniapp_booking
+                TRUSTED_AUTH_TABLE_OWNER: miniapp_synthetic
+                TRUSTED_AUTH_USERS_OWNER: miniapp_synthetic
+          YAML
+            unset booking_password
+            if ! TELEGRAM_BOT_TOKEN="$booking_backend_token" "$d/compose" -f "$d/booking.yml" \
+              up -d --no-deps --force-recreate --no-build --pull never --wait --wait-timeout 150 backend >/dev/null 2>&1; then
+              echo '::error::Restricted booking backend failed before ingress.'
+              exit 1
+            fi
+            unset booking_backend_token
+            booking_preflight=$(cat <<'PY'
+          import os
+          import sys
+
+          from sqlalchemy import text
+
+          from app.db.session import SessionLocal
+          from app.services.patient_subject_lock import lock_patient_subject
+
+          with SessionLocal() as db:
+              if (os.environ.get("ENV") != "staging" or os.environ.get("APP_VERSION") != sys.argv[1]
+                      or not os.environ.get("TELEGRAM_BOT_TOKEN") or os.environ.get("ADMIN_PASSWORD")
+                      or db.get_bind().url.host != "postgres"
+                      or db.execute(text("SELECT current_database(), current_user, session_user")).one()
+                      != ("miniapp_synthetic", "miniapp_booking", "miniapp_booking")):
+                  raise SystemExit(1)
+              patient = db.execute(text(
+                  "SELECT id FROM patients WHERE address='SYNTHETIC-STAGING-BOOKING'"
+              )).scalar_one()
+              if not lock_patient_subject(db, patient, for_booking=True):
+                  raise SystemExit(1)
+              db.rollback()
+          PY
+            )
+            if ! "$d/compose" exec -T backend python -c "$booking_preflight" "$REVIEWED_SHA" >/dev/null 2>&1; then
+              echo '::error::Restricted booking lock preflight failed before ingress.'
+              exit 1
+            fi
+            "$d/compose" up -d --no-deps --force-recreate --no-build --pull never gateway >/dev/null 2>&1
+            curl -fsS --retry 8 --retry-connrefused --max-time 5 -H "Host: $host" \
+              -o /dev/null "http://127.0.0.1:18086$patient?section=appointments"
+            test "$(curl -sS --max-time 5 -H "Host: $host" -H 'Content-Type: application/json' \
+              --data '{}' -o /dev/null -w '%{http_code}' "http://127.0.0.1:18086/api/v1/telegram/mini-app/auth/exchange")" = 403
+            printf 'Restricted booking API and synthetic patient lock verified before ingress.\n' >> "$GITHUB_STEP_SUMMARY"
+          fi
           TUNNEL_TOKEN="$token" "$d/cloudflared" tunnel --no-autoupdate --protocol http2 \
             --metrics 127.0.0.1:20246 run >/dev/null 2>&1 &
           connector=$!
@@ -3436,118 +3636,9 @@ jobs:
             printf 'Native signed onboarding, canonical linkage and cabinet access: PASS on `%s`.\n' "$REVIEWED_SHA" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          admin_credentials=()
-          mapfile -t admin_credentials < <(
-            awk -F= '$1 == "ADMIN_USERNAME" || $1 == "ADMIN_PASSWORD" { print substr($0, index($0, "=") + 1) }' \
-              "$d/runtime.env"
-          )
-          if [[ "${#admin_credentials[@]}" != 2 ]]; then
-            echo '::error::The isolated synthetic Admin credentials are unavailable.'
-            exit 1
+          if [[ "$RUN_BOOKING_ACCEPTANCE" != true ]]; then
+            login_synthetic_staff
           fi
-          staff_login_helper=$(cat <<'PY'
-          import http.client
-          import json
-          import sys
-
-          from app.services.two_factor_service import TwoFactorService
-
-          credentials = sys.stdin.read().splitlines()
-          if len(credentials) != 2 or not all(credentials):
-              raise SystemExit("Synthetic Admin authentication failed.")
-          username, password = credentials
-          csrf_token = None
-          csrf_cookie = None
-
-          def request(method, path, payload=None, token=None):
-              connection = http.client.HTTPConnection("127.0.0.1", 18000, timeout=10)
-              headers = {}
-              body = None
-              if csrf_token and csrf_cookie:
-                  headers["Cookie"] = csrf_cookie
-                  headers["X-CSRF-Token"] = csrf_token
-              if payload is not None:
-                  headers["Content-Type"] = "application/json"
-                  body = json.dumps(payload).encode()
-              if token:
-                  headers["Authorization"] = f"Bearer {token}"
-              connection.request(method, path, body=body, headers=headers)
-              response = connection.getresponse()
-              status = response.status
-              raw = response.read(1_000_000)
-              connection.close()
-              if status != 200:
-                  raise SystemExit("Synthetic Admin authentication failed.")
-              return json.loads(raw)
-
-          base = "/api/v1"
-          connection = http.client.HTTPConnection("127.0.0.1", 18000, timeout=10)
-          connection.request("GET", f"{base}/auth/csrf-token")
-          csrf_response = connection.getresponse()
-          csrf_status = csrf_response.status
-          csrf_headers = csrf_response.getheaders()
-          csrf_payload = json.loads(csrf_response.read(1_000_000))
-          connection.close()
-          csrf_header = next((value for name, value in csrf_headers if name.lower() == "set-cookie"), "")
-          csrf_cookie = csrf_header.split(";", 1)[0]
-          csrf_token = csrf_payload.get("csrf_token")
-          if (
-              csrf_status != 200
-              or not csrf_cookie.startswith("csrf_token=")
-              or csrf_cookie.split("=", 1)[1] != csrf_token
-          ):
-              raise SystemExit("Synthetic Admin CSRF bootstrap failed.")
-          first = request("POST", f"{base}/authentication/login", {
-              "username": username, "password": password,
-          })
-          enrollment = first.get("enrollment_token")
-          if first.get("requires_2fa_setup") is not True or not enrollment:
-              raise SystemExit("Mandatory synthetic Admin TOTP enrollment was not required.")
-
-          setup = request("POST", f"{base}/2fa/setup", {
-              "enrollment_token": enrollment,
-              "device_name": "Synthetic native acceptance",
-              "device_type": "desktop",
-          })
-          secret = setup.get("secret_key")
-          if not secret:
-              raise SystemExit("Synthetic Admin TOTP enrollment failed.")
-          totp = TwoFactorService()
-          code = totp.generate_totp_code(secret)
-          setup_result = request("POST", f"{base}/2fa/verify-setup", {
-              "enrollment_token": enrollment, "totp_code": code,
-          })
-          if setup_result.get("success") is not True:
-              raise SystemExit("Synthetic Admin TOTP enrollment failed.")
-
-          second = request("POST", f"{base}/authentication/login", {
-              "username": username, "password": password,
-          })
-          pending = second.get("pending_2fa_token")
-          if second.get("requires_2fa") is not True or not pending:
-              raise SystemExit("Synthetic Admin TOTP login was not required.")
-          verified = request("POST", f"{base}/2fa/verify", {
-              "pending_2fa_token": pending,
-              "totp_code": totp.generate_totp_code(secret),
-          })
-          access_token = verified.get("access_token")
-          if verified.get("success") is not True or not access_token:
-              raise SystemExit("Synthetic Admin TOTP login failed.")
-          profile = request("GET", f"{base}/auth/me", token=access_token)
-          if profile.get("role") != "Admin" or profile.get("is_active") is not True:
-              raise SystemExit("Synthetic Admin profile verification failed.")
-          print(access_token)
-          PY
-          )
-          if ! staff_access_token="$(
-            printf '%s\n%s\n' "${admin_credentials[0]}" "${admin_credentials[1]}" |
-              "$d/compose" exec -T backend python -c "$staff_login_helper" 2>/dev/null
-          )" || [[ ! "$staff_access_token" =~ ^[A-Za-z0-9._-]+$ ]]; then
-            echo '::error::Synthetic Admin login and mandatory TOTP verification failed.'
-            exit 1
-          fi
-          unset admin_credentials
-          printf 'Synthetic Admin password login, mandatory TOTP enrollment, and TOTP login: PASS. Credentials remain on the isolated runner.\n' >> "$GITHUB_STEP_SUMMARY"
 
           if [[ "$RUN_LIVE_ACCEPTANCE" == true || "$RUN_BOOKING_ACCEPTANCE" == true ]]; then
             [[ "$STAGING_TELEGRAM_CHAT_ID" =~ ^[1-9][0-9]{0,15}$ ]] || {
@@ -3806,8 +3897,20 @@ jobs:
                       or appointment.doctor_id != int(fixture["doctor_id"])
                       or len(events) != 2
                       or [event.event_type for event in events] != ["submitted", "confirmed"]
+                      or events[0].actor_user_id is not None or events[1].actor_user_id is None
                   ):
                       raise SystemExit("staff confirmation or single appointment verification failed")
+                  audit = db.execute(select(
+                      PatientAccessAuditLog.action, PatientAccessAuditLog.actor_type,
+                      PatientAccessAuditLog.actor_staff_user_id, PatientAccessAuditLog.actor_telegram_user_id,
+                  ).where(
+                      PatientAccessAuditLog.subject_patient_id == patient.id,
+                      PatientAccessAuditLog.resource_type == "public_booking_request",
+                      PatientAccessAuditLog.outcome == "success",
+                  )).all()
+                  if (("create", "self", None, link.id) not in audit
+                          or ("confirm", "staff", events[1].actor_user_id, None) not in audit):
+                      raise SystemExit("missing patient or staff booking audit")
                   print("PASS")
           PY
             )
@@ -3975,7 +4078,7 @@ jobs:
               exit 1
             fi
             printf 'Staff confirmation verified through the Admin/Registrar API: status confirmed and exactly one Appointment created afterwards.\n' >> "$GITHUB_STEP_SUMMARY"
-            printf 'Telegram Mini App booking request and staff confirmation: PASS on `%s`; one synthetic request and one post-confirmation Appointment.\n' "$REVIEWED_SHA" >> "$GITHUB_STEP_SUMMARY"
+            printf 'Telegram Mini App booking and audit PASS on `%s`. One request, one confirmed appointment and both actors verified.\n' "$REVIEWED_SHA" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
 
