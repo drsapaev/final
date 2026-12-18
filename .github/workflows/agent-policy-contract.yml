@@ -5,6 +5,7 @@ on:
     paths:
       - 'AGENTS.md'
       - 'docs/runbooks/AGENT_POLICIES.md'
+      - 'docs/runbooks/CODEX_SUPERPOWERS_GUARD.md'
       - 'docs/runbooks/AGENT_CYCLIC_WORKFLOW.md'
       - '.github/pull_request_template.md'
       - 'scripts/agent_handoff.py'
@@ -46,6 +47,7 @@ jobs:
             'scripts/agent_handoff.py'
             'scripts/tests/test_agent_handoff.py'
             '.github/workflows/agent-policy-contract.yml'
+            'docs/runbooks/CODEX_SUPERPOWERS_GUARD.md'
           )
           $paths = @(git -C ../.. diff --no-renames --name-only "$env:BASE...HEAD")
           if ($LASTEXITCODE -ne 0 -or !$paths.Count) { throw 'Missing change list' }
@@ -53,6 +55,8 @@ jobs:
             Write-Output 'Different scope. This probe supplies no launcher evidence for this PR.'
             exit 0
           }
+          # Draft preflight. Check the planned adjacent references before editing them.
+          $paths = @($paths + @('docs/runbooks/CODEX_SUPERPOWERS_GUARD.md') | Sort-Object -CaseSensitive -Unique)
           $task = 'Reconcile agent policy, handoff and CI in docs/runbooks/AGENT_CYCLIC_WORKFLOW.md'
           $params = @($task, '--known-root-cause', 'docs/runbooks/AGENT_CYCLIC_WORKFLOW.md', '--handoff')
           foreach ($path in $paths) { $params += @('--scope', $path) }
