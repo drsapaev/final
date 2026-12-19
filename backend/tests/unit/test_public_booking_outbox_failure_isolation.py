@@ -10,7 +10,7 @@ must propagate so task-status monitoring sees the job as failed.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, time
 from uuid import uuid4
 
 import pytest
@@ -18,6 +18,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
 from app.models.public_booking_request import (
+    PublicBookingRequest,
     PublicBookingRequestNotificationOutbox,
 )
 from app.services.public_booking_request_notification_outbox import (
@@ -50,6 +51,7 @@ class _FlakyGetSession:
 
 def _engine():
     engine = create_engine("sqlite:///:memory:")
+    PublicBookingRequest.__table__.create(engine)
     PublicBookingRequestNotificationOutbox.__table__.create(engine)
     return engine
 
@@ -58,8 +60,22 @@ def _seed_due_rows(session: Session) -> list[int]:
     ids: list[int] = []
     now = datetime.now(UTC).replace(tzinfo=None)
     for version in (1, 2):
+        request_id = uuid4()
+        session.add(
+            PublicBookingRequest(
+                id=request_id,
+                patient_id=1,
+                service_id=1,
+                doctor_id=1,
+                appointment_date=date(2026, 12, 15),
+                appointment_time=time(8 + version, 0),
+                status="pending",
+                settings_version=1,
+                version=version,
+            )
+        )
         item = PublicBookingRequestNotificationOutbox(
-            request_id=uuid4(),
+            request_id=request_id,
             request_version=version,
             event_type="public_booking_request_submitted",
             attempt_count=0,
@@ -96,7 +112,13 @@ async def test_one_post_claim_read_failure_does_not_abort_the_batch(
         )
         result = await service.process_due_batch()
 
-    assert result == {"claimed": 2, "delivered": 1, "deferred": 1}
+    assert result == {
+        "claimed": 2,
+        "delivered": 1,
+        "deferred": 1,
+        "superseded": 0,
+        "dead_lettered": 0,
+    }
     assert len(delivered_request_ids) == 1
 
     with Session(engine) as verify:

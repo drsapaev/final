@@ -147,11 +147,15 @@ def test_verify_fails_closed_on_unknown_archive_content(tmp_path, monkeypatch):
     archive = tmp_path / "backup_manual_20260101_150000.db"
     archive.write_bytes(b"NOT-AN-ARCHIVE-HEADER-AT-ALL")
 
-    monkeypatch.setattr(backup_service_module, "_resolve_pg_tool", lambda name: f"synthetic_{name}")
+    monkeypatch.setattr(
+        backup_service_module, "_resolve_pg_tool", lambda name: f"synthetic_{name}"
+    )
     monkeypatch.setattr(
         backup_service_module.subprocess,
         "run",
-        lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, "", "pg_restore: not a PostgreSQL archive"),
+        lambda cmd, **kw: subprocess.CompletedProcess(
+            cmd, 1, "", "pg_restore: not a PostgreSQL archive"
+        ),
     )
 
     result = svc.verify_backup(archive.name)
@@ -189,13 +193,17 @@ def test_verify_fails_closed_when_pg_restore_list_fails(tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_restore_backup_pins_single_transaction(tmp_path, monkeypatch):
+@pytest.mark.parametrize("compressed", [False, True])
+def test_restore_backup_pins_single_transaction(tmp_path, monkeypatch, compressed):
     """BR-020: the Admin PostgreSQL restore must run
     ``pg_restore -c --if-exists --single-transaction`` so a failed restore
     does not leave partly committed DDL against the active database."""
     svc = _make_service(tmp_path)
     archive = tmp_path / "backup_manual_20260101_170000.db"
-    archive.write_bytes(b"PGDMP-SYNTHETIC")
+    payload = b"PGDMP-SYNTHETIC"
+    if compressed:
+        archive = archive.with_suffix(".db.gz")
+    archive.write_bytes(gzip.compress(payload) if compressed else payload)
 
     monkeypatch.setattr(
         backup_service_module,
@@ -211,7 +219,13 @@ def test_restore_backup_pins_single_transaction(tmp_path, monkeypatch):
 
     recorded: list[list[str]] = []
 
-    def fake_run(cmd, env=None, capture_output=True, text=True, check=False):
+    streams = []
+
+    def fake_run(cmd, *, stdin, **kwargs):
+        assert stdin.read() == payload
+        assert all(archive.name not in str(arg) for arg in cmd)
+        assert cmd[-1] == "--single-transaction"
+        streams.append(stdin)
         recorded.append([str(part) for part in cmd])
         return _ok(cmd)
 
@@ -220,6 +234,8 @@ def test_restore_backup_pins_single_transaction(tmp_path, monkeypatch):
     result = svc.restore_backup(archive.name)
 
     assert result["success"] is True, result
+    assert streams[0].closed
+    assert archive.is_file()
     pg_cmd = next(cmd for cmd in recorded if "pg_restore" in cmd[0])
     assert (
         "--single-transaction" in pg_cmd
@@ -227,6 +243,42 @@ def test_restore_backup_pins_single_transaction(tmp_path, monkeypatch):
     assert (
         "-c" in pg_cmd and "--if-exists" in pg_cmd
     ), f"clean-if-exists semantics lost: {pg_cmd}"
+
+
+def test_restore_rejects_linked_archive_before_safety_dump(tmp_path, monkeypatch):
+    svc = _make_service(tmp_path)
+    original = tmp_path / "synthetic.db"
+    original.write_bytes(b"PGDMP-SYNTHETIC")
+    linked = tmp_path / "linked.db"
+    linked.hardlink_to(original)
+    monkeypatch.setattr(svc, "create_backup", lambda *_: pytest.fail("unexpected dump"))
+    with pytest.raises(backup_service_module.BackupSecurityError):
+        svc.restore_backup(linked.name)
+
+
+def test_restore_detects_replacement_during_safety_dump(tmp_path, monkeypatch):
+    svc = _make_service(tmp_path)
+    archive = tmp_path / "synthetic.db"
+    archive.write_bytes(b"PGDMP-SYNTHETIC")
+
+    def replace(*_):
+        archive.rename(tmp_path / "old.db")
+        archive.write_bytes(b"PGDMP-REPLACEMENT")
+        return {"filename": "safety.db"}
+
+    monkeypatch.setattr(svc, "create_backup", replace)
+    monkeypatch.setattr(
+        backup_service_module,
+        "_get_database_url",
+        lambda: "postgresql://synthetic@localhost:5432/clinic",
+    )
+    monkeypatch.setattr(
+        backup_service_module.subprocess,
+        "run",
+        lambda *a, **kw: pytest.fail("unexpected restore"),
+    )
+    with pytest.raises(backup_service_module.BackupSecurityError):
+        svc.restore_backup(archive.name)
 
 
 def test_restore_backup_reports_failure_without_success_verdict(tmp_path, monkeypatch):

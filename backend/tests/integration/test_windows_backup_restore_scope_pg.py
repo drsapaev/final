@@ -7,6 +7,7 @@ file with pytest --noconftest -o addopts=. Only a new scratch cluster is used.
 from __future__ import annotations
 
 import os
+import runpy
 import secrets
 import socket
 import subprocess
@@ -123,6 +124,8 @@ def scratch_pg(tmp_path):
             password_override=secret,
         )
 
+    invoke.port = port
+    invoke.pg_restore = tools["pg_restore"]
     try:
         run(
             "pg_ctl",
@@ -351,6 +354,23 @@ def test_archive_restore_success_does_not_prove_complete_rls_rows(scratch_pg):
         f"--schema={_PRIVATE}",
     )
     login = (reader, password)
+    from sqlalchemy.engine import URL
+
+    runner = runpy.run_path(
+        str(Path(__file__).resolve().parents[3] / "ops/scripts/backup_local_to_r2.py")
+    )
+    snapshot = runner["_verified_snapshot"]
+    verify = runner["_verify_contents"]
+    url = URL.create(
+        "postgresql",
+        username=reader,
+        password=password,
+        host="127.0.0.1",
+        port=invoke.port,
+        database="synthetic_source",
+    )
+    with pytest.raises(runner["_CoverageError"]), snapshot(url, [_PUBLIC, _PRIVATE]):
+        pytest.fail("must not export a snapshot for a filtered reader")
     default = invoke(
         "pg_dump", "synthetic_source", *flags, as_reader=login, success=False
     )
@@ -396,3 +416,351 @@ def test_archive_restore_success_does_not_prove_complete_rls_rows(scratch_pg):
     )
     assert restore("synthetic_restore") == expected
     assert reader_rights() == b"f|f|f"
+
+    with snapshot(url, [_PUBLIC, _PRIVATE]) as (token, counts, sequences):
+        # Concurrent inserts belong to the next backup, not the exported view.
+        sql("synthetic_source", "INSERT INTO public.closed_rows VALUES (3, 'later')")
+        archive = invoke(
+            "pg_dump",
+            "synthetic_source",
+            *flags,
+            "--enable-row-security",
+            "--quote-all-identifiers",
+            f"--snapshot={token}",
+            as_reader=login,
+        ).stdout
+    toc = run("pg_restore", "--list", archive=archive).stdout
+    verify(archive, toc, counts, sequences, str(invoke.pg_restore))
+    invoke(
+        "pg_restore",
+        "synthetic_restore",
+        "--single-transaction",
+        "--clean",
+        "--if-exists",
+        "--no-owner",
+        "--no-privileges",
+        archive=archive,
+    )
+    assert inventory("synthetic_restore") == expected
+    sql(
+        "synthetic_source",
+        f"CREATE POLICY hidden ON {_PRIVATE}.scoped_rows AS RESTRICTIVE "
+        f"FOR SELECT TO {reader} USING (cohort = 1)",
+    )
+    with pytest.raises(runner["_CoverageError"]), snapshot(url, [_PUBLIC, _PRIVATE]):
+        pytest.fail("a restrictive policy must block the dump")
+
+
+def _reservation(invoke):
+    assert invoke.port != 5432
+    path = (
+        Path(__file__).resolve().parents[3]
+        / "scripts/provision_windows_postgres_roles.psql"
+    )
+    script = path.read_text(encoding="utf-8")
+    assert script.count("'clinic_prod_local'") == script.count("= 5432") == 1
+    return script.replace("'clinic_prod_local'", "'synthetic_source'").replace(
+        "= 5432", f"= {invoke.port}"
+    )
+
+
+def test_windows_role_reservation_is_atomic(scratch_pg):
+    sql, invoke, _ = scratch_pg
+    target = "synthetic_source"
+    reserve = _reservation(invoke)
+    inventory = """SELECT count(*) FROM pg_roles WHERE rolname IN
+        ('clinic_prod_runtime','clinic_prod_backup','clinic_prod_migrator')"""
+    assert sql("synthetic_negative", reserve, success=False).returncode
+    assert sql(target, inventory).stdout.strip() == b"0"
+    sql(target, "GRANT CREATE ON SCHEMA public TO PUBLIC")
+    assert sql(target, reserve, success=False).returncode
+    assert sql(target, inventory).stdout.strip() == b"0"
+    sql(target, "REVOKE CREATE ON SCHEMA public FROM PUBLIC")
+    sql(target, "CREATE ROLE clinic_prod_migrator NOLOGIN CREATEDB")
+    assert sql(target, reserve, success=False).returncode
+    assert sql(target, inventory).stdout.strip() == b"1"
+    assert (
+        sql(
+            target,
+            "SELECT rolcreatedb FROM pg_roles WHERE rolname='clinic_prod_migrator'",
+        ).stdout.strip()
+        == b"t"
+    )
+
+
+def test_isolated_windows_database_roles(scratch_pg, monkeypatch, tmp_path):
+    """Use real LOGIN sessions, never SET ROLE as a substitute for authentication."""
+    import shutil
+
+    from alembic.config import Config
+    from cryptography.fernet import Fernet
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.engine import URL
+    from sqlalchemy.exc import DBAPIError
+    from sqlalchemy.pool import NullPool
+
+    from alembic import command
+    from app.core.config import settings
+    from app.db import windows_roles as roles
+
+    sql, invoke, _ = scratch_pg
+    assert invoke.port != 5432
+    target = "synthetic_source"
+    monkeypatch.setattr(roles, "DATABASE", target)
+    secrets_by_role = {
+        role: secrets.token_hex(24)
+        for role in (roles.RUNTIME, roles.READER, roles.MIGRATOR)
+    }
+    reserve = _reservation(invoke)
+    sql(target, reserve)
+    assert sql(target, reserve, success=False).returncode
+    assert (
+        sql(
+            target,
+            """SELECT count(*) FROM pg_authid r WHERE rolname IN
+           ('clinic_prod_runtime','clinic_prod_backup','clinic_prod_migrator')
+           AND rolpassword IS NULL AND NOT (rolcanlogin OR rolinherit OR rolsuper
+           OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)
+           AND NOT EXISTS (SELECT FROM pg_auth_members m
+                           WHERE m.member=r.oid OR m.roleid=r.oid)""",
+        ).stdout.strip()
+        == b"3"
+    )
+    # Activation is strictly a fixture operation on the disposable cluster.
+    for role, secret in secrets_by_role.items():
+        sql(target, f"ALTER ROLE {role} LOGIN PASSWORD '{secret}'")
+    sql(
+        target,
+        """
+        CREATE ROLE synthetic_elevated NOLOGIN CREATEDB;
+        REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+        GRANT USAGE ON SCHEMA public TO clinic_prod_runtime, clinic_prod_backup;
+        GRANT USAGE, CREATE ON SCHEMA public TO clinic_prod_migrator;
+    """,
+    )
+
+    def login(role):
+        url = URL.create(
+            "postgresql+psycopg",
+            username=role,
+            password=secrets_by_role[role],
+            host="127.0.0.1",
+            port=invoke.port,
+            database=target,
+        )
+        engine = create_engine(
+            url, poolclass=NullPool, connect_args={"connect_timeout": 4}
+        )
+        roles.guard_engine(engine, role, owner="pg_database_owner")
+        return engine
+
+    runtime, reader, migrator = [
+        login(r) for r in (roles.RUNTIME, roles.READER, roles.MIGRATOR)
+    ]
+
+    # Reuse the real Alembic env bootstrap with one isolated migration. No
+    # repository revision or configured application DB can be selected here.
+    backend = Path(__file__).resolve().parents[2]
+    monkeypatch.setattr(roles, "PORT", invoke.port)
+    script = tmp_path / "synthetic_alembic"
+    (script / "versions").mkdir(parents=True)
+    shutil.copyfile(backend / "alembic/env.py", script / "env.py")
+    (script / "versions/probe.py").write_text(
+        "from alembic import op\nrevision='synthetic'\ndown_revision=None\n"
+        "def upgrade():\n"
+        "    op.execute('CREATE TABLE public.synthetic_probe (id int primary key, visible bool)')\n",
+        encoding="utf-8",
+    )
+    cfg = Config()
+    cfg.set_main_option("script_location", str(script))
+    monkeypatch.setattr(settings, "WINDOWS_POSTGRES_ROLE_SPLIT", True)
+    monkeypatch.setattr(settings, "AUTO_BACKUP_ENABLED", False)
+    monkeypatch.setattr(settings, "TRUSTED_DB_SCHEMA", "public")
+    monkeypatch.setattr(settings, "TRUSTED_DB_SCHEMA_OWNER", "pg_database_owner")
+    monkeypatch.setattr(settings, "TRUSTED_DB_RUNTIME_ROLE", roles.RUNTIME)
+    monkeypatch.setattr(settings, "TRUSTED_DB_OWNER_MEMBERS", ())
+    monkeypatch.setenv(
+        "DATABASE_URL", runtime.url.render_as_string(hide_password=False)
+    )
+    path = tmp_path / "migration.env"
+    monkeypatch.setattr(roles, "MIGRATION_FILE", path)
+    with pytest.raises(roles.RoleBoundaryError):
+        command.upgrade(cfg, "head")
+    path.write_text(
+        "MIGRATION_DATABASE_URL=" + migrator.url.render_as_string(hide_password=False),
+        encoding="utf-8",
+    )
+    command.upgrade(cfg, "head")
+    assert (
+        sql(
+            target,
+            "SELECT tableowner FROM pg_tables WHERE schemaname='public' "
+            "AND tablename='synthetic_probe'",
+        ).stdout.strip()
+        == roles.MIGRATOR.encode()
+    )
+    with migrator.begin() as conn:
+        conn.execute(
+            text("GRANT SELECT ON public.alembic_version TO clinic_prod_backup")
+        )
+        conn.execute(
+            text("INSERT INTO public.synthetic_probe VALUES (1,true),(2,false)")
+        )
+        conn.execute(
+            text("ALTER TABLE public.synthetic_probe ENABLE ROW LEVEL SECURITY")
+        )
+        conn.execute(
+            text("ALTER TABLE public.synthetic_probe FORCE ROW LEVEL SECURITY")
+        )
+        conn.execute(
+            text(
+                "GRANT SELECT ON public.synthetic_probe TO clinic_prod_runtime, clinic_prod_backup"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE POLICY runtime_read ON public.synthetic_probe FOR SELECT "
+                "TO clinic_prod_runtime USING (visible)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE POLICY archive_read ON public.synthetic_probe FOR SELECT "
+                "TO clinic_prod_backup USING (true)"
+            )
+        )
+
+    sql(target, "REVOKE CREATE ON SCHEMA public FROM clinic_prod_migrator")
+    for engine, count in [(runtime, 1), (reader, 2)]:
+        with engine.connect() as conn:
+            assert (
+                conn.scalar(text("SELECT count(*) FROM public.synthetic_probe"))
+                == count
+            )
+            assert conn.scalar(text("SELECT session_user=current_user"))
+        for denied in (
+            "CREATE TABLE public.denied(i int)",
+            "DELETE FROM public.synthetic_probe",
+            "SET ROLE clinic_prod_migrator",
+        ):
+            with pytest.raises(DBAPIError) as error, engine.begin() as conn:
+                conn.execute(text(denied))
+            assert error.value.orig.sqlstate == "42501"
+
+    for engine, grant, revoke in [
+        (
+            migrator,
+            "GRANT synthetic_elevated TO clinic_prod_migrator",
+            "REVOKE synthetic_elevated FROM clinic_prod_migrator",
+        ),
+        (
+            runtime,
+            "ALTER DATABASE synthetic_source OWNER TO clinic_prod_migrator",
+            "ALTER DATABASE synthetic_source OWNER TO CURRENT_USER",
+        ),
+        (
+            reader,
+            "GRANT clinic_prod_runtime TO clinic_prod_backup",
+            "REVOKE clinic_prod_runtime FROM clinic_prod_backup",
+        ),
+        (
+            runtime,
+            "GRANT CREATE ON SCHEMA public TO clinic_prod_runtime",
+            "REVOKE CREATE ON SCHEMA public FROM clinic_prod_runtime",
+        ),
+        (
+            reader,
+            "GRANT UPDATE (visible) ON public.synthetic_probe TO clinic_prod_backup",
+            "REVOKE UPDATE (visible) ON public.synthetic_probe FROM clinic_prod_backup",
+        ),
+        (
+            runtime,
+            "GRANT clinic_prod_migrator TO clinic_prod_runtime",
+            "REVOKE clinic_prod_migrator FROM clinic_prod_runtime",
+        ),
+    ]:
+        sql(target, grant)
+        with pytest.raises(roles.RoleBoundaryError), engine.connect():
+            pytest.fail("overprivileged login accepted")
+        sql(target, revoke)
+        with engine.connect() as conn:
+            assert conn.scalar(text("SELECT 1")) == 1
+
+    # Exercise the scheduled runner with the real dump, encryption, verification
+    # and restore path. The temporary profile is never uploaded.
+    runner = runpy.run_path(str(backend.parent / "ops/scripts/backup_local_to_r2.py"))
+    env = runner["main"].__globals__
+    monkeypatch.setitem(env, "_reader_contract", lambda: vars(roles))
+    monkeypatch.setitem(
+        env,
+        "PG_DUMP",
+        str(invoke.pg_restore.with_name("pg_dump" + invoke.pg_restore.suffix)),
+    )
+    monkeypatch.setitem(env, "PG_RESTORE", str(invoke.pg_restore))
+    profile = tmp_path / "backup.env"
+    cipher_key = Fernet.generate_key()
+    profile.write_text(
+        "BACKUP_DATABASE_URL="
+        + reader.url.render_as_string(hide_password=False)
+        + "\nENCRYPTION_KEY="
+        + cipher_key.decode(),
+        encoding="utf-8",
+    )
+    args = [
+        "--source",
+        "local",
+        "--schema",
+        "public",
+        "--dedicated-reader",
+        "--preserve-existing",
+        "--backup-dir",
+        str(tmp_path),
+        "--env-file",
+        str(profile),
+    ]
+    sql(
+        target, "GRANT UPDATE (visible) ON public.synthetic_probe TO clinic_prod_backup"
+    )
+    assert runner["main"](args) == 1
+    assert not list(tmp_path.glob("*.dump.enc"))
+    sql(
+        target,
+        "REVOKE UPDATE (visible) ON public.synthetic_probe FROM clinic_prod_backup",
+    )
+    sql(
+        target,
+        "CREATE POLICY synthetic_hidden ON public.synthetic_probe AS RESTRICTIVE "
+        "FOR SELECT TO clinic_prod_backup USING (visible)",
+    )
+    with reader.connect() as conn:
+        assert conn.scalar(text("SELECT count(*) FROM public.synthetic_probe")) == 1
+    assert runner["main"](args) == 1
+    assert not list(tmp_path.glob("*.dump.enc"))
+    sql(target, "DROP POLICY synthetic_hidden ON public.synthetic_probe")
+    sql(target, "DROP POLICY archive_read ON public.synthetic_probe")
+    assert runner["main"](args) == 1
+    assert not list(tmp_path.glob("*.dump.enc"))
+    sql(
+        target,
+        "CREATE POLICY archive_read ON public.synthetic_probe FOR SELECT "
+        "TO clinic_prod_backup USING (true)",
+    )
+    assert runner["main"](args) == 0
+    (archive,) = list(tmp_path.glob("*.dump.enc"))
+    raw = Fernet(cipher_key).decrypt(archive.read_bytes())
+    invoke(
+        "pg_restore",
+        "synthetic_restore",
+        "--no-owner",
+        "--no-privileges",
+        "--clean",
+        "--if-exists",
+        "--single-transaction",
+        archive=raw,
+    )
+    assert (
+        sql(
+            "synthetic_restore", "SELECT count(*) FROM public.synthetic_probe"
+        ).stdout.strip()
+        == b"2"
+    )

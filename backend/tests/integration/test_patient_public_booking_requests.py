@@ -27,6 +27,7 @@ from app.models.public_booking_request import (
     PublicBookingRequestNotificationOutbox,
 )
 from app.models.service import Service
+from app.models.telegram_config import TelegramUser
 from app.models.user import User
 from app.repositories.public_booking_request_repository import (
     PublicBookingRequestRepository,
@@ -35,6 +36,7 @@ from app.schemas.public_booking_request import (
     PublicBookingRequestCreate,
     PublicBookingRequestResubmit,
 )
+from app.services import telegram_mini_app_jwt
 from app.services.public_booking_availability import PUBLIC_BOOKING_TIMEZONE
 from app.services.public_booking_request_notification_outbox import (
     OutboxClaim,
@@ -45,6 +47,11 @@ from app.services.public_booking_request_service import (
     PublicBookingRequestService,
 )
 from app.services.registrar_notification_service import RegistrarNotificationService
+from app.services.telegram_mini_app_init_data import TelegramMiniAppSessionScope
+from app.synthetic_seed import (
+    STAGING_BOOKING_MARKER,
+    seed_staging_booking_fixture,
+)
 from tests.conftest import mint_access_token
 
 pytestmark = pytest.mark.usefixtures("patient_ownership_epochs")
@@ -52,6 +59,7 @@ pytestmark = pytest.mark.usefixtures("patient_ownership_epochs")
 PATIENT_REQUESTS = "/api/v1/patients/booking-requests"
 PATIENT_CONFIRMED_APPOINTMENTS = "/api/v1/patients/public-booking/appointments"
 STAFF_REQUESTS = "/api/v1/admin/public-booking-requests"
+MINI_APP_REQUESTS = "/api/v1/telegram/mini-app/booking-requests"
 
 
 @pytest.fixture
@@ -224,6 +232,61 @@ def _confirm_request(
     )
 
 
+def test_staging_booking_fixture_is_linked_and_does_not_reserve_an_appointment(
+    client: TestClient,
+    db_session: Session,
+):
+    chat_id = 1_000_000_000_000 + int(uuid4().hex[:10], 16)
+    fixture = seed_staging_booking_fixture(db_session, chat_id)
+
+    patient = db_session.query(Patient).filter_by(id=fixture["patient_id"]).one()
+    telegram_user = (
+        db_session.query(TelegramUser).filter_by(id=fixture["telegram_user_id"]).one()
+    )
+    assert patient.last_name.startswith("SYNTHETIC-")
+    assert patient.address == STAGING_BOOKING_MARKER
+    assert telegram_user.chat_id == chat_id
+    assert telegram_user.patient_id == patient.id
+    assert telegram_user.patient_link_epoch > 0
+    assert telegram_user.active is True
+    assert telegram_user.blocked is False
+    assert fixture["appointment_time"] == "09:00"
+    assert (
+        db_session.query(Appointment)
+        .filter(Appointment.patient_id == patient.id)
+        .count()
+        == 0
+    )
+
+    options = client.get("/api/v1/public-site/booking-options", params={"locale": "ru"})
+    assert options.status_code == 200, options.text
+    assert options.json()["available"] is True
+    assert options.json()["mode"] == "registrar_request"
+    assert options.json()["services"] == [
+        {"slug": fixture["service_slug"], "name": "SYNTHETIC staging consultation"}
+    ]
+    assert options.json()["doctors"] == [
+        {"slug": fixture["doctor_slug"], "name": "SYNTHETIC booking doctor"}
+    ]
+    assert options.json()["compatible_pairs"] == [
+        {
+            "service_slug": fixture["service_slug"],
+            "doctor_slug": fixture["doctor_slug"],
+        }
+    ]
+
+    availability = client.get(
+        "/api/v1/public-site/availability",
+        params={
+            "service_slug": fixture["service_slug"],
+            "doctor_slug": fixture["doctor_slug"],
+            "date": fixture["appointment_date"],
+        },
+    )
+    assert availability.status_code == 200, availability.text
+    assert "09:00:00" in availability.json()["slots"]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("operation", ["create", "resubmit"])
 async def test_booking_request_database_work_does_not_block_event_loop(
@@ -367,7 +430,13 @@ async def test_patient_submission_is_idempotent_and_never_creates_appointment(
     delivery_result = await PublicBookingRequestNotificationOutboxService(
         db_session
     ).process_due_batch()
-    assert delivery_result == {"claimed": 1, "delivered": 1, "deferred": 0}
+    assert delivery_result == {
+        "claimed": 1,
+        "delivered": 1,
+        "deferred": 0,
+        "superseded": 0,
+        "dead_lettered": 0,
+    }
     db_session.refresh(outbox_item)
     assert outbox_item.attempt_count == 1
     assert outbox_item.completed_at is not None
@@ -445,6 +514,141 @@ async def test_patient_submission_is_idempotent_and_never_creates_appointment(
     patient_list = client.get(PATIENT_REQUESTS, headers=case["patient_headers"])
     assert patient_list.status_code == 200
     assert [item["id"] for item in patient_list.json()["items"]] == [first.json()["id"]]
+
+
+@pytest.mark.integration
+def test_telegram_mini_app_booking_request_is_patient_scoped_and_registrar_reviewed(
+    client: TestClient,
+    db_session: Session,
+    public_booking_case,
+    registrar_user,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    case = public_booking_case
+    auth = SimpleNamespace(
+        scope=TelegramMiniAppSessionScope(
+            scope_type="patient",
+            patient_id=case["patient"].id,
+            telegram_user_id=7001,
+            telegram_chat_id=7001,
+        )
+    )
+    monkeypatch.setattr(
+        telegram_mini_app_jwt,
+        "authenticate_patient_session",
+        lambda _db, _token: auth,
+    )
+    headers = {"Authorization": "Bearer synthetic-patient-session"}
+    initial_appointments = db_session.query(Appointment).count()
+    idempotency_key = uuid4().hex
+    body = _create_body(case)
+
+    created = client.post(
+        MINI_APP_REQUESTS,
+        headers={**headers, "Idempotency-Key": idempotency_key},
+        json=body,
+    )
+    replay = client.post(
+        MINI_APP_REQUESTS,
+        headers={**headers, "Idempotency-Key": idempotency_key},
+        json=body,
+    )
+
+    assert created.status_code == replay.status_code == 201
+    assert created.headers["cache-control"] == "no-store"
+    assert created.json()["status"] == "pending"
+    assert replay.json() == created.json()
+    assert not {"id", "patient_id", "appointment_id"}.intersection(created.json())
+    assert db_session.query(PublicBookingRequest).count() == 1
+    assert db_session.query(PublicBookingRequestEvent).count() == 1
+    request_row = db_session.query(PublicBookingRequest).one()
+    event = db_session.query(PublicBookingRequestEvent).one()
+    assert event.actor_user_id is None
+    assert db_session.query(PublicBookingRequestNotificationOutbox).count() == 1
+    assert db_session.query(Appointment).count() == initial_appointments
+
+    patient_list = client.post(f"{MINI_APP_REQUESTS}/list", headers=headers, json={})
+    assert patient_list.status_code == 200, patient_list.text
+    assert len(patient_list.json()["items"]) == 1
+    item = patient_list.json()["items"][0]
+    assert item["status"] == "pending"
+    assert item["service_name_ru"] == case["service"].name
+    assert item["doctor_display_name"] == "Синтетический врач"
+    assert not {"id", "patient_id", "appointment_id"}.intersection(item)
+
+    registrar_token = mint_access_token(registrar_user)
+    staff_list = client.get(
+        STAFF_REQUESTS,
+        headers={"Authorization": f"Bearer {registrar_token}"},
+    )
+    assert staff_list.status_code == 200, staff_list.text
+    assert any(
+        entry["service_slug"] == case["service"].slug
+        for entry in staff_list.json()["items"]
+    )
+
+    confirmed = _confirm_request(client, str(request_row.id), registrar_token)
+    assert confirmed.status_code == 200, confirmed.text
+    assert confirmed.json()["status"] == "confirmed"
+    assert db_session.query(Appointment).count() == initial_appointments + 1
+
+    refreshed_list = client.post(f"{MINI_APP_REQUESTS}/list", headers=headers, json={})
+    assert refreshed_list.status_code == 200
+    assert refreshed_list.json()["items"][0]["status"] == "confirmed"
+    assert "appointment_id" not in refreshed_list.json()["items"][0]
+
+    monkeypatch.setattr(
+        telegram_mini_app_jwt,
+        "authenticate_patient_session",
+        lambda _db, _token: SimpleNamespace(
+            scope=TelegramMiniAppSessionScope(
+                scope_type="patient",
+                patient_id=case["patient"].id + 1_000_000,
+                telegram_user_id=7002,
+                telegram_chat_id=7002,
+            )
+        ),
+    )
+    other_patient_list = client.post(
+        f"{MINI_APP_REQUESTS}/list", headers=headers, json={}
+    )
+    assert other_patient_list.status_code == 200
+    assert other_patient_list.json() == {"items": []}
+
+
+@pytest.mark.integration
+def test_telegram_booking_request_requires_active_patient_bearer_and_disables_legacy_write(
+    client: TestClient,
+    db_session: Session,
+    public_booking_case,
+):
+    case = public_booking_case
+    initial_appointments = db_session.query(Appointment).count()
+    missing_auth = client.post(
+        MINI_APP_REQUESTS,
+        headers={"Idempotency-Key": uuid4().hex},
+        json=_create_body(case),
+    )
+    assert missing_auth.status_code == 401
+
+    forged_init_data = client.post(
+        MINI_APP_REQUESTS,
+        headers={
+            "Idempotency-Key": uuid4().hex,
+            "Authorization": "Bearer synthetic-patient-session",
+        },
+        json={**_create_body(case), "initData": "untrusted"},
+    )
+    assert forged_init_data.status_code == 422
+
+    legacy = client.post(
+        "/api/v1/telegram/mini-app/appointments",
+        json={"initData": "untrusted", **_create_body(case)},
+    )
+    assert legacy.status_code == 410
+    assert legacy.json()["detail"]["reason"] == "registrar_review_required"
+    assert db_session.query(PublicBookingRequest).count() == 0
+    assert db_session.query(Appointment).count() == initial_appointments
 
 
 @pytest.mark.integration
@@ -919,7 +1123,13 @@ async def test_booking_notification_outbox_retries_without_duplicate_delivery(
     first_result = await PublicBookingRequestNotificationOutboxService(
         db_session
     ).process_due_batch()
-    assert first_result == {"claimed": 1, "delivered": 0, "deferred": 1}
+    assert first_result == {
+        "claimed": 1,
+        "delivered": 0,
+        "deferred": 1,
+        "superseded": 0,
+        "dead_lettered": 0,
+    }
     db_session.refresh(outbox_item)
     assert outbox_item.attempt_count == 1
     assert outbox_item.last_error_code == "delivery_not_recorded"
@@ -937,7 +1147,13 @@ async def test_booking_notification_outbox_retries_without_duplicate_delivery(
         db_session
     ).process_due_batch()
 
-    assert retry_result == {"claimed": 1, "delivered": 1, "deferred": 0}
+    assert retry_result == {
+        "claimed": 1,
+        "delivered": 1,
+        "deferred": 0,
+        "superseded": 0,
+        "dead_lettered": 0,
+    }
     db_session.refresh(outbox_item)
     assert outbox_item.attempt_count == 2
     assert outbox_item.completed_at is not None
@@ -947,7 +1163,13 @@ async def test_booking_notification_outbox_retries_without_duplicate_delivery(
     repeated_result = await PublicBookingRequestNotificationOutboxService(
         db_session
     ).process_due_batch()
-    assert repeated_result == {"claimed": 0, "delivered": 0, "deferred": 0}
+    assert repeated_result == {
+        "claimed": 0,
+        "delivered": 0,
+        "deferred": 0,
+        "superseded": 0,
+        "dead_lettered": 0,
+    }
     notification = (
         db_session.query(NotificationEvent)
         .filter(
@@ -979,12 +1201,12 @@ async def test_booking_notification_outbox_recovers_after_inbox_commit_before_ac
     )
     acknowledgements = 0
 
-    def fail_first_ack(self, claim: OutboxClaim):
+    def fail_first_ack(self, claim: OutboxClaim, *, error_code=None):
         nonlocal acknowledgements
         acknowledgements += 1
         if acknowledgements == 1:
             raise RuntimeError("synthetic acknowledgement outage")
-        return original_mark_completed(self, claim)
+        return original_mark_completed(self, claim, error_code=error_code)
 
     monkeypatch.setattr(
         PublicBookingRequestNotificationOutboxService,
@@ -1014,7 +1236,13 @@ async def test_booking_notification_outbox_recovers_after_inbox_commit_before_ac
     first_result = await PublicBookingRequestNotificationOutboxService(
         db_session
     ).process_due_batch()
-    assert first_result == {"claimed": 1, "delivered": 0, "deferred": 1}
+    assert first_result == {
+        "claimed": 1,
+        "delivered": 0,
+        "deferred": 1,
+        "superseded": 0,
+        "dead_lettered": 0,
+    }
     db_session.refresh(outbox_item)
     assert outbox_item.attempt_count == 1
     assert outbox_item.completed_at is None
@@ -1046,7 +1274,13 @@ async def test_booking_notification_outbox_recovers_after_inbox_commit_before_ac
         db_session
     ).process_due_batch()
 
-    assert retry_result == {"claimed": 1, "delivered": 1, "deferred": 0}
+    assert retry_result == {
+        "claimed": 1,
+        "delivered": 1,
+        "deferred": 0,
+        "superseded": 0,
+        "dead_lettered": 0,
+    }
     db_session.refresh(outbox_item)
     assert outbox_item.attempt_count == 2
     assert outbox_item.completed_at is not None
@@ -1119,7 +1353,7 @@ async def test_stale_worker_cannot_clear_reclaimed_outbox_lease(
     assert fresh_claim.attempt_count == stale_claim.attempt_count + 1
 
     # A stale deferral must not release the second worker's live lease.
-    assert first_worker._defer(stale_claim, error_code="stale_worker") is False
+    assert first_worker._defer(stale_claim, error_code="stale_worker") is None
     db_session.refresh(outbox_item)
     assert outbox_item.completed_at is None
     assert outbox_item.lease_expires_at is not None
@@ -1295,15 +1529,22 @@ async def test_staff_can_ask_for_new_time_and_patient_resubmits_same_request(
     notification_result = await PublicBookingRequestNotificationOutboxService(
         db_session
     ).process_due_batch()
-    assert notification_result == {"claimed": 3, "delivered": 3, "deferred": 0}
+    assert notification_result == {
+        "claimed": 3,
+        "delivered": 2,
+        "deferred": 0,
+        "superseded": 1,
+        "dead_lettered": 0,
+    }
     request_notifications = (
         db_session.query(NotificationEvent)
         .filter(NotificationEvent.entity_id == request_id)
         .order_by(NotificationEvent.id)
         .all()
     )
+    # NOTIFYPBROUTSTALE-BE-001: the version-1 submitted event was superseded
+    # by the resubmit; only the current version-3 event reaches the inbox.
     assert [event.event_type for event in request_notifications] == [
-        "public_booking_request_submitted",
         "public_booking_request_resubmitted",
     ]
     assert all(
@@ -1324,7 +1565,7 @@ async def test_staff_can_ask_for_new_time_and_patient_resubmits_same_request(
     assert {delivery.recipient_id for delivery in request_notification_deliveries} == {
         registrar_user.id
     }
-    assert len(request_notification_deliveries) == 2
+    assert len(request_notification_deliveries) == 1
     request_outbox = (
         db_session.query(PublicBookingRequestNotificationOutbox)
         .filter(PublicBookingRequestNotificationOutbox.request_id == UUID(request_id))
@@ -1337,6 +1578,7 @@ async def test_staff_can_ask_for_new_time_and_patient_resubmits_same_request(
     ]
     assert [item.request_version for item in request_outbox] == [1, 3]
     assert all(item.completed_at is not None for item in request_outbox)
+    assert [item.last_error_code for item in request_outbox] == ["superseded", None]
 
     rejected = client.post(
         f"{STAFF_REQUESTS}/{request_id}/reject",
@@ -1752,3 +1994,65 @@ def test_patient_request_names_survive_unpublication_and_handle_unlinked_doctor(
         item for item in listed.json()["items"] if item["id"] == created.json()["id"]
     )
     assert item["doctor_display_name"] is None
+
+
+def _seed_dead_letter(
+    db_session: Session, case
+) -> PublicBookingRequestNotificationOutbox:
+    request = PublicBookingRequest(
+        patient_id=case["patient"].id,
+        service_id=case["service"].id,
+        doctor_id=case["doctor_id"],
+        appointment_date=case["date"],
+        appointment_time=time(9, 0),
+        status="withdrawn",
+        settings_version=1,
+        version=2,
+    )
+    db_session.add(request)
+    db_session.flush()
+    item = PublicBookingRequestNotificationOutbox(
+        request_id=request.id,
+        request_version=1,
+        event_type="public_booking_request_submitted",
+        attempt_count=20,
+        next_attempt_at=datetime.now(UTC) - timedelta(seconds=1),
+        dead_lettered_at=datetime.now(UTC),
+        last_error_code="RuntimeError",
+    )
+    db_session.add(item)
+    db_session.commit()
+    return item
+
+
+def test_admin_lists_and_replays_dead_lettered_notifications(
+    client: TestClient,
+    db_session: Session,
+    public_booking_case,
+    admin_auth_headers,
+    registrar_user,
+):
+    item = _seed_dead_letter(db_session, public_booking_case)
+    dead_letters = f"{STAFF_REQUESTS}/notification-outbox/dead-letters"
+
+    registrar_headers = {"Authorization": f"Bearer {mint_access_token(registrar_user)}"}
+    denied = client.get(dead_letters, headers=registrar_headers)
+    assert denied.status_code == 403
+
+    listing = client.get(dead_letters, headers=admin_auth_headers)
+    assert listing.status_code == 200
+    items = listing.json()["items"]
+    assert [entry["id"] for entry in items] == [item.id]
+    assert items[0]["last_error_code"] is not None
+
+    replayed = client.post(
+        f"{dead_letters}/{item.id}/replay", headers=admin_auth_headers
+    )
+    assert replayed.status_code == 200
+    assert replayed.json()["attempt_count"] == 0
+    assert replayed.json()["dead_lettered_at"] is None
+
+    repeated = client.post(
+        f"{dead_letters}/{item.id}/replay", headers=admin_auth_headers
+    )
+    assert repeated.status_code == 404

@@ -9,8 +9,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_db, require_active_roles
+from app.models.public_booking_request import PublicBookingRequestNotificationOutbox
 from app.models.user import User
 from app.schemas.public_booking_request import (
+    PublicBookingOutboxDeadLetterListOut,
+    PublicBookingOutboxDeadLetterOut,
     PublicBookingRequestAction,
     PublicBookingRequestErrorOut,
     PublicBookingRequestPatientOut,
@@ -20,6 +23,9 @@ from app.schemas.public_booking_request import (
 from app.services.patient_access_audit import (
     log_patient_access,
     log_patient_access_many,
+)
+from app.services.public_booking_request_notification_outbox import (
+    PublicBookingRequestNotificationOutboxService,
 )
 from app.services.public_booking_request_service import (
     PublicBookingRequestError,
@@ -219,3 +225,75 @@ def reject_public_booking_request(
         action="reject",
     )
     return result
+
+
+@router.get(
+    "/notification-outbox/dead-letters",
+    response_model=PublicBookingOutboxDeadLetterListOut,
+    responses={
+        401: {"description": "Authentication required."},
+        403: {"description": "Admin role required."},
+    },
+    operation_id="admin_list_public_booking_notification_dead_letters",
+    summary="List dead-lettered public-booking notifications for Admin replay",
+)
+def list_notification_outbox_dead_letters(
+    response: Response,
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_active_roles("Admin")),
+) -> PublicBookingOutboxDeadLetterListOut:
+    response.headers["Cache-Control"] = "no-store"
+    rows = PublicBookingRequestNotificationOutboxService(db).list_dead_letters(
+        limit=limit, offset=offset
+    )
+    return PublicBookingOutboxDeadLetterListOut(
+        items=[
+            PublicBookingOutboxDeadLetterOut(
+                id=row.id,
+                request_id=row.request_id,
+                request_version=row.request_version,
+                event_type=row.event_type,
+                attempt_count=row.attempt_count,
+                last_error_code=row.last_error_code,
+                dead_lettered_at=row.dead_lettered_at,
+            )
+            for row in rows
+        ]
+    )
+
+
+@router.post(
+    "/notification-outbox/dead-letters/{outbox_id}/replay",
+    response_model=PublicBookingOutboxDeadLetterOut,
+    responses={
+        401: {"description": "Authentication required."},
+        403: {"description": "Admin role required."},
+        404: {"description": "No dead-lettered notification with this id."},
+    },
+    operation_id="admin_replay_public_booking_notification_dead_letter",
+    summary="Reset a dead-lettered public-booking notification for the next sweep",
+)
+def replay_notification_outbox_dead_letter(
+    outbox_id: int,
+    response: Response,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_active_roles("Admin")),
+) -> PublicBookingOutboxDeadLetterOut:
+    response.headers["Cache-Control"] = "no-store"
+    service = PublicBookingRequestNotificationOutboxService(db)
+    if not service.replay_dead_letter(outbox_id):
+        raise HTTPException(status_code=404, detail="dead_letter_not_found")
+    row = db.get(PublicBookingRequestNotificationOutbox, outbox_id)
+    if row is None:  # pragma: no cover - replay committed the same row
+        raise HTTPException(status_code=404, detail="dead_letter_not_found")
+    return PublicBookingOutboxDeadLetterOut(
+        id=row.id,
+        request_id=row.request_id,
+        request_version=row.request_version,
+        event_type=row.event_type,
+        attempt_count=row.attempt_count,
+        last_error_code=row.last_error_code,
+        dead_lettered_at=row.dead_lettered_at,
+    )

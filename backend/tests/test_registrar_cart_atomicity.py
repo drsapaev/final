@@ -21,18 +21,21 @@ PostgreSQL отдельно НЕ проверялись и здесь не за�
 
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.v1.endpoints.registrar_wizard import _cart as cart_module
 from app.crud.clinic import clinic_today
 from app.models.all_free_request import AllFreeRequest
 from app.models.clinic import ClinicSettings
-from app.models.online_queue import QueueResource
+from app.models.online_queue import DailyQueue, OnlineQueueEntry, QueueResource
+from app.models.payment import Payment
 from app.models.payment_invoice import PaymentInvoice, PaymentInvoiceVisit
 from app.models.service import Service
 from app.models.visit import Visit, VisitService
@@ -311,6 +314,140 @@ def test_idempotency_same_key_returns_cached_response_no_second_cart(
 
     _, invoices, _ = _counts(db_session, test_patient.id)
     assert invoices == 1, "две отправки с одним ключом создали вторую корзину"
+
+
+def _today_queue_service(db: Session) -> tuple[QueueResource, Service]:
+    tag = "synthetic_add_today"
+    resource = QueueResource(code=tag, queue_tag=tag, display_name="SYNTHETIC queue")
+    service = Service(
+        code="SYNTHETIC-ADD-TODAY",
+        name="SYNTHETIC add-on service",
+        queue_tag=tag,
+        price=Decimal("25000"),
+        currency="UZS",
+        requires_doctor=False,
+        is_consultation=False,
+        active=True,
+    )
+    db.add_all((resource, service))
+    db.flush()
+    return resource, service
+
+
+def test_add_service_today_replays_one_ticket_and_preserves_paid_qr(
+    client, db_session, registrar_auth_headers, test_patient, test_visit
+):
+    today = clinic_today(db_session)
+    yesterday = today - timedelta(days=1)
+    resource, service = _today_queue_service(db_session)
+    test_visit.visit_date = yesterday
+    test_visit.status = "closed"
+    old_queue = DailyQueue(
+        day=yesterday, queue_tag=resource.queue_tag, queue_resource_id=resource.id
+    )
+    db_session.add(old_queue)
+    db_session.flush()
+    old_entry = OnlineQueueEntry(
+        queue_id=old_queue.id,
+        number=17,
+        queue_time=datetime.combine(yesterday, datetime.min.time(), tzinfo=UTC),
+        patient_id=test_patient.id,
+        patient_name="SYNTHETIC-4317",
+        visit_id=test_visit.id,
+        source="online",
+        status="waiting",
+        total_amount=75000,
+    )
+    payment = Payment(
+        visit_id=test_visit.id,
+        amount=Decimal("75000"),
+        currency="UZS",
+        method="cash",
+        status="paid",
+        receipt_no="SYNTHETIC-4317",
+    )
+    db_session.add_all((old_entry, payment))
+    db_session.commit()
+
+    def stored_row(model, row_id):
+        return dict(
+            db_session.execute(
+                select(model.__table__).where(model.id == row_id),
+            )
+            .mappings()
+            .one()
+        )
+
+    old_id, payment_id, patient_id = old_entry.id, payment.id, test_patient.id
+    previous_ticket = stored_row(OnlineQueueEntry, old_id)
+    previous_payment = stored_row(Payment, payment_id)
+    previous_counts = _counts(db_session, patient_id)
+    body = _cart_payload(
+        patient_id=patient_id,
+        visits=[_visit(service.id) | {"visit_date": today.isoformat()}],
+    ) | {"today_only": True}
+    headers = registrar_auth_headers | {"Idempotency-Key": str(uuid4())}
+
+    first, retry = [
+        client.post("/api/v1/registrar/cart", headers=headers, json=body)
+        for _ in range(2)
+    ]
+
+    assert first.status_code == 200, first.text
+    assert retry.status_code == 200, retry.text
+    assert retry.json() == first.json()
+    db_session.expire_all()
+    [new_ticket] = db_session.scalars(
+        select(OnlineQueueEntry).where(
+            OnlineQueueEntry.patient_id == patient_id,
+            OnlineQueueEntry.id != old_id,
+        )
+    ).all()
+    assert new_ticket.queue.day == today
+    assert new_ticket.number > 0
+    assert stored_row(OnlineQueueEntry, old_id) == previous_ticket
+    assert stored_row(Payment, payment_id) == previous_payment
+    assert db_session.query(Payment).count() == 1
+    assert _counts(db_session, patient_id) == tuple(
+        count + 1 for count in previous_counts
+    )
+
+
+@pytest.mark.parametrize("case", ["missing_key", "previous_day", "no_ticket"])
+def test_add_service_today_refuses_without_partial_writes(
+    client,
+    db_session,
+    registrar_auth_headers,
+    test_patient,
+    monkeypatch,
+    case,
+):
+    today = clinic_today(db_session)
+    _, service = _today_queue_service(db_session)
+    db_session.commit()
+    target_day = today - timedelta(days=1) if case == "previous_day" else today
+    body = _cart_payload(
+        patient_id=test_patient.id,
+        visits=[_visit(service.id) | {"visit_date": target_day.isoformat()}],
+    ) | {"today_only": True}
+    headers = dict(registrar_auth_headers)
+    if case != "missing_key":
+        headers["Idempotency-Key"] = str(uuid4())
+    if case == "no_ticket":
+        monkeypatch.setattr(
+            cart_module.RegistrarWizardQueueAssignmentService,
+            "assign_same_day_queue_numbers",
+            lambda self, *_args, **_kwargs: {},
+        )
+    before = _counts(db_session, test_patient.id)
+
+    response = client.post("/api/v1/registrar/cart", headers=headers, json=body)
+
+    assert response.status_code == (
+        400 if case == "missing_key" else 409
+    ), response.text
+    assert _counts(db_session, test_patient.id) == before
+    assert db_session.query(OnlineQueueEntry).count() == 0
 
 
 def test_idempotency_key_survives_token_refresh_same_user(
