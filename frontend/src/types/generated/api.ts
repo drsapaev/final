@@ -3756,6 +3756,43 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/queue/admin/morning-qr": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Print Morning Qr
+         * @description Print for today or a later clinic date, without opening or creating a queue.
+         */
+        post: operations["print_morning_qr_api_v1_queue_admin_morning_qr_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/queue/morning-qr/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Start Morning Qr */
+        post: operations["start_morning_qr_api_v1_queue_morning_qr_start_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/queue/online-entry/{entry_id}/update": {
         parameters: {
             query?: never;
@@ -36388,6 +36425,45 @@ export type components = {
             /** Date */
             date: string;
         };
+        /** MorningPosterRequest */
+        MorningPosterRequest: {
+            /**
+             * Target Date
+             * Format: date
+             */
+            target_date: string;
+            /**
+             * Scope
+             * @enum {string}
+             */
+            scope: "clinic" | "doctor";
+            /** Specialist Id */
+            specialist_id?: number | null;
+        };
+        /** MorningPosterResponse */
+        MorningPosterResponse: {
+            /**
+             * Target Date
+             * Format: date
+             */
+            target_date: string;
+            /**
+             * Scope
+             * @enum {string}
+             */
+            scope: "clinic" | "doctor";
+            /** Specialist Id */
+            specialist_id?: number | null;
+            /**
+             * Opens At
+             * Format: date-time
+             */
+            opens_at: string;
+            /** Qr Url */
+            qr_url: string;
+            /** Qr Code Base64 */
+            qr_code_base64: string;
+        };
         /**
          * NonDoctorUserCreateRequest
          * @description Every non-canonical-Doctor role variant (POST /users).
@@ -56139,6 +56215,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["JoinSessionProbeResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    print_morning_qr_api_v1_queue_admin_morning_qr_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MorningPosterRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MorningPosterResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    start_morning_qr_api_v1_queue_morning_qr_start_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JoinSessionStartRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JoinSessionStartResponse"];
                 };
             };
             /** @description Validation Error */
