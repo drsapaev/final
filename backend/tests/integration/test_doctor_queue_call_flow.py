@@ -108,8 +108,13 @@ def test_doctor_next_matches_qr_call_order_across_queues(
     [(0, True, True), (2, False, False), (1, True, False)],
 )
 def test_priority_return_respects_ranking_on_manual_and_doctor_paths(
-    client, db_session, test_doctor_user, monkeypatch,
-    competitor_priority, earlier, restored_wins,
+    client,
+    db_session,
+    test_doctor_user,
+    monkeypatch,
+    competitor_priority,
+    earlier,
+    restored_wins,
 ):
     doctor, headers = _doctor(client, db_session, test_doctor_user)
     clinic_day = clinic_today(db_session)
@@ -120,14 +125,19 @@ def test_priority_return_respects_ranking_on_manual_and_doctor_paths(
     # result here: waiting at priority 1, original enqueue time retained.
     returned = _entry(db_session, queue_a, 9, priority=1, queue_time=enqueue)
     competitor = _entry(
-        db_session, queue_b, 1, priority=competitor_priority,
+        db_session,
+        queue_b,
+        1,
+        priority=competitor_priority,
         queue_time=enqueue + timedelta(minutes=-10 if earlier else 10),
     )
     expected = returned if restored_wins else competitor
     other = competitor if restored_wins else returned
 
     manual = QRQueueService(db_session).call_next_patient(
-        doctor.id, test_doctor_user.id, clinic_day,
+        doctor.id,
+        test_doctor_user.id,
+        clinic_day,
     )
     assert manual["patient"]["id"] == expected.id
     # Restore the independent starting state before exercising exactly
@@ -137,6 +147,7 @@ def test_priority_return_respects_ranking_on_manual_and_doctor_paths(
     expected.called_at = None
     expected.called_by_user_id = None
     db_session.commit()
+
     def offline_board():
         raise RuntimeError("synthetic offline board")
 
@@ -291,6 +302,7 @@ def test_stalled_board_does_not_delay_healthy_board_or_repeat_call(
             messages.append(json.loads(payload))
 
     bridge = AsyncMock()
+    bridge.redis_url = None  # This test uses the in-memory call store.
     bridge.subscribe.return_value = True
     bridge.publish.return_value = False  # no other worker confirmed
     manager = display_websocket.DisplayWebSocketManager(pubsub=bridge)
