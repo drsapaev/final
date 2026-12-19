@@ -156,9 +156,7 @@ def resolve_websocket_token_user(token: str | None, db: Session) -> User | None:
     if TokenBlacklistService.is_token_blacklisted(
         db, lookup_jti, user_id=user.id, auth_epoch=user.auth_epoch
     ):
-        logger.warning(
-            "WebSocket auth rejected: token revoked for user_id=%s", user.id
-        )
+        logger.warning("WebSocket auth rejected: token revoked for user_id=%s", user.id)
         return None
 
     return user
@@ -181,7 +179,9 @@ def reauthorize_queue_websocket(token: str | None, department: str) -> User | No
         db.close()
 
 
-async def _bounded_queue_authorization(token: str | None, department: str) -> User | None:
+async def _bounded_queue_authorization(
+    token: str | None, department: str
+) -> User | None:
     """Keep a stalled database from blocking the loop or extending access indefinitely."""
     try:
         return await asyncio.wait_for(
@@ -328,7 +328,10 @@ async def ws_queue_authenticated(
                             max(0.01, QUEUE_WS_AUTH_RECHECK_SECONDS - elapsed),
                         ),
                     )
-                    if loop.time() - last_auth_check[0] >= QUEUE_WS_AUTH_RECHECK_SECONDS:
+                    if (
+                        loop.time() - last_auth_check[0]
+                        >= QUEUE_WS_AUTH_RECHECK_SECONDS
+                    ):
                         if not await refresh_queue_auth():
                             await _close_expired_queue_socket(websocket)
                             break
@@ -348,12 +351,21 @@ async def ws_queue_authenticated(
                     # обработчики открывают короткие сессии сами)
                     await asyncio.wait_for(
                         _handle_authenticated_message(
-                            websocket, message, authenticated_user, department, date, None
-                        ), timeout=QUEUE_WS_AUTH_TIMEOUT_SECONDS,
+                            websocket,
+                            message,
+                            authenticated_user,
+                            department,
+                            date,
+                            None,
+                        ),
+                        timeout=QUEUE_WS_AUTH_TIMEOUT_SECONDS,
                     )
 
                 except TimeoutError:
-                    if loop.time() - last_auth_check[0] >= QUEUE_WS_AUTH_RECHECK_SECONDS:
+                    if (
+                        loop.time() - last_auth_check[0]
+                        >= QUEUE_WS_AUTH_RECHECK_SECONDS
+                    ):
                         if not await refresh_queue_auth():
                             await _close_expired_queue_socket(websocket)
                             break
@@ -373,7 +385,8 @@ async def ws_queue_authenticated(
                                     "type": "ping",
                                     "timestamp": asyncio.get_event_loop().time(),
                                 }
-                            ), timeout=QUEUE_WS_AUTH_TIMEOUT_SECONDS,
+                            ),
+                            timeout=QUEUE_WS_AUTH_TIMEOUT_SECONDS,
                         )
                     except Exception:
                         break  # Connection is dead
@@ -504,7 +517,8 @@ async def ws_queue_optional_auth(
                 await asyncio.wait_for(
                     _handle_authenticated_message(
                         websocket, message, authenticated_user, department, date, None
-                    ), timeout=QUEUE_WS_AUTH_TIMEOUT_SECONDS,
+                    ),
+                    timeout=QUEUE_WS_AUTH_TIMEOUT_SECONDS,
                 )
 
         except WebSocketDisconnect:
@@ -689,15 +703,14 @@ async def _handle_authenticated_message(
             )
         )
     elif message_type == "call_patient":
-        # Только врачи и регистраторы могут вызывать пациентов
+        # Physician queue calls belong to the exact active doctor owner.
         # WS-POSTMERGE-04: the staff doctor family is matched
         # case-insensitively (same contract as _has_department_access
         # after WS-POSTMERGE-02) — canonical specialty roles (cardio,
         # derma, dentist, …) were silently rejected by the literal list.
-        if user.role in ("Admin", "Registrar") or (
-            str(user.role).casefold() in _STAFF_DOCTOR_ROLES
-        ):
+        if normalize_role_value(user.role) in _STAFF_DOCTOR_ROLES:
             patient_id = message.get("patient_id")
+
             # LEGACYWSCALL-BE-001 (P2): the frame used to forward ARBITRARY
             # patient identifiers to the broadcast. Validate against the
             # queue SSOT (entry exists, is callable, lives in the room's
@@ -705,7 +718,13 @@ async def _handle_authenticated_message(
             def validate_call():
                 session = SessionLocal()
                 try:
-                    return _validate_patient_call(session, department, date, patient_id)
+                    return _validate_patient_call(
+                        session,
+                        department,
+                        date,
+                        patient_id,
+                        current_user=user,
+                    )
                 finally:
                     session.close()
 
@@ -787,7 +806,12 @@ async def _handle_message_with_auth_level(
 
 
 def _validate_patient_call(
-    db: Session, department: str, date: str, patient_id: object
+    db: Session,
+    department: str,
+    date: str,
+    patient_id: object,
+    *,
+    current_user: User,
 ) -> tuple[bool, str]:
     """LEGACYWSCALL-BE-001 (P2): bind a call_patient frame to the queue SSOT.
 
@@ -835,6 +859,19 @@ def _validate_patient_call(
     if not room_department:
         return False, "room does not address a queue scope"
 
+    if normalize_role_value(current_user.role) not in _STAFF_DOCTOR_ROLES:
+        return False, "only the owning doctor can call this queue"
+    caller_doctor = (
+        db.query(Doctor)
+        .filter(
+            Doctor.user_id == current_user.id,
+            Doctor.active.is_(True),
+        )
+        .first()
+    )
+    if caller_doctor is None:
+        return False, "active doctor profile is required to call this queue"
+
     scope = (
         db.query(OnlineQueueEntry.id)
         .join(DailyQueue, OnlineQueueEntry.queue_id == DailyQueue.id)
@@ -859,6 +896,11 @@ def _validate_patient_call(
             Department.id == Doctor.department_id,
             func.lower(Department.key) == room_department.lower(),
         )
+
+    scope = scope.filter(
+        DailyQueue.specialist_id == caller_doctor.id,
+        DailyQueue.active.is_(True),
+    )
 
     if scope.first() is None:
         return False, (

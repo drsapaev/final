@@ -49,23 +49,40 @@ def _clinic_today(db_session):
         ("UZS", False, ("reconciliation_required", None)),
     ],
 )
-def test_legacy_payment_projection_uses_postgres_quote(guarded_pg, payment_currency, visible, expected):
+def test_legacy_payment_projection_uses_postgres_quote(
+    guarded_pg, payment_currency, visible, expected
+):
     owner, runtime, ids = guarded_pg
     with Session(owner) as db:
-        db.add(Payment(
-            visit_id=ids["visit"], amount=Decimal("10.00"), currency=payment_currency,
-            status="paid", method="cash",
-        ))
+        db.add(
+            Payment(
+                visit_id=ids["visit"],
+                amount=Decimal("10.00"),
+                currency=payment_currency,
+                status="paid",
+                method="cash",
+            )
+        )
         db.commit()
     if not visible:
-        schema = owner.dialect.identifier_preparer.quote_schema(owner.dialect.default_schema_name)
+        schema = owner.dialect.identifier_preparer.quote_schema(
+            owner.dialect.default_schema_name
+        )
         with owner.begin() as conn:
-            conn.exec_driver_sql(f"ALTER POLICY financial_backend_select ON {schema}.payments USING (false)")
+            conn.exec_driver_sql(
+                f"ALTER POLICY financial_backend_select ON {schema}.payments USING (false)"
+            )
     with Session(runtime) as db:
-        assert not db.execute(text("SELECT pg_catalog.has_table_privilege(CURRENT_USER,'payments','SELECT')")).scalar_one()
-        assert not db.execute(text(
-            "SELECT pg_catalog.has_column_privilege(CURRENT_USER,'payments','provider_data','SELECT')"
-        )).scalar_one()
+        assert not db.execute(
+            text(
+                "SELECT pg_catalog.has_table_privilege(CURRENT_USER,'payments','SELECT')"
+            )
+        ).scalar_one()
+        assert not db.execute(
+            text(
+                "SELECT pg_catalog.has_column_privilege(CURRENT_USER,'payments','provider_data','SELECT')"
+            )
+        ).scalar_one()
         assert _resolve_payment_truth(db, visit_id=ids["visit"]) == expected
         assert _resolve_queue_payment_truth(db, visit_id=ids["visit"]) == expected
         invariant = PaymentInvariantService(db)
@@ -81,30 +98,54 @@ def test_legacy_payment_projection_uses_postgres_quote(guarded_pg, payment_curre
 
 
 @pytest.mark.parametrize("allocation", ["mirror", "split", "duplicate"])
-def test_postgres_visit_balances_require_verified_payment_allocation(guarded_pg, allocation):
+def test_postgres_visit_balances_require_verified_payment_allocation(
+    guarded_pg, allocation
+):
     owner, runtime, ids = guarded_pg
     source_id = ids["visit"]
     amount = Decimal("10.00")
     with Session(owner, expire_on_commit=False) as db:
-        target = Visit(patient_id=ids["patient"], visit_date=_clinic_today(db), status="waiting", source="desk")
-        payment = Payment(visit_id=source_id, amount=amount, currency="UZS", status="paid", method="cash")
+        target = Visit(
+            patient_id=ids["patient"],
+            visit_date=_clinic_today(db),
+            status="waiting",
+            source="desk",
+        )
+        payment = Payment(
+            visit_id=source_id,
+            amount=amount,
+            currency="UZS",
+            status="paid",
+            method="cash",
+        )
         db.add_all([target, payment])
         db.flush()
         target_id = target.id
         link_amount = amount / 2 if allocation == "split" else amount
-        db.add(PaymentVisit(payment_id=payment.id, visit_id=source_id, amount=link_amount))
+        db.add(
+            PaymentVisit(payment_id=payment.id, visit_id=source_id, amount=link_amount)
+        )
         if allocation != "mirror":
             other_id = target_id if allocation == "split" else source_id
-            db.add(PaymentVisit(payment_id=payment.id, visit_id=other_id, amount=link_amount))
+            db.add(
+                PaymentVisit(
+                    payment_id=payment.id, visit_id=other_id, amount=link_amount
+                )
+            )
         db.commit()
 
     with Session(runtime) as db:
         invariant = PaymentInvariantService(db)
         source, target = db.get(Visit, source_id), db.get(Visit, target_id)
         if allocation == "mirror":
-            assert invariant.recorded_payment_states([source, target]) == {source_id: ("paid", "cash")}
-            assert invariant.compute_net_paid_amounts_by_visit_id([source_id, target_id]) == {
-                source_id: amount, target_id: Decimal("0"),
+            assert invariant.recorded_payment_states([source, target]) == {
+                source_id: ("paid", "cash")
+            }
+            assert invariant.compute_net_paid_amounts_by_visit_id(
+                [source_id, target_id]
+            ) == {
+                source_id: amount,
+                target_id: Decimal("0"),
             }
             return
 
@@ -113,18 +154,26 @@ def test_postgres_visit_balances_require_verified_payment_allocation(guarded_pg,
             visit.id: ("reconciliation_required", None) for visit in affected
         }
         for visit in affected:
-            assert invariant.recorded_payment_states([visit]) == {visit.id: ("reconciliation_required", None)}
-            with pytest.raises(HTTPException, match="Распределение платежей требует сверки") as refused:
+            assert invariant.recorded_payment_states([visit]) == {
+                visit.id: ("reconciliation_required", None)
+            }
+            with pytest.raises(
+                HTTPException, match="Распределение платежей требует сверки"
+            ) as refused:
                 invariant.compute_paid_amount(visit.id)
             assert refused.value.status_code == 409
-            with pytest.raises(HTTPException, match="Распределение платежей требует сверки") as refused:
+            with pytest.raises(
+                HTTPException, match="Распределение платежей требует сверки"
+            ) as refused:
                 invariant.summarize_visits([visit])
             assert refused.value.status_code == 409
 
 
 @pytest.mark.integration
 class TestRegistrarAllAppointments:
-    @pytest.mark.parametrize("with_receipts", [False, True], ids=["without-receipts", "with-receipts"])
+    @pytest.mark.parametrize(
+        "with_receipts", [False, True], ids=["without-receipts", "with-receipts"]
+    )
     def test_today_queue_reference_reads_are_batched_for_multiple_visits(
         self,
         client,
@@ -178,16 +227,19 @@ class TestRegistrarAllAppointments:
         )
         db_session.commit()
 
-        query_counts = {"patients": 0, "visit_services": 0, "services": 0, "payments": 0}
+        query_counts = {
+            "patients": 0,
+            "visit_services": 0,
+            "services": 0,
+            "payments": 0,
+        }
 
         def count_reference_reads(
             _conn, _cursor, statement, _parameters, _context, _many
         ):
             lowered = statement.lower()
             for table in query_counts:
-                if re.search(
-                    rf"\b(?:from|join)\s+[\"`\[]?{table}\b", lowered
-                ):
+                if re.search(rf"\b(?:from|join)\s+[\"`\[]?{table}\b", lowered):
                     query_counts[table] += 1
 
         connection = db_session.connection()
@@ -202,9 +254,7 @@ class TestRegistrarAllAppointments:
 
         assert response.status_code == 200, response.text
         rows = [
-            entry
-            for queue in response.json()["queues"]
-            for entry in queue["entries"]
+            entry for queue in response.json()["queues"] for entry in queue["entries"]
         ]
         returned_visit_ids = {
             entry["id"] for entry in rows if entry.get("record_kind") == "visit"
@@ -220,23 +270,41 @@ class TestRegistrarAllAppointments:
         assert query_counts["patients"] <= 3, query_counts
         # The queue loads its display references in bulk. Each recorded
         # payment additionally uses the independent canonical quote on SQLite.
-        assert query_counts["visit_services"] <= 2 + len(receipt_currencies), query_counts
+        assert query_counts["visit_services"] <= 2 + len(
+            receipt_currencies
+        ), query_counts
         assert query_counts["services"] <= 2, query_counts
         assert query_counts["payments"] == 1, query_counts
 
-        visits_by_id = {row["id"]: row for row in rows if row.get("record_kind") == "visit"}
-        expected_payment_states = [
-            ("paid", "cash", False),
-            ("reconciliation_required", None, False),
-            ("pending", None, True),
-            ("paid", "cash", False),
-        ] if with_receipts else [("pending", None, True)] * len(visits)
-        for visit, (payment_status, payment_type, can_pay) in zip(visits, expected_payment_states, strict=True):
+        visits_by_id = {
+            row["id"]: row for row in rows if row.get("record_kind") == "visit"
+        }
+        expected_payment_states = (
+            [
+                ("paid", "cash", False),
+                ("reconciliation_required", None, False),
+                ("pending", None, True),
+                ("paid", "cash", False),
+            ]
+            if with_receipts
+            else [("pending", None, True)] * len(visits)
+        )
+        for visit, (payment_status, payment_type, can_pay) in zip(
+            visits, expected_payment_states, strict=True
+        ):
             row = visits_by_id[visit.id]
-            assert (row["payment_status"], row["payment_type"], row["can_mark_paid"]) == (
-                payment_status, payment_type, can_pay,
+            assert (
+                row["payment_status"],
+                row["payment_type"],
+                row["can_mark_paid"],
+            ) == (
+                payment_status,
+                payment_type,
+                can_pay,
             )
-            assert row["blocks_group_payment"] is (payment_status == "reconciliation_required")
+            assert row["blocks_group_payment"] is (
+                payment_status == "reconciliation_required"
+            )
             assert ("mark_paid" in row["available_actions"]) is can_pay
 
     def test_date_filters_accept_iso_strings_for_appointments_and_visits(
@@ -331,14 +399,16 @@ class TestRegistrarAllAppointments:
         )
         db_session.add_all([appointment, unrelated])
         if quote_currency is not None:
-            db_session.add(VisitService(
-                visit_id=test_visit.id,
-                service_id=test_service.id,
-                name="SYNTHETIC registrar payment",
-                qty=1,
-                price=Decimal("150000.00"),
-                currency=quote_currency,
-            ))
+            db_session.add(
+                VisitService(
+                    visit_id=test_visit.id,
+                    service_id=test_service.id,
+                    name="SYNTHETIC registrar payment",
+                    qty=1,
+                    price=Decimal("150000.00"),
+                    currency=quote_currency,
+                )
+            )
 
         payment = Payment(
             visit_id=test_visit.id,
@@ -368,11 +438,19 @@ class TestRegistrarAllAppointments:
         assert appointment_row["patient_id"] == test_patient.id
         assert appointment_row["patient_fio"] == test_patient.short_name()
         assert appointment_row["visit_type"] == "none"
-        visit_row = next(item for item in items if item["source"] == "visits" and item["visit_id"] == test_visit.id)
+        visit_row = next(
+            item
+            for item in items
+            if item["source"] == "visits" and item["visit_id"] == test_visit.id
+        )
         for row in (appointment_row, visit_row):
             assert row["payment_status"] == expected_status
-            assert row["payment_type"] == ("cash" if expected_status == "paid" else None)
-        unrelated_row = next(item for item in items if item.get("appointment_id") == unrelated.id)
+            assert row["payment_type"] == (
+                "cash" if expected_status == "paid" else None
+            )
+        unrelated_row = next(
+            item for item in items if item.get("appointment_id") == unrelated.id
+        )
         assert unrelated_row["payment_status"] == "pending"
         assert unrelated_row["payment_type"] is None
         assert db_session.get(Payment, payment.id).status == "paid"
@@ -471,12 +549,19 @@ class TestRegistrarAllAppointments:
         assert set(found_entry["available_actions"]) == {
             "print_ticket",
             "cancel",
+            "transfer_queue",
         }
         assert found_entry["can_view_emr"] is False
         assert found_entry["can_schedule_next"] is False
-        assert found_entry["queue_time"] == _serialize_registrar_datetime(entry.queue_time)
-        assert found_entry["created_at"] == _serialize_registrar_datetime(entry.created_at)
-        expected_changed_at = _serialize_registrar_datetime(entry.updated_at or entry.created_at)
+        assert found_entry["queue_time"] == _serialize_registrar_datetime(
+            entry.queue_time
+        )
+        assert found_entry["created_at"] == _serialize_registrar_datetime(
+            entry.created_at
+        )
+        expected_changed_at = _serialize_registrar_datetime(
+            entry.updated_at or entry.created_at
+        )
         assert found_entry["updated_at"] == expected_changed_at
         assert found_entry["last_changed_at"] == expected_changed_at
         assert found_entry["display_time_kind"] == "queue_time"
@@ -554,9 +639,7 @@ class TestRegistrarAllAppointments:
             source="desk",
             status="waiting",
             queue_time=unrelated_queue_time,
-            created_at=datetime(
-                2026, 4, 16, 12, 0, tzinfo=ZoneInfo("Asia/Tashkent")
-            ),
+            created_at=datetime(2026, 4, 16, 12, 0, tzinfo=ZoneInfo("Asia/Tashkent")),
         )
         appointment_created_at = datetime(
             2026, 4, 16, 10, 0, tzinfo=ZoneInfo("Asia/Tashkent")
@@ -721,7 +804,9 @@ class TestRegistrarAllAppointments:
         assert response.status_code == 200, response.text
         payload = response.json()
         entries = [
-            entry for queue_payload in payload["queues"] for entry in queue_payload["entries"]
+            entry
+            for queue_payload in payload["queues"]
+            for entry in queue_payload["entries"]
         ]
 
         assert all(
@@ -805,7 +890,9 @@ class TestRegistrarAllAppointments:
         assert response.status_code == 200, response.text
         payload = response.json()
         entries = [
-            entry for queue_payload in payload["queues"] for entry in queue_payload["entries"]
+            entry
+            for queue_payload in payload["queues"]
+            for entry in queue_payload["entries"]
         ]
         found_visit = next(
             (
@@ -924,9 +1011,7 @@ class TestRegistrarAllAppointments:
         payload = response.json()
         specialties = {queue["specialty"] for queue in payload["queues"]}
         entry_ids = {
-            entry["id"]
-            for queue in payload["queues"]
-            for entry in queue["entries"]
+            entry["id"] for queue in payload["queues"] for entry in queue["entries"]
         }
 
         assert specialties == {"laboratory"}
@@ -1144,7 +1229,9 @@ class TestRegistrarAllAppointments:
 
         assert response.status_code == expected_http_status, response.text
         db_session.refresh(entry)
-        assert entry.status == ("in_progress" if expected_http_status == 200 else initial_status)
+        assert entry.status == (
+            "in_progress" if expected_http_status == 200 else initial_status
+        )
         assert entry.visit_id is None
 
     def test_start_queue_visit_rejects_entry_linked_to_other_patient_visit(

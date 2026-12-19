@@ -150,6 +150,8 @@ class QueueApiRepository:
         return (
             self.db.query(OnlineQueueEntry)
             .filter(OnlineQueueEntry.id == entry_id)
+            .populate_existing()
+            .with_for_update(of=OnlineQueueEntry)
             .first()
         )
 
