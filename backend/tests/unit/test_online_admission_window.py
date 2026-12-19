@@ -259,6 +259,7 @@ def test_v1_availability_uses_issued_counter_instead_of_live_queue_length(
     db_session.add(doctor)
     db_session.flush()
     queue = _make_v1_queue(db_session, day=date(2030, 1, 2), doctor=doctor)
+    queue.queue_tag = doctor.specialty
     queue.max_online_entries = 2
     queue.online_issued_count = 2
     db_session.flush()

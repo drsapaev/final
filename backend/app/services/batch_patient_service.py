@@ -38,6 +38,10 @@ from app.services.patient_subject_lock import (
     PatientSubjectLockError,
     lock_patient_subject,
 )
+from app.services.queue_call_authorization import (
+    QueueCallAuthorizationError,
+    authorize_queue_call_by_user_id,
+)
 from app.services.queue_domain_service import QueueDomainService
 from app.services.queue_service import get_queue_service
 from app.services.queue_status import is_terminal_queue
@@ -57,8 +61,10 @@ EntryActionType = Literal["online_queue", "visit"]
 # SCHEMAS
 # ============================================================================
 
+
 class EntryAction(BaseModel):
     """Действие над одной записью в batch-операции"""
+
     id: int | None = None  # None для создания новой
     entry_type: EntryActionType | None = None
     action: Literal["update", "cancel", "create"]
@@ -76,6 +82,7 @@ class EntryAction(BaseModel):
 
 class CommonUpdates(BaseModel):
     """Общие обновления для всех записей пациента"""
+
     payment_type: str | None = None
     discount_mode: str | None = None
     approval_status: str | None = None
@@ -84,12 +91,14 @@ class CommonUpdates(BaseModel):
 
 class BatchUpdateRequest(BaseModel):
     """Запрос на batch-обновление записей пациента"""
+
     entries: list[EntryAction] = Field(default_factory=list)
     common_updates: CommonUpdates | None = None
 
 
 class EntryResult(BaseModel):
     """Результат операции над одной записью"""
+
     id: int
     status: Literal["updated", "cancelled", "created", "error"]
     error: str | None = None
@@ -98,6 +107,7 @@ class EntryResult(BaseModel):
 
 class BatchUpdateResponse(BaseModel):
     """Ответ на batch-обновление"""
+
     success: bool
     patient_id: int
     date: str
@@ -110,6 +120,7 @@ class BatchUpdateResponse(BaseModel):
 # ============================================================================
 # SERVICE
 # ============================================================================
+
 
 class BatchPatientService:
     """
@@ -128,9 +139,7 @@ class BatchPatientService:
         self._actor_user_id: int | None = None
 
     def get_patient_entries_for_date(
-        self,
-        patient_id: int,
-        target_date: date_type
+        self, patient_id: int, target_date: date_type
     ) -> dict[str, Any]:
         """
         Получает все записи пациента на указанную дату.
@@ -146,27 +155,33 @@ class BatchPatientService:
             "date": str(target_date),
             "online_queue_entries": [],
             "visits": [],
-            "aggregated": {}
+            "aggregated": {},
         }
 
         # Получаем OnlineQueueEntry
-        online_entries = self.db.query(OnlineQueueEntry).filter(
-            OnlineQueueEntry.patient_id == patient_id,
-            OnlineQueueEntry.status.notin_(["cancelled", "completed"])
-        ).join(
-            DailyQueue, OnlineQueueEntry.queue_id == DailyQueue.id
-        ).filter(
-            DailyQueue.day == target_date
-        ).all()
+        online_entries = (
+            self.db.query(OnlineQueueEntry)
+            .filter(
+                OnlineQueueEntry.patient_id == patient_id,
+                OnlineQueueEntry.status.notin_(["cancelled", "completed"]),
+            )
+            .join(DailyQueue, OnlineQueueEntry.queue_id == DailyQueue.id)
+            .filter(DailyQueue.day == target_date)
+            .all()
+        )
 
         result["online_queue_entries"] = online_entries
 
         # Получаем Visit записи
-        visits = self.db.query(Visit).filter(
-            Visit.patient_id == patient_id,
-            Visit.visit_date == target_date,
-            Visit.status.notin_(["cancelled"])
-        ).all()
+        visits = (
+            self.db.query(Visit)
+            .filter(
+                Visit.patient_id == patient_id,
+                Visit.visit_date == target_date,
+                Visit.status.notin_(["cancelled"]),
+            )
+            .all()
+        )
 
         result["visits"] = visits
 
@@ -209,10 +224,18 @@ class BatchPatientService:
         # Resolve and lock every potentially confirmed Visit before any batch
         # mutation. Entry IDs may overlap across tables; keep the established
         # ambiguity handling and never infer a Visit from an online entry.
-        confirmation_actions = [a for a in request.entries if a.action == "update"
-                                and a.status == "confirmed" and a.entry_type != "online_queue"]
+        confirmation_actions = [
+            a
+            for a in request.entries
+            if a.action == "update"
+            and a.status == "confirmed"
+            and a.entry_type != "online_queue"
+        ]
         if confirmation_actions:
-            if confirmation_bearer is None or confirmation_bearer.user_id != actor_user_id:
+            if (
+                confirmation_bearer is None
+                or confirmation_bearer.user_id != actor_user_id
+            ):
                 raise HTTPException(status_code=401, detail="Сеанс недоступен")
             lock_staff_confirmation_actor(self.db, confirmation_bearer)
             visit_ids = []
@@ -224,7 +247,9 @@ class BatchPatientService:
                     visit_ids.append(target.id)
             if visit_ids:
                 lock_staff_confirmation_subjects(
-                    self.db, bearer=confirmation_bearer, visit_ids=visit_ids,
+                    self.db,
+                    bearer=confirmation_bearer,
+                    visit_ids=visit_ids,
                     patient_id=patient_id,
                 )
         self._actor_user_id = actor_user_id
@@ -232,7 +257,9 @@ class BatchPatientService:
 
         try:
             if request.common_updates and request.common_updates.discount_mode:
-                self._lock_common_discount_visits(patient_id, target_date, request.common_updates.discount_mode)
+                self._lock_common_discount_visits(
+                    patient_id, target_date, request.common_updates.discount_mode
+                )
 
             # Обрабатываем каждое действие
             for entry_action in request.entries:
@@ -253,7 +280,7 @@ class BatchPatientService:
                         result = EntryResult(
                             id=entry_action.id or 0,
                             status="error",
-                            error=f"Unknown action: {entry_action.action}"
+                            error=f"Unknown action: {entry_action.action}",
                         )
                     results.append(result)
                 except (DBAPIError, RepeatEvidenceBusy):
@@ -262,11 +289,11 @@ class BatchPatientService:
                     raise
                 except Exception as e:
                     logger.error(f"Error processing entry {entry_action.id}: {e}")
-                    results.append(EntryResult(
-                        id=entry_action.id or 0,
-                        status="error",
-                        error=str(e)
-                    ))
+                    results.append(
+                        EntryResult(
+                            id=entry_action.id or 0, status="error", error=str(e)
+                        )
+                    )
 
             # Применяем общие обновления ко всем оставшимся записям
             if request.common_updates:
@@ -290,7 +317,7 @@ class BatchPatientService:
                     date=str(target_date),
                     updated_entries=results,
                     error="One or more operations failed",
-                    error_code=first_error_code
+                    error_code=first_error_code,
                 )
 
             # Коммитим транзакцию
@@ -306,7 +333,7 @@ class BatchPatientService:
                 patient_id=patient_id,
                 date=str(target_date),
                 updated_entries=results,
-                aggregated_row=updated_data.get("aggregated")
+                aggregated_row=updated_data.get("aggregated"),
             )
 
         except ProfileBearerInvalid:
@@ -314,7 +341,9 @@ class BatchPatientService:
             raise HTTPException(status_code=401, detail="Сеанс недоступен") from None
         except PatientSubjectLockError as exc:
             self.db.rollback()
-            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from None
+            raise HTTPException(
+                status_code=exc.status_code, detail=exc.detail
+            ) from None
         except HTTPException:
             self.db.rollback()
             raise
@@ -323,9 +352,15 @@ class BatchPatientService:
             raise
         except DBAPIError as exc:
             self.db.rollback()
-            code = getattr(exc.orig, "sqlstate", None) or getattr(exc.orig, "pgcode", None)
-            if code in {"40P01", "55P03"} or getattr(exc.orig, "sqlite_errorcode", None) in {5, 6}:
-                raise HTTPException(status_code=409, detail="Запись занята, повторите запрос") from None
+            code = getattr(exc.orig, "sqlstate", None) or getattr(
+                exc.orig, "pgcode", None
+            )
+            if code in {"40P01", "55P03"} or getattr(
+                exc.orig, "sqlite_errorcode", None
+            ) in {5, 6}:
+                raise HTTPException(
+                    status_code=409, detail="Запись занята, повторите запрос"
+                ) from None
             raise
         except Exception as e:
             logger.error(f"Batch update failed for patient {patient_id}: {e}")
@@ -335,7 +370,7 @@ class BatchPatientService:
                 patient_id=patient_id,
                 date=str(target_date),
                 updated_entries=results,
-                error=str(e)
+                error=str(e),
             )
 
     def _cancel_entry(
@@ -357,8 +392,10 @@ class BatchPatientService:
         if error:
             if isinstance(error, dict):
                 return EntryResult(
-                    id=action.id, status="error",
-                    error=error["message"], error_code=error.get("code")
+                    id=action.id,
+                    status="error",
+                    error=error["message"],
+                    error_code=error.get("code"),
                 )
             return EntryResult(id=action.id, status="error", error=error)
 
@@ -410,11 +447,7 @@ class BatchPatientService:
             )
             return EntryResult(id=action.id, status="cancelled")
 
-        return EntryResult(
-            id=action.id,
-            status="error",
-            error="Entry not found"
-        )
+        return EntryResult(id=action.id, status="error", error="Entry not found")
 
     def _update_entry(
         self,
@@ -435,13 +468,37 @@ class BatchPatientService:
         if error:
             if isinstance(error, dict):
                 return EntryResult(
-                    id=action.id, status="error",
-                    error=error["message"], error_code=error.get("code")
+                    id=action.id,
+                    status="error",
+                    error=error["message"],
+                    error_code=error.get("code"),
                 )
             return EntryResult(id=action.id, status="error", error=error)
 
         if entry_type == "online_queue":
             entry = target
+            if action.status and action.status.strip().casefold() == "called":
+                if action.status != "called":
+                    return EntryResult(
+                        id=action.id,
+                        status="error",
+                        error_code="invalid_status",
+                        error="Invalid queue status.",
+                    )
+                try:
+                    authorize_queue_call_by_user_id(
+                        self.db,
+                        actor_user_id=self._actor_user_id,
+                        queue=entry.queue,
+                        resource_allowed_roles=("Admin", "Registrar"),
+                    )
+                except QueueCallAuthorizationError:
+                    return EntryResult(
+                        id=action.id,
+                        status="error",
+                        error_code="queue_call_forbidden",
+                        error="Only the owning doctor can call patients from this queue.",
+                    )
             # P2-2 (post-merge stabilization): reject update on terminal
             # queue entries. Before this check, _find_online_queue_entry_for_action
             # returned cancelled/served/no_show entries (no status filter),
@@ -524,11 +581,7 @@ class BatchPatientService:
                     )
             return EntryResult(id=action.id, status="updated")
 
-        return EntryResult(
-            id=action.id,
-            status="error",
-            error="Entry not found"
-        )
+        return EntryResult(id=action.id, status="error", error="Entry not found")
 
     def _resolve_existing_entry_target(
         self,
@@ -558,7 +611,14 @@ class BatchPatientService:
             return None, None, "Entry not found"
 
         if entry and visit:
-            return None, None, {"code": "ambiguous_entry_id", "message": "Ambiguous entry id; include entry_type"}
+            return (
+                None,
+                None,
+                {
+                    "code": "ambiguous_entry_id",
+                    "message": "Ambiguous entry id; include entry_type",
+                },
+            )
         if entry:
             return "online_queue", entry, None
         if visit:
@@ -571,14 +631,20 @@ class BatchPatientService:
         target_date: date_type,
         action: EntryAction,
     ) -> OnlineQueueEntry | None:
-        return self.db.query(OnlineQueueEntry).filter(
-            OnlineQueueEntry.id == action.id,
-            OnlineQueueEntry.patient_id == patient_id,
-        ).join(
-            DailyQueue, OnlineQueueEntry.queue_id == DailyQueue.id
-        ).filter(
-            DailyQueue.day == target_date,
-        ).first()
+        query = (
+            self.db.query(OnlineQueueEntry)
+            .filter(
+                OnlineQueueEntry.id == action.id,
+                OnlineQueueEntry.patient_id == patient_id,
+            )
+            .join(DailyQueue, OnlineQueueEntry.queue_id == DailyQueue.id)
+            .filter(
+                DailyQueue.day == target_date,
+            )
+        )
+        if action.status == "called":
+            query = query.populate_existing().with_for_update(of=OnlineQueueEntry)
+        return query.first()
 
     def _find_visit_for_action(
         self,
@@ -586,17 +652,18 @@ class BatchPatientService:
         target_date: date_type,
         action: EntryAction,
     ) -> Visit | None:
-        return self.db.query(Visit).filter(
-            Visit.id == action.id,
-            Visit.patient_id == patient_id,
-            Visit.visit_date == target_date,
-        ).first()
+        return (
+            self.db.query(Visit)
+            .filter(
+                Visit.id == action.id,
+                Visit.patient_id == patient_id,
+                Visit.visit_date == target_date,
+            )
+            .first()
+        )
 
     def _create_entry(
-        self,
-        patient_id: int,
-        target_date: date_type,
-        action: EntryAction
+        self, patient_id: int, target_date: date_type, action: EntryAction
     ) -> EntryResult:
         """Создаёт новую запись"""
         try:
@@ -635,19 +702,12 @@ class BatchPatientService:
                 commit=False,
             )
 
-            return EntryResult(
-                id=created_entry.id,
-                status="created"
-            )
+            return EntryResult(id=created_entry.id, status="created")
         except DBAPIError:
             raise
         except Exception as e:
             logger.error(f"Failed to create entry: {e}")
-            return EntryResult(
-                id=0,
-                status="error",
-                error=str(e)
-            )
+            return EntryResult(id=0, status="error", error=str(e))
 
     def _get_patient_or_raise(self, patient_id: int) -> Patient:
         patient = self.db.query(Patient).filter(Patient.id == patient_id).first()
@@ -660,17 +720,13 @@ class BatchPatientService:
 
         if action.service_id:
             service = (
-                self.db.query(Service)
-                .filter(Service.id == action.service_id)
-                .first()
+                self.db.query(Service).filter(Service.id == action.service_id).first()
             )
 
         if service is None and action.service_code:
             normalized_code = normalize_service_code(action.service_code)
             candidate_codes = {
-                code
-                for code in {action.service_code, normalized_code}
-                if code
+                code for code in {action.service_code, normalized_code} if code
             }
             service = (
                 self.db.query(Service)
@@ -684,7 +740,9 @@ class BatchPatientService:
             )
 
         if service is None and action.specialty:
-            default_service = get_default_service_by_specialty(self.db, action.specialty)
+            default_service = get_default_service_by_specialty(
+                self.db, action.specialty
+            )
             if default_service:
                 service = (
                     self.db.query(Service)
@@ -853,8 +911,7 @@ class BatchPatientService:
             return candidate_id
         if len(service_doctor_ids) > 1:
             raise ValueError(
-                "Неоднозначный владелец очереди по услугам "
-                f"(queue_tag={queue_tag})"
+                "Неоднозначный владелец очереди по услугам " f"(queue_tag={queue_tag})"
             )
 
         specialty_candidates = {
@@ -882,7 +939,8 @@ class BatchPatientService:
             if eligible_real_doctor(self.db, doctor.id)
             and (
                 (doctor.specialty or "").strip().lower() in specialty_candidates
-                or normalize_specialty((doctor.specialty or "").strip()) in specialty_candidates
+                or normalize_specialty((doctor.specialty or "").strip())
+                in specialty_candidates
             )
         ]
 
@@ -943,18 +1001,24 @@ class BatchPatientService:
             }
         ]
 
-    def _common_visit_query(self, patient_id: int, target_date: date_type) -> Query[Visit]:
+    def _common_visit_query(
+        self, patient_id: int, target_date: date_type
+    ) -> Query[Visit]:
         return self.db.query(Visit).filter(
             Visit.patient_id == patient_id,
             Visit.visit_date == target_date,
             Visit.status.notin_(["cancelled"]),
         )
 
-    def _lock_common_discount_visits(self, patient_id: int, target_date: date_type, requested_mode: str) -> None:
+    def _lock_common_discount_visits(
+        self, patient_id: int, target_date: date_type, requested_mode: str
+    ) -> None:
         """Reserve the patient and affected visits before any batch changes."""
         mode = requested_mode.strip().casefold()
         if mode in {"all_free", "benefit"}:
-            raise HTTPException(status_code=409, detail="Для этого режима скидки требуется согласование")
+            raise HTTPException(
+                status_code=409, detail="Для этого режима скидки требуется согласование"
+            )
         if not lock_patient_subject(self.db, patient_id):
             raise HTTPException(status_code=409, detail="Карточка пациента недоступна")
         current_modes = (
@@ -964,25 +1028,30 @@ class BatchPatientService:
             .with_for_update(of=Visit, nowait=True)
             .all()
         )
-        if any((current_mode or "").strip().casefold() == "all_free" for (current_mode,) in current_modes):
-            raise HTTPException(status_code=409, detail="Скидка визита All Free защищена заявкой на согласование")
+        if any(
+            (current_mode or "").strip().casefold() == "all_free"
+            for (current_mode,) in current_modes
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="Скидка визита All Free защищена заявкой на согласование",
+            )
 
     def _apply_common_updates(
-        self,
-        patient_id: int,
-        target_date: date_type,
-        updates: CommonUpdates
+        self, patient_id: int, target_date: date_type, updates: CommonUpdates
     ) -> None:
         """Применяет общие обновления ко всем записям пациента за день"""
         # Обновляем OnlineQueueEntry
-        entries = self.db.query(OnlineQueueEntry).filter(
-            OnlineQueueEntry.patient_id == patient_id,
-            OnlineQueueEntry.status.notin_(["cancelled", "completed"])
-        ).join(
-            DailyQueue, OnlineQueueEntry.queue_id == DailyQueue.id
-        ).filter(
-            DailyQueue.day == target_date
-        ).all()
+        entries = (
+            self.db.query(OnlineQueueEntry)
+            .filter(
+                OnlineQueueEntry.patient_id == patient_id,
+                OnlineQueueEntry.status.notin_(["cancelled", "completed"]),
+            )
+            .join(DailyQueue, OnlineQueueEntry.queue_id == DailyQueue.id)
+            .filter(DailyQueue.day == target_date)
+            .all()
+        )
 
         for entry in entries:
             if updates.notes:
@@ -1003,13 +1072,11 @@ class BatchPatientService:
         self,
         online_entries: list[OnlineQueueEntry],
         visits: list[Visit],
-        patient_id: int
+        patient_id: int,
     ) -> dict[str, Any]:
         """Агрегирует данные из разных источников в единую структуру"""
         # Получаем данные пациента
-        patient = self.db.query(Patient).filter(
-            Patient.id == patient_id
-        ).first()
+        patient = self.db.query(Patient).filter(Patient.id == patient_id).first()
 
         services = []
         queue_numbers = []
@@ -1026,33 +1093,37 @@ class BatchPatientService:
             queue_tag = getattr(entry, "queue_tag", None)
             if queue_tag is None and getattr(entry, "queue", None):
                 queue_tag = entry.queue.queue_tag
-            queue_numbers.append({
-                "id": entry.id,
-                "number": entry.number,
-                "queue_tag": queue_tag,
-                "status": entry.status,
-                "queue_time": entry.queue_time.isoformat() if entry.queue_time else None  # ⭐ FIX 13
-            })
+            queue_numbers.append(
+                {
+                    "id": entry.id,
+                    "number": entry.number,
+                    "queue_tag": queue_tag,
+                    "status": entry.status,
+                    "queue_time": (
+                        entry.queue_time.isoformat() if entry.queue_time else None
+                    ),  # ⭐ FIX 13
+                }
+            )
 
         # Собираем данные из Visit
         for visit in visits:
-            if hasattr(visit, 'service') and visit.service:
-                services.append(visit.service.code if hasattr(visit.service, 'code') else str(visit.service_id))
-            if hasattr(visit, 'cost') and visit.cost:
+            if hasattr(visit, "service") and visit.service:
+                services.append(
+                    visit.service.code
+                    if hasattr(visit.service, "code")
+                    else str(visit.service_id)
+                )
+            if hasattr(visit, "cost") and visit.cost:
                 total_cost += visit.cost
 
         return {
             "patient_id": patient_id,
-            "patient_fio": (
-                patient.short_name()
-                if patient
-                else ""
-            ),
+            "patient_fio": (patient.short_name() if patient else ""),
             "patient_phone": patient.phone if patient else "",
             "services": list(set(services)),  # Unique
             "queue_numbers": queue_numbers,
             "total_cost": total_cost,
-            "entry_count": len(online_entries) + len(visits)
+            "entry_count": len(online_entries) + len(visits),
         }
 
 

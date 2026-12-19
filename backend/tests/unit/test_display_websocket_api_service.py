@@ -187,13 +187,19 @@ class TestDisplayWebSocketApiService:
                 id=4,
                 user_id=9,
             ),
+            get_active_doctor_by_user_id=lambda user_id: SimpleNamespace(
+                id=4,
+                user_id=user_id,
+                specialty="cardio",
+                active=True,
+            ),
             get_daily_queue_for_specialist=get_daily_queue_for_specialist,
             get_next_waiting_entry=lambda queue_id: SimpleNamespace(id=33),
         )
         service = DisplayWebSocketApiService(db=None, repository=repository)
         service.call_patient = AsyncMock(return_value={"success": True})
 
-        current_user = SimpleNamespace(id=1, role="Admin")
+        current_user = SimpleNamespace(id=1, role="Doctor")
         result = await service.quick_call_next(
             specialty="cardio",
             board_id="b1",
@@ -209,7 +215,8 @@ class TestDisplayWebSocketApiService:
         )
 
     @pytest.mark.asyncio
-    async def test_doctor_quick_call_uses_linked_doctor_id_not_user_id(self):
+    @pytest.mark.parametrize("role", ["Doctor", "cardio", "Cardiologist", "cardiology"])
+    async def test_doctor_quick_call_uses_linked_doctor_id_not_user_id(self, role):
         specialist_ids = []
 
         def get_daily_queue_for_specialist(day, specialist_id):
@@ -231,7 +238,7 @@ class TestDisplayWebSocketApiService:
 
         service = DisplayWebSocketApiService(db=None, repository=Repository())
         service.call_patient = AsyncMock(return_value={"success": True})
-        current_user = SimpleNamespace(id=100, role="Doctor")
+        current_user = SimpleNamespace(id=100, role=role)
 
         result = await service.quick_call_next(
             specialty="cardio",

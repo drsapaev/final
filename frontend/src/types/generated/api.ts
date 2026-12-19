@@ -6522,6 +6522,74 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/registrar/queue/entries/{entry_id}/transfer-targets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Queue Entry Transfer Targets */
+        get: operations["get_queue_entry_transfer_targets_api_v1_registrar_queue_entries__entry_id__transfer_targets_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/registrar/queue-entries/{entry_id}/transfer-targets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Queue Entry Transfer Targets */
+        get: operations["registrar_queue_transfer_targets"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/registrar/queue/entries/{entry_id}/transfer": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Transfer Queue Entry */
+        post: operations["transfer_queue_entry_api_v1_registrar_queue_entries__entry_id__transfer_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/registrar/queue-entries/{entry_id}/transfer": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Transfer Queue Entry */
+        post: operations["registrar_queue_transfer"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/registrar/queue-settings": {
         parameters: {
             query?: never;
@@ -6558,6 +6626,23 @@ export type paths = {
          *     Из detail.md стр. 355: POST /api/online-queue/qrcode?day&specialist_id
          */
         post: operations["generate_qr_for_registrar_api_v1_registrar_generate_qr_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/registrar/reception": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Reception Options */
+        get: operations["reception_options_api_v1_registrar_reception_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -41826,6 +41911,68 @@ export type components = {
              */
             day: string;
         };
+        /** QueueTransferRequest */
+        QueueTransferRequest: {
+            /** Target Queue Id */
+            target_queue_id: number;
+            /** Source Queue Id */
+            source_queue_id: number;
+            /** Source Number */
+            source_number: number;
+            /**
+             * Reason Code
+             * @default doctor_replacement
+             * @enum {string}
+             */
+            reason_code: "doctor_replacement" | "patient_request" | "registration_error";
+        };
+        /** QueueTransferResponse */
+        QueueTransferResponse: {
+            /** Entry Id */
+            entry_id: number;
+            /** Source Queue Id */
+            source_queue_id: number;
+            /** Target Queue Id */
+            target_queue_id: number;
+            /** Source Doctor Id */
+            source_doctor_id: number;
+            /** Target Doctor Id */
+            target_doctor_id: number;
+            /** Source Number */
+            source_number: number;
+            /** Target Number */
+            target_number: number;
+        };
+        /** QueueTransferTarget */
+        QueueTransferTarget: {
+            /** Queue Id */
+            queue_id: number;
+            /** Doctor Id */
+            doctor_id: number;
+            /** Doctor Name */
+            doctor_name: string;
+            /** Cabinet */
+            cabinet?: string | null;
+        };
+        /** QueueTransferTargetsResponse */
+        QueueTransferTargetsResponse: {
+            /** Entry Id */
+            entry_id: number;
+            /** Queue Id */
+            queue_id: number;
+            /** Number */
+            number: number;
+            /** Doctor Id */
+            doctor_id: number;
+            /** Doctor Name */
+            doctor_name: string;
+            /** Cabinet */
+            cabinet?: string | null;
+            /** Queue Tag */
+            queue_tag: string | null;
+            /** Targets */
+            targets: components["schemas"]["QueueTransferTarget"][];
+        };
         /**
          * QuickDiagnosisHelpRequest
          * @description Request body for POST /ai-integration/quick/diagnosis-help.
@@ -61128,6 +61275,138 @@ export interface operations {
             };
         };
     };
+    get_queue_entry_transfer_targets_api_v1_registrar_queue_entries__entry_id__transfer_targets_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                entry_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QueueTransferTargetsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    registrar_queue_transfer_targets: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                entry_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QueueTransferTargetsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    transfer_queue_entry_api_v1_registrar_queue_entries__entry_id__transfer_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                entry_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["QueueTransferRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QueueTransferResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    registrar_queue_transfer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                entry_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["QueueTransferRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QueueTransferResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_registrar_queue_settings_api_v1_registrar_queue_settings_get: {
         parameters: {
             query?: never;
@@ -61186,9 +61465,42 @@ export interface operations {
             };
         };
     };
+    reception_options_api_v1_registrar_reception_get: {
+        parameters: {
+            query: {
+                day: string;
+                specialist_id: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     open_reception_api_v1_registrar_open_reception_post: {
         parameters: {
             query: {
+                daily_queue_id?: number | null;
                 /** @description Дата */
                 day: string;
                 /** @description ID специалиста */
@@ -82697,6 +83009,8 @@ export interface operations {
     close_queue_api_v1_queue_legacy_close_post: {
         parameters: {
             query: {
+                daily_queue_id?: number | null;
+                expected_opened_at?: string | null;
                 /** @description День очереди */
                 day: string;
                 /** @description ID специалиста */
