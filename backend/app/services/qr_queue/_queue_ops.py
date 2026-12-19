@@ -23,6 +23,7 @@ from app.crud.queue_resource_routing import (
 from app.models.clinic import Doctor
 from app.services.qr_queue._base import *  # noqa: F401, F403
 from app.services.qr_queue._base import QRQueueServiceMixinBase, _now
+from app.services.queue_call_authorization import authorize_queue_call_by_user_id
 
 
 def _before_start_wait_fields(
@@ -145,6 +146,7 @@ class QueueOpsMixin(QRQueueServiceMixinBase):
         called_by_user_id: int,
         target_date: date | None = None,
         queue_tag: str | None = None,
+        resource_allowed_roles: tuple[str, ...] | None = None,
     ) -> dict[str, Any]:
         """
         Вызывает следующего пациента в очереди
@@ -156,6 +158,9 @@ class QueueOpsMixin(QRQueueServiceMixinBase):
             queue_tag: Опциональный тег очереди (GQL-AUDIT-28 follow-up):
                 когда задан, вызов происходит из очереди этого тега, а не
                 из произвольной активной очереди специалиста
+            resource_allowed_roles: Existing route roles permitted to call a
+                pure resource queue. Physician-owned queues always require
+                the exact active doctor owner.
 
         Returns:
             Информация о вызванном пациенте
@@ -253,6 +258,17 @@ class QueueOpsMixin(QRQueueServiceMixinBase):
 
         if not daily_queue:
             raise ValueError(f"Очередь не активна на дату {queue_date}")
+
+        # Resolve and authorize the actual winning bucket before reading or
+        # changing its next entry. Same-specialty membership does not confer
+        # call rights, and the chosen bucket remains the existing fairness
+        # winner across this doctor's queue tags.
+        authorize_queue_call_by_user_id(
+            self.db,
+            actor_user_id=called_by_user_id,
+            queue=daily_queue,
+            resource_allowed_roles=resource_allowed_roles,
+        )
 
         # Находим следующего пациента в статусе "waiting" — тот же
         # канонический порядок (round-13), что и при выборе очереди выше:
