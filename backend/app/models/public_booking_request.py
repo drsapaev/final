@@ -97,6 +97,7 @@ class PublicBookingRequest(Base):
         String(32), nullable=False, default="pending", server_default=text("'pending'")
     )
     settings_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    source_channel: Mapped[str | None] = mapped_column(String(32), nullable=True)
     version: Mapped[int] = mapped_column(
         Integer, nullable=False, default=1, server_default=text("1")
     )
