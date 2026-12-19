@@ -1358,6 +1358,172 @@ class TestDoctorGeneralQueue:
         assert appointment.appointment_date == day
         assert appointment.status == appointment_status
 
+    @pytest.mark.parametrize(
+        ("dateless", "duplicate_status", "cancel_after_start", "diagnostics_mode"),
+        [
+            (False, None, False, None),
+            (True, None, False, None),
+            (False, "cancelled", False, None),
+            (False, "paid", False, None),
+            (False, None, True, None),
+            (False, None, False, "resume"),
+            (False, None, False, "finish-paused"),
+            (True, None, False, "resume"),
+            (False, "cancelled", False, "resume"),
+            (False, None, True, "resume"),
+        ],
+        ids=[
+            "late",
+            "dateless",
+            "rebooked",
+            "ambiguous-active",
+            "saved-cancelled",
+            "late-pause-resume",
+            "late-finish-paused",
+            "dateless-pause-resume",
+            "rebooked-pause-resume",
+            "saved-cancelled-pause-resume",
+        ],
+    )
+    def test_start_remembers_appointment_before_actual_time(
+        self,
+        client,
+        db_session,
+        test_doctor_user,
+        test_patient,
+        monkeypatch,
+        dateless,
+        duplicate_status,
+        cancel_after_start,
+        diagnostics_mode,
+    ):
+        day = clinic_today(db_session)
+        monkeypatch.setattr(
+            "app.api.v1.endpoints.doctor_integration._queue_ops._clinic_now",
+            lambda _db: datetime.combine(day, time(13)),
+        )
+        doctor = Doctor(
+            user_id=test_doctor_user.id, specialty="general", active=True, cabinet="101"
+        )
+        db_session.add(doctor)
+        db_session.flush()
+        queue = DailyQueue(
+            day=day, specialist_id=doctor.id, queue_tag="general", active=True
+        )
+        visit = Visit(
+            patient_id=test_patient.id,
+            doctor_id=doctor.id,
+            visit_date=None if dateless else day,
+            visit_time="12:15",
+            department="general",
+            status="open",
+        )
+        db_session.add_all([queue, visit])
+        db_session.flush()
+        entry = OnlineQueueEntry(
+            queue_id=queue.id,
+            number=1,
+            patient_id=test_patient.id,
+            patient_name=test_patient.short_name(),
+            phone=test_patient.phone,
+            source="registrar",
+            status="called",
+            visit_id=visit.id,
+        )
+
+        def appointment(at):
+            return Appointment(
+                patient_id=test_patient.id,
+                doctor_id=doctor.id,
+                appointment_date=day,
+                appointment_time=at,
+                status="paid",
+                visit_type="paid",
+                payment_type="cash",
+                services=["consultation"],
+            )
+
+        neighbor = appointment("13:00")
+        original = None if dateless else appointment("12:15")
+        db_session.add_all([entry, neighbor])
+        if original is not None:
+            db_session.add(original)
+        duplicate = None
+        if duplicate_status is not None:
+            duplicate = appointment("12:15")
+            duplicate.status = duplicate_status
+            db_session.add(duplicate)
+        db_session.commit()
+
+        login = client.post(
+            "/api/v1/authentication/login",
+            json={"username": test_doctor_user.username, "password": "doctor123"},
+        )
+        assert login.status_code == 200
+        headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+        base = f"/api/v1/doctor/queue/{entry.id}"
+        start = client.post(f"{base}/start-visit", headers=headers)
+        if duplicate_status == "paid":
+            assert start.status_code == 409, start.text
+            db_session.refresh(visit)
+            db_session.refresh(entry)
+            db_session.refresh(original)
+            db_session.refresh(duplicate)
+            assert visit.started_appointment_checked is False
+            assert entry.status == "called"
+            assert original.status == duplicate.status == "paid"
+            return
+
+        assert start.status_code == 200, start.text
+        db_session.refresh(visit)
+        assert visit.visit_time == "13:00"
+        assert visit.started_appointment_checked is True
+        expected_appointment_id = original.id if original else None
+        assert visit.started_appointment_id == expected_appointment_id
+
+        if diagnostics_mode:
+            original_visit_id = visit.id
+            original_visit_count = db_session.query(Visit).count()
+            actual_time, notes = visit.visit_time, visit.notes
+            pause = client.post(
+                f"/api/v1/queue/entry/{entry.id}/diagnostics", headers=headers
+            )
+            assert pause.status_code == 200, pause.text
+            assert pause.json()["new_status"] == "diagnostics"
+            if diagnostics_mode == "resume":
+                monkeypatch.setattr(
+                    "app.api.v1.endpoints.doctor_integration._queue_ops._clinic_now",
+                    lambda _db: datetime.combine(day, time(13, 45)),
+                )
+                resume = client.post(f"{base}/start-visit", headers=headers)
+                assert resume.status_code == 200, resume.text
+                assert resume.json()["visit_id"] == original_visit_id
+            db_session.refresh(entry)
+            db_session.refresh(visit)
+            assert visit.started_appointment_checked is True
+            assert visit.started_appointment_id == expected_appointment_id
+            assert entry.visit_id == original_visit_id
+            assert visit.visit_time == actual_time
+            assert visit.notes == notes
+            assert db_session.query(Visit).count() == original_visit_count
+
+        if cancel_after_start:
+            original.status = "cancelled"
+            db_session.commit()
+
+        finish = client.post(f"{base}/complete", headers=headers)
+        assert finish.status_code == (409 if cancel_after_start else 200), finish.text
+        db_session.refresh(neighbor)
+        assert neighbor.status == "paid"
+        if original is not None:
+            db_session.refresh(original)
+            assert original.status == (
+                "cancelled" if cancel_after_start else "completed"
+            )
+        if duplicate is not None:
+            db_session.refresh(duplicate)
+            assert duplicate.status == "cancelled"
+
     def test_cardiologist_role_can_complete_queue_entry(
         self,
         client,
