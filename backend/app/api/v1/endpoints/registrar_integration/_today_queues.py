@@ -435,12 +435,14 @@ def _build_queue_result(
 
     from app.crud.clinic import clinic_today
 
-    current_day = clinic_today(db)
     result = []
     queue_number = 1
     seen_entry_keys = set()
     user_role = str(getattr(current_user, "role", "")).strip().lower()
     can_include_patient_gender = user_role in {"admin", "registrar"}
+    # Only transfer operators need the clinic day for the action check.
+    can_transfer = user_role in {"admin", "registrar"}
+    current_day = clinic_today(db) if can_transfer else None
     queue_cache = db.info.get(_REGISTRAR_QUEUE_CACHE_KEY, {})
     cached_patients = queue_cache.get("patients", {})
     cached_visits = queue_cache.get("visits", {})
@@ -678,7 +680,7 @@ def _build_queue_result(
             )
             queue_row = _cached_daily_queue(db, daily_queue_id)
             if (
-                user_role in {"admin", "registrar"}
+                can_transfer
                 and queue_entry_id is not None
                 and queue_owner_kind == "doctor"
                 and queue_row is not None

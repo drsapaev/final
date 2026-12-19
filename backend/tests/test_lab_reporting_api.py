@@ -471,7 +471,9 @@ def test_lab_reporting_api_flow(
         headers=auth_headers,
     )
     assert finalize_response.status_code == 409
-    assert "Approved clinic clinical configuration" in finalize_response.json()["detail"]
+    assert (
+        "Approved clinic clinical configuration" in finalize_response.json()["detail"]
+    )
     blocked_detail = client.get(
         f"/api/v1/lab/report-instances/{instance['id']}", headers=auth_headers
     )
@@ -497,7 +499,9 @@ def legacy_release_draft(client, auth_headers, test_patient, test_visit, monkeyp
 
     monkeypatch.setattr(settings, "LAB_MANAGED_RELEASE_ENABLED", False)
     report = _create_lab_report_instance(
-        client, auth_headers=auth_headers, patient_id=test_patient.id,
+        client,
+        auth_headers=auth_headers,
+        patient_id=test_patient.id,
         visit_id=test_visit.id,
     )
     assert report["managed_release"] is False
@@ -527,16 +531,24 @@ def legacy_release_side_effects(monkeypatch):
         return projection(service, report, fields)
 
     monkeypatch.setattr(
-        LabReportingService, "_emit_lab_results_ready_notification", notification,
+        LabReportingService,
+        "_emit_lab_results_ready_notification",
+        notification,
     )
-    monkeypatch.setattr(LabReportingService, "_sync_legacy_lab_results", sync_projection)
+    monkeypatch.setattr(
+        LabReportingService, "_sync_legacy_lab_results", sync_projection
+    )
     monkeypatch.setattr(LabNotificationService, "check_critical_values", AsyncMock())
     return notification, projection
 
 
 @pytest.mark.integration
 def test_versioned_finalize_blocks_unconfigured_clinic_draft(
-    client, auth_headers, admin_user, db_session, legacy_release_draft,
+    client,
+    auth_headers,
+    admin_user,
+    db_session,
+    legacy_release_draft,
     legacy_release_side_effects,
 ):
     route, stale_version, draft = legacy_release_draft
@@ -570,9 +582,15 @@ def test_versioned_finalize_blocks_unconfigured_clinic_draft(
     assert finalize_request().status_code == 409
     notification.assert_not_called()
     projection.assert_not_called()
-    assert db_session.query(LabReportWorkflowEvent).filter_by(
-        instance_id=draft["id"], kind="finalized",
-    ).count() == 0
+    assert (
+        db_session.query(LabReportWorkflowEvent)
+        .filter_by(
+            instance_id=draft["id"],
+            kind="finalized",
+        )
+        .count()
+        == 0
+    )
     stored = db_session.get(LabReportInstance, draft["id"])
     db_session.refresh(stored)
     assert stored.status == "IN_PROGRESS"
@@ -580,7 +598,11 @@ def test_versioned_finalize_blocks_unconfigured_clinic_draft(
 
 @pytest.mark.integration
 def test_unversioned_finalize_blocks_unconfigured_clinic_draft(
-    client, auth_headers, db_session, legacy_release_draft, legacy_release_side_effects,
+    client,
+    auth_headers,
+    db_session,
+    legacy_release_draft,
+    legacy_release_side_effects,
 ):
     route, _, draft = legacy_release_draft
     notification, projection = legacy_release_side_effects
@@ -597,9 +619,15 @@ def test_unversioned_finalize_blocks_unconfigured_clinic_draft(
     assert versioned.status_code == 409, versioned.text
     notification.assert_not_called()
     projection.assert_not_called()
-    assert db_session.query(LabReportWorkflowEvent).filter_by(
-        instance_id=draft["id"], kind="finalized",
-    ).count() == 0
+    assert (
+        db_session.query(LabReportWorkflowEvent)
+        .filter_by(
+            instance_id=draft["id"],
+            kind="finalized",
+        )
+        .count()
+        == 0
+    )
 
 
 # PR 3351 (review round 9, P1): report CREATE идемпотентен по операции.
@@ -727,9 +755,18 @@ def test_lab_report_create_replay_refuses_stale_results(
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("appointment_only", [False, True], ids=["existing-visit", "appointment-only"])
+@pytest.mark.parametrize(
+    "appointment_only", [False, True], ids=["existing-visit", "appointment-only"]
+)
 def test_lab_report_creation_recovers_after_commit_before_middleware_outcome(
-    client, auth_headers, admin_user, db_session, test_patient, test_visit, monkeypatch, appointment_only,
+    client,
+    auth_headers,
+    admin_user,
+    db_session,
+    test_patient,
+    test_visit,
+    monkeypatch,
+    appointment_only,
 ):
     from app.api.v1.endpoints import lab_reporting
     from app.middleware import idempotency_middleware
@@ -739,16 +776,24 @@ def test_lab_report_creation_recovers_after_commit_before_middleware_outcome(
     monkeypatch.setattr(idempotency_middleware, "get_distributed_claim", lambda: None)
     notify = Mock()
     monkeypatch.setattr(LabReportingService, "_emit_lab_new_study_notification", notify)
-    payload = _lab_create_instance_payload(client, auth_headers, test_patient, test_visit)
+    payload = _lab_create_instance_payload(
+        client, auth_headers, test_patient, test_visit
+    )
     appointment_date = None
     if appointment_only:
-        appointment = _create_appointment(db_session, patient_id=test_patient.id, doctor_id=test_visit.doctor_id)
+        appointment = _create_appointment(
+            db_session, patient_id=test_patient.id, doctor_id=test_visit.doctor_id
+        )
         appointment_date = test_visit.visit_date + timedelta(days=1)
         appointment.appointment_date = appointment_date
         db_session.commit()
         payload.pop("visit_id")
         payload["appointment_id"] = appointment.id
-        assert not db_session.query(Visit).filter_by(patient_id=test_patient.id, visit_date=appointment_date).count()
+        assert (
+            not db_session.query(Visit)
+            .filter_by(patient_id=test_patient.id, visit_date=appointment_date)
+            .count()
+        )
     key = str(uuid4())
     create_path = "/api/v1/lab/report-instances"
     lookup_path = f"{create_path}/creation-result"
@@ -758,9 +803,13 @@ def test_lab_report_creation_recovers_after_commit_before_middleware_outcome(
     # The endpoint commits before materializing its response. Crash at that
     # boundary while the existing middleware has intent but no cached outcome.
     with monkeypatch.context() as failure:
-        failure.setattr(lab_reporting, "_instance_out", Mock(
-            side_effect=RuntimeError("synthetic creation response lost"),
-        ))
+        failure.setattr(
+            lab_reporting,
+            "_instance_out",
+            Mock(
+                side_effect=RuntimeError("synthetic creation response lost"),
+            ),
+        )
         with pytest.raises(RuntimeError, match="synthetic creation response lost"):
             client.post(create_path, headers=headers, json=payload)
 
@@ -768,7 +817,11 @@ def test_lab_report_creation_recovers_after_commit_before_middleware_outcome(
     assert retry.status_code == 409, retry.text
     assert retry.json()["code"] == "idempotency_uncertain_outcome"
 
-    receipt = db_session.query(LabReportCreationReceipt).filter_by(actor_user_id=admin_user.id).one()
+    receipt = (
+        db_session.query(LabReportCreationReceipt)
+        .filter_by(actor_user_id=admin_user.id)
+        .one()
+    )
     assert len(receipt.key_digest) == len(receipt.request_digest) == 64
     assert receipt.key_digest != key
     report_id = receipt.instance_id
@@ -778,29 +831,57 @@ def test_lab_report_creation_recovers_after_commit_before_middleware_outcome(
     assert recovered.json()["id"] == report_id
     assert recovered.json()["patient_id"] == test_patient.id
 
-    mismatched = client.post(lookup_path, headers=auth_headers, json={
-        **lookup, "request": {**payload, "branding_overrides": {"clinic_name": "SYNTHETIC changed"}},
-    })
+    mismatched = client.post(
+        lookup_path,
+        headers=auth_headers,
+        json={
+            **lookup,
+            "request": {
+                **payload,
+                "branding_overrides": {"clinic_name": "SYNTHETIC changed"},
+            },
+        },
+    )
     assert mismatched.status_code == 409, mismatched.text
 
     other_staff = _create_lab_user(db_session, label="other_create_recovery")
     other_headers = {"Authorization": f"Bearer {_mint_access_token(other_staff)}"}
-    assert client.post(lookup_path, headers=other_headers, json=lookup).status_code == 404
-    assert client.post(lookup_path, headers=auth_headers, json={
-        **lookup, "idempotency_key": str(uuid4()),
-    }).status_code == 404
+    assert (
+        client.post(lookup_path, headers=other_headers, json=lookup).status_code == 404
+    )
+    assert (
+        client.post(
+            lookup_path,
+            headers=auth_headers,
+            json={
+                **lookup,
+                "idempotency_key": str(uuid4()),
+            },
+        ).status_code
+        == 404
+    )
 
     # If execution runs again after middleware cache/intent expiry, the
     # canonical service still resolves the same durable creation.
     replay = LabReportingService(db_session).create_instance(
         LabReportInstanceCreate.model_validate(payload).model_dump(exclude_unset=True),
-        actor_user_id=admin_user.id, idempotency_key=key,
+        actor_user_id=admin_user.id,
+        idempotency_key=key,
     )
     assert replay.id == report_id
-    assert db_session.query(LabReportInstance).filter_by(patient_id=test_patient.id).count() == 1
+    assert (
+        db_session.query(LabReportInstance)
+        .filter_by(patient_id=test_patient.id)
+        .count()
+        == 1
+    )
     assert db_session.query(LabOrder).filter_by(patient_id=test_patient.id).count() == 1
     if appointment_date is not None:
-        provisioned = db_session.query(Visit).filter_by(patient_id=test_patient.id, visit_date=appointment_date).one()
+        provisioned = (
+            db_session.query(Visit)
+            .filter_by(patient_id=test_patient.id, visit_date=appointment_date)
+            .one()
+        )
         assert recovered.json()["visit_id"] == provisioned.id
     notify.assert_called_once()
 
@@ -1055,7 +1136,10 @@ def test_doctor_family_uses_owned_workspace_lab_transports(
 
 @pytest.mark.integration
 def test_clinician_order_uses_existing_allocation_after_clinic_setup(
-    client, db_session, admin_auth_headers, monkeypatch,
+    client,
+    db_session,
+    admin_auth_headers,
+    monkeypatch,
 ) -> None:
     from app.core.config import settings
     from app.models.lab import LabOrderTest
@@ -1075,34 +1159,53 @@ def test_clinician_order_uses_existing_allocation_after_clinic_setup(
     service = Service(code="L01", name="SYNTHETIC CBC", queue_tag="laboratory")
     db_session.add(service)
     db_session.flush()
-    row = VisitService(visit_id=visit.id, service_id=service.id, code="L01", name="SYNTHETIC CBC")
+    row = VisitService(
+        visit_id=visit.id, service_id=service.id, code="L01", name="SYNTHETIC CBC"
+    )
     db_session.commit()
 
     headers = {"Authorization": f"Bearer {_mint_access_token(user)}"}
     templates = client.get("/api/v1/lab/templates", headers=headers)
     assert templates.status_code == 200, templates.text
     template = next(item for item in templates.json() if item["code"] == "cbc_oak")
-    payload = {"template_id": template["id"], "patient_id": patient.id, "visit_id": visit.id}
+    payload = {
+        "template_id": template["id"],
+        "patient_id": patient.id,
+        "visit_id": visit.id,
+    }
     missing = client.post("/api/v1/lab/orders", headers=headers, json=payload)
     assert missing.status_code == 409
     assert "добавьте" in missing.json()["detail"]
     assert db_session.query(VisitService).filter_by(visit_id=visit.id).count() == 0
 
-    db_session.add_all([
-        row,
-        VisitService(visit_id=visit.id, service_id=service.id, code="L01", name="SYNTHETIC second CBC"),
-    ])
+    db_session.add_all(
+        [
+            row,
+            VisitService(
+                visit_id=visit.id,
+                service_id=service.id,
+                code="L01",
+                name="SYNTHETIC second CBC",
+            ),
+        ]
+    )
     db_session.commit()
     ambiguous = client.post("/api/v1/lab/orders", headers=headers, json=payload)
     assert ambiguous.status_code == 409
     assert db_session.query(LabOrder).filter_by(visit_id=visit.id).count() == 0
-    other = db_session.query(VisitService).filter(VisitService.visit_id == visit.id, VisitService.id != row.id).one()
+    other = (
+        db_session.query(VisitService)
+        .filter(VisitService.visit_id == visit.id, VisitService.id != row.id)
+        .one()
+    )
     db_session.delete(other)
     db_session.commit()
 
     wrong_patient = _create_patient(db_session)
     denied = client.post(
-        "/api/v1/lab/orders", headers=headers, json={**payload, "patient_id": wrong_patient.id},
+        "/api/v1/lab/orders",
+        headers=headers,
+        json={**payload, "patient_id": wrong_patient.id},
     )
     assert denied.status_code == 409
 
@@ -1120,9 +1223,15 @@ def test_clinician_order_uses_existing_allocation_after_clinic_setup(
     assert db_session.query(LabOrder).filter_by(visit_id=visit.id).count() == 1
     assert notify.call_count == 1
 
-    worklist = client.post("/api/v1/lab/worklist/search", headers=admin_auth_headers, json={"view": "actionable"})
+    worklist = client.post(
+        "/api/v1/lab/worklist/search",
+        headers=admin_auth_headers,
+        json={"view": "actionable"},
+    )
     assert worklist.status_code == 200, worklist.text
-    entry = next(item for item in worklist.json()["entries"] if item["visit_id"] == visit.id)
+    entry = next(
+        item for item in worklist.json()["entries"] if item["visit_id"] == visit.id
+    )
     assert entry["report_instance_id"] == report_id
 
 
@@ -1413,7 +1522,9 @@ def test_emr_lab_uses_current_frozen_assessment_and_release_date(
     assert linked["source_instance_id"] == correction.id
     assert linked["source_root_instance_id"] == original.id
     assert linked["supersedes_instance_id"] == original.id
-    assert datetime.fromisoformat(linked["released_at"]).replace(tzinfo=UTC) == released_at
+    assert (
+        datetime.fromisoformat(linked["released_at"]).replace(tzinfo=UTC) == released_at
+    )
     assert linked["evaluation_status"] == evaluation_status
     assert linked["interpretation"] == interpretation
     assert linked["abnormal"] is is_abnormal and linked["is_abnormal"] is is_abnormal
@@ -1570,9 +1681,11 @@ def test_emr_lab_trends_only_aggregate_matching_numeric_observations(
             "material_code": "synthetic-material",
             "method_code": "synthetic-method",
             "age_at_date": reference_date.isoformat(),
-            "reference_date_source": "specimen_collection"
-            if timing == "specimen_collection"
-            else "study_date",
+            "reference_date_source": (
+                "specimen_collection"
+                if timing == "specimen_collection"
+                else "study_date"
+            ),
         }
         if index == len(observations) - 1:
             snapshot.update(changed_context)
@@ -2250,10 +2363,18 @@ def test_bulk_values_optimistic_locking_bumps_token_and_rejects_stale(
 
 @pytest.mark.integration
 def test_draft_request_id_binds_each_operation_to_its_actor_payload_and_version(
-    client, auth_headers, db_session, test_patient, test_visit, test_doctor_user,
+    client,
+    auth_headers,
+    db_session,
+    test_patient,
+    test_visit,
+    test_doctor_user,
 ):
     instance = _create_lab_report_instance(
-        client, auth_headers=auth_headers, patient_id=test_patient.id, visit_id=test_visit.id,
+        client,
+        auth_headers=auth_headers,
+        patient_id=test_patient.id,
+        visit_id=test_visit.id,
     )
     route = f"/api/v1/lab/report-instances/{instance['id']}"
     request_id = str(uuid4())
@@ -2272,48 +2393,71 @@ def test_draft_request_id_binds_each_operation_to_its_actor_payload_and_version(
         return {**report, "updated_at": version.astimezone(UTC)}
 
     malformed = client.put(
-        route, params={**original_params, "draft_request_id": "invalid"},
-        headers=auth_headers, json=metadata,
+        route,
+        params={**original_params, "draft_request_id": "invalid"},
+        headers=auth_headers,
+        json=metadata,
     )
     assert malformed.status_code == 422, malformed.text
     unversioned = client.put(
-        route, params={"draft_request_id": request_id}, headers=auth_headers, json=metadata,
+        route,
+        params={"draft_request_id": request_id},
+        headers=auth_headers,
+        json=metadata,
     )
     assert unversioned.status_code == 400, unversioned.text
 
-    first = client.put(route, params=original_params, headers=auth_headers, json=metadata)
+    first = client.put(
+        route, params=original_params, headers=auth_headers, json=metadata
+    )
     assert first.status_code == 200, first.text
-    replay = client.put(route, params=original_params, headers=auth_headers, json=metadata)
+    replay = client.put(
+        route, params=original_params, headers=auth_headers, json=metadata
+    )
     assert replay.status_code == 200, replay.text
-    assert report_with_normalized_version(replay.json()) == report_with_normalized_version(first.json())
+    assert report_with_normalized_version(
+        replay.json()
+    ) == report_with_normalized_version(first.json())
 
     lab_user = _create_lab_user(db_session, label="other_replay_actor")
     other_actor = {"Authorization": f"Bearer {_mint_access_token(lab_user)}"}
-    cannot_replay = client.put(route, params=original_params, headers=other_actor, json=metadata)
+    cannot_replay = client.put(
+        route, params=original_params, headers=other_actor, json=metadata
+    )
     assert cannot_replay.status_code == 409, cannot_replay.text
     doctor = {"Authorization": f"Bearer {_mint_access_token(test_doctor_user)}"}
     forbidden = client.put(route, params=original_params, headers=doctor, json=metadata)
     assert forbidden.status_code == 403, forbidden.text
 
-    current_params = {**original_params, "expected_updated_at": first.json()["updated_at"]}
+    current_params = {
+        **original_params,
+        "expected_updated_at": first.json()["updated_at"],
+    }
     rebound = client.put(
-        route, params=current_params, headers=auth_headers, json={"study_date": "2026-09-22"},
+        route,
+        params=current_params,
+        headers=auth_headers,
+        json={"study_date": "2026-09-22"},
     )
     assert rebound.status_code == 409, rebound.text
     bulk = client.post(
-        f"{route}/bulk-values", params=current_params, headers=auth_headers,
+        f"{route}/bulk-values",
+        params=current_params,
+        headers=auth_headers,
         json=[{"field_key": "wbc", "value_text": "5.2"}],
     )
     assert bulk.status_code == 200, bulk.text
     assert bulk.json()["updated_field_keys"] == ["wbc"]
 
-    superseded = client.put(route, params=original_params, headers=auth_headers, json=metadata)
+    superseded = client.put(
+        route, params=original_params, headers=auth_headers, json=metadata
+    )
     assert superseded.status_code == 409, superseded.text
     latest = client.get(route, headers=auth_headers)
     assert latest.status_code == 200, latest.text
-    assert report_with_normalized_version(latest.json()) == report_with_normalized_version(
-        bulk.json()["instance"]
-    )
+    assert report_with_normalized_version(
+        latest.json()
+    ) == report_with_normalized_version(bulk.json()["instance"])
 
 
 @pytest.mark.integration
@@ -2575,16 +2719,24 @@ def test_registrar_lab_queue_page_bounds_enrichment_after_global_dedup(monkeypat
     assert summarized_ids == [3, 4]
     assert enriched_ids == [3, 4]
     assert metadata_indexes == [3, 1]
+    # The stub rows have no queue, visit or appointment links.
+    missing_metadata = {
+        "opened_at": None,
+        "queue_status": None,
+        "visit_status": None,
+        "appointment_status": None,
+        "queue_cabinet": None,
+    }
     assert result == [
         {
             "specialty": "lab",
             "queue_number": 1,
-            "entries": [{"id": 3, "queue_cabinet": None}],
+            "entries": [{"id": 3, **missing_metadata}],
         },
         {
             "specialty": "laboratory",
             "queue_number": 2,
-            "entries": [{"id": 4, "queue_cabinet": None}],
+            "entries": [{"id": 4, **missing_metadata}],
         },
     ]
 
