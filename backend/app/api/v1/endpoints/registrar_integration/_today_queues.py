@@ -12,6 +12,7 @@ from app.api.v1.endpoints.registrar_integration._helpers import (
 from app.api.v1.endpoints.registrar_integration._queue_ops import (  # noqa: F401
     _REGISTRAR_QUEUE_CACHE_KEY,
     _build_queue_payload,
+    _cached_daily_queue,
     _cached_service_by_id,
     _cached_service_by_name,
     _cached_services_for_ids,
@@ -432,6 +433,9 @@ def _build_queue_result(
     """
     from datetime import datetime
 
+    from app.crud.clinic import clinic_today
+
+    current_day = clinic_today(db)
     result = []
     queue_number = 1
     seen_entry_keys = set()
@@ -643,6 +647,13 @@ def _build_queue_result(
                 legacy_paid_at=getattr(entry_data, "payment_processed_at", None),
             )
             canonical_status = _normalize_queue_status_for_registrar(entry_status)
+            if (
+                not hasattr(entry_data, "queue_id")
+                and not entry_wrapper.get("queue_entry_id")
+                and not queue_entry_number
+                and canonical_status in {"waiting", "queued"}
+            ):
+                canonical_status = "scheduled"
             available_actions = _registrar_available_actions(
                 user=current_user,
                 payment_status=payment_status,
@@ -652,10 +663,6 @@ def _build_queue_result(
                 visit=cached_visits.get(entry_visit_id),
                 record_kind=entry_type,
             )
-            if entry_wrapper.get("awaits_all_free_decision"):
-                available_actions = [
-                    action for action in available_actions if action != "mark_paid"
-                ]
             queue_owner_kind, queue_owner_id, daily_queue_id = (
                 _resolve_registrar_row_owner(
                     db=db,
@@ -664,6 +671,27 @@ def _build_queue_result(
                     service_details=service_details,
                 )
             )
+            queue_entry_id = (
+                getattr(entry_data, "id", None)
+                if entry_type == "online_queue" and hasattr(entry_data, "queue_id")
+                else entry_wrapper.get("queue_entry_id")
+            )
+            queue_row = _cached_daily_queue(db, daily_queue_id)
+            if (
+                user_role in {"admin", "registrar"}
+                and queue_entry_id is not None
+                and queue_owner_kind == "doctor"
+                and queue_row is not None
+                and queue_row.active
+                and queue_row.queue_resource_id is None
+                and queue_row.day == today == current_day
+                and canonical_status in {"waiting", "queued"}
+            ):
+                available_actions.append("transfer_queue")
+            if entry_wrapper.get("awaits_all_free_decision"):
+                available_actions = [
+                    action for action in available_actions if action != "mark_paid"
+                ]
             # R-22 Phase 4: entry serialization extracted to helper
             # (can_* flags are computed inside _serialize_queue_entry)
             serialized_entry = _serialize_queue_entry(
@@ -699,9 +727,24 @@ def _build_queue_result(
                 queue_owner_kind=queue_owner_kind,
                 queue_owner_id=queue_owner_id,
                 daily_queue_id=daily_queue_id,
+                queue_entry_id=queue_entry_id,
                 # W2-PR2: канонический день строки read-модели — день,
                 # для которого построен лист (target_date запроса).
                 record_date=today,
+            )
+            serialized_entry["opened_at"] = (
+                queue_row.opened_at.isoformat()
+                if queue_row and queue_row.opened_at
+                else None
+            )
+            serialized_entry["queue_status"] = (
+                canonical_status if queue_entry_id else None
+            )
+            serialized_entry["visit_status"] = getattr(
+                cached_visits.get(entry_visit_id), "status", None
+            )
+            serialized_entry["appointment_status"] = (
+                entry_data.status if entry_type == "appointment" else None
             )
             serialized_entry["queue_cabinet"] = _resolve_registrar_queue_cabinet(
                 db, daily_queue_id
@@ -886,11 +929,19 @@ def _get_today_queues_payload(
                 offset=offset,
             )
 
+        from app.crud.clinic import clinic_today, get_queue_settings
+
+        timezone = get_queue_settings(db).get("timezone", "Asia/Tashkent")
+        for bucket in result:
+            bucket["timezone"] = timezone
+            for row in bucket["entries"]:
+                row["timezone"] = timezone
         payload = {
+            "clinic_date": clinic_today(db).isoformat(),
             "queues": result,
             "total_queues": len(result),
             "date": today.isoformat(),
-            "timezone": "Asia/Tashkent",
+            "timezone": timezone,
         }
         if total_entries is not None:
             payload["total_entries"] = total_entries

@@ -86,7 +86,13 @@ REGISTRAR_CANCEL_BLOCKED_STATUSES = {
     "done",
     "served",
 }
-REGISTRAR_RESCHEDULE_QUEUE_STATUSES = {"waiting", "queued", "pending", "confirmed"}
+REGISTRAR_RESCHEDULE_QUEUE_STATUSES = {
+    "waiting",
+    "queued",
+    "pending",
+    "confirmed",
+    "scheduled",
+}
 REGISTRAR_RESCHEDULE_VISIT_STATUSES = {
     "open",
     "waiting",

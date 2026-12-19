@@ -28,6 +28,7 @@ from app.models.online_queue import DailyQueue, QueueResource
 # codes; imported by NAME at module level so tests can monkeypatch the
 # generator on this module (the global UNIQUE constraint arbitrates).
 from app.models.queue_direction_public_address import generate_public_code
+from app.models.queue_entry_transfer import QueueEntryTransfer
 from app.services.queue_claim_service import (
     QueueClaimConflictError,
     lock_and_resolve_active_tag_claim,
@@ -1076,6 +1077,20 @@ class OperationsMixin(QueueBusinessServiceMixinBase):
 
         return None, ""
 
+    @staticmethod
+    def _last_transferred_ticket(db: Session, queue_id: int | None) -> int:
+        """Moving a ticket never releases either of its issued numbers."""
+        history = QueueEntryTransfer
+        source = select(func.max(history.source_number))
+        target = select(func.max(history.target_number))
+        if queue_id is not None:
+            source = source.where(history.source_queue_id == queue_id)
+            target = target.where(history.target_queue_id == queue_id)
+        old, new = db.execute(
+            select(source.scalar_subquery(), target.scalar_subquery())
+        ).one()
+        return max(old or 0, new or 0)
+
     @classmethod
     def calculate_next_number(cls, db: Session, daily_queue: DailyQueue) -> int:
         """Вычислить следующий номер в очереди.
@@ -1100,6 +1115,10 @@ class OperationsMixin(QueueBusinessServiceMixinBase):
                 start_number = int(resource.start_number_online)
         if not start_number:
             start_number = cls.SPECIALTY_START_NUMBERS.get("default", 1)
+        if daily_queue.specialist_id is not None:
+            max_number = max(
+                max_number, cls._last_transferred_ticket(db, daily_queue.id)
+            )
         return max(max_number + 1, start_number)
 
     @classmethod
@@ -1494,6 +1513,7 @@ class OperationsMixin(QueueBusinessServiceMixinBase):
 
         if scope == "global":
             max_number = db.query(func.max(OnlineQueueEntry.number)).scalar() or 0
+            max_number = max(max_number, self._last_transferred_ticket(db, None))
             return max(max_number + 1, fallback_start)
 
         if daily_queue is None:
@@ -1550,6 +1570,10 @@ class OperationsMixin(QueueBusinessServiceMixinBase):
                 ):
                     last_issued = max(last_issued, number)
 
+            if daily_queue.specialist_id is not None:
+                last_issued = max(
+                    last_issued, self._last_transferred_ticket(db, daily_queue.id)
+                )
             candidate = last_issued + 1
             while candidate in occupied_numbers:
                 candidate += 1
