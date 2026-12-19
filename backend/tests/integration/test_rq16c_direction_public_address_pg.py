@@ -85,8 +85,28 @@ def _candidate_admin_urls() -> list[str]:
         # ?host= / ?hostaddr= failover lists) is local — a remote DSN must
         # never receive CREATE/DROP DATABASE.
         if is_local_admin_dsn(env_url):
+            # CI supplies SQLAlchemy's driver-qualified URL. The provisioning
+            # connection uses psycopg directly and requires a libpq URI.
+            if env_url.startswith("postgresql+psycopg://"):
+                env_url = env_url.replace("postgresql+psycopg://", "postgresql://", 1)
             urls.append(env_url)
     return urls
+
+
+def test_sqlalchemy_admin_url_keeps_the_local_only_guard(monkeypatch):
+    for name in (
+        "RQ16C_PG_ADMIN_URL",
+        "LOCAL_PG_SUPERUSER_PASSWORD",
+        "PGHOSTADDR",
+        "PGSERVICE",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    url = "postgresql+psycopg://localhost:5432/clinic_test"
+    monkeypatch.setenv("DATABASE_URL", url)
+    assert _candidate_admin_urls() == ["postgresql://localhost:5432/clinic_test"]
+
+    monkeypatch.setenv("DATABASE_URL", url + "?host=localhost,remote.invalid")
+    assert _candidate_admin_urls() == []
 
 
 def _dsn_parts(admin_url: str) -> dict:
@@ -141,7 +161,7 @@ def alembic_head() -> str:
 
 
 def _provision_pg_env(target: str):
-    last_error: Exception | None = None
+    last_error: str | None = None
     admin_url = None
     for candidate in _candidate_admin_urls():
         try:
@@ -150,7 +170,8 @@ def _provision_pg_env(target: str):
             admin_url = candidate
             break
         except Exception as exc:  # noqa: BLE001
-            last_error = exc
+            # A libpq parse error can echo the full connection string.
+            last_error = type(exc).__name__
     if admin_url is None:
         pytest.skip(
             f"disposable PostgreSQL unavailable — RQ-16.c PG acceptance NOT_RUN "
