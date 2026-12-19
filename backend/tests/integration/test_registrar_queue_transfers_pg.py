@@ -18,7 +18,6 @@ from app.services.registrar_queue_transfer import (
 )
 from tests.integration.test_rq14a_numbering_integrity_pg import (
     _make_user,
-    _no_time_gate,  # noqa: F401
     _seed_world,
     pg_engine,  # noqa: F401
     pg_session,  # noqa: F401
@@ -27,6 +26,7 @@ from tests.integration.test_rq14a_numbering_integrity_pg import (
 pytestmark = pytest.mark.integration
 
 
+@pytest.mark.usefixtures("queue_admission_open")
 def test_transfer_serializes_with_repeat_and_real_qr_admission(pg_engine, pg_session):
     suffix = uuid4().hex[:8]
     origin = _seed_world(pg_session, "source_" + suffix)
