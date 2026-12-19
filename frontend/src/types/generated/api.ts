@@ -15753,6 +15753,46 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/telegram/mini-app/booking-requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Отправить заявку на запись в регистратуру
+         * @description Create a non-reserving request for the patient bound to the live JWT.
+         */
+        post: operations["telegram_mini_app_create_booking_request"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/telegram/mini-app/booking-requests/list": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Получить статус заявок пациента на запись
+         * @description List only the current patient's requests, without internal IDs.
+         */
+        post: operations["telegram_mini_app_list_booking_requests"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/telegram/mini-app/forms/submissions": {
         parameters: {
             query?: never;
@@ -15863,10 +15903,11 @@ export type paths = {
         get?: never;
         put?: never;
         /**
-         * Create Mini App Appointment Booking
-         * @description Create one trusted Mini App appointment for a linked patient.
+         * Legacy direct appointment creation disabled
+         * @deprecated
+         * @description Reject the legacy direct-write endpoint; use registrar-reviewed requests.
          */
-        post: operations["telegram_mini_app_create_appointment_booking"];
+        post: operations["telegram_mini_app_create_appointment_booking_legacy"];
         delete?: never;
         options?: never;
         head?: never;
@@ -40085,6 +40126,50 @@ export type components = {
         PublicBookingRequestListOut: {
             /** Items */
             items: components["schemas"]["PublicBookingRequestOut"][];
+        };
+        /** PublicBookingRequestMiniAppListOut */
+        PublicBookingRequestMiniAppListOut: {
+            /** Items */
+            items: components["schemas"]["PublicBookingRequestMiniAppOut"][];
+        };
+        /**
+         * PublicBookingRequestMiniAppOut
+         * @description Patient-safe Mini App projection without internal request/appointment IDs.
+         */
+        PublicBookingRequestMiniAppOut: {
+            /** Service Name Ru */
+            service_name_ru?: string | null;
+            /** Service Name Uz */
+            service_name_uz?: string | null;
+            /** Doctor Display Name */
+            doctor_display_name?: string | null;
+            /**
+             * Appointment Date
+             * Format: date
+             */
+            appointment_date: string;
+            /**
+             * Appointment Time
+             * Format: time
+             */
+            appointment_time: string;
+            /**
+             * Timezone
+             * @default Asia/Tashkent
+             * @constant
+             */
+            timezone: "Asia/Tashkent";
+            status: components["schemas"]["PublicBookingRequestStatus"];
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
         };
         /** PublicBookingRequestOut */
         PublicBookingRequestOut: {
@@ -78248,6 +78333,104 @@ export interface operations {
             };
         };
     };
+    telegram_mini_app_create_booking_request: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Required for safe retries of the same request submission. */
+                "Idempotency-Key": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PublicBookingRequestCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicBookingRequestMiniAppOut"];
+                };
+            };
+            /** @description An active patient Mini App session is required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The session is not scoped to a linked patient. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Booking settings or availability changed. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description The patient booking request limit was reached. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    telegram_mini_app_list_booking_requests: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicBookingRequestMiniAppListOut"];
+                };
+            };
+            /** @description An active patient Mini App session is required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The session is not scoped to a linked patient. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     telegram_mini_app_submit_patient_form: {
         parameters: {
             query?: never;
@@ -78423,21 +78606,17 @@ export interface operations {
             };
         };
     };
-    telegram_mini_app_create_appointment_booking: {
+    telegram_mini_app_create_appointment_booking_legacy: {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["TelegramMiniAppAppointmentPreviewRequest"];
-            };
-        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
-            201: {
+            410: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -78445,33 +78624,6 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
-                };
-            };
-            /** @description Request is invalid or service is not approved for online booking. */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["PublicBookingServiceErrorOut"];
-                };
-            };
-            /** @description Request validation failed or the exact service IDs are incompatible with the selected doctor or department. */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["PublicBookingRequestValidationErrorOut"] | components["schemas"]["PublicBookingServiceSelectionErrorOut"];
-                };
-            };
-            /** @description Booking settings are unavailable. */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["PublicBookingServiceErrorOut"];
                 };
             };
         };

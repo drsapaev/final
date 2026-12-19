@@ -135,6 +135,10 @@ Follow [the synthetic worker procedure](staging/OPERATIONS.md#check-5--arq-worke
 
 Use only [current private delivery controls](staging/OPERATIONS.md#check-6--protected-telegram-delivery). Protect queue contents and webhook state. No polling for recipients, no implicit resends and no changes to protected settings. Prior run instructions are [archived for review only](staging/ARCHIVE-2026-12-17.md).
 
+For native Mini App booking, require a reviewed dispatcher, a matching approved PR head based on current main, and authorization for one launch button in the verified private staging chat. Stop if the protected environment does not admit the reviewed source. Start with an empty disposable database and seed only a linked synthetic patient, service, doctor and slot. Keep services on internal networks and the worker off. Verify the token-free Telegram TLS relay from the backend, bot and recipient, empty pending queue and unchanged webhook before sending.
+
+Open the new button on one device and use the synthetic service, doctor and exact slot shown by the run. Submit once without personal or medical details and verify the success screen. Within the 25-minute window, verify one pending request and zero appointments before staff confirmation, then exactly one linked appointment and both submitted and confirmed audit events. Verify removal of the button, tunnel and stack, unchanged access and webhook, and recheck main, the PR head and approval. Never retry an uncertain submission.
+
 ## Check 7 — Privacy
 
 Follow [object, log and hosted checks](staging/OPERATIONS.md#check-7--pii-scrubbing-3-layers). Apply the Nginx analytics check before enabling collection. Keep raw events, secrets and medical data out of reports.

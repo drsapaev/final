@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any
 from uuid import UUID
 
+from fastapi import Header, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.api.v1.endpoints.telegram_webhook._clinic_bot import *  # noqa: F401, F403
@@ -24,6 +25,7 @@ from app.api.v1.endpoints.telegram_webhook._clinic_bot import (  # noqa: F401
     _mini_app_booking_deny_reason,
     _mini_app_booking_departments_payload,
     _raise_telegram_webhook_internal_error,
+    _require_active_mini_app_patient_session,
     _resolve_mini_app_patient_scope_from_auth,
     _save_mini_app_patient_form_submission_from_request,
     _telegram_bot_info_failure,
@@ -54,6 +56,11 @@ from app.schemas.notifications import (
     SendMessageRequest,
     TelegramWebhookUpdateRequest,
 )
+from app.schemas.public_booking_request import (
+    PublicBookingRequestCreate,
+    PublicBookingRequestMiniAppListOut,
+    PublicBookingRequestMiniAppOut,
+)
 from app.schemas.public_booking_settings import (
     PublicBookingServiceErrorOut,
     PublicBookingServiceIdsOut,
@@ -73,12 +80,11 @@ from app.schemas.telegram_mini_app_session import (
 from app.services import telegram_webhook_dedup
 from app.services.appointment_booking_routing import (
     attach_department_id,
-    lock_department_for_booking,
-    resolve_booking_department,
-    resolve_doctor_routing_department,
 )
-from app.services.appointment_eligibility import ensure_doctor_eligible_for_appointment
-from app.services.appointment_slot_guard import lock_doctor_for_slot_reservation
+from app.services.public_booking_request_service import (
+    PublicBookingRequestError,
+    PublicBookingRequestService,
+)
 from app.services.public_booking_settings import (
     PublicBookingSettingsError,
     PublicBookingSettingsService,
@@ -651,6 +657,135 @@ def preview_mini_app_appointment_booking(
     return attach_department_id(preview.to_response_payload(), department_row)
 
 
+def _mini_app_booking_request_projection(item) -> PublicBookingRequestMiniAppOut:
+    """Remove request and Appointment identifiers from the patient surface."""
+    return PublicBookingRequestMiniAppOut(
+        service_name_ru=item.service_name_ru,
+        service_name_uz=item.service_name_uz,
+        doctor_display_name=item.doctor_display_name,
+        appointment_date=item.appointment_date,
+        appointment_time=item.appointment_time,
+        timezone=item.timezone,
+        status=item.status,
+        created_at=item.created_at,
+        updated_at=item.updated_at,
+    )
+
+
+@router.post(
+    "/mini-app/booking-requests",
+    status_code=status.HTTP_201_CREATED,
+    response_model=PublicBookingRequestMiniAppOut,
+    operation_id="telegram_mini_app_create_booking_request",
+    summary="Отправить заявку на запись в регистратуру",
+    responses={
+        401: {"description": "An active patient Mini App session is required."},
+        403: {"description": "The session is not scoped to a linked patient."},
+        409: {"description": "Booking settings or availability changed."},
+        429: {"description": "The patient booking request limit was reached."},
+    },
+)
+def create_mini_app_booking_request(
+    request_body: PublicBookingRequestCreate,
+    request: Request,
+    response: Response,
+    patient_session_token: str = Depends(_require_patient_session_token),
+    idempotency_key: str = Header(
+        ...,
+        alias="Idempotency-Key",
+        min_length=1,
+        max_length=128,
+        description="Required for safe retries of the same request submission.",
+    ),
+    db: Session = Depends(get_db),
+) -> PublicBookingRequestMiniAppOut:
+    """Create a non-reserving request for the patient bound to the live JWT."""
+    response.headers["Cache-Control"] = "no-store"
+    auth = _require_active_mini_app_patient_session(db, patient_session_token)
+    patient_id = int(auth.scope.patient_id)
+    try:
+        item = PublicBookingRequestService(db).create_for_patient(
+            patient_id=patient_id,
+            actor_user_id=None,
+            service_slug=request_body.service_slug,
+            doctor_slug=request_body.doctor_slug,
+            appointment_date=request_body.appointment_date,
+            appointment_time=request_body.appointment_time,
+            expected_settings_version=request_body.expected_settings_version,
+            idempotency_key=idempotency_key,
+            operation_scope=f"POST:{request.url.path}",
+        )
+    except PublicBookingRequestError as exc:
+        from app.services.patient_access_audit import log_patient_access
+
+        log_patient_access(
+            db=db,
+            scope=auth.scope,
+            resource_type="public_booking_request",
+            action="create",
+            outcome="denied",
+            request=request,
+            extra_data={"reason": exc.code},
+        )
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail={"reason": exc.code},
+        ) from exc
+
+    from app.services.patient_access_audit import log_patient_access
+
+    log_patient_access(
+        db=db,
+        scope=auth.scope,
+        resource_type="public_booking_request",
+        action="create",
+        outcome="success",
+        request=request,
+        extra_data={"status": item.status},
+    )
+    return _mini_app_booking_request_projection(item)
+
+
+@router.post(
+    "/mini-app/booking-requests/list",
+    response_model=PublicBookingRequestMiniAppListOut,
+    operation_id="telegram_mini_app_list_booking_requests",
+    summary="Получить статус заявок пациента на запись",
+    responses={
+        401: {"description": "An active patient Mini App session is required."},
+        403: {"description": "The session is not scoped to a linked patient."},
+    },
+)
+def list_mini_app_booking_requests(
+    request: Request,
+    response: Response,
+    patient_session_token: str = Depends(_require_patient_session_token),
+    db: Session = Depends(get_db),
+) -> PublicBookingRequestMiniAppListOut:
+    """List only the current patient's requests, without internal IDs."""
+    response.headers["Cache-Control"] = "no-store"
+    auth = _require_active_mini_app_patient_session(db, patient_session_token)
+    patient_id = int(auth.scope.patient_id)
+    items = PublicBookingRequestService(db).list_for_patient(
+        patient_id=patient_id,
+        limit=50,
+        offset=0,
+    )
+    from app.services.patient_access_audit import log_patient_access
+
+    log_patient_access(
+        db=db,
+        scope=auth.scope,
+        resource_type="public_booking_request",
+        action="list",
+        outcome="success",
+        request=request,
+    )
+    return PublicBookingRequestMiniAppListOut(
+        items=[_mini_app_booking_request_projection(item) for item in items]
+    )
+
+
 @router.post(
     "/mini-app/forms/submissions",
     operation_id="telegram_mini_app_submit_patient_form",
@@ -750,204 +885,18 @@ def preview_mini_app_patient_forms(
 
 @router.post(
     "/mini-app/appointments",
-    status_code=status.HTTP_201_CREATED,
-    operation_id="telegram_mini_app_create_appointment_booking",
+    status_code=status.HTTP_410_GONE,
     response_model=dict[str, Any],
-    responses={
-        422: _MINI_APP_BOOKING_SELECTION_422,
-        400: {
-            "model": PublicBookingServiceErrorOut,
-            "description": "Request is invalid or service is not approved for online booking.",
-        },
-        503: {
-            "model": PublicBookingServiceErrorOut,
-            "description": "Booking settings are unavailable.",
-        },
-    },
+    operation_id="telegram_mini_app_create_appointment_booking_legacy",
+    deprecated=True,
+    summary="Legacy direct appointment creation disabled",
 )
-def create_mini_app_appointment_booking(
-    request_body: TelegramMiniAppAppointmentPreviewRequest,
-    request: Request,
-    db: Session = Depends(get_db),
-):
-    """Create one trusted Mini App appointment for a linked patient."""
-
-    # Round-12 (owner P1/P2, PR #3386 review): ``resolve_routing=False`` —
-    # the routing context is resolved HERE, after the established
-    # doctor_not_eligible gate (eligibility keeps precedence over the
-    # request-shaped routing 400s) and re-validated under FOR UPDATE next
-    # to the INSERT. The endpoint's own denial audit below preserves the
-    # audited routing-refusal trail the shared helper provided in
-    # round-11.
-    (
-        preview,
-        _early_department_row,
-    ) = _build_mini_app_appointment_booking_preview_from_request(
-        request_body,
-        db,
-        allow_entry_token=True,
-        request=request,  # M4-P0-1: pass request for audit logging
-        resolve_routing=False,
-        audit_action="create",
+def create_mini_app_appointment_booking():
+    """Reject the legacy direct-write endpoint; use registrar-reviewed requests."""
+    raise HTTPException(
+        status_code=status.HTTP_410_GONE,
+        detail={"reason": "registrar_review_required"},
     )
-    draft_payload = preview.draft.to_appointment_create_payload()
-    department_row: Department | None = None
-
-    from app.services.patient_access_audit import log_patient_access
-
-    if preview.draft.doctor_id is not None:
-        # Atomic slot reservation (Codex P1 round-7, ordering fixed round-8:
-        # the per-doctor FOR UPDATE lock is taken BEFORE eligibility so a
-        # concurrent deactivation must commit first and the eligibility read
-        # below sees the post-commit state) — concurrent same-slot writers
-        # (web/mobile/telegram) serialize on the doctor row.
-        doctor_row = lock_doctor_for_slot_reservation(db, preview.draft.doctor_id)
-
-        # Lifecycle eligibility (Codex round-2 P1): every live appointment
-        # writer must reject inactive/incomplete doctors — the Telegram Mini
-        # App booking included (same contract as POST /appointments, mobile
-        # book, QR path). detail-dict style matches the slot-conflict reply
-        # below so the Mini App error handling stays uniform.
-        try:
-            ensure_doctor_eligible_for_appointment(db, preview.draft.doctor_id)
-        except HTTPException as exc:
-            raise HTTPException(
-                status_code=exc.status_code,
-                detail={
-                    "reason": "doctor_not_eligible",
-                    "message": exc.detail,
-                },
-            ) from exc
-
-        if doctor_row is not None:
-            # Round-12 (owner P1/P2, PR #3386 review): routing resolution
-            # moved AFTER the eligibility gate (the established
-            # doctor_not_eligible contract is unchanged) and BEFORE the slot
-            # check (a routing refusal never creates anything). The
-            # submitted key either matches the doctor's own canonical
-            # department or the request is a controlled 400 — and the FINAL
-            # canonical row is re-validated under FOR UPDATE so an admin
-            # deactivate/delete racing the INSERT cannot persist a routing
-            # context pointing at a non-active department.
-            try:
-                department_row = resolve_booking_department(
-                    db, preview.draft.department
-                )
-                department_row = resolve_doctor_routing_department(
-                    doctor_row, department_row
-                )
-                department_row = lock_department_for_booking(db, department_row)
-            except HTTPException as exc:
-                # SSOT parity (portal round-3): a routing denial leaves an
-                # audit trail row too (the helper skipped routing).
-                log_patient_access(
-                    db=db,
-                    scope=preview.scope,
-                    resource_type="appointment",
-                    action="create",
-                    outcome="denied",
-                    request=request,
-                    extra_data={"reason": _mini_app_booking_deny_reason(exc.detail)},
-                )
-                raise
-        else:
-            # Doctor row vanished between the draft and the lock: the
-            # eligibility gate above already answered; the submitted key is
-            # still request-validated so a stale client cannot skip it.
-            try:
-                department_row = resolve_booking_department(
-                    db, preview.draft.department
-                )
-            except HTTPException as exc:
-                log_patient_access(
-                    db=db,
-                    scope=preview.scope,
-                    resource_type="appointment",
-                    action="create",
-                    outcome="denied",
-                    request=request,
-                    extra_data={"reason": _mini_app_booking_deny_reason(exc.detail)},
-                )
-                raise
-
-        if preview.draft.appointment_time:
-            slot_occupied = appointment_crud.is_time_slot_occupied(
-                db,
-                doctor_id=preview.draft.doctor_id,
-                appointment_date=preview.draft.appointment_date,
-                appointment_time=preview.draft.appointment_time,
-            )
-            if slot_occupied:
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail={"reason": "appointment_time_slot_occupied"},
-                )
-    else:
-        # Department-only booking: the resolved row IS the final routing
-        # context — read FOR UPDATE so the active check is atomic with the
-        # appointment INSERT (round-12 owner P1).
-        try:
-            department_row = resolve_booking_department(
-                db, preview.draft.department, for_update=True
-            )
-        except HTTPException as exc:
-            log_patient_access(
-                db=db,
-                scope=preview.scope,
-                resource_type="appointment",
-                action="create",
-                outcome="denied",
-                request=request,
-                extra_data={"reason": _mini_app_booking_deny_reason(exc.detail)},
-            )
-            raise
-
-    appointment_create_payload = dict(draft_payload)
-    appointment_create_payload.pop("department", None)
-    if department_row is not None:
-        # Round-11 (PR #3340 parity): persist the server-resolved routing
-        # FK — a Mini App doctor-booking no longer stores department_id
-        # NULL, and a contradictory doctor/department pair is refused with
-        # the SAME 400 reasons the portal publishes.
-        appointment_create_payload["department_id"] = int(department_row.id)
-    # Round-11: portal-INTERNAL creation schema (server-resolved FK only) —
-    # the shared `AppointmentCreate` keeps no client-owned routing FK.
-    appointment_in = appointment_schemas.PatientPortalAppointmentCreate(
-        **appointment_create_payload
-    )
-    appointment = appointment_crud.create(
-        db=db,
-        obj_in=appointment_in,
-        slot_conflict=HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail={"reason": "appointment_time_slot_occupied"},
-        ),
-    )
-
-    # M4-P0-1: PHI audit trail — log appointment creation
-    from app.services.patient_access_audit import log_patient_access
-
-    log_patient_access(
-        db=db,
-        scope=preview.scope,
-        resource_type="appointment",
-        resource_id=str(appointment.id),
-        action="create",
-        outcome="success",
-        request=request,
-        extra_data={
-            "appointment_date": str(preview.draft.appointment_date),
-            "appointment_time": preview.draft.appointment_time,
-            "department": preview.draft.department,
-            "department_id": int(department_row.id) if department_row else None,
-        },
-    )
-
-    return {
-        "created": True,
-        "appointment_id": int(appointment.id),
-        "preview": attach_department_id(preview.to_response_payload(), department_row),
-    }
 
 
 @router.post("/webhook", response_model=dict[str, Any])
