@@ -159,13 +159,13 @@ def test_registrar_uses_the_reviewed_limited_worker_before_any_send():
     )
 
 
-LAB_RELEASE = "15d0f5ad2fbd83bc4601c011ee76d4fb948854b7"
-LAB_TREE = "1572e2c982b739cd3e385250d1bbd60923ad670c"
+LAB_RELEASE = "d0e4001bf49b79046b7a5c5d7c0ce2ab7a801d02"
+LAB_TREE = "1d3a03bed5a37b8a852fe8aa4035f5587b832e5d"
 REGISTRY_BLOB = "093968f1364b9eb8004d6c5bf6bfa753e6f85045"
 
 
 def test_lab_release_is_owner_only_and_bound_to_the_restricted_worker():
-    mode = "lab-15d0f5ad-arq"
+    mode = "lab-d0e4001b-arq"
     assert "lab-a86c0178-arq" not in DISPATCH
     assert f"native-lab-release: ${{{{ inputs.acceptance == '{mode}' }}}}" in DISPATCH
     for key in ("native-registrar-arq", "native-arq"):

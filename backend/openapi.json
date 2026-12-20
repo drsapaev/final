@@ -666,6 +666,16 @@
               }
             }
           },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicBookingAttemptRecoveryErrorOut"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -12350,6 +12360,94 @@
         }
       }
     },
+    "/api/v1/queue/admin/morning-qr": {
+      "post": {
+        "tags": [
+          "qr-queue"
+        ],
+        "summary": "Print Morning Qr",
+        "description": "Print for today or a later clinic date, without opening or creating a queue.",
+        "operationId": "print_morning_qr_api_v1_queue_admin_morning_qr_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MorningPosterRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MorningPosterResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/queue/morning-qr/start": {
+      "post": {
+        "tags": [
+          "qr-queue"
+        ],
+        "summary": "Start Morning Qr",
+        "operationId": "start_morning_qr_api_v1_queue_morning_qr_start_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JoinSessionStartRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JoinSessionStartResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/queue/online-entry/{entry_id}/update": {
       "put": {
         "tags": [
@@ -21254,6 +21352,214 @@
         }
       }
     },
+    "/api/v1/registrar/queue/entries/{entry_id}/transfer-targets": {
+      "get": {
+        "tags": [
+          "registrar"
+        ],
+        "summary": "Get Queue Entry Transfer Targets",
+        "operationId": "get_queue_entry_transfer_targets_api_v1_registrar_queue_entries__entry_id__transfer_targets_get",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "entry_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Entry Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueueTransferTargetsResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/registrar/queue-entries/{entry_id}/transfer-targets": {
+      "get": {
+        "tags": [
+          "registrar"
+        ],
+        "summary": "Get Queue Entry Transfer Targets",
+        "operationId": "registrar_queue_transfer_targets",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "entry_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Entry Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueueTransferTargetsResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/registrar/queue/entries/{entry_id}/transfer": {
+      "post": {
+        "tags": [
+          "registrar"
+        ],
+        "summary": "Transfer Queue Entry",
+        "operationId": "transfer_queue_entry_api_v1_registrar_queue_entries__entry_id__transfer_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "entry_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Entry Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QueueTransferRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueueTransferResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/registrar/queue-entries/{entry_id}/transfer": {
+      "post": {
+        "tags": [
+          "registrar"
+        ],
+        "summary": "Transfer Queue Entry",
+        "operationId": "registrar_queue_transfer",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "entry_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Entry Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QueueTransferRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueueTransferResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/registrar/queue-settings": {
       "get": {
         "tags": [
@@ -21347,6 +21653,61 @@
         }
       }
     },
+    "/api/v1/registrar/reception": {
+      "get": {
+        "tags": [
+          "registrar"
+        ],
+        "summary": "Reception Options",
+        "operationId": "reception_options_api_v1_registrar_reception_get",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "day",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date",
+              "title": "Day"
+            }
+          },
+          {
+            "name": "specialist_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Specialist Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/registrar/open-reception": {
       "post": {
         "tags": [
@@ -21361,6 +21722,23 @@
           }
         ],
         "parameters": [
+          {
+            "name": "daily_queue_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Daily Queue Id"
+            }
+          },
           {
             "name": "day",
             "in": "query",
@@ -49180,6 +49558,113 @@
         }
       }
     },
+    "/api/v1/telegram/mini-app/booking-requests": {
+      "post": {
+        "tags": [
+          "telegram-webhook"
+        ],
+        "summary": "Отправить заявку на запись в регистратуру",
+        "description": "Create a non-reserving request for the patient bound to the live JWT.",
+        "operationId": "telegram_mini_app_create_booking_request",
+        "security": [
+          {
+            "TelegramMiniAppPatientBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "description": "Required for safe retries of the same request submission.",
+              "title": "Idempotency-Key"
+            },
+            "description": "Required for safe retries of the same request submission."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PublicBookingRequestCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicBookingRequestMiniAppOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "An active patient Mini App session is required."
+          },
+          "403": {
+            "description": "The session is not scoped to a linked patient."
+          },
+          "409": {
+            "description": "Booking settings or availability changed."
+          },
+          "429": {
+            "description": "The patient booking request limit was reached."
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/telegram/mini-app/booking-requests/list": {
+      "post": {
+        "tags": [
+          "telegram-webhook"
+        ],
+        "summary": "Получить статус заявок пациента на запись",
+        "description": "List only the current patient's requests, without internal IDs.",
+        "operationId": "telegram_mini_app_list_booking_requests",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicBookingRequestMiniAppListOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "An active patient Mini App session is required."
+          },
+          "403": {
+            "description": "The session is not scoped to a linked patient."
+          }
+        },
+        "security": [
+          {
+            "TelegramMiniAppPatientBearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/telegram/mini-app/forms/submissions": {
       "post": {
         "tags": [
@@ -49405,71 +49890,24 @@
         "tags": [
           "telegram-webhook"
         ],
-        "summary": "Create Mini App Appointment Booking",
-        "description": "Create one trusted Mini App appointment for a linked patient.",
-        "operationId": "telegram_mini_app_create_appointment_booking",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/TelegramMiniAppAppointmentPreviewRequest"
-              }
-            }
-          },
-          "required": true
-        },
+        "summary": "Legacy direct appointment creation disabled",
+        "description": "Reject the legacy direct-write endpoint; use registrar-reviewed requests.",
+        "operationId": "telegram_mini_app_create_appointment_booking_legacy",
         "responses": {
-          "201": {
+          "410": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
                   "additionalProperties": true,
                   "type": "object",
-                  "title": "Response Telegram Mini App Create Appointment Booking"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Request validation failed or the exact service IDs are incompatible with the selected doctor or department.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/components/schemas/PublicBookingRequestValidationErrorOut"
-                    },
-                    {
-                      "$ref": "#/components/schemas/PublicBookingServiceSelectionErrorOut"
-                    }
-                  ],
-                  "title": "Response 422 Telegram Mini App Create Appointment Booking"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Request is invalid or service is not approved for online booking.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PublicBookingServiceErrorOut"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "Booking settings are unavailable.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PublicBookingServiceErrorOut"
+                  "title": "Response Telegram Mini App Create Appointment Booking Legacy"
                 }
               }
             }
           }
-        }
+        },
+        "deprecated": true
       }
     },
     "/api/v1/telegram/webhook": {
@@ -55782,6 +56220,40 @@
           }
         ],
         "parameters": [
+          {
+            "name": "daily_queue_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "exclusiveMinimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Daily Queue Id"
+            }
+          },
+          {
+            "name": "expected_opened_at",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Expected Opened At"
+            }
+          },
           {
             "name": "day",
             "in": "query",
@@ -110438,6 +110910,96 @@
         ],
         "title": "MorningAssignmentResponse"
       },
+      "MorningPosterRequest": {
+        "properties": {
+          "target_date": {
+            "type": "string",
+            "format": "date",
+            "title": "Target Date"
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "clinic",
+              "doctor"
+            ],
+            "title": "Scope"
+          },
+          "specialist_id": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2147483647.0,
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Specialist Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "target_date",
+          "scope"
+        ],
+        "title": "MorningPosterRequest"
+      },
+      "MorningPosterResponse": {
+        "properties": {
+          "target_date": {
+            "type": "string",
+            "format": "date",
+            "title": "Target Date"
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "clinic",
+              "doctor"
+            ],
+            "title": "Scope"
+          },
+          "specialist_id": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2147483647.0,
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Specialist Id"
+          },
+          "opens_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Opens At"
+          },
+          "qr_url": {
+            "type": "string",
+            "title": "Qr Url"
+          },
+          "qr_code_base64": {
+            "type": "string",
+            "title": "Qr Code Base64"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "target_date",
+          "scope",
+          "opens_at",
+          "qr_url",
+          "qr_code_base64"
+        ],
+        "title": "MorningPosterResponse"
+      },
       "NonDoctorUserCreateRequest": {
         "properties": {
           "username": {
@@ -119714,7 +120276,8 @@
             "enum": [
               "booking_attempt_recovery_pending",
               "booking_attempt_recovery_conflict",
-              "booking_attempt_recovery_not_found"
+              "booking_attempt_recovery_not_found",
+              "public_booking_unavailable"
             ],
             "title": "Code"
           }
@@ -120436,6 +120999,100 @@
           "items"
         ],
         "title": "PublicBookingRequestListOut"
+      },
+      "PublicBookingRequestMiniAppListOut": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/PublicBookingRequestMiniAppOut"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "PublicBookingRequestMiniAppListOut"
+      },
+      "PublicBookingRequestMiniAppOut": {
+        "properties": {
+          "service_name_ru": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service Name Ru"
+          },
+          "service_name_uz": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service Name Uz"
+          },
+          "doctor_display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Doctor Display Name"
+          },
+          "appointment_date": {
+            "type": "string",
+            "format": "date",
+            "title": "Appointment Date"
+          },
+          "appointment_time": {
+            "type": "string",
+            "format": "time",
+            "title": "Appointment Time"
+          },
+          "timezone": {
+            "type": "string",
+            "const": "Asia/Tashkent",
+            "title": "Timezone",
+            "default": "Asia/Tashkent"
+          },
+          "status": {
+            "$ref": "#/components/schemas/PublicBookingRequestStatus"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "appointment_date",
+          "appointment_time",
+          "status",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "PublicBookingRequestMiniAppOut",
+        "description": "Patient-safe Mini App projection without internal request/appointment IDs."
       },
       "PublicBookingRequestOut": {
         "properties": {
@@ -124610,6 +125267,184 @@
           "day"
         ],
         "title": "QueueTokenResponse"
+      },
+      "QueueTransferRequest": {
+        "properties": {
+          "target_queue_id": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Target Queue Id"
+          },
+          "source_queue_id": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Source Queue Id"
+          },
+          "source_number": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Source Number"
+          },
+          "reason_code": {
+            "type": "string",
+            "enum": [
+              "doctor_replacement",
+              "patient_request",
+              "registration_error"
+            ],
+            "title": "Reason Code",
+            "default": "doctor_replacement"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "target_queue_id",
+          "source_queue_id",
+          "source_number"
+        ],
+        "title": "QueueTransferRequest"
+      },
+      "QueueTransferResponse": {
+        "properties": {
+          "entry_id": {
+            "type": "integer",
+            "title": "Entry Id"
+          },
+          "source_queue_id": {
+            "type": "integer",
+            "title": "Source Queue Id"
+          },
+          "target_queue_id": {
+            "type": "integer",
+            "title": "Target Queue Id"
+          },
+          "source_doctor_id": {
+            "type": "integer",
+            "title": "Source Doctor Id"
+          },
+          "target_doctor_id": {
+            "type": "integer",
+            "title": "Target Doctor Id"
+          },
+          "source_number": {
+            "type": "integer",
+            "title": "Source Number"
+          },
+          "target_number": {
+            "type": "integer",
+            "title": "Target Number"
+          }
+        },
+        "type": "object",
+        "required": [
+          "entry_id",
+          "source_queue_id",
+          "target_queue_id",
+          "source_doctor_id",
+          "target_doctor_id",
+          "source_number",
+          "target_number"
+        ],
+        "title": "QueueTransferResponse"
+      },
+      "QueueTransferTarget": {
+        "properties": {
+          "queue_id": {
+            "type": "integer",
+            "title": "Queue Id"
+          },
+          "doctor_id": {
+            "type": "integer",
+            "title": "Doctor Id"
+          },
+          "doctor_name": {
+            "type": "string",
+            "title": "Doctor Name"
+          },
+          "cabinet": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cabinet"
+          }
+        },
+        "type": "object",
+        "required": [
+          "queue_id",
+          "doctor_id",
+          "doctor_name"
+        ],
+        "title": "QueueTransferTarget"
+      },
+      "QueueTransferTargetsResponse": {
+        "properties": {
+          "entry_id": {
+            "type": "integer",
+            "title": "Entry Id"
+          },
+          "queue_id": {
+            "type": "integer",
+            "title": "Queue Id"
+          },
+          "number": {
+            "type": "integer",
+            "title": "Number"
+          },
+          "doctor_id": {
+            "type": "integer",
+            "title": "Doctor Id"
+          },
+          "doctor_name": {
+            "type": "string",
+            "title": "Doctor Name"
+          },
+          "cabinet": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cabinet"
+          },
+          "queue_tag": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Queue Tag"
+          },
+          "targets": {
+            "items": {
+              "$ref": "#/components/schemas/QueueTransferTarget"
+            },
+            "type": "array",
+            "title": "Targets"
+          }
+        },
+        "type": "object",
+        "required": [
+          "entry_id",
+          "queue_id",
+          "number",
+          "doctor_id",
+          "doctor_name",
+          "queue_tag",
+          "targets"
+        ],
+        "title": "QueueTransferTargetsResponse"
       },
       "QuickDiagnosisHelpRequest": {
         "properties": {

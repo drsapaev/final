@@ -11,7 +11,6 @@ from datetime import UTC, datetime
 from typing import Any
 
 import jwt
-
 from fastapi import (
     APIRouter,
     Depends,
@@ -35,23 +34,23 @@ from app.api.v1.endpoints.websocket_auth import (
 from app.api.v1.endpoints.ws_token import extract_ws_token
 from app.core.config import settings
 from app.core.rate_limiter import limiter
-from app.core.roles import DOCTOR_ROLE_SPELLINGS, Roles, normalize_role_value
+from app.core.roles import (
+    DOCTOR_FAMILY_GATE_ROLES,
+    DOCTOR_ROLE_SPELLINGS,
+    Roles,
+    normalize_role_value,
+)
 from app.crud import display_config as crud_display
+from app.db.session import SessionLocal
 from app.models.user import User
 from app.repositories.display_websocket_api_repository import (
     resolve_display_board_targets,
 )
-from app.schemas.misc_endpoints import AnnouncementRequest, CallPatientRequest
-from app.services.display_websocket import get_display_manager
-from app.services.display_websocket_api_service import (
-    DisplayWebSocketApiDomainError,
-    DisplayWebSocketApiService,
-)
-from app.db.session import SessionLocal
 from app.schemas.display_device import (
     DisplayBoardDeviceTokenRequest,
     DisplayBoardDeviceTokenResponse,
 )
+from app.schemas.misc_endpoints import AnnouncementRequest, CallPatientRequest
 from app.services.display_device_credentials import (
     DISPLAY_DEVICE_SESSION_TTL_SECONDS,
     DISPLAY_DEVICE_TOKEN_TTL_SECONDS,
@@ -59,8 +58,13 @@ from app.services.display_device_credentials import (
     authenticate_display_device_token,
     display_device_session_cookie_name,
     display_device_session_cookie_prefix,
-    exchange_display_device_session,
     exchange_display_device_secret,
+    exchange_display_device_session,
+)
+from app.services.display_websocket import get_display_manager
+from app.services.display_websocket_api_service import (
+    DisplayWebSocketApiDomainError,
+    DisplayWebSocketApiService,
 )
 
 logger = logging.getLogger(__name__)
@@ -128,7 +132,9 @@ def _resolve_display_socket_principal(
     if not token:
         return None
     try:
-        payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
+        payload = jwt.decode(
+            token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM]
+        )
     except jwt.PyJWTError:
         return None
 
@@ -144,9 +150,7 @@ def _resolve_display_socket_principal(
 
     user = resolve_websocket_token_user(token, db)
     return (
-        user
-        if _is_authorized_display_staff(user, db, department=department)
-        else None
+        user if _is_authorized_display_staff(user, db, department=department) else None
     )
 
 
@@ -154,7 +158,9 @@ def _token_is_display_device(token: str | None) -> bool:
     if not token:
         return False
     try:
-        payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
+        payload = jwt.decode(
+            token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM]
+        )
     except jwt.PyJWTError:
         return False
     return payload.get("typ") == DISPLAY_DEVICE_TOKEN_TYPE
@@ -205,7 +211,7 @@ def exchange_display_device_token(
         for cookie_name, cookie_value in request.cookies.items():
             if not cookie_name.startswith(cookie_prefix):
                 continue
-            raw_device_id = cookie_name[len(cookie_prefix):]
+            raw_device_id = cookie_name[len(cookie_prefix) :]
             if not raw_device_id.isascii() or not raw_device_id.isdecimal():
                 continue
             candidate_device_id = int(raw_device_id)
@@ -249,10 +255,14 @@ def exchange_display_device_token(
 
 def _display_device_cookie_policy(request: Request) -> tuple[str, bool]:
     same_site = (
-        os.getenv("DISPLAY_DEVICE_COOKIE_SAMESITE")
-        or os.getenv("CSRF_COOKIE_SAMESITE")
-        or "lax"
-    ).strip().lower()
+        (
+            os.getenv("DISPLAY_DEVICE_COOKIE_SAMESITE")
+            or os.getenv("CSRF_COOKIE_SAMESITE")
+            or "lax"
+        )
+        .strip()
+        .lower()
+    )
     if same_site not in {"strict", "lax", "none"}:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -435,7 +445,9 @@ async def websocket_display_board(
 async def call_patient_to_board(
     request: CallPatientRequest,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_roles("Admin", "Doctor", "Registrar")),
+    current_user: User = Depends(
+        require_roles("Admin", "Registrar", *DOCTOR_FAMILY_GATE_ROLES)
+    ),
 ):
     """
     Вызов пациента с трансляцией на табло
@@ -675,9 +687,9 @@ async def send_announcement_to_board(
                 "type": announcement_type,
                 "duration": duration,
             },
-            "boards_requested": len(resolved_names)
-            if explicit_targets
-            else len(delivery),
+            "boards_requested": (
+                len(resolved_names) if explicit_targets else len(delivery)
+            ),
             "boards_notified": boards_notified,
             "display_delivery": display_delivery,
             "board_delivery": delivery,
@@ -765,7 +777,9 @@ async def quick_call_next_patient(
     specialty: str,
     board_id: str | None = None,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_roles("Admin", "Doctor", "Registrar")),
+    current_user: User = Depends(
+        require_roles("Admin", "Registrar", *DOCTOR_FAMILY_GATE_ROLES)
+    ),
 ):
     """
     Быстрый вызов следующего пациента

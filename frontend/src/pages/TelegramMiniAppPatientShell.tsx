@@ -7,6 +7,7 @@ import {
   Checkbox } from '../components/ui/macos';
 import { api } from '../api/client';
 import { telegramMiniAppApi } from '../api/telegramMiniAppSession';
+import PatientBookingPanel from '../components/patient/PatientBookingPanel';
 import TelegramMiniAppSessions from './TelegramMiniAppSessions';
 import { loadTelegramWebApp } from '../utils/telegramWebApp';
 
@@ -226,93 +227,21 @@ function createMiniAppAppointmentPreviewForm() {
     desiredBranch: '',
     appointmentDate: getDefaultMiniAppAppointmentDate(),
     appointmentTime: '09:30',
-    department: '',
-    serviceId: '',
-    serviceName: '',
     notes: '',
   };
 }
 
-// Round-14 (owner P1, PR-3386 merge review): reference rows for the
-// department selector on THIS shell — the actual Telegram /book surface
-// (PATIENT_BOOKING_ENTRY_ROUTE → /telegram/mini-app/patient?section=appointments).
-// Round-15 (owner P2): the payload carries the clinic's own `name_uz`
-// alongside the Russian-first `name`, so the uz-Latn selector renders in
-// the same language as the rest of the form (falls back to `name` when
-// the clinic row has no Uzbek name).
-interface MiniAppDepartmentOption {
-  key: string;
-  name: string;
-  name_uz?: string | null;
-}
-
-interface MiniAppServiceOption {
-  id: number;
-  name: string;
-  doctor_id?: number | null;
-  department_key?: string | null;
-}
-
-const MINI_APP_BOOKING_DEPARTMENT_ALIAS_GROUPS = [
-  ['cardiology', 'cardio', 'cardiology_common', 'cardiologist', 'кардиология'],
-  ['derma', 'dermatology', 'dermatologist'],
-  ['dentist', 'dental', 'dentistry', 'stomatology'],
-  ['lab', 'laboratory'],
-  ['general', 'therapy', 'therapist', 'general_practice'],
-];
-
-function miniAppServiceMatchesDepartment(service: MiniAppServiceOption, departmentKey: string) {
-  const serviceKey = String(service.department_key || '').trim().toLowerCase();
-  const selectedKey = String(departmentKey || '').trim().toLowerCase();
-  if (!serviceKey) return true;
-  if (!selectedKey) return false;
-  if (serviceKey === selectedKey) return true;
-  const group = MINI_APP_BOOKING_DEPARTMENT_ALIAS_GROUPS.find((values) => values.includes(serviceKey));
-  return group ? group.includes(selectedKey) : false;
-}
-
-// Round-15 (owner P2): selector display name follows the shell display
-// language (ru | uz-Latn); `name` stays the Russian-first default and is
-// what the registrar-facing desiredService text keeps using.
-function miniAppDepartmentDisplayName(department: MiniAppDepartmentOption, languageCode: string) {
-  if (normalizeMiniAppLanguage(languageCode) !== MINI_APP_LANGUAGE_UZ) {
-    return department.name;
-  }
-  return department.name_uz || department.name;
-}
-
-// Round-14: form.department now holds the canonical Department.key picked
-// from the /booking/departments selector (e.g. "cardio"), never a free-text
-// label — the routing contract resolves exactly this key.
-function buildMiniAppAppointmentRequestBody(authPayload: Record<string, any>, form: Record<string, any>) {
-  return {
-    ...authPayload,
-    appointmentDate: form.appointmentDate,
-    appointmentTime: form.appointmentTime || undefined,
-    department: form.department.trim() || undefined,
-    services: form.serviceName ? [form.serviceName] : [],
-    serviceIds: form.serviceId ? [Number(form.serviceId)] : [],
-    notes: form.notes.trim() || undefined,
-  };
-}
-
-// Round-14: departmentOptions resolve the selected canonical key back to the
-// human-readable department name — the onboarding request's desiredService is
-// registrar-facing text, so it must keep saying "Кардиология", not "cardio".
 function buildMiniAppOnboardingRequestBody(
   authPayload: Record<string, any>,
   form: Record<string, any>,
   languageCode: string,
-  departmentOptions: MiniAppDepartmentOption[] = [],
 ) {
-  const departmentKey = form.department.trim();
-  const departmentName = departmentOptions.find((row) => row.key === departmentKey)?.name || departmentKey;
   return {
     ...authPayload,
     languageCode,
     contactName: form.contactName.trim() || undefined,
     contactPhone: form.contactPhone.trim() || undefined,
-    desiredService: form.desiredService.trim() || departmentName || undefined,
+    desiredService: form.desiredService.trim() || undefined,
     desiredBranch: form.desiredBranch.trim() || undefined,
     desiredDate: form.appointmentDate || undefined,
     desiredTime: form.appointmentTime || undefined,
@@ -392,45 +321,6 @@ function getMiniAppApiErrorReason(error: any, fallback: string) {
   }
   const reason = error?.response?.data?.reason;
   return typeof reason === 'string' ? reason : fallback;
-}
-
-// Round-14 (owner P2, PR-3386 merge review): booking errors arrive as
-// machine reason codes (department_unknown, doctor_not_eligible, ...).
-// THIS shell is the actual /book surface, so it must explain them with
-// patient-safe wording — not splice the raw code into
-// 'Черновик записи не подтвержден: {reason}'. Known reasons map to
-// dedicated tgs_booking_reason_* copy (ru + uz-Latn); identity/session
-// reasons reuse the existing expired-link copy; UNKNOWN reasons keep the
-// {reason} template so genuinely new backend codes stay diagnosable.
-const MINI_APP_BOOKING_REASON_I18N_KEYS: Record<string, string> = {
-  department_unknown: 'bookingReasonDepartmentUnknown',
-  department_inactive: 'bookingReasonDepartmentInactive',
-  doctor_department_missing: 'bookingReasonDoctorDepartmentMissing',
-  doctor_department_mismatch: 'bookingReasonDoctorDepartmentMismatch',
-  doctor_not_eligible: 'bookingReasonDoctorNotEligible',
-  appointment_date_in_past: 'bookingReasonDateInPast',
-  appointment_date_invalid: 'bookingReasonDateInvalid',
-  appointment_time_invalid: 'bookingReasonTimeInvalid',
-  appointment_time_slot_occupied: 'bookingReasonTimeSlotOccupied',
-  patient_scope_mismatch: 'bookingReasonScopeMismatch',
-  patient_scope_required: 'bookingReasonScopeRequired',
-  telegram_link_required: 'bookingReasonScopeRequired',
-  // Round-15 (owner P2): the Telegram link can be deactivated/blocked
-  // AFTER the manifest loaded — preview/create then answer 403 with these
-  // reasons; they must not reach the patient as raw machine codes.
-  telegram_link_inactive: 'bookingReasonTelegramLinkInactive',
-  telegram_link_blocked: 'bookingReasonTelegramLinkBlocked',
-  bot_token_required: 'bookingReasonBotTokenRequired',
-  auth_date_expired: 'sessionExpired',
-  hash_mismatch: 'sessionExpired',
-  init_data_replayed: 'sessionExpired',
-  entry_token_invalid: 'sessionExpired',
-  entry_token_expired: 'sessionExpired',
-};
-
-function describeMiniAppBookingError(languageCode: string, reason: string) {
-  const reasonKey = MINI_APP_BOOKING_REASON_I18N_KEYS[reason];
-  return reasonKey ? translateMiniAppText(languageCode, reasonKey) : '';
 }
 
 // TECH-DEBT(tma-session-err-any): error is `any` — multiple error shapes
@@ -545,33 +435,6 @@ function TelegramMiniAppPatientShell() {
     error: null,
   });
   const [appointmentPreviewForm, setAppointmentPreviewForm] = useState<Record<string, any>>(createMiniAppAppointmentPreviewForm);
-  // Round-14 (owner P1): canonical department options for THIS shell's
-  // booking form (the real /book surface). Like PatientBookingPanel, but
-  // loaded through getTelegramMiniAppAuthPayload so BOTH allowed identity
-  // modes work: initData AND entryToken.
-  const [bookingDepartmentOptions, setBookingDepartmentOptions] = useState<MiniAppDepartmentOption[]>([]);
-  const [bookingDepartmentsUnavailable, setBookingDepartmentsUnavailable] = useState(false);
-  const [bookingServiceOptions, setBookingServiceOptions] = useState<MiniAppServiceOption[]>([]);
-  const bookingServiceOptionsRef = useRef<MiniAppServiceOption[]>([]);
-  const [bookingServicesUnavailable, setBookingServicesUnavailable] = useState(false);
-  const [appointmentPreview, setAppointmentPreview] = useState<{
-    status: string;
-    payload: Record<string, any> | null;
-    error: string | null;
-  }>({
-    status: 'idle',
-    payload: null,
-    error: null,
-  });
-  const [appointmentCreate, setAppointmentCreate] = useState<{
-    status: string;
-    payload: Record<string, any> | null;
-    error: string | null;
-  }>({
-    status: 'idle',
-    payload: null,
-    error: null,
-  });
   const [onboardingSubmit, setOnboardingSubmit] = useState<{
     status: string;
     payload: Record<string, any> | null;
@@ -701,16 +564,6 @@ function TelegramMiniAppPatientShell() {
       });
       setResultsSummary({
         status: selectedSection === 'results' && authPayload ? 'loading' : 'idle',
-        payload: null,
-        error: null,
-      });
-      setAppointmentPreview({
-        status: 'idle',
-        payload: null,
-        error: null,
-      });
-      setAppointmentCreate({
-        status: 'idle',
         payload: null,
         error: null,
       });
@@ -851,155 +704,6 @@ function TelegramMiniAppPatientShell() {
     };
   }, [location.search, location.hash, selectedSection, bootstrapAttempt]);
 
-  // Round-14 (owner P1, PR-3386 merge review): the booking form on THIS
-  // shell submits canonical Department.key values, so it loads the same
-  // authenticated ACTIVE-departments reference PatientBookingPanel uses
-  // (POST /telegram/mini-app/booking/departments). The auth payload comes
-  // from getTelegramMiniAppAuthPayload(...) — initData (primary) OR
-  // entryToken (second allowed mode). On failure the selector degrades to
-  // the "без отделения" escape hatch; it never falls back to free text.
-  useEffect(() => {
-    if (!manifestReadyRef.current) return;
-    if (selectedSection !== 'appointments') {
-      return;
-    }
-    if (!state.manifest?.capabilities?.appointments?.preview_enabled) {
-      return;
-    }
-    const authPayload = getTelegramMiniAppAuthPayload(location.search, 'appointments');
-    if (!authPayload) {
-      return;
-    }
-    let isMounted = true;
-    setBookingDepartmentsUnavailable(false);
-    telegramMiniAppApi.post('/telegram/mini-app/booking/departments', authPayload, MINI_APP_HANDLED_ERROR_REQUEST_CONFIG)
-      .then((response) => {
-        if (!isMounted) return;
-        const rows = response.data?.departments;
-        const nextOptions = Array.isArray(rows)
-          ? rows.filter((row: MiniAppDepartmentOption) => row && typeof row.key === 'string' && row.key)
-          : [];
-        setBookingDepartmentOptions(nextOptions);
-        // Round-16 (owner P2): a SUCCESSFUL refetch can still drop the
-        // previously selected key from the ACTIVE reference (department
-        // deactivated/removed while the patient was away). The selector
-        // no longer lists that key, so the form state must not keep riding
-        // along with it — sync back to the departmentless mode, mirroring
-        // the failure branch below.
-        setAppointmentPreviewForm((prev) => {
-          if (!prev.department) return prev;
-          if (nextOptions.some((row) => row.key === prev.department)) return prev;
-          const selectedService = bookingServiceOptionsRef.current.find(
-            (service) => String(service.id) === prev.serviceId,
-          );
-          return {
-            ...prev,
-            department: '',
-            ...(selectedService && !miniAppServiceMatchesDepartment(selectedService, '')
-              ? { serviceId: '', serviceName: '' }
-              : {}),
-          };
-        });
-      })
-      .catch(() => {
-        if (!isMounted) return;
-        setBookingDepartmentOptions([]);
-        setBookingDepartmentsUnavailable(true);
-        // Round-15 (owner P2): the refetch failure empties the selector
-        // (placeholder shows) — a previously selected key would keep
-        // riding along in the preview/create payload while the UI claims
-        // "можно без отделения". Clear it so form state and the visible
-        // selector never diverge.
-        setAppointmentPreviewForm((prev) => {
-          if (!prev.department) return prev;
-          const selectedService = bookingServiceOptionsRef.current.find(
-            (service) => String(service.id) === prev.serviceId,
-          );
-          return {
-            ...prev,
-            department: '',
-            ...(selectedService && !miniAppServiceMatchesDepartment(selectedService, '')
-              ? { serviceId: '', serviceName: '' }
-              : {}),
-          };
-        });
-      });
-    return () => {
-      isMounted = false;
-    };
-  }, [location.search, selectedSection, state.manifest]);
-
-  useEffect(() => {
-    if (!manifestReadyRef.current) return;
-    if (selectedSection !== 'appointments') return;
-    if (!state.manifest?.capabilities?.appointments?.preview_enabled) return;
-    const authPayload = getTelegramMiniAppAuthPayload(location.search, 'appointments');
-    if (!authPayload) {
-      setBookingServiceOptions([]);
-      bookingServiceOptionsRef.current = [];
-      setBookingServicesUnavailable(true);
-      return;
-    }
-    let isMounted = true;
-    setBookingServicesUnavailable(false);
-    Promise.all([
-      api.get('/services?active=true&limit=1000'),
-      telegramMiniAppApi.post(
-        '/telegram/mini-app/booking/services',
-        authPayload,
-        MINI_APP_HANDLED_ERROR_REQUEST_CONFIG,
-      ),
-    ])
-      .then(([response, allowlistResponse]) => {
-        if (!isMounted) return;
-        const allowedServiceIds = allowlistResponse.data?.service_ids;
-        if (!Array.isArray(allowedServiceIds)) {
-          throw new Error('booking_service_allowlist_invalid');
-        }
-        const allowedIds = new Set(
-          allowedServiceIds.filter(
-            (id: unknown): id is number => typeof id === 'number' && Number.isInteger(id),
-          ),
-        );
-        const rows = Array.isArray(response.data) ? response.data : [];
-        const nextOptions = rows.filter((row: unknown): row is MiniAppServiceOption => {
-          if (!row || typeof row !== 'object') return false;
-          const candidate = row as Record<string, unknown>;
-          return typeof candidate.id === 'number'
-            && Number.isInteger(candidate.id)
-            && allowedIds.has(candidate.id as number)
-            && typeof candidate.name === 'string'
-            && Boolean(candidate.name.trim())
-            && (candidate.doctor_id == null || typeof candidate.doctor_id === 'number')
-            && (candidate.department_key == null || typeof candidate.department_key === 'string');
-        });
-        setBookingServiceOptions(nextOptions);
-        bookingServiceOptionsRef.current = nextOptions;
-        setAppointmentPreviewForm((current) => {
-          if (!current.serviceId) return current;
-          const selected = nextOptions.find((service) => (
-            String(service.id) === current.serviceId
-            && miniAppServiceMatchesDepartment(service, current.department)
-          ));
-          return selected
-            ? { ...current, serviceName: selected.name }
-            : { ...current, serviceId: '', serviceName: '' };
-        });
-      })
-      .catch(() => {
-        if (!isMounted) return;
-        setBookingServiceOptions([]);
-        bookingServiceOptionsRef.current = [];
-        setBookingServicesUnavailable(true);
-        setAppointmentPreviewForm((current) => (
-          current.serviceId ? { ...current, serviceId: '', serviceName: '' } : current
-        ));
-      });
-    return () => {
-      isMounted = false;
-    };
-  }, [location.search, selectedSection, state.manifest]);
-
   const capabilities = state.manifest?.capabilities || {};
   const capabilityLabels = MINI_APP_CAPABILITY_SECTIONS.reduce<Record<string, string>>((acc, section) => {
     acc[section] = translateMiniAppText(languageCode, `capabilities.${section}`);
@@ -1011,10 +715,6 @@ function TelegramMiniAppPatientShell() {
   const canPreviewAppointments = Boolean(
     selectedSection === 'appointments' &&
     selectedCapability?.preview_enabled
-  );
-  const canCreateAppointments = Boolean(
-    canPreviewAppointments &&
-    selectedCapability?.create_enabled
   );
   const canSubmitOnboardingRequest = Boolean(
     isOnboardingScope &&
@@ -1074,132 +774,12 @@ function TelegramMiniAppPatientShell() {
   };
 
   const handleAppointmentPreviewFieldChange = (field: string) => (event: { target: { value: string } }) => {
-    setAppointmentPreviewForm((current) => {
-      const next = { ...current, [field]: event.target.value };
-      if (field === 'department' && current.serviceId) {
-        const selectedService = bookingServiceOptions.find((service) => String(service.id) === current.serviceId);
-        if (selectedService && !miniAppServiceMatchesDepartment(selectedService, event.target.value)) {
-          next.serviceId = '';
-          next.serviceName = '';
-        }
-      }
-      return next;
-    });
-    setAppointmentPreview({
-      status: 'idle',
-      payload: null,
-      error: null,
-    });
-    setAppointmentCreate({
-      status: 'idle',
-      payload: null,
-      error: null,
-    });
+    setAppointmentPreviewForm((current) => ({ ...current, [field]: event.target.value }));
     setOnboardingSubmit({
       status: 'idle',
       payload: null,
       error: null,
     });
-  };
-
-  const handleAppointmentServiceChange = (value: string) => {
-    handleAppointmentPreviewFieldChange('serviceId')({ target: { value } });
-    const service = bookingServiceOptions.find((option) => String(option.id) === value);
-    setAppointmentPreviewForm((current) => ({
-      ...current,
-      serviceName: service?.name || '',
-    }));
-  };
-
-  const handleAppointmentPreviewSubmit = (event: { preventDefault: () => void }) => {
-    event.preventDefault();
-
-    const authPayload = getTelegramMiniAppAuthPayload(location.search, 'appointments');
-    if (!authPayload || !appointmentPreviewForm.appointmentDate) {
-      setAppointmentPreview({
-        status: 'error',
-        payload: null,
-        error: t('appointmentDateRequired'),
-      });
-      return;
-    }
-
-    const requestBody = buildMiniAppAppointmentRequestBody(authPayload, appointmentPreviewForm);
-
-    setAppointmentPreview({
-      status: 'loading',
-      payload: null,
-      error: null,
-    });
-    setAppointmentCreate({
-      status: 'idle',
-      payload: null,
-      error: null,
-    });
-
-    telegramMiniAppApi.post('/telegram/mini-app/appointments/preview', requestBody, MINI_APP_HANDLED_ERROR_REQUEST_CONFIG)
-      .then((response) => {
-        setAppointmentPreview({
-          status: 'ready',
-          payload: response.data,
-          error: null,
-        });
-      })
-      .catch((error) => {
-        const reason = getMiniAppApiErrorReason(error, 'preview_failed');
-        setAppointmentPreview({
-          status: 'error',
-          payload: null,
-          // Round-14 (owner P2): patient-safe wording for known booking
-          // reasons; unknown ones keep the diagnosable {reason} template.
-          error: describeMiniAppBookingError(languageCode, reason) || t('appointmentPreviewFailed', { reason }),
-        });
-      });
-  };
-
-  const handleAppointmentCreateSubmit = () => {
-    const authPayload = getTelegramMiniAppAuthPayload(location.search, 'appointments');
-    if (!authPayload || !appointmentPreviewForm.appointmentDate) {
-      setAppointmentCreate({
-        status: 'error',
-        payload: null,
-        error: t('appointmentDateRequired'),
-      });
-      return;
-    }
-
-    const requestBody = buildMiniAppAppointmentRequestBody(authPayload, appointmentPreviewForm);
-
-    setAppointmentCreate({
-      status: 'loading',
-      payload: null,
-      error: null,
-    });
-
-    telegramMiniAppApi.post('/telegram/mini-app/appointments', requestBody, MINI_APP_HANDLED_ERROR_REQUEST_CONFIG)
-      .then((response) => {
-        setAppointmentCreate({
-          status: 'ready',
-          payload: response.data,
-          error: null,
-        });
-        if (response.data?.preview) {
-          setAppointmentPreview({
-            status: 'ready',
-            payload: response.data.preview,
-            error: null,
-          });
-        }
-      })
-      .catch((error) => {
-        const reason = getMiniAppApiErrorReason(error, 'appointment_create_failed');
-        setAppointmentCreate({
-          status: 'error',
-          payload: null,
-          // Round-14 (owner P2): same patient-safe reason mapper as preview.
-          error: describeMiniAppBookingError(languageCode, reason) || t('appointmentCreateFailed', { reason }),
-        });
-      });
   };
 
   const handleOnboardingRequestSubmit = (event: { preventDefault: () => void }) => {
@@ -1219,7 +799,6 @@ function TelegramMiniAppPatientShell() {
       authPayload,
       appointmentPreviewForm,
       languageCode,
-      bookingDepartmentOptions,
     );
 
     setOnboardingSubmit({
@@ -1380,8 +959,6 @@ const handlePatientFormFieldChange = (formId: string, field: Record<string, any>
       });
   };
 
-  const previewAppointment = appointmentPreview.payload?.appointment || null;
-  const createdAppointmentId = appointmentCreate.payload?.appointment_id || null;
   const patientForms = (formsPreview.payload?.forms || []).map((form: Record<string, any>) => (
     localizeMiniAppPatientForm(languageCode, form)
   ));
@@ -1653,6 +1230,7 @@ const handlePatientFormFieldChange = (formId: string, field: Record<string, any>
                       <div style={miniAppAppointmentFormGridStyle}>
                         <OnboardingInput
                           label={t('contactName')}
+                          aria-label={t('contactName')}
                           value={appointmentPreviewForm.contactName}
                           onChange={handleAppointmentPreviewFieldChange('contactName')}
                           maxLength={256}
@@ -1660,6 +1238,7 @@ const handlePatientFormFieldChange = (formId: string, field: Record<string, any>
                         <OnboardingInput
                           type="tel"
                           label={t('contactPhone')}
+                          aria-label={t('contactPhone')}
                           value={appointmentPreviewForm.contactPhone}
                           onChange={handleAppointmentPreviewFieldChange('contactPhone')}
                           maxLength={32}
@@ -1667,12 +1246,14 @@ const handlePatientFormFieldChange = (formId: string, field: Record<string, any>
                         />
                         <OnboardingInput
                           label={t('desiredService')}
+                          aria-label={t('desiredService')}
                           value={appointmentPreviewForm.desiredService}
                           onChange={handleAppointmentPreviewFieldChange('desiredService')}
                           maxLength={128}
                         />
                         <OnboardingInput
                           label={t('desiredBranch')}
+                          aria-label={t('desiredBranch')}
                           value={appointmentPreviewForm.desiredBranch}
                           onChange={handleAppointmentPreviewFieldChange('desiredBranch')}
                           maxLength={128}
@@ -1680,6 +1261,7 @@ const handlePatientFormFieldChange = (formId: string, field: Record<string, any>
                         <OnboardingInput
                           type="date"
                           label={t('date')}
+                          aria-label={t('date')}
                           value={appointmentPreviewForm.appointmentDate}
                           onChange={handleAppointmentPreviewFieldChange('appointmentDate')}
                           required
@@ -1687,6 +1269,7 @@ const handlePatientFormFieldChange = (formId: string, field: Record<string, any>
                         <OnboardingInput
                           type="time"
                           label={t('time')}
+                          aria-label={t('time')}
                           value={appointmentPreviewForm.appointmentTime}
                           onChange={handleAppointmentPreviewFieldChange('appointmentTime')}
                         />
@@ -1697,6 +1280,7 @@ const handlePatientFormFieldChange = (formId: string, field: Record<string, any>
                         </Label>
                         <Textarea
                           id="miniapp-onboarding-note"
+                          aria-label={t('registrarNote')}
                           value={appointmentPreviewForm.notes}
                           onChange={handleAppointmentPreviewFieldChange('notes')}
                           placeholder={t('noMedicalData')}
@@ -2057,150 +1641,9 @@ const handlePatientFormFieldChange = (formId: string, field: Record<string, any>
             )}
 
             {canPreviewAppointments && (
-              <Card padding="small" shadow="none" style={miniAppAppointmentPreviewStyle}>
-                <CardContent style={miniAppAppointmentPreviewContentStyle}>
-                  <div style={miniAppAppointmentPreviewHeaderStyle}>
-                    <div>
-                      <p style={miniAppKickerStyle}>{t('appointmentPrecheck')}</p>
-                      <h2 style={miniAppSelectedSectionTitleStyle}>{t('appointmentDraft')}</h2>
-                    </div>
-                    <Badge variant="secondary" size="small">{t('appointmentRequest')}</Badge>
-                  </div>
-
-                  <form style={miniAppAppointmentFormStyle} onSubmit={handleAppointmentPreviewSubmit}>
-                    <div style={miniAppAppointmentFormGridStyle}>
-                      <Input
-                        type="date"
-                        label={t('date')}
-                        value={appointmentPreviewForm.appointmentDate}
-                        onChange={handleAppointmentPreviewFieldChange('appointmentDate')}
-                        required
-                        style={miniAppAppointmentInputStyle}
-                      />
-                      <Input
-                        type="time"
-                        label={t('time')}
-                        value={appointmentPreviewForm.appointmentTime}
-                        onChange={handleAppointmentPreviewFieldChange('appointmentTime')}
-                        style={miniAppAppointmentInputStyle}
-                      />
-                      <Select
-                        label={t('department')}
-                        value={appointmentPreviewForm.department}
-                        placeholder={t('optional')}
-                        options={[
-                          { value: '', label: t('departmentNone') },
-                          ...bookingDepartmentOptions.map((department) => ({
-                            value: department.key,
-                            label: miniAppDepartmentDisplayName(department, languageCode),
-                          })),
-                        ]}
-                        onValueChange={(value) => handleAppointmentPreviewFieldChange('department')({ target: { value: String(value) } })}
-                        disabled={appointmentPreview.status === 'loading'}
-                        style={miniAppAppointmentInputStyle}
-                      />
-                      <Select
-                        label={t('desiredService')}
-                        value={appointmentPreviewForm.serviceId}
-                        placeholder={t('optional')}
-                        options={bookingServiceOptions.filter((service) => (
-                          miniAppServiceMatchesDepartment(service, appointmentPreviewForm.department)
-                        )).map((service) => ({
-                          value: String(service.id),
-                          label: service.name,
-                        }))}
-                        onValueChange={(value) => handleAppointmentServiceChange(String(value))}
-                        disabled={appointmentPreview.status === 'loading' || bookingServicesUnavailable || bookingServiceOptions.length === 0}
-                        style={miniAppAppointmentInputStyle}
-                      />
-                    </div>
-                    <Textarea
-                      label={t('registrarNote')}
-                      value={appointmentPreviewForm.notes}
-                      onChange={handleAppointmentPreviewFieldChange('notes')}
-                      placeholder={t('noMedicalData')}
-                      maxLength={1000}
-                      minRows={2}
-                    />
-                    <Button
-                      type="submit"
-                      variant="primary"
-                      size="small"
-                      loading={appointmentPreview.status === 'loading'}
-                      disabled={appointmentPreview.status === 'loading' || !appointmentPreviewForm.serviceId}
-                    >
-                      {t('checkDraft')}
-                    </Button>
-                  </form>
-
-                  {bookingDepartmentsUnavailable && (
-                    <Alert severity="info" style={miniAppNoticeStyle}>
-                      {t('departmentsUnavailable')}
-                    </Alert>
-                  )}
-
-                  {appointmentPreview.status === 'error' && (
-                    <Alert severity="error" style={miniAppNoticeStyle}>
-                      {appointmentPreview.error}
-                    </Alert>
-                  )}
-
-                  {appointmentPreview.status === 'ready' && previewAppointment && (
-                    <>
-                      <div style={miniAppAppointmentPreviewResultStyle}>
-                        <div>
-                          <p style={miniAppCapabilityTextStyle}>{t('dateTime')}</p>
-                          <strong>{previewAppointment.appointment_date} {previewAppointment.appointment_time || t('timeMissing')}</strong>
-                        </div>
-                        <div>
-                          <p style={miniAppCapabilityTextStyle}>{t('status')}</p>
-                          <strong>{previewAppointment.status}</strong>
-                        </div>
-                        <div>
-                          <p style={miniAppCapabilityTextStyle}>{t('payment')}</p>
-                          <strong>{previewAppointment.payment_type} / {previewAppointment.payment_currency}</strong>
-                        </div>
-                        <Badge variant={appointmentPreview.payload?.mutation_allowed ? 'warning' : 'success'} size="small">
-                          {appointmentPreview.payload?.preview_only ? t('previewOnly') : t('needsCheck')}
-                        </Badge>
-                      </div>
-
-                      <Alert severity="info" style={miniAppNoticeStyle}>
-                        {t('appointmentRequestNote')}
-                      </Alert>
-
-                      {appointmentCreate.status === 'error' && (
-                        <Alert severity="error" style={miniAppNoticeStyle}>
-                          {appointmentCreate.error}
-                        </Alert>
-                      )}
-
-                      {appointmentCreate.status === 'ready' && (
-                        <Alert severity="success" style={miniAppNoticeStyle}>
-                          {createdAppointmentId
-                            ? t('appointmentRequestCreated', { appointmentId: createdAppointmentId })
-                            : t('appointmentRequestCreatedNoId')}
-                        </Alert>
-                      )}
-
-                      {canCreateAppointments && (
-                        <Button
-                          type="button"
-                          variant="primary"
-                          size="small"
-                          loading={appointmentCreate.status === 'loading'}
-                          disabled={appointmentCreate.status === 'loading' || appointmentCreate.status === 'ready'}
-                          onClick={handleAppointmentCreateSubmit}
-                        >
-                          {appointmentCreate.status === 'loading'
-                            ? t('appointmentCreating')
-                            : t('confirmAppointmentRequest')}
-                        </Button>
-                      )}
-                    </>
-                  )}
-                </CardContent>
-              </Card>
+              <PatientBookingPanel
+                authPayload={getTelegramMiniAppAuthPayload(location.search, 'appointments')}
+              />
             )}
 
             {selectedSection === 'forms' && formsPreview.status === 'loading' && (

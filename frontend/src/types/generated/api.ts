@@ -3756,6 +3756,43 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/queue/admin/morning-qr": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Print Morning Qr
+         * @description Print for today or a later clinic date, without opening or creating a queue.
+         */
+        post: operations["print_morning_qr_api_v1_queue_admin_morning_qr_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/queue/morning-qr/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Start Morning Qr */
+        post: operations["start_morning_qr_api_v1_queue_morning_qr_start_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/queue/online-entry/{entry_id}/update": {
         parameters: {
             query?: never;
@@ -6522,6 +6559,74 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/registrar/queue/entries/{entry_id}/transfer-targets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Queue Entry Transfer Targets */
+        get: operations["get_queue_entry_transfer_targets_api_v1_registrar_queue_entries__entry_id__transfer_targets_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/registrar/queue-entries/{entry_id}/transfer-targets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Queue Entry Transfer Targets */
+        get: operations["registrar_queue_transfer_targets"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/registrar/queue/entries/{entry_id}/transfer": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Transfer Queue Entry */
+        post: operations["transfer_queue_entry_api_v1_registrar_queue_entries__entry_id__transfer_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/registrar/queue-entries/{entry_id}/transfer": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Transfer Queue Entry */
+        post: operations["registrar_queue_transfer"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/registrar/queue-settings": {
         parameters: {
             query?: never;
@@ -6558,6 +6663,23 @@ export type paths = {
          *     Из detail.md стр. 355: POST /api/online-queue/qrcode?day&specialist_id
          */
         post: operations["generate_qr_for_registrar_api_v1_registrar_generate_qr_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/registrar/reception": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Reception Options */
+        get: operations["reception_options_api_v1_registrar_reception_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -15753,6 +15875,46 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/telegram/mini-app/booking-requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Отправить заявку на запись в регистратуру
+         * @description Create a non-reserving request for the patient bound to the live JWT.
+         */
+        post: operations["telegram_mini_app_create_booking_request"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/telegram/mini-app/booking-requests/list": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Получить статус заявок пациента на запись
+         * @description List only the current patient's requests, without internal IDs.
+         */
+        post: operations["telegram_mini_app_list_booking_requests"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/telegram/mini-app/forms/submissions": {
         parameters: {
             query?: never;
@@ -15863,10 +16025,11 @@ export type paths = {
         get?: never;
         put?: never;
         /**
-         * Create Mini App Appointment Booking
-         * @description Create one trusted Mini App appointment for a linked patient.
+         * Legacy direct appointment creation disabled
+         * @deprecated
+         * @description Reject the legacy direct-write endpoint; use registrar-reviewed requests.
          */
-        post: operations["telegram_mini_app_create_appointment_booking"];
+        post: operations["telegram_mini_app_create_appointment_booking_legacy"];
         delete?: never;
         options?: never;
         head?: never;
@@ -36262,6 +36425,45 @@ export type components = {
             /** Date */
             date: string;
         };
+        /** MorningPosterRequest */
+        MorningPosterRequest: {
+            /**
+             * Target Date
+             * Format: date
+             */
+            target_date: string;
+            /**
+             * Scope
+             * @enum {string}
+             */
+            scope: "clinic" | "doctor";
+            /** Specialist Id */
+            specialist_id?: number | null;
+        };
+        /** MorningPosterResponse */
+        MorningPosterResponse: {
+            /**
+             * Target Date
+             * Format: date
+             */
+            target_date: string;
+            /**
+             * Scope
+             * @enum {string}
+             */
+            scope: "clinic" | "doctor";
+            /** Specialist Id */
+            specialist_id?: number | null;
+            /**
+             * Opens At
+             * Format: date-time
+             */
+            opens_at: string;
+            /** Qr Url */
+            qr_url: string;
+            /** Qr Code Base64 */
+            qr_code_base64: string;
+        };
         /**
          * NonDoctorUserCreateRequest
          * @description Every non-canonical-Doctor role variant (POST /users).
@@ -39830,7 +40032,7 @@ export type components = {
              * Code
              * @enum {string}
              */
-            code: "booking_attempt_recovery_pending" | "booking_attempt_recovery_conflict" | "booking_attempt_recovery_not_found";
+            code: "booking_attempt_recovery_pending" | "booking_attempt_recovery_conflict" | "booking_attempt_recovery_not_found" | "public_booking_unavailable";
         };
         /** PublicBookingAttemptRecoveryErrorOut */
         PublicBookingAttemptRecoveryErrorOut: {
@@ -40085,6 +40287,50 @@ export type components = {
         PublicBookingRequestListOut: {
             /** Items */
             items: components["schemas"]["PublicBookingRequestOut"][];
+        };
+        /** PublicBookingRequestMiniAppListOut */
+        PublicBookingRequestMiniAppListOut: {
+            /** Items */
+            items: components["schemas"]["PublicBookingRequestMiniAppOut"][];
+        };
+        /**
+         * PublicBookingRequestMiniAppOut
+         * @description Patient-safe Mini App projection without internal request/appointment IDs.
+         */
+        PublicBookingRequestMiniAppOut: {
+            /** Service Name Ru */
+            service_name_ru?: string | null;
+            /** Service Name Uz */
+            service_name_uz?: string | null;
+            /** Doctor Display Name */
+            doctor_display_name?: string | null;
+            /**
+             * Appointment Date
+             * Format: date
+             */
+            appointment_date: string;
+            /**
+             * Appointment Time
+             * Format: time
+             */
+            appointment_time: string;
+            /**
+             * Timezone
+             * @default Asia/Tashkent
+             * @constant
+             */
+            timezone: "Asia/Tashkent";
+            status: components["schemas"]["PublicBookingRequestStatus"];
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
         };
         /** PublicBookingRequestOut */
         PublicBookingRequestOut: {
@@ -41740,6 +41986,68 @@ export type components = {
              * Format: date
              */
             day: string;
+        };
+        /** QueueTransferRequest */
+        QueueTransferRequest: {
+            /** Target Queue Id */
+            target_queue_id: number;
+            /** Source Queue Id */
+            source_queue_id: number;
+            /** Source Number */
+            source_number: number;
+            /**
+             * Reason Code
+             * @default doctor_replacement
+             * @enum {string}
+             */
+            reason_code: "doctor_replacement" | "patient_request" | "registration_error";
+        };
+        /** QueueTransferResponse */
+        QueueTransferResponse: {
+            /** Entry Id */
+            entry_id: number;
+            /** Source Queue Id */
+            source_queue_id: number;
+            /** Target Queue Id */
+            target_queue_id: number;
+            /** Source Doctor Id */
+            source_doctor_id: number;
+            /** Target Doctor Id */
+            target_doctor_id: number;
+            /** Source Number */
+            source_number: number;
+            /** Target Number */
+            target_number: number;
+        };
+        /** QueueTransferTarget */
+        QueueTransferTarget: {
+            /** Queue Id */
+            queue_id: number;
+            /** Doctor Id */
+            doctor_id: number;
+            /** Doctor Name */
+            doctor_name: string;
+            /** Cabinet */
+            cabinet?: string | null;
+        };
+        /** QueueTransferTargetsResponse */
+        QueueTransferTargetsResponse: {
+            /** Entry Id */
+            entry_id: number;
+            /** Queue Id */
+            queue_id: number;
+            /** Number */
+            number: number;
+            /** Doctor Id */
+            doctor_id: number;
+            /** Doctor Name */
+            doctor_name: string;
+            /** Cabinet */
+            cabinet?: string | null;
+            /** Queue Tag */
+            queue_tag: string | null;
+            /** Targets */
+            targets: components["schemas"]["QueueTransferTarget"][];
         };
         /**
          * QuickDiagnosisHelpRequest
@@ -48657,6 +48965,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicBookingAttemptRecoveryErrorOut"];
                 };
             };
         };
@@ -55911,6 +56228,72 @@ export interface operations {
             };
         };
     };
+    print_morning_qr_api_v1_queue_admin_morning_qr_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MorningPosterRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MorningPosterResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    start_morning_qr_api_v1_queue_morning_qr_start_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JoinSessionStartRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JoinSessionStartResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     update_online_entry_api_v1_queue_online_entry__entry_id__update_put: {
         parameters: {
             query?: never;
@@ -61043,6 +61426,138 @@ export interface operations {
             };
         };
     };
+    get_queue_entry_transfer_targets_api_v1_registrar_queue_entries__entry_id__transfer_targets_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                entry_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QueueTransferTargetsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    registrar_queue_transfer_targets: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                entry_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QueueTransferTargetsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    transfer_queue_entry_api_v1_registrar_queue_entries__entry_id__transfer_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                entry_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["QueueTransferRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QueueTransferResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    registrar_queue_transfer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                entry_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["QueueTransferRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QueueTransferResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_registrar_queue_settings_api_v1_registrar_queue_settings_get: {
         parameters: {
             query?: never;
@@ -61101,9 +61616,42 @@ export interface operations {
             };
         };
     };
+    reception_options_api_v1_registrar_reception_get: {
+        parameters: {
+            query: {
+                day: string;
+                specialist_id: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     open_reception_api_v1_registrar_open_reception_post: {
         parameters: {
             query: {
+                daily_queue_id?: number | null;
                 /** @description Дата */
                 day: string;
                 /** @description ID специалиста */
@@ -78248,6 +78796,104 @@ export interface operations {
             };
         };
     };
+    telegram_mini_app_create_booking_request: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Required for safe retries of the same request submission. */
+                "Idempotency-Key": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PublicBookingRequestCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicBookingRequestMiniAppOut"];
+                };
+            };
+            /** @description An active patient Mini App session is required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The session is not scoped to a linked patient. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Booking settings or availability changed. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description The patient booking request limit was reached. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    telegram_mini_app_list_booking_requests: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicBookingRequestMiniAppListOut"];
+                };
+            };
+            /** @description An active patient Mini App session is required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The session is not scoped to a linked patient. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     telegram_mini_app_submit_patient_form: {
         parameters: {
             query?: never;
@@ -78423,21 +79069,17 @@ export interface operations {
             };
         };
     };
-    telegram_mini_app_create_appointment_booking: {
+    telegram_mini_app_create_appointment_booking_legacy: {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["TelegramMiniAppAppointmentPreviewRequest"];
-            };
-        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
-            201: {
+            410: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -78445,33 +79087,6 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
-                };
-            };
-            /** @description Request is invalid or service is not approved for online booking. */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["PublicBookingServiceErrorOut"];
-                };
-            };
-            /** @description Request validation failed or the exact service IDs are incompatible with the selected doctor or department. */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["PublicBookingRequestValidationErrorOut"] | components["schemas"]["PublicBookingServiceSelectionErrorOut"];
-                };
-            };
-            /** @description Booking settings are unavailable. */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["PublicBookingServiceErrorOut"];
                 };
             };
         };
@@ -82545,6 +83160,8 @@ export interface operations {
     close_queue_api_v1_queue_legacy_close_post: {
         parameters: {
             query: {
+                daily_queue_id?: number | null;
+                expected_opened_at?: string | null;
                 /** @description День очереди */
                 day: string;
                 /** @description ID специалиста */

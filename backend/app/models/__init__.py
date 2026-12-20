@@ -220,6 +220,7 @@ from .push_device import PushDevice  # noqa: F401  # PR-6: registry re-export
 from .queue_direction_public_address import (  # noqa: F401  # RQ-16.c: public-address registry re-export
     QueueDirectionPublicAddress,
 )
+from .queue_entry_transfer import QueueEntryTransfer
 from .queue_profile import INITIAL_QUEUE_PROFILES, QueueProfile
 from .refund_deposit import (
     DepositTransaction,
@@ -393,6 +394,7 @@ __all__ = [
     "SystemInfo",
     "DailyQueue",
     "OnlineQueueEntry",
+    "QueueEntryTransfer",
     # NURSE-V2 N2-2
     "NurseWorkplaceAssignment",
     "ServiceExecution",

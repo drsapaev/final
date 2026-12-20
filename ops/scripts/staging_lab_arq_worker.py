@@ -19,7 +19,7 @@ from sqlalchemy.engine import make_url
 DB = "miniapp_synthetic"
 ROLE = "lab_seed_runtime"
 REGISTRAR_SHA = "6032573b5324ea9229d9ebf6c145b04570976dd3"
-LAB_RELEASE_SHA = "15d0f5ad2fbd83bc4601c011ee76d4fb948854b7"
+LAB_RELEASE_SHA = "d0e4001bf49b79046b7a5c5d7c0ce2ab7a801d02"
 REGISTRAR_ROLE = "registrar_reminder_runtime"
 SHARED_SHA256 = "717db15e74769649732fa33d0716b8431a13d507579abf0faa16fa6521464be0"
 LEASE_COLUMNS = {

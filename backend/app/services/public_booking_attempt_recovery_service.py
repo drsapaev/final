@@ -10,11 +10,14 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.models.patient import Patient
 from app.models.public_booking_attempt_recovery import PublicBookingAttemptRecovery
 from app.schemas.public_booking_attempt_recovery import (
     PublicBookingAttemptOperation,
     PublicBookingAttemptRecoveryCreate,
+)
+from app.services.patient_subject_lock import (
+    PatientSubjectLockError,
+    lock_patient_subject,
 )
 
 RECOVERY_TTL = timedelta(minutes=15)
@@ -38,15 +41,15 @@ class PublicBookingAttemptRecoveryService:
         body_hash = hashlib.sha256(body).hexdigest()
         now = datetime.now(UTC)
 
-        # Serialize active-attempt creation per card. The unique patient key
-        # remains the final arbiter if a non-PostgreSQL test backend ignores
-        # row locks or two requests race before either lock is visible.
-        patient_exists = self.db.execute(
-            select(Patient.id)
-            .where(Patient.id == patient_id)
-            .with_for_update(key_share=True)
-        ).scalar_one_or_none()
-        if patient_exists is None:
+        # Serialize by patient using the established booking lock. PostgreSQL
+        # grants the narrow capability, not UPDATE on patients to the runtime.
+        try:
+            patient_exists = lock_patient_subject(self.db, patient_id, for_booking=True)
+        except PatientSubjectLockError as exc:
+            raise PublicBookingAttemptRecoveryError(
+                "public_booking_unavailable", exc.status_code
+            ) from None
+        if not patient_exists:
             raise PublicBookingAttemptRecoveryError(
                 "booking_attempt_recovery_not_found", 404
             )

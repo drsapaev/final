@@ -1,6 +1,6 @@
 """DOCWORKFLOW-BE-001: same-specialty covering doctor completion contract.
 
-Queue call/start already admit an active same-specialty covering doctor.
+The owner calls. A same-specialty covering doctor may start and complete.
 Completion must follow the same collaboration policy, still enforce the
 saved-EMR policy, preserve the routing owner (Visit.doctor_id), and record
 the actual performer plus the covering flag on the completed Visit or
@@ -159,10 +159,10 @@ def _entry_attribution(db_session, entry_id: int):
     ).one()
 
 
-def test_covering_doctor_can_call_start_and_complete_queue_entry(
+def test_owner_calls_before_covering_doctor_starts_and_completes(
     client, db_session
 ) -> None:
-    _owner_user, owner_doctor, _owner_password = _make_doctor_user(
+    owner_user, owner_doctor, owner_password = _make_doctor_user(
         db_session, label="cover_owner"
     )
     cover_user, _cover_doctor, cover_password = _make_doctor_user(
@@ -173,11 +173,16 @@ def test_covering_doctor_can_call_start_and_complete_queue_entry(
     entry = _make_entry(db_session, queue, patient)
     cover_headers = _headers(client, cover_user, cover_password)
 
+    path = f"/api/v1/doctor/queue/{entry.id}/call"
+    assert client.post(path, headers=cover_headers).status_code == 403
+    db_session.refresh(entry)
+    assert entry.status == "waiting" and entry.called_by_user_id is None
     call_response = client.post(
-        f"/api/v1/doctor/queue/{entry.id}/call",
-        headers=cover_headers,
+        path, headers=_headers(client, owner_user, owner_password)
     )
     assert call_response.status_code == 200, call_response.text
+    db_session.refresh(entry)
+    assert entry.called_by_user_id == owner_user.id
 
     start_response = client.post(
         f"/api/v1/doctor/queue/{entry.id}/start-visit",
@@ -350,9 +355,7 @@ def test_admin_completion_is_recorded_without_covering_flag(
     assert entry_row.served_by_user_id == admin_user.id
 
 
-def test_covering_completion_still_requires_saved_emr(
-    client, db_session
-) -> None:
+def test_covering_completion_still_requires_saved_emr(client, db_session) -> None:
     _owner_user, owner_doctor, _owner_password = _make_doctor_user(
         db_session, label="derma_owner", specialty="dermatology"
     )
@@ -608,6 +611,6 @@ def test_completion_actor_migration_roundtrip_sqlite() -> None:
             ).fetchall()
         }
         assert "trg_visits_guard" in trigger_names
-        assert connection.exec_driver_sql(
-            "SELECT COUNT(*) FROM visits"
-        ).scalar_one() == 1
+        assert (
+            connection.exec_driver_sql("SELECT COUNT(*) FROM visits").scalar_one() == 1
+        )

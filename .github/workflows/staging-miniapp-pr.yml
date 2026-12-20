@@ -58,6 +58,9 @@ on:
       native-lab-arq:
         type: boolean
         default: false
+      native-booking:
+        type: boolean
+        default: false
       native-queue-clear:
         type: boolean
         default: false
@@ -740,11 +743,13 @@ jobs:
     if: >-
       github.repository == 'drsapaev/final' &&
       github.event_name == 'workflow_dispatch' &&
-      ((github.ref == 'refs/heads/main' && !inputs.native-menu) ||
+      ((github.ref == 'refs/heads/main' && !inputs.native-menu && !inputs.native-booking) ||
        (github.ref == 'refs/heads/codex/telegram-patient-menu' && inputs.native-menu) ||
        (github.ref == 'refs/heads/codex/telegram-miniapp-sessions-20261116' &&
-        inputs.native-live && inputs.source-sha == github.sha)) &&
-      (inputs.native-protected || inputs.native-live || inputs.native-arq || inputs.native-menu) &&
+        inputs.native-live && inputs.source-sha == github.sha) ||
+       (github.ref == 'refs/heads/codex/telegram-miniapp-booking-request-20261213' &&
+        inputs.native-booking && inputs.source-sha == github.sha)) &&
+      (inputs.native-protected || inputs.native-live || inputs.native-arq || inputs.native-menu || inputs.native-booking) &&
       !inputs.native-rehearsal &&
       (!inputs.native-lab-arq || inputs.native-arq) &&
       (!inputs.native-lab-release || inputs.native-registrar-arq) &&
@@ -756,7 +761,7 @@ jobs:
         ((!inputs.native-lab-release &&
           inputs.source-sha == '6032573b5324ea9229d9ebf6c145b04570976dd3') ||
          (inputs.native-lab-release &&
-          inputs.source-sha == '15d0f5ad2fbd83bc4601c011ee76d4fb948854b7')))) &&
+          inputs.source-sha == 'd0e4001bf49b79046b7a5c5d7c0ce2ab7a801d02')))) &&
       (!inputs.native-live-merged ||
        (inputs.native-live && !inputs.native-arq &&
         github.workflow_ref == 'drsapaev/final/.github/workflows/staging-miniapp-native-live.yml@refs/heads/main')) &&
@@ -774,17 +779,22 @@ jobs:
        (github.workflow_ref == 'drsapaev/final/.github/workflows/staging-miniapp-native-live.yml@refs/heads/codex/telegram-patient-menu' &&
         !inputs.native-protected && !inputs.native-live && !inputs.native-arq &&
         !inputs.native-lab-arq)) &&
+      (!inputs.native-booking ||
+       (!inputs.native-protected && !inputs.native-live && !inputs.native-arq &&
+        !inputs.native-lab-arq && !inputs.native-menu && !inputs.native-live-merged &&
+        inputs.source-sha != '' && inputs.source-sha == github.sha &&
+        github.workflow_ref == 'drsapaev/final/.github/workflows/staging-miniapp-native-live.yml@refs/heads/codex/telegram-miniapp-booking-request-20261213')) &&
       (!inputs.native-queue-clear ||
        (inputs.confirm-queue-clear && inputs.native-arq && inputs.native-lab-arq &&
         !inputs.native-live && !inputs.native-menu &&
         github.workflow_ref == 'drsapaev/final/.github/workflows/staging-miniapp-queue-clear.yml@refs/heads/main'))
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ (inputs.native-live || inputs.native-arq || inputs.native-menu) && 65 || 35 }}
+    timeout-minutes: ${{ (inputs.native-live || inputs.native-arq || inputs.native-menu || inputs.native-booking || inputs.native-queue-clear) && 65 || 35 }}
     environment: staging-integrations
     permissions:
       pull-requests: read
     env:
-      REVIEWED_SHA: ${{ (inputs.native-live || inputs.native-arq || inputs.native-menu || inputs.native-queue-clear) && inputs.source-sha || '33f35996a1f86726b17f8caa819d1ed99aa1729a' }}
+      REVIEWED_SHA: ${{ (inputs.native-live || inputs.native-arq || inputs.native-menu || inputs.native-booking || inputs.native-queue-clear) && inputs.source-sha || '33f35996a1f86726b17f8caa819d1ed99aa1729a' }}
       RUN_LIVE_ACCEPTANCE: ${{ inputs.native-live }}
       RUN_MERGED_LIVE_ACCEPTANCE: ${{ inputs.native-live-merged }}
       RUN_ARQ_ACCEPTANCE: ${{ inputs.native-arq }}
@@ -795,9 +805,61 @@ jobs:
       RUN_QUEUE_CLEAR: ${{ inputs.native-queue-clear }}
       CLEAR_STAGING_MENU_QUEUE: ${{ inputs.native-menu && inputs.clear-staging-menu-queue }}
       RUN_MENU_ACCEPTANCE: ${{ inputs.native-menu }}
+      RUN_BOOKING_ACCEPTANCE: ${{ inputs.native-booking }}
       WORKFLOW_SHA: ${{ github.workflow_sha }}
       WORKFLOW_REF: ${{ github.workflow_ref }}
     steps:
+      - name: Verify exact ready and approved PR 4408 booking head
+        if: env.RUN_BOOKING_ACCEPTANCE == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api --hostname github.com repos/drsapaev/final/pulls/4408 > "$RUNNER_TEMP/pr-4408.json"
+          gh api --hostname github.com --paginate --slurp repos/drsapaev/final/pulls/4408/reviews > "$RUNNER_TEMP/pr-4408-reviews.json"
+          python3 - "$REVIEWED_SHA" "$WORKFLOW_SHA" "$WORKFLOW_REF" "$RUNNER_TEMP/pr-4408.json" "$RUNNER_TEMP/pr-4408-reviews.json" <<'PY'
+          import json
+          import re
+          import sys
+
+          reviewed_sha, workflow_sha, workflow_ref, pr_path, reviews_path = sys.argv[1:]
+          expected_workflow = "drsapaev/final/.github/workflows/staging-miniapp-native-live.yml@refs/heads/codex/telegram-miniapp-booking-request-20261213"
+          if not re.fullmatch(r"[a-f0-9]{40}", reviewed_sha) or workflow_sha != reviewed_sha:
+              raise SystemExit("PR #4408 app and staging workflow must use the same full SHA.")
+          if workflow_ref != expected_workflow:
+              raise SystemExit("Booking acceptance requires the exact PR #4408 workflow branch.")
+          with open(pr_path, encoding="utf-8") as source:
+              pr = json.load(source)
+          head, base = pr["head"], pr["base"]
+          valid_pr = (
+              pr["number"] == 4408 and pr["state"] == "open" and pr["draft"] is False
+              and pr["mergeable"] is True and pr["merged"] is False
+              and head["repo"]["full_name"] == base["repo"]["full_name"] == "drsapaev/final"
+              and head["ref"] == "codex/telegram-miniapp-booking-request-20261213"
+              and base["ref"] == "main" and head["sha"] == reviewed_sha
+          )
+          if not valid_pr:
+              raise SystemExit("PR #4408 is not the exact open, ready, same-repository source head.")
+          with open(reviews_path, encoding="utf-8") as source:
+              pages = json.load(source)
+          reviews = [review for page in pages for review in (page if isinstance(page, list) else [page])]
+          app_reviews = [
+              review for review in reviews
+              if review.get("commit_id") == reviewed_sha
+              and review.get("user", {}).get("login") == "drsapaev-final-codex-pr[bot]"
+              and review.get("submitted_at")
+          ]
+          latest_app_review = max(
+              app_reviews,
+              key=lambda review: (review.get("submitted_at", ""), review.get("id", 0)),
+              default=None,
+          )
+          if not latest_app_review or latest_app_review.get("state") != "APPROVED":
+              raise SystemExit("PR #4408 lacks a current Codex PR App approval on the exact head.")
+          print(f"PR #4408 exact ready head and App approval verified: {reviewed_sha}")
+          PY
+
       - name: Verify exact approved PR 4118 head
         if: env.RUN_LIVE_ACCEPTANCE == 'true'
         shell: bash
@@ -1032,6 +1094,32 @@ jobs:
               printf 'PR #4118 source verification: PASS at exact approved head %s on current main %s.\n' \
                 "$sha" "$main_sha" >> "$GITHUB_STEP_SUMMARY"
             fi
+          elif [[ "$RUN_BOOKING_ACCEPTANCE" == true ]]; then
+            for revision in "$sha" "$WORKFLOW_SHA"; do
+              if [[ ! "$revision" =~ ^[a-f0-9]{40}$ ]]; then
+                echo '::error::PR #4408 acceptance requires full app and workflow SHAs.'
+                exit 1
+              fi
+            done
+            if [[ "$WORKFLOW_REF" != 'drsapaev/final/.github/workflows/staging-miniapp-native-live.yml@refs/heads/codex/telegram-miniapp-booking-request-20261213' ||
+                  "$WORKFLOW_SHA" != "$sha" ]]; then
+              echo '::error::The workflow must come from the exact reviewed PR #4408 head.'
+              exit 1
+            fi
+            git -C "$source" fetch -q --no-tags --depth=64 "$origin" \
+              refs/heads/main:refs/remotes/origin/main \
+              refs/heads/codex/telegram-miniapp-booking-request-20261213:refs/remotes/origin/pr-4408-branch \
+              refs/pull/4408/head:refs/remotes/origin/pr-4408
+            main_sha="$(git -C "$source" rev-parse refs/remotes/origin/main)"
+            if [[ "$(git -C "$source" rev-parse refs/remotes/origin/pr-4408-branch)" != "$sha" ||
+                  "$(git -C "$source" rev-parse refs/remotes/origin/pr-4408)" != "$sha" ]] ||
+              ! git -C "$source" merge-base --is-ancestor "$main_sha" "$sha"; then
+              echo '::error::PR #4408 or main changed, or the exact head does not include current main.'
+              exit 1
+            fi
+            printf 'CURRENT_MAIN_SHA=%s\n' "$main_sha" >> "$GITHUB_ENV"
+            printf 'PR #4408 booking source verification: PASS at exact head %s on current main %s.\n' \
+              "$sha" "$main_sha" >> "$GITHUB_STEP_SUMMARY"
           elif [[ "$RUN_LAB_ARQ_ACCEPTANCE" == true ]]; then
             # One explicitly pinned integration commit; it must also be the live PR head.
             pinned_app=f18538ea35d0f010d1238178237812b8af424d09
@@ -1093,13 +1181,13 @@ jobs:
               "$sha" "$pinned_app" "$review_base" "$WORKFLOW_SHA" >> "$GITHUB_STEP_SUMMARY"
           elif [[ "$RUN_LAB_RELEASE" == true ]]; then
             # Only the reviewed staging update may follow the tested release on main.
-            test "$sha" = 15d0f5ad2fbd83bc4601c011ee76d4fb948854b7
+            test "$sha" = d0e4001bf49b79046b7a5c5d7c0ce2ab7a801d02
             test "$GITHUB_RUN_ATTEMPT" = 1
             git -C "$source" fetch -q --no-tags --depth=2 "$origin" \
               refs/heads/main:refs/remotes/origin/main
             test "$(git -C "$source" rev-parse refs/remotes/origin/main)" = "$WORKFLOW_SHA"
             test "$(git -C "$source" rev-list --parents -n1 "$WORKFLOW_SHA")" = "$WORKFLOW_SHA $sha"
-            test "$(git -C "$source" rev-parse "$sha^{tree}")" = 1572e2c982b739cd3e385250d1bbd60923ad670c
+            test "$(git -C "$source" rev-parse "$sha^{tree}")" = 1d3a03bed5a37b8a852fe8aa4035f5587b832e5d
             test "$(git -C "$source" rev-parse "$sha:docs/audit-registry/registry.json")" = 093968f1364b9eb8004d6c5bf6bfa753e6f85045
             git -C "$source" diff --quiet --no-ext-diff --no-renames --ignore-submodules=none \
               "$sha" "$WORKFLOW_SHA" -- . \
@@ -1178,7 +1266,7 @@ jobs:
           fi
           if [[ ( "$RUN_LAB_ARQ_ACCEPTANCE" == true || "$RUN_REGISTRAR_ARQ" == true ) && "$RUN_QUEUE_CLEAR" == false ]]; then
             worker_path=ops/scripts/staging_lab_arq_worker.py
-            test "$(git -C "$source" rev-parse "$WORKFLOW_SHA:$worker_path")" = 8067a2addd815b9328a6f683fd4a9cc4fc1f4500
+            test "$(git -C "$source" rev-parse "$WORKFLOW_SHA:$worker_path")" = ffb24cc822c757bb3f2779c03e636f153df976f9
             git -C "$source" show "$WORKFLOW_SHA:$worker_path" > "$d/limited-worker.py"
             test -s "$d/limited-worker.py"
           fi
@@ -1273,8 +1361,8 @@ jobs:
             args+=(-f "$d/menu.yml")
           elif [[ "$USE_PRIVATE_ARQ_MENU" == true ]]; then
             args+=(-f "$d/lab-telegram.yml")
-          elif [[ "$RUN_MERGED_LIVE_ACCEPTANCE" == true ]]; then
-            args+=(-f "$d/merged-live-telegram.yml")
+          elif [[ "$RUN_BOOKING_ACCEPTANCE" == true || "$RUN_MERGED_LIVE_ACCEPTANCE" == true ]]; then
+            args+=(-f "$d/telegram-egress.yml")
           fi
           exec docker compose "${args[@]}" "$@"
           SH
@@ -1619,10 +1707,10 @@ jobs:
           YAML
             chmod 600 "$d/lab-telegram.yml"
           fi
-          if [[ "$RUN_MERGED_LIVE_ACCEPTANCE" == true ]]; then
+          if [[ "$RUN_BOOKING_ACCEPTANCE" == true || "$RUN_MERGED_LIVE_ACCEPTANCE" == true ]]; then
             upstream=$(getent ahostsv4 api.telegram.org | awk '$2 == "STREAM" && !seen++ {print $1}')
             python3 -c 'import ipaddress, sys; assert ipaddress.IPv4Address(sys.argv[1]).is_global' "$upstream"
-            cat > "$d/merged-live-telegram-relay.py" <<'PY'
+            cat > "$d/telegram-egress-relay.py" <<'PY'
           import selectors
           import socket
           import socketserver
@@ -1653,8 +1741,8 @@ jobs:
           with Server((bind, 443), Relay) as server:
               server.serve_forever()
           PY
-            chmod 444 "$d/merged-live-telegram-relay.py"
-            cat > "$d/merged-live-telegram.yml" <<YAML
+            chmod 444 "$d/telegram-egress-relay.py"
+            cat > "$d/telegram-egress.yml" <<YAML
           services:
             backend:
               networks:
@@ -1670,7 +1758,7 @@ jobs:
               environment:
                 PYTHONDONTWRITEBYTECODE: "1"
               volumes:
-                - $d/merged-live-telegram-relay.py:/telegram-relay.py:ro
+                - $d/telegram-egress-relay.py:/telegram-relay.py:ro
               cap_drop: [ALL]
               security_opt: [no-new-privileges:true]
               sysctls:
@@ -1683,7 +1771,7 @@ jobs:
             telegram-egress:
               internal: true
           YAML
-            chmod 600 "$d/merged-live-telegram.yml"
+            chmod 600 "$d/telegram-egress.yml"
           fi
           touch "$d/ingress.conf"
           TELEGRAM_BOT_TOKEN=synthetic-marker "$d/compose" config --format json | python3 -c '
@@ -1693,12 +1781,14 @@ jobs:
           menu = sys.argv[1] == "true"
           lab_relay = sys.argv[2] == "true"
           merged_live = sys.argv[3] == "true"
-          assert sum((menu, lab_relay, merged_live)) <= 1
+          booking = sys.argv[4] == "true"
+          telegram_egress = booking or merged_live
+          assert sum((menu, lab_relay, merged_live, booking)) <= 1
           if menu:
               networks = {"default", "ingress", "menu-egress"}
           elif lab_relay:
               networks = {"default", "ingress", "lab-egress"}
-          elif merged_live:
+          elif telegram_egress:
               networks = {"default", "ingress", "telegram-egress"}
           else:
               networks = {"default", "ingress"}
@@ -1708,7 +1798,7 @@ jobs:
               assert c["networks"]["menu-egress"]["internal"] is True
           if lab_relay:
               assert c["networks"]["lab-egress"]["internal"] is True
-          if merged_live:
+          if telegram_egress:
               assert c["networks"]["telegram-egress"]["internal"] is True
               assert set(s["worker"]["networks"]) == {"default"}
               assert not s["worker"].get("ports")
@@ -1729,7 +1819,7 @@ jobs:
               if name == "backend":
                   expected = ({"default", "menu-egress"} if menu else
                               {"default", "lab-egress"} if lab_relay else
-                              {"default", "telegram-egress"} if merged_live else {"default"})
+                              {"default", "telegram-egress"} if telegram_egress else {"default"})
               else:
                   expected = {"default"}
               assert set(s[name]["networks"]) == expected
@@ -1755,13 +1845,19 @@ jobs:
               assert "TELEGRAM_BOT_TOKEN" not in proxy.get("environment", {})
               assert s["worker"]["environment"]["TELEGRAM_BOT_TOKEN"] == ""
               assert all("synthetic-marker" not in json.dumps(v) for k, v in s.items() if k != "backend")
-          if lab_relay or merged_live:
+          if lab_relay or telegram_egress:
+              import ipaddress
+
               relay_service = s["telegram-relay"]
               egress_network = "lab-egress" if lab_relay else "telegram-egress"
               assert set(s["backend"]["networks"]) == {"default", egress_network}
               assert not s["backend"].get("extra_hosts")
               assert not relay_service.get("build")
               assert not relay_service.get("ports") and not relay_service.get("privileged")
+              relay_entrypoint = relay_service.get("entrypoint", [])
+              assert relay_entrypoint[:3] == ["python", "/telegram-relay.py", "0.0.0.0"]
+              upstream = ipaddress.ip_address(relay_entrypoint[3])
+              assert isinstance(upstream, ipaddress.IPv4Address) and upstream.is_global
               assert relay_service.get("user") == "65534:65534"
               assert str(relay_service.get("sysctls", {}).get("net.ipv4.ip_unprivileged_port_start")) == "443"
               assert set(relay_service["networks"]) == {egress_network, "ingress"}
@@ -1775,18 +1871,25 @@ jobs:
           else:
               if not menu:
                   assert all("synthetic-marker" not in json.dumps(v) for k, v in s.items() if k != "backend")
-          print("PASS: loopback gateway only; token remains backend-only.")
-          ' "$RUN_MENU_ACCEPTANCE" "$USE_PRIVATE_ARQ_MENU" "$RUN_MERGED_LIVE_ACCEPTANCE"
+          print("PASS: isolated Docker network and token boundary verified.")
+          ' "$RUN_MENU_ACCEPTANCE" "$USE_PRIVATE_ARQ_MENU" "$RUN_MERGED_LIVE_ACCEPTANCE" "$RUN_BOOKING_ACCEPTANCE"
+          docker_config="$d/docker-config"
+          install -d -m 700 "$docker_config"
+          printf '%s\n' '{"auths":{}}' > "$docker_config/config.json"
+          chmod 600 "$docker_config/config.json"
+          export DOCKER_CONFIG="$docker_config"
           "$d/compose" pull postgres redis
           "$d/compose" build backend frontend
       - name: Start protected synthetic stack with token only in sealed backend
         if: >-
           github.event_name == 'workflow_dispatch' &&
-          ((github.ref == 'refs/heads/main' && !inputs.native-menu) ||
+          ((github.ref == 'refs/heads/main' && !inputs.native-menu && !inputs.native-booking) ||
            (github.ref == 'refs/heads/codex/telegram-patient-menu' && inputs.native-menu) ||
            (github.ref == 'refs/heads/codex/telegram-miniapp-sessions-20261116' &&
-            inputs.native-live && inputs.source-sha == github.sha)) &&
-          (inputs.native-protected || inputs.native-live || inputs.native-arq || inputs.native-menu)
+            inputs.native-live && inputs.source-sha == github.sha) ||
+           (github.ref == 'refs/heads/codex/telegram-miniapp-booking-request-20261213' &&
+            inputs.native-booking && inputs.source-sha == github.sha)) &&
+          (inputs.native-protected || inputs.native-live || inputs.native-arq || inputs.native-menu || inputs.native-booking)
         shell: bash
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.STAGING_TELEGRAM_BOT_TOKEN }}
@@ -1898,9 +2001,9 @@ jobs:
               emit_startup_failure telegram_tls
               exit 1
             fi
-          elif [[ "$RUN_MERGED_LIVE_ACCEPTANCE" == true ]]; then
+          elif [[ "$RUN_MERGED_LIVE_ACCEPTANCE" == true || "$RUN_BOOKING_ACCEPTANCE" == true ]]; then
             if ! "$d/compose" up -d --no-deps --no-build --pull never telegram-relay >/dev/null 2>&1; then
-              echo '::error::Protected merged-live Telegram relay failed to start; runtime logs were not collected.'
+              echo '::error::Protected Telegram egress relay failed to start; runtime logs were not collected.'
               emit_startup_failure telegram_services
               exit 1
             fi
@@ -1912,7 +2015,7 @@ jobs:
               except OSError:
                   if attempt == 7: raise
                   time.sleep(1)' >/dev/null 2>&1; then
-              echo '::error::Protected merged-live backend Telegram TLS probe failed; runtime logs were not collected.'
+              echo '::error::Protected backend Telegram TLS probe failed; runtime logs were not collected.'
               emit_startup_failure telegram_tls
               exit 1
             fi
@@ -1937,7 +2040,7 @@ jobs:
           "$d/compose" exec -T backend python -c "import urllib.request,json; assert json.load(urllib.request.urlopen('http://127.0.0.1:18000/', timeout=10))['version'] == '$sha'"
           "$d/compose" exec -T frontend grep -Fq "const BUILD_VERSION = '$sha';" /usr/share/nginx/html/sw.js
           "$d/compose" exec -T frontend find /usr/share/nginx/html/assets -type f > "$d/asset-list"
-          python3 - "$d" "$RUN_ARQ_ACCEPTANCE" "$RUN_MENU_ACCEPTANCE" "$RUN_LAB_ARQ_ACCEPTANCE" "$RUN_QUEUE_CLEAR" <<'PY'
+          python3 - "$d" "$RUN_ARQ_ACCEPTANCE" "$RUN_MENU_ACCEPTANCE" "$RUN_LAB_ARQ_ACCEPTANCE" "$RUN_QUEUE_CLEAR" "$RUN_BOOKING_ACCEPTANCE" <<'PY'
           from pathlib import Path
           import re
           import sys
@@ -1952,6 +2055,10 @@ jobs:
                        "sessions/revoke-all", "patient/manifest", "cabinet/summary")
           if sys.argv[2] == "true":
               exact_api = ("auth/exchange", "patient/manifest", "cabinet/summary", "onboarding/requests")
+          elif sys.argv[6] == "true":
+              # Booking does not require the cabinet's queue or clinical data.
+              exact_api = tuple(path for path in exact_api if path != "cabinet/summary")
+              exact_api += ("booking-requests", "booking-requests/list")
           routes = [
               '    "GET:/telegram/mini-app/patient" static;',
               '    "GET:/telegram/mini-app/patient?section=cabinet" static;',
@@ -1964,6 +2071,16 @@ jobs:
               routes.append('    "GET:/telegram/mini-app/patient?section=appointments" static;')
           else:
               routes.append('    ~^POST:/api/v1/telegram/mini-app/sessions/[a-f0-9-][a-f0-9-]*/revoke$ api;')
+          if sys.argv[6] == "true":
+              routes.extend([
+                  '    "GET:/telegram/mini-app/patient?section=appointments" static;',
+                  '    "GET:/api/v1/public-site/booking-options?locale=ru" api;',
+                  '    "GET:/api/v1/public-site/booking-options?locale=uz-Latn" api;',
+                  '    "GET:/api/v1/public-site/booking-options?locale=uz-Cyrl" api;',
+                  '    "GET:/api/v1/public-site/booking-options?locale=en" api;',
+                  '    "GET:/api/v1/public-site/booking-options?locale=kk" api;',
+                  r'    "~^GET:/api/v1/public-site/availability\?service_slug=synthetic-booking-service-[a-f0-9]{10}&doctor_slug=synthetic-booking-doctor-[a-f0-9]{10}&date=[0-9]{4}-[0-9]{2}-[0-9]{2}$" api;',
+              ])
           if sys.argv[3] == "true":
               routes.append('    "POST:/api/v1/telegram/webhook" webhook;')
           conf = r"""
@@ -2025,6 +2142,43 @@ jobs:
           """
               conf = conf.replace("server {", lab_maps + "server {", 1).replace(
                   "access_log off;", "access_log /dev/shm/lab-submit lab_outcome if=$lab_submit;")
+          if sys.argv[6] == "true":
+              # Record fixed method/path classes only for this synthetic booking endpoint.
+              # $uri excludes query args; never log the URI, headers/body, IP, user agent or response.
+              booking_maps = r"""
+          map "$request_method:$uri" $booking_attempt {
+              default "";
+              "POST:/api/v1/telegram/mini-app/booking-requests" post_exact;
+              "OPTIONS:/api/v1/telegram/mini-app/booking-requests" options_exact;
+              "GET:/api/v1/telegram/mini-app/booking-requests" get_exact;
+              "POST:/api/v1/telegram/mini-app/booking-requests/" post_trailing_slash;
+              "OPTIONS:/api/v1/telegram/mini-app/booking-requests/" options_trailing_slash;
+              "POST:/telegram/mini-app/booking-requests" post_missing_api_prefix;
+              "OPTIONS:/telegram/mini-app/booking-requests" options_missing_api_prefix;
+              "POST:/api/v1/api/v1/telegram/mini-app/booking-requests" post_duplicate_api_prefix;
+              "OPTIONS:/api/v1/api/v1/telegram/mini-app/booking-requests" options_duplicate_api_prefix;
+          }
+          map $status $booking_result {
+              default other;
+              ~^2[0-9][0-9]$ accepted;
+              400 bad_request;
+              401 unauthorized;
+              403 forbidden;
+              404 backend_not_found;
+              409 conflict;
+              422 validation;
+              429 rate_limited;
+              499 disconnected;
+              ~^3[0-9][0-9]$ redirect;
+              ~^4[0-9][0-9]$ client_error;
+              ~^5[0-9][0-9]$ server_error;
+          }
+          log_format booking_outcome '$booking_attempt:$booking_result';
+          """
+              conf = conf.replace("server {", booking_maps + "server {", 1).replace(
+                  "access_log off;",
+                  "access_log /dev/shm/booking-submit-status booking_outcome if=$booking_attempt;",
+              )
           (d / "ingress.conf").write_text(conf.replace("ROUTES", "\n".join(routes)))
           PY
           "$d/compose" up -d --no-deps --no-build --pull never gateway
@@ -2082,6 +2236,8 @@ jobs:
           elif [[ "$USE_PRIVATE_ARQ_MENU" == true ]]; then
             expected_services=$'backend\nfrontend\ngateway\npostgres\nredis\ntelegram-relay'
           elif [[ "$RUN_MERGED_LIVE_ACCEPTANCE" == true ]]; then
+            expected_services=$'backend\nfrontend\ngateway\npostgres\nredis\ntelegram-relay'
+          elif [[ "$RUN_BOOKING_ACCEPTANCE" == true ]]; then
             expected_services=$'backend\nfrontend\ngateway\npostgres\nredis\ntelegram-relay'
           fi
           test "$("$d/compose" ps --services --status running | sort)" = "$expected_services"
@@ -2223,7 +2379,7 @@ jobs:
                       == ("postgresql", "postgres", 5432, "miniapp_synthetic", "miniapp_synthetic"))
               require(not url.query)
               require(not os.environ.get("TELEGRAM_BOT_TOKEN"))
-              registrar = sys.argv[1] == "6032573b5324ea9229d9ebf6c145b04570976dd3" or sys.argv[1] == "15d0f5ad2fbd83bc4601c011ee76d4fb948854b7"
+              registrar = sys.argv[1] == "6032573b5324ea9229d9ebf6c145b04570976dd3" or sys.argv[1] == "d0e4001bf49b79046b7a5c5d7c0ce2ab7a801d02"
               runtime = "registrar_reminder_runtime" if registrar else "lab_seed_runtime"
               capability = "registrar_finance_capability" if registrar else "lab_finance_capability"
               with tempfile.TemporaryDirectory(prefix="reminder-role-setup-") as temp:
@@ -2294,7 +2450,7 @@ jobs:
           fi
 
       - name: Seed one approved synthetic Mini App identity
-        if: (inputs.native-live || inputs.native-arq || inputs.native-menu) && !inputs.native-queue-clear
+        if: (inputs.native-live || inputs.native-arq || inputs.native-menu || inputs.native-booking) && !inputs.native-queue-clear
         shell: bash
         env:
           STAGING_TELEGRAM_CHAT_ID: ${{ secrets.STAGING_TELEGRAM_CHAT_ID }}
@@ -2306,7 +2462,55 @@ jobs:
             echo '::error::A verified private STAGING_TELEGRAM_CHAT_ID is required in staging-integrations.'
             exit 1
           fi
-          if [[ "$USE_PRIVATE_ARQ_MENU" == true ]]; then
+          if [[ "$RUN_BOOKING_ACCEPTANCE" == true ]]; then
+            fixture="$d/booking-fixture.json"
+            booking_seed=$(cat <<'PY'
+          import json
+          import os
+          import sys
+
+          from sqlalchemy import func, select, text
+
+          from app.db.session import SessionLocal
+          from app.models.appointment import Appointment
+          from app.models.patient import Patient
+          from app.models.public_booking_request import PublicBookingRequest
+          from app.models.telegram_config import TelegramUser
+          from app.synthetic_seed import seed_staging_booking_fixture
+
+          raw_chat_id = sys.stdin.readline().strip()
+          if not raw_chat_id.isdecimal() or not 0 < int(raw_chat_id) < 2**52:
+              raise SystemExit("approved private staging chat is invalid")
+          if os.environ.get("ENV") != "staging":
+              raise SystemExit("booking fixture requires the staging runtime")
+
+          with SessionLocal() as db:
+              bind = db.get_bind()
+              if bind.url.host != "postgres":
+                  raise SystemExit("booking fixture requires the owned PostgreSQL service")
+              if db.execute(text("select current_database(), current_user")).one() != (
+                  "miniapp_synthetic", "miniapp_synthetic",
+              ):
+                  raise SystemExit("booking fixture database identity check failed")
+              for model in (Patient, TelegramUser, Appointment, PublicBookingRequest):
+                  if db.scalar(select(func.count()).select_from(model)) != 0:
+                      raise SystemExit("booking fixture requires an empty synthetic patient database")
+              fixture = seed_staging_booking_fixture(db, int(raw_chat_id))
+              db.commit()
+          print(json.dumps(fixture, separators=(",", ":")))
+          PY
+            )
+            if ! printf '%s\n' "$STAGING_TELEGRAM_CHAT_ID" | \
+              "$d/compose" exec -T backend python -c "$booking_seed" >"$fixture" 2>/dev/null ||
+              ! python3 -m json.tool "$fixture" >/dev/null 2>&1; then
+              rm -f -- "$fixture"
+              echo '::error::The isolated synthetic booking fixture could not be seeded.'
+              exit 1
+            fi
+            chmod 600 "$fixture"
+            printf 'Synthetic booking patient, private Telegram link and non-reserving slot created in the isolated PostgreSQL fixture.\n' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          elif [[ "$USE_PRIVATE_ARQ_MENU" == true ]]; then
             verify_bot=$(cat <<'PY'
           import asyncio
           import sys
@@ -2688,16 +2892,19 @@ jobs:
           retention-days: 7
 
       - name: Expose only the verified Mini App gateway and await session evidence
-        if: (inputs.native-live || inputs.native-arq || inputs.native-menu) && !inputs.native-queue-clear
+        if: (inputs.native-live || inputs.native-arq || inputs.native-menu || inputs.native-booking) && !inputs.native-queue-clear
         shell: bash
         env:
           MENU_RECEIPT_ID: ${{ steps.lab-menu-receipt.outputs.artifact-id }}
           MENU_RECEIPT_DIGEST: ${{ steps.lab-menu-receipt.outputs.artifact-digest }}
           MENU_SNAPSHOT_SHA: ${{ steps.lab-menu-snapshot.outputs.sha }}
           TUNNEL_TOKEN: ${{ secrets.STAGING_MINIAPP_TUNNEL_TOKEN }}
-          STAGING_TELEGRAM_CHAT_ID: ${{ (inputs.native-live || inputs.native-menu || inputs.native-lab-arq || inputs.native-registrar-arq) && secrets.STAGING_TELEGRAM_CHAT_ID || '' }}
+          BOOKING_BACKEND_TOKEN: ${{ inputs.native-booking && github.ref == 'refs/heads/codex/telegram-miniapp-booking-request-20261213' && inputs.source-sha == github.sha && secrets.STAGING_TELEGRAM_BOT_TOKEN || '' }}
+          STAGING_TELEGRAM_CHAT_ID: ${{ (inputs.native-live || inputs.native-menu || inputs.native-lab-arq || inputs.native-registrar-arq || inputs.native-booking) && secrets.STAGING_TELEGRAM_CHAT_ID || '' }}
         run: |
           set -euo pipefail
+          booking_backend_token=$BOOKING_BACKEND_TOKEN
+          unset BOOKING_BACKEND_TOKEN
           umask 077
           d="$RUNNER_TEMP/miniapp-native-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           host=miniapp-staging.finalclinic.fyi
@@ -3004,7 +3211,7 @@ jobs:
           webhook_url="$origin/api/v1/telegram/webhook"
           launch_message_file="$d/staging-launch-message-id"
           delete_session_launch_message() {
-            [[ "$RUN_LIVE_ACCEPTANCE" == true && -s "$launch_message_file" && -x "$d/compose" ]] || return 0
+            [[ ("$RUN_LIVE_ACCEPTANCE" == true || "$RUN_BOOKING_ACCEPTANCE" == true) && -s "$launch_message_file" && -x "$d/compose" ]] || return 0
             local message_id delete_helper
             message_id="$(cat "$launch_message_file")"
             [[ "$message_id" =~ ^[1-9][0-9]{0,15}$ ]] || return 1
@@ -3081,6 +3288,223 @@ jobs:
           trap cleanup_connector EXIT
           trap 'exit 130' INT
           trap 'exit 143' TERM
+          login_synthetic_staff() {
+            admin_credentials=()
+            mapfile -t admin_credentials < <(
+              awk -F= '$1 == "ADMIN_USERNAME" || $1 == "ADMIN_PASSWORD" { print substr($0, index($0, "=") + 1) }' \
+                "$d/runtime.env"
+            )
+            if [[ "${#admin_credentials[@]}" != 2 ]]; then
+              echo '::error::The isolated synthetic Admin credentials are unavailable.'
+              exit 1
+            fi
+            staff_login_helper=$(cat <<'PY'
+          import http.client
+          import json
+          import sys
+
+          from app.services.two_factor_service import TwoFactorService
+
+          credentials = sys.stdin.read().splitlines()
+          if len(credentials) != 2 or not all(credentials):
+              raise SystemExit("Synthetic Admin authentication failed.")
+          username, password = credentials
+          csrf_token = None
+          csrf_cookie = None
+
+          def request(method, path, payload=None, token=None):
+              connection = http.client.HTTPConnection("127.0.0.1", 18000, timeout=10)
+              headers = {}
+              body = None
+              if csrf_token and csrf_cookie:
+                  headers["Cookie"] = csrf_cookie
+                  headers["X-CSRF-Token"] = csrf_token
+              if payload is not None:
+                  headers["Content-Type"] = "application/json"
+                  body = json.dumps(payload).encode()
+              if token:
+                  headers["Authorization"] = f"Bearer {token}"
+              connection.request(method, path, body=body, headers=headers)
+              response = connection.getresponse()
+              status = response.status
+              raw = response.read(1_000_000)
+              connection.close()
+              if status != 200:
+                  raise SystemExit("Synthetic Admin authentication failed.")
+              return json.loads(raw)
+
+          base = "/api/v1"
+          connection = http.client.HTTPConnection("127.0.0.1", 18000, timeout=10)
+          connection.request("GET", f"{base}/auth/csrf-token")
+          csrf_response = connection.getresponse()
+          csrf_status = csrf_response.status
+          csrf_headers = csrf_response.getheaders()
+          csrf_payload = json.loads(csrf_response.read(1_000_000))
+          connection.close()
+          csrf_header = next((value for name, value in csrf_headers if name.lower() == "set-cookie"), "")
+          csrf_cookie = csrf_header.split(";", 1)[0]
+          csrf_token = csrf_payload.get("csrf_token")
+          if (
+              csrf_status != 200
+              or not csrf_cookie.startswith("csrf_token=")
+              or csrf_cookie.split("=", 1)[1] != csrf_token
+          ):
+              raise SystemExit("Synthetic Admin CSRF bootstrap failed.")
+          first = request("POST", f"{base}/authentication/login", {
+              "username": username, "password": password,
+          })
+          enrollment = first.get("enrollment_token")
+          if first.get("requires_2fa_setup") is not True or not enrollment:
+              raise SystemExit("Mandatory synthetic Admin TOTP enrollment was not required.")
+
+          setup = request("POST", f"{base}/2fa/setup", {
+              "enrollment_token": enrollment,
+              "device_name": "Synthetic native acceptance",
+              "device_type": "desktop",
+          })
+          secret = setup.get("secret_key")
+          if not secret:
+              raise SystemExit("Synthetic Admin TOTP enrollment failed.")
+          totp = TwoFactorService()
+          code = totp.generate_totp_code(secret)
+          setup_result = request("POST", f"{base}/2fa/verify-setup", {
+              "enrollment_token": enrollment, "totp_code": code,
+          })
+          if setup_result.get("success") is not True:
+              raise SystemExit("Synthetic Admin TOTP enrollment failed.")
+
+          second = request("POST", f"{base}/authentication/login", {
+              "username": username, "password": password,
+          })
+          pending = second.get("pending_2fa_token")
+          if second.get("requires_2fa") is not True or not pending:
+              raise SystemExit("Synthetic Admin TOTP login was not required.")
+          verified = request("POST", f"{base}/2fa/verify", {
+              "pending_2fa_token": pending,
+              "totp_code": totp.generate_totp_code(secret),
+          })
+          access_token = verified.get("access_token")
+          if verified.get("success") is not True or not access_token:
+              raise SystemExit("Synthetic Admin TOTP login failed.")
+          profile = request("GET", f"{base}/auth/me", token=access_token)
+          if profile.get("role") != "Admin" or profile.get("is_active") is not True:
+              raise SystemExit("Synthetic Admin profile verification failed.")
+          print(access_token)
+          PY
+            )
+            if ! staff_access_token="$(
+              printf '%s\n%s\n' "${admin_credentials[0]}" "${admin_credentials[1]}" |
+                "$d/compose" exec -T backend python -c "$staff_login_helper" 2>/dev/null
+            )" || [[ ! "$staff_access_token" =~ ^[A-Za-z0-9._-]+$ ]]; then
+              echo '::error::Synthetic Admin login and mandatory TOTP verification failed.'
+              exit 1
+            fi
+            unset admin_credentials
+            printf 'Synthetic Admin password login, mandatory TOTP enrollment, and TOTP login: PASS. Credentials remain on the isolated runner.\n' >> "$GITHUB_STEP_SUMMARY"
+          }
+
+          # Staff TOTP enrollment belongs to bootstrap. The public-facing API
+          # never needs to edit credentials or connect as the database owner.
+          if [[ "$RUN_BOOKING_ACCEPTANCE" == true ]]; then
+            test -n "$booking_backend_token"
+            test "$(git -C "$d/source" rev-parse HEAD)" = "$REVIEWED_SHA"
+            login_synthetic_staff
+            "$d/compose" stop gateway backend >/dev/null 2>&1
+            mkdir -m 700 "$d/booking-setup"
+            git -C "$d/source" archive "$REVIEWED_SHA" -- \
+              scripts/provision_staging_booking_role.py \
+              scripts/provision_confirmation_subject_role.py \
+              scripts/provision_capability_namespace.py \
+              backend/alembic/versions/0116_patient_owner_confirmation.py \
+              backend/alembic/versions/0140_booking_patient_lock.py \
+              backend/alembic/versions/0141_confirmation_financial_trigger.py |
+              tar -x -C "$d/booking-setup"
+            booking_password=$(openssl rand -hex 32)
+            if ! printf '%s\n' "$booking_password" |
+              "$d/compose" run --rm -T --no-deps --pull never -e TELEGRAM_BOT_TOKEN= \
+                -v "$d/booking-setup:/review:ro" backend \
+                python -B /review/scripts/provision_staging_booking_role.py "$REVIEWED_SHA" >/dev/null 2>&1; then
+              echo '::error::Isolated booking role setup failed before ingress.'
+              exit 1
+            fi
+            cat > "$d/booking.yml" <<YAML
+          services:
+            backend:
+              environment:
+                DATABASE_URL: postgresql+psycopg://miniapp_booking:$booking_password@postgres:5432/miniapp_synthetic
+                RUN_ALEMBIC_ON_START: "0"
+                ENSURE_ADMIN: "0"
+                ADMIN_PASSWORD: ""
+                TRUSTED_DB_SCHEMA: public
+                TRUSTED_DB_SCHEMA_OWNER: pg_database_owner
+                TRUSTED_DB_RUNTIME_ROLE: miniapp_booking
+                TRUSTED_AUTH_TABLE_OWNER: miniapp_synthetic
+                TRUSTED_AUTH_USERS_OWNER: miniapp_synthetic
+          YAML
+            unset booking_password
+            if ! TELEGRAM_BOT_TOKEN="$booking_backend_token" "$d/compose" -f "$d/booking.yml" \
+              up -d --no-deps --force-recreate --no-build --pull never --wait --wait-timeout 150 backend >/dev/null 2>&1; then
+              echo '::error::Restricted booking backend failed before ingress.'
+              exit 1
+            fi
+            unset booking_backend_token
+            booking_preflight=$(cat <<'PY'
+          import os
+          import sys
+
+          from sqlalchemy import text
+
+          from app.db.session import SessionLocal
+          from app.services.patient_subject_lock import lock_patient_subject
+
+          with SessionLocal() as db:
+              if (os.environ.get("ENV") != "staging" or os.environ.get("APP_VERSION") != sys.argv[1]
+                      or not os.environ.get("TELEGRAM_BOT_TOKEN") or os.environ.get("ADMIN_PASSWORD")
+                      or db.get_bind().url.host != "postgres"
+                      or db.execute(text("SELECT current_database(), current_user, session_user")).one()
+                      != ("miniapp_synthetic", "miniapp_booking", "miniapp_booking")):
+                  raise SystemExit(1)
+              patient = db.execute(text(
+                  "SELECT id FROM patients WHERE address='SYNTHETIC-STAGING-BOOKING'"
+              )).scalar_one()
+              if not lock_patient_subject(db, patient, for_booking=True):
+                  raise SystemExit(1)
+              db.rollback()
+          PY
+            )
+            if ! "$d/compose" exec -T backend python -c "$booking_preflight" "$REVIEWED_SHA" >/dev/null 2>&1; then
+              echo '::error::Restricted booking lock preflight failed before ingress.'
+              exit 1
+            fi
+            "$d/compose" up -d --no-deps --force-recreate --no-build --pull never gateway >/dev/null 2>&1
+            # The published loopback port can reset a connection before nginx is ready.
+            # Repeat only the static GET, never the auth check or a Telegram operation.
+            booking_gateway_ready=false
+            for attempt in {1..15}; do
+              if status=$(curl -s --noproxy '*' --max-time 2 -H "Host: $host" \
+                -o "$d/booking-page" -w '%{http_code}' "http://127.0.0.1:18086$patient?section=appointments"); then
+                if [[ "$status" == 200 ]]; then
+                  cmp -s "$d/page" "$d/booking-page" || {
+                    echo '::error::Unexpected booking page after gateway restart.'
+                    exit 1
+                  }
+                  booking_gateway_ready=true
+                  break
+                fi
+                [[ "$status" =~ ^50[234]$ ]] || break
+              fi
+              sleep 1
+            done
+            if [[ "$booking_gateway_ready" != true ]]; then
+              echo '::error::The restarted booking gateway did not become ready before ingress.'
+              exit 1
+            fi
+            csrf_status=$(curl -sS --noproxy '*' --max-time 5 -H "Host: $host" -H 'Content-Type: application/json' \
+              --data '{}' -o "$d/booking-csrf.json" -w '%{http_code}' "http://127.0.0.1:18086/api/v1/telegram/mini-app/auth/exchange")
+            test "$csrf_status" = 403
+            python3 -c 'import json, sys; assert json.load(open(sys.argv[1]))["reason"] == "missing_cookie"' "$d/booking-csrf.json"
+            printf 'Restricted booking API and synthetic patient lock verified before ingress.\n' >> "$GITHUB_STEP_SUMMARY"
+          fi
           TUNNEL_TOKEN="$token" "$d/cloudflared" tunnel --no-autoupdate --protocol http2 \
             --metrics 127.0.0.1:20246 run >/dev/null 2>&1 &
           connector=$!
@@ -3220,120 +3644,11 @@ jobs:
             printf 'Native signed onboarding, canonical linkage and cabinet access: PASS on `%s`.\n' "$REVIEWED_SHA" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          admin_credentials=()
-          mapfile -t admin_credentials < <(
-            awk -F= '$1 == "ADMIN_USERNAME" || $1 == "ADMIN_PASSWORD" { print substr($0, index($0, "=") + 1) }' \
-              "$d/runtime.env"
-          )
-          if [[ "${#admin_credentials[@]}" != 2 ]]; then
-            echo '::error::The isolated synthetic Admin credentials are unavailable.'
-            exit 1
+          if [[ "$RUN_BOOKING_ACCEPTANCE" != true ]]; then
+            login_synthetic_staff
           fi
-          staff_login_helper=$(cat <<'PY'
-          import http.client
-          import json
-          import sys
 
-          from app.services.two_factor_service import TwoFactorService
-
-          credentials = sys.stdin.read().splitlines()
-          if len(credentials) != 2 or not all(credentials):
-              raise SystemExit("Synthetic Admin authentication failed.")
-          username, password = credentials
-          csrf_token = None
-          csrf_cookie = None
-
-          def request(method, path, payload=None, token=None):
-              connection = http.client.HTTPConnection("127.0.0.1", 18000, timeout=10)
-              headers = {}
-              body = None
-              if csrf_token and csrf_cookie:
-                  headers["Cookie"] = csrf_cookie
-                  headers["X-CSRF-Token"] = csrf_token
-              if payload is not None:
-                  headers["Content-Type"] = "application/json"
-                  body = json.dumps(payload).encode()
-              if token:
-                  headers["Authorization"] = f"Bearer {token}"
-              connection.request(method, path, body=body, headers=headers)
-              response = connection.getresponse()
-              status = response.status
-              raw = response.read(1_000_000)
-              connection.close()
-              if status != 200:
-                  raise SystemExit("Synthetic Admin authentication failed.")
-              return json.loads(raw)
-
-          base = "/api/v1"
-          connection = http.client.HTTPConnection("127.0.0.1", 18000, timeout=10)
-          connection.request("GET", f"{base}/auth/csrf-token")
-          csrf_response = connection.getresponse()
-          csrf_status = csrf_response.status
-          csrf_headers = csrf_response.getheaders()
-          csrf_payload = json.loads(csrf_response.read(1_000_000))
-          connection.close()
-          csrf_header = next((value for name, value in csrf_headers if name.lower() == "set-cookie"), "")
-          csrf_cookie = csrf_header.split(";", 1)[0]
-          csrf_token = csrf_payload.get("csrf_token")
-          if (
-              csrf_status != 200
-              or not csrf_cookie.startswith("csrf_token=")
-              or csrf_cookie.split("=", 1)[1] != csrf_token
-          ):
-              raise SystemExit("Synthetic Admin CSRF bootstrap failed.")
-          first = request("POST", f"{base}/authentication/login", {
-              "username": username, "password": password,
-          })
-          enrollment = first.get("enrollment_token")
-          if first.get("requires_2fa_setup") is not True or not enrollment:
-              raise SystemExit("Mandatory synthetic Admin TOTP enrollment was not required.")
-
-          setup = request("POST", f"{base}/2fa/setup", {
-              "enrollment_token": enrollment,
-              "device_name": "Synthetic native acceptance",
-              "device_type": "desktop",
-          })
-          secret = setup.get("secret_key")
-          if not secret:
-              raise SystemExit("Synthetic Admin TOTP enrollment failed.")
-          totp = TwoFactorService()
-          code = totp.generate_totp_code(secret)
-          setup_result = request("POST", f"{base}/2fa/verify-setup", {
-              "enrollment_token": enrollment, "totp_code": code,
-          })
-          if setup_result.get("success") is not True:
-              raise SystemExit("Synthetic Admin TOTP enrollment failed.")
-
-          second = request("POST", f"{base}/authentication/login", {
-              "username": username, "password": password,
-          })
-          pending = second.get("pending_2fa_token")
-          if second.get("requires_2fa") is not True or not pending:
-              raise SystemExit("Synthetic Admin TOTP login was not required.")
-          verified = request("POST", f"{base}/2fa/verify", {
-              "pending_2fa_token": pending,
-              "totp_code": totp.generate_totp_code(secret),
-          })
-          access_token = verified.get("access_token")
-          if verified.get("success") is not True or not access_token:
-              raise SystemExit("Synthetic Admin TOTP login failed.")
-          profile = request("GET", f"{base}/auth/me", token=access_token)
-          if profile.get("role") != "Admin" or profile.get("is_active") is not True:
-              raise SystemExit("Synthetic Admin profile verification failed.")
-          print(access_token)
-          PY
-          )
-          if ! staff_access_token="$(
-            printf '%s\n%s\n' "${admin_credentials[0]}" "${admin_credentials[1]}" |
-              "$d/compose" exec -T backend python -c "$staff_login_helper" 2>/dev/null
-          )" || [[ ! "$staff_access_token" =~ ^[A-Za-z0-9._-]+$ ]]; then
-            echo '::error::Synthetic Admin login and mandatory TOTP verification failed.'
-            exit 1
-          fi
-          unset admin_credentials
-          printf 'Synthetic Admin password login, mandatory TOTP enrollment, and TOTP login: PASS. Credentials remain on the isolated runner.\n' >> "$GITHUB_STEP_SUMMARY"
-
-          if [[ "$RUN_LIVE_ACCEPTANCE" == true ]]; then
+          if [[ "$RUN_LIVE_ACCEPTANCE" == true || "$RUN_BOOKING_ACCEPTANCE" == true ]]; then
             [[ "$STAGING_TELEGRAM_CHAT_ID" =~ ^[1-9][0-9]{0,15}$ ]] || {
               echo '::error::A verified private staging chat is required for the Mini App launch button.'
               exit 1
@@ -3368,12 +3683,16 @@ jobs:
               stage = "input-validation"
               raw_chat_id = sys.stdin.readline().strip()
               launch_url = sys.stdin.readline().strip()
+              launch_mode = sys.stdin.readline().strip()
+              expected_query = "section=appointments" if launch_mode == "booking" else "section=cabinet"
+              if launch_mode not in {"booking", "sessions"}:
+                  fail(stage, "InvalidLaunchMode")
               if not raw_chat_id.isdecimal() or not 0 < int(raw_chat_id) < 2**52:
                   fail(stage, "InvalidChatId")
               parsed = urlsplit(launch_url)
               if (parsed.scheme != "https" or parsed.netloc != "miniapp-staging.finalclinic.fyi"
                       or parsed.path != "/telegram/mini-app/patient"
-                      or parsed.query != "section=cabinet" or parsed.fragment or parsed.username):
+                      or parsed.query != expected_query or parsed.fragment or parsed.username):
                   fail(stage, "InvalidLaunchUrl")
               chat_id = int(raw_chat_id)
               try:
@@ -3390,12 +3709,15 @@ jobs:
                   if int(before.pending_update_count or 0) != 0:
                       fail("empty-update-queue")
                   stage = "send-message"
+                  is_booking = launch_mode == "booking"
                   message = await bot.send_message(
                       chat_id=chat_id,
-                      text="SYNTHETIC · Проверка Telegram Mini App. Откройте кабинет только на тестовых устройствах.",
+                      text=("SYNTHETIC · Проверка заявки на запись в тестовую клинику. "
+                            "Используйте только тестовые данные.") if is_booking else
+                           "SYNTHETIC · Проверка Telegram Mini App. Откройте кабинет только на тестовых устройствах.",
                       reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
                           InlineKeyboardButton(
-                              text="Открыть тестовый кабинет",
+                              text="Открыть тестовую запись" if is_booking else "Открыть тестовый кабинет",
                               web_app=WebAppInfo(url=launch_url),
                           )
                       ]]),
@@ -3429,8 +3751,14 @@ jobs:
           PY
             )
             set +e
-            launch_message_id="$(printf '%s\n%s\n' "$STAGING_TELEGRAM_CHAT_ID" \
-              "$origin$patient?section=cabinet" | "$d/compose" exec -T backend \
+            launch_mode=sessions
+            launch_query=section=cabinet
+            if [[ "$RUN_BOOKING_ACCEPTANCE" == true ]]; then
+              launch_mode=booking
+              launch_query=section=appointments
+            fi
+            launch_message_id="$(printf '%s\n%s\n%s\n' "$STAGING_TELEGRAM_CHAT_ID" \
+              "$origin$patient?$launch_query" "$launch_mode" | "$d/compose" exec -T backend \
               python -c "$launch_helper")"
             launch_status=$?
             set -e
@@ -3445,11 +3773,322 @@ jobs:
             printf 'Verified @kosmed_staging_bot and the approved private chat, sent one task-owned Mini App launch button, and confirmed webhook/pending-update state was unchanged.\n' >> "$GITHUB_STEP_SUMMARY"
           fi
 
-          printf 'Staging ready at https://%s%s?section=cabinet.\n' "$host" "$patient" >> "$GITHUB_STEP_SUMMARY"
-          cat >> "$GITHUB_STEP_SUMMARY" <<'TEXT'
+          if [[ "$RUN_BOOKING_ACCEPTANCE" == true ]]; then
+            booking_date="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["appointment_date"])' "$d/booking-fixture.json")"
+            booking_time="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["appointment_time"])' "$d/booking-fixture.json")"
+            cat >> "$GITHUB_STEP_SUMMARY" <<TEXT
+          ### Telegram Mini App booking request ready
+
+          Open the new button from @kosmed_staging_bot on device A. The synthetic service and doctor are shown in the Appointments screen. Choose the available slot **${booking_date} ${booking_time} Asia/Tashkent**, review it, and submit the request. Do not enter or send any real name, phone, medical details, or comment. The workflow waits up to 25 minutes, verifies exactly one pending request and zero appointments, then confirms it through the isolated staff API and verifies exactly one appointment exists afterwards.
+          TEXT
+          else
+            printf 'Staging ready at https://%s%s?section=cabinet.\n' "$host" "$patient" >> "$GITHUB_STEP_SUMMARY"
+            cat >> "$GITHUB_STEP_SUMMARY" <<'TEXT'
           Open the new “Открыть тестовый кабинет” message from `@kosmed_staging_bot` on devices A and B using the same allowed Telegram account. Confirm the current-device marker on both. On A, wait 15 minutes after login without closing it, refresh the session list, revoke B, then refresh B and confirm access is denied. Reopen the same launch button on B as a fresh session C. On A, choose “Завершить остальные сеансы” and confirm; refresh A and confirm A remains the current session. Refresh C and confirm access is denied with no patient data shown. Then log out on A, reopen the same launch button there as a fresh session D, and leave D open. The workflow will change the Telegram link only in this disposable synthetic database, then ask you to reload D and confirm access is denied with no patient data shown. Window: 25 minutes for A/B/C/D, followed by 10 minutes for the old-tab check.
           TEXT
-          printf 'Synthetic Admin TOTP is active; waiting for A/B refresh, revoke-one, revoke-others, logout, and fresh session D.\n'
+            printf 'Synthetic Admin TOTP is active; waiting for A/B refresh, revoke-one, revoke-others, logout, and fresh session D.\n'
+          fi
+
+          if [[ "$RUN_BOOKING_ACCEPTANCE" == true ]]; then
+            booking_check=$(cat <<'PY'
+          import json
+          import os
+          import sys
+          from uuid import UUID
+
+          from sqlalchemy import select
+
+          from app.db.session import SessionLocal
+          from app.models.appointment import Appointment
+          from app.models.patient import Patient
+          from app.models.patient_access_audit import PatientAccessAuditLog
+          from app.models.public_booking_request import PublicBookingRequest, PublicBookingRequestEvent
+          from app.models.telegram_config import TelegramUser
+          from app.synthetic_seed import STAGING_BOOKING_MARKER
+
+          SAFE_BOOKING_DENIAL_CODES = {
+              "booking_settings_version_conflict",
+              "public_booking_unavailable",
+              "booking_mode_changed",
+              "booking_request_rate_limited",
+              "booking_request_duplicate",
+              "booking_time_unavailable",
+              "public_content_not_found",
+              "booking_request_idempotency_conflict",
+          }
+
+          mode = sys.argv[1]
+          fixture = json.loads(sys.stdin.readline())
+          request_state = json.loads(sys.stdin.readline()) if mode == "verify" else None
+          raw_chat_id = sys.stdin.readline().strip()
+          if mode not in {"pending", "verify", "diagnose"} or not raw_chat_id.isdecimal():
+              raise SystemExit("booking acceptance input invalid")
+          chat_id = int(raw_chat_id)
+          if not 0 < chat_id < 2**52:
+              raise SystemExit("booking acceptance chat id invalid")
+          if os.environ.get("ENV") != "staging":
+              raise SystemExit("booking acceptance requires staging")
+
+          with SessionLocal() as db:
+              if db.get_bind().url.host != "postgres":
+                  raise SystemExit("booking acceptance requires owned PostgreSQL")
+              patient = db.get(Patient, int(fixture["patient_id"]))
+              link = db.get(TelegramUser, int(fixture["telegram_user_id"]))
+              if (
+                  patient is None or patient.is_deleted or patient.address != STAGING_BOOKING_MARKER
+                  or link is None or link.chat_id != chat_id or link.patient_id != patient.id
+                  or not link.active or link.blocked
+              ):
+                  raise SystemExit("synthetic patient link verification failed")
+              if mode == "diagnose":
+                  audit_rows = db.scalars(
+                      select(PatientAccessAuditLog.extra_data)
+                      .where(
+                          PatientAccessAuditLog.subject_patient_id == patient.id,
+                          PatientAccessAuditLog.resource_type == "public_booking_request",
+                          PatientAccessAuditLog.action == "create",
+                          PatientAccessAuditLog.outcome == "denied",
+                      )
+                      .order_by(PatientAccessAuditLog.timestamp.desc())
+                      .limit(5)
+                  )
+                  diagnostic = "no_denial_audit"
+                  for extra_data in audit_rows:
+                      raw_reason = extra_data.get("reason") if isinstance(extra_data, dict) else None
+                      diagnostic = (
+                          raw_reason
+                          if isinstance(raw_reason, str) and raw_reason in SAFE_BOOKING_DENIAL_CODES
+                          else "other"
+                      )
+                      break
+                  print(diagnostic)
+                  raise SystemExit(0)
+              requests = list(db.scalars(
+                  select(PublicBookingRequest)
+                  .where(PublicBookingRequest.patient_id == patient.id)
+                  .order_by(PublicBookingRequest.created_at, PublicBookingRequest.id)
+              ))
+              if mode == "pending" and not requests:
+                  raise SystemExit(3)
+              if len(requests) != 1:
+                  raise SystemExit("expected exactly one synthetic booking request")
+              request = requests[0]
+              if request_state is not None and UUID(str(request.id)) != UUID(str(request_state["request_id"])):
+                  raise SystemExit("booking request identity changed")
+              if (
+                  request.service_id != int(fixture["service_id"])
+                  or request.doctor_id != int(fixture["doctor_id"])
+                  or request.appointment_date.isoformat() != fixture["appointment_date"]
+                  or request.appointment_time.strftime("%H:%M") != fixture["appointment_time"]
+              ):
+                  raise SystemExit("submitted booking did not match the synthetic slot")
+              appointment_count = db.query(Appointment).filter(
+                  Appointment.patient_id == patient.id
+              ).count()
+              if mode == "pending":
+                  if request.status != "pending" or request.appointment_id is not None or appointment_count != 0:
+                      raise SystemExit("request reserved an appointment before staff confirmation")
+                  print(json.dumps({"request_id": str(request.id), "version": request.version}, separators=(",", ":")))
+              else:
+                  if request.version != int(request_state["version"]) + 1:
+                      raise SystemExit("confirmed booking request version changed")
+                  events = list(db.scalars(
+                      select(PublicBookingRequestEvent)
+                      .where(PublicBookingRequestEvent.request_id == request.id)
+                      .order_by(PublicBookingRequestEvent.id)
+                  ))
+                  appointment = db.get(Appointment, request.appointment_id) if request.appointment_id else None
+                  if (
+                      request.status != "confirmed" or request.appointment_id is None
+                      or appointment_count != 1 or appointment is None
+                      or appointment.patient_id != patient.id
+                      or appointment.doctor_id != int(fixture["doctor_id"])
+                      or len(events) != 2
+                      or [event.event_type for event in events] != ["submitted", "confirmed"]
+                      or events[0].actor_user_id is not None or events[1].actor_user_id is None
+                  ):
+                      raise SystemExit("staff confirmation or single appointment verification failed")
+                  audit = db.execute(select(
+                      PatientAccessAuditLog.action, PatientAccessAuditLog.actor_type,
+                      PatientAccessAuditLog.actor_staff_user_id, PatientAccessAuditLog.actor_telegram_user_id,
+                  ).where(
+                      PatientAccessAuditLog.subject_patient_id == patient.id,
+                      PatientAccessAuditLog.resource_type == "public_booking_request",
+                      PatientAccessAuditLog.outcome == "success",
+                  )).all()
+                  if (("create", "self", None, link.id) not in audit
+                          or ("confirm", "staff", events[1].actor_user_id, None) not in audit):
+                      raise SystemExit("missing patient or staff booking audit")
+                  print("PASS")
+          PY
+            )
+            cat > "$d/booking-check.py" <<<"$booking_check"
+            chmod 600 "$d/booking-check.py"
+
+            booking_outcome() {
+              local outcome route result
+              outcome="$("$d/compose" exec -T gateway sh -ec '
+                if [ -s /dev/shm/booking-submit-status ]; then
+                  tail -n 1 /dev/shm/booking-submit-status
+                else
+                  printf "no_request"
+                fi
+              ' 2>/dev/null || true)"
+              case "$outcome" in
+                no_request|unavailable)
+                  printf '%s' "$outcome"
+                  ;;
+                post_exact:*|options_exact:*|get_exact:*|post_trailing_slash:*|\
+                options_trailing_slash:*|post_missing_api_prefix:*|\
+                options_missing_api_prefix:*|post_duplicate_api_prefix:*|\
+                options_duplicate_api_prefix:*)
+                  route="${outcome%%:*}"
+                  result="${outcome#*:}"
+                  case "$result" in
+                    accepted|bad_request|unauthorized|forbidden|backend_not_found|conflict|validation|rate_limited|disconnected|redirect|client_error|server_error|other)
+                      printf '%s:%s' "$route" "$result"
+                      ;;
+                    *)
+                      printf 'unavailable'
+                      ;;
+                  esac
+                  ;;
+                *)
+                  printf 'unavailable'
+                  ;;
+              esac
+            }
+
+            booking_denial_reason() {
+              local reason
+              reason="$( { cat "$d/booking-fixture.json"; printf '%s\n' "$STAGING_TELEGRAM_CHAT_ID"; } | \
+                "$d/compose" exec -T backend python -c "$(cat "$d/booking-check.py")" diagnose 2>/dev/null || true)"
+              case "$reason" in
+                booking_settings_version_conflict|public_booking_unavailable|booking_mode_changed|\
+                booking_request_rate_limited|booking_request_duplicate|booking_time_unavailable|\
+                public_content_not_found|booking_request_idempotency_conflict|no_denial_audit|other)
+                  printf '%s' "$reason"
+                  ;;
+                *)
+                  printf 'unavailable'
+                  ;;
+              esac
+            }
+
+            deadline=$((SECONDS + 1500))
+            request_state=
+            while (( SECONDS < deadline )); do
+              kill -0 "$connector" 2>/dev/null || { echo '::error::The staging HTTPS connector stopped during booking acceptance.'; exit 1; }
+              set +e
+              request_state="$( { cat "$d/booking-fixture.json"; printf '%s\n' "$STAGING_TELEGRAM_CHAT_ID"; } | \
+                "$d/compose" exec -T backend python -c "$(cat "$d/booking-check.py")" pending 2>/dev/null )"
+              booking_status=$?
+              set -e
+              if [[ "$booking_status" == 0 ]]; then
+                break
+              fi
+              if [[ "$booking_status" == 3 ]]; then
+                latest_outcome="$(booking_outcome)"
+                case "$latest_outcome" in
+                  no_request|unavailable|*:accepted)
+                    ;;
+                  *)
+                    denial_reason="$(booking_denial_reason)"
+                    printf 'Mini App booking POST diagnostic: outcome=%s; safe backend reason=%s.\n' \
+                      "$latest_outcome" "$denial_reason"
+                    printf 'Mini App booking POST diagnostic: outcome %s; safe backend reason %s.\n' \
+                      "$latest_outcome" "$denial_reason" >> "$GITHUB_STEP_SUMMARY"
+                    echo "::error::The synthetic booking POST did not complete successfully. Only its fixed outcome class and allowlisted reason were recorded."
+                    exit 1
+                    ;;
+                esac
+              fi
+              if [[ "$booking_status" != 3 ]]; then
+                echo '::error::The synthetic booking request failed its pending/no-appointment checks.'
+                exit 1
+              fi
+              sleep 5
+            done
+            if [[ ! "$request_state" =~ ^\{.*\}$ ]]; then
+              latest_outcome="$(booking_outcome)"
+              denial_reason="$(booking_denial_reason)"
+              printf 'No pending request was observed within 25 minutes; latest Mini App POST outcome=%s; safe backend reason=%s.\n' \
+                "$latest_outcome" "$denial_reason"
+              printf 'No pending request observed within 25 minutes; latest Mini App POST outcome %s; safe backend reason %s.\n' \
+                "$latest_outcome" "$denial_reason" >> "$GITHUB_STEP_SUMMARY"
+              echo '::error::No synthetic booking request reached the verified pending state within 25 minutes.'
+              exit 1
+            fi
+            printf '%s\n' "$request_state" > "$d/booking-request.json"
+            chmod 600 "$d/booking-request.json"
+            python3 -m json.tool "$d/booking-request.json" >/dev/null
+            printf 'Patient submission verified: exactly one pending request; zero appointments before confirmation.\n' >> "$GITHUB_STEP_SUMMARY"
+
+            confirm_helper=$(cat <<'PY'
+          import http.client
+          import json
+          import re
+          import sys
+          from uuid import UUID
+
+          raw = sys.stdin.read().splitlines()
+          if len(raw) != 2 or not re.fullmatch(r"[A-Za-z0-9._-]{32,4096}", raw[0]):
+              raise SystemExit("Synthetic staff confirmation credentials are unavailable.")
+          token = raw[0]
+          request_state = json.loads(raw[1])
+          request_id = str(UUID(request_state["request_id"]))
+          version = int(request_state["version"])
+
+          def call(method, path, payload=None, headers=None):
+              connection = http.client.HTTPConnection("127.0.0.1", 18000, timeout=15)
+              body = json.dumps(payload).encode() if payload is not None else None
+              request_headers = dict(headers or {})
+              if body is not None:
+                  request_headers["Content-Type"] = "application/json"
+              connection.request(method, path, body=body, headers=request_headers)
+              response = connection.getresponse()
+              status = response.status
+              raw_body = response.read(1_000_000)
+              response_headers = response.getheaders()
+              connection.close()
+              return status, raw_body, response_headers
+
+          status, body, headers = call("GET", "/api/v1/auth/csrf-token")
+          csrf = json.loads(body).get("csrf_token") if status == 200 else None
+          cookie_header = next((value for name, value in headers if name.lower() == "set-cookie"), "")
+          cookie = cookie_header.split(";", 1)[0]
+          if not csrf or not cookie.startswith("csrf_token=") or cookie.split("=", 1)[1] != csrf:
+              raise SystemExit("Synthetic staff confirmation CSRF bootstrap failed.")
+          status, body, _ = call(
+              "POST",
+              f"/api/v1/admin/public-booking-requests/{request_id}/confirm",
+              {"expected_version": version},
+              {"Authorization": f"Bearer {token}", "Cookie": cookie, "X-CSRF-Token": csrf},
+          )
+          if status != 200:
+              raise SystemExit("Synthetic staff confirmation endpoint failed.")
+          result = json.loads(body)
+          if result.get("status") != "confirmed" or not result.get("appointment_id"):
+              raise SystemExit("Synthetic staff confirmation response was invalid.")
+          print("PASS")
+          PY
+            )
+            if ! printf '%s\n%s\n' "$staff_access_token" "$(cat "$d/booking-request.json")" | \
+              "$d/compose" exec -T backend python -c "$confirm_helper" >/dev/null 2>&1; then
+              echo '::error::The isolated staff API did not confirm the pending synthetic booking request.'
+              exit 1
+            fi
+            unset staff_access_token
+
+            if ! { cat "$d/booking-fixture.json"; cat "$d/booking-request.json"; printf '%s\n' "$STAGING_TELEGRAM_CHAT_ID"; } | \
+              "$d/compose" exec -T backend python -c "$(cat "$d/booking-check.py")" verify >/dev/null 2>&1; then
+              echo '::error::The confirmed request and its single Appointment failed the synthetic database verification.'
+              exit 1
+            fi
+            printf 'Staff confirmation verified through the Admin/Registrar API: status confirmed and exactly one Appointment created afterwards.\n' >> "$GITHUB_STEP_SUMMARY"
+            printf 'Telegram Mini App booking and audit PASS on `%s`. One request, one confirmed appointment and both actors verified.\n' "$REVIEWED_SHA" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
 
           # Only a boolean leaves the database, with no patient, session or request data.
           query=$(cat <<'SQL'
@@ -3775,14 +4414,14 @@ jobs:
             test -s "$d/recheck-bot.py"
             test "$GITHUB_RUN_ATTEMPT" = 1
             if [[ "$RUN_LAB_RELEASE" == true ]]; then
-              test "$REVIEWED_SHA" = 15d0f5ad2fbd83bc4601c011ee76d4fb948854b7
+              test "$REVIEWED_SHA" = d0e4001bf49b79046b7a5c5d7c0ce2ab7a801d02
               git -C "$d/source" fetch -q --no-tags --depth=2 https://github.com/drsapaev/final.git \
                 refs/heads/main:refs/remotes/origin/main
               test "$(git -C "$d/source" rev-parse refs/remotes/origin/main)" = "$WORKFLOW_SHA"
               test "$(git -C "$d/source" rev-parse HEAD)" = "$REVIEWED_SHA"
               test "$(git -C "$d/source" rev-list --parents -n1 "$WORKFLOW_SHA")" = "$WORKFLOW_SHA $REVIEWED_SHA"
-              test "$(git -C "$d/source" rev-parse "HEAD^{tree}")" = 1572e2c982b739cd3e385250d1bbd60923ad670c
-              test "$(git hash-object --no-filters "$d/limited-worker.py")" = 8067a2addd815b9328a6f683fd4a9cc4fc1f4500
+              test "$(git -C "$d/source" rev-parse "HEAD^{tree}")" = 1d3a03bed5a37b8a852fe8aa4035f5587b832e5d
+              test "$(git hash-object --no-filters "$d/limited-worker.py")" = ffb24cc822c757bb3f2779c03e636f153df976f9
               test "$(git hash-object --no-filters "$d/arq-check.py")" = 706ecb114ed1994c33ec552dd1514d9d6b787eaa
             else
               git -C "$d/source" fetch -q --no-tags --depth=1 https://github.com/drsapaev/final.git \
@@ -4019,3 +4658,66 @@ jobs:
           rm -rf -- "$d" || result=FAIL
           printf 'Isolated Mini App teardown: %s.\n' "$result" >> "$GITHUB_STEP_SUMMARY"
           test "$result" = PASS
+
+      - name: Recheck PR 4408 head, approval and main after booking acceptance
+        if: inputs.native-booking && success()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test -n "${CURRENT_MAIN_SHA:-}"
+          d="$RUNNER_TEMP/pr-4408-final-check"
+          mkdir -p "$d"
+          git init -q "$d/source"
+          git -C "$d/source" remote add origin https://github.com/drsapaev/final.git
+          git -C "$d/source" fetch -q --no-tags --depth=64 origin \
+            refs/heads/main:refs/remotes/origin/main \
+            refs/heads/codex/telegram-miniapp-booking-request-20261213:refs/remotes/origin/pr-4408-branch \
+            refs/pull/4408/head:refs/remotes/origin/pr-4408
+          test "$(git -C "$d/source" rev-parse refs/remotes/origin/main)" = "$CURRENT_MAIN_SHA"
+          test "$(git -C "$d/source" rev-parse refs/remotes/origin/pr-4408-branch)" = "$REVIEWED_SHA"
+          test "$(git -C "$d/source" rev-parse refs/remotes/origin/pr-4408)" = "$REVIEWED_SHA"
+          gh api --hostname github.com repos/drsapaev/final/pulls/4408 > "$d/pr.json"
+          gh api --hostname github.com --paginate --slurp repos/drsapaev/final/pulls/4408/reviews > "$d/reviews.json"
+          python3 - "$REVIEWED_SHA" "$CURRENT_MAIN_SHA" "$d/pr.json" "$d/reviews.json" <<'PY'
+          import json
+          import re
+          import sys
+
+          reviewed_sha, main_sha, pr_path, reviews_path = sys.argv[1:]
+          if not re.fullmatch(r"[a-f0-9]{40}", reviewed_sha):
+              raise SystemExit("PR #4408 acceptance SHA is invalid.")
+          with open(pr_path, encoding="utf-8") as source:
+              pr = json.load(source)
+          head, base = pr["head"], pr["base"]
+          valid_pr = (
+              pr["number"] == 4408 and pr["state"] == "open" and pr["draft"] is False
+              and pr["mergeable"] is True and pr["merged"] is False
+              and head["repo"]["full_name"] == base["repo"]["full_name"] == "drsapaev/final"
+              and head["ref"] == "codex/telegram-miniapp-booking-request-20261213"
+              and base["ref"] == "main" and base["sha"] == main_sha
+              and head["sha"] == reviewed_sha
+          )
+          if not valid_pr:
+              raise SystemExit("PR #4408 or main changed during booking acceptance.")
+          with open(reviews_path, encoding="utf-8") as source:
+              pages = json.load(source)
+          reviews = [review for page in pages for review in (page if isinstance(page, list) else [page])]
+          app_reviews = [
+              review for review in reviews
+              if review.get("commit_id") == reviewed_sha
+              and review.get("user", {}).get("login") == "drsapaev-final-codex-pr[bot]"
+              and review.get("submitted_at")
+          ]
+          latest = max(
+              app_reviews,
+              key=lambda review: (review.get("submitted_at", ""), review.get("id", 0)),
+              default=None,
+          )
+          if not latest or latest.get("state") != "APPROVED":
+              raise SystemExit("PR #4408 no longer has current App approval on the exact head.")
+          print(f"PR #4408, App approval, and main unchanged after acceptance: {reviewed_sha}")
+          PY
+          printf 'PR #4408 exact head and App approval remained valid; main stayed at `%s` through booking acceptance.\n' \
+            "$CURRENT_MAIN_SHA" >> "$GITHUB_STEP_SUMMARY"
