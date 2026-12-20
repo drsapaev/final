@@ -39956,7 +39956,7 @@ export type components = {
              * Code
              * @enum {string}
              */
-            code: "booking_attempt_recovery_pending" | "booking_attempt_recovery_conflict" | "booking_attempt_recovery_not_found";
+            code: "booking_attempt_recovery_pending" | "booking_attempt_recovery_conflict" | "booking_attempt_recovery_not_found" | "public_booking_unavailable";
         };
         /** PublicBookingAttemptRecoveryErrorOut */
         PublicBookingAttemptRecoveryErrorOut: {
@@ -48889,6 +48889,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicBookingAttemptRecoveryErrorOut"];
                 };
             };
         };
