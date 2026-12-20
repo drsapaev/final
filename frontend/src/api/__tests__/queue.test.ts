@@ -12,6 +12,7 @@ import { api } from '../client';
 import {
   applyRegistrarEditDelta,
   completeQueueJoinSession,
+  createMorningPoster,
   fetchPublicQueueProfiles,
   fetchQrTokenInfo,
   fetchQueuesToday,
@@ -30,6 +31,28 @@ const apiMock = api as unknown as {
 describe('queue API', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it('requests the selected future day and rejects a stale or misrouted sheet', async () => {
+    const request = { target_date: '2031-01-05', scope: 'doctor' as const, specialist_id: 11 };
+    const data = { ...request, qr_code_base64: 'data:image/png;base64,YQ==' };
+    apiMock.post.mockResolvedValueOnce({ data });
+    await expect(createMorningPoster(request)).resolves.toEqual(data);
+    expect(apiMock.post).toHaveBeenCalledWith('/queue/admin/morning-qr', request);
+    for (const change of [
+      { target_date: '2031-01-04' }, { specialist_id: 12 }, { scope: 'clinic' },
+      { qr_code_base64: 'invalid' },
+    ]) {
+      apiMock.post.mockResolvedValueOnce({ data: { ...data, ...change } });
+      await expect(createMorningPoster(request)).rejects.toThrow('Invalid poster response');
+    }
+  });
+
+  it('exchanges only printed morning addresses at the dedicated session endpoint', async () => {
+    const token = 'morning1.SYNTHETIC';
+    apiMock.post.mockResolvedValueOnce({ data: {} });
+    await startQueueJoinSession(token);
+    expect(apiMock.post).toHaveBeenCalledWith('/queue/morning-qr/start', { token });
   });
 
   it('loads public queue profiles', async () => {

@@ -1,4 +1,5 @@
 import { api } from './client';
+import type { components } from '../types/api';
 import type {
   QueueSpecialist,
   QueueData,
@@ -35,13 +36,29 @@ export async function fetchPublicQueueProfiles(): Promise<QueueProfilesResponse>
   return (response.data as QueueProfilesResponse) ?? { profiles: [] };
 }
 
+export type MorningPoster = components['schemas']['MorningPosterResponse'];
+
+export async function createMorningPoster(
+  request: components['schemas']['MorningPosterRequest']
+): Promise<MorningPoster> {
+  const { data } = await api.post<MorningPoster>('/queue/admin/morning-qr', request);
+  if (data.target_date !== request.target_date || data.scope !== request.scope ||
+      (data.specialist_id ?? null) !== (request.specialist_id ?? null) ||
+      !data.qr_code_base64?.startsWith('data:image/png;base64,')) {
+    throw new Error('Invalid poster response');
+  }
+  return data;
+}
+
 export async function fetchQrTokenInfo(token: string): Promise<QrTokenInfo> {
   const response = await api.get(`/queue/qr-tokens/${token}/info`);
   return response.data as QrTokenInfo;
 }
 
 export async function startQueueJoinSession(token: string): Promise<QueueJoinSessionData> {
-  const response = await api.post('/queue/join/start', { token });
+  const response = token.startsWith('morning1.')
+    ? await api.post('/queue/morning-qr/start', { token })
+    : await api.post('/queue/join/start', { token });
   return response.data as QueueJoinSessionData;
 }
 

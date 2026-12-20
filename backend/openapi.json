@@ -12360,6 +12360,94 @@
         }
       }
     },
+    "/api/v1/queue/admin/morning-qr": {
+      "post": {
+        "tags": [
+          "qr-queue"
+        ],
+        "summary": "Print Morning Qr",
+        "description": "Print for today or a later clinic date, without opening or creating a queue.",
+        "operationId": "print_morning_qr_api_v1_queue_admin_morning_qr_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MorningPosterRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MorningPosterResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/queue/morning-qr/start": {
+      "post": {
+        "tags": [
+          "qr-queue"
+        ],
+        "summary": "Start Morning Qr",
+        "operationId": "start_morning_qr_api_v1_queue_morning_qr_start_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JoinSessionStartRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JoinSessionStartResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/queue/online-entry/{entry_id}/update": {
       "put": {
         "tags": [
@@ -110821,6 +110909,96 @@
           "date"
         ],
         "title": "MorningAssignmentResponse"
+      },
+      "MorningPosterRequest": {
+        "properties": {
+          "target_date": {
+            "type": "string",
+            "format": "date",
+            "title": "Target Date"
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "clinic",
+              "doctor"
+            ],
+            "title": "Scope"
+          },
+          "specialist_id": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2147483647.0,
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Specialist Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "target_date",
+          "scope"
+        ],
+        "title": "MorningPosterRequest"
+      },
+      "MorningPosterResponse": {
+        "properties": {
+          "target_date": {
+            "type": "string",
+            "format": "date",
+            "title": "Target Date"
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "clinic",
+              "doctor"
+            ],
+            "title": "Scope"
+          },
+          "specialist_id": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2147483647.0,
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Specialist Id"
+          },
+          "opens_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Opens At"
+          },
+          "qr_url": {
+            "type": "string",
+            "title": "Qr Url"
+          },
+          "qr_code_base64": {
+            "type": "string",
+            "title": "Qr Code Base64"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "target_date",
+          "scope",
+          "opens_at",
+          "qr_url",
+          "qr_code_base64"
+        ],
+        "title": "MorningPosterResponse"
       },
       "NonDoctorUserCreateRequest": {
         "properties": {
