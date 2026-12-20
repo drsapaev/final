@@ -56,8 +56,9 @@ export async function fetchQrTokenInfo(token: string): Promise<QrTokenInfo> {
 }
 
 export async function startQueueJoinSession(token: string): Promise<QueueJoinSessionData> {
-  const endpoint = token.startsWith('morning1.') ? '/queue/morning-qr/start' : '/queue/join/start';
-  const response = await api.post(endpoint, { token });
+  const response = token.startsWith('morning1.')
+    ? await api.post('/queue/morning-qr/start', { token })
+    : await api.post('/queue/join/start', { token });
   return response.data as QueueJoinSessionData;
 }
 
