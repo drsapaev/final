@@ -398,6 +398,13 @@ async def test_patient_submission_is_idempotent_and_never_creates_appointment(
         "Idempotency-Key": idempotency_key,
     }
     body = _create_body(case)
+    forged_source = client.post(
+        PATIENT_REQUESTS,
+        headers={**case["patient_headers"], "Idempotency-Key": uuid4().hex},
+        json={**body, "source_channel": "telegram_mini_app"},
+    )
+    assert forged_source.status_code == 422
+    assert db_session.query(PublicBookingRequest).count() == 0
 
     first = client.post(PATIENT_REQUESTS, headers=headers, json=body)
     replay = client.post(PATIENT_REQUESTS, headers=headers, json=body)
@@ -408,7 +415,12 @@ async def test_patient_submission_is_idempotent_and_never_creates_appointment(
     assert first.headers["cache-control"] == "no-store"
     assert first.json()["status"] == "pending"
     assert "patient_id" not in first.json()
+    assert "source_channel" not in first.json()
+    assert "source_channel" not in replay.json()
     assert db_session.query(PublicBookingRequest).count() == 1
+    assert (
+        db_session.query(PublicBookingRequest).one().source_channel == "patient_portal"
+    )
     assert db_session.query(PublicBookingRequestEvent).count() == 1
     outbox_item = (
         db_session.query(PublicBookingRequestNotificationOutbox)
@@ -475,6 +487,7 @@ async def test_patient_submission_is_idempotent_and_never_creates_appointment(
         expected_settings_version=1,
         idempotency_key=idempotency_key,
         operation_scope=f"POST:{PATIENT_REQUESTS}",
+        source_channel="patient_portal",
     )
     assert str(replayed.id) == first.json()["id"]
     with pytest.raises(PublicBookingRequestError) as exc_info:
@@ -488,6 +501,7 @@ async def test_patient_submission_is_idempotent_and_never_creates_appointment(
             expected_settings_version=1,
             idempotency_key=idempotency_key,
             operation_scope=f"POST:{PATIENT_REQUESTS}",
+            source_channel="patient_portal",
         )
     assert exc_info.value.code == "booking_request_idempotency_conflict"
 
@@ -543,6 +557,14 @@ def test_telegram_mini_app_booking_request_is_patient_scoped_and_registrar_revie
     idempotency_key = uuid4().hex
     body = _create_body(case)
 
+    forged_source = client.post(
+        MINI_APP_REQUESTS,
+        headers={**headers, "Idempotency-Key": uuid4().hex},
+        json={**body, "source_channel": "patient_portal"},
+    )
+    assert forged_source.status_code == 422
+    assert db_session.query(PublicBookingRequest).count() == 0
+
     created = client.post(
         MINI_APP_REQUESTS,
         headers={**headers, "Idempotency-Key": idempotency_key},
@@ -558,10 +580,13 @@ def test_telegram_mini_app_booking_request_is_patient_scoped_and_registrar_revie
     assert created.headers["cache-control"] == "no-store"
     assert created.json()["status"] == "pending"
     assert replay.json() == created.json()
-    assert not {"id", "patient_id", "appointment_id"}.intersection(created.json())
+    assert not {"id", "patient_id", "appointment_id", "source_channel"}.intersection(
+        created.json()
+    )
     assert db_session.query(PublicBookingRequest).count() == 1
     assert db_session.query(PublicBookingRequestEvent).count() == 1
     request_row = db_session.query(PublicBookingRequest).one()
+    assert request_row.source_channel == "telegram_mini_app"
     event = db_session.query(PublicBookingRequestEvent).one()
     assert event.actor_user_id is None
     assert db_session.query(PublicBookingRequestNotificationOutbox).count() == 1
@@ -575,6 +600,7 @@ def test_telegram_mini_app_booking_request_is_patient_scoped_and_registrar_revie
     assert item["service_name_ru"] == case["service"].name
     assert item["doctor_display_name"] == "Синтетический врач"
     assert not {"id", "patient_id", "appointment_id"}.intersection(item)
+    assert "source_channel" not in item
 
     registrar_token = mint_access_token(registrar_user)
     staff_list = client.get(
@@ -582,14 +608,18 @@ def test_telegram_mini_app_booking_request_is_patient_scoped_and_registrar_revie
         headers={"Authorization": f"Bearer {registrar_token}"},
     )
     assert staff_list.status_code == 200, staff_list.text
-    assert any(
-        entry["service_slug"] == case["service"].slug
+    staff_item = next(
+        entry
         for entry in staff_list.json()["items"]
+        if entry["id"] == str(request_row.id)
     )
+    assert staff_item["service_slug"] == case["service"].slug
+    assert staff_item["source_channel"] == "telegram_mini_app"
 
     confirmed = _confirm_request(client, str(request_row.id), registrar_token)
     assert confirmed.status_code == 200, confirmed.text
     assert confirmed.json()["status"] == "confirmed"
+    assert confirmed.json()["source_channel"] == "telegram_mini_app"
     assert db_session.query(Appointment).count() == initial_appointments + 1
 
     refreshed_list = client.post(f"{MINI_APP_REQUESTS}/list", headers=headers, json={})
@@ -649,6 +679,41 @@ def test_telegram_booking_request_requires_active_patient_bearer_and_disables_le
     assert legacy.json()["detail"]["reason"] == "registrar_review_required"
     assert db_session.query(PublicBookingRequest).count() == 0
     assert db_session.query(Appointment).count() == initial_appointments
+
+
+@pytest.mark.integration
+def test_staff_list_keeps_legacy_request_source_unknown(
+    client: TestClient,
+    db_session: Session,
+    public_booking_case,
+    registrar_user,
+):
+    case = public_booking_case
+    legacy_request = PublicBookingRequest(
+        patient_id=case["patient"].id,
+        service_id=case["service"].id,
+        doctor_id=case["doctor"].id,
+        appointment_date=case["date"],
+        appointment_time=time(11),
+        status="pending",
+        settings_version=1,
+        version=1,
+    )
+    db_session.add(legacy_request)
+    db_session.commit()
+
+    response = client.get(
+        STAFF_REQUESTS,
+        headers={"Authorization": f"Bearer {mint_access_token(registrar_user)}"},
+    )
+
+    assert response.status_code == 200, response.text
+    item = next(
+        entry
+        for entry in response.json()["items"]
+        if entry["id"] == str(legacy_request.id)
+    )
+    assert item["source_channel"] is None
 
 
 @pytest.mark.integration
@@ -1443,6 +1508,9 @@ async def test_staff_can_ask_for_new_time_and_patient_resubmits_same_request(
     )
     assert staff_list.status_code == 200, staff_list.text
     assert len(staff_list.json()["items"]) == 2
+    assert {row["source_channel"] for row in staff_list.json()["items"]} == {
+        "patient_portal"
+    }
     request_id = created.json()["id"]
     audited = (
         db_session.query(PatientAccessAuditLog)
@@ -1460,6 +1528,7 @@ async def test_staff_can_ask_for_new_time_and_patient_resubmits_same_request(
     needs_new_time = _request_new_time(client, request_id, registrar_token)
     assert needs_new_time.status_code == 200, needs_new_time.text
     assert needs_new_time.json()["status"] == "needs_new_time"
+    assert needs_new_time.json()["source_channel"] == "patient_portal"
     assert len(needs_new_time.json()["history"]) == 2
     duplicate_while_waiting = client.post(
         PATIENT_REQUESTS,
@@ -1519,6 +1588,11 @@ async def test_staff_can_ask_for_new_time_and_patient_resubmits_same_request(
     assert resubmitted.status_code == 200, resubmitted.text
     assert resubmitted.json()["status"] == "pending"
     assert resubmitted.json()["appointment_time"] == "09:20:00"
+    assert "source_channel" not in resubmitted.json()
+    assert (
+        db_session.get(PublicBookingRequest, UUID(request_id)).source_channel
+        == "patient_portal"
+    )
     assert [item["event_type"] for item in resubmitted.json()["history"]] == [
         "submitted",
         "staff_requested_new_time",
@@ -1900,9 +1974,17 @@ def test_public_booking_request_openapi_routes_and_idempotency_contract(
     assert response.status_code == 200
     schema = response.json()
     patient_output = schema["components"]["schemas"]["PublicBookingRequestOut"]
+    staff_output = schema["components"]["schemas"]["PublicBookingRequestPatientOut"]
+    create_input = schema["components"]["schemas"]["PublicBookingRequestCreate"]
+    mini_app_output = schema["components"]["schemas"]["PublicBookingRequestMiniAppOut"]
     display_fields = {"service_name_ru", "service_name_uz", "doctor_display_name"}
     assert display_fields <= patient_output["properties"].keys()
     assert not display_fields.intersection(patient_output.get("required", []))
+    assert "source_channel" in staff_output["properties"]
+    assert "source_channel" not in staff_output.get("required", [])
+    assert "source_channel" not in create_input["properties"]
+    assert "source_channel" not in patient_output["properties"]
+    assert "source_channel" not in mini_app_output["properties"]
     create = schema["paths"][PATIENT_REQUESTS]["post"]
     confirmed_create = schema["paths"][PATIENT_CONFIRMED_APPOINTMENTS]["post"]
     resubmit = schema["paths"][f"{PATIENT_REQUESTS}/{{request_id}}/resubmit"]["post"]
