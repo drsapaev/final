@@ -16,10 +16,13 @@ project="clinic-staging-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
 filter="label=com.docker.compose.project=$project"
 env_file="$(mktemp "${RUNNER_TEMP:?}/clinic-composition.XXXXXX")"
 overlay="$(mktemp "${RUNNER_TEMP:?}/clinic-compose-overlay.XXXXXX")"
-svc_key="$(openssl rand -hex 32)"
+web_password="$(openssl rand -hex 32)"
 docker_cmd=(env -i "PATH=$PATH" "HOME=$HOME" "DOCKER_HOST=$DOCKER_HOST" docker)
 compose=("${docker_cmd[@]}" compose --project-directory "$PWD/ops" --project-name "$project" --env-file "$env_file" -f ops/compose.staging.yml -f "$overlay")
 
+web=("${compose[@]}" -f ops/compose.staging.booking.yml)
+
+booking=NOT_RUN
 baseline=FAIL
 cleanup() {
     local rc=$? teardown=FAIL containers networks volumes images
@@ -37,6 +40,7 @@ cleanup() {
         printf '### Cloud staging baseline · `%s`\n\n' "$GITHUB_SHA"
         printf '| Check | Result |\n|---|---|\n'
         printf '| Isolated Compose, revision, migrations, synthetic data | %s |\n' "$baseline"
+        printf '| Restricted API, two booking modes, Redis replay after replacement | %s |\n' "$booking"
         printf '| Teardown | %s |\n' "$teardown"
 
         printf '| Full staging smoke and other external delivery | NOT_RUN |\n'
@@ -51,12 +55,13 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 cat > "$env_file" <<ENV
-POSTGRES_USER=clinic
+POSTGRES_USER=clinic_web_seed
 POSTGRES_PASSWORD=$(openssl rand -hex 16)
-POSTGRES_DB=clinic_staging
-SECRET_KEY=$svc_key
+POSTGRES_DB=clinic_web_staging
+STAGING_WEB_PASSWORD=$web_password
+SECRET_KEY=$(openssl rand -hex 32)
 ADMIN_USERNAME=staging-ci
-ADMIN_PASSWORD=${svc_key}Aa1!
+ADMIN_PASSWORD=$(openssl rand -hex 32)Aa1!
 ADMIN_EMAIL=staging-ci@example.invalid
 ADMIN_FULL_NAME=Synthetic CI
 APP_VERSION=$GITHUB_SHA
@@ -79,9 +84,17 @@ services:
 YAML
 
 "${compose[@]}" config --quiet
-"${compose[@]}" up --build --wait --wait-timeout 240 postgres redis backend frontend
-"${compose[@]}" exec -T backend python -m app.synthetic_seed --count-patients 8 --count-visits 0 --confirm-synthetic-seed
-"${compose[@]}" exec -T backend python - <<'PY'
+"${web[@]}" config --quiet
+"${compose[@]}" build backend frontend
+"${compose[@]}" up -d --wait --wait-timeout 240 postgres redis
+
+# An owner login is only used by one-shot jobs without published ports.
+prepare() {
+    "${compose[@]}" run --rm -T --no-deps backend "$@"
+}
+prepare /bin/bash /entrypoint.sh --prepare-only
+prepare python -m app.synthetic_seed --count-patients 8 --count-visits 0 --confirm-synthetic-seed
+prepare python - <<'PY'
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 from sqlalchemy import text
@@ -98,6 +111,36 @@ assert len(expected) == 1 and expected == actual, (expected, actual)
 assert (total, synthetic) == (8, 8), (total, synthetic)
 PY
 
+booking=FAIL
+bootstrap() {
+    # The canonical lock provisioner verifies the actual migration sources.
+    "${compose[@]}" run --rm -T --no-deps \
+        -v "$PWD/scripts:/review/scripts:ro" \
+        -v "$PWD/backend/alembic/versions:/review/backend/alembic/versions:ro" \
+        backend python /review/scripts/provision_staging_web_booking.py "$GITHUB_SHA" "$1"
+}
+probe() {
+    "${web[@]}" exec -T backend python - "$GITHUB_SHA" "$1" "$2" < scripts/check_staging_web_booking.py
+}
+printf '%s\n' "$web_password" | bootstrap setup
+unset web_password
+"${web[@]}" up -d --no-deps --wait --wait-timeout 180 backend
+for mode in registrar_request confirmed_appointment; do
+    previous="$("${web[@]}" ps -q backend)"
+    first="$(probe "$mode" send)"
+    [[ "$first" =~ ^[a-f0-9]{64}$ ]]
+    "${web[@]}" up -d --force-recreate --no-deps --wait --wait-timeout 180 backend
+    current="$("${web[@]}" ps -q backend)"
+    [[ -n "$previous" && -n "$current" && "$previous" != "$current" ]]
+    replay="$(probe "$mode" replay)"
+    [[ "$replay" == "$first" ]]
+    bootstrap "$mode"
+    echo "Restricted booking, container replacement and replay passed ($mode)"
+done
+booking=PASS
+
+# Resolve the final API container address at Nginx startup.
+"${web[@]}" up -d --no-deps --wait --wait-timeout 240 frontend
 python3 - "$GITHUB_SHA" <<'PY'
 import json
 import sys
