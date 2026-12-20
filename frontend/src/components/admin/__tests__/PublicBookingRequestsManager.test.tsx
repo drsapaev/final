@@ -61,6 +61,7 @@ const pendingRequest: StaffPublicBookingRequest = {
   appointmentDate: '2026-11-04',
   appointmentTime: '10:20:00',
   status: 'pending',
+  sourceChannel: 'patient_portal',
   version: 7,
   createdAt: '2026-10-28T08:15:00+05:00',
 };
@@ -90,6 +91,20 @@ describe('PublicBookingRequestsManager', () => {
     expect(screen.getByRole('button', { name: 'admin2.pbr_confirm' })).toBeEnabled();
     expect(screen.getByRole('button', { name: 'admin2.pbr_request_new_time' })).toBeEnabled();
     expect(screen.getByRole('button', { name: 'admin2.pbr_reject' })).toBeEnabled();
+  });
+
+  it('distinguishes Telegram, the patient portal, and legacy requests without a source', async () => {
+    mocks.list.mockResolvedValueOnce([
+      pendingRequest,
+      { ...pendingRequest, id: 'telegram-request', sourceChannel: 'telegram_mini_app' },
+      { ...pendingRequest, id: 'legacy-request', sourceChannel: null },
+    ]);
+    render(<PublicBookingRequestsManager />);
+
+    expect(await screen.findAllByText('SYNTHETIC Patient')).toHaveLength(3);
+    expect(screen.getByText('admin2.pbr_source_patient_portal')).toBeInTheDocument();
+    expect(screen.getByText('admin2.pbr_source_telegram_mini_app')).toBeInTheDocument();
+    expect(screen.getByText('admin2.pbr_source_unknown')).toBeInTheDocument();
   });
 
   it('shows newly arrived requests after a manual refresh', async () => {

@@ -1490,6 +1490,7 @@ async def create_patient_public_booking_request(
             expected_settings_version=body.expected_settings_version,
             idempotency_key=idempotency_key,
             operation_scope=_patient_request_idempotency_scope(request),
+            source_channel="patient_portal",
         ),
     )
     return result

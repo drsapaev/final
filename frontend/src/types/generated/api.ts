@@ -40423,6 +40423,8 @@ export type components = {
              */
             timezone: "Asia/Tashkent";
             status: components["schemas"]["PublicBookingRequestStatus"];
+            /** Source Channel */
+            source_channel?: ("patient_portal" | "telegram_mini_app") | null;
             /** Settings Version */
             settings_version: number;
             /** Version */
