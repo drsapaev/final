@@ -81,6 +81,7 @@ type Copy = {
   profileRequired: string;
   requestUnknown: string;
   recoverySessionChanged: string;
+  recoveryExpired: string;
   recoveryCheckFailed: string;
   checkRecovery: string;
   requestFailed: string;
@@ -140,6 +141,7 @@ const COPY: Record<PublicBookingLocale, Copy> = {
     profileRequired: 'Для онлайн-заявки нужна собственная карточка пациента в клинике. Обратитесь к регистратору, чтобы проверить или активировать её.',
     requestUnknown: 'Не удалось подтвердить результат отправки. Чтобы избежать дубликата, повтор можно выполнить только для той же заявки.',
     recoverySessionChanged: 'Сессия изменилась. Чтобы проверить результат, войдите в тот же личный кабинет.',
+    recoveryExpired: 'Срок повтора истёк. Перед новой записью проверьте результат в личном кабинете или свяжитесь с клиникой.',
     recoveryCheckFailed: 'Не удалось проверить незавершённую отправку. Не создавайте новую; повторите проверку или свяжитесь с клиникой.',
     checkRecovery: 'Проверить прежнюю отправку',
     requestFailed: 'Не удалось безопасно проверить заявку. Не отправляйте её повторно; свяжитесь с регистратором.',
@@ -197,6 +199,7 @@ const COPY: Record<PublicBookingLocale, Copy> = {
     profileRequired: 'Onlayn so‘rov uchun klinikada o‘zingizning bemor kartangiz bo‘lishi kerak. Uni tekshirish yoki faollashtirish uchun registratorga murojaat qiling.',
     requestUnknown: 'Yuborish natijasini tasdiqlab bo‘lmadi. Takroriy so‘rovni oldini olish uchun faqat ayni so‘rovni qayta tekshirish mumkin.',
     recoverySessionChanged: 'Seans o‘zgardi. Natijani tekshirish uchun avvalgi shaxsiy kabinetingizga kiring.',
+    recoveryExpired: 'Qayta yuborish muddati tugadi. Qayta yozilishdan oldin natijani shaxsiy kabinetingizda tekshiring yoki klinikaga murojaat qiling.',
     recoveryCheckFailed: 'Tugallanmagan yuborishni tekshirib bo‘lmadi. Yangisini yaratmang; tekshiruvni takrorlang yoki klinika bilan bog‘laning.',
     checkRecovery: 'Avvalgi yuborishni tekshirish',
     requestFailed: 'So‘rovni xavfsiz tekshirib bo‘lmadi. Uni qayta yubormang; registrator bilan bog‘laning.',
@@ -274,8 +277,14 @@ type PatientBookingAttempt =
 type PatientBookingDelivery = PatientBookingAttempt & { sessionGeneration: number };
 type PatientBookingRecovery =
   | { attempt: PatientBookingDelivery; record: PublicBookingAttemptRecovery; rateLimited: boolean }
+  | 'expired'
   | 'session-changed'
   | 'check-failed';
+
+function remainingRetryMs(record: PublicBookingAttemptRecovery): number {
+  const deadline = Date.parse(record.expires_at);
+  return Number.isFinite(deadline) ? Math.max(0, deadline - Date.now()) : 0;
+}
 
 function recoveryOperationForAttempt(
   attempt: PatientBookingAttempt,
@@ -598,6 +607,27 @@ export default function PatientBookingPage() {
     return () => { recoveryRequestGeneration.current += 1; };
   }, [loadCurrentRecovery, patient, patientSessionGeneration, resumeLoaded]);
 
+  useEffect(() => {
+    if (!recovery || typeof recovery !== 'object' || submitting) return;
+    const expire = () => setRecovery(current => current === recovery ? 'expired' : current);
+    const remaining = remainingRetryMs(recovery.record);
+    if (!remaining) {
+      expire();
+      return;
+    }
+    const checkOnResume = () => {
+      if (!remainingRetryMs(recovery.record)) expire();
+    };
+    const timer = window.setTimeout(expire, remaining);
+    document.addEventListener('visibilitychange', checkOnResume);
+    window.addEventListener('pageshow', checkOnResume);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', checkOnResume);
+      window.removeEventListener('pageshow', checkOnResume);
+    };
+  }, [recovery, submitting]);
+
   const formLocked = completed || recovery !== null || recoveryLoading || submitting;
   const slots = availability?.slots.map(displayTime).filter((slot): slot is string => Boolean(slot)) ?? [];
 
@@ -645,6 +675,11 @@ export default function PatientBookingPage() {
       return;
     }
 
+    // A background tab may receive a click before its expiry timer runs.
+    if (attempt.recoveryRecord && !remainingRetryMs(attempt.recoveryRecord)) {
+      setRecovery('expired');
+      return;
+    }
     setSubmitting(true);
     setError('');
     let record = attempt.recoveryRecord ?? null;
@@ -987,12 +1022,13 @@ export default function PatientBookingPage() {
         {recovery ? (
           <>
             <p id="booking-recovery-message" role="alert" className="public-site__empty">
-              {recovery === 'session-changed' ? copy.recoverySessionChanged
-                : recovery === 'check-failed' ? copy.recoveryCheckFailed
-                  : recovery.attempt.kind === 'confirmed' ? copy.appointmentUnknown : copy.requestUnknown}
+              {recovery === 'expired' ? copy.recoveryExpired
+                : recovery === 'session-changed' ? copy.recoverySessionChanged
+                  : recovery === 'check-failed' ? copy.recoveryCheckFailed
+                    : recovery.attempt.kind === 'confirmed' ? copy.appointmentUnknown : copy.requestUnknown}
               {typeof recovery === 'object' && recovery.rateLimited ? ` ${copy.rateLimited}` : null}
             </p>
-            {recovery !== 'session-changed' ? (
+            {recovery === 'check-failed' || typeof recovery === 'object' ? (
               <button type="button" className="public-site__button"
                 aria-describedby="booking-recovery-message" disabled={submitting || recoveryLoading}
                 onClick={() => {
