@@ -5,8 +5,8 @@
     gap: 14px 20px;
     margin-top: 16px;
     padding-top: 16px;
-    border-top: 1px solid var(--mac-border);
-    color: var(--mac-text-primary);
+    border-top: 1px solid var(--mac-border, ButtonBorder);
+    color: var(--mac-text-primary, inherit);
 }
 
 .mqm-morning-intro {
@@ -29,7 +29,7 @@
 
 .mqm-morning-intro p,
 .mqm-morning-preview p {
-    color: var(--mac-text-secondary);
+    color: var(--mac-text-secondary, inherit);
     font-size: 14px;
     line-height: 1.45;
     margin: 4px 0 0;
@@ -66,7 +66,7 @@
 
 p.mqm-morning-error {
     width: 100%;
-    color: var(--mac-error, #bd3028);
+    color: var(--mac-danger-strong, var(--mac-error, firebrick));
     margin: 0;
 }
 
