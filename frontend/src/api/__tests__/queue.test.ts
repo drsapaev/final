@@ -16,6 +16,8 @@ import {
   fetchPublicQueueProfiles,
   fetchQrTokenInfo,
   fetchQueuesToday,
+  fetchQueueEntryTransferTargets,
+  transferQueueEntry,
   startQueueJoinSession,
 } from '../queue';
 import { mapQueuePayloadDto } from '../mappers/queue';
@@ -31,6 +33,27 @@ const apiMock = api as unknown as {
 describe('queue API', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it('sends only the selected ticket, original queue, number, reason and allowed target', async () => {
+    const source = {
+      entry_id: 8, number: 12, queue_id: 3, doctor_id: 1, doctor_name: 'SYNTHETIC-A',
+      queue_tag: 'cardio', targets: [{ queue_id: 5, doctor_id: 2, doctor_name: 'SYNTHETIC-B' }],
+    };
+    apiMock.get.mockResolvedValueOnce({ data: source });
+    expect(await fetchQueueEntryTransferTargets(8)).toEqual(source);
+    expect(apiMock.get).toHaveBeenCalledWith('/registrar/queue/entries/8/transfer-targets');
+    await expect(transferQueueEntry(8, 6, source, 'doctor_replacement')).rejects.toThrow();
+    await expect(transferQueueEntry(7, 5, source, 'patient_request')).rejects.toThrow();
+    expect(apiMock.post).not.toHaveBeenCalled();
+    const data = { entry_id: 8, source_queue_id: 3, target_queue_id: 5, source_number: 12, target_number: 4 };
+    apiMock.post.mockResolvedValueOnce({ data });
+    expect(await transferQueueEntry(8, 5, source, 'patient_request')).toEqual(data);
+    expect(apiMock.post).toHaveBeenCalledWith('/registrar/queue/entries/8/transfer', {
+      target_queue_id: 5, source_queue_id: 3, source_number: 12, reason_code: 'patient_request',
+    });
+    apiMock.post.mockResolvedValueOnce({ data: { ...data, entry_id: 9 } });
+    await expect(transferQueueEntry(8, 5, source, 'patient_request')).rejects.toThrow();
   });
 
   it('requests the selected future day and rejects a stale or misrouted sheet', async () => {

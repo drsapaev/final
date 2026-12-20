@@ -539,6 +539,9 @@ export const buildPostWizardPaymentRow = (wizardResult: Record<string, unknown> 
 // ───────────────────────────────────────────────────────────
 
 export const canAddServiceTodayForRow = (row: Record<string, unknown>): boolean => {
+  // A summary can contain several source records, so none of them is a safe
+  // implicit patient context for this one-record action.
+  if (isMultiRecordAggregateRow(row)) return false;
   if (getAddServiceTodayPatientId(row) !== null) return true;
   // Only one actual QR entry can ask for a card. A missing link is not the same
   // as a malformed link, and a summary row is not a patient identity.
@@ -548,8 +551,7 @@ export const canAddServiceTodayForRow = (row: Record<string, unknown>): boolean 
   return row.patient_id == null
     && normalizeRegistrarContractValue(row.source_kind ?? row.source) === 'online'
     && getRegistrarRecordKind(row) === 'online_queue'
-    && validRecordId
-    && !isMultiRecordAggregateRow(row);
+    && validRecordId;
 };
 
 const hasMultipleRecordRefs = (value: unknown) => Array.isArray(value) && value.filter(Boolean).length > 1;

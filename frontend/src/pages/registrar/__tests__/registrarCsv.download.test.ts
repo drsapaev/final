@@ -7,7 +7,7 @@
  * throws, and always detaches the temporary anchor.
  */
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
-import { downloadCSV } from '../registrarCsv';
+import { downloadCSV, generateCSV } from '../registrarCsv';
 
 let createObjectURL: Mock;
 let revokeObjectURL: Mock;
@@ -52,5 +52,20 @@ describe('registrar downloadCSV Blob URL lifecycle', () => {
     expect(revokeObjectURL).toHaveBeenCalledWith('blob:registrar-csv-1');
     expect(document.body.querySelector('a[download="broken.csv"]')).toBeNull();
     click.mockRestore();
+  });
+});
+
+describe('registrar CSV issued ticket values', () => {
+  it('exports only issued tickets and leaves an unassigned row blank', () => {
+    const csv = generateCSV([
+      { patient_fio: 'SYNTHETIC WITH TICKET', queue_number: 12, queue_numbers: [{ number: 12 }] },
+      { patient_fio: 'SYNTHETIC WITHOUT TICKET', queue_number: null, queue_numbers: [{ number: null }] },
+      { patient_fio: 'SYNTHETIC ZERO SENTINEL', queue_number: 0, queue_numbers: [{ number: 0 }] },
+    ], { includeQueueNumber: true });
+
+    expect(csv.startsWith('№ строки,№ талона')).toBe(true);
+    expect(csv).toContain('"1","12","SYNTHETIC WITH TICKET"');
+    expect(csv).toContain('"2","","SYNTHETIC WITHOUT TICKET"');
+    expect(csv).toContain('"3","","SYNTHETIC ZERO SENTINEL"');
   });
 });
