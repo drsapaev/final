@@ -1275,6 +1275,7 @@ def get_patient_public_booking_attempt_recovery(
             )
         },
         409: {"model": PublicBookingAttemptRecoveryErrorOut},
+        503: {"model": PublicBookingAttemptRecoveryErrorOut},
     },
     operation_id="patient_create_public_booking_attempt_recovery",
     summary="Store one exact public booking attempt for safe retry",
