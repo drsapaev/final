@@ -121276,6 +121276,21 @@
           "status": {
             "$ref": "#/components/schemas/PublicBookingRequestStatus"
           },
+          "source_channel": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "patient_portal",
+                  "telegram_mini_app"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Channel"
+          },
           "settings_version": {
             "type": "integer",
             "title": "Settings Version"
