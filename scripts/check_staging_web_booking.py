@@ -71,16 +71,59 @@ def synthetic_session(engine):
     return token, day.isoformat()
 
 
-def exercise(client, cache, mode, phase, date):
-    operation, path = ROUTES[mode]
+def booking_payload(mode, date):
     direct = mode == "confirmed_appointment"
-    payload = {
+    return {
         "service_slug": "synthetic-web-service",
         "doctor_slug": "synthetic-web-doctor",
         "appointment_date": date,
         "appointment_time": "09:20" if direct else "09:00",
         "expected_settings_version": 2 if direct else 1,
     }
+
+
+def check_public_selection(client, mode, payload):
+    """Check the unauthenticated form before any write can reserve the slot."""
+    pair = {key: payload[key] for key in ("service_slug", "doctor_slug")}
+    version = payload["expected_settings_version"]
+    for locale in ("ru", "uz-Latn"):
+        response = check(
+            client.get(
+                "/api/v1/public-site/booking-options", params={"locale": locale}
+            ),
+            200,
+            f"options {locale}",
+        )
+        assert response.headers["cache-control"] == "no-store"
+        assert response.json() == {
+            "available": True,
+            "mode": mode,
+            "settings_version": version,
+            "booking_horizon_days": 30,
+            "services": [
+                {"slug": pair["service_slug"], "name": f"SYNTHETIC-web-{locale}"}
+            ],
+            "doctors": [{"slug": pair["doctor_slug"], "name": "SYNTHETIC-Doctor"}],
+            "compatible_pairs": [pair],
+        }
+    response = check(
+        client.get(
+            "/api/v1/public-site/availability",
+            params={**pair, "date": payload["appointment_date"]},
+        ),
+        200,
+        "availability",
+    )
+    assert response.headers["cache-control"] == "no-store"
+    availability = response.json()
+    assert availability["date"] == payload["appointment_date"]
+    assert availability["timezone"] == "Asia/Tashkent"
+    assert availability["settings_version"] == version
+    assert f"{payload['appointment_time']}:00" in availability["slots"]
+
+
+def exercise(client, cache, mode, phase, payload):
+    operation, path = ROUTES[mode]
     body = json.dumps(payload, separators=(",", ":"))
     if phase == "send":
         attempt = {
@@ -163,9 +206,12 @@ def main(sha, mode, phase):
     ) as client:
         assert check(client.get("/"), 200, "revision").json()["version"] == sha
         token, date = synthetic_session(engine)
+        payload = booking_payload(mode, date)
+        if phase == "send":
+            check_public_selection(client, mode, payload)
         client.headers["Authorization"] = "Bearer " + token
         with redis.Redis.from_url(cache_url, socket_timeout=5) as cache:
-            return exercise(client, cache, mode, phase, date)
+            return exercise(client, cache, mode, phase, payload)
 
 
 if __name__ == "__main__":

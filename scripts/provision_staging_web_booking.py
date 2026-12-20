@@ -20,7 +20,13 @@ CAPABILITY = "staging_web_booking_cap"
 RECOVERY = "public_booking_attempt_recoveries"
 
 # Fixed identifiers only. No integration worker, staff mutations or Telegram data.
+# The public doctor projection loads both catalogs even for a text-only form.
+CATALOG_READ_FILTERS = {
+    "medical_specialties": "active IS TRUE",
+    "public_site_media": "is_published IS TRUE AND asset_kind = 'doctor_portrait'",
+}
 READ = (
+    *CATALOG_READ_FILTERS,
     "users",
     "token_blacklist",
     "doctors",
@@ -111,8 +117,8 @@ def seed(db: Session) -> None:
         bio_uz="SYNTHETIC-web",
     )
     service = Service(
-        name="SYNTHETIC-web",
-        name_uz="SYNTHETIC-web",
+        name="SYNTHETIC-web-ru",
+        name_uz="SYNTHETIC-web-uz-Latn",
         slug="synthetic-web-service",
         description_ru="SYNTHETIC-web",
         description_uz="SYNTHETIC-web",
@@ -229,9 +235,11 @@ def provision(engine: Engine, password: str) -> None:
         sql("SET LOCAL search_path = pg_catalog")
         for table in (*READ, *READ_COLUMNS):
             columns = f" ({READ_COLUMNS[table]})" if table in READ_COLUMNS else ""
+            predicate = CATALOG_READ_FILTERS.get(table, "true")
             sql(f"GRANT SELECT{columns} ON public.{table} TO {RUNTIME}")
             sql(
-                f"CREATE POLICY web_read ON public.{table} FOR SELECT TO {RUNTIME} USING (true)"
+                f"CREATE POLICY web_read ON public.{table} FOR SELECT TO {RUNTIME} "
+                f"USING ({predicate})"
             )
         for table in APPEND:
             sql(f"GRANT INSERT ON public.{table} TO {RUNTIME}")
