@@ -197,6 +197,26 @@ The **Isolated cloud staging baseline** workflow runs on PRs and pushes to
 main on a disposable Ubuntu runner, with no integration secrets. It validates
 the checked-out SHA through the backend and service worker, migrations,
 isolated synthetic PostgreSQL data, Nginx API routing, and Compose cleanup.
+For web booking, `scripts/cloud_staging_baseline.sh` first runs the staging
+entrypoint with `--prepare-only` in a one-shot job without published ports.
+Only disposable setup jobs use the database owner. After Alembic, linkage
+reconciliation, admin bootstrap and the eight synthetic patients, the job
+provisions a separate API login and the booking lock capability. The
+`ops/compose.staging.booking.yml` overlay is specific to this fixture. Start
+only the services selected by the script. It does not provision a staff or
+integration worker. Never apply these grants to an existing database.
+
+The probe uses a short-lived pre-authenticated synthetic patient session
+over container-local HTTP. For each mode it saves an attempt, submits,
+checks the Redis response and replaces the API container while retaining
+PostgreSQL and Redis. It verifies an identical replay, a 409 for a changed
+body, recovery deletion and replay audit counts. The registrar request stays
+pending without reserving a slot. Direct booking adds exactly one scheduled
+20-minute appointment. The API must have no patient UPDATE privilege.
+The exit trap removes the entire isolated project including its volumes.
+A failure requires investigation and a fresh run. This probe does not check
+OTP, staff processing, notification delivery or a production role rollout.
+
 The existing Gate D workflow is independent. A baseline PASS is not a release
 admission: full smoke and external delivery remain explicitly NOT_RUN.
 
