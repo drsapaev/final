@@ -1513,6 +1513,11 @@ export const buildAppointmentsTableColumns = ({
           <button type="button" key={action} className="action-button" onClick={event => {
             event.stopPropagation();
             const menu = event.currentTarget.closest('details');
+            if (action === 'payment') {
+              // A closed menu hides the payment button. Return focus to its visible disclosure.
+              const opener = menu?.querySelector('summary') ?? event.currentTarget;
+              opener.focus({ preventScroll: true });
+            }
             if (menu) menu.open = false;
             if (action === 'expand') {
               const disclosure = event.currentTarget.closest('tr')?.querySelector<HTMLDetailsElement>('.eat-worklist-disclosure');
@@ -1564,6 +1569,8 @@ export const buildAppointmentsTableColumns = ({
               onClick={(e: React.MouseEvent<HTMLElement>) => {
                 e.preventDefault();
                 e?.stopPropagation();
+                // Mouse down is suppressed to avoid row selection. Give the dialog a focus origin.
+                if (registrarWorklist) e.currentTarget.focus({ preventScroll: true });
                 onActionClick?.('payment', row as unknown as AppointmentRow, e);
               }}
               title={t('misc.eat_payment')}>
