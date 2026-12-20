@@ -137,6 +137,9 @@ jobs:
           # Some of these readers import app via <root>/backend. Never put a
           # second, unmutated app ahead of the sandbox on sys.path.
           cp -r scripts backend/scripts
+          # Lab lineage graph tests resolve the root smoke script from backend/.
+          # Mirror only that offline fixture; do not execute the smoke script.
+          install -D -m 0644 ../scripts/ops/lab_lineage_post_deploy_smoke.py scripts/ops/lab_lineage_post_deploy_smoke.py
           cp openapi.json backend/openapi.json
           ln -s ../mutants/app backend/app
           for helper in ../scripts/provision_*; do
