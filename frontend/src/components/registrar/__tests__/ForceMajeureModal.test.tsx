@@ -79,8 +79,8 @@ function cancelButton() {
 }
 
 async function fillConfirmation() {
-  fireEvent.change(screen.getByLabelText('Force majeure reason'), { target: { value: REASON } });
-  fireEvent.change(screen.getByLabelText('Type confirmation phrase'), { target: { value: 'ПОДТВЕРЖДАЮ' } });
+  fireEvent.change(screen.getByLabelText('misc.fm_reason_label'), { target: { value: REASON } });
+  fireEvent.change(screen.getByLabelText('misc.fm_confirmation_label'), { target: { value: 'ПОДТВЕРЖДАЮ' } });
 }
 
 describe('ForceMajeureModal (#3808 REG-FE-025)', () => {
@@ -229,7 +229,7 @@ describe('ForceMajeureModal (#3808 REG-FE-025)', () => {
     expect(submitButton()).toBeEnabled();
 
     apiGet.mockRejectedValueOnce(new Error('boom') as never);
-    fireEvent.click(screen.getByLabelText('misc.fm_aria_refresh'));
+    fireEvent.click(screen.getByLabelText('misc.fm_preview_refresh'));
     await waitFor(() => expect(screen.getByText('misc.fm_preview_failed')).toBeInTheDocument());
     expect(submitButton()).toBeDisabled();
   });
@@ -328,7 +328,7 @@ describe('ForceMajeureModal (#3808 REG-FE-025)', () => {
 
     // A fresh preview re-authorizes with the NEW snapshot.
     apiGet.mockResolvedValueOnce({ data: [{ id: 101, total_amount: 1 }, { id: 105, total_amount: 2 }] } as never);
-    fireEvent.click(screen.getByLabelText('misc.fm_aria_refresh'));
+    fireEvent.click(screen.getByLabelText('misc.fm_preview_refresh'));
     await waitFor(() => expect(screen.getByText('misc.fm_entries_count:2')).toBeInTheDocument());
     expect(submitButton()).toBeEnabled();
 

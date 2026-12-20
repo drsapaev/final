@@ -316,6 +316,7 @@ const ru = {
   // via useTranslation(). ru values are byte-identical to the labels
   // previously hardcoded in routeRegistry (zero-delta for ru).
   nav: {
+    registrar_worklist: 'Рабочий список',
     section_clinical: 'Clinical',
     section_clinic_queue: 'Клиника и очередь',
     section_communications: 'Коммуникации',
@@ -7576,6 +7577,11 @@ const ru = {
 
   // ─── Misc (file manager, queue mgmt, 2FA, settings, ECG, photos, etc.) ───
   misc: {
+    eat_remaining_amount: 'Остаток: {amount} сум',
+    aw_selected_patient: 'Выбранный пациент',
+    aw_change_patient: 'Изменить пациента',
+    fm_preview_refresh: 'Обновить предпросмотр очереди',
+    fm_confirmation_label: 'Фраза подтверждения',
     sidebar_expand: 'Развернуть боковую панель',
     sidebar_collapse: 'Свернуть боковую панель',
     visit_completion_call_next_option: 'Позвать следующего пациента после завершения',
@@ -7801,7 +7807,7 @@ const ru = {
     eat_paid: 'Платный',
     eat_repeat: 'Повторный',
     eat_free: 'Льготный',
-    eat_allfree: 'All Free',
+    eat_allfree: 'Полностью бесплатно',
     eat_mixed: 'Смешанный',
     eat_cash: 'Наличные',
     eat_card: 'Карта',
@@ -11951,6 +11957,35 @@ const ru = {
   },
 
   registrarPanel: {
+    patient_prefill_error: 'Не удалось загрузить выбранного пациента. Повторите попытку.',
+    patient_prefill_retry: 'Повторить',
+    transferReason: "Причина перевода",
+    doctor_replacement: "Замена врача",
+    patient_request: "По просьбе пациента",
+    registration_error: "Ошибка записи",
+    balanceDetails: "Начислено {{total}} · Оплачено {{paid}} · Остаток {{remaining}} {{currency}}",
+    expandRecords: "Раскрыть",
+    addToday: "Добавить услугу на сегодня",
+    verifyAmount: "Требуется проверка",
+    archiveDay: "Архив",
+    futureDay: "Предзапись",
+    allRows: "Все",
+    due: "К оплате",
+    offline: "Нет связи. Дождитесь обновления списка.",
+    findPatient: "Поиск пациента",
+    classic: "Прежняя таблица",
+    compact: "Компактная таблица",
+    rp_transfer_action: 'Перевести в очередь другого врача',
+    rp_transfer_title: 'Перевод пациента в очередь',
+    rp_transfer_desc: 'Выберите талон и очередь врача той же специальности. Назначение визита обновится, а исходный номер останется в истории.',
+    rp_transfer_entry_label: 'Какой талон перевести?',
+    rp_transfer_choose_entry: 'Выберите талон',
+    rp_transfer_target_label: 'К какому врачу перевести?',
+    rp_transfer_choose_target: 'Выберите врача',
+    rp_transfer_no_targets: 'На сегодня нет доступной очереди врача той же специальности.',
+    rp_transfer_confirm: 'Перевести пациента',
+    rp_transfer_error: 'Не удалось перевести талон. Обновите очередь и попробуйте снова.',
+    rp_transfer_success: 'Пациент переведён к врачу {doctor}. Новый талон №{number}.',
     invitation_task_title: 'Подтверждение визита',
     invitation_task_patient: 'Пациент',
     invitation_task_date: 'Дата и время',
@@ -12148,7 +12183,7 @@ const ru = {
     rp_field_queue: 'Очередь',
     // REG-FE-083 (follow-up audit 2026-11-02): честный плейсхолдер «без номера»
     // для записи очереди без выданного номера талона.
-    rp_queue_no_ticket: 'без номера',
+    rp_queue_no_ticket: 'Без талона',
     rp_field_status: 'Статус',
     rp_field_payment: 'Оплата',
     rp_field_amount: 'Сумма',
