@@ -125,6 +125,7 @@ def test_registrar_uses_the_reviewed_limited_worker_before_any_send():
     assert f'rev-parse "$WORKFLOW_SHA:$worker_path")" = {blob}' in PROTECTED
     assert 'show "$WORKFLOW_SHA:$worker_path" > "$d/limited-worker.py"' in PROTECTED
     assert f'REGISTRAR_SHA = "{SHA}"' in source.decode()
+    assert f'LAB_RELEASE_SHA = "{LAB_RELEASE}"' in source.decode()
     bootstrap = PROTECTED.split(
         "- name: Provision isolated reminder database roles", 1
     )[1].split("- name:", 1)[0]
@@ -158,15 +159,14 @@ def test_registrar_uses_the_reviewed_limited_worker_before_any_send():
     )
 
 
-LAB_RELEASE = "a86c017840dc4a323d079e10ee401a39f05341e8"
-LAB_TREE = "1a48b7526f22207158b62ad9eb2ed07867d0ba87"
-LAB_SUPPORT = "e9ebe0cd8eb4a60ec53ab60f0451401f7bab8dae"
-LAB_AUDIT = "9acc0113dca199bada82097007f2f5b2c4812f52"
+LAB_RELEASE = "d0e4001bf49b79046b7a5c5d7c0ce2ab7a801d02"
+LAB_TREE = "1d3a03bed5a37b8a852fe8aa4035f5587b832e5d"
 REGISTRY_BLOB = "093968f1364b9eb8004d6c5bf6bfa753e6f85045"
 
 
 def test_lab_release_is_owner_only_and_bound_to_the_restricted_worker():
-    mode = "lab-a86c0178-arq"
+    mode = "lab-d0e4001b-arq"
+    assert "lab-a86c0178-arq" not in DISPATCH
     assert f"native-lab-release: ${{{{ inputs.acceptance == '{mode}' }}}}" in DISPATCH
     for key in ("native-registrar-arq", "native-arq"):
         binding = DISPATCH.split(f"      {key}: ", 1)[1].splitlines()[0]
@@ -201,17 +201,12 @@ def test_lab_release_is_owner_only_and_bound_to_the_restricted_worker():
     assert f'test "$REVIEWED_SHA" = {LAB_RELEASE}' in before_send
     assert 'rev-parse HEAD)" = "$REVIEWED_SHA"' in before_send
     assert 'rev-parse refs/remotes/origin/main)" = "$WORKFLOW_SHA"' in before_send
-    assert f"lab_support={LAB_SUPPORT}" in before_send
-    assert f"lab_audit={LAB_AUDIT}" in before_send
-    assert "--depth=4" in before_send
-    for child, parent in (
-        ("WORKFLOW_SHA", "lab_audit"),
-        ("lab_audit", "lab_support"),
-        ("lab_support", "REVIEWED_SHA"),
-    ):
-        assert (
-            f'rev-list --parents -n1 "${child}")" = "${child} ${parent}"' in before_send
-        )
+    assert "--depth=2" in before_send
+    assert (
+        'rev-list --parents -n1 "$WORKFLOW_SHA")" = "$WORKFLOW_SHA $REVIEWED_SHA"'
+        in before_send
+    )
+    assert f'rev-parse "HEAD^{{tree}}")" = {LAB_TREE}' in before_send
     assert step.index(before_send) < step.index('cat "$d/recheck-bot.py"')
 
 
@@ -222,11 +217,9 @@ def test_lab_release_is_owner_only_and_bound_to_the_restricted_worker():
         "sha",
         "main",
         "parent",
-        "audit_parent",
-        "support_parent",
+        "extra_parent",
         "registry_blob",
-        "audit_delta",
-        "workflow_delta",
+        "previous_release",
         "tree",
         "helper_blob",
         "delta",
@@ -240,51 +233,40 @@ def test_lab_release_checkout_rejects_drift(tmp_path, bad_field):
         pytest.skip("Bash is required for Actions checkout")
     start = 'elif [[ "$RUN_LAB_RELEASE" == true ]]; then\n'
     fragment = PROTECTED.split(start, 1)[1].split("          elif ", 1)[0]
-    support, audit, workflow = fragment.split('git -C "$source" diff --quiet')[1:]
-    assert '"$sha" "$lab_support" -- .' in support
-    assert '"$lab_support" "$lab_audit" -- .' in audit
-    assert '"$lab_audit" "$WORKFLOW_SHA" -- .' in workflow
+    assert "--depth=2" in fragment
+    _, workflow = fragment.split('git -C "$source" diff --quiet')
+    assert '"$sha" "$WORKFLOW_SHA" -- .' in workflow
     assert {
         line.strip().split("'", 2)[1]
-        for line in support.splitlines()
+        for line in workflow.splitlines()
         if ":(exclude,literal)" in line
     } == {
         ":(exclude,literal)" + path
         for path in (
             ".github/workflows/staging-miniapp-native-live.yml",
             ".github/workflows/staging-miniapp-pr.yml",
-            "backend/tests/unit/test_staging_lab_arq_worker.py",
             "backend/tests/unit/test_staging_registrar_arq_workflow.py",
             "ops/scripts/staging_lab_arq_worker.py",
-            "docs/runbooks/STAGING_VALIDATION.md",
         )
-    }
-    assert [s.strip().split("'")[1] for s in audit.splitlines() if "exclude" in s] == [
-        ":(exclude,literal)docs/audit-registry/registry.json"
-    ]
-    assert {
-        s.strip().split("'")[1] for s in workflow.splitlines() if "exclude" in s
-    } == {
-        ":(exclude,literal).github/workflows/staging-miniapp-pr.yml",
-        ":(exclude,literal)backend/tests/unit/test_staging_registrar_arq_workflow.py",
-        ":(exclude,literal)docs/runbooks/STAGING_VALIDATION.md",
     }
     env = {
         "sha": LAB_RELEASE,
         "main": MAIN,
         "WORKFLOW_SHA": MAIN,
-        "parent": LAB_AUDIT,
-        "audit_parent": LAB_SUPPORT,
-        "support_parent": LAB_RELEASE,
+        "parent": LAB_RELEASE,
         "registry_blob": REGISTRY_BLOB,
-        "audit_delta": "clean",
-        "workflow_delta": "clean",
         "tree": LAB_TREE,
         "delta": "clean",
         "helper_blob": HELPER,
         "GITHUB_RUN_ATTEMPT": "1",
     }
-    if bad_field:
+    if bad_field == "extra_parent":
+        env["parent"] += " " + "c" * 40
+    elif bad_field in ("previous_release", "sha"):
+        previous = "a86c017840dc4a323d079e10ee401a39f05341e8"
+        env["sha"] = previous if bad_field == "previous_release" else "0" * 40
+        env["parent"] = env["sha"]
+    elif bad_field:
         env[bad_field] = "2" if bad_field == "GITHUB_RUN_ATTEMPT" else "0" * 40
     stub = r"""
         set -euo pipefail
@@ -295,14 +277,12 @@ def test_lab_release_checkout_rejects_drift(tmp_path, bad_field):
                 rev-list)
                     case "$6" in
                         "$WORKFLOW_SHA") echo "$main $parent" ;;
-                        "$lab_audit") echo "$lab_audit $audit_parent" ;;
-                        "$lab_support") echo "$lab_support $support_parent" ;;
                         *) return 1 ;;
                     esac ;;
                 rev-parse)
                     case "$4" in
                         refs/remotes/origin/main) echo "$main" ;;
-                        "$lab_audit:docs/audit-registry/registry.json") echo "$registry_blob" ;;
+                        "$sha:docs/audit-registry/registry.json") echo "$registry_blob" ;;
                         "$sha^{tree}") echo "$tree" ;;
                         "$WORKFLOW_SHA:ops/scripts/staging_miniapp_arq_check.py") echo "$helper_blob" ;;
                         *) return 1 ;;
@@ -310,8 +290,6 @@ def test_lab_release_checkout_rejects_drift(tmp_path, bad_field):
                 diff)
                     case "$8" in
                         "$sha") test "$delta" = clean ;;
-                        "$lab_support") test "$audit_delta" = clean ;;
-                        "$lab_audit") test "$workflow_delta" = clean ;;
                         *) return 1 ;;
                     esac ;;
                 show) test "$4" = "$WORKFLOW_SHA:ops/scripts/staging_miniapp_arq_check.py" && echo trusted ;;
@@ -334,3 +312,63 @@ def test_lab_release_checkout_rejects_drift(tmp_path, bad_field):
     )
     assert (result.returncode == 0) == (bad_field is None), result.stderr
     assert (tmp_path / "arq-check.py").exists() == (bad_field is None)
+
+
+@pytest.mark.parametrize(
+    "drift",
+    [None, "main", "head", "tree", "parent", "limited-worker.py", "arq-check.py"],
+)
+def test_lab_release_rechecks_files_and_source_before_private_send(tmp_path, drift):
+    """Exercise the last guard with the real scripts, without a remote or a token."""
+    shell = "C:/Program Files/Git/bin/bash.exe" if os.name == "nt" else "bash"
+    executable = shutil.which(shell)
+    if not executable or not shutil.which("git"):
+        pytest.skip("Bash and Git are required for the pre-send guard")
+    step = PROTECTED.split("- name: Process one versioned visit reminder", 1)[1]
+    fragment = step.split('if [[ "$RUN_LAB_RELEASE" == true ]]; then\n', 1)[1].split(
+        "            else\n", 1
+    )[0]
+    scripts = WORKFLOWS.parents[1] / "ops" / "scripts"
+    for name, path in (
+        ("limited-worker.py", "staging_lab_arq_worker.py"),
+        ("arq-check.py", "staging_miniapp_arq_check.py"),
+    ):
+        data = (scripts / path).read_bytes().replace(b"\r\n", b"\n")
+        (tmp_path / name).write_bytes(data + (b"\n" if drift == name else b""))
+    refs = {"main": MAIN, "head": LAB_RELEASE, "tree": LAB_TREE, "parent": LAB_RELEASE}
+    if drift in refs:
+        refs[drift] = "0" * 40
+    stub = r"""
+        set -euo pipefail
+        d=.
+        git() {
+            if [[ "$1" == hash-object ]]; then
+                command git hash-object --no-filters "$3"
+                return
+            fi
+            case "$3:$4" in
+                fetch:-q) [[ "$*" == *refs/heads/main:refs/remotes/origin/main* ]] ;;
+                rev-parse:refs/remotes/origin/main) echo "$main" ;;
+                rev-parse:HEAD) echo "$head" ;;
+                "rev-parse:HEAD^{tree}") echo "$tree" ;;
+                rev-list:--parents) echo "$WORKFLOW_SHA $parent" ;;
+                *) return 1 ;;
+            esac
+        }
+    """
+    result = subprocess.run(
+        [executable, "--noprofile", "--norc", "-s"],
+        cwd=tmp_path,
+        input=textwrap.dedent(stub) + textwrap.dedent(fragment),
+        env={
+            **refs,
+            "WORKFLOW_SHA": MAIN,
+            "REVIEWED_SHA": LAB_RELEASE,
+            **{k: os.environ[k] for k in ("PATH", "SystemRoot") if k in os.environ},
+        },
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert (result.returncode == 0) == (drift is None), result.stderr
