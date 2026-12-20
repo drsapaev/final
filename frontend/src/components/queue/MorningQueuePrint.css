@@ -13,6 +13,11 @@
     flex: 1 1 240px;
 }
 
+/* Keep the date control on the same pixel grid as the sticky queue below. */
+.mqm-morning .mqm-label {
+    line-height: 1.25rem;
+}
+
 .mqm-morning-intro h4,
 .mqm-morning-actions {
     display: flex;
