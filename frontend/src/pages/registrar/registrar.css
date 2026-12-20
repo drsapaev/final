@@ -1010,7 +1010,8 @@ body:has(.registrar-page-root .registrar-welcome-actions) .registrar-header-crea
 }
 .registrar-page-root .reg-toolbar button { cursor: pointer; }
 .registrar-page-root .reg-toolbar button:is(:hover, [aria-current], [aria-pressed="true"]) {
-  border-color: var(--mac-accent-blue, LinkText); color: var(--mac-accent-blue, LinkText);
+  border-color: var(--mac-accent-blue, LinkText);
+  box-shadow: inset 0 -2px 0 var(--mac-accent-blue, LinkText);
 }
 
 .registrar-selected-card {

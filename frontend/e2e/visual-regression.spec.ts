@@ -409,7 +409,10 @@ test.describe('Visual regression — registrar wizard', () => {
  */
 
 test.describe('Visual regression — registrar EAT', () => {
+  const clinicDay = '2026-08-29';
   test.beforeEach(async ({ page }) => {
+    // The calendar and the mocked queue must describe the same clinic day.
+    await page.clock.setFixedTime(new Date(clinicDay + 'T12:00:00+05:00'));
     await page.addInitScript(({ token, profile }: { token: string; profile: typeof registrarProfile }) => {
       sessionStorage.setItem('auth_token', token);
       sessionStorage.setItem('refresh_token', token);
@@ -440,14 +443,14 @@ test.describe('Visual regression — registrar EAT', () => {
       if (pathname === '/api/v1/registrar/doctors') { await route.fulfill(jsonResponse({ doctors: [{ id: 1, full_name: 'Dr Test', specialty: 'cardiology', cabinet: '12' }] })); return; }
       if (pathname === '/api/v1/registrar/services') { await route.fulfill(jsonResponse({ services_by_group: { cardio: [{ id: 101, code: 'C001', name: 'Консультация кардиолога', price: 150000, requires_doctor: true, is_consultation: true, department_key: 'cardiology' }] } })); return; }
       if (pathname === '/api/v1/registrar/queues/today') {
-        await route.fulfill(jsonResponse({ queues: [], total_queues: 0, date: new Date().toISOString().split('T')[0], timezone: 'Asia/Tashkent' }));
+        await route.fulfill(jsonResponse({ queues: [], total_queues: 0, date: clinicDay, timezone: 'Asia/Tashkent' }));
         return;
       }
       // Provide at least one appointment so EAT renders a row (covers the
       // "table with data" surface — baseline locks the canonical macos/Table
       // row rendering).
       if (pathname === '/api/v1/registrar/appointments' || pathname === '/api/v1/registrar/all-appointments') {
-        const today = new Date().toISOString().split('T')[0];
+        const today = clinicDay;
         await route.fulfill(jsonResponse({
           appointments: [{
             id: 5001,
