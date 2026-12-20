@@ -29,6 +29,74 @@ from app.services.payment_invariant_service import PaymentInvariantService
 from tests.integration.test_staff_confirmation_guard_pg import guarded_pg  # noqa: F401
 
 
+@pytest.mark.parametrize("paid", [0, 3])
+def test_worklist_balance_matches_payment_preview_on_postgres(guarded_pg, paid):
+    owner, runtime, ids = guarded_pg
+    if paid:
+        with Session(owner) as db:
+            db.add(
+                Payment(
+                    visit_id=ids["visit"],
+                    amount=Decimal(paid),
+                    currency="UZS",
+                    status="paid",
+                    method="cash",
+                )
+            )
+            db.commit()
+
+    with Session(runtime) as db:
+        visit = db.get(Visit, ids["visit"])
+        service = PaymentInvariantService(db)
+        preview = service.summarize_visits([visit])
+        balances = {-1: {}}
+        service.recorded_payment_states([visit], balances=balances)
+        assert set(balances) == {visit.id}
+        balance = balances[visit.id]
+        assert balance["balance_visit_id"] == visit.id
+        assert balance["currency"] == "UZS"
+        assert Decimal(balance["total_amount"]) == preview["total_amount"] == 10
+        assert Decimal(balance["paid_amount"]) == preview["paid_amount"] == paid
+        assert (
+            Decimal(balance["remaining_amount"])
+            == preview["remaining_amount"]
+            == 10 - paid
+        )
+        assert not db.dirty and not db.new and not db.deleted
+
+
+def test_worklist_never_exposes_amounts_across_patients_or_without_financial_access():
+    from app.api.v1.endpoints.registrar_integration._today_queues import (
+        _visible_visit_balance,
+    )
+
+    balance = {"balance_visit_id": 11, "remaining_amount": "7"}
+    cache = {"visits": {11: Visit(patient_id=31)}, "balances": {11: balance}}
+    params = dict(
+        role="registrar",
+        visit_id=11,
+        patient_id=31,
+        payment_status="partial",
+        awaiting_decision=False,
+    )
+    for role in ("admin", "cashier", "registrar"):
+        assert _visible_visit_balance(cache, **{**params, "role": role}) == balance
+    for change in (
+        {"role": "doctor"},
+        {"role": "lab"},
+        {"role": ""},
+        {"patient_id": 32},
+        {"patient_id": None},
+        {"visit_id": 12},
+        {"awaiting_decision": True},
+        {"payment_status": "paid"},
+        {"payment_status": "reconciliation_required"},
+    ):
+        assert _visible_visit_balance(cache, **{**params, **change}) is None
+    balance["balance_visit_id"] = 12
+    assert _visible_visit_balance(cache, **params) is None
+
+
 def _clinic_today(db_session):
     """SSOT: «сегодня» в тестах = день КЛИНИКИ (не host-UTC дата).
 
@@ -86,6 +154,16 @@ def test_legacy_payment_projection_uses_postgres_quote(
         assert _resolve_payment_truth(db, visit_id=ids["visit"]) == expected
         assert _resolve_queue_payment_truth(db, visit_id=ids["visit"]) == expected
         invariant = PaymentInvariantService(db)
+        balances = {}
+        states = invariant.recorded_payment_states(
+            [db.get(Visit, ids["visit"])], balances=balances
+        )
+        assert states[ids["visit"]] == expected
+        if expected[0] == "paid":
+            assert Decimal(balances[ids["visit"]]["remaining_amount"]) == 0
+            assert Decimal(balances[ids["visit"]]["paid_amount"]) == Decimal("10")
+        else:
+            assert not balances
         if visible:
             assert invariant.compute_paid_amount(ids["visit"]) == Decimal("10.00")
             assert invariant.compute_net_paid_amounts_by_visit_id([ids["visit"]]) == {
@@ -306,6 +384,18 @@ class TestRegistrarAllAppointments:
                 payment_status == "reconciliation_required"
             )
             assert ("mark_paid" in row["available_actions"]) is can_pay
+            if payment_status == "reconciliation_required":
+                assert "remaining_amount" not in row
+                assert "balance_visit_id" not in row
+                continue
+            assert row["balance_visit_id"] == visit.id
+            assert row["currency"] == ("KZT" if visit is visits[3] else "UZS")
+            assert Decimal(row["total_amount"]) == test_service.price
+            expected_paid = test_service.price if payment_status == "paid" else 0
+            assert Decimal(row["paid_amount"]) == expected_paid
+            assert (
+                Decimal(row["remaining_amount"]) == test_service.price - expected_paid
+            )
 
     def test_date_filters_accept_iso_strings_for_appointments_and_visits(
         self,
