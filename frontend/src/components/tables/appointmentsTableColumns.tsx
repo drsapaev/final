@@ -47,6 +47,12 @@ import {
   getSessionColorIndex,
 } from './appointmentsTableContracts';
 
+function formatWorklistAmount(amount: number, currency: unknown, t: AppointmentsTranslationFn) {
+  return typeof currency === 'string' && currency && currency !== 'UZS'
+    ? `${amount.toLocaleString()} ${currency}`
+    : t('misc.eat_amount_with_currency', { amount: amount.toLocaleString() });
+}
+
 export interface UseAppointmentsTableRenderersParams {
   t: AppointmentsTranslationFn;
   services: Record<string, unknown>;
@@ -1089,7 +1095,7 @@ export const buildAppointmentsTableColumns = ({
                             <span className="eat-worklist-record-status">
                               {status ? renderStatus(status) : null}
                               {paymentStatus ? <span>{renderPaymentType(paymentType, paymentStatus)}</span> : null}
-                              {amount > 0 && <span>{t('misc.eat_amount_with_currency', { amount: amount.toLocaleString() })}</span>}
+                              {amount > 0 && <span>{formatWorklistAmount(amount, record.currency, t)}</span>}
                             </span>
                           </div>
                         );
@@ -1432,7 +1438,7 @@ export const buildAppointmentsTableColumns = ({
         : amount > 0 ? 'var(--mac-success, #34c759)' : 'var(--mac-text-secondary)';
       const display = showFree
         ? t('misc.eat_payment_free')
-        : amount > 0 ? t('misc.eat_amount_with_currency', { amount: amount.toLocaleString() }) : '—';
+        : amount > 0 ? formatWorklistAmount(amount, row.currency, t) : '—';
       return (
         <span
           className="eat-cell eat-cell--end"
@@ -1840,7 +1846,9 @@ export const buildAppointmentsTableColumns = ({
               {statusLabel && <span className="eat-worklist-payment-status">{statusLabel}</span>}
               {hasRemainingAmount && Number(remainingAmount) > 0 && (
                 <span className="eat-worklist-payment-balance">
-                  {t('misc.eat_remaining_amount', { amount: Number(remainingAmount).toLocaleString() })}
+                  {typeof row.currency === 'string' && row.currency && row.currency !== 'UZS'
+                    ? `${t('admin2.bill_balance_due')} ${formatWorklistAmount(Number(remainingAmount), row.currency, t)}`
+                    : t('misc.eat_remaining_amount', { amount: Number(remainingAmount).toLocaleString() })}
                 </span>
               )}
             </>

@@ -335,7 +335,7 @@ describe('registrar daily worklist layout', () => {
       onActionClick,
       ...result.current,
       formatPhoneNumber: (phone) => phone,
-      getDisplayAmount: () => 0,
+      getDisplayAmount: (record) => Number(record.cost ?? 0),
     });
   };
 
@@ -364,6 +364,15 @@ describe('registrar daily worklist layout', () => {
     expect(onActionClick).toHaveBeenCalledOnce();
     expect(onActionClick.mock.results[0].value).toBe(compact ? menu?.querySelector('summary') : pay);
     if (compact) expect(menu?.open).toBe(false);
+  });
+
+  it.each([false, true])('keeps the server currency on verified totals (compact %s)', (compact) => {
+    const row: AppointmentRow = { id: 401, cost: 42000, currency: 'KZT', remaining_amount: 27000 };
+    const column = getColumns(false, vi.fn(), compact).find(({ key }) => key === (compact ? 'payment_type' : 'cost'));
+    const { container } = render(<div>{column?.render?.(null, row, 0)}</div>);
+    expect(container).toHaveTextContent('KZT');
+    expect(container).not.toHaveTextContent('misc.eat_amount_with_currency');
+    if (compact) expect(container.querySelector('.eat-worklist-payment-balance')).toHaveTextContent('KZT');
   });
 
   it('uses six daily-action columns in the recommended order', () => {

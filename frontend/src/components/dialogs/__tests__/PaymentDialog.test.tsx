@@ -152,6 +152,19 @@ describe('PaymentDialog', () => {
     await act(async () => { finish(after); });
   });
 
+  it('keeps the reported worklist currency on each amount and outstanding visit', async () => {
+    vi.mocked(getRegistrarPaymentSummary).mockResolvedValue({
+      ...before, visits: [{ visit_id: 501, remaining_amount: 100000 }],
+    });
+    const row = { ...appointment, currency: 'KZT', grouped_records: [{ visit_id: 501 }] };
+    render(<PaymentDialog isOpen appointment={row} onClose={vi.fn()} onPaymentSuccess={vi.fn()} />);
+    const visit = await screen.findByRole('listitem');
+    expect(visit).toHaveTextContent('KZT');
+    expect(screen.getAllByRole('definition')).toHaveLength(3);
+    for (const amount of screen.getAllByRole('definition')) expect(amount).toHaveTextContent('KZT');
+    expect(screen.queryByText(/admin2\.bill_currency/)).toBeNull();
+  });
+
   it('clears the amount if the same row becomes linked to a different patient', async () => {
     const view = (id: PatientId) => <PaymentDialog isOpen onClose={vi.fn()}
       appointment={{ ...appointment, patient_id: id }} onPaymentSuccess={vi.fn()} />;

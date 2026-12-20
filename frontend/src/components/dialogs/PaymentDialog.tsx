@@ -179,6 +179,9 @@ const PaymentSession = ({
   // UX Audit Registrar #5: emoji в заголовке (✅/💳) заменены на text-only.
   // Иконки есть в actions (Printer/Check) и в success state (CheckCircle2).
   const dialogTitle = isPaid ? t('admin2.bill_pay_recorded') : t('misc.pd_oplata_uslug');
+  const currency = appointment.currency && appointment.currency !== 'UZS'
+    ? appointment.currency
+    : t('admin2.bill_currency');
   const money = (value: string | number) => new Intl.NumberFormat('ru-RU').format(Number(value));
 
   return (
@@ -198,9 +201,9 @@ const PaymentSession = ({
         <button type="button" onClick={() => setReload((value) => value + 1)}>{t('common.refresh')}</button>
       </div>}
       {summary && <dl className="payment-patient-card" aria-live="polite">
-        <dt>{t('admin2.bill_stat_total_amount')}</dt><dd>{money(summary.total_amount)} {t('admin2.bill_currency')}</dd>
-        <dt>{t('admin2.bill_stat_paid')}</dt><dd>{money(summary.paid_amount)} {t('admin2.bill_currency')}</dd>
-        <dt>{t('admin2.bill_balance_due')}</dt><dd>{money(summary.remaining_amount)} {t('admin2.bill_currency')}</dd>
+        <dt>{t('admin2.bill_stat_total_amount')}</dt><dd>{money(summary.total_amount)} {currency}</dd>
+        <dt>{t('admin2.bill_stat_paid')}</dt><dd>{money(summary.paid_amount)} {currency}</dd>
+        <dt>{t('admin2.bill_balance_due')}</dt><dd>{money(summary.remaining_amount)} {currency}</dd>
       </dl>}
       {isPaid ? (
         <div className="payment-success">
@@ -212,7 +215,7 @@ const PaymentSession = ({
           </h4>
           <p className="payment-success-details">
             Сумма:{' '}
-            <strong>{new Intl.NumberFormat('ru-RU').format(parseFloat(paymentAmount))} сум</strong>
+            <strong>{money(paymentAmount)} {currency}</strong>
             <br />
             Способ: <strong>{paymentMethods.find((method) => method.value === paymentMethod)?.label || paymentMethod}</strong>
           </p>
@@ -245,7 +248,7 @@ const PaymentSession = ({
                     <li key={visit.visit_id}>
                       {t('emr_workspace.visit_number', { id: visit.visit_id })}
                       {typeof label === 'string' && label && ` · ${label}`}
-                      {' · '}{t('admin2.bill_balance_due')} {money(visit.remaining_amount)} {t('admin2.bill_currency')}
+                      {' · '}{t('admin2.bill_balance_due')} {money(visit.remaining_amount)} {currency}
                     </li>
                   );
                 })}
