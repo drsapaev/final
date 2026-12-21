@@ -31,8 +31,51 @@ const mockedApi = vi.mocked(api);
 
 describe('publicBooking API adapter', () => {
   beforeEach(() => {
-    vi.clearAllMocks();
+    vi.resetAllMocks();
     clearPendingPublicBookingSelection();
+  });
+
+  it('recovers a gateway failure once without replaying any write', async () => {
+    const failure = { isAxiosError: true, response: { status: 502 } };
+    mockedApi.get.mockRejectedValueOnce(failure).mockResolvedValueOnce({ data: { available: false } });
+    await expect(getPublicBookingOptions('ru')).resolves.toEqual({ available: false });
+    expect(mockedApi.get).toHaveBeenCalledTimes(2);
+    expect(mockedApi.get.mock.calls[1][0]).toBe('/public-site/booking-options');
+    expect(mockedApi.post).not.toHaveBeenCalled();
+  });
+
+  it.each([400, 401, 403, 429, 500, 503])('does not retry options on HTTP %i', async status => {
+    const failure = { isAxiosError: true, response: { status } };
+    mockedApi.get.mockRejectedValue(failure);
+    await expect(getPublicBookingOptions('ru')).rejects.toBe(failure);
+    expect(mockedApi.get).toHaveBeenCalledTimes(1);
+  });
+
+  it('honors a gateway Retry-After header', async () => {
+    const failure = { isAxiosError: true, response: { status: 502, headers: { 'retry-after': '5' } } };
+    mockedApi.get.mockRejectedValue(failure);
+    await expect(getPublicBookingOptions('ru')).rejects.toBe(failure);
+    expect(mockedApi.get).toHaveBeenCalledTimes(1);
+  });
+
+  it('limits network recovery to one more GET', async () => {
+    const failure = { isAxiosError: true, code: 'ERR_NETWORK' };
+    mockedApi.get.mockRejectedValue(failure);
+    await expect(getPublicBookingOptions('ru')).rejects.toBe(failure);
+    expect(mockedApi.get).toHaveBeenCalledTimes(2);
+    expect(mockedApi.get.mock.calls[1][1]?.timeout).toBeGreaterThan(0);
+    expect(mockedApi.get.mock.calls[1][1]?.timeout).toBeLessThanOrEqual(8_000);
+  });
+
+  it('does not retry a canceled options read', async () => {
+    const controller = new AbortController();
+    const error = { isAxiosError: true, code: 'ERR_NETWORK' };
+    mockedApi.get.mockRejectedValueOnce(error);
+    const result = getPublicBookingOptions('ru', controller.signal);
+    await Promise.resolve();
+    controller.abort();
+    await expect(result).rejects.toBe(error);
+    expect(mockedApi.get).toHaveBeenCalledTimes(1);
   });
 
   it('reads options and availability without adding headers outside the API CORS allowlist', async () => {
