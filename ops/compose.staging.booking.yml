@@ -1,4 +1,4 @@
-# Only for the isolated synthetic web booking probe after one-shot setup.
+# Only for an isolated synthetic web booking probe after setup or setup-browser.
 # Start backend and frontend explicitly. No integration worker in this scope.
 services:
   backend:

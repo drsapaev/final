@@ -3,6 +3,11 @@ import '@testing-library/jest-dom';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
+import en from '../../../i18n/locales/en';
+import kk from '../../../i18n/locales/kk';
+import ru from '../../../i18n/locales/ru';
+import uzCyrl from '../../../i18n/locales/uz-Cyrl';
+import uzLatn from '../../../i18n/locales/uz-Latn';
 import DataTable from '../DataTable';
 import type { DataTableColumn, RowId } from '../DataTable';
 
@@ -1181,14 +1186,8 @@ describe('DataTable — PR-UI-12 features (DT-17..27)', () => {
 });
 
 describe('DataTable — PR-UI-12 toolbar i18n contract (DT-28)', () => {
-  it('DT-28: table.* toolbar keys exist and are non-empty in all 5 locales', async () => {
-    const locales: Record<string, Record<string, unknown>> = {
-      ru: (await import('../../../i18n/locales/ru')).default,
-      en: (await import('../../../i18n/locales/en')).default,
-      kk: (await import('../../../i18n/locales/kk')).default,
-      'uz-Latn': (await import('../../../i18n/locales/uz-Latn')).default,
-      'uz-Cyrl': (await import('../../../i18n/locales/uz-Cyrl')).default
-    };
+  it('DT-28: table.* toolbar keys exist and are non-empty in all 5 locales', () => {
+    const locales = { ru, en, kk, 'uz-Latn': uzLatn, 'uz-Cyrl': uzCyrl };
     const KEYS = [
       'columns',
       'columns_menu',

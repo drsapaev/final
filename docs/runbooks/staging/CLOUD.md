@@ -80,6 +80,59 @@ verify that the project's resources are gone, then remove only this run's
 generated directory with the disposable checkout. Keep any required evidence
 outside it. Run the Check 7 Nginx probe from the same checkout.
 
+#### Required browser booking phase in Cloud
+
+Use a **separate fresh Compose project** for browser booking in every full run.
+Keep the general checks on their original project. The general migration owner
+cannot serve booking writes. A GitHub baseline pass alone does not test login
+or registrar decisions. Never add temporary grants to make a test pass.
+
+In a clean subshell prepare a new private staging env as above, with distinct
+loopback ports, POSTGRES_USER=clinic_web_seed, POSTGRES_DB=clinic_web_staging,
+a fresh hex POSTGRES_PASSWORD, and STAGING_WEB_PASSWORD generated with
+`openssl rand -hex 32`. Keep SENTRY_DSN, TELEGRAM_BOT_TOKEN and TEXTBEE_API_KEY
+empty for this bootstrap. Unset inherited overrides. Do not enable TESTING.
+Set APP_VERSION and VERCEL_GIT_COMMIT_SHA to HEAD. Repeat the overlay, dc array
+and build steps above, **stopping before the first backend startup**.
+Use the following sequence in that shell with tracing disabled.
+
+```bash
+set -euo pipefail
+set +x
+sha=$(git rev-parse HEAD)
+web=("${dc[@]}" -f ops/compose.staging.booking.yml)
+trap '"${web[@]}" down -v --remove-orphans --rmi local' EXIT
+"${web[@]}" config --quiet
+"${dc[@]}" up -d --wait postgres redis
+prepare() { "${dc[@]}" run --rm -T --no-deps backend "$@"; }
+prepare /bin/bash /entrypoint.sh --prepare-only
+prepare python -m app.synthetic_seed --count-patients 8 --count-visits 0 --confirm-synthetic-seed
+# Password must be a single unquoted hex value in the private file.
+sed -n 's/^STAGING_WEB_PASSWORD=//p' "$STAGING_ENV_FILE" |
+  "${dc[@]}" run --rm -T --no-deps \
+    -v "$PWD/scripts:/review/scripts:ro" \
+    -v "$PWD/backend/alembic/versions:/review/backend/alembic/versions:ro" \
+    backend python /review/scripts/provision_staging_web_booking.py "$sha" setup-browser
+# Prepare synthetic identities and loopback-only SMS simulator before startup.
+"${web[@]}" up -d --no-build --wait backend frontend
+```
+
+Use only one-shot, unpublished fixture jobs for seeding. Bind the generated
+synthetic-web-patient account to a test-only phone and set a generated
+registrar password through the normal password hasher. Use an isolated SMS
+simulator for synthetic login only. No real credentials or production traffic.
+Use a restricted reminder/outbox job separately per Check 5. Keep the shell
+open through browser checks. Verify the effective API role is staging_web_booking
+without superuser, BYPASSRLS or patient UPDATE and check the served SHA.
+Before booking, sign in as the synthetic registrar. Require HTTP 200 from
+`/api/v1/registrar/{tabs,departments,services,queues/today,doctors}` individually.
+Check the browser database for denied statements, including startup. The
+background lab monitor can issue SELECT, but RLS must still expose no clinical
+rows on this booking-only database. Do not add manual grants.
+Exercise both booking modes, reload, resubmit, registrar inbox and confirmation
+on this API. Fail if any request returns 503 or an unexpected 500. Check
+teardown as above. The setup phase used by GitHub retains its smaller grants.
+
 #### Staging frontend artifact
 
 The GitHub staging frontend artifact workflow takes the dedicated frontend DSN
@@ -280,6 +333,26 @@ service-worker source separately against their expected SHAs. For a prebuilt
 artifact, verify the values embedded at build time; setting environment
 variables on Nginx cannot change them. If either value is missing or differs
 from its expected value, report verification as `BLOCKED`, not PASS.
+
+In published Cloud, launch the Python Playwright canary from the repository
+root with the runner's HTTPS proxy. Chromium does not reliably inherit the
+shell proxy. Keep localhost direct and preserve the runner's trusted CA.
+Use only the synthetic canary in this browser. Never print launch options,
+put proxy credentials in a build, disable TLS checks, or replay an envelope.
+
+```python
+from ops.scripts.prepare_cloud_staging import sentry_browser_options
+
+# Inside async_playwright() as playwright, before the first navigation
+browser = await playwright.chromium.launch(**sentry_browser_options())
+context = await browser.new_context(service_workers="block")
+```
+
+Check the served revision via the service worker source URL. Verify reachability
+of the dedicated frontend ingest host with a credential-free HTTPS GET before
+triggering the error. Any HTTP response proves transport only. If the connection
+fails, diagnose the runner proxy and CA first. Do not consume a canary on a
+known broken route. Require the browser's own POST and hosted readback below.
 
 1. Open the isolated loopback frontend in a fresh browser context with no
    real patient or user data. Confirm the service-worker SHA.
