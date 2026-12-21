@@ -64,6 +64,13 @@ BROWSER_READ = (
     "messages", "lab_orders", "user_profiles", "user_preferences",
     "roles", "permissions", "user_roles", "role_permissions",
     "two_factor_auth", "notification_events", "notification_deliveries",
+    "queue_profiles", "service_categories", "queue_entries", "daily_queues",
+    "department_queue_settings", "lab_catalog_units",
+)
+# The background lab monitor starts even on a booking-only API. Allow its
+# SELECT statements, with no RLS policy exposing clinical rows.
+BROWSER_EMPTY = (
+    "lab_results", "lab_report_instances", "lab_report_values", "lab_critical_communications",
 )
 BROWSER_APPEND = (
     "login_attempts", "user_sessions", "refresh_tokens", "audit_logs", "user_activities",
@@ -203,7 +210,7 @@ def seed(db: Session) -> None:
 
 
 def provision(engine: Engine, password: str, *, browser: bool = False) -> None:
-    read = READ + BROWSER_READ + BROWSER_APPEND if browser else READ
+    read = READ + BROWSER_READ + BROWSER_APPEND + BROWSER_EMPTY if browser else READ
     append = APPEND + BROWSER_APPEND if browser else APPEND
     url = engine.url
     if (
@@ -267,6 +274,8 @@ def provision(engine: Engine, password: str, *, browser: bool = False) -> None:
             columns = f" ({READ_COLUMNS[table]})" if table in READ_COLUMNS else ""
             predicate = CATALOG_READ_FILTERS.get(table, "true")
             sql(f"GRANT SELECT{columns} ON public.{table} TO {RUNTIME}")
+            if browser and table in BROWSER_EMPTY:
+                continue
             sql(
                 f"CREATE POLICY web_read ON public.{table} FOR SELECT TO {RUNTIME} "
                 f"USING ({predicate})"
@@ -318,6 +327,13 @@ def provision(engine: Engine, password: str, *, browser: bool = False) -> None:
                       AND has_column_privilege(oid, 'public.user_profiles', 'id', 'UPDATE')
                       AND has_column_privilege(oid, 'public.two_factor_auth', 'id', 'UPDATE')
                       AND has_table_privilege(oid, 'public.user_activities', 'INSERT')
+                      AND has_table_privilege(oid, 'public.queue_profiles', 'SELECT')
+                      AND has_table_privilege(oid, 'public.service_categories', 'SELECT')
+                      AND has_table_privilege(oid, 'public.department_queue_settings', 'SELECT')
+                      AND has_table_privilege(oid, 'public.queue_entries', 'SELECT')
+                      AND has_table_privilege(oid, 'public.daily_queues', 'SELECT')
+                      AND NOT has_any_column_privilege(oid, 'public.queue_entries', 'UPDATE')
+                      AND NOT has_table_privilege(oid, 'public.queue_entries', 'INSERT')
                       AND has_column_privilege(oid, 'public.public_booking_requests', 'status', 'UPDATE')
                       AND NOT has_column_privilege(oid, 'public.public_booking_requests', 'patient_id', 'UPDATE')
                       AND has_table_privilege(oid, 'public.notification_deliveries', 'SELECT')

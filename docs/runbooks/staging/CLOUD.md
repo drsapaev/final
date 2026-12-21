@@ -124,6 +124,11 @@ simulator for synthetic login only. No real credentials or production traffic.
 Use a restricted reminder/outbox job separately per Check 5. Keep the shell
 open through browser checks. Verify the effective API role is staging_web_booking
 without superuser, BYPASSRLS or patient UPDATE and check the served SHA.
+Before booking, sign in as the synthetic registrar. Require HTTP 200 from
+`/api/v1/registrar/{tabs,departments,services,queues/today,doctors}` individually.
+Check the browser database for denied statements, including startup. The
+background lab monitor can issue SELECT, but RLS must still expose no clinical
+rows on this booking-only database. Do not add manual grants.
 Exercise both booking modes, reload, resubmit, registrar inbox and confirmation
 on this API. Fail if any request returns 503 or an unexpected 500. Check
 teardown as above. The setup phase used by GitHub retains its smaller grants.
