@@ -65,8 +65,16 @@ BROWSER_READ = (
     "roles", "permissions", "user_roles", "role_permissions",
     "two_factor_auth", "notification_events", "notification_deliveries",
 )
-BROWSER_APPEND = ("login_attempts", "user_sessions", "refresh_tokens", "audit_logs")
+BROWSER_APPEND = (
+    "login_attempts", "user_sessions", "refresh_tokens", "audit_logs", "user_activities",
+)
+BROWSER_LOCK = ("user_profiles", "two_factor_auth")
 BROWSER_UPDATE = {
+    # A successful login rotates the auth epoch and revokes previous sessions.
+    # Do not give the browser role UPDATE(id) on any writable table.
+    "users": "auth_epoch, updated_at",
+    "user_sessions": "revoked",
+    "refresh_tokens": "revoked, revoked_at",
     "public_booking_requests": (
         "status, appointment_id, appointment_date, appointment_time, "
         "settings_version, version, updated_at"
@@ -283,7 +291,9 @@ def provision(engine: Engine, password: str, *, browser: bool = False) -> None:
                     f"CREATE POLICY web_transition ON public.{table} FOR UPDATE "
                     f"TO {RUNTIME} USING (true) WITH CHECK (true)"
                 )
-        for table in LOCK:
+        for table in (LOCK + BROWSER_LOCK if browser else LOCK):
+            if browser and table in BROWSER_UPDATE:
+                continue
             # Permit SELECT FOR UPDATE, but deny writing back even the same id.
             sql(f"GRANT UPDATE (id) ON public.{table} TO {RUNTIME}")
             sql(
@@ -301,6 +311,13 @@ def provision(engine: Engine, password: str, *, browser: bool = False) -> None:
                       AND NOT has_any_column_privilege(oid, 'public.patients', 'UPDATE')
                       AND NOT has_any_column_privilege(oid, 'public.users', 'INSERT')
                       AND NOT has_column_privilege(oid, 'public.users', 'role', 'UPDATE')
+                      AND NOT has_column_privilege(oid, 'public.users', 'id', 'UPDATE')
+                      AND NOT has_column_privilege(oid, 'public.users', 'hashed_password', 'UPDATE')
+                      AND NOT has_column_privilege(oid, 'public.user_profiles', 'phone', 'UPDATE')
+                      AND has_column_privilege(oid, 'public.users', 'auth_epoch', 'UPDATE')
+                      AND has_column_privilege(oid, 'public.user_profiles', 'id', 'UPDATE')
+                      AND has_column_privilege(oid, 'public.two_factor_auth', 'id', 'UPDATE')
+                      AND has_table_privilege(oid, 'public.user_activities', 'INSERT')
                       AND has_column_privilege(oid, 'public.public_booking_requests', 'status', 'UPDATE')
                       AND NOT has_column_privilege(oid, 'public.public_booking_requests', 'patient_id', 'UPDATE')
                       AND has_table_privilege(oid, 'public.notification_deliveries', 'SELECT')
