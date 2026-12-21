@@ -459,6 +459,35 @@ describe('PatientBookingPage', () => {
     expect(mockedCreateRequest).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['/ru/booking', 'Дата', 'Отправить новое время', 'Повторить ту же отправку', 'Проверить заявку в личном кабинете'],
+    ['/booking', 'Sana', 'Yangi vaqtni yuborish', 'Ayni yuborishni takrorlash', 'So‘rovni shaxsiy kabinetda tekshirish'],
+  ])('stops replaying a resubmission when reconciliation is required on %s', async (path, date, send, retry, check) => {
+    const requestId = '3d7bdb53-c26e-46ed-81ec-9e7bdebd12ab';
+    mockedResubmitRequest
+      .mockRejectedValueOnce({ isAxiosError: true, request: {} })
+      .mockRejectedValueOnce({
+        isAxiosError: true,
+        response: { status: 409, data: { code: 'idempotency_reconciliation_required' } },
+      });
+    renderPage(path, {
+      publicBookingResubmit: { requestId, expectedVersion: 4, serviceSlug: 'cardiology', doctorSlug: 'doctor-one' },
+    });
+    fireEvent.change(await screen.findByLabelText(date), { target: { value: todayInTashkent() } });
+    fireEvent.click(await screen.findByLabelText('09:00'));
+    fireEvent.click(screen.getByRole('button', { name: send }));
+    fireEvent.click(await screen.findByRole('button', { name: retry }));
+
+    expect(await screen.findByRole('link', { name: check })).toHaveAttribute('href', '/patient');
+    expect(screen.queryByRole('button', { name: retry })).not.toBeInTheDocument();
+    expect(screen.getByLabelText(date)).toBeDisabled();
+    expect(mockedResubmitRequest).toHaveBeenCalledTimes(2);
+    expect(mockedResubmitRequest.mock.calls[1]).toEqual(mockedResubmitRequest.mock.calls[0]);
+    expect(mockedResolveRecovery).not.toHaveBeenCalled();
+    expect(mockedCreateRequest).not.toHaveBeenCalled();
+    expect(mockedCreateAppointment).not.toHaveBeenCalled();
+  });
+
   it('resubmits a changed time against the existing request instead of creating another one', async () => {
     const requestId = '3d7bdb53-c26e-46ed-81ec-9e7bdebd12ab';
     mockedResubmitRequest.mockRejectedValueOnce({ isAxiosError: true, request: {} });
