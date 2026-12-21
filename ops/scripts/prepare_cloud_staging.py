@@ -1,12 +1,40 @@
 """Prepare an isolated Compose override for the published Linux Cloud runner."""
 
 import json
+import os
 import ssl
 import subprocess
 import tempfile
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 CA = "/etc/ssl/certs/ca-certificates.crt"
+
+
+def sentry_browser_options() -> dict:
+    """Use only for the empty staging canary context, never the build or app."""
+    raw = os.environ.get("https_proxy") or os.environ.get("HTTPS_PROXY")
+    if not raw:
+        return {}
+    try:
+        url = urlsplit(raw)
+        port = url.port
+        if (url.scheme not in {"http", "https"} or not url.hostname
+                or url.path not in {"", "/"} or url.query or url.fragment
+                or any(c.isspace() for c in raw)):
+            raise ValueError
+    except ValueError:
+        raise ValueError("Invalid staging HTTPS proxy") from None
+    host = f"[{url.hostname}]" if ":" in url.hostname else url.hostname
+    server = f"{url.scheme}://{host}" + (f":{port}" if port is not None else "")
+    proxy = {"server": server, "bypass": "127.0.0.1,localhost,[::1]"}
+    if url.username is not None:
+        proxy["username"] = unquote(url.username)
+    if url.password is not None:
+        proxy["password"] = unquote(url.password)
+    return {"proxy": proxy}
+
+
 UPGRADE = "pip install --upgrade pip"
 BUILDS = {
     "backend": (

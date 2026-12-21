@@ -14,6 +14,28 @@ cloud = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(cloud)
 
 
+def test_sentry_browser_uses_cloud_egress_only_for_remote_hosts(monkeypatch):
+    monkeypatch.delenv("https_proxy", raising=False)
+    monkeypatch.delenv("HTTPS_PROXY", raising=False)
+    assert cloud.sentry_browser_options() == {}
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
+    assert cloud.sentry_browser_options() == {
+        "proxy": {"server": "http://proxy.invalid:3128", "bypass": "127.0.0.1,localhost,[::1]"}
+    }
+    monkeypatch.setenv("https_proxy", "http://synthetic:p%40ss@[::1]:9090/")
+    options = cloud.sentry_browser_options()["proxy"]
+    assert options["server"] == "http://[::1]:9090"
+    assert options["username"] == "synthetic"
+    assert options["password"] == "p@ss"
+
+
+@pytest.mark.parametrize("invalid", ["file:///tmp/path", "https://proxy.invalid:bad", "http://host/path"])
+def test_proxy_errors_do_not_include_input(monkeypatch, invalid):
+    monkeypatch.setenv("https_proxy", invalid)
+    with pytest.raises(ValueError, match="^Invalid staging HTTPS proxy$"):
+        cloud.sentry_browser_options()
+
+
 def test_overlay_preserves_sources_and_limits_trust_to_installs(tmp_path):
     overlay = json.loads(cloud.prepare(ROOT, tmp_path).read_text())
     assert overlay["secrets"] == {

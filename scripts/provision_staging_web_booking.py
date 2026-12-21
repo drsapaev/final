@@ -57,6 +57,26 @@ APPEND = (
 LOCK = ("users", "doctors", "departments", "services", "clinic_settings")
 
 
+# Browser-only supplement. Keep the API replay probe's privileges unchanged.
+# Authentication and registrar reads need their own RLS policies. No patient
+# updates, administrative grants, role membership, or general table writes.
+BROWSER_READ = (
+    "messages", "lab_orders", "user_profiles", "user_preferences",
+    "roles", "permissions", "user_roles", "role_permissions",
+    "two_factor_auth", "notification_events", "notification_deliveries",
+)
+BROWSER_APPEND = ("login_attempts", "user_sessions", "refresh_tokens", "audit_logs")
+BROWSER_UPDATE = {
+    "public_booking_requests": (
+        "status, appointment_id, appointment_date, appointment_time, "
+        "settings_version, version, updated_at"
+    ),
+    "notification_deliveries": (
+        "delivery_status, first_delivered_at, seen_at, read_at, updated_at"
+    ),
+}
+
+
 def check_fixture(db) -> None:
     if not db.scalar(
         text("""
@@ -174,7 +194,9 @@ def seed(db: Session) -> None:
     )
 
 
-def provision(engine: Engine, password: str) -> None:
+def provision(engine: Engine, password: str, *, browser: bool = False) -> None:
+    read = READ + BROWSER_READ + BROWSER_APPEND if browser else READ
+    append = APPEND + BROWSER_APPEND if browser else APPEND
     url = engine.url
     if (
         url.drivername != "postgresql+psycopg"
@@ -200,7 +222,7 @@ def provision(engine: Engine, password: str) -> None:
         ):
             raise ValueError("Not a fresh database")
         for table in sorted(
-            set(READ + APPEND + LOCK + ("patients", "visits")) | READ_COLUMNS.keys()
+            set(read + append + LOCK + ("patients", "visits")) | READ_COLUMNS.keys()
         ):
             if not db.scalar(
                 text("""
@@ -233,7 +255,7 @@ def provision(engine: Engine, password: str) -> None:
     with engine.begin() as db:
         sql = db.exec_driver_sql
         sql("SET LOCAL search_path = pg_catalog")
-        for table in (*READ, *READ_COLUMNS):
+        for table in (*read, *READ_COLUMNS):
             columns = f" ({READ_COLUMNS[table]})" if table in READ_COLUMNS else ""
             predicate = CATALOG_READ_FILTERS.get(table, "true")
             sql(f"GRANT SELECT{columns} ON public.{table} TO {RUNTIME}")
@@ -241,7 +263,7 @@ def provision(engine: Engine, password: str) -> None:
                 f"CREATE POLICY web_read ON public.{table} FOR SELECT TO {RUNTIME} "
                 f"USING ({predicate})"
             )
-        for table in APPEND:
+        for table in append:
             sql(f"GRANT INSERT ON public.{table} TO {RUNTIME}")
             sql(
                 f"CREATE POLICY web_append ON public.{table} FOR INSERT TO {RUNTIME} WITH CHECK (true)"
@@ -254,6 +276,13 @@ def provision(engine: Engine, password: str) -> None:
                 if not re.fullmatch(r"public\.[a-z_]+", sequence):
                     raise ValueError("Unexpected sequence")
                 sql(f"GRANT USAGE ON SEQUENCE {sequence} TO {RUNTIME}")
+        if browser:
+            for table, columns in BROWSER_UPDATE.items():
+                sql(f"GRANT UPDATE ({columns}) ON public.{table} TO {RUNTIME}")
+                sql(
+                    f"CREATE POLICY web_transition ON public.{table} FOR UPDATE "
+                    f"TO {RUNTIME} USING (true) WITH CHECK (true)"
+                )
         for table in LOCK:
             # Permit SELECT FOR UPDATE, but deny writing back even the same id.
             sql(f"GRANT UPDATE (id) ON public.{table} TO {RUNTIME}")
@@ -265,6 +294,23 @@ def provision(engine: Engine, password: str) -> None:
         sql(
             f"CREATE POLICY web_resolve ON public.{RECOVERY} FOR DELETE TO {RUNTIME} USING (true)"
         )
+        if browser:
+            ready = db.scalar(
+                text("""
+                    SELECT NOT rolsuper AND NOT rolbypassrls
+                      AND NOT has_any_column_privilege(oid, 'public.patients', 'UPDATE')
+                      AND NOT has_any_column_privilege(oid, 'public.users', 'INSERT')
+                      AND NOT has_column_privilege(oid, 'public.users', 'role', 'UPDATE')
+                      AND has_column_privilege(oid, 'public.public_booking_requests', 'status', 'UPDATE')
+                      AND NOT has_column_privilege(oid, 'public.public_booking_requests', 'patient_id', 'UPDATE')
+                      AND has_table_privilege(oid, 'public.notification_deliveries', 'SELECT')
+                      AND has_table_privilege(oid, 'public.login_attempts', 'INSERT')
+                    FROM pg_roles WHERE rolname=:runtime
+                """),
+                {"runtime": RUNTIME},
+            )
+            if not ready:
+                raise ValueError("Unexpected browser role privileges")
         verifier = db.connection.driver_connection.pgconn.encrypt_password(
             password.encode(), RUNTIME.encode(), b"scram-sha-256"
         ).decode()
@@ -329,8 +375,10 @@ def main() -> None:
         raise ValueError("Wrong bootstrap")
     engine = create_engine(url, hide_parameters=True)
     try:
-        if phase == "setup":
-            provision(engine, sys.stdin.readline().rstrip("\n"))
+        if phase in ("setup", "setup-browser"):
+            provision(
+                engine, sys.stdin.readline().rstrip("\n"), browser=phase == "setup-browser"
+            )
         elif phase in ("registrar_request", "confirmed_appointment"):
             verify(engine, phase)
         else:
