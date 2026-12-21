@@ -15,7 +15,10 @@ def staging(tmp_path):
     for path in ("scripts", "bin", "backend/tests/unit", "frontend/node_modules"):
         (tmp_path / path).mkdir(parents=True)
     shutil.copy2(SCRIPT, tmp_path / "scripts")
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    # A parent worktree's GIT_DIR would redirect init outside the fixture.
+    subprocess.run(
+        ["git", "init", "-q", str(tmp_path)], check=True, env={"PATH": os.environ["PATH"]}
+    )
     (tmp_path / ".git/hooks/pre-commit").touch()
     (tmp_path / ".pre-commit-config.yaml").touch()
 
@@ -25,7 +28,8 @@ def staging(tmp_path):
     python.write_text(
         "#!/usr/bin/env bash\n"
         "case \"$*\" in\n"
-        '  *app.scripts.dr_drill*) touch "$DRILL_MARKER"; exit "${STUB_DR_RC:-0}" ;;\n'
+        '  *app.scripts.dr_drill*) test -s "$BACKUP_FILE" || exit 1; touch "$DRILL_MARKER"; exit "${STUB_DR_RC:-0}" ;;\n'
+        '  *"pytest tests/unit/ -x"*) test -z "${BACKUP_FILE+x}" || exit 1; exit 0 ;;\n'
         '  *capture_exception*) exit "${STUB_SENTRY_RC:-0}" ;;\n'
         '  *RequireAiFeature*) exit "${STUB_AI_RC:-0}" ;;\n'
         '  *test_pii_masker.py*) exit "${STUB_PII_TEST_RC:-0}" ;;\n'

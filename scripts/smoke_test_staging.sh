@@ -341,6 +341,9 @@ backend_tests_check() {
     # Run a quick subset (full suite takes 5+ min)
     (
         cd backend || exit 1
+        # The recovery archive belongs to DR_RESTORE. Unit tests create
+        # their own files and must never target that archive.
+        unset BACKUP_FILE
         python -m pytest tests/unit/ -x --tb=line -q 2>&1 | tail -15 || exit 1
     )
 }
