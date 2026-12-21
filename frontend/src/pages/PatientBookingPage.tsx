@@ -15,6 +15,7 @@ import {
   getPublicBookingResubmitHandoffLocale,
   isPublicBookingRateLimited,
   isUnknownPublicBookingOutcome,
+  listPatientPublicBookingRequests,
   PUBLIC_BOOKING_SELECTION_TTL_MS,
   savePublicBookingSelection,
   submitPatientPublicBookingAttemptRecovery,
@@ -591,6 +592,29 @@ export default function PatientBookingPage() {
         setRecovery('session-changed');
       } else if (record) {
         const attempt = restorePatientBookingAttempt(record, sessionGeneration);
+        // The recovery record can outlive a successful time change. Check the
+        // original request before offering replay, including in a new tab.
+        if (attempt.kind === 'resubmit') {
+          const limit = 100;
+          for (let offset = 0; ; offset += limit) {
+            const page = await listPatientPublicBookingRequests({ limit, offset });
+            if (requestGeneration !== recoveryRequestGeneration.current) return 'failed';
+            if (!isPatientSession() || getAuthSessionGeneration() !== sessionGeneration) {
+              setRecovery('session-changed');
+              return 'failed';
+            }
+            if (!remainingRetryMs(record)) {
+              setRecovery('expired');
+              return record;
+            }
+            const original = page.find(item => item.id === attempt.requestId);
+            if (original?.status === 'needs_new_time' && original.version === attempt.body.expected_version) break;
+            if (original || page.length < limit) {
+              setRecovery('reconcile-resubmit');
+              return record;
+            }
+          }
+        }
         setRecovery({ attempt, record, rateLimited: false });
       } else {
         setRecovery(null);
