@@ -46,22 +46,31 @@ def scratch_pg(tmp_path):
 @contextmanager
 def _scratch_cluster(tools, user, password, tmp_path):
     data = tmp_path / "cluster"
-    pwfile = tmp_path / "synthetic.pw"
-    pwfile.write_text(password + "\n", encoding="ascii")
     env = {
         key: value
         for key, value in os.environ.items()
         if not key.upper().startswith("PG")
     }
     env.update(
-        PGPASSWORD=password,
         PGPASSFILE=str(tmp_path / "unused.pgpass"),
         PGCONNECT_TIMEOUT="4",
     )
     env.update(LC_ALL="C", LANG="C")
-    startup = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 
     def run(name, *args, archive=None, success=True, password_override=None):
+        # initdb asks twice. Detach it from any controlling terminal so both
+        # prompts read the pipe, without a password file or a command-line secret.
+        init = name == "initdb"
+        startup = 0
+        if os.name == "nt":
+            startup = (
+                subprocess.DETACHED_PROCESS if init else subprocess.CREATE_NO_WINDOW
+            )
+        child_env = env.copy()
+        if name in {"psql", "pg_dump", "pg_restore", "pg_basebackup"}:
+            child_env["PGPASSWORD"] = (
+                password if password_override is None else password_override
+            )
         # On Windows a started server can inherit pg_ctl's pipe handles.
         # Use no pipes for cluster control; server startup goes to pg.log.
         output = (
@@ -71,14 +80,11 @@ def _scratch_cluster(tools, user, password, tmp_path):
         )
         result = subprocess.run(
             [str(tools[name]), *map(str, args)],
-            input=archive,
-            env=(
-                env
-                if password_override is None
-                else {**env, "PGPASSWORD": password_override}
-            ),
+            input=(password + "\n").encode("ascii") * 2 if init else archive,
+            env=child_env,
             timeout=45,
             creationflags=startup,
+            start_new_session=init and os.name != "nt",
             check=False,
             **output,
         )
@@ -97,9 +103,8 @@ def _scratch_cluster(tools, user, password, tmp_path):
         "--encoding=UTF8",
         "--no-locale",
         "--auth=scram-sha-256",
-        f"--pwfile={pwfile}",
+        "--pwprompt",
     )
-    pwfile.unlink()
     with _running_cluster(run, tools, user, data) as cluster:
         sql, invoke, _ = cluster
         for name in ("synthetic_source", "synthetic_negative", "synthetic_restore"):
