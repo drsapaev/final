@@ -15,6 +15,7 @@ vi.mock('../../api/publicBooking', async () => {
     getPublicBookingOptions: vi.fn(),
     getPublicBookingAvailability: vi.fn(),
     getPatientPublicBookingAttemptRecovery: vi.fn(),
+    listPatientPublicBookingRequests: vi.fn(),
     createPatientPublicBookingAttemptRecovery: vi.fn(),
     resolvePatientPublicBookingAttemptRecovery: vi.fn(),
     submitPatientPublicBookingAttemptRecovery: vi.fn(),
@@ -38,6 +39,7 @@ import {
   getPublicBookingAvailability,
   getPublicBookingOptions,
   getPatientPublicBookingAttemptRecovery,
+  listPatientPublicBookingRequests,
   createPatientPublicBookingAttemptRecovery,
   resolvePatientPublicBookingAttemptRecovery,
   submitPatientPublicBookingAttemptRecovery,
@@ -53,6 +55,7 @@ const mockedCreateAppointment = vi.mocked(createPatientConfirmedPublicBookingApp
 const mockedCreateRequest = vi.mocked(createPatientPublicBookingRequest);
 const mockedResubmitRequest = vi.mocked(resubmitPatientPublicBookingRequest);
 const mockedGetRecovery = vi.mocked(getPatientPublicBookingAttemptRecovery);
+const mockedListRequests = vi.mocked(listPatientPublicBookingRequests);
 const mockedCreateRecovery = vi.mocked(createPatientPublicBookingAttemptRecovery);
 const mockedResolveRecovery = vi.mocked(resolvePatientPublicBookingAttemptRecovery);
 const mockedSubmitRecovery = vi.mocked(submitPatientPublicBookingAttemptRecovery);
@@ -253,6 +256,56 @@ describe('PatientBookingPage', () => {
     }));
     expect(mockedSubmitRecovery.mock.calls[0][0].request_body).toBe(stored.requestBody);
     expect(mockedSubmitRecovery.mock.calls[0][0].idempotency_key).toBe(stored.idempotencyKey);
+  });
+
+  describe('reopening a time change', () => {
+    const requestId = '3d7bdb53-c26e-46ed-81ec-9e7bdebd12ab';
+    const request = { id: requestId, version: 4, status: 'needs_new_time' };
+    const body = { expected_version: 4, appointment_date: todayInTashkent(), appointment_time: '09:00', expected_settings_version: 1 };
+    beforeEach(() => {
+      mockedGetRecovery.mockResolvedValue({
+        id: 'server-attempt-id',
+        operation: 'resubmit_request',
+        request_id: requestId,
+        idempotency_key: 'original-exact-key',
+        request_body: JSON.stringify(body),
+        expires_at: new Date(Date.now() + 900_000).toISOString(),
+      } as never);
+    });
+
+    it.each([
+      [{ ...request, status: 'pending', version: 5 }],
+      [{ ...request, status: 'confirmed' }],
+      [{ ...request, version: 6 }],
+      [{ ...request, id: 'unrelated' }],
+    ])('keeps replay hidden unless the original version still needs a time change (%o)', async (item) => {
+      mockedListRequests.mockResolvedValueOnce([item] as never);
+      renderPage();
+      expect(await screen.findByRole('link', { name: 'Проверить заявку в личном кабинете' })).toHaveAttribute('href', '/patient');
+      expect(screen.queryByRole('button', { name: 'Повторить ту же отправку' })).not.toBeInTheDocument();
+      expect(mockedSubmitRecovery).not.toHaveBeenCalled();
+      expect(mockedResolveRecovery).not.toHaveBeenCalled();
+    });
+
+    it('does not offer replay while checking a later page and preserves the original key', async () => {
+      const pending = deferred<Awaited<ReturnType<typeof listPatientPublicBookingRequests>>>();
+      mockedListRequests.mockResolvedValueOnce(Array(100).fill({ ...request, id: 'other' }))
+        .mockReturnValueOnce(pending.promise);
+      renderPage();
+      await waitFor(() => expect(mockedListRequests).toHaveBeenCalledWith({ limit: 100, offset: 100 }));
+      expect(screen.queryByRole('button', { name: 'Повторить ту же отправку' })).not.toBeInTheDocument();
+      await act(async () => pending.resolve([request] as never));
+      fireEvent.click(await screen.findByRole('button', { name: 'Повторить ту же отправку' }));
+      await waitFor(() => expect(mockedResubmitRequest).toHaveBeenCalledWith(requestId, body, 'original-exact-key', 1));
+    });
+
+    it('keeps submission locked if the status check fails', async () => {
+      mockedListRequests.mockRejectedValueOnce(new Error('offline'));
+      renderPage();
+      await screen.findByText(/Не удалось проверить незавершённую отправку/);
+      expect(screen.queryByRole('button', { name: 'Повторить ту же отправку' })).not.toBeInTheDocument();
+      expect(mockedSubmitRecovery).not.toHaveBeenCalled();
+    });
   });
 
   it('restores and retries a server-owned attempt after the page is reopened', async () => {
