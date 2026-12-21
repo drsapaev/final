@@ -85,6 +85,8 @@ type Copy = {
   recoveryCheckFailed: string;
   checkRecovery: string;
   requestFailed: string;
+  reconcileResubmit: string;
+  checkRequest: string;
   retrySame: string;
   resubmitContextExpired: string;
   contact: string;
@@ -145,6 +147,8 @@ const COPY: Record<PublicBookingLocale, Copy> = {
     recoveryCheckFailed: 'Не удалось проверить незавершённую отправку. Не создавайте новую; повторите проверку или свяжитесь с клиникой.',
     checkRecovery: 'Проверить прежнюю отправку',
     requestFailed: 'Не удалось безопасно проверить заявку. Не отправляйте её повторно; свяжитесь с регистратором.',
+    reconcileResubmit: 'Время в заявке могло измениться. Не отправляйте её повторно. Если в кабинете нет нового времени, свяжитесь с клиникой.',
+    checkRequest: 'Проверить заявку в личном кабинете',
     retrySame: 'Повторить ту же отправку',
     resubmitContextExpired: 'Данные для изменения прежней заявки устарели или потеряны. Откройте её в личном кабинете и начните выбор времени заново.',
     contact: 'Связаться с клиникой',
@@ -203,6 +207,8 @@ const COPY: Record<PublicBookingLocale, Copy> = {
     recoveryCheckFailed: 'Tugallanmagan yuborishni tekshirib bo‘lmadi. Yangisini yaratmang; tekshiruvni takrorlang yoki klinika bilan bog‘laning.',
     checkRecovery: 'Avvalgi yuborishni tekshirish',
     requestFailed: 'So‘rovni xavfsiz tekshirib bo‘lmadi. Uni qayta yubormang; registrator bilan bog‘laning.',
+    reconcileResubmit: 'So‘rovdagi vaqt o‘zgargan bo‘lishi mumkin. So‘rovni qayta yubormang. Kabinetda yangi vaqt ko‘rinmasa, klinika bilan bog‘laning.',
+    checkRequest: 'So‘rovni shaxsiy kabinetda tekshirish',
     retrySame: 'Ayni yuborishni takrorlash',
     resubmitContextExpired: 'Avvalgi so‘rovni o‘zgartirish ma’lumotlari eskirgan yoki yo‘qolgan. Bemor kabinetida so‘rovni ochib, vaqt tanlashni qaytadan boshlang.',
     contact: 'Klinika bilan bog‘lanish',
@@ -279,6 +285,7 @@ type PatientBookingRecovery =
   | { attempt: PatientBookingDelivery; record: PublicBookingAttemptRecovery; rateLimited: boolean }
   | 'expired'
   | 'session-changed'
+  | 'reconcile-resubmit'
   | 'check-failed';
 
 function remainingRetryMs(record: PublicBookingAttemptRecovery): number {
@@ -735,6 +742,10 @@ export default function PatientBookingPage() {
         && isPublicBookingRateLimited(requestError);
       if (!sessionIsCurrent()) {
         setRecovery('session-changed');
+      } else if (attempt.kind === 'resubmit'
+        && getPublicBookingErrorCode(requestError) === 'idempotency_reconciliation_required') {
+        // Resubmissions cannot replay a stored success. Keep the server record intact.
+        setRecovery('reconcile-resubmit');
       } else if (rateLimited || isUnknownPublicBookingOutcome(requestError)) {
         setRecovery({ attempt: delivery, record, rateLimited });
       } else {
@@ -1025,9 +1036,15 @@ export default function PatientBookingPage() {
               {recovery === 'expired' ? copy.recoveryExpired
                 : recovery === 'session-changed' ? copy.recoverySessionChanged
                   : recovery === 'check-failed' ? copy.recoveryCheckFailed
-                    : recovery.attempt.kind === 'confirmed' ? copy.appointmentUnknown : copy.requestUnknown}
+                    : recovery === 'reconcile-resubmit' ? copy.reconcileResubmit
+                      : recovery.attempt.kind === 'confirmed' ? copy.appointmentUnknown : copy.requestUnknown}
               {typeof recovery === 'object' && recovery.rateLimited ? ` ${copy.rateLimited}` : null}
             </p>
+            {recovery === 'reconcile-resubmit' ? (
+              <Link to="/patient" className="public-site__button" aria-describedby="booking-recovery-message">
+                {copy.checkRequest}
+              </Link>
+            ) : null}
             {recovery === 'check-failed' || typeof recovery === 'object' ? (
               <button type="button" className="public-site__button"
                 aria-describedby="booking-recovery-message" disabled={submitting || recoveryLoading}
