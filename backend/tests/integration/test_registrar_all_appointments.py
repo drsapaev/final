@@ -312,10 +312,15 @@ class TestRegistrarAllAppointments:
             "payments": 0,
         }
 
+        reservations = 0
+
         def count_reference_reads(
             _conn, _cursor, statement, _parameters, _context, _many
         ):
+            nonlocal reservations
             lowered = statement.lower()
+            if lowered.strip() == "update visits set id=id where 0":
+                reservations += 1
             for table in query_counts:
                 if re.search(rf"\b(?:from|join)\s+[\"`\[]?{table}\b", lowered):
                     query_counts[table] += 1
@@ -353,6 +358,8 @@ class TestRegistrarAllAppointments:
         ), query_counts
         assert query_counts["services"] <= 2, query_counts
         assert query_counts["payments"] == 1, query_counts
+        if connection.dialect.name == "sqlite":
+            assert reservations == 1, "reserve the SQLite writer once per batch"
 
         visits_by_id = {
             row["id"]: row for row in rows if row.get("record_kind") == "visit"

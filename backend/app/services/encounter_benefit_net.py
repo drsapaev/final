@@ -116,10 +116,20 @@ def _snapshot_digest(snapshot: dict) -> str:
     return hashlib.sha256(b"visit-financial-quote-v1\0" + encoded).hexdigest()
 
 
-def _sqlite_snapshot(db: Session, visit_id: int, *, lines_by_visit=None) -> dict:
+def _reserve_sqlite_writer(db: Session) -> None:
     # Reserve the single writer before multiple reads so they share a stable
     # clinical/financial snapshot. No application commit is performed here.
     db.execute(text("UPDATE visits SET id=id WHERE 0"))
+
+
+def _sqlite_snapshot(db: Session, visit_id: int) -> dict:
+    _reserve_sqlite_writer(db)
+    return _read_reserved_sqlite_snapshot(db, visit_id)
+
+
+def _read_reserved_sqlite_snapshot(
+    db: Session, visit_id: int, *, lines_by_visit=None
+) -> dict:
     selected = db.query(Visit).filter(Visit.id == visit_id).populate_existing().first()
     if selected is None:
         return {"visible": True, "selected": None}
@@ -366,7 +376,7 @@ def registrar_financial_snapshots(db: Session, visit_ids: list[int]) -> dict[int
             )
             return dict(db.execute(query, {"ids": visit_ids}).tuples().all())
         if db.get_bind().dialect.name == "sqlite":
-            db.execute(text("UPDATE visits SET id=id WHERE 0"))
+            _reserve_sqlite_writer(db)
             grouped = {key: [] for key in visit_ids}
             for line in (
                 db.query(VisitService)
@@ -375,7 +385,7 @@ def registrar_financial_snapshots(db: Session, visit_ids: list[int]) -> dict[int
             ):
                 grouped[line.visit_id].append(line)
             return {
-                key: _sqlite_snapshot(db, key, lines_by_visit=grouped)
+                key: _read_reserved_sqlite_snapshot(db, key, lines_by_visit=grouped)
                 for key in visit_ids
             }
     raise BenefitQuoteError("Неподдерживаемая база данных")
