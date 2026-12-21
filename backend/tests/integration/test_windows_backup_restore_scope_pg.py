@@ -58,15 +58,14 @@ def _scratch_cluster(tools, user, password, tmp_path):
     env.update(LC_ALL="C", LANG="C")
 
     def run(name, *args, archive=None, success=True, password_override=None):
-        # initdb asks twice. Detach it from any controlling terminal so both
-        # prompts read the pipe, without a password file or a command-line secret.
+        # initdb asks twice. Both prompts must read the pipe, never a console.
         init = name == "initdb"
-        startup = 0
-        if os.name == "nt":
-            startup = (
-                subprocess.DETACHED_PROCESS if init else subprocess.CREATE_NO_WINDOW
-            )
+        startup = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
         child_env = env.copy()
+        if init and os.name == "nt":
+            # PostgreSQL 17 simple_prompt can reopen CONIN$ in its Windows
+            # subprocess. Use its standard stdin fallback for initdb only.
+            child_env["OSTYPE"] = "msys"
         if name in {"psql", "pg_dump", "pg_restore", "pg_basebackup"}:
             child_env["PGPASSWORD"] = (
                 password if password_override is None else password_override
