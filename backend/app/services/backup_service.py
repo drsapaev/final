@@ -10,11 +10,12 @@ import os
 import re
 import secrets
 import shutil
+import sqlite3
 import stat as file_stat
 import subprocess
 import tempfile
 import uuid
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -186,6 +187,20 @@ def _select_restore_archive(
     raise FileNotFoundError("Backup not found")
 
 
+def _extract_gzip(source, destination) -> None:
+    """Fully decode and check the trailer before exposing any restore data."""
+    with gzip.GzipFile(fileobj=source, mode="rb") as wrapped:
+        shutil.copyfileobj(wrapped, destination)
+    # An empty gzip member is valid gzip. SQLite treats zero bytes as a new DB.
+    if destination.tell() == 0:
+        raise ValueError("Empty backup payload")
+
+
+def _sqlite_integrity(path: Path) -> str:
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as conn:
+        return conn.execute("PRAGMA integrity_check").fetchone()[0]
+
+
 @contextmanager
 def _restore_archive(path: Path, selected: os.stat_result):
     """Do not allow a replacement during the pre-restore safety backup."""
@@ -193,10 +208,11 @@ def _restore_archive(path: Path, selected: os.stat_result):
         opened = os.fstat(source.fileno())
         if not os.path.samestat(selected, opened) or opened.st_nlink != 1:
             raise BackupSecurityError("Selected backup changed")
+        if opened.st_size == 0:
+            raise ValueError("Empty backup file")
         if path.suffix == ".gz":
             with tempfile.TemporaryFile() as decoded:
-                with gzip.GzipFile(fileobj=source, mode="rb") as wrapped:
-                    shutil.copyfileobj(wrapped, decoded)
+                _extract_gzip(source, decoded)
                 decoded.seek(0)
                 yield decoded
         else:
@@ -729,6 +745,13 @@ class BackupService:
                         decoded = Path(directory) / "restore.db"
                         with decoded.open("xb") as destination:
                             shutil.copyfileobj(source, destination)
+                        # Check the private copy, never reopen the selected archive.
+                        try:
+                            integrity = _sqlite_integrity(decoded)
+                        except sqlite3.DatabaseError as exc:
+                            raise ValueError("Invalid SQLite backup") from exc
+                        if integrity != "ok":
+                            raise ValueError("SQLite backup failed integrity check")
                         shutil.copy(decoded, target_db)
 
             elif db_url.startswith("postgresql"):
@@ -808,51 +831,26 @@ class BackupService:
     def verify_backup(self, backup_filename: str) -> dict[str, any]:
         """Verify backup integrity"""
         try:
-            # SECURITY: validate filename before joining to backup_dir.
-            # Closes CodeQL py/path-injection #1191-#1193 (verify path).
-            backup_path = _resolve_backup_path(self.backup_dir, backup_filename)
-            if not backup_path.exists():
-                raise FileNotFoundError(f"Backup not found: {backup_filename}")
-
-            # Basic checks
-            stat = backup_path.stat()
+            backup_path, stat = _select_restore_archive(
+                self.backup_dir, backup_filename
+            )
             size = stat.st_size
-
             if size == 0:
-                return {
-                    "valid": False,
-                    "error": "Backup file is empty",
-                }
+                return {"valid": False, "error": "Backup file is empty"}
 
-            # BR-019: route by what the archive actually is, not by its
-            # filename — this service writes PostgreSQL custom-format dumps
-            # (pg_dump -F c) under a .db[.gz] name, and the historical code
-            # fed every such file to SQLite's integrity_check, reporting a
-            # restorable PG dump as {"valid": false, "file is not a
-            # database"}. SQLite is tried first (no external tool); a
-            # non-SQLite file falls through to pg_restore --list; anything
-            # neither can read is invalid — the historical "valid: size > 0"
-            # fallback is gone.
-            is_gz = backup_path.suffix == ".gz"
-            check_path = str(backup_path)
-            temp_db = None
-            try:
-                if is_gz:
-                    with tempfile.NamedTemporaryFile(
-                        delete=False, suffix=".db"
-                    ) as temp_db:
-                        with gzip.open(backup_path, "rb") as f_in:
-                            shutil.copyfileobj(f_in, temp_db)
-                    check_path = temp_db.name
-
-                import sqlite3
-
-                try:
-                    conn = sqlite3.connect(check_path)
-                    try:
-                        integrity = conn.execute("PRAGMA integrity_check").fetchone()[0]
-                    finally:
-                        conn.close()
+            # Like restore, verify the selected file without reopening its name.
+            with _restore_archive(backup_path, stat) as source:
+                header = source.read(16)
+                # Clear read-ahead before handing the OS descriptor to pg_restore.
+                # A buffered rewind within the header may leave the fd offset ahead.
+                source.seek(0, os.SEEK_END)
+                source.seek(0)
+                if header == b"SQLite format 3\x00":
+                    with tempfile.TemporaryDirectory() as directory:
+                        snapshot = Path(directory) / "verify.db"
+                        with snapshot.open("xb") as destination:
+                            shutil.copyfileobj(source, destination)
+                        integrity = _sqlite_integrity(snapshot)
                     return {
                         "valid": integrity == "ok",
                         **(
@@ -868,11 +866,10 @@ class BackupService:
                         "size_mb": round(size / (1024 * 1024), 2),
                         "created_at": datetime.fromtimestamp(stat.st_mtime).isoformat(),
                     }
-                except sqlite3.DatabaseError:
-                    pass  # not a SQLite database — try the PostgreSQL path
 
                 list_result = subprocess.run(
-                    [_resolve_pg_tool("pg_restore"), "-l", check_path],
+                    [_resolve_pg_tool("pg_restore"), "-l"],
+                    stdin=source,
                     capture_output=True,
                     text=True,
                     check=False,
@@ -897,9 +894,6 @@ class BackupService:
                     "size_mb": round(size / (1024 * 1024), 2),
                     "created_at": datetime.fromtimestamp(stat.st_mtime).isoformat(),
                 }
-            finally:
-                if temp_db is not None:
-                    os.unlink(temp_db.name)
 
         except Exception as e:
             return {
