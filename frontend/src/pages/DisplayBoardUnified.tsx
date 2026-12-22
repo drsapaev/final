@@ -172,7 +172,7 @@ const extractBoardStats = (source: Record<string, unknown> | null | undefined): 
 /**
  * Объединенное табло очереди с полным функционалом
  * Объединяет функции из DisplayBoard.jsx и QueueBoard.jsx
- * 
+ *
  * Поддерживает:
  * - WebSocket подключение (новое)
  * - Многоязычность ru/uz/en (старое)
@@ -1109,7 +1109,7 @@ export default function DisplayBoardUnified({
               className="displayboard-btn"
               title={t('misc.dbu_title_fullscreen')}
               aria-label={document.fullscreenElement ? t('misc.dbu_aria_exit_fullscreen') : t('misc.dbu_aria_enter_fullscreen')}>
-              
+
               {document.fullscreenElement ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
             </button>
 
@@ -1118,7 +1118,7 @@ export default function DisplayBoardUnified({
               className="displayboard-btn"
               title={boardSettings.soundEnabled ? t('misc.dbu_title_sound_off') : t('misc.dbu_title_sound_on')}
               aria-label={boardSettings.soundEnabled ? t('misc.dbu_title_sound_off') : t('misc.dbu_title_sound_on')}>
-              
+
               {boardSettings.soundEnabled ? <Volume2 size={16} /> : <VolumeX size={16} />}
             </button>
 
@@ -1127,7 +1127,7 @@ export default function DisplayBoardUnified({
               className="displayboard-btn"
               title={t('misc.dbu_title_contrast')}
               aria-label={boardSettings.contrastMode ? t('misc.dbu_aria_contrast_off') : t('misc.dbu_aria_contrast_on')}>
-              
+
               {boardSettings.contrastMode ? <EyeOff size={16} /> : <Eye size={16} />}
             </button>
 
@@ -1135,7 +1135,7 @@ export default function DisplayBoardUnified({
               onClick={toggleLanguage}
               className="displayboard-btn"
               title={t('misc.dbu_title_switch_lang')}>
-              
+
               <Globe size={16} />
               {boardSettings.language.toUpperCase()}
             </button>
@@ -1232,7 +1232,7 @@ export default function DisplayBoardUnified({
           key={announcement.created_at}
           className="displayboard-announcement"
           data-announcement-type={announcement.announcement_type}>
-          
+
               📢 {announcement.text}
             </div>
         )}
@@ -1246,11 +1246,11 @@ export default function DisplayBoardUnified({
           key={resolveBoardEntryKey(entry, entryIndex)}
           className="displayboard-queue-card"
           data-status={entry.status}>
-          
+
             <div className="displayboard-queue-number">
               {entry.number}
             </div>
-            
+
             {/* RQ-24.a.2: владелец/кабинет отличают одинаковые номера разных очередей. */}
             {(entry.doctor_name || entry.specialist_name) &&
           <div className="displayboard-queue-owner">
@@ -1390,10 +1390,7 @@ function todayStr() {
 }
 
 function timeNow() {
-  const d = new Date();
-  return String(d.getHours()).padStart(2, '0') + ':' +
-  String(d.getMinutes()).padStart(2, '0') + ':' +
-  String(d.getSeconds()).padStart(2, '0');
+  return formatRegistrarTime(new Date(), 'en-GB', { includeSeconds: true });
 }
 
 function tBoard(key: string, lang: string = 'ru') {

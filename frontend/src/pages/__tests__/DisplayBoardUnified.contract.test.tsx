@@ -1,6 +1,6 @@
 import React from 'react';
 import { act, render, screen, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const wsMock = vi.hoisted(() => ({
   openDisplayBoardWS: vi.fn(),
@@ -34,6 +34,32 @@ describe('DisplayBoardUnified contract', () => {
     vi.clearAllMocks();
     (window.localStorage.getItem as unknown as { mockReturnValue: (v: unknown) => void }).mockReturnValue(null);
     window.HTMLMediaElement.prototype.play = vi.fn().mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('shows clinic time and rolls over at Tashkent midnight independently of device time', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-21T18:59:59Z'));
+    const deviceHour = vi.spyOn(Date.prototype, 'getHours').mockReturnValue(21);
+    apiMock.api.get.mockResolvedValue({ data: { last_ticket: 0 } });
+    wsMock.openDisplayBoardWS.mockReturnValue(vi.fn());
+    let view: ReturnType<typeof render> | undefined;
+
+    try {
+      await act(async () => {
+        view = render(<DisplayBoardUnified department="Reg" dateStr="2026-12-21" boardId="main_board" refreshMs={60000} />);
+      });
+      const clock = view?.container.querySelector('.displayboard-clock');
+      expect(clock?.textContent?.trim()).toBe('23:59:59');
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+      expect(clock?.textContent?.trim()).toBe('00:00:00');
+    } finally {
+      view?.unmount();
+      deviceHour.mockRestore();
+    }
   });
 
   it('treats /board/state as stats-only and uses websocket initial_state for live rows', async () => {
