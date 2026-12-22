@@ -1,5 +1,5 @@
 import { useTranslation } from '../../i18n/useTranslation';
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { useState, useEffect, useCallback, useLayoutEffect, useMemo, useRef } from 'react';
 import type { CSSProperties } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import ModernDialog from '../dialogs/ModernDialog';
@@ -151,6 +151,12 @@ const ModernQueueManager = ({
   const selectionKey = JSON.stringify([effectiveDoctor, effectiveDate, actionSpecialty]);
   const selectionKeyRef = useRef(selectionKey);
   selectionKeyRef.current = selectionKey;
+  // Each committed selection owns its reception dialogs. Invalidating on
+  // cleanup also rejects A → B → A and confirmations after unmount.
+  const receptionSelectionGeneration = useRef(0);
+  useLayoutEffect(() => () => {
+    receptionSelectionGeneration.current += 1;
+  }, [selectionKey]);
   const loadEpoch = useRef(0);
   const startingRef = useRef(false);
   const [starting, setStarting] = useState(false);
@@ -399,6 +405,7 @@ const ModernQueueManager = ({
     // Confirmation: открытие приёма закрывает онлайн-запись для новых пациентов.
     // UX Audit Registrar #2: window.confirm() → useConfirm hook.
     const doctorName = doctors.find((d) => String(d.id) === String(effectiveDoctor))?.full_name || t('misc.mqm_selected_doctor_default');
+    const generation = receptionSelectionGeneration.current;
     const confirmed = await confirm({
       title: t('misc.mqm_confirm_open_title'),
       message: t('misc.mqm_confirm_open_message', { doctorName }),
@@ -407,7 +414,7 @@ const ModernQueueManager = ({
       cancelLabel: t('misc.cancel'),
       intent: 'warning',
     });
-    if (!confirmed) {
+    if (!confirmed || generation !== receptionSelectionGeneration.current) {
       return;
     }
 
@@ -441,6 +448,7 @@ const ModernQueueManager = ({
     }
 
     // UX Audit Registrar #2: window.confirm() → useConfirm hook.
+    const generation = receptionSelectionGeneration.current;
     const confirmed = await confirm({
       title: t('misc.mqm_confirm_close_title'),
       message: t('misc.mqm_confirm_close_message'),
@@ -449,7 +457,7 @@ const ModernQueueManager = ({
       cancelLabel: t('misc.cancel'),
       intent: 'primary',
     });
-    if (!confirmed) {
+    if (!confirmed || generation !== receptionSelectionGeneration.current) {
       return;
     }
 

@@ -1,6 +1,6 @@
 /** The active action snapshot is canonical and bound to one doctor/date selection. */
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -15,13 +15,15 @@ const queueMocks = vi.hoisted(() => ({
   generateClinicQRCode: vi.fn(),
   openReceptionForDoctor: vi.fn(),
   closeReceptionForDoctor: vi.fn(),
+  isReceptionOpen: true,
+  confirm: vi.fn(),
   setQrData: vi.fn(),
 }));
 
 vi.mock('../../../hooks/useQueueManager', () => ({
   useQueueManager: () => ({
     loading: false,
-    queueData: { entries: [], is_open: true },
+    queueData: { entries: [], is_open: queueMocks.isReceptionOpen },
     statistics: null,
     qrData: null,
     specialists: queueMocks.specialists,
@@ -44,7 +46,7 @@ vi.mock('../../../hooks/useQueueWebSocket', () => ({
 }));
 
 vi.mock('../../common/ConfirmDialog', () => ({
-  useConfirm: () => [vi.fn(async () => true), null],
+  useConfirm: () => [queueMocks.confirm, null],
 }));
 
 vi.mock('../../../i18n/useTranslation', () => ({
@@ -86,6 +88,10 @@ function renderManager(props: Record<string, unknown> = {}) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  queueMocks.isReceptionOpen = true;
+  queueMocks.confirm.mockResolvedValue(true);
+  queueMocks.openReceptionForDoctor.mockResolvedValue({ success: true });
+  queueMocks.closeReceptionForDoctor.mockResolvedValue({ success: true });
   queueMocks.loadQueueSnapshot.mockResolvedValue({ entries: [], is_open: true });
   queueMocks.getTodayQueue.mockResolvedValue(queueSnapshot());
   queueMocks.callNextPatientInQueue.mockImplementation(async () => {
@@ -318,4 +324,40 @@ describe('QMAN-FE-001 (UI half): a failed current-selection load surfaces a reco
     await waitFor(() => expect(queueMocks.loadQueueSnapshot).toHaveBeenCalled());
     expect(screen.queryByRole('alert')).toBeNull();
   });
+});
+
+
+describe.each([
+  { action: 'open', name: 'misc.mqm_open_reception', isOpen: false, run: queueMocks.openReceptionForDoctor },
+  { action: 'close', name: 'misc.mqm_btn_close_reception', isOpen: true, run: queueMocks.closeReceptionForDoctor },
+])('registrar $action confirmation', ({ name, isOpen, run }) => {
+  const registrar = (doctor = '7', date = '2026-11-03') => (
+    <ThemeProvider>
+      <ModernQueueManager mode="registrar" doctors={DOCTORS} selectedDoctor={doctor} selectedDate={date} />
+    </ThemeProvider>
+  );
+
+  it.each(['doctor', 'round-trip', 'date', 'unmount', 'unchanged', 'cancelled'])(
+    'does not reuse consent from a different selection (%s)',
+    async (change) => {
+      queueMocks.isReceptionOpen = isOpen;
+      let resolve!: (result: boolean) => void;
+      queueMocks.confirm.mockImplementationOnce(() => new Promise<boolean>((done) => { resolve = done; }));
+      const view = render(registrar());
+      fireEvent.click(screen.getByRole('button', { name }));
+      expect(queueMocks.confirm).toHaveBeenCalledTimes(1);
+
+      if (change === 'doctor' || change === 'round-trip') view.rerender(registrar('3'));
+      if (change === 'round-trip') view.rerender(registrar());
+      if (change === 'date') view.rerender(registrar('7', '2026-11-04'));
+      if (change === 'unmount') view.unmount();
+
+      await act(async () => { resolve(change !== 'cancelled'); });
+      if (change === 'unchanged') {
+        expect(run).toHaveBeenCalledExactlyOnceWith({ specialistId: '7', targetDate: '2026-11-03' });
+      } else {
+        expect(run).not.toHaveBeenCalled();
+      }
+    },
+  );
 });
