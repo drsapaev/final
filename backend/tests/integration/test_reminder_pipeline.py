@@ -809,26 +809,42 @@ def test_reschedule_route_clears_reminder_stamp(pipeline_db, make_visit):
         s.close()
 
 
-def test_reschedule_tomorrow_route_clears_reminder_stamp(pipeline_db, make_visit):
-    """Same contract for POST /visits/{visit_id}/reschedule/tomorrow."""
-    from datetime import timedelta
-
-    from app.api.v1.endpoints.visits import (
-        reschedule_visit_tomorrow as reschedule_tomorrow_route,
-    )
+@pytest.mark.parametrize("days_until_visit", [2, 1], ids=["move", "already-tomorrow"])
+def test_reschedule_tomorrow_route_clears_reminder_stamp(
+    pipeline_db, make_visit, monkeypatch, days_until_visit
+):
+    """A real move clears the stamp. Repeating the existing date preserves it."""
+    from app.api.v1.endpoints import visits as visits_routes
     from app.models.visit import Visit
 
+    # The visit date was fixed at collection. Model both sides of midnight
+    # explicitly so the expected transition cannot change during the run.
+    class RouteDate(date):
+        @classmethod
+        def today(cls):
+            return FIXTURE_DATE - timedelta(days=days_until_visit)
+
+    monkeypatch.setattr(visits_routes, "date", RouteDate)
     visit_id, s, _new_date, stale_lease = _stamp_and_reschedule_setup(
         pipeline_db, make_visit
     )
     try:
-        reschedule_tomorrow_route(visit_id=visit_id, db=s)
+        before = s.get(Visit, visit_id)
+        assert before.visit_date == FIXTURE_DATE
+        stamp = before.reminder_sent_at
+        generation = before.reminder_generation
+        assert stamp is not None
 
+        visits_routes.reschedule_visit_tomorrow(visit_id=visit_id, db=s)
+        s.expire_all()
         row = s.query(Visit).filter(Visit.id == visit_id).first()
-        assert row.visit_date == date.today() + timedelta(days=1)
-        assert (
-            row.reminder_sent_at is None
-        ), "tomorrow-reschedule must invalidate the stale reminder stamp"
+        assert row.visit_date == RouteDate.today() + timedelta(days=1)
+        if days_until_visit == 2:
+            assert row.reminder_sent_at is None
+            assert row.reminder_generation == generation + 1
+        else:
+            assert row.reminder_sent_at == stamp
+            assert row.reminder_generation == generation
         assert row.reminder_claimed_at == stale_lease.replace(
             tzinfo=None
         ), "tomorrow-reschedule preserves the lease value (round 8; live refuses)"
