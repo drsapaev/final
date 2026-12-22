@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import socket
+import sys
 
 import uvicorn
 
@@ -56,6 +57,11 @@ class WindowsServer(uvicorn.Server):
 
 
 def main() -> int:
+    if sys.platform == "win32":
+        from app.windows_native import configure
+
+        configure()
+
     config = uvicorn.Config(
         "app.main:app",
         host="127.0.0.1",
