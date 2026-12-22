@@ -28,7 +28,6 @@ import {
 import { useTheme } from '../contexts/ThemeContext';
 
 import logger from '../utils/logger';
-import { formatRegistrarTime } from '../utils/dateUtils';
 import './displayboard.css';
 import { useTranslation } from '../i18n/useTranslation';
 import { safeJsonParse } from '../utils/safeJsonParse';
@@ -234,7 +233,23 @@ export default function DisplayBoardUnified({
   // Состояние статистики (старое)
   const [stats, setStats] = useState<BoardStats>(DEFAULT_BOARD_STATS);
   const [err, setErr] = useState('');
-  const [nowStr, setNowStr] = useState(timeNow());
+  const [now, setNow] = useState(() => new Date());
+  const [clinicTimezone, setClinicTimezone] = useState<string | null>(null);
+  const clockFormatters = useMemo(() => {
+    if (!clinicTimezone) return null;
+    try {
+      const base = {
+        timeZone: clinicTimezone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+      } as const;
+      return {
+        minute: new Intl.DateTimeFormat('en-GB', base),
+        second: new Intl.DateTimeFormat('en-GB', { ...base, second: '2-digit' }),
+      };
+    } catch {
+      // An unsupported zone must not silently fall back to the TV's zone.
+      return null;
+    }
+  }, [clinicTimezone]);
 
   // Состояние табло (старое)
   const [board, setBoard] = useState<BoardState>({
@@ -328,6 +343,7 @@ export default function DisplayBoardUnified({
   // снапшот настроек запрашивается для ТЕКУЩЕГО табло (board=...).
   async function loadBoardState() {setErr('');try {const st = (await api.get('/board/state', { params: { date: qs.d, ...(qs.department ? { department: qs.department } : {}), board: currentBoardId } })).data as Record<string, unknown> | undefined;if (st && typeof st === 'object') {
         setStats(extractBoardStats(st));
+        setClinicTimezone(typeof st.clinic_timezone === 'string' ? st.clinic_timezone : null);
         setBoard({
           brand: String(st.brand ?? st.title ?? 'Clinic'),
           logo: String(st.logo ?? st.logo_url ?? ''),
@@ -819,7 +835,7 @@ export default function DisplayBoardUnified({
     loadWindowsRef.current();
     if (!forgetDeviceRequested || hasStaffToken) connectWebSocketRef.current();
 
-    const clock = setInterval(() => setNowStr(timeNow()), 1000);
+    const clock = setInterval(() => setNow(new Date()), 1000);
 
     // QR-FE-009: polling здесь обновляет ТОЛЬКО снапшот статистики/настроек
     // (/board/state) — по бэкенд-контракту (backend/app/api/v1/endpoints/
@@ -962,8 +978,14 @@ export default function DisplayBoardUnified({
 
   // Форматирование времени (новое)
   const formatTime = (dateString?: string) => {
-    if (!dateString) return '';
-    return formatRegistrarTime(dateString);
+    if (!dateString || !clockFormatters) return '—';
+    // Older rows can contain a clinic-local wall time without an offset.
+    // Preserve the stored time instead of guessing an offset from the TV.
+    const storedLocal = /^\d{4}-\d{2}-\d{2}[T ]([01]\d|2[0-3]):([0-5]\d)(?::[0-5]\d(?:\.\d+)?)?$/.exec(dateString);
+    if (storedLocal) return storedLocal.slice(1).join(':');
+    if (!/(?:Z|[+-]\d{2}:\d{2})$/i.test(dateString)) return '—';
+    const date = new Date(dateString);
+    return Number.isNaN(date.getTime()) ? '—' : clockFormatters.minute.format(date);
   };
 
   // Темы оформления (новое)
@@ -1098,7 +1120,7 @@ export default function DisplayBoardUnified({
           <div className="displayboard-flex-center-8">
             <Clock size={20} color={currentTheme.textSecondary} />
             <span className="displayboard-clock">
-              {nowStr}
+              {clockFormatters?.second.format(now) ?? '—'}
             </span>
           </div>
 
@@ -1332,7 +1354,7 @@ export default function DisplayBoardUnified({
 
         <div className="displayboard-stat-card">
           <div className="displayboard-stat-value-md">
-            {formatRegistrarTime(new Date().toISOString())}
+            {clockFormatters?.minute.format(now) ?? '—'}
           </div>
           <div className="displayboard-stat-label">{t('misc.dbu_stat_current_time')}</div>
         </div>
@@ -1389,9 +1411,6 @@ function todayStr() {
   String(d.getDate()).padStart(2, '0');
 }
 
-function timeNow() {
-  return formatRegistrarTime(new Date(), 'en-GB', { includeSeconds: true });
-}
 
 function tBoard(key: string, lang: string = 'ru') {
   const translations = {

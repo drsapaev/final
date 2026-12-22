@@ -1,18 +1,39 @@
 from __future__ import annotations
 
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_db
+from app.crud.clinic import get_queue_settings, get_setting_by_key
 from app.models.display_config import DisplayBoard
 from app.services.online_queue import load_stats
 
 router = APIRouter(prefix="/board", tags=["board"])
 
 
-@router.get("/state", summary="Состояние очереди для табло", response_model=dict[str, Any])
+def _board_clinic_timezone(db: Session) -> str | None:
+    # Prefer Admin → Clinic Settings. Older installations without that row
+    # already define their clinic day through the queue settings.
+    setting = get_setting_by_key(db, "clinic_timezone")
+    value = (
+        setting.value
+        if setting is not None and setting.category == "clinic"
+        else get_queue_settings(db).get("timezone")
+    )
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        return ZoneInfo(value).key
+    except (ValueError, ZoneInfoNotFoundError):
+        return None
+
+
+@router.get(
+    "/state", summary="Состояние очереди для табло", response_model=dict[str, Any]
+)
 def board_state(
     department: str | None = Query(None, min_length=1, max_length=64),
     date: str = Query(..., description="YYYY-MM-DD"),
@@ -64,20 +85,19 @@ def board_state(
         # gate patient names (rows + current call) exactly like the WS
         # channel. DisplayBoard keyed by `name` (no board_id column).
         selected_board = (
-            db.query(DisplayBoard)
-            .filter(DisplayBoard.name == "main_board")
-            .first()
+            db.query(DisplayBoard).filter(DisplayBoard.name == "main_board").first()
         )
+
+    clinic_timezone = _board_clinic_timezone(db)
 
     if department is None:
         # Multi-department board: honest suppression of the legacy
         # counters (they would be inferred from arbitrary URL text).
         return {
             "department": None,
+            "clinic_timezone": clinic_timezone,
             "show_patient_names": (
-                selected_board.show_patient_names
-                if selected_board
-                else "initials"
+                selected_board.show_patient_names if selected_board else "initials"
             ),
             "date_str": date,
             "is_open": False,
@@ -88,32 +108,23 @@ def board_state(
             "done": 0,
             "stats_available": False,
             "queue_display_count": (
-                selected_board.queue_display_count
-                if selected_board
-                else 5
+                selected_board.queue_display_count if selected_board else 5
             ),
             "show_announcements": (
-                selected_board.show_announcements
-                if selected_board
-                else True
+                selected_board.show_announcements if selected_board else True
             ),
             "voice_announcements": (
-                selected_board.voice_announcements
-                if selected_board
-                else False
+                selected_board.voice_announcements if selected_board else False
             ),
-            "sound_enabled": (
-                selected_board.sound_enabled if selected_board else True
-            ),
+            "sound_enabled": (selected_board.sound_enabled if selected_board else True),
         }
 
     s = load_stats(db, department=department, date_str=date)
     return {
         "department": s.department,
+        "clinic_timezone": clinic_timezone,
         "show_patient_names": (
-            selected_board.show_patient_names
-            if selected_board
-            else "initials"
+            selected_board.show_patient_names if selected_board else "initials"
         ),
         "date_str": s.date_str,
         "is_open": s.is_open,
@@ -132,7 +143,5 @@ def board_state(
         "voice_announcements": (
             selected_board.voice_announcements if selected_board else False
         ),
-        "sound_enabled": (
-            selected_board.sound_enabled if selected_board else True
-        ),
+        "sound_enabled": (selected_board.sound_enabled if selected_board else True),
     }

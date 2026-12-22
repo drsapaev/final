@@ -22,6 +22,7 @@ from datetime import UTC, datetime
 import pytest
 from sqlalchemy.orm import Session
 
+from app.models.clinic import ClinicSettings
 from app.models.display_config import DisplayBoard
 from app.models.setting import Setting
 
@@ -138,3 +139,38 @@ def test_department_payload_unchanged_with_new_keys(client, db_session):
     assert "queue_entries" not in payload
     assert "current_call" not in payload
     assert "announcements" not in payload
+
+
+@pytest.mark.parametrize("department", [None, "Reg"])
+def test_board_uses_admin_clinic_timezone_after_settings_save(
+    client, db_session, admin_auth_headers, department
+):
+    db_session.add(
+        ClinicSettings(category="queue", key="timezone", value="Asia/Tashkent")
+    )
+    db_session.commit()
+    params = {"date": "2026-12-21"}
+    if department is not None:
+        params["department"] = department
+
+    legacy = client.get("/api/v1/board/state", params=params)
+    assert legacy.status_code == 200, legacy.text
+    assert legacy.json()["clinic_timezone"] == "Asia/Tashkent"
+
+    for timezone, expected in [
+        ("Asia/Dubai", "Asia/Dubai"),
+        ("Europe/Moscow", "Europe/Moscow"),
+        ("Invalid/TimeZone", None),
+    ]:
+        saved = client.put(
+            "/api/v1/admin/clinic/settings",
+            json={"settings": {"clinic_timezone": timezone}},
+            headers=admin_auth_headers,
+        )
+        assert saved.status_code == 200, saved.text
+        response = client.get("/api/v1/board/state", params=params)
+        assert response.status_code == 200, response.text
+        payload = response.json()
+        assert payload["clinic_timezone"] == expected
+        assert payload["stats_available"] == (department is not None)
+        assert {"queue_entries", "current_call", "announcements"}.isdisjoint(payload)

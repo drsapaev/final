@@ -40,26 +40,62 @@ describe('DisplayBoardUnified contract', () => {
     vi.useRealTimers();
   });
 
-  it('shows clinic time and rolls over at Tashkent midnight independently of device time', async () => {
+  it('uses the admin timezone at midnight and applies a new setting on the next poll', async () => {
     vi.useFakeTimers();
-    vi.setSystemTime(new Date('2026-12-21T18:59:59Z'));
-    const deviceHour = vi.spyOn(Date.prototype, 'getHours').mockReturnValue(21);
-    apiMock.api.get.mockResolvedValue({ data: { last_ticket: 0 } });
+    vi.setSystemTime(new Date('2026-12-21T19:59:59Z'));
+    let timezone = 'Asia/Dubai';
+    apiMock.api.get.mockImplementation(async (url: string) => ({
+      data: url === '/board/state' ? { last_ticket: 0, clinic_timezone: timezone } : [],
+    }));
     wsMock.openDisplayBoardWS.mockReturnValue(vi.fn());
     let view: ReturnType<typeof render> | undefined;
 
     try {
       await act(async () => {
-        view = render(<DisplayBoardUnified department="Reg" dateStr="2026-12-21" boardId="main_board" refreshMs={60000} />);
+        view = render(<DisplayBoardUnified department="Reg" dateStr="2026-12-21" boardId="main_board" refreshMs={15000} />);
       });
       const clock = view?.container.querySelector('.displayboard-clock');
       expect(clock?.textContent?.trim()).toBe('23:59:59');
       await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
       expect(clock?.textContent?.trim()).toBe('00:00:00');
+      timezone = 'Europe/Moscow';
+      await act(async () => { await vi.advanceTimersByTimeAsync(14000); });
+      expect(clock?.textContent?.trim()).toBe('23:00:14');
+      expect(wsMock.openDisplayBoardWS).toHaveBeenCalledTimes(1);
     } finally {
       view?.unmount();
-      deviceHour.mockRestore();
     }
+  });
+
+  it('uses daylight saving time from the configured IANA zone', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-03-29T00:59:59Z'));
+    apiMock.api.get.mockResolvedValue({ data: { last_ticket: 0, clinic_timezone: 'Europe/Berlin' } });
+    wsMock.openDisplayBoardWS.mockReturnValue(vi.fn());
+    let view: ReturnType<typeof render> | undefined;
+    try {
+      await act(async () => {
+        view = render(<DisplayBoardUnified department="Reg" dateStr="2026-03-29" boardId="main_board" />);
+      });
+      const clock = view?.container.querySelector('.displayboard-clock');
+      expect(clock?.textContent?.trim()).toBe('01:59:59');
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+      expect(clock?.textContent?.trim()).toBe('03:00:00');
+    } finally {
+      view?.unmount();
+    }
+  });
+
+  it.each([undefined, 'Invalid/TimeZone'])('does not guess a device timezone when API sends %s', async (timezone) => {
+    apiMock.api.get.mockResolvedValue({ data: { last_ticket: 0, clinic_timezone: timezone } });
+    wsMock.openDisplayBoardWS.mockReturnValue(vi.fn());
+    const { container } = render(<DisplayBoardUnified department="Reg" dateStr="2026-12-21" boardId="main_board" />);
+    await waitFor(() => {
+      expect(apiMock.api.get).toHaveBeenCalledWith('/board/state', {
+        params: { department: 'Reg', date: '2026-12-21', board: 'main_board' },
+      });
+    });
+    expect(container.querySelector('.displayboard-clock')?.textContent?.trim()).toBe('—');
   });
 
   it('treats /board/state as stats-only and uses websocket initial_state for live rows', async () => {
