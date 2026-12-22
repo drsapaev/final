@@ -57,13 +57,22 @@ def _make_patient(db_session, *, phone="+998900550011"):
 
 def _make_visit(db_session, patient, amount, *, name="SYNTHETIC-csh-fe-008-idem"):
     visit = Visit(
-        patient_id=patient.id, status="open", discount_mode="none",
+        patient_id=patient.id,
+        status="open",
+        discount_mode="none",
         confirmation_context_epoch=1,  # This metadata fixture omits migration 0102.
     )
     db_session.add(visit)
     db_session.flush()
     db_session.add(
-        VisitService(visit_id=visit.id, service_id=1, name=name, qty=1, price=amount, currency="UZS")
+        VisitService(
+            visit_id=visit.id,
+            service_id=1,
+            name=name,
+            qty=1,
+            price=amount,
+            currency="UZS",
+        )
     )
     db_session.commit()
     return visit
@@ -98,8 +107,12 @@ def test_same_client_request_id_replays_single_payment_without_second_row(
     patient = _make_patient(db_session)
     visit = _make_visit(db_session, patient, 100000)
     key = str(uuid4())
-    body = {"visit_id": visit.id, "amount": 40000, "method": "cash",
-            "client_request_id": key}
+    body = {
+        "visit_id": visit.id,
+        "amount": 40000,
+        "method": "cash",
+        "client_request_id": key,
+    }
 
     first = client.post(SINGLE_URL, headers=admin_auth_headers, json=body)
     assert first.status_code == 200, first.text
@@ -109,7 +122,9 @@ def test_same_client_request_id_replays_single_payment_without_second_row(
 
     assert first.json() == second.json(), "replay must return the stored response"
     rows = _paid_rows(db_session, visit)
-    assert len(rows) == 1, f"retry must not create a second payment row, got {len(rows)}"
+    assert (
+        len(rows) == 1
+    ), f"retry must not create a second payment row, got {len(rows)}"
     assert rows[0].amount == Decimal("40000")
 
 
@@ -119,15 +134,27 @@ def test_different_client_request_ids_create_separate_partial_payments(
     patient = _make_patient(db_session, phone="+998900550012")
     visit = _make_visit(db_session, patient, 100000)
 
-    first = client.post(SINGLE_URL, headers=admin_auth_headers, json={
-        "visit_id": visit.id, "amount": 40000, "method": "cash",
-        "client_request_id": str(uuid4()),
-    })
+    first = client.post(
+        SINGLE_URL,
+        headers=admin_auth_headers,
+        json={
+            "visit_id": visit.id,
+            "amount": 40000,
+            "method": "cash",
+            "client_request_id": str(uuid4()),
+        },
+    )
     assert first.status_code == 200, first.text
-    second = client.post(SINGLE_URL, headers=admin_auth_headers, json={
-        "visit_id": visit.id, "amount": 60000, "method": "cash",
-        "client_request_id": str(uuid4()),
-    })
+    second = client.post(
+        SINGLE_URL,
+        headers=admin_auth_headers,
+        json={
+            "visit_id": visit.id,
+            "amount": 60000,
+            "method": "cash",
+            "client_request_id": str(uuid4()),
+        },
+    )
     assert second.status_code == 200, second.text
 
     assert len(_paid_rows(db_session, visit)) == 2
@@ -139,13 +166,25 @@ def test_missing_client_request_id_keeps_legacy_behavior(
     patient = _make_patient(db_session, phone="+998900550013")
     visit = _make_visit(db_session, patient, 100000)
 
-    first = client.post(SINGLE_URL, headers=admin_auth_headers, json={
-        "visit_id": visit.id, "amount": 40000, "method": "cash",
-    })
+    first = client.post(
+        SINGLE_URL,
+        headers=admin_auth_headers,
+        json={
+            "visit_id": visit.id,
+            "amount": 40000,
+            "method": "cash",
+        },
+    )
     assert first.status_code == 200, first.text
-    second = client.post(SINGLE_URL, headers=admin_auth_headers, json={
-        "visit_id": visit.id, "amount": 40000, "method": "cash",
-    })
+    second = client.post(
+        SINGLE_URL,
+        headers=admin_auth_headers,
+        json={
+            "visit_id": visit.id,
+            "amount": 40000,
+            "method": "cash",
+        },
+    )
     assert second.status_code == 200, second.text
 
     # Old clients without the key are not deduplicated (documented compat).
@@ -166,42 +205,72 @@ def test_replay_returns_stored_result_even_after_visit_fully_settled(
     visit = _make_visit(db_session, patient, 100000)
     first_key = str(uuid4())
 
-    first = client.post(SINGLE_URL, headers=admin_auth_headers, json={
-        "visit_id": visit.id, "amount": 40000, "method": "cash",
-        "client_request_id": first_key,
-    })
+    first = client.post(
+        SINGLE_URL,
+        headers=admin_auth_headers,
+        json={
+            "visit_id": visit.id,
+            "amount": 40000,
+            "method": "cash",
+            "client_request_id": first_key,
+        },
+    )
     assert first.status_code == 200, first.text
-    top_up = client.post(SINGLE_URL, headers=admin_auth_headers, json={
-        "visit_id": visit.id, "amount": 60000, "method": "cash",
-        "client_request_id": str(uuid4()),
-    })
+    top_up = client.post(
+        SINGLE_URL,
+        headers=admin_auth_headers,
+        json={
+            "visit_id": visit.id,
+            "amount": 60000,
+            "method": "cash",
+            "client_request_id": str(uuid4()),
+        },
+    )
     assert top_up.status_code == 200, top_up.text
 
-    replay = client.post(SINGLE_URL, headers=admin_auth_headers, json={
-        "visit_id": visit.id, "amount": 40000, "method": "cash",
-        "client_request_id": first_key,
-    })
+    replay = client.post(
+        SINGLE_URL,
+        headers=admin_auth_headers,
+        json={
+            "visit_id": visit.id,
+            "amount": 40000,
+            "method": "cash",
+            "client_request_id": first_key,
+        },
+    )
     assert replay.status_code == 200, replay.text
     assert replay.json() == first.json()
     assert len(_paid_rows(db_session, visit)) == 2
 
 
-def test_receipt_with_missing_owner_requires_reconciliation(client, db_session, admin_auth_headers):
+def test_receipt_with_missing_owner_requires_reconciliation(
+    client, db_session, admin_auth_headers
+):
     patient = _make_patient(db_session)
     visit = _make_visit(db_session, patient, 100000)
     key = str(uuid4())
-    body = {"visit_id": visit.id, "amount": 40000, "method": "cash", "client_request_id": key}
+    body = {
+        "visit_id": visit.id,
+        "amount": 40000,
+        "method": "cash",
+        "client_request_id": key,
+    }
     first = client.post(SINGLE_URL, headers=admin_auth_headers, json=body)
     assert first.status_code == 200, first.text
 
-    receipt = db_session.query(PaymentClientRequest).filter_by(client_request_id=key).one()
+    receipt = (
+        db_session.query(PaymentClientRequest).filter_by(client_request_id=key).one()
+    )
     receipt.created_by = None
     db_session.commit()
 
     retry = client.post(SINGLE_URL, headers=admin_auth_headers, json=body)
     assert retry.status_code == 409, retry.text
     assert retry.json()["detail"]["reason"] == "client_request_id_owner_unverified"
-    assert db_session.query(PaymentClientRequest).filter_by(client_request_id=key).count() == 1
+    assert (
+        db_session.query(PaymentClientRequest).filter_by(client_request_id=key).count()
+        == 1
+    )
     [payment] = _paid_rows(db_session, visit)
     assert payment.id == first.json()["id"] and payment.amount == Decimal("40000")
 
@@ -213,8 +282,12 @@ def test_grouped_same_client_request_id_replays_without_second_allocation(
     visit_a = _make_visit(db_session, patient, 60000, name="SYNTHETIC-idem-A")
     visit_b = _make_visit(db_session, patient, 40000, name="SYNTHETIC-idem-B")
     key = str(uuid4())
-    body = {"visit_ids": [visit_a.id, visit_b.id], "amount": 100000,
-            "method": "cash", "client_request_id": key}
+    body = {
+        "visit_ids": [visit_a.id, visit_b.id],
+        "amount": 100000,
+        "method": "cash",
+        "client_request_id": key,
+    }
 
     first = client.post(GROUPED_URL, headers=admin_auth_headers, json=body)
     assert first.status_code == 200, first.text
@@ -236,7 +309,11 @@ def test_grouped_same_client_request_id_replays_without_second_allocation(
 
 
 def test_grouped_receipt_failure_rolls_back_and_redacts_internal_details(
-    client, db_session, admin_auth_headers, monkeypatch, caplog,
+    client,
+    db_session,
+    admin_auth_headers,
+    monkeypatch,
+    caplog,
 ):
     patient = _make_patient(db_session)
     visit = _make_visit(db_session, patient, 100000)
@@ -250,16 +327,29 @@ def test_grouped_receipt_failure_rolls_back_and_redacts_internal_details(
         "app.api.v1.endpoints.cashier._payments.commit_with_client_request",
         fail_receipt,
     )
-    response = client.post(GROUPED_URL, headers=admin_auth_headers, json={
-        "visit_ids": [visit.id], "amount": 40000, "method": "cash", "client_request_id": key,
-    })
+    response = client.post(
+        GROUPED_URL,
+        headers=admin_auth_headers,
+        json={
+            "visit_ids": [visit.id],
+            "amount": 40000,
+            "method": "cash",
+            "client_request_id": key,
+        },
+    )
 
     assert response.status_code == 500
     assert response.json() == {"detail": "Grouped cashier payment allocation failed"}
-    assert "Grouped cashier payment allocation failed error_type=RuntimeError" in caplog.text
+    assert (
+        "Grouped cashier payment allocation failed error_type=RuntimeError"
+        in caplog.text
+    )
     assert diagnostic not in caplog.text
     assert not _paid_rows(db_session, visit)
-    assert db_session.query(PaymentClientRequest).filter_by(client_request_id=key).count() == 0
+    assert (
+        db_session.query(PaymentClientRequest).filter_by(client_request_id=key).count()
+        == 0
+    )
 
 
 def test_grouped_missing_client_request_id_keeps_legacy_behavior(
@@ -269,44 +359,72 @@ def test_grouped_missing_client_request_id_keeps_legacy_behavior(
     visit_a = _make_visit(db_session, patient, 60000, name="SYNTHETIC-idem-C")
     visit_b = _make_visit(db_session, patient, 40000, name="SYNTHETIC-idem-D")
 
-    response = client.post(GROUPED_URL, headers=admin_auth_headers, json={
-        "visit_ids": [visit_a.id, visit_b.id], "amount": 100000, "method": "cash",
-    })
+    response = client.post(
+        GROUPED_URL,
+        headers=admin_auth_headers,
+        json={
+            "visit_ids": [visit_a.id, visit_b.id],
+            "amount": 100000,
+            "method": "cash",
+        },
+    )
     assert response.status_code == 200, response.text
     assert len(response.json()["payments"]) == 2
 
 
-def test_cross_endpoint_key_reuse_is_rejected(
-    client, db_session, admin_auth_headers
-):
+def test_cross_endpoint_key_reuse_is_rejected(client, db_session, admin_auth_headers):
     patient = _make_patient(db_session, phone="+998900550017")
     visit = _make_visit(db_session, patient, 100000)
     key = str(uuid4())
 
-    first = client.post(SINGLE_URL, headers=admin_auth_headers, json={
-        "visit_id": visit.id, "amount": 40000, "method": "cash",
-        "client_request_id": key,
-    })
+    first = client.post(
+        SINGLE_URL,
+        headers=admin_auth_headers,
+        json={
+            "visit_id": visit.id,
+            "amount": 40000,
+            "method": "cash",
+            "client_request_id": key,
+        },
+    )
     assert first.status_code == 200, first.text
 
     # Same key against the grouped endpoint would replay a single-payment
     # payload through a grouped response model — reject it explicitly.
-    cross = client.post(GROUPED_URL, headers=admin_auth_headers, json={
-        "visit_ids": [visit.id], "amount": 40000, "method": "cash",
-        "client_request_id": key,
-    })
+    cross = client.post(
+        GROUPED_URL,
+        headers=admin_auth_headers,
+        json={
+            "visit_ids": [visit.id],
+            "amount": 40000,
+            "method": "cash",
+            "client_request_id": key,
+        },
+    )
     assert cross.status_code == 409, cross.text
 
 
-@pytest.mark.parametrize("same_owner", [True, False], ids=["same-owner", "different-owner"])
+@pytest.mark.parametrize(
+    "same_owner", [True, False], ids=["same-owner", "different-owner"]
+)
 def test_concurrent_duplicate_checks_receipt_owner(
-    client, db_session, admin_auth_headers, other_cashier_headers, monkeypatch, same_owner
+    client,
+    db_session,
+    admin_auth_headers,
+    other_cashier_headers,
+    monkeypatch,
+    same_owner,
 ):
     """A conflicting receipt insert rolls back and keeps replay owner-bound."""
     patient = _make_patient(db_session, phone="+998900550018")
     visit = _make_visit(db_session, patient, 100000)
     key = str(uuid4())
-    body = {"visit_id": visit.id, "amount": 40000, "method": "cash", "client_request_id": key}
+    body = {
+        "visit_id": visit.id,
+        "amount": 40000,
+        "method": "cash",
+        "client_request_id": key,
+    }
     first = client.post(SINGLE_URL, headers=admin_auth_headers, json=body)
     assert first.status_code == 200, first.text
 
@@ -321,7 +439,9 @@ def test_concurrent_duplicate_checks_receipt_owner(
             return None
         return real_find(db_session_arg, key_arg)
 
-    monkeypatch.setattr(payment_client_requests, "find_payment_client_request", miss_only_the_precheck)
+    monkeypatch.setattr(
+        payment_client_requests, "find_payment_client_request", miss_only_the_precheck
+    )
 
     headers = admin_auth_headers if same_owner else other_cashier_headers
     response = client.post(SINGLE_URL, headers=headers, json=body)
@@ -340,11 +460,15 @@ def test_concurrent_duplicate_checks_receipt_owner(
 
 
 @pytest.mark.parametrize("endpoint", ["single", "grouped"])
-def test_postgres_receipt_conflict_rolls_back_under_the_runtime_role(guarded_pg, endpoint):
+def test_postgres_receipt_conflict_rolls_back_under_the_runtime_role(
+    guarded_pg, endpoint
+):
     owner, runtime, ids = guarded_pg
     with owner.begin() as connection:
         _install_cashier_receipt_policy(
-            connection, owner.dialect.default_schema_name, runtime.url.username,
+            connection,
+            owner.dialect.default_schema_name,
+            runtime.url.username,
         )
 
     key = str(uuid4())
@@ -357,22 +481,36 @@ def test_postgres_receipt_conflict_rolls_back_under_the_runtime_role(guarded_pg,
         "response_payload": payload,
     }
     with Session(runtime) as winner:
-        assert payment_client_requests.commit_with_client_request(winner, created_by=ids["stage"], **receipt) is None
+        assert (
+            payment_client_requests.commit_with_client_request(
+                winner, created_by=ids["stage"], **receipt
+            )
+            is None
+        )
 
     with Session(runtime) as other:
-        other.add(PaymentClientRequest(
-            client_request_id=rolled_back_key,
-            endpoint=endpoint,
-            response_payload={"id": 2},
-            created_by=ids["confirm"],
-        ))
+        other.add(
+            PaymentClientRequest(
+                client_request_id=rolled_back_key,
+                endpoint=endpoint,
+                response_payload={"id": 2},
+                created_by=ids["confirm"],
+            )
+        )
         with pytest.raises(HTTPException) as denied:
-            payment_client_requests.commit_with_client_request(other, created_by=ids["confirm"], **receipt)
+            payment_client_requests.commit_with_client_request(
+                other, created_by=ids["confirm"], **receipt
+            )
         assert denied.value.status_code == 409
         assert denied.value.detail["reason"] == "client_request_id_owner_mismatch"
 
     with Session(runtime) as retry:
-        assert payment_client_requests.commit_with_client_request(retry, created_by=ids["stage"], **receipt) == payload
+        assert (
+            payment_client_requests.commit_with_client_request(
+                retry, created_by=ids["stage"], **receipt
+            )
+            == payload
+        )
         [stored] = retry.query(PaymentClientRequest).all()
         assert stored.client_request_id == key
         assert stored.created_by == ids["stage"]
@@ -382,21 +520,27 @@ def test_postgres_receipt_conflict_rolls_back_under_the_runtime_role(guarded_pg,
         stored.created_by = None
         archive.commit()
     with Session(runtime) as retry, pytest.raises(HTTPException) as unknown:
-        payment_client_requests.commit_with_client_request(retry, created_by=ids["stage"], **receipt)
+        payment_client_requests.commit_with_client_request(
+            retry, created_by=ids["stage"], **receipt
+        )
     assert unknown.value.status_code == 409
     assert unknown.value.detail["reason"] == "client_request_id_owner_unverified"
 
 
-def test_non_uuid_client_request_id_is_rejected(
-    client, db_session, admin_auth_headers
-):
+def test_non_uuid_client_request_id_is_rejected(client, db_session, admin_auth_headers):
     patient = _make_patient(db_session, phone="+998900550019")
     visit = _make_visit(db_session, patient, 100000)
 
-    response = client.post(SINGLE_URL, headers=admin_auth_headers, json={
-        "visit_id": visit.id, "amount": 40000, "method": "cash",
-        "client_request_id": "not-a-uuid",
-    })
+    response = client.post(
+        SINGLE_URL,
+        headers=admin_auth_headers,
+        json={
+            "visit_id": visit.id,
+            "amount": 40000,
+            "method": "cash",
+            "client_request_id": "not-a-uuid",
+        },
+    )
     assert response.status_code == 422, response.text
 
 
@@ -407,10 +551,16 @@ def test_keyed_payment_still_rejects_registrar_role(
     patient = _make_patient(db_session, phone="+998900550020")
     visit = _make_visit(db_session, patient, 100000)
 
-    response = client.post(SINGLE_URL, headers=registrar_auth_headers, json={
-        "visit_id": visit.id, "amount": 40000, "method": "cash",
-        "client_request_id": str(uuid4()),
-    })
+    response = client.post(
+        SINGLE_URL,
+        headers=registrar_auth_headers,
+        json={
+            "visit_id": visit.id,
+            "amount": 40000,
+            "method": "cash",
+            "client_request_id": str(uuid4()),
+        },
+    )
     assert response.status_code == 403, response.text
 
 

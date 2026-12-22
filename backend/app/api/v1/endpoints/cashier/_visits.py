@@ -2,6 +2,7 @@
 
 Split from cashier.py (1787 LOC god file → modular).
 """
+
 from __future__ import annotations
 
 from app.api.v1.endpoints.cashier._helpers import *  # noqa: F401, F403
@@ -37,7 +38,7 @@ from app.api.v1.endpoints.cashier._helpers import (  # noqa: F401
 async def mark_visit_as_paid(
     visit_id: int,
     db: Session = Depends(deps.get_db),
-    current_user = Depends(deps.require_roles("Admin", "Cashier")),
+    current_user=Depends(deps.require_roles("Admin", "Cashier")),
 ):
     """
     Отметить визит как оплаченный.
@@ -71,16 +72,21 @@ async def mark_visit_as_paid(
         visit = db.query(Visit).filter(Visit.id == visit_id).first()
         if not visit:
             raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Визит не найден"
+                status_code=status.HTTP_404_NOT_FOUND, detail="Визит не найден"
             )
 
         quote_summary = payment_service.summarize_visits([visit])
         payment_currency = quote_summary["currency"]
         if payment_currency is None:
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Валюта визита требует сверки")
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Валюта визита требует сверки",
+            )
         if payment_currency != "UZS":
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Эта валюта пока недоступна в интерфейсе кассы")
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Эта валюта пока недоступна в интерфейсе кассы",
+            )
         total_amount = quote_summary["total_amount"]
 
         if total_amount == 0:
@@ -103,7 +109,9 @@ async def mark_visit_as_paid(
             # статус визита и не должна менять registration type.
             # VisitLifecycleService.restore_operational_status_after_payment_change()
             # normalizes any legacy "paid" status to an operational status.
-            visit = lifecycle_service.restore_operational_status_after_payment_change(visit_id)
+            visit = lifecycle_service.restore_operational_status_after_payment_change(
+                visit_id
+            )
             db.commit()
 
             await _emit_payment_notification(
@@ -121,7 +129,7 @@ async def mark_visit_as_paid(
             "visit_id": visit_id,
             "status": visit.status,
             "payment_status": "paid",
-            "amount": float(total_amount)
+            "amount": float(total_amount),
         }
 
     except HTTPException:
@@ -132,7 +140,7 @@ async def mark_visit_as_paid(
         logger.exception("Unhandled cashier endpoint error")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Internal server error"
+            detail="Internal server error",
         )
 
 
@@ -143,7 +151,7 @@ async def mark_visit_as_paid(
 async def get_payment_receipt(
     payment_id: int,
     db: Session = Depends(deps.get_db),
-    current_user = Depends(deps.require_roles("Admin", "Cashier")),
+    current_user=Depends(deps.require_roles("Admin", "Cashier")),
 ):
     """Генерация PDF-чека для платежа."""
     try:
@@ -162,9 +170,8 @@ async def get_payment_receipt(
         logger.exception("Unhandled cashier endpoint error")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Internal server error"
+            detail="Internal server error",
         )
 
 
 # ===================== ПОЧАСОВАЯ СТАТИСТИКА =====================
-
