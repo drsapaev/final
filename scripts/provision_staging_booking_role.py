@@ -6,11 +6,10 @@ import os
 import re
 import sys
 
-from sqlalchemy import create_engine, text
-from sqlalchemy.engine import Engine, make_url
-
 from provision_capability_namespace import capability_schema_name
 from provision_confirmation_subject_role import provision as provision_subject
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import Connection, Engine, make_url
 
 OWNER = "miniapp_synthetic"
 RUNTIME = "miniapp_booking"
@@ -40,6 +39,33 @@ APPEND = (
 LOCK = ("patients", "telegram_users", "doctors", "departments", "services", "clinic_settings")
 
 
+def _check_booking_tables(db: Connection) -> None:
+    tables = sorted(set(READ + APPEND + LOCK + ("visits",)) | READ_COLUMNS.keys())
+    owned = db.scalars(text("""
+        SELECT relname FROM pg_class
+        WHERE relnamespace='public'::regnamespace AND relname=ANY(:tables)
+          AND relkind='r' AND relrowsecurity AND relowner=current_user::regrole
+    """), {"tables": tables})
+    if set(owned) != set(tables):
+        raise ValueError("Unexpected booking table ownership or RLS state")
+
+    # On a fresh PostgreSQL 17 cluster, 0176 installs exactly these two
+    # trigger-only policies. Check their bodies as well as their names.
+    guard = "((CURRENT_USER = 'pg_database_owner'::name) AND (pg_trigger_depth() > 0))"
+    policies = db.execute(text("""
+        SELECT c.relname, p.polname, p.polcmd::text, p.polpermissive,
+               p.polroles = ARRAY['pg_database_owner'::regrole::oid],
+               pg_get_expr(p.polqual, p.polrelid), pg_get_expr(p.polwithcheck, p.polrelid)
+        FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid
+        WHERE c.relnamespace='public'::regnamespace AND c.relname=ANY(:tables)
+    """), {"tables": tables})
+    if set(policies) != {
+        ("visits", "financial_fence_read", "r", True, True, guard, None),
+        ("visits", "financial_fence_lock", "w", True, True, guard, "false"),
+    }:
+        raise ValueError("Unexpected booking RLS policies")
+
+
 def provision(engine: Engine, password: str) -> None:
     url = engine.url
     if (url.drivername != "postgresql+psycopg" or url.host not in {"postgres", "127.0.0.1"}
@@ -59,13 +85,7 @@ def provision(engine: Engine, password: str) -> None:
               AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname IN (:runtime,:cap))
         """), {"runtime": RUNTIME, "cap": CAPABILITY}):
             raise ValueError("Expected a fresh synthetic booking fixture")
-        for table in sorted(set(READ + APPEND + LOCK + ("visits",)) | READ_COLUMNS.keys()):
-            if not db.scalar(text("""
-                SELECT relrowsecurity AND relowner=current_user::regrole
-                  AND NOT EXISTS (SELECT FROM pg_policy WHERE polrelid=c.oid)
-                FROM pg_class c WHERE c.oid=to_regclass(:relation) AND relkind='r'
-            """), {"relation": f"public.{table}"}):
-                raise ValueError(f"Unexpected booking table ownership or RLS state: {table}")
+        _check_booking_tables(db)
         flags = "NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT"
         db.exec_driver_sql(f"CREATE ROLE {CAPABILITY} NOLOGIN {flags}")
         db.exec_driver_sql(f"CREATE ROLE {RUNTIME} LOGIN {flags}")
