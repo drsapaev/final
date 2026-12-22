@@ -1,65 +1,73 @@
-{% comment %}
+{#
 Шаблон талона очереди для ESC/POS принтеров (58мм)
 Основа: detail.md стр. 3721-3888, passport.md стр. 1925-2063
-{% endcomment %}
-{% raw %}
+#}
+{# Printer control bytes must come only from the literal ESC/POS commands below. #}
+{% macro field(value) -%}
+    {%- for ch in (value if value is not none else "") | string if ch >= ' ' and not ('\x7f' <= ch <= '\x9f') -%}
+        {{- ch -}}
+    {%- endfor -%}
+{%- endmacro %}
 {{ '\x1b\x40' }}{{ '\x1b\x61\x01' }}
 ========================================
-      {{ clinic_name | upper }}
+      {{ field((clinic_name or "") | upper) }}
 ========================================
 {{ '\x1b\x45\x01' }}ТАЛОН ОЧЕРЕДИ{{ '\x1b\x45\x00' }}
 
-Дата: {{ date | strftime('%d.%m.%Y') }}
-Время выдачи: {{ time | strftime('%H:%M') }}
+Дата: {{ field(date | strftime('%d.%m.%Y')) }}
+Время выдачи: {{ field(time | strftime('%H:%M')) }}
 
 ----------------------------------------
 {{ '\x1b\x21\x30' }}НОМЕР В ОЧЕРЕДИ{{ '\x1b\x21\x00' }}
 
-{{ '\x1b\x21\x88' }}      № {{ queue_number | string | center(6) }}{{ '\x1b\x21\x00' }}
+{{ '\x1b\x21\x08\x1b\x2d\x01' }}      № {{ field(queue_number | string | center(6)) }}{{ '\x1b\x21\x00' }}
 
 ----------------------------------------
-Врач: {{ doctor_name }}
-Специальность: {{ specialty_name }}
-{% if cabinet %}Кабинет: {{ cabinet }}{% endif %}
+Врач: {{ field(doctor_name) }}
+Специальность: {{ field(specialty_name) }}
+{% if cabinet %}
+Кабинет: {{ field(cabinet) }}
+{% endif %}
 
 {% if source == 'online' %}
-🌐 Онлайн запись
-Окно приема: {{ time_window }}
+Онлайн запись
+Окно приема: {{ field(time_window) }}
 {% else %}
-🏥 Регистратура
+Регистратура
 {% endif %}
 
 {% if services %}
 УСЛУГИ:
 {% for service in services %}
-• {{ service.name }}
-{% if service.price %}  {{ service.price }} {{ service.currency }}{% endif %}
+- {{ field(service.name) }}
+{% if service.price %}
+  {{ field(service.price) }} {{ field(service.currency) }}
+{% endif %}
 {% endfor %}
 
 {% if total_cost %}
-ИТОГО: {{ total_cost }} UZS
+ИТОГО: {{ field(total_cost) }} UZS
 {% endif %}
 {% endif %}
 
 ----------------------------------------
 {{ '\x1b\x45\x01' }}ВАЖНАЯ ИНФОРМАЦИЯ:{{ '\x1b\x45\x00' }}
 
-• Приходите за 15 минут до приема
-• При опоздании более чем на 30 минут
+- Приходите за 15 минут до приема
+- При опоздании более чем на 30 минут
   талон может быть аннулирован
-• Имейте при себе документы
+- Имейте при себе документы
 
 {% if queue_info %}
-В очереди перед вами: {{ queue_info.ahead }}
-Примерное время ожидания: {{ queue_info.wait_time }}
+В очереди перед вами: {{ field(queue_info.ahead) }}
+Примерное время ожидания: {{ field(queue_info.wait_time) }}
 {% endif %}
 
 ----------------------------------------
-Справки: {{ clinic_phone }}
-{{ clinic_address }}
+Справки: {{ field(clinic_phone) }}
+{{ field(clinic_address) }}
 
 {{ '\x1b\x61\x01' }}Спасибо за обращение!{{ '\x1b\x61\x00' }}
 
 {{ '\x1b\x64\x03' }}
 {{ '\x1d\x56\x00' }}
-{% endraw %}
