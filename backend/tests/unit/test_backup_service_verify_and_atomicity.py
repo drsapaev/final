@@ -99,8 +99,12 @@ def test_verify_routes_pg_custom_dump_to_pg_restore_list(tmp_path, monkeypatch):
         backup_service_module, "_resolve_pg_tool", lambda name: f"synthetic_{name}"
     )
     recorded: list[list[str]] = []
+    streams = []
 
-    def fake_run(cmd, **kwargs):
+    def fake_run(cmd, *, stdin, **kwargs):
+        assert stdin.read() == archive.read_bytes()
+        assert cmd[1:] == ["-l"]
+        streams.append(stdin)
         recorded.append([str(part) for part in cmd])
         return _ok(cmd, stdout=" synthetic archive TOC line\n")
 
@@ -110,6 +114,7 @@ def test_verify_routes_pg_custom_dump_to_pg_restore_list(tmp_path, monkeypatch):
 
     assert result["valid"] is True, result
     assert result["format"] == "postgresql-custom"
+    assert streams[0].closed
     assert "pg_restore --list" in result["verify_mode"]
     assert recorded and any(
         "-l" in cmd for cmd in recorded
@@ -141,6 +146,38 @@ def test_verify_routes_pg_custom_gz_archive_via_private_extraction(
     assert result["format"] == "postgresql-custom"
     leftovers = [p.name for p in tmp_path.iterdir() if p.suffix == ".db"]
     assert leftovers == [], f"extraction temp leaked: {leftovers}"
+
+
+def test_verify_rejects_linked_archive(tmp_path):
+    svc = _make_service(tmp_path)
+    original = tmp_path / "synthetic.db.gz"
+    original.write_bytes(gzip.compress(b"SYNTHETIC"))
+    linked = tmp_path / "linked.db.gz"
+    linked.hardlink_to(original)
+
+    result = svc.verify_backup(linked.name)
+    assert not result["valid"]
+    assert "regular backup archive" in result["error"]
+
+
+def test_verify_rejects_replacement_before_open(tmp_path, monkeypatch):
+    svc = _make_service(tmp_path)
+    archive = tmp_path / "synthetic.db.gz"
+    archive.write_bytes(gzip.compress(b"SYNTHETIC-original"))
+    select = backup_service_module._select_restore_archive
+
+    def replace_after_selection(directory, filename):
+        selected = select(directory, filename)
+        archive.rename(tmp_path / "original.db.gz")
+        archive.write_bytes(gzip.compress(b"SYNTHETIC-replacement"))
+        return selected
+
+    monkeypatch.setattr(
+        backup_service_module, "_select_restore_archive", replace_after_selection
+    )
+    result = svc.verify_backup(archive.name)
+    assert not result["valid"]
+    assert "Selected backup changed" in result["error"]
 
 
 def test_verify_fails_closed_on_unknown_archive_content(tmp_path, monkeypatch):

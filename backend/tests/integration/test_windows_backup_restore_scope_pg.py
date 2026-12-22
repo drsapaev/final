@@ -238,8 +238,13 @@ def test_service_gzip_restore_reads_back_and_rolls_back(
     monkeypatch.setenv("BACKUP_RETENTION_DAYS", "7")
     monkeypatch.setenv("MAX_BACKUPS", "10")
     svc = service.BackupService(None, str(tmp_path / "archives"))
+    plain = svc.backup_dir / "synthetic.db"
+    payload = dump()
+    plain.write_bytes(payload)
+    assert svc.verify_backup(plain.name)["valid"]
+    plain.unlink()
     archive = svc.backup_dir / "synthetic.db.gz"
-    original = gzip.compress(dump())
+    original = gzip.compress(payload)
     archive.write_bytes(original)
     assert read_target() == b"SYNTHETIC-before"
     assert svc.verify_backup(archive.name)["valid"]
