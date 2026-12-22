@@ -40,6 +40,33 @@ describe('DisplayBoardUnified contract', () => {
     vi.useRealTimers();
   });
 
+  it.each([true, false])('uses a silent first snapshot for each queue day (sound enabled %s)', async (soundInitial) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-21T12:00:00Z'));
+    let snapshot = { date_str: '2026-12-21', last_ticket: 47 };
+    apiMock.api.get.mockImplementation(async (url: string) => ({
+      data: url === '/board/state' ? snapshot : [],
+    }));
+    wsMock.openDisplayBoardWS.mockReturnValue(vi.fn());
+    const play = vi.mocked(window.HTMLMediaElement.prototype.play);
+    let view: ReturnType<typeof render> | undefined;
+    try {
+      await act(async () => {
+        view = render(<DisplayBoardUnified department="Reg" boardId="main_board" soundInitial={soundInitial} />);
+      });
+      expect(play).not.toHaveBeenCalled();
+      snapshot = { date_str: '2026-12-22', last_ticket: 1 };
+      await act(async () => { await vi.advanceTimersByTimeAsync(30000); });
+      expect(play).not.toHaveBeenCalled();
+      snapshot = { ...snapshot, last_ticket: 2 };
+      await act(async () => { await vi.advanceTimersByTimeAsync(30000); });
+      expect(play).toHaveBeenCalledTimes(soundInitial ? 1 : 0);
+      expect(wsMock.openDisplayBoardWS).toHaveBeenCalledTimes(1);
+    } finally {
+      view?.unmount();
+    }
+  });
+
   it('uses the admin timezone at midnight and applies a new setting on the next poll', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-21T19:59:59Z'));
@@ -61,6 +88,29 @@ describe('DisplayBoardUnified contract', () => {
       timezone = 'Europe/Moscow';
       await act(async () => { await vi.advanceTimersByTimeAsync(14000); });
       expect(clock?.textContent?.trim()).toBe('23:00:14');
+      expect(wsMock.openDisplayBoardWS).toHaveBeenCalledTimes(1);
+    } finally {
+      view?.unmount();
+    }
+  });
+
+  it('rolls the visible date with the clinic clock without an explicit date', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-21T19:59:59Z'));
+    apiMock.api.get.mockResolvedValue({ data: { last_ticket: 0, clinic_timezone: 'Asia/Dubai' } });
+    wsMock.openDisplayBoardWS.mockReturnValue(vi.fn());
+    let view: ReturnType<typeof render> | undefined;
+    try {
+      await act(async () => {
+        view = render(<DisplayBoardUnified department="Reg" boardId="main_board" />);
+      });
+      const date = view?.container.querySelector('.displayboard-brand-subtitle');
+      expect(date?.textContent).toContain('2026-12-21');
+      expect(apiMock.api.get).toHaveBeenCalledWith('/board/state', {
+        params: { department: 'Reg', board: 'main_board' },
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+      expect(date?.textContent).toContain('2026-12-22');
       expect(wsMock.openDisplayBoardWS).toHaveBeenCalledTimes(1);
     } finally {
       view?.unmount();

@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_db
-from app.crud.clinic import get_queue_settings, get_setting_by_key
+from app.crud.clinic import clinic_today, get_queue_settings, get_setting_by_key
 from app.models.display_config import DisplayBoard
 from app.services.online_queue import load_stats
 
@@ -36,7 +36,9 @@ def _board_clinic_timezone(db: Session) -> str | None:
 )
 def board_state(
     department: str | None = Query(None, min_length=1, max_length=64),
-    date: str = Query(..., description="YYYY-MM-DD"),
+    date: str | None = Query(
+        None, description="YYYY-MM-DD; defaults to the clinic queue day"
+    ),
     board: str | None = Query(None, max_length=100),
     db: Session = Depends(get_db),
 ):
@@ -89,8 +91,15 @@ def board_state(
         )
 
     clinic_timezone = _board_clinic_timezone(db)
+    snapshot_date = date
+    if snapshot_date is None:
+        try:
+            snapshot_date = clinic_today(db).isoformat()
+        except (ValueError, TypeError, ZoneInfoNotFoundError):
+            # An invalid queue setting must not guess a day or load counters.
+            pass
 
-    if department is None:
+    if department is None or snapshot_date is None:
         # Multi-department board: honest suppression of the legacy
         # counters (they would be inferred from arbitrary URL text).
         return {
@@ -99,7 +108,7 @@ def board_state(
             "show_patient_names": (
                 selected_board.show_patient_names if selected_board else "initials"
             ),
-            "date_str": date,
+            "date_str": snapshot_date,
             "is_open": False,
             "start_number": 1,
             "last_ticket": 0,
@@ -119,7 +128,7 @@ def board_state(
             "sound_enabled": (selected_board.sound_enabled if selected_board else True),
         }
 
-    s = load_stats(db, department=department, date_str=date)
+    s = load_stats(db, department=department, date_str=snapshot_date)
     return {
         "department": s.department,
         "clinic_timezone": clinic_timezone,
