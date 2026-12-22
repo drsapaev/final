@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from decimal import Decimal
 from typing import Any
 
 from app.api.v1.endpoints.registrar_integration._helpers import *  # noqa
@@ -416,6 +417,34 @@ def _entry_dedupe_key(entry: dict) -> tuple:
     return entry_type, entry_id, slice_key
 
 
+_BALANCE_ROLES = frozenset({"admin", "registrar", "cashier"})
+
+
+def _visible_visit_balance(
+    cache, *, role, visit_id, patient_id, payment_status, awaiting_decision
+):
+    """Never attach a quote by position, queue number or an unverified visit link."""
+    if (
+        role not in _BALANCE_ROLES
+        or awaiting_decision
+        or not visit_id
+        or not patient_id
+    ):
+        return None
+    visit = cache.get("visits", {}).get(visit_id)
+    balance = cache.get("balances", {}).get(visit_id)
+    if (
+        visit is None
+        or visit.patient_id != patient_id
+        or not balance
+        or balance["balance_visit_id"] != visit_id
+        or payment_status == "reconciliation_required"
+        or (payment_status == "paid" and Decimal(balance["remaining_amount"]) > 0)
+    ):
+        return None
+    return balance
+
+
 def _build_queue_result(
     db: Session,
     current_user,
@@ -734,6 +763,16 @@ def _build_queue_result(
                 # для которого построен лист (target_date запроса).
                 record_date=today,
             )
+            balance = _visible_visit_balance(
+                queue_cache,
+                role=user_role,
+                visit_id=entry_visit_id,
+                patient_id=patient_id,
+                payment_status=payment_status,
+                awaiting_decision=entry_wrapper.get("awaits_all_free_decision"),
+            )
+            if balance:
+                serialized_entry.update(balance)
             serialized_entry["opened_at"] = (
                 queue_row.opened_at.isoformat()
                 if queue_row and queue_row.opened_at
@@ -890,8 +929,14 @@ def _get_today_queues_payload(
         department_filter = _normalize_department_filter(department)
 
         visits, appointments, online_entries = _load_queue_data_for_date(db, today)
+        role = str(getattr(current_user, "role", "")).strip().lower()
         db.info[_REGISTRAR_QUEUE_CACHE_KEY] = _prime_registrar_queue_read_cache(
-            db, today, visits, appointments, online_entries
+            db,
+            today,
+            visits,
+            appointments,
+            online_entries,
+            include_balances=role in _BALANCE_ROLES,
         )
 
         queues_by_specialty = {}
