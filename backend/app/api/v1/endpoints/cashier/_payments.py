@@ -680,6 +680,11 @@ async def create_grouped_payment(
                 detail="Grouped cashier payment could not allocate full amount",
             )
 
+        payment_service.synchronize_invoices_for_visits(
+            visit_ids=[payment.visit_id for payment in created_payments],
+            payment_method=payment_data.method,
+        )
+
         if payment_data.client_request_id is not None:
             # Issue 3859: the caller owns the transaction — stage the anchor
             # and commit payments + anchor atomically. The snapshot is built
@@ -873,9 +878,8 @@ async def create_payment(
         if payment_data.visit_id:
             from app.services.payment_invariant_service import PaymentInvariantService
 
-            PaymentInvariantService(db).preflight_payment_groups(
-                [payment_data.visit_id]
-            )
+            payment_service = PaymentInvariantService(db)
+            payment_service.preflight_payment_groups([payment_data.visit_id])
 
             def _ensure_appointment_matches_visit() -> None:
                 if not payment_data.appointment_id:
@@ -951,7 +955,7 @@ async def create_payment(
             patient_id = visit.patient_id
 
             # Use the same validated service sum as the locked invariant.
-            quote_summary = PaymentInvariantService(db).summarize_visits([visit])
+            quote_summary = payment_service.summarize_visits([visit])
             payment_currency = quote_summary["currency"]
             if payment_currency is None:
                 raise HTTPException(
@@ -1013,7 +1017,7 @@ async def create_payment(
         #
         # The early settled-visit check supplies the cashier-facing error.
         # The service rechecks the debt under lock before recording the payment.
-        new_payment = PaymentInvariantService(db).create_payment_for_visit(
+        new_payment = payment_service.create_payment_for_visit(
             visit_id=payment_data.visit_id,
             amount=payment_data.amount,
             currency=payment_currency,
@@ -1032,11 +1036,11 @@ async def create_payment(
                 and payment_data.change_due is not None
                 else None
             ),
-            # Issue 3859: with a client key the endpoint owns the transaction
-            # so the payment row and its idempotency anchor commit atomically
-            # (commit=True would leave a window: payment persisted, anchor
-            # lost — a retry would then double-charge).
-            commit=payment_data.client_request_id is None,
+            # Commit the receipt, linked invoices and optional retry key together.
+            commit=False,
+        )
+        payment_service.synchronize_linked_invoices(
+            visit_id=new_payment.visit_id, payment_method=new_payment.method
         )
 
         staged_keyed_response: PaymentResponse | None = None
@@ -1070,6 +1074,9 @@ async def create_payment(
                 # This request lost the concurrent race: the winner's
                 # payment stands, replay its stored response.
                 return PaymentResponse.model_validate(race_replay)
+        else:
+            db.commit()
+            db.refresh(new_payment)
 
         await _emit_payment_notification(
             db=db,
@@ -1119,6 +1126,7 @@ async def create_payment(
         )
 
     except HTTPException:
+        db.rollback()
         raise
     except Exception:
         db.rollback()

@@ -42,7 +42,7 @@ async def mark_visit_as_paid(
 ):
     """
     Отметить визит как оплаченный.
-    Создаёт платёж на полную сумму услуг визита.
+    Создаёт платёж на остаток задолженности по визиту.
     """
     # Issue #06 (H-4 coverage gap): this endpoint previously created a
     # Payment via direct db.add() WITHOUT with_for_update() and WITHOUT
@@ -55,7 +55,7 @@ async def mark_visit_as_paid(
     #   1. Row-level lock on the visit (serializes concurrent mark-paid
     #      and create_payment requests on the same visit).
     #   2. paid_amount vs total_cost check (rejects if already paid).
-    #   3. Overpayment-allowed-as-deposit policy (logged at WARNING).
+    #   3. No advance or deposit on this settlement-only endpoint.
     #   4. Defense-in-depth IntegrityError handler (409, not 500).
     from app.services.payment_invariant_service import PaymentInvariantService
     from app.services.visit_lifecycle_service import VisitLifecycleService
@@ -64,8 +64,7 @@ async def mark_visit_as_paid(
         payment_service = PaymentInvariantService(db)
         lifecycle_service = VisitLifecycleService(db)
 
-        # Compute the full visit total — mark-paid creates a single
-        # payment for the entire amount.
+        # Collect only the outstanding balance, including any prior partials.
         # Lock and check even when the total is zero: that path never creates
         # a Payment row and therefore cannot rely on its invariant check.
         payment_service.preflight_payment_groups([visit_id])
@@ -87,22 +86,32 @@ async def mark_visit_as_paid(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="Эта валюта пока недоступна в интерфейсе кассы",
             )
-        total_amount = quote_summary["total_amount"]
+        remaining_amount = quote_summary["remaining_amount"]
 
-        if total_amount == 0:
+        if quote_summary["total_amount"] == 0:
             # A zero-total response still claims "paid". An unresolved
             # provider intent anywhere in the locked financial closure must
             # be reconciled before returning that claim.
             payment_service.assert_no_unresolved_payment_intent(visit_id)
 
-        if total_amount > 0:
+        elif remaining_amount == 0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Все услуги уже оплачены.",
+            )
+        else:
             new_payment = payment_service.create_payment_for_visit(
                 visit_id=visit_id,
-                amount=total_amount,
+                amount=remaining_amount,
+                allow_overpayment=False,
                 currency=payment_currency,
                 method="cash",
                 note="Помечен как оплаченный",
                 current_user=current_user,
+                commit=False,
+            )
+            payment_service.synchronize_linked_invoices(
+                visit_id=visit_id, payment_method=new_payment.method
             )
 
             # [FIX:PAYMENT_STATUS] Оплата не должна перезаписывать operational
@@ -110,7 +119,7 @@ async def mark_visit_as_paid(
             # VisitLifecycleService.restore_operational_status_after_payment_change()
             # normalizes any legacy "paid" status to an operational status.
             visit = lifecycle_service.restore_operational_status_after_payment_change(
-                visit_id
+                visit_id, commit=False
             )
             db.commit()
 
@@ -129,7 +138,7 @@ async def mark_visit_as_paid(
             "visit_id": visit_id,
             "status": visit.status,
             "payment_status": "paid",
-            "amount": float(total_amount),
+            "amount": float(remaining_amount),
         }
 
     except HTTPException:
