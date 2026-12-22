@@ -14,14 +14,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
-    # Phase 1: failure injection → Phase 2: recovery → Phase 3: post-recovery verification
     steps:
       - uses: actions/checkout@v7
 
       - name: Set up Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: '20'
+          node-version: '24'
           cache: 'npm'
           cache-dependency-path: frontend/package-lock.json
 
@@ -29,59 +28,50 @@ jobs:
         working-directory: frontend
         run: npm ci
 
-      # === Phase 1: Failure Injection ===
-      - name: Phase 1 — Run chaos tests (failure injection)
+      - name: Install configured Playwright browsers
         working-directory: frontend
-        run: |
-          npx playwright test e2e/chaos/ \
-            --reporter=json \
-            --output=chaos-results-phase1.json \
-            2>&1 | tee chaos-output-phase1.txt
-        continue-on-error: true
+        run: ./node_modules/.bin/playwright install --with-deps
+
+      - name: Verify failure handling and booking smoke
+        shell: bash
+        working-directory: frontend
         env:
           CI: true
-
-      - name: Phase 1 results
         run: |
-          echo "=== Phase 1: Failure Injection ==="
-          cat frontend/chaos-output-phase1.txt || echo "No output"
-          echo ""
+          set -euo pipefail
+          failed=0
 
-      # === Phase 2: Recovery Verification ===
-      - name: Phase 2 — Run chaos tests (recovery verification)
-        working-directory: frontend
-        run: |
-          # Re-run chaos tests to verify recovery — all should pass now
-          # (mock routes simulate backend coming back online)
-          npx playwright test e2e/chaos/ \
-            --reporter=json \
-            --output=chaos-results-phase2.json \
-            2>&1 | tee chaos-output-phase2.txt
-        env:
-          CI: true
+          run_suite() {
+            local name="$1" spec="$2" minimum="$3" report
+            report="$PWD/chaos-results-${name}.json"
+            if ! PLAYWRIGHT_JSON_OUTPUT_FILE="$report" ./node_modules/.bin/playwright test "$spec" \
+              --reporter=line,json 2>&1 | tee "chaos-output-${name}.txt"; then
+              printf '::error::Playwright failed for %s\n' "$name"
+              failed=1
+            fi
+            if ! node - "$report" "$minimum" <<'NODE'
+          const fs = require('node:fs');
+          const report = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+          const stats = report.stats;
+          const minimum = Number(process.argv[3]);
+          if (!Number.isSafeInteger(stats?.expected) || stats.expected < minimum ||
+              stats.unexpected !== 0 || stats.flaky !== 0 ||
+              !Array.isArray(report.errors) || report.errors.length !== 0) {
+            throw new Error('Expected the minimum Playwright test count with no failures or flaky tests');
+          }
+          console.log('Verified %d passing Playwright tests', stats.expected);
+          NODE
+            then
+              printf '::error::Missing or failing Playwright report for %s\n' "$name"
+              failed=1
+            fi
+          }
 
-      - name: Phase 2 results
-        run: |
-          echo "=== Phase 2: Recovery Verification ==="
-          cat frontend/chaos-output-phase2.txt || echo "No output"
-          echo ""
-
-      # === Phase 3: Post-Recovery Correctness ===
-      - name: Phase 3 — Run smoke tests (post-recovery correctness)
-        working-directory: frontend
-        run: |
-          # Run basic E2E tests to verify system is fully functional after recovery
-          npx playwright test e2e/business/01-appointment-booking.spec.ts \
-            --reporter=json \
-            2>&1 | tee chaos-output-phase3.txt
-        env:
-          CI: true
-
-      - name: Phase 3 results
-        run: |
-          echo "=== Phase 3: Post-Recovery Correctness ==="
-          cat frontend/chaos-output-phase3.txt || echo "No output"
-          echo ""
+          # The chaos suite exercises interruption and recovery within individual tests.
+          # 4 chaos and 2 booking cases across five configured projects.
+          run_suite failure-and-recovery e2e/chaos/ 20
+          run_suite booking e2e/business/01-appointment-booking.spec.ts 10
+          exit "$failed"
 
       - name: Upload chaos results
         if: always()
