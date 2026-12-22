@@ -10,11 +10,12 @@ import os
 import re
 import secrets
 import shutil
+import sqlite3
 import stat as file_stat
 import subprocess
 import tempfile
 import uuid
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -186,6 +187,20 @@ def _select_restore_archive(
     raise FileNotFoundError("Backup not found")
 
 
+def _extract_gzip(source, destination) -> None:
+    """Fully decode and check the trailer before exposing any restore data."""
+    with gzip.GzipFile(fileobj=source, mode="rb") as wrapped:
+        shutil.copyfileobj(wrapped, destination)
+    # An empty gzip member is valid gzip. SQLite treats zero bytes as a new DB.
+    if destination.tell() == 0:
+        raise ValueError("Empty backup payload")
+
+
+def _sqlite_integrity(path: Path) -> str:
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as conn:
+        return conn.execute("PRAGMA integrity_check").fetchone()[0]
+
+
 @contextmanager
 def _restore_archive(path: Path, selected: os.stat_result):
     """Do not allow a replacement during the pre-restore safety backup."""
@@ -193,10 +208,11 @@ def _restore_archive(path: Path, selected: os.stat_result):
         opened = os.fstat(source.fileno())
         if not os.path.samestat(selected, opened) or opened.st_nlink != 1:
             raise BackupSecurityError("Selected backup changed")
+        if opened.st_size == 0:
+            raise ValueError("Empty backup file")
         if path.suffix == ".gz":
             with tempfile.TemporaryFile() as decoded:
-                with gzip.GzipFile(fileobj=source, mode="rb") as wrapped:
-                    shutil.copyfileobj(wrapped, decoded)
+                _extract_gzip(source, decoded)
                 decoded.seek(0)
                 yield decoded
         else:
@@ -729,6 +745,13 @@ class BackupService:
                         decoded = Path(directory) / "restore.db"
                         with decoded.open("xb") as destination:
                             shutil.copyfileobj(source, destination)
+                        # Check the private copy, never reopen the selected archive.
+                        try:
+                            integrity = _sqlite_integrity(decoded)
+                        except sqlite3.DatabaseError as exc:
+                            raise ValueError("Invalid SQLite backup") from exc
+                        if integrity != "ok":
+                            raise ValueError("SQLite backup failed integrity check")
                         shutil.copy(decoded, target_db)
 
             elif db_url.startswith("postgresql"):
@@ -841,18 +864,12 @@ class BackupService:
                     with tempfile.NamedTemporaryFile(
                         delete=False, suffix=".db"
                     ) as temp_db:
-                        with gzip.open(backup_path, "rb") as f_in:
-                            shutil.copyfileobj(f_in, temp_db)
+                        with backup_path.open("rb") as f_in:
+                            _extract_gzip(f_in, temp_db)
                     check_path = temp_db.name
 
-                import sqlite3
-
                 try:
-                    conn = sqlite3.connect(check_path)
-                    try:
-                        integrity = conn.execute("PRAGMA integrity_check").fetchone()[0]
-                    finally:
-                        conn.close()
+                    integrity = _sqlite_integrity(Path(check_path))
                     return {
                         "valid": integrity == "ok",
                         **(

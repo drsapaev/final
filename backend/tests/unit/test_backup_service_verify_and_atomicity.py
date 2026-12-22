@@ -36,7 +36,9 @@ import io
 import os
 import sqlite3
 import subprocess
+from contextlib import closing
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -120,6 +122,7 @@ def test_verify_routes_pg_custom_gz_archive_via_private_extraction(
     """BR-019: a gzip-wrapped PostgreSQL dump must be verified after private
     extraction, and no temp file may leak."""
     svc = _make_service(tmp_path)
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
     archive = tmp_path / "backup_manual_20260101_140000.db.gz"
     archive.write_bytes(_gzip_bytes(b"PGDMP" + b"\x00" * 32))
 
@@ -281,12 +284,19 @@ def test_restore_detects_replacement_during_safety_dump(tmp_path, monkeypatch):
         svc.restore_backup(archive.name)
 
 
-def test_restore_backup_reports_failure_without_success_verdict(tmp_path, monkeypatch):
+@pytest.mark.parametrize("compressed", [False, True])
+def test_restore_backup_reports_failure_without_success_verdict(
+    tmp_path, monkeypatch, compressed
+):
     """BR-020 keeper: a nonzero pg_restore status must still abort the
     restore with an exception — no success dict may be returned."""
     svc = _make_service(tmp_path)
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
     archive = tmp_path / "backup_manual_20260101_180000.db"
-    archive.write_bytes(b"PGDMP-SYNTHETIC")
+    payload = b"PGDMP-SYNTHETIC"
+    if compressed:
+        archive = archive.with_suffix(".db.gz")
+    archive.write_bytes(gzip.compress(payload) if compressed else payload)
 
     monkeypatch.setattr(
         backup_service_module,
@@ -307,8 +317,79 @@ def test_restore_backup_reports_failure_without_success_verdict(tmp_path, monkey
         ),
     )
 
-    with pytest.raises(Exception, match="pg_restore failed"):
+    with pytest.raises(RuntimeError, match="pg_restore failed"):
         svc.restore_backup(archive.name)
+    assert list(tmp_path.iterdir()) == [archive]
+
+
+@pytest.fixture
+def sqlite_restore(tmp_path, monkeypatch):
+    svc = _make_service(tmp_path)
+    svc.db = Mock(spec=["close"])
+    target = tmp_path / "target.db"
+    with closing(sqlite3.connect(target)) as conn:
+        conn.execute("CREATE TABLE synthetic_probe (value TEXT NOT NULL)")
+        conn.execute("INSERT INTO synthetic_probe VALUES ('SYNTHETIC-original')")
+        conn.commit()
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+    monkeypatch.setattr(svc, "create_backup", lambda *_: {"filename": "safety.db"})
+    monkeypatch.setattr(
+        backup_service_module, "_get_database_url", lambda: f"sqlite:///{target}"
+    )
+    return svc, target
+
+
+def test_restore_gzip_sqlite_reads_back_and_releases_files(tmp_path, sqlite_restore):
+    svc, target = sqlite_restore
+    archive = tmp_path / "synthetic.db.gz"
+    archive.write_bytes(gzip.compress(target.read_bytes()))
+    with closing(sqlite3.connect(target)) as conn:
+        conn.execute("DELETE FROM synthetic_probe")
+        conn.commit()
+
+    assert svc.verify_backup(archive.name)["valid"]
+    assert svc.restore_backup(archive.name)["success"]
+    svc.db.close.assert_called_once_with()
+    with closing(sqlite3.connect(target)) as conn:
+        assert conn.execute("SELECT value FROM synthetic_probe").fetchall() == [
+            ("SYNTHETIC-original",)
+        ]
+    archive.unlink()
+    target.unlink()
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize(
+    ("payload", "error"),
+    [
+        pytest.param(b"", ValueError, id="zero-byte-file"),
+        pytest.param(gzip.compress(b""), ValueError, id="empty-payload"),
+        pytest.param(gzip.compress(b"SYNTHETIC")[:-4], EOFError, id="truncated"),
+        pytest.param(
+            gzip.compress(b"SYNTHETIC-invalid-db"), ValueError, id="invalid-db"
+        ),
+    ],
+)
+def test_bad_gzip_preserves_target_and_cleans_extraction(
+    tmp_path, sqlite_restore, monkeypatch, payload, error
+):
+    svc, target = sqlite_restore
+    archive = tmp_path / "synthetic.db.gz"
+    archive.write_bytes(payload)
+    before = target.read_bytes()
+    monkeypatch.setattr(
+        backup_service_module.subprocess,
+        "run",
+        lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, "", "invalid dump"),
+    )
+    assert svc.verify_backup(archive.name)["valid"] is False
+    with pytest.raises(error):
+        svc.restore_backup(archive.name)
+    assert target.read_bytes() == before
+    assert archive.read_bytes() == payload
+    archive.unlink()
+    target.unlink()
+    assert not list(tmp_path.iterdir())
 
 
 # ---------------------------------------------------------------------------
