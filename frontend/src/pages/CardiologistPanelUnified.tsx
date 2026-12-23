@@ -27,7 +27,7 @@ import AiTab from '../components/cardiology/AiTab';
 import ScheduleNextModal from '../components/common/ScheduleNextModal';
 import { queueService } from '../services/queue';
 import { printPanelTicket } from '../services/panelPrint';
-import apiClient from '../api/client';
+import apiClient, { getAuthSessionGeneration } from '../api/client';
 import CardiologyQueueTab, { type CardiologyQueueEntry } from '../components/cardiology/CardiologyQueueTab';
 import PatientSearch, { type PatientSearchResult } from '../components/cardiology/PatientSearch';
 import { getApiBaseUrl } from '../api/runtime';
@@ -864,13 +864,16 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
     const epoch = ++appointmentsEpochRef.current;
     setAppointmentsLoading(true);
     setAppointmentsError(false);
+    const sessionAtLaunch = getAuthSessionGeneration();
+    const isCurrent = () => epoch === appointmentsEpochRef.current
+      && getAuthSessionGeneration() === sessionAtLaunch;
     try {
       const currentDoctorId = await resolveCurrentDoctorId();
-      const [registrarResponse, doctorQueueResponse] = await Promise.all([
-        apiClient.get('/registrar/queues/today'),
-        apiClient.get('/doctor/cardiology/queue/today').catch(() => null),
-      ]);
-      if (epoch !== appointmentsEpochRef.current) return;
+      if (!isCurrent()) return;
+      const registrarRequest = apiClient.get('/registrar/queues/today');
+      const completedRequest = apiClient.get('/doctor/cardiology/queue/today').catch(() => null);
+      const registrarResponse = await registrarRequest;
+      if (!isCurrent()) return;
       const { data } = registrarResponse;
       const selectedEntries = selectEntriesForSpecialist(data, currentDoctorId);
       const seenIds = new Set<string>();
@@ -925,15 +928,7 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
         });
       });
 
-      const appointmentsWithCompletedQueueEntries = mergeCompletedDoctorQueueEntries(
-        appointmentsData,
-        doctorQueueResponse?.data,
-        'cardiology',
-        currentDoctorId,
-      );
-
-        // Добавляем информацию о всех услугах пациента в каждую запись
-      const enrichedAppointmentsData = appointmentsWithCompletedQueueEntries.map((apt) => {
+      const enrichAppointments = (rows: Record<string, unknown>[]) => rows.map((apt) => {
         const allPatientServices = getAllPatientServicesCb(
           apt.patient_id as string | number | null | undefined,
           appointmentsData,
@@ -945,9 +940,20 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
         };
       });
 
-      setAppointments(enrichedAppointmentsData);
+      setAppointments(enrichAppointments(appointmentsData));
+      // The optional history response must not hold the active worklist or its spinner.
+      void completedRequest.then((response) => {
+        if (!response || !isCurrent()) return;
+        setAppointments((current) => {
+          if (!isCurrent()) return current;
+          const merged = mergeCompletedDoctorQueueEntries(current, response.data, 'cardiology', currentDoctorId);
+          return merged.length === current.length
+            ? current
+            : [...current, ...enrichAppointments(merged.slice(current.length))];
+        });
+      }).catch(() => { /* Keep the primary worklist if augmentation fails. */ });
     } catch {
-      if (epoch === appointmentsEpochRef.current) setAppointmentsError(true);
+      if (isCurrent()) setAppointmentsError(true);
     } finally {
       if (epoch === appointmentsEpochRef.current) setAppointmentsLoading(false);
     }
