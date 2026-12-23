@@ -5,7 +5,7 @@ vi.mock('../../../i18n/useTranslation', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 vi.mock('../../../api/adminSettings', () => ({
-  fetchClinicSettings: vi.fn(async () => []),
+  fetchClinicSettings: vi.fn(async () => [{ key: 'clinic_timezone', value: 'Asia/Dubai' }]),
 }));
 vi.mock('../../../api/ticketPrintSettings', async () => {
   const actual = await vi.importActual<typeof import('../../../api/ticketPrintSettings')>('../../../api/ticketPrintSettings');
@@ -61,6 +61,7 @@ afterEach(() => {
 describe('MultipleTicketsPrinter — actual ticket renderer preserves source times', () => {
   it('single-ticket button keeps its own appointment time and charge', async () => {
     const { container } = render(<MultipleTicketsPrinter tickets={tickets} onClose={() => {}} />);
+    expect(container.querySelectorAll('.ticket-card .visit-info')[1].textContent).toBe('02.01.2027 • 14:15');
     fireEvent.click(container.querySelectorAll('button.print-single-btn')[1]);
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     expect(openMock).toHaveBeenCalledTimes(1);
@@ -89,7 +90,7 @@ describe('MultipleTicketsPrinter — actual ticket renderer preserves source tim
     expect(rendered).toHaveLength(3);
     checkTicket(rendered[0], 11, 'Дата и время', '02.01.2027 09:30', '6', '83 000');
     checkTicket(rendered[1], 12, 'Дата и время', '02.01.2027 14:15', '9', '55 000');
-    checkTicket(rendered[2], 13, 'Время регистрации', '02.01.2027 10:05', '9', '0');
+    checkTicket(rendered[2], 13, 'Время регистрации', '02.01.2027 09:05', '9', '0');
     expect(rendered[0].textContent).not.toContain('14:15');
     expect(rendered[1].textContent).not.toContain('09:30');
     expect(rendered[2].textContent).not.toContain('Дата и время');
