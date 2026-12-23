@@ -143,7 +143,11 @@ from .lab import (
     LabCatalogAnalyte,
     LabCatalogReferenceRange,
     LabCatalogUnit,
+    LabClinicalConfigurationVersion,
+    LabEquipmentIntegrationProfile,
+    LabEquipmentIntegrationProfileVersion,
     LabOrder,
+    LabOrderTest,
     LabReportFieldDef,
     LabReportInstance,
     LabReportSection,
@@ -154,10 +158,18 @@ from .lab import (
     LabResultReview,  # noqa: F401  # manual-review: model registry re-export
     LabTemplateServiceBinding,
 )
+from .lab_critical_communication import (
+    LabCriticalCommunication,
+    LabCriticalCommunicationEvent,
+)
+from .lab_import import LabImportReceipt
+from .lab_release import LabReportWorkflowEvent
+from .lab_specimen import LabSpecimen, LabSpecimenAssignment, LabSpecimenEvent
 from .medical_specialty import MedicalSpecialty  # noqa: F401
 from .message import Message
 from .notification import (
     NotificationDelivery,
+    NotificationDeliveryStat,  # noqa: F401  # manual-review: model registry re-export
     NotificationEvent,
     NotificationHistory,
     NotificationTemplate,
@@ -196,6 +208,7 @@ from .provider_reconciliation import (
     ProviderReconciliationConflict,
     ProviderReconciliationEvent,
 )
+from .public_booking_attempt_recovery import PublicBookingAttemptRecovery
 from .public_booking_request import (
     PublicBookingRequest,
     PublicBookingRequestEvent,
@@ -207,6 +220,7 @@ from .push_device import PushDevice  # noqa: F401  # PR-6: registry re-export
 from .queue_direction_public_address import (  # noqa: F401  # RQ-16.c: public-address registry re-export
     QueueDirectionPublicAddress,
 )
+from .queue_entry_transfer import QueueEntryTransfer
 from .queue_profile import INITIAL_QUEUE_PROFILES, QueueProfile
 from .refund_deposit import (
     DepositTransaction,
@@ -241,6 +255,7 @@ from .telegram_config import (
     TelegramTemplate,
     TelegramUser,
 )
+from .telegram_mini_app_session import TelegramMiniAppSession
 from .telegram_webhook_dedup import TelegramWebhookDedup  # noqa: F401
 from .two_factor_auth import (
     TwoFactorAuth,
@@ -324,9 +339,13 @@ __all__ = [
     "UserGroup",
     "UserPermissionOverride",
     "LabCatalogUnit",
+    "LabClinicalConfigurationVersion",
+    "LabEquipmentIntegrationProfile",
+    "LabEquipmentIntegrationProfileVersion",
     "LabCatalogAnalyte",
     "LabCatalogReferenceRange",
     "LabOrder",
+    "LabOrderTest",
     "LabReportTemplate",
     "LabTemplateServiceBinding",
     "LabReportTemplateVersion",
@@ -335,6 +354,13 @@ __all__ = [
     "LabReportInstance",
     "LabReportValue",
     "LabResult",
+    "LabCriticalCommunication",
+    "LabCriticalCommunicationEvent",
+    "LabImportReceipt",
+    "LabReportWorkflowEvent",
+    "LabSpecimen",
+    "LabSpecimenAssignment",
+    "LabSpecimenEvent",
     "AuditLog",
     "NotificationEvent",
     "NotificationDelivery",
@@ -368,6 +394,7 @@ __all__ = [
     "SystemInfo",
     "DailyQueue",
     "OnlineQueueEntry",
+    "QueueEntryTransfer",
     # NURSE-V2 N2-2
     "NurseWorkplaceAssignment",
     "ServiceExecution",
@@ -404,6 +431,7 @@ __all__ = [
     "ProviderReconciliationEvent",
     "ProviderAttempt",
     "ProviderAttemptVisit",
+    "PublicBookingAttemptRecovery",
     "PublicBookingRequest",
     "PublicBookingRequestEvent",
     "PublicBookingRequestNotificationOutbox",
@@ -445,6 +473,7 @@ __all__ = [
     "AIPromptTemplate",
     "AIProvider",
     "AIUsageLog",
+    "TelegramMiniAppSession",
     "VisitInvitationDelivery",
     "VisitInvitationIssuerAuth",
     "VisitInvitationPriceApprovalAuth",

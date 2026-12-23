@@ -12,11 +12,75 @@ from app.crud import queue_resource_routing  # QD-2C (round-17 P1)
 from app.crud.clinic import clinic_today
 from app.models.online_queue import OnlineQueueEntry
 from app.models.visit import Visit
+from app.schemas.registrar_queue_transfer import (
+    QueueTransferRequest,
+    QueueTransferResponse,
+    QueueTransferTargetsResponse,
+)
 from app.services.all_free_approval import awaits_all_free_decision
 from app.services.payment_invariant_service import PAYMENT_RECONCILIATION_REQUIRED
 from app.services.queue_service import queue_service  # noqa: F401
+from app.services.registrar_queue_transfer import (
+    QueueTransferError,
+    registrar_queue_transfer_service,
+)
 
 _REGISTRAR_QUEUE_CACHE_KEY = "_registrar_queue_read_cache"
+
+
+@router.get(
+    "/registrar/queue-entries/{entry_id}/transfer-targets",
+    response_model=QueueTransferTargetsResponse,
+    operation_id="registrar_queue_transfer_targets",
+)
+@router.get(
+    "/registrar/queue/entries/{entry_id}/transfer-targets",
+    response_model=QueueTransferTargetsResponse,
+)
+def get_queue_entry_transfer_targets(
+    entry_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles("Admin", "Registrar")),
+):
+    try:
+        return registrar_queue_transfer_service.list_targets(
+            db, entry_id=entry_id, user=current_user
+        )
+    except QueueTransferError as exc:
+        raise HTTPException(
+            status_code=exc.status_code, detail={"code": exc.code}
+        ) from exc
+
+
+@router.post(
+    "/registrar/queue-entries/{entry_id}/transfer",
+    response_model=QueueTransferResponse,
+    operation_id="registrar_queue_transfer",
+)
+@router.post(
+    "/registrar/queue/entries/{entry_id}/transfer",
+    response_model=QueueTransferResponse,
+)
+def transfer_queue_entry(
+    entry_id: int,
+    payload: QueueTransferRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles("Admin", "Registrar")),
+):
+    try:
+        return registrar_queue_transfer_service.transfer(
+            db,
+            entry_id=entry_id,
+            target_queue_id=payload.target_queue_id,
+            expected_source_id=payload.source_queue_id,
+            expected_number=payload.source_number,
+            reason_code=payload.reason_code,
+            user=current_user,
+        )
+    except QueueTransferError as exc:
+        raise HTTPException(
+            status_code=exc.status_code, detail={"code": exc.code}
+        ) from exc
 
 
 def _prime_registrar_queue_read_cache(
@@ -25,6 +89,8 @@ def _prime_registrar_queue_read_cache(
     visits: list,
     appointments: list,
     online_entries: list,
+    *,
+    include_balances: bool = False,
 ) -> dict[str, Any]:
     """Batch reference reads used while building the registrar queue response.
 
@@ -250,8 +316,9 @@ def _prime_registrar_queue_read_cache(
                 appointment_queue_metadata[key] = candidates[0]
 
     payment_checked_visit_ids = set(all_visits)
+    balances = {} if include_balances else None
     payment_truth_by_visit = PaymentInvariantService(db).recorded_payment_states(
-        list(all_visits.values())
+        list(all_visits.values()), balances=balances
     )
 
     return {
@@ -277,6 +344,7 @@ def _prime_registrar_queue_read_cache(
         "legacy_visit_keys_ready": True,
         "appointment_queue_metadata": appointment_queue_metadata,
         "appointment_queue_metadata_ready": True,
+        "balances": balances or {},
         "payment_truth_by_visit": payment_truth_by_visit,
         "payment_checked_visit_ids": payment_checked_visit_ids,
         "default_services_by_specialty": {},
@@ -605,8 +673,32 @@ def generate_qr_for_registrar(
 # ===================== ОТКРЫТИЕ ПРИЕМА =====================
 
 
+@router.get("/registrar/reception")
+def reception_options(
+    day: date,
+    specialist_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles("Admin", "Registrar")),
+):
+    rows = crud_queue.reception_queues(db, day, specialist_id)
+    return {
+        "clinic_date": clinic_today(db),
+        "queues": [
+            {
+                "id": row.id,
+                "tag": row.queue_tag,
+                "cabinet": queue_resource_routing.effective_queue_cabinet(row),
+                "opened_at": row.opened_at,
+                "active": row.active,
+            }
+            for row in rows
+        ],
+    }
+
+
 @router.post("/registrar/open-reception", response_model=dict[str, Any])
 def open_reception(
+    daily_queue_id: int | None = Query(None, ge=0),
     day: date = Query(..., description="Дата"),
     specialist_id: int = Query(..., description="ID специалиста"),
     db: Session = Depends(get_db),
@@ -617,7 +709,9 @@ def open_reception(
     Из detail.md стр. 253: Кнопка «Открыть приём сейчас»
     """
     try:
-        result = crud_queue.open_daily_queue(db, day, specialist_id)
+        result = crud_queue.open_daily_queue(
+            db, day, specialist_id, daily_queue_id=daily_queue_id, check_current=True
+        )
 
         return {
             "success": True,
@@ -626,6 +720,8 @@ def open_reception(
             "online_entries_transferred": result["online_entries_count"],
         }
 
+    except HTTPException:
+        raise
     except Exception:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -1357,6 +1453,7 @@ def _serialize_queue_entry(
     queue_owner_kind: str | None,
     queue_owner_id: int | None,
     daily_queue_id: int | None,
+    queue_entry_id: int | None = None,
     record_date: Any = None,
 ) -> dict:
     """R-22 Phase 4: Serialize a single queue entry into the API response dict."""
@@ -1367,6 +1464,7 @@ def _serialize_queue_entry(
     can_cancel = "cancel" in available_actions
     can_view_emr = "view_emr" in available_actions
     can_schedule_next = "schedule_next" in available_actions
+    can_transfer_queue = "transfer_queue" in available_actions
 
     return {
         "id": record_id,
@@ -1399,6 +1497,7 @@ def _serialize_queue_entry(
         "can_reschedule": "reschedule" in available_actions,
         "can_view_emr": can_view_emr,
         "can_schedule_next": can_schedule_next,
+        "can_transfer_queue": can_transfer_queue,
         "available_actions": available_actions,
         "source": source,
         "status": canonical_status,
@@ -1420,7 +1519,7 @@ def _serialize_queue_entry(
         "latest_lab_report": latest_lab_report,
         "type": entry_type,
         "record_type": entry_type,
-        "queue_entry_id": entry_wrapper.get("queue_entry_id"),
+        "queue_entry_id": queue_entry_id or entry_wrapper.get("queue_entry_id"),
         **(
             {"queue_tag": entry_wrapper["queue_tag"]}
             if "queue_tag" in entry_wrapper
@@ -1503,7 +1602,11 @@ def _build_queue_payload(
             dict.fromkeys(queue_data.get("integrity_warnings", []))
         ),
         "has_integrity_warnings": bool(queue_data.get("integrity_warnings")),
-        "opened_at": datetime.now(UTC).isoformat(),
+        "opened_at": (
+            entries[0].get("opened_at")
+            if entries and len({row.get("daily_queue_id") for row in entries}) == 1
+            else None
+        ),
         "entries": entries,
         "stats": {
             "total": len(entries),
@@ -1887,7 +1990,11 @@ def _process_online_queue_entry(
             queue_entry_for_visit.id if queue_entry_for_visit else None
         )
         patient_id = visit.patient_id
-        entry_status = visit.status or "waiting"
+        entry_status = (
+            queue_entry_for_visit.status
+            if queue_entry_for_visit
+            else visit.status or "scheduled"
+        )
         source = visit.source or "online"
         discount_mode = visit.discount_mode or "none"
         visit_time = (

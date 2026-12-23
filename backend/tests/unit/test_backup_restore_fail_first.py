@@ -62,6 +62,7 @@ Coverage:
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import threading
@@ -94,8 +95,15 @@ def _drill_env(monkeypatch, *, drill_db_name: str, drop_on_start: bool):
     monkeypatch.setattr(dr_drill, "DRILL_DB_DROP_ON_START", drop_on_start)
     monkeypatch.setattr(dr_drill, "ensure_pg_tools", lambda: None)
     monkeypatch.setattr(
-        dr_drill, "parse_source_db_url",
-        lambda: ("drill_user", "drill_pass", "drill_host.invalid", 5432, "clinicdb_src"),
+        dr_drill,
+        "parse_source_db_url",
+        lambda: (
+            "drill_user",
+            "drill_pass",
+            "drill_host.invalid",
+            5432,
+            "clinicdb_src",
+        ),
     )
 
 
@@ -177,16 +185,19 @@ def test_dr_drill_gzip_extraction_preserves_adjacent_dump(tmp_path, monkeypatch)
     compressed.write_bytes(_gzip_bytes(b"DECOMPRESSED-CONTENT"))
 
     monkeypatch.setattr(
-        dr_drill, "_run",
+        dr_drill,
+        "_run",
         lambda cmd, env=None, check=True: _ok(cmd),
     )
     monkeypatch.setattr(dr_drill, "ensure_pg_tools", lambda: None)
 
-    dr_drill.restore_backup(compressed, "drill_user", "drill_pass", "drill_host.invalid", 5432)
-
-    assert sentinel.read_bytes() == b"ORIGINAL-SENTINEL-BYTES", (
-        "gzip extraction overwrote the adjacent same-stem archive"
+    dr_drill.restore_backup(
+        compressed, "drill_user", "drill_pass", "drill_host.invalid", 5432
     )
+
+    assert (
+        sentinel.read_bytes() == b"ORIGINAL-SENTINEL-BYTES"
+    ), "gzip extraction overwrote the adjacent same-stem archive"
 
 
 def _gzip_bytes(payload: bytes) -> bytes:
@@ -222,7 +233,9 @@ def test_dr_drill_no_destructive_cleanup_when_create_failed(tmp_path, monkeypatc
             )
             if check:
                 # emulate subprocess.run(check=True) contract
-                raise subprocess.CalledProcessError(result.returncode, cmd, stderr=result.stderr)
+                raise subprocess.CalledProcessError(
+                    result.returncode, cmd, stderr=result.stderr
+                )
             return result
         return _ok(cmd, stdout="3\n")
 
@@ -239,9 +252,9 @@ def test_dr_drill_no_destructive_cleanup_when_create_failed(tmp_path, monkeypatc
         "drill cleanup dropped a database this run did not create "
         f"(commands: {drop_issued})"
     )
-    assert excinfo.value.code != 0, (
-        "drill must fail closed when the scratch target cannot be provisioned"
-    )
+    assert (
+        excinfo.value.code != 0
+    ), "drill must fail closed when the scratch target cannot be provisioned"
 
 
 # ---------------------------------------------------------------------------
@@ -315,7 +328,9 @@ def test_failed_backup_cleanup_preserves_other_writers_temp(tmp_path, monkeypatc
 
     own_targets: list[Path] = []
 
-    def failing_pg_dump(cmd, env=None, capture_output=True, text=True, check=False, **kwargs):
+    def failing_pg_dump(
+        cmd, env=None, capture_output=True, text=True, check=False, **kwargs
+    ):
         # Simulate a pg_dump that starts writing, creates a partial temp
         # archive, and then fails (audit quality-note scenario).
         if "pg_dump" in str(cmd[0]):
@@ -334,9 +349,9 @@ def test_failed_backup_cleanup_preserves_other_writers_temp(tmp_path, monkeypatc
     own = own_targets[0]
     assert own.exists() is False, "the failed writer must remove its own temp file"
     assert other.exists(), "cleanup deleted another writer's in-flight temp file"
-    assert other.read_bytes() == b"OTHER-WRITER-IN-FLIGHT", (
-        "cleanup corrupted another writer's in-flight temp file"
-    )
+    assert (
+        other.read_bytes() == b"OTHER-WRITER-IN-FLIGHT"
+    ), "cleanup corrupted another writer's in-flight temp file"
 
 
 # ---------------------------------------------------------------------------
@@ -359,9 +374,9 @@ def test_parse_source_db_url_decodes_percent_encoding(monkeypatch):
 
     user, password, host, port, source_db = dr_drill.parse_source_db_url()
 
-    assert source_db == "clinic_dr_drill", (
-        "source DB name must be percent-decoded before the BR-012 comparison"
-    )
+    assert (
+        source_db == "clinic_dr_drill"
+    ), "source DB name must be percent-decoded before the BR-012 comparison"
     assert (user, password, host, port) == (
         "drill_user",
         "drill_pass",
@@ -406,9 +421,9 @@ def test_dr_drill_refuses_target_db_equal_to_percent_encoded_source_db(
     with pytest.raises(SystemExit) as excinfo:
         dr_drill.main()
 
-    assert excinfo.value.code != 0, (
-        "percent-encoded source DB name bypassed the BR-012 collision guard"
-    )
+    assert (
+        excinfo.value.code != 0
+    ), "percent-encoded source DB name bypassed the BR-012 collision guard"
     joined = [" ".join(cmd) for cmd in issued]
     assert not any("DROP DATABASE" in cmd for cmd in joined), (
         "drill issued a DROP DATABASE against the working database although "
@@ -467,7 +482,9 @@ def test_concurrent_same_type_backups_get_unique_files(tmp_path, monkeypatch):
     seq_lock = threading.Lock()
     targets: list[Path] = []
 
-    def fake_pg_dump(cmd, env=None, capture_output=True, text=True, check=False, **kwargs):
+    def fake_pg_dump(
+        cmd, env=None, capture_output=True, text=True, check=False, **kwargs
+    ):
         assert "pg_dump" in str(cmd[0]), f"unexpected subprocess call: {cmd}"
         target = Path(cmd[list(cmd).index("-f") + 1])
         with seq_lock:
@@ -488,22 +505,23 @@ def test_concurrent_same_type_backups_get_unique_files(tmp_path, monkeypatch):
         futures = [pool.submit(svc.create_backup, "manual") for _ in range(2)]
         infos = [f.result(timeout=30) for f in futures]
 
-    assert len({str(t) for t in targets}) == 2, (
-        f"concurrent runs shared one temp path: {targets}"
-    )
+    assert (
+        len({str(t) for t in targets}) == 2
+    ), f"concurrent runs shared one temp path: {targets}"
     filenames = [info["filename"] for info in infos]
-    assert len(set(filenames)) == 2, (
-        f"runs published the same final archive name: {filenames}"
-    )
+    assert (
+        len(set(filenames)) == 2
+    ), f"runs published the same final archive name: {filenames}"
     for name in filenames:
-        assert name.startswith("backup_manual_20261106_120000"), (
-            f"unexpected archive stem: {name}"
-        )
+        assert name.startswith(
+            "backup_manual_20261106_120000"
+        ), f"unexpected archive stem: {name}"
         assert (tmp_path / name).exists(), f"published archive missing: {name}"
     finals = sorted(tmp_path.glob("backup_manual_20261106_120000*.db"))
-    assert {p.read_bytes() for p in finals} == {b"SYNTHETIC-DUMP-0", b"SYNTHETIC-DUMP-1"}, (
-        "a concurrent run corrupted or replaced another run's archive content"
-    )
+    assert {p.read_bytes() for p in finals} == {
+        b"SYNTHETIC-DUMP-0",
+        b"SYNTHETIC-DUMP-1",
+    }, "a concurrent run corrupted or replaced another run's archive content"
     assert list(tmp_path.glob("*.tmp")) == [], "temp leftovers after successful runs"
 
 
@@ -516,7 +534,9 @@ def test_failing_concurrent_backup_spares_the_in_flight_run(tmp_path, monkeypatc
     release_inflight = threading.Event()
     calls = {"n": 0}
 
-    def fake_pg_dump(cmd, env=None, capture_output=True, text=True, check=False, **kwargs):
+    def fake_pg_dump(
+        cmd, env=None, capture_output=True, text=True, check=False, **kwargs
+    ):
         assert "pg_dump" in str(cmd[0]), f"unexpected subprocess call: {cmd}"
         target = Path(cmd[list(cmd).index("-f") + 1])
         calls["n"] += 1
@@ -537,7 +557,9 @@ def test_failing_concurrent_backup_spares_the_in_flight_run(tmp_path, monkeypatc
         future_a = pool.submit(svc.create_backup, "manual")
         assert inflight_started.wait(timeout=10), "run A never reached its dump"
 
-        with pytest.raises(Exception):  # noqa: B017 — create_backup raises bare Exception on dump failure
+        with pytest.raises(
+            Exception
+        ):  # noqa: B017 — create_backup raises bare Exception on dump failure
             svc.create_backup("manual")  # run B, synchronous, while A is in flight
 
         release_inflight.set()
@@ -545,9 +567,9 @@ def test_failing_concurrent_backup_spares_the_in_flight_run(tmp_path, monkeypatc
 
     published = tmp_path / info_a["filename"]
     assert published.exists(), "the in-flight run's archive was never published"
-    assert published.read_bytes() == b"SYNTHETIC-DUMP-A", (
-        "the failing run deleted or corrupted the in-flight run's artifact"
-    )
+    assert (
+        published.read_bytes() == b"SYNTHETIC-DUMP-A"
+    ), "the failing run deleted or corrupted the in-flight run's artifact"
     assert list(tmp_path.glob("*.tmp")) == [], "temp leftovers after both runs ended"
 
 
@@ -582,12 +604,14 @@ def test_retention_never_sweeps_in_flight_tmp(tmp_path):
 
     assert inflight.exists(), "retention swept another writer's in-flight temp file"
     assert inflight.read_bytes() == b"OTHER-WRITER-IN-FLIGHT"
-    assert inflight_gz.exists(), "retention swept another writer's in-flight gz temp file"
+    assert (
+        inflight_gz.exists()
+    ), "retention swept another writer's in-flight gz temp file"
     assert inflight_gz.read_bytes() == b"OTHER-WRITER-GZ-IN-FLIGHT"
     remaining = sorted(p.name for p in tmp_path.glob("backup_*.db"))
-    assert len(remaining) == 2, (
-        f"the in-flight tmp displaced published archives from the keep-window: {remaining}"
-    )
+    assert (
+        len(remaining) == 2
+    ), f"the in-flight tmp displaced published archives from the keep-window: {remaining}"
 
 
 # ---------------------------------------------------------------------------
@@ -606,7 +630,9 @@ def test_gzip_compression_never_exposes_partial_archive(tmp_path, monkeypatch):
 
     payload = b"SYNTHETIC-DUMP-FOR-GZIP" * 64
 
-    def fake_pg_dump(cmd, env=None, capture_output=True, text=True, check=False, **kwargs):
+    def fake_pg_dump(
+        cmd, env=None, capture_output=True, text=True, check=False, **kwargs
+    ):
         assert "pg_dump" in str(cmd[0]), f"unexpected subprocess call: {cmd}"
         Path(cmd[list(cmd).index("-f") + 1]).write_bytes(payload)
         return subprocess.CompletedProcess(cmd, 0, "", "")
@@ -632,15 +658,17 @@ def test_gzip_compression_never_exposes_partial_archive(tmp_path, monkeypatch):
         "partial .db.gz was visible under its final name mid-compression: "
         f"{snapshot['final_gz']}"
     )
-    assert len(snapshot["gz_tmp"]) == 1, (
-        f"compression did not stream into a single run-private .gz.tmp: {snapshot['gz_tmp']}"
-    )
+    assert (
+        len(snapshot["gz_tmp"]) == 1
+    ), f"compression did not stream into a single run-private .gz.tmp: {snapshot['gz_tmp']}"
     import gzip as gzip_mod
 
-    assert gzip_mod.decompress((tmp_path / info["filename"]).read_bytes()) == payload, (
-        "published archive is not the complete dump"
-    )
-    assert list(tmp_path.glob("backup_*.gz.tmp")) == [], "gz temp leftover after success"
+    assert (
+        gzip_mod.decompress((tmp_path / info["filename"]).read_bytes()) == payload
+    ), "published archive is not the complete dump"
+    assert (
+        list(tmp_path.glob("backup_*.gz.tmp")) == []
+    ), "gz temp leftover after success"
 
 
 def test_failed_compression_leaves_no_partial_gz(tmp_path, monkeypatch):
@@ -652,7 +680,9 @@ def test_failed_compression_leaves_no_partial_gz(tmp_path, monkeypatch):
 
     payload = b"SYNTHETIC-DUMP-FOR-GZIP-FAIL" * 32
 
-    def fake_pg_dump(cmd, env=None, capture_output=True, text=True, check=False, **kwargs):
+    def fake_pg_dump(
+        cmd, env=None, capture_output=True, text=True, check=False, **kwargs
+    ):
         assert "pg_dump" in str(cmd[0]), f"unexpected subprocess call: {cmd}"
         Path(cmd[list(cmd).index("-f") + 1]).write_bytes(payload)
         return subprocess.CompletedProcess(cmd, 0, "", "")
@@ -668,11 +698,13 @@ def test_failed_compression_leaves_no_partial_gz(tmp_path, monkeypatch):
 
     assert info["compressed"] is False, "failed compression must fall back to the .db"
     assert info["filename"].endswith(".db") and not info["filename"].endswith(".gz")
-    assert (tmp_path / info["filename"]).read_bytes() == payload, (
-        "uncompressed fallback archive is missing or corrupted"
-    )
+    assert (
+        tmp_path / info["filename"]
+    ).read_bytes() == payload, "uncompressed fallback archive is missing or corrupted"
     assert list(tmp_path.glob("backup_*.gz.tmp")) == [], "partial .gz.tmp leftover"
-    assert list(tmp_path.glob("backup_*.db.gz")) == [], "partial .db.gz under final name"
+    assert (
+        list(tmp_path.glob("backup_*.db.gz")) == []
+    ), "partial .db.gz under final name"
 
 
 # ---------------------------------------------------------------------------
@@ -707,14 +739,18 @@ def test_forced_runid_collision_reserves_unique_temp_paths(tmp_path, monkeypatch
     same_id = "00000000-0000-0000-0000-000000000000"  # hex[:8] == "00000000"
     other_id = "11111111-1111-1111-1111-111111111111"  # hex[:8] == "11111111"
     monkeypatch.setattr(
-        backup_service_module, "uuid", _ScriptedUuidModule([same_id, same_id, other_id, other_id])
+        backup_service_module,
+        "uuid",
+        _ScriptedUuidModule([same_id, same_id, other_id, other_id]),
     )
 
     dump_barrier = threading.Barrier(2)
     seq_lock = threading.Lock()
     targets: list[Path] = []
 
-    def fake_pg_dump(cmd, env=None, capture_output=True, text=True, check=False, **kwargs):
+    def fake_pg_dump(
+        cmd, env=None, capture_output=True, text=True, check=False, **kwargs
+    ):
         assert "pg_dump" in str(cmd[0]), f"unexpected subprocess call: {cmd}"
         target = Path(cmd[list(cmd).index("-f") + 1])
         with seq_lock:
@@ -733,15 +769,18 @@ def test_forced_runid_collision_reserves_unique_temp_paths(tmp_path, monkeypatch
         futures = [pool.submit(svc.create_backup, "manual") for _ in range(2)]
         infos = [f.result(timeout=30) for f in futures]
 
-    assert len({str(t) for t in targets}) == 2, (
-        f"forced same-id runs shared one temp path: {targets}"
-    )
+    assert (
+        len({str(t) for t in targets}) == 2
+    ), f"forced same-id runs shared one temp path: {targets}"
     filenames = [info["filename"] for info in infos]
-    assert len(set(filenames)) == 2, f"runs published colliding final names: {filenames}"
+    assert (
+        len(set(filenames)) == 2
+    ), f"runs published colliding final names: {filenames}"
     finals = sorted(tmp_path.glob("backup_manual_20261106_120000*.db"))
-    assert {p.read_bytes() for p in finals} == {b"SYNTHETIC-DUMP-0", b"SYNTHETIC-DUMP-1"}, (
-        "a forced-id collision corrupted or lost an archive"
-    )
+    assert {p.read_bytes() for p in finals} == {
+        b"SYNTHETIC-DUMP-0",
+        b"SYNTHETIC-DUMP-1",
+    }, "a forced-id collision corrupted or lost an archive"
     assert list(tmp_path.glob("*.tmp")) == [], "temp leftovers after forced-id runs"
 
 
@@ -757,10 +796,14 @@ def test_publish_never_clobbers_archive_under_forced_runid(tmp_path, monkeypatch
 
     calls = {"n": 0}
 
-    def fake_pg_dump(cmd, env=None, capture_output=True, text=True, check=False, **kwargs):
+    def fake_pg_dump(
+        cmd, env=None, capture_output=True, text=True, check=False, **kwargs
+    ):
         assert "pg_dump" in str(cmd[0]), f"unexpected subprocess call: {cmd}"
         calls["n"] += 1
-        Path(cmd[list(cmd).index("-f") + 1]).write_bytes(f"SYNTHETIC-DUMP-{calls['n']}".encode())
+        Path(cmd[list(cmd).index("-f") + 1]).write_bytes(
+            f"SYNTHETIC-DUMP-{calls['n']}".encode()
+        )
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
     monkeypatch.setattr(backup_service_module.subprocess, "run", fake_pg_dump)
@@ -772,16 +815,16 @@ def test_publish_never_clobbers_archive_under_forced_runid(tmp_path, monkeypatch
     second_path = tmp_path / second["filename"]
 
     assert first_path.exists() and second_path.exists(), "an archive was lost"
-    assert first["filename"] != second["filename"], (
-        f"second run silently reused the first run's final name: {second['filename']}"
-    )
-    assert first_path.read_bytes() == b"SYNTHETIC-DUMP-1", (
-        "the second run overwrote the first run's completed archive"
-    )
+    assert (
+        first["filename"] != second["filename"]
+    ), f"second run silently reused the first run's final name: {second['filename']}"
+    assert (
+        first_path.read_bytes() == b"SYNTHETIC-DUMP-1"
+    ), "the second run overwrote the first run's completed archive"
     assert second_path.read_bytes() == b"SYNTHETIC-DUMP-2"
-    assert second["filename"].startswith(first["filename"][:-3]), (
-        f"rerolled name lost the original stem: {second['filename']}"
-    )
+    assert second["filename"].startswith(
+        first["filename"][:-3]
+    ), f"rerolled name lost the original stem: {second['filename']}"
     assert list(tmp_path.glob("*.tmp")) == [], "temp leftovers after forced-id runs"
 
 
@@ -824,21 +867,19 @@ def test_publish_fails_closed_when_hardlinks_unsupported(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match="hard link"):
         svc._publish_backup(candidate, final.name)
 
-    assert final.read_bytes() == b"OLD-COMPLETED-ARCHIVE", (
-        "a failed publish overwrote the already-completed archive"
-    )
+    assert (
+        final.read_bytes() == b"OLD-COMPLETED-ARCHIVE"
+    ), "a failed publish overwrote the already-completed archive"
     visible_finals = [
-        p.name
-        for p in tmp_path.glob("backup_*.db*")
-        if not p.name.endswith(".tmp")
+        p.name for p in tmp_path.glob("backup_*.db*") if not p.name.endswith(".tmp")
     ]
     assert visible_finals == [final.name], (
         f"a partial/truncated final archive became visible to "
         f"list/restore/retention during the failed publish: {visible_finals}"
     )
-    assert candidate.exists(), (
-        "run-private candidate must be left for the caller's own cleanup"
-    )
+    assert (
+        candidate.exists()
+    ), "run-private candidate must be left for the caller's own cleanup"
 
 
 # ---------------------------------------------------------------------------
@@ -846,41 +887,89 @@ def test_publish_fails_closed_when_hardlinks_unsupported(tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_backup_artifacts_are_owner_only(tmp_path, monkeypatch):
+def _windows_backup_acl(path: Path, *, prepare_directory: bool = False) -> None:
+    """Model the private service directory and inspect actual NTFS file access."""
+    # Pass the pytest path as data, never as PowerShell source. check_call
+    # stays separate from the subprocess.run stub used for pg_dump.
+    script = r"""
+    $ErrorActionPreference = 'Stop'
+    $path = $env:SYNTHETIC_BACKUP_PATH
+    $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+    if ($env:SYNTHETIC_PREPARE_DIRECTORY -eq '1') {
+        $acl = [System.Security.AccessControl.DirectorySecurity]::new()
+        $acl.SetAccessRuleProtection($true, $false)
+        $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new(
+            $user, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))
+        [System.IO.Directory]::SetAccessControl($path, $acl)
+        $acl = [System.IO.Directory]::GetAccessControl($path)
+    } else {
+        $acl = [System.IO.File]::GetAccessControl($path)
+    }
+    $rules = $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])
+    if ($rules.Count -ne 1 -or $rules[0].IdentityReference -ne $user -or
+        $rules[0].AccessControlType -ne 'Allow' -or
+        $rules[0].FileSystemRights -ne 'FullControl') { exit 1 }
+    """
+    powershell = (
+        Path(os.environ["SystemRoot"])
+        / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    )
+    subprocess.check_call(
+        [str(powershell), "-NoProfile", "-NonInteractive", "-Command", script],
+        env={
+            **os.environ,
+            "SYNTHETIC_BACKUP_PATH": str(path),
+            "SYNTHETIC_PREPARE_DIRECTORY": "1" if prepare_directory else "0",
+        },
+    )
+
+
+@pytest.fixture
+def private_backup_dir(tmp_path):
+    if os.name == "nt":
+        _windows_backup_acl(tmp_path, prepare_directory=True)
+    return tmp_path
+
+
+def _assert_owner_only(artifact: Path) -> None:
+    if os.name == "nt":
+        _windows_backup_acl(artifact)
+    else:
+        assert artifact.stat().st_mode & 0o777 == 0o600
+
+
+def test_backup_artifacts_are_owner_only(private_backup_dir, monkeypatch):
     """PMR-6: dumps, run-private temp artifacts and published archives must
     be owner-only (0600) regardless of umask — with umask 022 the pre-fix
     code produced world-readable 0644 backups containing the full database."""
-    import os as os_mod
-
+    tmp_path = private_backup_dir
     svc = _concurrent_svc(tmp_path, monkeypatch)
 
     payload = b"SYNTHETIC-DUMP-PERMISSIONS" * 16
 
-    def fake_pg_dump(cmd, env=None, capture_output=True, text=True, check=False, **kwargs):
+    def fake_pg_dump(
+        cmd, env=None, capture_output=True, text=True, check=False, **kwargs
+    ):
         assert "pg_dump" in str(cmd[0]), f"unexpected subprocess call: {cmd}"
         Path(cmd[list(cmd).index("-f") + 1]).write_bytes(payload)
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
     monkeypatch.setattr(backup_service_module.subprocess, "run", fake_pg_dump)
 
-    old_umask = os_mod.umask(0o022)  # deterministic world-readable baseline
+    old_umask = os.umask(0o022)  # deterministic world-readable baseline
     try:
         monkeypatch.setenv("BACKUP_COMPRESS", "false")
         plain = svc.create_backup("manual")
         monkeypatch.setenv("BACKUP_COMPRESS", "true")
         gz = svc.create_backup("manual")
     finally:
-        os_mod.umask(old_umask)
+        os.umask(old_umask)
 
     plain_path = tmp_path / plain["filename"]
     gz_path = tmp_path / gz["filename"]
     assert plain_path.exists() and gz_path.exists(), "an artifact went missing"
-    for artifact, label in ((plain_path, "uncompressed"), (gz_path, "gzip")):
-        mode = artifact.stat().st_mode & 0o777
-        assert mode == 0o600, (
-            f"{label} archive is group/world-readable (mode {oct(mode)}): "
-            "backup artifacts must be owner-only 0600"
-        )
+    for artifact in (plain_path, gz_path):
+        _assert_owner_only(artifact)
 
 
 # ---------------------------------------------------------------------------
@@ -916,9 +1005,9 @@ def test_dr_drill_discovery_ignores_in_flight_tmp_artifacts(tmp_path, monkeypatc
 
     latest = dr_drill.find_latest_backup()
 
-    assert latest == completed, (
-        f"drill selected an in-flight temp artifact: {latest.name}"
-    )
+    assert (
+        latest == completed
+    ), f"drill selected an in-flight temp artifact: {latest.name}"
 
 
 # ---------------------------------------------------------------------------
@@ -961,12 +1050,12 @@ def test_gzip_collision_publish_stays_discoverable(tmp_path):
     published = svc._publish_backup(candidate, final_name)
 
     assert published != existing, "collision publish claimed the taken name"
-    assert existing.read_bytes() == b"EXISTING-COMPLETED-ARCHIVE", (
-        "collision publish clobbered the completed archive"
-    )
-    assert published.name.endswith(".db.gz"), (
-        f"collision name fell outside the published-format allowlist: {published.name}"
-    )
+    assert (
+        existing.read_bytes() == b"EXISTING-COMPLETED-ARCHIVE"
+    ), "collision publish clobbered the completed archive"
+    assert published.name.endswith(
+        ".db.gz"
+    ), f"collision name fell outside the published-format allowlist: {published.name}"
     assert published.read_bytes() == b"NEW-ARCHIVE-BYTES"
 
     listed = {entry["filename"] for entry in svc.list_backups()}
@@ -979,12 +1068,12 @@ def test_gzip_collision_publish_stays_discoverable(tmp_path):
     svc._cleanup_old_backups()  # max_backups=1: keep only the newest
 
     assert published.exists(), "retention dropped the newest published archive"
-    assert not existing.exists() and not legacy.exists(), (
-        "retention kept more than max_backups archives"
-    )
-    assert not candidate.exists() or candidate == published, (
-        "the publication candidate temp survived as a leftover"
-    )
+    assert (
+        not existing.exists() and not legacy.exists()
+    ), "retention kept more than max_backups archives"
+    assert (
+        not candidate.exists() or candidate == published
+    ), "the publication candidate temp survived as a leftover"
 
 
 # ---------------------------------------------------------------------------
@@ -994,13 +1083,15 @@ def test_gzip_collision_publish_stays_discoverable(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def test_backup_permissions_survive_absent_fchmod(tmp_path, monkeypatch):
+def test_backup_permissions_survive_absent_fchmod(private_backup_dir, monkeypatch):
     """PMR-9: with ``os.fchmod`` ABSENT (AttributeError — the Windows
     3.11/3.12 behavior, officially 'Added support on Windows' only in
     3.13) the whole backup run — the .db reservation AND the gzip
     reservation — must still succeed, keep owner-only permissions and
     leave no descriptor/temp leak. The pre-fix code died with
     AttributeError before pg_dump even started and leaked both."""
+
+    tmp_path = private_backup_dir
 
     def fchmod_absent(*args, **kwargs):
         raise AttributeError(
@@ -1017,7 +1108,9 @@ def test_backup_permissions_survive_absent_fchmod(tmp_path, monkeypatch):
 
     payload = b"SYNTHETIC-DUMP-WINDOWS-SAFE" * 16
 
-    def fake_pg_dump(cmd, env=None, capture_output=True, text=True, check=False, **kwargs):
+    def fake_pg_dump(
+        cmd, env=None, capture_output=True, text=True, check=False, **kwargs
+    ):
         assert "pg_dump" in str(cmd[0]), f"unexpected subprocess call: {cmd}"
         Path(cmd[list(cmd).index("-f") + 1]).write_bytes(payload)
         return subprocess.CompletedProcess(cmd, 0, "", "")
@@ -1026,18 +1119,15 @@ def test_backup_permissions_survive_absent_fchmod(tmp_path, monkeypatch):
 
     info = svc.create_backup("manual")
 
-    assert info["filename"].endswith(".db.gz"), (
-        f"backup run failed under absent os.fchmod: {info}"
-    )
+    assert info["filename"].endswith(
+        ".db.gz"
+    ), f"backup run failed under absent os.fchmod: {info}"
     artifact = tmp_path / info["filename"]
     assert artifact.stat().st_size > 0, "published archive is empty"
-    mode = artifact.stat().st_mode & 0o777
-    assert mode == 0o600, (
-        f"archive mode {oct(mode)}: owner-only must not depend on os.fchmod"
-    )
-    assert list(tmp_path.glob("*.tmp")) == [], (
-        "temp leak under absent os.fchmod (descriptor was not closed)"
-    )
+    _assert_owner_only(artifact)
+    assert (
+        list(tmp_path.glob("*.tmp")) == []
+    ), "temp leak under absent os.fchmod (descriptor was not closed)"
 
 
 def test_backup_source_has_no_windows_unsupported_permission_calls():
@@ -1054,4 +1144,3 @@ def test_backup_source_has_no_windows_unsupported_permission_calls():
         f"{hits}: os.fchmod/os.lchmod raise AttributeError on Windows "
         "Python < 3.13 — use os.open(mode=0o600) + os.chmod instead"
     )
-

@@ -2,6 +2,7 @@
 
 Split from notifications.py.
 """
+
 from __future__ import annotations
 
 from app.services.notifications_pkg._base import (
@@ -40,7 +41,6 @@ class FormattingMixin(NotificationSenderMixinBase):
             return "pwa"
         return "phone"
 
-
     def _prepare_notification_data(
         self, db: Session, visit: Any, patient: Any
     ) -> dict[str, Any]:
@@ -52,13 +52,18 @@ class FormattingMixin(NotificationSenderMixinBase):
         invariant = PaymentInvariantService(db)
         quote = invariant.compute_visit_quote(visit)
         visit_services = (
-            db.query(VisitService).filter(VisitService.visit_id == visit.id).populate_existing().all()
+            db.query(VisitService)
+            .filter(VisitService.visit_id == visit.id)
+            .populate_existing()
+            .all()
         )
         # Refreshing names and quantities is a separate query: compare another
         # complete quote so a concurrent line change cannot mix two contexts.
-        if (invariant.compute_visit_quote(visit) != quote
-                or getattr(patient, "id", None) != quote.patient_id
-                or {vs.id for vs in visit_services} != set(quote.line_totals)):
+        if (
+            invariant.compute_visit_quote(visit) != quote
+            or getattr(patient, "id", None) != quote.patient_id
+            or {vs.id for vs in visit_services} != set(quote.line_totals)
+        ):
             raise ValueError("Контекст визита изменился")
         if quote.currency is None and (quote.line_totals or quote.total):
             raise ValueError("Валюта визита требует сверки")
@@ -67,7 +72,9 @@ class FormattingMixin(NotificationSenderMixinBase):
         currency_label = "сум" if quote.currency == "UZS" else quote.currency
         for vs in visit_services:
             quantity = f" × {vs.qty}" if vs.qty != 1 else ""
-            services_text.append(f"• {vs.name}{quantity} - {quote.line_totals[vs.id]} {currency_label}")
+            services_text.append(
+                f"• {vs.name}{quantity} - {quote.line_totals[vs.id]} {currency_label}"
+            )
 
         doctor_name = "Без врача"
         if visit.doctor_id:
@@ -77,7 +84,11 @@ class FormattingMixin(NotificationSenderMixinBase):
 
         return {
             "visit_id": visit.id,
-            "patient_name": patient.short_name() if hasattr(patient, 'short_name') else f"{patient.first_name} {patient.last_name}",
+            "patient_name": (
+                patient.short_name()
+                if hasattr(patient, 'short_name')
+                else f"{patient.first_name} {patient.last_name}"
+            ),
             "doctor_name": doctor_name,
             "visit_date": visit.visit_date.strftime("%d.%m.%Y"),
             "visit_time": visit.visit_time or "Время не указано",
@@ -90,7 +101,6 @@ class FormattingMixin(NotificationSenderMixinBase):
             "visit_type": self._get_visit_type_text(visit.discount_mode),
         }
 
-
     def _get_visit_type_text(self, discount_mode: str | None) -> str:
         if discount_mode == "repeat":
             return "Повторный визит"
@@ -100,7 +110,6 @@ class FormattingMixin(NotificationSenderMixinBase):
             return "Бесплатный визит"
         else:
             return "Платный визит"
-
 
     def _format_telegram_message(self, data: dict[str, Any]) -> str:
         services_list = "\n".join(data["services"])
@@ -124,7 +133,6 @@ class FormattingMixin(NotificationSenderMixinBase):
         """.strip()
         return message
 
-
     def _create_telegram_keyboard(
         self, confirmation_token: str
     ) -> list[list[dict[str, str]]]:
@@ -147,31 +155,36 @@ class FormattingMixin(NotificationSenderMixinBase):
             ],
         ]
 
-
     def _format_sms_message(self, data: dict[str, Any], pwa_url: str) -> str:
         # The fragment remains the existing scoped confirmation capability;
         # no appointment, physician or payment details go over SMS.
         return f"У вас новое уведомление. Откройте ссылку: {pwa_url}"
 
-
     async def _send_telegram_invitation(
-        self, patient: Any, data: dict[str, Any], db: Session | None = None,
-        *, expected_link: tuple[int, int] | None = None,
+        self,
+        patient: Any,
+        data: dict[str, Any],
+        db: Session | None = None,
+        *,
+        expected_link: tuple[int, int] | None = None,
     ) -> dict[str, Any]:
         """Отправляет приглашение через Telegram"""
         try:
             if db is None:
-                return {"success": False, "error": "Для Telegram нужна привязка пациента"}
+                return {
+                    "success": False,
+                    "error": "Для Telegram нужна привязка пациента",
+                }
 
             from app.models.telegram_config import TelegramUser
 
             link_query = db.query(TelegramUser).filter(
-                    TelegramUser.patient_id == patient.id,
-                    TelegramUser.chat_id > 0,
-                    TelegramUser.active.is_(True),
-                    TelegramUser.blocked.is_(False),
-                    TelegramUser.notifications_enabled.is_(True),
-                    TelegramUser.appointment_reminders.is_(True),
+                TelegramUser.patient_id == patient.id,
+                TelegramUser.chat_id > 0,
+                TelegramUser.active.is_(True),
+                TelegramUser.blocked.is_(False),
+                TelegramUser.notifications_enabled.is_(True),
+                TelegramUser.appointment_reminders.is_(True),
             )
             if expected_link is not None:
                 link_query = link_query.filter(
@@ -180,17 +193,24 @@ class FormattingMixin(NotificationSenderMixinBase):
                 )
             telegram_user = link_query.order_by(TelegramUser.id.desc()).first()
             if telegram_user is None:
-                return {"success": False, "error": "У пациента нет активной привязки Telegram"}
+                return {
+                    "success": False,
+                    "error": "У пациента нет активной привязки Telegram",
+                }
 
             from app.services.visit_confirmation_service import (
                 build_telegram_visit_action_token,
             )
 
             capability = build_telegram_visit_action_token(
-                visit_id=data["visit_id"], confirmation_token=data["confirmation_token"],
-                link_id=telegram_user.id, chat_id=telegram_user.chat_id,
-                patient_id=patient.id, link_epoch=telegram_user.patient_link_epoch,
-                visit_context_epoch=data["confirmation_context_epoch"], purpose="view",
+                visit_id=data["visit_id"],
+                confirmation_token=data["confirmation_token"],
+                link_id=telegram_user.id,
+                chat_id=telegram_user.chat_id,
+                patient_id=patient.id,
+                link_epoch=telegram_user.patient_link_epoch,
+                visit_context_epoch=data["confirmation_context_epoch"],
+                purpose="view",
             )
             # Telegram delivery cannot be recalled after a concurrent opt-out.
             # Keep the push itself neutral; the action remains actor-bound.
@@ -198,22 +218,32 @@ class FormattingMixin(NotificationSenderMixinBase):
             keyboard = self._create_telegram_keyboard(capability)
 
             current_link = (
-                db.query(TelegramUser).filter(
+                db.query(TelegramUser)
+                .filter(
                     TelegramUser.id == telegram_user.id,
                     TelegramUser.patient_id == patient.id,
                     TelegramUser.chat_id == telegram_user.chat_id,
                     TelegramUser.patient_link_epoch == telegram_user.patient_link_epoch,
-                    TelegramUser.active.is_(True), TelegramUser.blocked.is_(False),
+                    TelegramUser.active.is_(True),
+                    TelegramUser.blocked.is_(False),
                     TelegramUser.notifications_enabled.is_(True),
                     TelegramUser.appointment_reminders.is_(True),
-                ).populate_existing().first()
+                )
+                .populate_existing()
+                .first()
             )
             if current_link is None:
-                return {"success": False, "error": "У пациента нет активной привязки Telegram"}
+                return {
+                    "success": False,
+                    "error": "У пациента нет активной привязки Telegram",
+                }
 
             # Используем telegram_bot для отправки
             result = await self.telegram_bot.send_confirmation_invitation(
-                chat_id=current_link.chat_id, message=message, keyboard=keyboard
+                chat_id=current_link.chat_id,
+                message=message,
+                keyboard=keyboard,
+                db=db,
             )
 
             if result.get("success"):
@@ -232,7 +262,6 @@ class FormattingMixin(NotificationSenderMixinBase):
         except Exception as e:
             logger.error("Ошибка отправки Telegram приглашения (%s)", type(e).__name__)
             return {"success": False, "error": "Ошибка отправки Telegram"}
-
 
     async def _send_pwa_invitation(
         self,
@@ -284,7 +313,6 @@ class FormattingMixin(NotificationSenderMixinBase):
             # Provider exceptions may contain the SMS body and capability URL.
             logger.error("Ошибка отправки PWA приглашения (%s)", type(exc).__name__)
             return {"success": False, "error": "Ошибка отправки PWA приглашения"}
-
 
     async def _send_phone_invitation(
         self, patient: Any, data: dict[str, Any], db: Session | None = None

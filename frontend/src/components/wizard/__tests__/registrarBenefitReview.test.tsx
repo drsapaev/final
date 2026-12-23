@@ -1,14 +1,20 @@
 import { useState } from 'react';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import AppointmentWizardV2 from '../AppointmentWizardV2';
+import { getLocalDateString } from '../../../utils/dateUtils';
 import { useRegistrarWizard } from '../../../pages/registrar/useRegistrarWizard';
+import { useRegistrarRowActions } from '../../../pages/registrar/useRegistrarRowActions';
+import AppointmentContextMenu from '../../tables/AppointmentContextMenu';
 
 const mocks = vi.hoisted(() => ({
   get: vi.fn(),
   post: vi.fn(),
   createCart: vi.fn(),
   getPatient: vi.fn(),
+  searchPatients: vi.fn(),
+  createPatient: vi.fn(),
+  updatePatient: vi.fn(),
   confirm: vi.fn(),
   openPayment: vi.fn(),
   openPrint: vi.fn(),
@@ -33,6 +39,9 @@ vi.mock('../../../hooks/usePatientsApi', () => ({
     checkAuthProbe: async () => true,
     createRegistrarCart: mocks.createCart,
     getPatient: mocks.getPatient,
+    searchPatients: mocks.searchPatients,
+    createPatient: mocks.createPatient,
+    updatePatient: mocks.updatePatient,
   }),
 }));
 vi.mock('../../../hooks/useQueueApi', () => ({ useQueueApi: () => ({}) }));
@@ -51,8 +60,18 @@ vi.mock('../PatientStepV2', () => ({
   ),
 }));
 vi.mock('../CartStepV2', () => ({
-  default: ({ onUpdateCart }: { onUpdateCart: (field: string, value: unknown) => void }) => (
+  default: ({ onUpdateCart, onAddToCart, servicesData }: {
+    servicesData: Array<{ id: string | number }>;
+    onUpdateCart: (field: string, value: unknown) => void;
+    onAddToCart: (service: { id: number; name: string }) => void;
+  }) => (
     <>
+      <button
+        disabled={!servicesData.some((service) => Number(service.id) === 4)}
+        onClick={() => onAddToCart({ id: 4, name: 'Synthetic laboratory test' })}
+      >
+        Add service through catalog
+      </button>
       <button onClick={() => onUpdateCart('items', [{ service_id: 4, quantity: 1, service_price: 120 }])}>
         Add test service
       </button>
@@ -94,6 +113,40 @@ function WizardHarness() {
       isProcessing={flow.isProcessing}
       setIsProcessing={flow.setIsProcessing}
     />
+  );
+}
+
+const historicalQr = Object.freeze({
+  id: 4317,
+  source_kind: 'online', record_kind: 'online_queue', record_date: '2026-12-11',
+  patient_id: null, patient_fio: 'Synthetic historical QR', payment_status: 'paid',
+});
+const syntheticCards = [
+  { id: 18, fio: 'Synthetic shared family name', phone: '+998901000001', birth_date: '1990-03-04' },
+  { id: '19', fio: 'Synthetic shared family name', phone: '+998901000001', birth_date: '2008-07-06' },
+];
+
+function HistoricalQrHarness({ onClose }: { onClose?: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [edit, setEdit] = useState(false);
+  const [initial, setInitial] = useState<Record<string, unknown> | null>(null);
+  const rowActions = useRegistrarRowActions({
+    setWizardEditMode: setEdit, setWizardInitialData: setInitial, setShowWizard: setOpen,
+  } as never);
+  const close = () => {
+    setOpen(false);
+    setEdit(false);
+    setInitial(null);
+    onClose?.();
+  };
+  return (
+    <>
+      {!open && <AppointmentContextMenu
+        row={historicalQr} position={{ x: 0, y: 0 }} onClose={() => {}}
+        onAction={(action, row) => { void rowActions.handleContextMenuAction(action, row as never); }}
+      />}
+      <AppointmentWizardV2 isOpen={open} initialData={initial} editMode={edit} onClose={close} />
+    </>
   );
 }
 
@@ -142,6 +195,136 @@ describe('registrar benefit review and payment handoff', () => {
       { id: 24, benefit: { name: 'Unverified benefit' }, is_active: true, verified: false },
     ] } });
     mocks.post.mockImplementation(postWithoutDecision);
+  });
+
+  it('retries the add-today cart for the linked QR patient with the same idempotency key', async () => {
+    mocks.role = 'Registrar';
+    mocks.createCart.mockRejectedValueOnce(new Error('Synthetic response loss'));
+    render(
+      <AppointmentWizardV2
+        isOpen
+        initialData={{ add_service_today: true, patient_id: 18, patient_fio: 'SYNTHETIC-4317' }}
+      />,
+    );
+    expect(await screen.findByRole('dialog', { name: 'misc.acm_add_service_today' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Select test patient' })).toBeNull();
+    const selectService = screen.getByRole('button', { name: 'Add service through catalog' });
+    await waitFor(() => expect(selectService).toBeEnabled());
+    fireEvent.click(selectService);
+    await waitFor(() => expect(mocks.post).toHaveBeenCalledWith(quotePath, expect.any(Object)));
+    const finish = screen.getByRole('button', { name: 'misc.aw_finish' });
+    await act(async () => { fireEvent.click(finish); });
+    expect(mocks.createCart).toHaveBeenCalledTimes(1);
+    await act(async () => { fireEvent.click(finish); });
+    expect(mocks.createCart).toHaveBeenCalledTimes(2);
+
+    const [body, options] = mocks.createCart.mock.calls[0];
+    expect(body).toMatchObject({
+      patient_id: 18,
+      today_only: true,
+      visits: [{ visit_date: getLocalDateString(), services: [{ service_id: 4, quantity: 1 }] }],
+    });
+    expect(options).toEqual({ idempotencyKey: expect.any(String) });
+    expect(mocks.createCart.mock.calls[1]).toEqual([body, options]);
+    expect(mocks.getPatient).not.toHaveBeenCalled();
+  });
+
+  it('opens the unlinked QR menu, requires an explicit same-name card selection, and retries the today cart unchanged', async () => {
+    mocks.role = 'Registrar';
+    mocks.searchPatients.mockResolvedValue(syntheticCards);
+    mocks.createCart.mockRejectedValueOnce(new Error('Synthetic response loss'));
+    render(<HistoricalQrHarness />);
+    fireEvent.click(screen.getByRole('button', { name: 'misc.acm_add_service_today' }));
+
+    const chooser = screen.getByRole('searchbox', { name: 'cardio.patient_search_placeholder' });
+    expect(screen.queryByRole('button', { name: 'Add service through catalog' })).toBeNull();
+    fireEvent.keyDown(chooser, { key: 'Enter', ctrlKey: true });
+    expect(chooser).toBeVisible();
+    expect(mocks.confirm).not.toHaveBeenCalled();
+    fireEvent.change(chooser, { target: { value: 'Synthetic shared family name' } });
+    const secondCard = await screen.findByRole('button', { name: /#19/ });
+    expect(screen.getByRole('button', { name: /#18/ })).toBeVisible();
+    expect(secondCard).toHaveTextContent('06.07.2008');
+    expect(mocks.createCart).not.toHaveBeenCalled();
+    expect(mocks.createPatient).not.toHaveBeenCalled();
+    fireEvent.click(secondCard);
+
+    const service = screen.getByRole('button', { name: 'Add service through catalog' });
+    expect(screen.queryByRole('searchbox')).toBeNull();
+    await waitFor(() => expect(service).toBeEnabled());
+    fireEvent.click(service);
+    await waitFor(() => expect(mocks.post).toHaveBeenCalledWith(quotePath, expect.any(Object)));
+    const finish = screen.getByRole('button', { name: 'misc.aw_finish' });
+    await act(async () => { fireEvent.click(finish); });
+    await act(async () => { fireEvent.click(finish); });
+
+    const [body, options] = mocks.createCart.mock.calls[0];
+    expect(body).toMatchObject({
+      patient_id: 19,
+      today_only: true,
+      visits: [{ visit_date: getLocalDateString(), services: [{ service_id: 4, quantity: 1 }] }],
+    });
+    expect(body).not.toHaveProperty('record_id');
+    expect(mocks.createCart.mock.calls).toEqual([[body, options], [body, options]]);
+    expect(options).toEqual({ idempotencyKey: expect.any(String) });
+    expect(mocks.updatePatient).not.toHaveBeenCalled();
+    expect(mocks.createPatient).not.toHaveBeenCalled();
+    expect(historicalQr).toMatchObject({ patient_id: null, record_date: '2026-12-11', payment_status: 'paid' });
+  });
+
+  it('cancels an unlinked QR without writes and never keeps stale search candidates clickable', async () => {
+    mocks.role = 'Registrar';
+    mocks.searchPatients.mockResolvedValueOnce(syntheticCards);
+    const close = vi.fn();
+    render(<HistoricalQrHarness onClose={close} />);
+    fireEvent.click(screen.getByRole('button', { name: 'misc.acm_add_service_today' }));
+    const chooser = screen.getByRole('searchbox');
+    fireEvent.change(chooser, { target: { value: 'First query' } });
+    expect(await screen.findByRole('button', { name: /#19/ })).toBeVisible();
+    fireEvent.change(chooser, { target: { value: 'Changed query' } });
+    expect(screen.queryByRole('button', { name: /#19/ })).toBeNull();
+
+    fireEvent.keyDown(chooser, { key: 'Escape' });
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(mocks.post).not.toHaveBeenCalled();
+    expect(mocks.createCart).not.toHaveBeenCalled();
+    expect(mocks.createPatient).not.toHaveBeenCalled();
+    expect(mocks.updatePatient).not.toHaveBeenCalled();
+  });
+
+  it('shows a card lookup error instead of an empty match, then retries the same search', async () => {
+    mocks.role = 'Registrar';
+    mocks.searchPatients.mockRejectedValueOnce(new Error('Synthetic network failure')).mockResolvedValueOnce(syntheticCards);
+    render(<HistoricalQrHarness />);
+    fireEvent.click(screen.getByRole('button', { name: 'misc.acm_add_service_today' }));
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Synthetic family' } });
+    expect(await screen.findByRole('alert')).toHaveTextContent('misc.aw_search_failed');
+    expect(screen.queryByText('cardio.patient_search_empty_title')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'misc.aw_search_retry' }));
+    expect(await screen.findByRole('button', { name: /#19/ })).toBeVisible();
+    expect(mocks.searchPatients.mock.calls).toEqual([['Synthetic family'], ['Synthetic family']]);
+    expect(mocks.createCart).not.toHaveBeenCalled();
+  });
+
+  it('invalidates an in-flight card lookup when the same mounted wizard receives a different QR', async () => {
+    mocks.role = 'Registrar';
+    let resolveOldLookup: (cards: typeof syntheticCards) => void = () => {};
+    mocks.searchPatients.mockImplementationOnce(() => new Promise((resolve) => { resolveOldLookup = resolve; }));
+    const first = { add_service_today: true, add_service_choose_patient: true, patient_fio: 'Synthetic A' };
+    const second = { add_service_today: true, add_service_choose_patient: true, patient_fio: 'Synthetic B' };
+    const { rerender } = render(<AppointmentWizardV2 isOpen initialData={first} />);
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'First lookup' } });
+    await waitFor(() => expect(mocks.searchPatients).toHaveBeenCalledWith('First lookup'));
+
+    rerender(<AppointmentWizardV2 isOpen initialData={second} />);
+    expect(screen.getByRole('searchbox')).toHaveValue('');
+    await act(async () => { resolveOldLookup(syntheticCards); });
+    expect(screen.queryByRole('button', { name: /#19/ })).toBeNull();
+    expect(mocks.createCart).not.toHaveBeenCalled();
+
+    mocks.searchPatients.mockResolvedValueOnce(syntheticCards);
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Second lookup' } });
+    expect(await screen.findByRole('button', { name: /#19/ })).toBeVisible();
   });
 
   it('persists the ordinary cart, then approves one selected assignment and opens payment at the server total', async () => {

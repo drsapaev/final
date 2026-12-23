@@ -3,6 +3,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 const appSource = fs.readFileSync(path.resolve(process.cwd(), 'src/pages/TelegramMiniAppPatientShell.tsx'), 'utf8').replace(/\r\n/g, '\n');
+const bookingPanelSource = fs.readFileSync(path.resolve(process.cwd(), 'src/components/patient/PatientBookingPanel.tsx'), 'utf8').replace(/\r\n/g, '\n');
 
 function sourceBetween(source: string, start: string, end: string) {
   const startIndex = source.indexOf(start);
@@ -47,15 +48,18 @@ describe('Telegram Mini App expired link guardrails', () => {
     expect(handledConfig).toContain('expectedErrorStatuses: [400, 403, 503]');
 
     [
-      'api.post(\'/telegram/mini-app/patient/manifest\', authPayload, MINI_APP_HANDLED_ERROR_REQUEST_CONFIG)',
-      'api.post(\'/telegram/mini-app/cabinet/summary\', authPayload, MINI_APP_HANDLED_ERROR_REQUEST_CONFIG)',
-      'api.post(\'/telegram/mini-app/forms/preview\', authPayload, MINI_APP_HANDLED_ERROR_REQUEST_CONFIG)',
-      'api.post(\'/telegram/mini-app/appointments/preview\', requestBody, MINI_APP_HANDLED_ERROR_REQUEST_CONFIG)',
-      'api.post(\'/telegram/mini-app/appointments\', requestBody, MINI_APP_HANDLED_ERROR_REQUEST_CONFIG)',
+      'telegramMiniAppApi.post(\'/telegram/mini-app/patient/manifest\', authPayload, MINI_APP_HANDLED_ERROR_REQUEST_CONFIG)',
+      'telegramMiniAppApi.post(\'/telegram/mini-app/cabinet/summary\', authPayload, MINI_APP_HANDLED_ERROR_REQUEST_CONFIG)',
+      'telegramMiniAppApi.post(\'/telegram/mini-app/forms/preview\', authPayload, MINI_APP_HANDLED_ERROR_REQUEST_CONFIG)',
       'MINI_APP_HANDLED_ERROR_REQUEST_CONFIG',
     ].forEach((expectedSnippet) => {
       expect(miniAppShell).toContain(expectedSnippet);
     });
+
+    expect(bookingPanelSource).toContain('/telegram/mini-app/booking-requests/list');
+    expect(bookingPanelSource).toContain('/telegram/mini-app/booking-requests');
+    expect(bookingPanelSource).toContain('{ silent: true }');
+    expect(bookingPanelSource).toContain('describePatientError');
   });
 
   it('keeps the session error state visually and accessibly distinct', () => {

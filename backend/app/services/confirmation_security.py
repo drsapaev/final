@@ -6,8 +6,11 @@
 import hashlib
 import logging
 import secrets
+import threading
+from collections import defaultdict, deque
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from math import ceil
 from typing import Any
 
 from sqlalchemy import and_
@@ -51,6 +54,97 @@ class RateLimitConfig:
     cooldown_minutes: int
 
 
+RATE_LIMIT_REASON = "Слишком много попыток. Повторите позже"
+
+
+class ConfirmationRateLimitStore:
+    """Process-wide sliding-window limiter shared by confirmation services.
+
+    The service is constructed per request, so counters must live at module
+    scope. ``consume`` checks and records in one lock-protected step, which
+    makes invalid-token attempts count against the IP budget even when no
+    visit can be resolved. Each process enforces its own budget; the global
+    security middleware remains the outer per-process bound.
+    """
+
+    def __init__(self) -> None:
+        self._events: dict[tuple[str, str], deque[datetime]] = defaultdict(deque)
+        self._blocked_until: dict[tuple[str, str], datetime] = {}
+        self._lock = threading.Lock()
+
+    def clear(self) -> None:
+        """Drop every counter and cooldown (used by test isolation)."""
+        with self._lock:
+            self._events.clear()
+            self._blocked_until.clear()
+
+    def consume(
+        self,
+        scope_key: str,
+        action: str,
+        config: RateLimitConfig,
+        now: datetime | None = None,
+    ) -> SecurityCheckResult:
+        """Consume one attempt, returning the gate decision for this request."""
+        current = now or datetime.now(UTC)
+        key = (scope_key, action)
+        with self._lock:
+            blocked_until = self._blocked_until.get(key)
+            if blocked_until is not None:
+                if blocked_until > current:
+                    return SecurityCheckResult(
+                        allowed=False,
+                        reason=RATE_LIMIT_REASON,
+                        retry_after=max(
+                            1, ceil((blocked_until - current).total_seconds())
+                        ),
+                        remaining_attempts=0,
+                    )
+                self._blocked_until.pop(key, None)
+
+            events = self._events[key]
+            window_start = current - timedelta(minutes=config.window_minutes)
+            while events and events[0] <= window_start:
+                events.popleft()
+
+            if len(events) >= config.max_attempts:
+                self._blocked_until[key] = current + timedelta(
+                    minutes=config.cooldown_minutes
+                )
+                return SecurityCheckResult(
+                    allowed=False,
+                    reason=RATE_LIMIT_REASON,
+                    retry_after=max(1, config.cooldown_minutes * 60),
+                    remaining_attempts=0,
+                )
+
+            events.append(current)
+            return SecurityCheckResult(
+                allowed=True,
+                reason="Rate limit OK",
+                remaining_attempts=config.max_attempts - len(events),
+            )
+
+    def record(
+        self,
+        scope_key: str,
+        action: str,
+        config: RateLimitConfig,
+        now: datetime | None = None,
+    ) -> None:
+        """Record a non-gating counter (for example failed_confirmation)."""
+        current = now or datetime.now(UTC)
+        with self._lock:
+            events = self._events[(scope_key, action)]
+            window_start = current - timedelta(minutes=config.window_minutes)
+            while events and events[0] <= window_start:
+                events.popleft()
+            events.append(current)
+
+
+confirmation_rate_limit_store = ConfirmationRateLimitStore()
+
+
 class ConfirmationSecurityService:
     """Сервис безопасности подтверждений визитов"""
 
@@ -90,6 +184,23 @@ class ConfirmationSecurityService:
             SecurityCheckResult с результатом проверки
         """
         try:
+            # SECURITY: Consume the IP attempt budget before resolving
+            # the token so invalid-token brute force is rate limited too.
+            if source_ip:
+                ip_check = self._check_rate_limit_by_ip(
+                    source_ip, "confirmation_attempt"
+                )
+                if not ip_check.allowed:
+                    self._log_security_event(
+                        "rate_limit_ip",
+                        {
+                            "source_ip": source_ip,
+                            "channel": channel,
+                            "retry_after": ip_check.retry_after,
+                        },
+                    )
+                    return ip_check
+
             # 1. Проверяем существование и валидность токена
             visit = self._get_visit_by_token(token)
             if not visit:
@@ -148,23 +259,6 @@ class ConfirmationSecurityService:
                 return SecurityCheckResult(
                     allowed=False, reason=f"Визит уже имеет статус: {visit.status}"
                 )
-
-            # 4. Проверяем rate limiting по IP
-            if source_ip:
-                ip_check = self._check_rate_limit_by_ip(
-                    source_ip, "confirmation_attempt"
-                )
-                if not ip_check.allowed:
-                    self._log_security_event(
-                        "rate_limit_ip",
-                        {
-                            "source_ip": source_ip,
-                            "visit_id": visit.id,
-                            "channel": channel,
-                            "retry_after": ip_check.retry_after,
-                        },
-                    )
-                    return ip_check
 
             # 5. Проверяем rate limiting по пациенту
             patient_check = self._check_rate_limit_by_patient(
@@ -310,18 +404,10 @@ class ConfirmationSecurityService:
 
             self._log_security_event(event_type, event_data)
 
-            # Обновляем счетчики rate limiting
-            if source_ip:
-                self._update_rate_limit_counter(
-                    f"ip:{source_ip}", "confirmation_attempt"
-                )
-
+            # The validation path already consumed the confirmation_attempt
+            # budget; only failure telemetry is recorded here.
             visit = self.db.query(Visit).filter(Visit.id == visit_id).first()
             if visit:
-                self._update_rate_limit_counter(
-                    f"patient:{visit.patient_id}", "confirmation_attempt"
-                )
-
                 if not success:
                     self._update_rate_limit_counter(
                         f"patient:{visit.patient_id}", "failed_confirmation"
@@ -436,18 +522,18 @@ class ConfirmationSecurityService:
         return hashlib.sha256(token.encode()).hexdigest()[:16]
 
     def _check_rate_limit_by_ip(self, ip: str, action: str) -> SecurityCheckResult:
-        """Проверяет rate limiting по IP адресу"""
-        # Здесь должна быть реальная логика проверки rate limiting
-        # Пока возвращаем разрешение
-        return SecurityCheckResult(allowed=True, reason="Rate limit OK")
+        """Consume one attempt from the sliding-window budget for this IP."""
+        config = self.RATE_LIMITS[action]
+        return confirmation_rate_limit_store.consume(f"ip:{ip}", action, config)
 
     def _check_rate_limit_by_patient(
         self, patient_id: int, action: str
     ) -> SecurityCheckResult:
-        """Проверяет rate limiting по пациенту"""
-        # Здесь должна быть реальная логика проверки rate limiting
-        # Пока возвращаем разрешение
-        return SecurityCheckResult(allowed=True, reason="Rate limit OK")
+        """Consume one attempt from the sliding-window budget for this patient."""
+        config = self.RATE_LIMITS[action]
+        return confirmation_rate_limit_store.consume(
+            f"patient:{patient_id}", action, config
+        )
 
     def _check_suspicious_activity(
         self,
@@ -509,10 +595,12 @@ class ConfirmationSecurityService:
             )
 
     def _update_rate_limit_counter(self, key: str, action: str):
-        """Обновляет счетчик rate limiting"""
-        # Здесь должна быть логика обновления счетчиков в Redis или базе данных
-        # Пока просто логируем
-        logger.debug(f"Rate limit counter updated: {key}:{action}")
+        """Record a non-gating counter (for example failed_confirmation)."""
+        config = self.RATE_LIMITS.get(action)
+        if config is None:
+            logger.debug("Rate limit counter skipped for unknown action")
+            return
+        confirmation_rate_limit_store.record(key, action, config)
 
     def _log_security_event(self, event_type: str, data: dict[str, Any]):
         """Логирует событие безопасности"""

@@ -40,6 +40,7 @@ def _sanitize_validation_errors(
     *,
     sensitive_verification: bool = False,
     sensitive_payment: bool = False,
+    sensitive_lab: bool = False,
 ) -> list:
     """Scrub rejected raw inputs out of RequestValidationError details.
 
@@ -72,6 +73,22 @@ def _sanitize_validation_errors(
             sanitized.append(item)
             continue
         loc = item.get("loc") or ()
+        if sensitive_lab:
+            # Laboratory bodies may carry patient results, specimen details,
+            # and free-text reasons. Do not echo rejected values or custom
+            # validator context into the 422 response or warning log.
+            item.pop("input", None)
+            item.pop("ctx", None)
+            if item.get("type") in {
+                "extra_forbidden",
+                "value_error",
+                "assertion_error",
+                "invalid_key",
+            }:
+                item["loc"] = loc[:1]
+                item["msg"] = "Invalid laboratory request"
+            sanitized.append(item)
+            continue
         loc_tail = str(loc[-1]).lower().replace("-", "_") if loc else ""
         if loc_tail in SECRET_FIELD_PATTERNS:
             if "input" in item:
@@ -308,6 +325,7 @@ def register_exception_handlers(app: FastAPI) -> None:
             exc.errors(),
             sensitive_verification=is_sensitive_verification_path(request.url.path),
             sensitive_payment=is_sensitive_payment_evidence_path(request.url.path),
+            sensitive_lab=request.url.path.startswith("/api/v1/lab/"),
         )
         logger.warning(
             "RequestValidationError: %s (path: %s)",

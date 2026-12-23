@@ -153,7 +153,7 @@ def test_launcher_verifies_revision_and_still_boots_without_git_proof(
         "mode": "/c",
         "command": (
             f'"{launch_root / "backend" / ".venv" / "Scripts" / "python.exe"}" '
-            f'-m uvicorn app.main:app --host 127.0.0.1 --port 18000 --log-level warning '
+            f'-m app.windows_server '
             f'>> "{launch_root / "tools" / "uvicorn_backend.log"}" 2>&1'
         ),
     }

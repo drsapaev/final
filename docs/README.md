@@ -1,18 +1,19 @@
 # 📚 Documentation Index
 
-## 🚨 MANDATORY READING (Before ANY Changes)
+## Start with the task
 
-> **AI Agents and Developers MUST read these FIRST!**
+Use [AGENTS.md](../AGENTS.md) for safety, scope and mandatory checks. Locate the owner in [Project Memory](devbrain/PROJECT_MEMORY.md). Read the rows that apply to the change and verify them against current source and tests. Strict checks still apply when changing policy through documentation.
 
-| Document | Purpose | Priority |
-|----------|---------|----------|
-| [AUTHENTICATION_LAWS_FOR_AI.md](./AUTHENTICATION_LAWS_FOR_AI.md) | Auth system rules | 🔴 CRITICAL |
-| [DOCTOR_AUTOCOMPLETE_LAWS_FOR_AI.md](./DOCTOR_AUTOCOMPLETE_LAWS_FOR_AI.md) | Autocomplete rules | 🔴 CRITICAL |
-| [ROLE_SYSTEM_PROTECTION.md](./ROLE_SYSTEM_PROTECTION.md) | Role protection | 🔴 CRITICAL |
-| [AUTHENTICATION_SYSTEM_FINAL_GUIDE.md](./AUTHENTICATION_SYSTEM_FINAL_GUIDE.md) | Auth full guide | 🟡 Important |
-| [PATIENT_PORTAL_ACCESS.md](./PATIENT_PORTAL_ACCESS.md) | Patient portal OTP login + card activation (Phase 0 PR-A1/A2/PR-B) | 🟡 Important |
+| Task | Start here |
+| --- | --- |
+| Continue agent work | [Automatic memory](devbrain/AUTOMATIC_MEMORY.md) and [routing](devbrain/MEMORY_ROUTING.md) |
+| Authentication or roles | [Security policy](AUTHENTICATION_SECURITY_POLICY.md), [role protection](ROLE_SYSTEM_PROTECTION.md), [routing](ROLES_AND_ROUTING.md) |
+| Doctor autocomplete | [Autocomplete rules](DOCTOR_AUTOCOMPLETE_LAWS_FOR_AI.md) |
+| Patient portal | [Access and activation](PATIENT_PORTAL_ACCESS.md) |
+| Local setup or testing | [Select an environment](runbooks/LOCAL_DEV_ONBOARDING.md), [focused tests](TESTING.md) |
+| PR, staging or release | [PR workflow](runbooks/AGENT_CYCLIC_WORKFLOW.md), [validation by impact](runbooks/STAGING_VALIDATION.md#choose-verification-by-change-impact), [release checklist](runbooks/CLINIC_PRE_RELEASE_CHECKLIST.md) |
 
----
+[Earlier authentication guidance](AUTHENTICATION_LAWS_FOR_AI.md) and the [implementation guide](AUTHENTICATION_SYSTEM_FINAL_GUIDE.md) are background references. Follow the security policy and current code for access decisions.
 
 ## 🏗️ Architecture & Systems
 
@@ -32,7 +33,7 @@
 | [runbooks/CLINIC_RELEASE_ARTIFACT_POLICY.md](./runbooks/CLINIC_RELEASE_ARTIFACT_POLICY.md) | Approved release artifact format, import, and online/offline delivery policy |
 | [runbooks/CLINIC_PRE_RELEASE_CHECKLIST.md](./runbooks/CLINIC_PRE_RELEASE_CHECKLIST.md) | Final pre-release gate for approved artifacts, backups, smoke, and rollback readiness |
 | [runbooks/CLINIC_PRE_RELEASE_EVIDENCE_PACK.md](./runbooks/CLINIC_PRE_RELEASE_EVIDENCE_PACK.md) | Pre-release proof for the real Windows pilot host artifact import, update, and post-update smoke |
-| [runbooks/CLINIC_RELEASE_CANDIDATE_SUMMARY.md](./runbooks/CLINIC_RELEASE_CANDIDATE_SUMMARY.md) | Release candidate pinned to the tested artifact `clinic-release-923010c00bf3.zip` |
+| [runbooks/CLINIC_RELEASE_CANDIDATE_SUMMARY.md](./runbooks/CLINIC_RELEASE_CANDIDATE_SUMMARY.md) | Historical evidence for `clinic-release-923010c00bf3.zip` |
 | [runbooks/CLINIC_ROUTING_PROOF_PHASE.md](./runbooks/CLINIC_ROUTING_PROOF_PHASE.md) | Live-router proof for canonical routes, legacy redirects, role-home behavior, and visible navigation parity |
 | [runbooks/CLINIC_PILOT_CONTOUR_WINDOWS_HOST.md](./runbooks/CLINIC_PILOT_CONTOUR_WINDOWS_HOST.md) | Named limited-pilot contour for the real Windows clinic host |
 | [runbooks/LOCAL_ONLY_EXTERNAL_SERVICES_POLICY.md](./runbooks/LOCAL_ONLY_EXTERNAL_SERVICES_POLICY.md) | Local-only policy for optional external integrations and configure-later behavior |
@@ -140,33 +141,22 @@ Historical reports, completed fixes, and obsolete documentation are in [archives
 1. Start with [ROLES_AND_ROUTING.md](./ROLES_AND_ROUTING.md)
 2. Then [QUEUE_SYSTEM_ARCHITECTURE.md](./QUEUE_SYSTEM_ARCHITECTURE.md)
 3. Then [runbooks/LOCAL_STAGING_ACCEPTANCE_RUNBOOK.md](./runbooks/LOCAL_STAGING_ACCEPTANCE_RUNBOOK.md)
-4. Then [AUTHENTICATION_SYSTEM_FINAL_GUIDE.md](./AUTHENTICATION_SYSTEM_FINAL_GUIDE.md)
+4. For identity and roles, use the [authentication policy](AUTHENTICATION_SECURITY_POLICY.md).
 
 ### "I'm an AI agent making changes"
-1. **READ FIRST:** [AUTHENTICATION_LAWS_FOR_AI.md](./AUTHENTICATION_LAWS_FOR_AI.md)
-2. **READ SECOND:** [DOCTOR_AUTOCOMPLETE_LAWS_FOR_AI.md](./DOCTOR_AUTOCOMPLETE_LAWS_FOR_AI.md)
-3. Then specific area docs
+
+Use the [task index](#start-with-the-task). Record the task scope and stop conditions before edits.
 
 ### "I need to deploy"
-1. [DEPLOYMENT_GUIDE.md](./DEPLOYMENT_GUIDE.md)
-2. [DOCTOR_AUTOCOMPLETE_DEPLOYMENT.md](./DOCTOR_AUTOCOMPLETE_DEPLOYMENT.md)
-3. [BACKUP_RESTORE_PROCEDURES.md](./BACKUP_RESTORE_PROCEDURES.md)
-4. [runbooks/CLINIC_HOST_INSTALL_RUNBOOK.md](./runbooks/CLINIC_HOST_INSTALL_RUNBOOK.md)
-5. [runbooks/CLINIC_WINDOWS_PILOT_HOST_RUNBOOK.md](./runbooks/CLINIC_WINDOWS_PILOT_HOST_RUNBOOK.md)
-6. [runbooks/CLINIC_PRE_RELEASE_CHECKLIST.md](./runbooks/CLINIC_PRE_RELEASE_CHECKLIST.md)
-7. [runbooks/CLINIC_PRE_RELEASE_EVIDENCE_PACK.md](./runbooks/CLINIC_PRE_RELEASE_EVIDENCE_PACK.md)
-8. [runbooks/CLINIC_RELEASE_CANDIDATE_SUMMARY.md](./runbooks/CLINIC_RELEASE_CANDIDATE_SUMMARY.md)
-9. [runbooks/CLINIC_PILOT_CONTOUR_WINDOWS_HOST.md](./runbooks/CLINIC_PILOT_CONTOUR_WINDOWS_HOST.md)
-10. [runbooks/CLINIC_WINDOWS_OPERATOR_CARD.md](./runbooks/CLINIC_WINDOWS_OPERATOR_CARD.md)
-11. [runbooks/PILOT_START_CHECKLIST.md](./runbooks/PILOT_START_CHECKLIST.md)
-12. [runbooks/PILOT_DAY1_GO_NO_GO_WINDOWS_HOST.md](./runbooks/PILOT_DAY1_GO_NO_GO_WINDOWS_HOST.md)
-13. [runbooks/CLINIC_UPDATE_REHEARSAL_RUNBOOK.md](./runbooks/CLINIC_UPDATE_REHEARSAL_RUNBOOK.md)
-14. [runbooks/CLINIC_BACKUP_RESTORE_REHEARSAL_RUNBOOK.md](./runbooks/CLINIC_BACKUP_RESTORE_REHEARSAL_RUNBOOK.md)
+
+1. Identify the candidate, target and authorization. Use the [pre-release checklist](runbooks/CLINIC_PRE_RELEASE_CHECKLIST.md) and [evidence pack](runbooks/CLINIC_PRE_RELEASE_EVIDENCE_PACK.md) for this exact revision.
+2. Choose the relevant [clinic installation](runbooks/CLINIC_HOST_INSTALL_RUNBOOK.md) or [update rehearsal](runbooks/CLINIC_UPDATE_REHEARSAL_RUNBOOK.md). Check [backup and restore](runbooks/CLINIC_BACKUP_RESTORE_REHEARSAL_RUNBOOK.md) on a separate target.
+3. For a Windows pilot, follow the [pilot host runbook](runbooks/CLINIC_WINDOWS_PILOT_HOST_RUNBOOK.md), [start checklist](runbooks/PILOT_START_CHECKLIST.md) and [go/no-go decision](runbooks/PILOT_DAY1_GO_NO_GO_WINDOWS_HOST.md). Previous candidate reports cannot authorize release.
 
 ### "I need local onboarding"
-1. [runbooks/LOCAL_DEV_ONBOARDING.md](./runbooks/LOCAL_DEV_ONBOARDING.md)
-2. [runbooks/POSTGRES_DR_RUNBOOK.md](./runbooks/POSTGRES_DR_RUNBOOK.md)
-3. [README_env.md](./README_env.md)
+
+1. [Choose a workstation or an isolated environment](runbooks/LOCAL_DEV_ONBOARDING.md).
+2. [Prepare a disposable development database](dev/POSTGRES_DEV_DATABASE.md) only after confirming the target.
 
 ### "I need to integrate with API"
 1. [API_REFERENCE.md](./API_REFERENCE.md)
@@ -175,4 +165,4 @@ Historical reports, completed fixes, and obsolete documentation are in [archives
 
 ---
 
-*Last Updated: 2026-04-07*
+*Last Updated: 2026-12-18*

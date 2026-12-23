@@ -2,8 +2,19 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from typing import Any
+from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+)
+from pydantic import AwareDatetime
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_db, require_active_roles, require_roles
@@ -13,10 +24,22 @@ from app.core.roles import (
     normalize_role_value,
 )
 from app.models.clinic import Doctor
-from app.models.lab import FINAL_INSTANCE_STATUSES
+from app.models.lab import (
+    FINAL_INSTANCE_STATUSES,
+    LabClinicalConfigurationVersion,
+    LabOrderTest,
+    LabReportInstance,
+)
 from app.models.patient import Patient
 from app.models.user import User
-from app.models.visit import Visit
+from app.models.visit import Visit, VisitService
+from app.repositories.lab_ordered_test_repository import lab_visit_services
+from app.schemas.lab_release import (
+    LabReportQCIn,
+    LabReportReasonCommand,
+    LabReportReturnCommand,
+    LabReportVersionCommand,
+)
 from app.schemas.lab_reporting import (
     LabCatalogAnalyteOut,
     LabCatalogReferenceRangeOut,
@@ -24,6 +47,7 @@ from app.schemas.lab_reporting import (
     LabCriticalFindingOut,
     LabOrderSummaryOut,
     LabReportBulkSaveResponse,
+    LabReportCreationLookupIn,
     LabReportInstanceCreate,
     LabReportInstanceOut,
     LabReportInstanceSummaryOut,
@@ -41,12 +65,17 @@ from app.schemas.lab_reporting import (
     LabTemplateResolutionIn,
     LabTemplateResolutionOut,
 )
+from app.schemas.lab_worklist import LabOrderPriority
+from app.services.lab_notification_service import run_legacy_report_critical_scan
+from app.services.lab_report_pdf._context import build_report_pdf_context
 from app.services.lab_report_pdf_service import lab_report_pdf_service
+from app.services.lab_reporting._workflow import MANUAL_REVIEW_HOLDS
 from app.services.lab_reporting_service import (
     LabReportingDomainError,
     LabReportingService,
 )
 from app.services.patient_access_audit import log_patient_access
+from app.services.service_mapping import normalize_service_code
 
 router = APIRouter(prefix="/lab", tags=["lab-reporting"])
 
@@ -105,11 +134,14 @@ def _ensure_doctor_can_read_lab_instance(db: Session, instance, current_user) ->
     """
     if getattr(current_user, "is_superuser", False):
         return
-    if getattr(current_user, "role", None) in ("Admin", "Lab"):
+    role = (getattr(current_user, "role", None) or "").strip().casefold()
+    if role in {"admin", "lab"}:
         return
     if not instance.visit_id:
         raise HTTPException(status_code=403, detail="Access denied")
     _doctor_allowed_visit_ids(db, current_user, requested_visit_ids=[instance.visit_id])
+    if instance.managed_release and instance.status not in FINAL_INSTANCE_STATUSES:
+        raise HTTPException(status_code=404, detail="Lab report instance not found")
 
 
 def _template_summary_out(template) -> LabReportTemplateSummaryOut:
@@ -182,10 +214,29 @@ def _template_out(service: LabReportingService, template) -> LabReportTemplateOu
     )
 
 
-def _instance_out(service: LabReportingService, instance) -> LabReportInstanceOut:
+def _instance_out(
+    service: LabReportingService,
+    instance,
+    actor_user_id: int | None = None,
+) -> LabReportInstanceOut:
     sections = service.materialize_instance(instance)
     critical_findings = service.summarize_critical_findings(sections)
-    available_actions = service.instance_available_actions(instance)
+    available_actions = service.instance_available_actions(instance, actor_user_id)
+    release_holds = service.report_release_holds(instance)
+    if (
+        actor_user_id is not None
+        and instance.clinical_configuration_version_id is None
+        and instance.status not in FINAL_INSTANCE_STATUSES
+        and "clinical_configuration_required" not in release_holds
+    ):
+        release_holds.append("clinical_configuration_required")
+    if release_holds:
+        blocked_actions = {"finalize"}
+        if any(hold not in MANUAL_REVIEW_HOLDS for hold in release_holds):
+            blocked_actions.update({"review", "submit_review"})
+        available_actions = [
+            action for action in available_actions if action not in blocked_actions
+        ]
     return LabReportInstanceOut(
         id=instance.id,
         order_id=instance.order_id,
@@ -194,6 +245,9 @@ def _instance_out(service: LabReportingService, instance) -> LabReportInstanceOu
         template_id=instance.template_id,
         template_version_id=instance.template_version_id,
         status=instance.status,
+        managed_release=instance.managed_release,
+        workflow_events=service.workflow_history(instance.id),
+        release_holds=release_holds,
         patient_snapshot=instance.patient_snapshot or {},
         branding_snapshot=instance.branding_snapshot or {},
         signer_snapshot=instance.signer_snapshot or {},
@@ -222,16 +276,28 @@ def _instance_out(service: LabReportingService, instance) -> LabReportInstanceOu
             LabCriticalFindingOut(**finding) for finding in critical_findings
         ],
         available_actions=available_actions,
-        **service.instance_action_flags(instance),
+        **service.instance_action_flags(instance, available_actions=available_actions),
     )
 
 
 def _instance_summary_out(
-    service: LabReportingService, instance
+    service: LabReportingService,
+    instance,
+    actor_user_id: int | None = None,
 ) -> LabReportInstanceSummaryOut:
     sections = service.materialize_instance(instance)
     severity_metrics = service.summarize_instance_severity(sections)
-    available_actions = service.instance_available_actions(instance)
+    available_actions = service.instance_available_actions(instance, actor_user_id)
+    if (
+        actor_user_id is not None
+        and instance.clinical_configuration_version_id is None
+        and instance.status not in FINAL_INSTANCE_STATUSES
+    ):
+        available_actions = [
+            action
+            for action in available_actions
+            if action not in {"finalize", "review", "submit_review"}
+        ]
     return LabReportInstanceSummaryOut(
         id=instance.id,
         patient_id=instance.patient_id,
@@ -239,6 +305,8 @@ def _instance_summary_out(
         template_id=instance.template_id,
         template_version_id=instance.template_version_id,
         status=instance.status,
+        managed_release=instance.managed_release,
+        supersedes_instance_id=instance.supersedes_instance_id,
         created_at=instance.created_at,
         finalized_at=instance.finalized_at,
         printed_at=instance.printed_at,
@@ -248,7 +316,7 @@ def _instance_summary_out(
         critical_findings_count=severity_metrics["critical_findings_count"],
         max_flag_severity=severity_metrics["max_flag_severity"],
         available_actions=available_actions,
-        **service.instance_action_flags(instance),
+        **service.instance_action_flags(instance, available_actions=available_actions),
     )
 
 
@@ -621,7 +689,10 @@ def list_lab_report_instances(
 ):
     service = LabReportingService(db)
     scoped_visit_ids = visit_ids
-    if is_doctor_role_spelling(user.role) and not getattr(user, "is_superuser", False):
+    restrict_doctor_access = is_doctor_role_spelling(user.role) and not getattr(
+        user, "is_superuser", False
+    )
+    if restrict_doctor_access:
         scoped_visit_ids = _doctor_allowed_visit_ids(
             db,
             user,
@@ -630,13 +701,14 @@ def list_lab_report_instances(
         if not scoped_visit_ids:
             return []
     return [
-        _instance_summary_out(service, instance)
+        _instance_summary_out(service, instance, user.id)
         for instance in service.list_instances(
             patient_id=patient_id,
             visit_ids=scoped_visit_ids,
             status=status,
             limit=limit,
             offset=offset,
+            hide_managed_drafts=restrict_doctor_access,
         )
     ]
 
@@ -644,15 +716,23 @@ def list_lab_report_instances(
 @router.post("/report-instances", response_model=LabReportInstanceOut)
 def create_lab_report_instance(
     payload: LabReportInstanceCreate,
+    request: Request,
     db: Session = Depends(get_db),
     user=Depends(require_roles("Admin", "Lab")),
 ):
     service = LabReportingService(db)
     try:
         actor_name = getattr(user, "full_name", None) or getattr(user, "username", None)
+        idempotency_key = request.headers.get("Idempotency-Key") or None
         return _instance_out(
             service,
-            service.create_instance(payload.model_dump(), actor_name=actor_name),
+            service.create_instance(
+                payload.model_dump(exclude_unset=idempotency_key is not None),
+                actor_name=actor_name,
+                actor_user_id=user.id,
+                idempotency_key=idempotency_key,
+            ),
+            user.id,
         )
     except LabReportingDomainError as exc:
         _handle_domain_error(exc)
@@ -666,6 +746,7 @@ def can_replay_lab_report_creation(
     actor: User,
     request: Request,
 ) -> bool:
+    """Audit a patient read when the idempotency layer replays report creation."""
     if not actor.is_superuser and normalize_role_value(actor.role) not in {
         "admin",
         "lab",
@@ -698,7 +779,9 @@ def can_replay_lab_report_creation(
         return False
 
     current_body = (
-        _instance_out(service, instance).model_dump_json(by_alias=True).encode()
+        _instance_out(service, instance, actor.id)
+        .model_dump_json(by_alias=True)
+        .encode()
     )
     if current_body != response_body:
         return False
@@ -716,6 +799,34 @@ def can_replay_lab_report_creation(
     return True
 
 
+@router.post(
+    "/report-instances/creation-result",
+    response_model=LabReportInstanceOut,
+    responses={
+        404: {"description": "No committed report for this actor and key"},
+        409: {"description": "The key is bound to a different creation request"},
+    },
+)
+def get_lab_report_creation_result(
+    payload: LabReportCreationLookupIn,
+    response: Response,
+    db: Session = Depends(get_db),
+    user=Depends(require_active_roles("Admin", "Lab")),
+):
+    """Read a committed creation using the original request after a lost response."""
+    service = LabReportingService(db)
+    try:
+        instance = service.reconcile_created_instance(
+            payload.request.model_dump(exclude_unset=True),
+            actor_user_id=user.id,
+            idempotency_key=payload.idempotency_key,
+        )
+        response.headers["Cache-Control"] = "no-store"
+        return _instance_out(service, instance, user.id)
+    except LabReportingDomainError as exc:
+        _handle_domain_error(exc)
+
+
 @router.get("/report-instances/{instance_id}", response_model=LabReportInstanceOut)
 def get_lab_report_instance(
     instance_id: int,
@@ -726,7 +837,7 @@ def get_lab_report_instance(
     try:
         instance = service.get_instance(instance_id)
         _ensure_doctor_can_read_lab_instance(db, instance, user)
-        return _instance_out(service, instance)
+        return _instance_out(service, instance, user.id)
     except LabReportingDomainError as exc:
         _handle_domain_error(exc)
 
@@ -737,19 +848,27 @@ def update_lab_report_instance(
     payload: LabReportInstanceUpdate,
     # WF-06 fix: optimistic locking — frontend передаёт updated_at последнего чтения
     expected_updated_at: str | None = Query(default=None, alias="expected_updated_at"),
+    draft_request_id: UUID | None = Query(
+        default=None, description="UUID for retrying the same draft save."
+    ),
     db: Session = Depends(get_db),
     user=Depends(require_roles("Admin", "Lab")),
 ):
     service = LabReportingService(db)
     try:
-        return _instance_out(
-            service,
-            service.update_instance(
-                instance_id,
-                payload.model_dump(),
-                expected_updated_at=expected_updated_at,
-            ),
+        instance = service.update_instance(
+            instance_id,
+            payload.model_dump(exclude_unset=True),
+            expected_updated_at=expected_updated_at,
+            actor_user_id=user.id,
+            draft_request_id=draft_request_id,
+            commit=draft_request_id is None,
         )
+        result = _instance_out(service, instance, user.id)
+        if draft_request_id is not None:
+            # Capture this write's own version while the draft lock still holds.
+            db.commit()
+        return result
     except LabReportingDomainError as exc:
         _handle_domain_error(exc)
 
@@ -763,6 +882,9 @@ def bulk_save_lab_report_values(
     payload: list[LabReportValueIn],
     # WF-06 fix: optimistic locking — frontend передаёт updated_at последнего чтения
     expected_updated_at: str | None = Query(default=None, alias="expected_updated_at"),
+    draft_request_id: UUID | None = Query(
+        default=None, description="UUID for retrying the same draft save."
+    ),
     db: Session = Depends(get_db),
     user=Depends(require_roles("Admin", "Lab")),
 ):
@@ -772,19 +894,127 @@ def bulk_save_lab_report_values(
             instance_id,
             [item.model_dump(mode="json") for item in payload],
             expected_updated_at=expected_updated_at,
+            actor_user_id=user.id,
+            draft_request_id=draft_request_id,
+            commit=draft_request_id is None,
         )
-        return LabReportBulkSaveResponse(
-            instance=_instance_out(service, instance),
+        result = LabReportBulkSaveResponse(
+            instance=_instance_out(service, instance, user.id),
             updated_field_keys=[item.field_key for item in updated],
         )
+        if draft_request_id is not None:
+            db.commit()
+        return result
     except LabReportingDomainError as exc:
         _handle_domain_error(exc)
 
 
-# L-2 fix: /report-instances/{instance_id}/mark-ready endpoint removed.
-# WF-round5: Mark Ready was a functionally empty operation — backend allowed
-# the same actions for DRAFT/IN_PROGRESS/READY statuses, so the frontend
-# stopped calling this endpoint. The implementation was dead code.
+@router.post(
+    "/report-instances/{instance_id}/bind-configuration",
+    response_model=LabReportInstanceOut,
+)
+def bind_lab_report_configuration(
+    instance_id: int,
+    command: LabReportVersionCommand,
+    db: Session = Depends(get_db),
+    user=Depends(require_active_roles("Admin", "Lab")),
+):
+    service = LabReportingService(db)
+    try:
+        instance = service.bind_clinical_configuration(
+            instance_id,
+            actor_user_id=user.id,
+            expected_updated_at=command.expected_updated_at,
+        )
+        return _instance_out(service, instance, user.id)
+    except LabReportingDomainError as exc:
+        _handle_domain_error(exc)
+
+
+@router.post(
+    "/report-instances/{instance_id}/submit-review", response_model=LabReportInstanceOut
+)
+def submit_lab_report_for_review(
+    instance_id: int,
+    command: LabReportVersionCommand,
+    db: Session = Depends(get_db),
+    user=Depends(require_active_roles("Admin", "Lab")),
+):
+    service = LabReportingService(db)
+    try:
+        instance = service.submit_for_review(
+            instance_id,
+            actor_user_id=user.id,
+            expected_updated_at=command.expected_updated_at,
+        )
+        return _instance_out(service, instance, user.id)
+    except LabReportingDomainError as exc:
+        _handle_domain_error(exc)
+
+
+@router.post(
+    "/report-instances/{instance_id}/review", response_model=LabReportInstanceOut
+)
+def review_lab_report(
+    instance_id: int,
+    command: LabReportReasonCommand | LabReportVersionCommand,
+    db: Session = Depends(get_db),
+    user=Depends(require_active_roles("Admin", "Lab")),
+):
+    service = LabReportingService(db)
+    try:
+        instance = service.review_report(
+            instance_id,
+            actor_user_id=user.id,
+            expected_updated_at=command.expected_updated_at,
+            reason=(
+                command.reason if isinstance(command, LabReportReasonCommand) else None
+            ),
+        )
+        return _instance_out(service, instance, user.id)
+    except LabReportingDomainError as exc:
+        _handle_domain_error(exc)
+
+
+@router.post(
+    "/report-instances/{instance_id}/return-to-draft",
+    response_model=LabReportInstanceOut,
+)
+def return_lab_report_to_draft(
+    instance_id: int,
+    command: LabReportReturnCommand,
+    db: Session = Depends(get_db),
+    user=Depends(require_active_roles("Admin", "Lab")),
+):
+    service = LabReportingService(db)
+    try:
+        instance = service.return_report_to_draft(
+            instance_id,
+            actor_user_id=user.id,
+            expected_updated_at=command.expected_updated_at,
+            reason=command.reason,
+            unusual_change=command.unusual_change,
+        )
+        return _instance_out(service, instance, user.id)
+    except LabReportingDomainError as exc:
+        _handle_domain_error(exc)
+
+
+@router.post("/report-instances/{instance_id}/qc", response_model=LabReportInstanceOut)
+def record_lab_report_qc(
+    instance_id: int,
+    command: LabReportQCIn,
+    db: Session = Depends(get_db),
+    user=Depends(require_active_roles("Admin", "Lab")),
+):
+    service = LabReportingService(db)
+    try:
+        instance = service.record_report_qc(
+            instance_id, actor_user_id=user.id, command=command
+        )
+        return _instance_out(service, instance, user.id)
+    except LabReportingDomainError as exc:
+        _handle_domain_error(exc)
 
 
 @router.post(
@@ -792,12 +1022,24 @@ def bulk_save_lab_report_values(
 )
 def finalize_lab_report(
     instance_id: int,
+    background_tasks: BackgroundTasks,
+    command: LabReportVersionCommand | None = None,
     db: Session = Depends(get_db),
-    user=Depends(require_roles("Admin", "Lab")),
+    user=Depends(require_active_roles("Admin", "Lab")),
 ):
     service = LabReportingService(db)
     try:
-        return _instance_out(service, service.finalize(instance_id))
+        instance = service.finalize(
+            instance_id,
+            actor_user_id=user.id,
+            expected_updated_at=command.expected_updated_at if command else None,
+        )
+        response = _instance_out(service, instance, user.id)
+        # Managed releases use the durable critical communication workflow.
+        # Keep the legacy scanner in a fresh session for legacy releases only.
+        if not instance.managed_release:
+            background_tasks.add_task(run_legacy_report_critical_scan, instance_id)
+        return response
     except LabReportingDomainError as exc:
         _handle_domain_error(exc)
 
@@ -807,12 +1049,19 @@ def finalize_lab_report(
 )
 def revise_lab_report(
     instance_id: int,
+    command: LabReportReasonCommand | None = None,
     db: Session = Depends(get_db),
-    user=Depends(require_roles("Admin", "Lab")),
+    user=Depends(require_active_roles("Admin", "Lab")),
 ):
     service = LabReportingService(db)
     try:
-        return _instance_out(service, service.revise(instance_id))
+        instance = service.revise(
+            instance_id,
+            actor_user_id=user.id,
+            expected_updated_at=command.expected_updated_at if command else None,
+            reason=command.reason if command else None,
+        )
+        return _instance_out(service, instance, user.id)
     except LabReportingDomainError as exc:
         _handle_domain_error(exc)
 
@@ -827,7 +1076,7 @@ def mark_lab_report_printed(
 ):
     service = LabReportingService(db)
     try:
-        return _instance_out(service, service.mark_printed(instance_id))
+        return _instance_out(service, service.mark_printed(instance_id), user.id)
     except LabReportingDomainError as exc:
         _handle_domain_error(exc)
 
@@ -846,29 +1095,17 @@ def download_lab_report_pdf(
             raise LabReportingDomainError(
                 409, "Only finalized reports can be exported to PDF"
             )
-        materialized_sections = service.materialize_instance(instance)
-        critical_findings = service.summarize_critical_findings(materialized_sections)
         pdf_bytes = lab_report_pdf_service.render_report(
-            {
-                "template_name": instance.template.name,
-                "layout_preset": instance.template_version.layout_preset,
-                "page_settings": instance.template_version.page_settings or {},
-                "branding": instance.branding_snapshot or {},
-                "patient": instance.patient_snapshot or {},
-                "signers": instance.signer_snapshot or {},
-                "sections": materialized_sections,
-                "critical_findings": critical_findings,
-                "footer_notes": instance.template_version.footer_notes,
-                "report_date": (
-                    instance.finalized_at or instance.created_at or datetime.now(UTC)
-                ).strftime("%d.%m.%Y"),
-            }
+            build_report_pdf_context(service, instance)
         )
         filename = f"lab-report-{instance.id}.pdf"
         return Response(
             content=pdf_bytes,
             media_type="application/pdf",
-            headers={"Content-Disposition": f'inline; filename="{filename}"'},
+            headers={
+                "Content-Disposition": f'inline; filename="{filename}"',
+                "Cache-Control": "private, no-store",
+            },
         )
     except LabReportingDomainError as exc:
         _handle_domain_error(exc)
@@ -897,27 +1134,8 @@ def preview_lab_report_instance_pdf(
     service = LabReportingService(db)
     try:
         instance = service.get_instance(instance_id)
-        watermark_text = (
-            "Черновик" if instance.status not in FINAL_INSTANCE_STATUSES else None
-        )
-        materialized_sections = service.materialize_instance(instance)
-        critical_findings = service.summarize_critical_findings(materialized_sections)
         pdf_bytes = lab_report_pdf_service.render_report(
-            {
-                "template_name": instance.template.name,
-                "layout_preset": instance.template_version.layout_preset,
-                "page_settings": instance.template_version.page_settings or {},
-                "branding": instance.branding_snapshot or {},
-                "patient": instance.patient_snapshot or {},
-                "signers": instance.signer_snapshot or {},
-                "sections": materialized_sections,
-                "critical_findings": critical_findings,
-                "footer_notes": instance.template_version.footer_notes,
-                "report_date": (
-                    instance.finalized_at or instance.created_at or datetime.now(UTC)
-                ).strftime("%d.%m.%Y"),
-                "watermark_text": watermark_text,
-            }
+            build_report_pdf_context(service, instance, preview=True)
         )
         filename = f"lab-report-{instance.id}-preview.pdf"
         return Response(
@@ -1001,6 +1219,8 @@ class LabOrderCreate(PydBaseModel):
     patient_id: int
     visit_id: int | None = None
     notes: str | None = None
+    due_at: AwareDatetime | None = None
+    priority: LabOrderPriority | None = None
 
 
 class LabOrderResponse(PydBaseModel):
@@ -1012,6 +1232,90 @@ class LabOrderResponse(PydBaseModel):
     visit_id: int | None
     status: str
     message: str
+
+
+def _doctor_order_allocation(
+    db: Session,
+    service: LabReportingService,
+    payload: LabOrderCreate,
+    template_code: str,
+) -> tuple[int, LabReportInstance | None]:
+    """Resolve one existing visit service without creating or modifying a charge."""
+    offered = lab_visit_services(include_previously_allocated=True).subquery()
+    rows = db.execute(
+        select(offered.c.visit_service_id, offered.c.code).where(
+            offered.c.visit_id == payload.visit_id,
+        )
+    ).all()
+    service_codes = {normalize_service_code(code) for _, code in rows if code}
+    bindings = (
+        service.repository.list_service_bindings(service_codes=sorted(service_codes))
+        if service_codes
+        else []
+    )
+    allowed_codes = {
+        binding.service_code
+        for binding in bindings
+        if binding.is_active and binding.template_code == template_code
+    }
+    candidates = [
+        line_id
+        for line_id, code in rows
+        if code and normalize_service_code(code) in allowed_codes
+    ]
+    if not candidates:
+        raise HTTPException(
+            status_code=409,
+            detail="Для назначения добавьте соответствующую лабораторную услугу в визит.",
+        )
+    if len(candidates) != 1:
+        raise HTTPException(
+            status_code=409,
+            detail="В визите несколько подходящих услуг. Оформите их отдельно в лаборатории.",
+        )
+    line_id = candidates[0]
+    locked = db.scalar(
+        select(VisitService.id)
+        .where(VisitService.id == line_id, VisitService.visit_id == payload.visit_id)
+        .with_for_update()
+    )
+    if locked is None:
+        raise HTTPException(
+            status_code=409, detail="Услуга визита изменилась. Обновите визит."
+        )
+    allocation = db.scalar(
+        select(LabOrderTest).where(LabOrderTest.visit_service_id == line_id)
+    )
+    if allocation is None:
+        return line_id, None
+    report = (
+        db.get(LabReportInstance, allocation.report_instance_id)
+        if allocation.report_instance_id is not None
+        else None
+    )
+    order = report.order if report else None
+    due_at = order.due_at if order else None
+    if due_at is not None and due_at.tzinfo is None:
+        due_at = due_at.replace(tzinfo=UTC)
+    if (
+        report is not None
+        and report.managed_release
+        and report.status == "DRAFT"
+        and report.visit_id == payload.visit_id
+        and report.patient_id == payload.patient_id
+        and report.template.code == template_code
+        and report.order_id == allocation.order_id
+        and order is not None
+        and order.visit_id == payload.visit_id
+        and order.patient_id == payload.patient_id
+        and order.status not in {"canceled", "cancelled", "done"}
+        and (payload.due_at is None or due_at == payload.due_at)
+        and (payload.priority is None or order.priority == payload.priority)
+    ):
+        return line_id, report
+    raise HTTPException(
+        status_code=409, detail="Эта лабораторная услуга уже распределена или отменена."
+    )
 
 
 @router.post("/orders", response_model=LabOrderResponse)
@@ -1033,7 +1337,8 @@ def create_lab_order(
         if not template:
             raise HTTPException(status_code=404, detail="Шаблон не найден")
 
-        if is_doctor_role_spelling(user.role):
+        is_doctor = is_doctor_role_spelling(user.role)
+        if is_doctor:
             if payload.visit_id is None:
                 raise HTTPException(
                     status_code=422, detail="Для назначения анализа требуется визит"
@@ -1047,6 +1352,8 @@ def create_lab_order(
                 raise HTTPException(
                     status_code=403, detail="Нет доступа к этому визиту"
                 )
+            # Initial seeding can commit; perform it before any clinical row lock.
+            service.ensure_default_template_bindings()
             visit = (
                 db.query(Visit)
                 .filter(Visit.id == payload.visit_id)
@@ -1059,6 +1366,10 @@ def create_lab_order(
             if visit.doctor_id != doctor.id:
                 raise HTTPException(
                     status_code=403, detail="Нет доступа к этому визиту"
+                )
+            if visit.patient_id != payload.patient_id:
+                raise HTTPException(
+                    status_code=409, detail="Визит не принадлежит выбранному пациенту"
                 )
 
         # LabReportTemplate has no stored published_version_id attribute;
@@ -1082,8 +1393,25 @@ def create_lab_order(
             "patient_id": payload.patient_id,
             "visit_id": payload.visit_id,
             "notes": payload.notes or f"Заказан врачом: {actor_name}",
+            "order_due_at": payload.due_at,
+            "order_priority": payload.priority,
         }
-        instance = service.create_instance(create_data, actor_name=actor_name)
+        instance = None
+        if (
+            is_doctor
+            and db.scalar(
+                select(LabClinicalConfigurationVersion.id).where(
+                    LabClinicalConfigurationVersion.status == "APPROVED",
+                )
+            )
+            is not None
+        ):
+            line_id, instance = _doctor_order_allocation(
+                db, service, payload, template.code
+            )
+            create_data["visit_service_ids"] = [line_id]
+        if instance is None:
+            instance = service.create_instance(create_data, actor_name=actor_name)
 
         template_name = template.name or template.code or "Лабораторный отчёт"
         return LabOrderResponse(

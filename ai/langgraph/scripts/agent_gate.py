@@ -35,8 +35,10 @@ EXPLICIT_PATH_RE = re.compile(
     r"""(?<!\w)(?P<quote>["'`])(?:[\\/]|[A-Za-z]:(?=\S))"""
     r"(?:(?!(?P=quote))[^\r\n])*(?P=quote)|"
     r"(?<![A-Za-z0-9_.\\/-])(?<!\b[A-Za-z]:)"
-    r"(?P<path>(?:[A-Za-z0-9_.-]+[\\/])+[A-Za-z0-9_.-]+\."
-    r"(?:tsx|jsx|json|yaml|yml|toml|css|ps1|bat|sh|md|txt|ts|js|py)"
+    r"(?P<path>(?:[A-Za-z0-9_.-]+[\\/])+(?:"
+    r"[A-Za-z0-9_.-]+\.(?:tsx|jsx|json|yaml|yml|toml|css|ps1|bat|sh|md|txt|ts|js|py)|"
+    r"Dockerfile(?:\.[A-Za-z0-9_-]+)?"
+    r")"
     r"(?![A-Za-z0-9_-])(?!\.[A-Za-z0-9]))"
 )
 

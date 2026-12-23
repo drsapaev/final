@@ -262,5 +262,52 @@
       "x-default": "The corresponding uz-Latn URL."
     },
     "limits": "Counts apply to the live deployment and the URLs listed in its sitemap at the observed time. Google index status and actual search appearance are pending."
+  },
+  "hosted_current_alias_follow_up": {
+    "status": "pending",
+    "checked_on": "2026-12-13",
+    "timezone": "Asia/Tashkent",
+    "origin": "https://finalclinic.fyi",
+    "method": "Read Vercel production deployment and alias metadata, then make anonymous no-cache GET requests to sitemap.xml, all sitemap URLs, robots.txt, service worker, and two nonexistent detail controls.",
+    "release_candidate": {
+      "deployment_id": "dpl_AY9LPpDvXcPeYMaP5aJxoE1Fa56q",
+      "commit_sha": "4e0124c4318e851bb59ce7f98f30d74fd667e896",
+      "state": "READY",
+      "target": "production",
+      "deployment_aliases": [
+        "v0-final-git-main-drsapaev-6433s-projects.vercel.app"
+      ]
+    },
+    "custom_domain_alias": {
+      "domain": "finalclinic.fyi",
+      "deployment_id": "dpl_qMC7fHzUhs7ZssG5kxHnHGPY8Wy3",
+      "commit_sha": "ca1eef596928c9cf937d4be24b990d3487ee6fca",
+      "state": "READY",
+      "service_worker_revision": "ca1eef596928c9cf937d4be24b990d3487ee6fca"
+    },
+    "observations": {
+      "sitemap_unique_pages": 14,
+      "pages_http_200_no_store": 14,
+      "correct_html_language_and_content_language": 14,
+      "one_exact_self_canonical": 14,
+      "three_correct_hreflang_targets": 14,
+      "title_and_description_present": 14,
+      "exactly_one_h1": 14,
+      "main_content_landmark_present": 14,
+      "robots_txt_http_200": true,
+      "wildcard_root_crawl_allowed": true,
+      "canonical_sitemap_declared": true,
+      "nonexistent_detail_controls": {
+        "count": 2,
+        "status": 404,
+        "cache_control": "no-store",
+        "x_robots_tag": "noindex, nofollow"
+      }
+    },
+    "limits": [
+      "The custom domain still serves the earlier READY deployment, not the current main release candidate; no alias reassignment or promotion was performed.",
+      "The public smoke therefore does not validate the candidate through finalclinic.fyi or replace exact-candidate full staging acceptance.",
+      "Google index inclusion and actual search appearance, native Safari, screen reader announcement, physical devices, and full WCAG acceptance remain unchecked."
+    ]
   }
 }
