@@ -290,45 +290,54 @@ describe('useCashierActions (PR-UI-14-4)', () => {
     expect(deps.dialogs.resetRefundDialog).toHaveBeenCalledTimes(1);
   });
 
-  it('handlePrintReceipt: row with successful browser print (invoked/deferred) → success notify, no receipt API call', async () => {
+  it.each([
+    { id: 5, status: 'paid' },
+    { id: 6, total_amount: 0, amount: 90000 },
+    { id: 7, amount: 90000, status: 'pending' },
+  ])('requests authoritative PDF instead of building client-row receipt ($id)', async (row) => {
     const deps = makeDeps();
-    // CSH-FE-044: новый типизированный контракт PrintableWindowResult.
-    (printPanelReceiptInBrowser as ReturnType<typeof vi.fn>).mockReturnValue({ opened: true, printInvoked: true, deferred: false });
+    deps.paymentsApi.getReceipt.mockResolvedValueOnce({ success: true, delivery: 'preview' });
     const { result } = renderActions(deps);
-    await result.current.handlePrintReceipt({ id: 5, amount: 10 } as CashierPaymentRow);
-    expect(notify.success).toHaveBeenCalled();
+    await result.current.handlePrintReceipt(row as CashierPaymentRow);
+    expect(deps.paymentsApi.getReceipt).toHaveBeenCalledExactlyOnceWith(row.id, { preview: true });
+    expect(printPanelReceiptInBrowser).not.toHaveBeenCalled();
+    expect(notify.success).toHaveBeenCalledWith('cashier.print_dialog_opened');
+  });
+
+  it('requires an exact member of a grouped row; never prints the first ID as aggregate', async () => {
+    const deps = makeDeps();
+    const { result } = renderActions(deps);
+    await result.current.handlePrintReceipt({ id: 1, grouped_payments: [7, 8], total_amount: 60 });
     expect(deps.paymentsApi.getReceipt).not.toHaveBeenCalled();
+    expect(printPanelReceiptInBrowser).not.toHaveBeenCalled();
+    expect(notify.error).toHaveBeenCalled();
+    deps.paymentsApi.getReceipt.mockResolvedValueOnce({ success: true, delivery: 'download' });
+    await result.current.handlePrintReceipt(8);
+    expect(deps.paymentsApi.getReceipt).toHaveBeenCalledExactlyOnceWith(8, { preview: true });
+    expect(notify.warning).toHaveBeenCalledWith('cashier.print_dialog_failed');
   });
 
-  it('handlePrintReceipt: deferred print (window opened, not yet confirmed) → still a success, no PDF fallback', async () => {
+  it('never substitutes a local receipt when canonical PDF is unavailable', async () => {
     const deps = makeDeps();
-    (printPanelReceiptInBrowser as ReturnType<typeof vi.fn>).mockReturnValue({ opened: true, printInvoked: false, deferred: true });
+    deps.paymentsApi.getReceipt.mockResolvedValueOnce({ success: false, error: 'SYNTHETIC receipt unavailable' });
     const { result } = renderActions(deps);
-    await result.current.handlePrintReceipt({ id: 6, amount: 10 } as CashierPaymentRow);
-    expect(notify.success).toHaveBeenCalled();
-    expect(deps.paymentsApi.getReceipt).not.toHaveBeenCalled();
-  });
-
-  it('CSH-FE-044: print() throws → honest PDF fallback (getReceipt + warning toast), not a fake success', async () => {
-    const deps = makeDeps();
-    // Прежде обёртка возвращала true всегда: print() бросал, а кассир видел
-    // «диалог печати открыт» и PDF-fallback пропускался.
-    (printPanelReceiptInBrowser as ReturnType<typeof vi.fn>).mockReturnValue({ opened: true, printInvoked: false, deferred: false });
-    const { result } = renderActions(deps);
-    await result.current.handlePrintReceipt({ id: 7, amount: 10 } as CashierPaymentRow);
+    await result.current.handlePrintReceipt({ id: 8, total_amount: 10 });
+    expect(printPanelReceiptInBrowser).not.toHaveBeenCalled();
+    expect(deps.paymentsApi.getReceipt).toHaveBeenCalledExactlyOnceWith(8, { preview: true });
     expect(notify.success).not.toHaveBeenCalled();
-    expect(deps.paymentsApi.getReceipt).toHaveBeenCalledWith(7);
-    expect(notify.warning).toHaveBeenCalled();
+    expect(notify.error).toHaveBeenCalled();
   });
 
-  it('CSH-FE-044: popup blocked → PDF fallback with the blocked-warning path', async () => {
+  it('does not create a second receipt request while one preview is pending', async () => {
     const deps = makeDeps();
-    (printPanelReceiptInBrowser as ReturnType<typeof vi.fn>).mockReturnValue({ opened: false, printInvoked: false, deferred: false });
+    let release!: (value: { success: boolean; delivery: 'preview' }) => void;
+    deps.paymentsApi.getReceipt.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
     const { result } = renderActions(deps);
-    await result.current.handlePrintReceipt({ id: 8, amount: 10 } as CashierPaymentRow);
-    expect(notify.success).not.toHaveBeenCalled();
-    expect(deps.paymentsApi.getReceipt).toHaveBeenCalledWith(8);
-    expect(notify.warning).toHaveBeenCalled();
+    const first = result.current.handlePrintReceipt(8);
+    await result.current.handlePrintReceipt(9);
+    expect(deps.paymentsApi.getReceipt).toHaveBeenCalledExactlyOnceWith(8, { preview: true });
+    release({ success: true, delivery: 'preview' });
+    await first;
   });
 
   it('handlePrintReceipt: no resolvable id → error notify', async () => {
