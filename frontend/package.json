@@ -110,7 +110,7 @@
     "eslint-plugin-react-hooks": "5.2.0",
     "globals": "15.15.0",
     "http-server": "14.1.1",
-    "jsdom": "26.1.0",
+    "jsdom": "28.1.0",
     "nitro": "3.0.260903-beta",
     "openapi-typescript": "^7.13.0",
     "rollup": "^3.30.0",
@@ -139,7 +139,7 @@
       "glob": "14.0.6"
     },
     "@typescript-eslint/typescript-estree": {
-      "minimatch": "11.0.8"
+      "minimatch": "11.0.21"
     }
   }
 }

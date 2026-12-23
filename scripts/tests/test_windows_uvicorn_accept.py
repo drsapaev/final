@@ -16,8 +16,9 @@ pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Windows IOCP on
 
 
 @pytest.fixture
-def runtime():
+def runtime(monkeypatch):
     path = Path(__file__).resolve().parents[2] / "backend/app/windows_server.py"
+    monkeypatch.syspath_prepend(str(path.parents[1]))
     spec = importlib.util.spec_from_file_location("clinic_windows_server", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -117,11 +118,16 @@ def test_pending_accept_cancels(runtime):
     "started,lost,code", [(False, False, 1), (True, True, 1), (True, False, 0)]
 )
 def test_launcher_config_and_exit_status(runtime, monkeypatch, started, lost, code):
+    from app import windows_native
+
+    configured = []
+    monkeypatch.setattr(windows_native, "configure", lambda: configured.append(True))
     process = Mock()
     process.nice.return_value = runtime.psutil.NORMAL_PRIORITY_CLASS
     monkeypatch.setattr(runtime.psutil, "Process", lambda: process)
 
     async def serve(self):
+        assert configured == [True]
         assert self.config.app == "app.main:app"
         assert self.config.host == "127.0.0.1" and self.config.port == 18000
         assert self.config.log_level == "warning"
@@ -134,17 +140,41 @@ def test_launcher_config_and_exit_status(runtime, monkeypatch, started, lost, co
     process.nice.assert_called_once_with()
 
 
+def test_invalid_native_profile_stops_before_uvicorn(runtime, monkeypatch):
+    from app import windows_native
+
+    def fail():
+        raise RuntimeError("Invalid native profile")
+
+    process = Mock()
+    monkeypatch.setattr(runtime.psutil, "Process", process)
+    monkeypatch.setattr(windows_native, "configure", fail)
+    monkeypatch.setattr(runtime.uvicorn, "Config", lambda *a, **kw: pytest.fail("started"))
+    with pytest.raises(RuntimeError, match="Invalid native profile"):
+        runtime.main()
+    process.assert_not_called()
+
+
 def test_boot_priority_in_disposable_process(runtime):
     # Exercise the Windows priority API without changing pytest or serving on 18000.
     probe = """
 import runpy
 import sys
+from pathlib import Path
 import psutil
 
+# -I omits the repository path. Use the exact test checkout and stub the
+# native profile loader, not the real Windows process priority API.
+sys.path.insert(0, str(Path(sys.argv[1]).parents[1]))
+from app import windows_native
+
+configured = []
+windows_native.configure = lambda: configured.append(True)
 server = runpy.run_path(sys.argv[1])
 assert psutil.Process().nice() == psutil.BELOW_NORMAL_PRIORITY_CLASS
 
 async def serve(self):
+    assert configured == [True]
     assert psutil.Process().nice() == psutil.NORMAL_PRIORITY_CLASS
     self.started = True
 
@@ -175,6 +205,9 @@ def test_preserves_other_priority_classes(runtime, monkeypatch, priority):
 
 
 def test_priority_denied_does_not_prevent_startup(runtime, monkeypatch):
+    from app import windows_native
+
+    monkeypatch.setattr(windows_native, "configure", lambda: None)
     process = Mock()
     process.nice.side_effect = [
         runtime.psutil.BELOW_NORMAL_PRIORITY_CLASS,

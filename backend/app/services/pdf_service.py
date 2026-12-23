@@ -7,16 +7,15 @@ import base64
 import io
 import logging
 import os
-import re
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import qrcode
-from jinja2 import Environment, FileSystemLoader
+from jinja2 import Environment, FileSystemLoader, Undefined
+from markupsafe import Markup
 
 logger = logging.getLogger(__name__)
-LEGACY_COMMENT_BLOCK_RE = re.compile(r"{% comment %}.*?{% endcomment %}", re.S)
 
 WEASYPRINT_AVAILABLE = False
 _WEASYPRINT_DLL_HANDLES = []
@@ -114,7 +113,7 @@ class PDFService:
 
     def _strftime_filter(self, date, fmt='%d.%m.%Y'):
         """Фильтр для форматирования дат"""
-        if date is None:
+        if date is None or isinstance(date, Undefined):
             return ''
         if isinstance(date, str):
             return date
@@ -130,7 +129,8 @@ class PDFService:
         """Фильтр для замены переносов строк на <br>"""
         if not text:
             return ''
-        return text.replace('\n', '<br>')
+        lines = str(text).replace("\r\n", "\n").replace("\r", "\n").split("\n")
+        return Markup("<br>").join(lines)
 
     def generate_pdf_from_html(
         self, template_name: str, data: dict[str, Any], paper_size: str = "A4"
@@ -153,7 +153,7 @@ class PDFService:
 
             # Рендерим HTML шаблон
             template = self.jinja_env.get_template(template_name)
-            html_content = LEGACY_COMMENT_BLOCK_RE.sub("", template.render(**data))
+            html_content = template.render(**data)
 
             # Создаем CSS для размера бумаги
             css_content = self._get_page_css(paper_size)

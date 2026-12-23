@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import socket
+import sys
 
 import psutil
 import uvicorn
@@ -68,7 +69,12 @@ class WindowsServer(uvicorn.Server):
 
 
 def main() -> int:
-    _normalize_boot_priority()
+    if sys.platform == "win32":
+        from app.windows_native import configure
+
+        configure()
+        _normalize_boot_priority()
+
     config = uvicorn.Config(
         "app.main:app",
         host="127.0.0.1",
