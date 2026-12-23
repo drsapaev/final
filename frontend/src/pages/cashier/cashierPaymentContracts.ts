@@ -204,6 +204,25 @@ export const resolvePaymentId = (paymentRowOrId: CashierPaymentRowOrId): string 
   );
 };
 
+// A history row can group unrelated payments by patient and minute. A receipt
+// belongs to one canonical payment; never silently turn a grouped row into its
+// first member or use the client aggregate. Other payment actions are unchanged.
+export const resolveReceiptPaymentIds = (row: CashierPaymentRowOrId): Array<string | number> => {
+  const validId = (value: unknown): value is string | number =>
+    (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) ||
+    (typeof value === 'string' && /^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value)));
+  if (typeof row === 'number' || typeof row === 'string') return validId(row) ? [row] : [];
+  if (!row) return [];
+  if (Array.isArray(row.grouped_payments) && row.grouped_payments.length > 0) {
+    const members = row.grouped_payments;
+    if (!members.every(validId)) return [];
+    return members.filter((id, index) => members.findIndex((member) => String(member) === String(id)) === index);
+  }
+  if (row.id != null && row.payment_id != null && String(row.id) !== String(row.payment_id)) return [];
+  const id = row.id ?? row.payment_id;
+  return validId(id) ? [id] : [];
+};
+
 export const resolvePaymentMethodCode = (method: string | undefined) => {
   const normalizedMethod = String(method || '').trim().toLowerCase();
 
