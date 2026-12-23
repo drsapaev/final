@@ -298,6 +298,7 @@ class DisplayWebSocketApiRepository:
             self.db.query(OnlineQueueEntry)
             .filter(
                 OnlineQueueEntry.id == entry.id,
+                OnlineQueueEntry.queue_id == entry.queue_id,
                 OnlineQueueEntry.status == "waiting",
             )
             .update(

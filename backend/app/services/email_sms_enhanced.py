@@ -18,8 +18,14 @@ from typing import Any
 import httpx
 from jinja2 import FileSystemLoader
 from jinja2.sandbox import SandboxedEnvironment
+from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.models.notification import NotificationTemplate
+from app.services.notification_template_catalog import (
+    render_email_source,
+    render_sms_source,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -43,19 +49,21 @@ def _escape_html(text: str | None) -> str:
     into HTML email body (was raw f-string → XSS via <script>, <img onerror>,
     phishing <a> tags)."""
     from html import escape
+
     return escape(str(text or ""))
 
 
-def _authorized_for_delivery(
-    guard: Callable[[str], bool] | None, channel: str
-) -> bool:
+def _authorized_for_delivery(guard: Callable[[str], bool] | None, channel: str) -> bool:
     """Recheck a resource-bound recipient immediately before each provider call."""
     if guard is None:
         return True
     try:
         return guard(channel) is True
     except Exception as exc:
-        logger.error("Notification authorization recheck failed error_type=%s", type(exc).__name__)
+        logger.error(
+            "Notification authorization recheck failed error_type=%s",
+            type(exc).__name__,
+        )
         return False
 
 
@@ -66,7 +74,10 @@ def _protected_frontend_url(path: str) -> str:
     receiving email lab results got a broken link to clinic.example.com.
     """
     from app.core.config import settings as _settings
-    base_url = str(getattr(_settings, "FRONTEND_URL", None) or "http://localhost:5173").strip()
+
+    base_url = str(
+        getattr(_settings, "FRONTEND_URL", None) or "http://localhost:5173"
+    ).strip()
     normalized_base = base_url.rstrip("/") or "http://localhost:5173"
     normalized_path = f"/{str(path or '').strip().lstrip('/')}"
     return f"{normalized_base}{normalized_path}"
@@ -79,7 +90,10 @@ def _protected_frontend_url(path: str) -> str:
     receiving email lab results got a broken link to clinic.example.com.
     """
     from app.core.config import settings as _settings
-    base_url = str(getattr(_settings, "FRONTEND_URL", None) or "http://localhost:5173").strip()
+
+    base_url = str(
+        getattr(_settings, "FRONTEND_URL", None) or "http://localhost:5173"
+    ).strip()
     normalized_base = base_url.rstrip("/") or "http://localhost:5173"
     normalized_path = f"/{str(path or '').strip().lstrip('/')}"
     return f"{normalized_base}{normalized_path}"
@@ -135,6 +149,7 @@ class EmailSMSEnhancedService:
         text_content: str = None,
         attachments: list[dict[str, Any]] = None,
         priority: str = "normal",
+        db: Session | None = None,
     ) -> tuple[bool, str]:
         """Расширенная отправка email с поддержкой шаблонов"""
         try:
@@ -152,7 +167,7 @@ class EmailSMSEnhancedService:
             # Генерируем контент
             if template_name:
                 rendered = await self._render_email_template(
-                    template_name, template_data or {}
+                    template_name, template_data or {}, db=db
                 )
                 if rendered is None:
                     return False, "Не удалось подготовить email"
@@ -208,7 +223,6 @@ class EmailSMSEnhancedService:
             server.login(self.smtp_username, self.smtp_password)
             server.send_message(msg)
 
-
     async def send_sms_enhanced(
         self,
         phone: str,
@@ -217,6 +231,7 @@ class EmailSMSEnhancedService:
         template_data: dict[str, Any] = None,
         sender: str = None,
         priority: str = "normal",
+        db: Session | None = None,
     ) -> tuple[bool, str]:
         """Расширенная отправка SMS с поддержкой шаблонов"""
         try:
@@ -226,7 +241,9 @@ class EmailSMSEnhancedService:
 
             # Генерируем сообщение
             if template_name:
-                rendered = await self._render_sms_template(template_name, template_data or {})
+                rendered = await self._render_sms_template(
+                    template_name, template_data or {}, db=db
+                )
                 if rendered is None:
                     return False, "Не удалось подготовить SMS"
                 message = rendered
@@ -256,7 +273,7 @@ class EmailSMSEnhancedService:
             result = response.json()
             if result.get('success', False):
                 self.stats['sms_sent'] += 1
-                    # NOTIF-REAUDIT-28 P1: PII-safe logging
+                # NOTIF-REAUDIT-28 P1: PII-safe logging
                 logger.info("SMS sent", extra={"has_recipient": bool(phone)})
                 return True, "SMS отправлено успешно"
             else:
@@ -280,6 +297,7 @@ class EmailSMSEnhancedService:
         text_content: str = None,
         batch_size: int = 50,
         delay_between_batches: float = 1.0,
+        db: Session | None = None,
     ) -> dict[str, Any]:
         """Массовая отправка email"""
         results = {'total': len(recipients), 'sent': 0, 'failed': 0, 'errors': []}
@@ -308,6 +326,7 @@ class EmailSMSEnhancedService:
                     ),
                     html_content=html_content,
                     text_content=text_content,
+                    db=db,
                 )
                 tasks.append(task)
 
@@ -319,16 +338,12 @@ class EmailSMSEnhancedService:
                 label = batch[j].get('email') or 'получатель без email'
                 if isinstance(result, Exception):
                     results['failed'] += 1
-                    results['errors'].append(
-                        f'Ошибка для {label}: {str(result)}'
-                    )
+                    results['errors'].append(f'Ошибка для {label}: {str(result)}')
                 elif result[0]:  # success
                     results['sent'] += 1
                 else:
                     results['failed'] += 1
-                    results['errors'].append(
-                        f'Ошибка для {label}: {result[1]}'
-                    )
+                    results['errors'].append(f'Ошибка для {label}: {result[1]}')
 
             # Задержка между батчами
             if i + batch_size < len(recipients):
@@ -344,6 +359,7 @@ class EmailSMSEnhancedService:
         template_data: dict[str, Any] = None,
         batch_size: int = 100,
         delay_between_batches: float = 0.5,
+        db: Session | None = None,
     ) -> dict[str, Any]:
         """Массовая отправка SMS"""
         results = {'total': len(recipients), 'sent': 0, 'failed': 0, 'errors': []}
@@ -359,9 +375,7 @@ class EmailSMSEnhancedService:
             for recipient in batch:
                 phone = recipient.get('phone')
                 if not phone:
-                    tasks.append(
-                        self._reject_recipient('Телефон не указан')
-                    )
+                    tasks.append(self._reject_recipient('Телефон не указан'))
                     continue
                 task = self.send_sms_enhanced(
                     phone=phone,
@@ -370,6 +384,7 @@ class EmailSMSEnhancedService:
                     template_data=(
                         {**template_data, **recipient} if template_data else recipient
                     ),
+                    db=db,
                 )
                 tasks.append(task)
 
@@ -381,16 +396,12 @@ class EmailSMSEnhancedService:
                 label = batch[j].get('phone') or 'получатель без телефона'
                 if isinstance(result, Exception):
                     results['failed'] += 1
-                    results['errors'].append(
-                        f'Ошибка для {label}: {str(result)}'
-                    )
+                    results['errors'].append(f'Ошибка для {label}: {str(result)}')
                 elif result[0]:  # success
                     results['sent'] += 1
                 else:
                     results['failed'] += 1
-                    results['errors'].append(
-                        f'Ошибка для {label}: {result[1]}'
-                    )
+                    results['errors'].append(f'Ошибка для {label}: {result[1]}')
 
             # Задержка между батчами
             if i + batch_size < len(recipients):
@@ -410,6 +421,7 @@ class EmailSMSEnhancedService:
         channels: list[str] = None,
         template_data: dict[str, Any] = None,
         delivery_guard: Callable[[str], bool] | None = None,
+        db: Session | None = None,
     ) -> dict[str, Any]:
         """Расширенное напоминание о записи"""
         if channels is None:
@@ -444,9 +456,15 @@ class EmailSMSEnhancedService:
 
         # Отправляем по каналам
         for channel in dict.fromkeys(channels):
-            if channel in {'email', 'sms'} and patient_data.get('email' if channel == 'email' else 'phone'):
+            if channel in {'email', 'sms'} and patient_data.get(
+                'email' if channel == 'email' else 'phone'
+            ):
                 if not _authorized_for_delivery(delivery_guard, channel):
-                    results['channels'][channel] = {'success': False, 'message': 'Данные изменились'}
+                    results['channels'][channel] = {
+                        'success': False,
+                        'message': 'Данные изменились',
+                        'attempted': False,
+                    }
                     continue
             if channel == 'email' and patient_data.get('email'):
                 success, message = await self.send_email_enhanced(
@@ -454,8 +472,13 @@ class EmailSMSEnhancedService:
                     subject=f"Напоминание о записи - {template_data['appointment_date']}",
                     template_name='appointment_reminder',
                     template_data=template_data,
+                    db=db,
                 )
-                results['channels']['email'] = {'success': success, 'message': message}
+                results['channels']['email'] = {
+                    'success': success,
+                    'message': message,
+                    'attempted': True,
+                }
 
             elif channel == 'sms' and patient_data.get('phone'):
                 success, message = await self.send_sms_enhanced(
@@ -463,11 +486,20 @@ class EmailSMSEnhancedService:
                     message='',
                     template_name='appointment_reminder_sms',
                     template_data=template_data,
+                    db=db,
                 )
-                results['channels']['sms'] = {'success': success, 'message': message}
+                results['channels']['sms'] = {
+                    'success': success,
+                    'message': message,
+                    'attempted': True,
+                }
 
             else:
-                results['channels'][channel] = {'success': False, 'message': 'Канал недоступен'}
+                results['channels'][channel] = {
+                    'success': False,
+                    'message': 'Канал недоступен',
+                    'attempted': False,
+                }
 
         # Определяем общий успех
         results['success'] = bool(results['channels']) and all(
@@ -483,6 +515,7 @@ class EmailSMSEnhancedService:
         channels: list[str] = None,
         template_data: dict[str, Any] = None,
         delivery_guard: Callable[[str], bool] | None = None,
+        db: Session | None = None,
     ) -> dict[str, Any]:
         """Расширенная отправка результатов анализов"""
         if channels is None:
@@ -515,9 +548,15 @@ class EmailSMSEnhancedService:
 
         # Отправляем по каналам
         for channel in dict.fromkeys(channels):
-            if channel in {'email', 'sms'} and patient_data.get('email' if channel == 'email' else 'phone'):
+            if channel in {'email', 'sms'} and patient_data.get(
+                'email' if channel == 'email' else 'phone'
+            ):
                 if not _authorized_for_delivery(delivery_guard, channel):
-                    results['channels'][channel] = {'success': False, 'message': 'Данные изменились'}
+                    results['channels'][channel] = {
+                        'success': False,
+                        'message': 'Данные изменились',
+                        'attempted': False,
+                    }
                     continue
             if channel == 'email' and patient_data.get('email'):
                 success, message = await self.send_email_enhanced(
@@ -525,8 +564,13 @@ class EmailSMSEnhancedService:
                     subject=f"Результаты анализов готовы - {template_data['ready_date']}",
                     template_name='lab_results_ready',
                     template_data=template_data,
+                    db=db,
                 )
-                results['channels']['email'] = {'success': success, 'message': message}
+                results['channels']['email'] = {
+                    'success': success,
+                    'message': message,
+                    'attempted': True,
+                }
 
             elif channel == 'sms' and patient_data.get('phone'):
                 success, message = await self.send_sms_enhanced(
@@ -534,11 +578,20 @@ class EmailSMSEnhancedService:
                     message='',
                     template_name='lab_results_ready_sms',
                     template_data=template_data,
+                    db=db,
                 )
-                results['channels']['sms'] = {'success': success, 'message': message}
+                results['channels']['sms'] = {
+                    'success': success,
+                    'message': message,
+                    'attempted': True,
+                }
 
             else:
-                results['channels'][channel] = {'success': False, 'message': 'Канал недоступен'}
+                results['channels'][channel] = {
+                    'success': False,
+                    'message': 'Канал недоступен',
+                    'attempted': False,
+                }
 
         # Определяем общий успех
         results['success'] = bool(results['channels']) and all(
@@ -554,6 +607,7 @@ class EmailSMSEnhancedService:
         channels: list[str] = None,
         template_data: dict[str, Any] = None,
         delivery_guard: Callable[[str], bool] | None = None,
+        db: Session | None = None,
     ) -> dict[str, Any]:
         """Расширенное подтверждение платежа"""
         if channels is None:
@@ -587,9 +641,15 @@ class EmailSMSEnhancedService:
 
         # Отправляем по каналам
         for channel in dict.fromkeys(channels):
-            if channel in {'email', 'sms'} and patient_data.get('email' if channel == 'email' else 'phone'):
+            if channel in {'email', 'sms'} and patient_data.get(
+                'email' if channel == 'email' else 'phone'
+            ):
                 if not _authorized_for_delivery(delivery_guard, channel):
-                    results['channels'][channel] = {'success': False, 'message': 'Данные изменились'}
+                    results['channels'][channel] = {
+                        'success': False,
+                        'message': 'Данные изменились',
+                        'attempted': False,
+                    }
                     continue
             if channel == 'email' and patient_data.get('email'):
                 success, message = await self.send_email_enhanced(
@@ -597,8 +657,13 @@ class EmailSMSEnhancedService:
                     subject=f"Подтверждение платежа - {template_data['formatted_amount']}",
                     template_name='payment_confirmation',
                     template_data=template_data,
+                    db=db,
                 )
-                results['channels']['email'] = {'success': success, 'message': message}
+                results['channels']['email'] = {
+                    'success': success,
+                    'message': message,
+                    'attempted': True,
+                }
 
             elif channel == 'sms' and patient_data.get('phone'):
                 success, message = await self.send_sms_enhanced(
@@ -606,11 +671,20 @@ class EmailSMSEnhancedService:
                     message='',
                     template_name='payment_confirmation_sms',
                     template_data=template_data,
+                    db=db,
                 )
-                results['channels']['sms'] = {'success': success, 'message': message}
+                results['channels']['sms'] = {
+                    'success': success,
+                    'message': message,
+                    'attempted': True,
+                }
 
             else:
-                results['channels'][channel] = {'success': False, 'message': 'Канал недоступен'}
+                results['channels'][channel] = {
+                    'success': False,
+                    'message': 'Канал недоступен',
+                    'attempted': False,
+                }
 
         # Определяем общий успех
         results['success'] = bool(results['channels']) and all(
@@ -619,10 +693,54 @@ class EmailSMSEnhancedService:
 
         return results
 
+    @staticmethod
+    def _active_db_template(
+        db: Session, template_name: str, channel: str
+    ) -> NotificationTemplate | None:
+        return (
+            db.query(NotificationTemplate)
+            .filter(
+                NotificationTemplate.name == template_name,
+                NotificationTemplate.channel == channel,
+                NotificationTemplate.is_active.is_(True),
+            )
+            .order_by(
+                NotificationTemplate.updated_at.desc(),
+                NotificationTemplate.id.desc(),
+            )
+            .first()
+        )
+
     async def _render_email_template(
-        self, template_name: str, template_data: dict[str, Any]
-    ) -> tuple[str, str] | None:
-        """Рендеринг HTML и текстового шаблона email"""
+        self,
+        template_name: str,
+        template_data: dict[str, Any],
+        *,
+        db: Session | None = None,
+    ) -> tuple[str | None, str] | None:
+        """Render an email template from the DB catalogue or the file loader."""
+        if db is not None:
+            try:
+                db_template = self._active_db_template(db, template_name, "email")
+            except Exception as exc:
+                # A DB outage must not block the built-in resource templates;
+                # the file loader remains the availability fallback.
+                logger.warning(
+                    "Email template DB lookup failed error_type=%s",
+                    type(exc).__name__,
+                )
+            else:
+                if db_template is not None:
+                    try:
+                        return render_email_source(db_template.template, template_data)
+                    except Exception as exc:
+                        # A stored template exists and is authoritative: do not
+                        # silently send different file content instead.
+                        logger.error(
+                            "Email DB template rendering failed error_type=%s",
+                            type(exc).__name__,
+                        )
+                        return None
         try:
             # HTML шаблон
             html_template = self.template_env.get_template(f"{template_name}.html")
@@ -634,18 +752,44 @@ class EmailSMSEnhancedService:
 
             return html_content, text_content
         except Exception as e:
-            logger.error("Email template rendering failed error_type=%s", type(e).__name__)
+            logger.error(
+                "Email template rendering failed error_type=%s", type(e).__name__
+            )
             return None
 
     async def _render_sms_template(
-        self, template_name: str, template_data: dict[str, Any]
+        self,
+        template_name: str,
+        template_data: dict[str, Any],
+        *,
+        db: Session | None = None,
     ) -> str | None:
-        """Рендеринг SMS шаблона"""
+        """Render an SMS template from the DB catalogue or the file loader."""
+        if db is not None:
+            try:
+                db_template = self._active_db_template(db, template_name, "sms")
+            except Exception as exc:
+                logger.warning(
+                    "SMS template DB lookup failed error_type=%s",
+                    type(exc).__name__,
+                )
+            else:
+                if db_template is not None:
+                    try:
+                        return render_sms_source(db_template.template, template_data)
+                    except Exception as exc:
+                        logger.error(
+                            "SMS DB template rendering failed error_type=%s",
+                            type(exc).__name__,
+                        )
+                        return None
         try:
             template = self.sms_template_env.get_template(f"{template_name}.txt")
             return template.render(**template_data)
         except Exception as e:
-            logger.error("SMS template rendering failed error_type=%s", type(e).__name__)
+            logger.error(
+                "SMS template rendering failed error_type=%s", type(e).__name__
+            )
             return None
 
     def _format_phone(self, phone: str) -> str:
@@ -678,22 +822,19 @@ class EmailSMSEnhancedService:
             # (SendCustomEmailRequest._validate_attachments), it blocks path
             # traversal via attachment['path'].
             import os
+
             raw_path = attachment.get('path')
             if not isinstance(raw_path, str) or not raw_path:
                 logger.warning('Email image attachment has no usable path')
                 return False
             safe_name = os.path.basename(raw_path)
             if not safe_name or safe_name != raw_path:
-                logger.warning(
-                    'Email attachment path rejected (traversal attempt)'
-                )
+                logger.warning('Email attachment path rejected (traversal attempt)')
                 return False
             base_dir = os.path.realpath(os.getcwd())
             safe_path = os.path.realpath(os.path.join(base_dir, safe_name))
             if not safe_path.startswith(base_dir + os.sep):
-                logger.warning(
-                    'Email attachment path rejected (outside workdir)'
-                )
+                logger.warning('Email attachment path rejected (outside workdir)')
                 return False
             with open(safe_path, 'rb') as f:
                 img_data = f.read()
@@ -705,9 +846,7 @@ class EmailSMSEnhancedService:
             msg.attach(image)
             return True
         except Exception as e:
-            logger.error(
-                'Email attachment failed error_type=%s', type(e).__name__
-            )
+            logger.error('Email attachment failed error_type=%s', type(e).__name__)
             return False
 
     def _get_basic_email_template(self, data: dict[str, Any]) -> tuple[str, str]:

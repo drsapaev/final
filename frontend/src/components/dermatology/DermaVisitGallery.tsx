@@ -87,6 +87,13 @@ interface DermaVisitGalleryProps {
   patientId: number | string;
   visitId: number | string;
   disabled?: boolean;
+  /**
+   * DERMAGALLERY-FE-008: terminal visit — history stays browsable and AI
+   * suggestions remain available, but upload/delete are blocked. This is
+   * deliberately separate from `disabled`, which freezes the whole gallery
+   * (including category chips and pagination) for in-flight operations.
+   */
+  readOnly?: boolean;
 }
 
 interface SkinFileAnalysisState {
@@ -100,7 +107,7 @@ const LIST_PAGE_SIZE = 100;
 /** Ограниченная параллельность приватных превью (DERMAGALLERY-FE-007). */
 const PREVIEW_CONCURRENCY = 4;
 
-export function DermaVisitGallery({ patientId, visitId, disabled = false }: DermaVisitGalleryProps) {
+export function DermaVisitGallery({ patientId, visitId, disabled = false, readOnly = false }: DermaVisitGalleryProps) {
   const { t: rawT } = useTranslation();
   const t = rawT as (key: string, options?: Record<string, unknown>) => string;
   const [photos, setPhotos] = useState<VisitPhoto[]>([]);
@@ -312,7 +319,7 @@ export function DermaVisitGallery({ patientId, visitId, disabled = false }: Derm
   // (DERMAGALLERY-FE-005) и страж контекста для отложенной перезагрузки
   // (DERMAGALLERY-FE-002): поздний ответ A не перечитывает список под B.
   const handleUpload = useCallback(async (files: FileList | null) => {
-    if (!files || files.length === 0) return;
+    if (!files || files.length === 0 || readOnly) return;
     const actionContext = `${patientId}:${visitId}`;
     setUploading(true);
     let uploaded = 0;
@@ -355,7 +362,7 @@ export function DermaVisitGallery({ patientId, visitId, disabled = false }: Derm
     } else {
       notify.error(t('derma.derma_gallery_upload_failed'));
     }
-  }, [activeCategory, patientId, visitId, loadGallery, t]);
+  }, [activeCategory, patientId, visitId, readOnly, loadGallery, t]);
 
   // AI-анализ сохранённого фото — ТОЛЬКО по нажатию (пункт 9 плана аудита).
   // Ответ — подсказка: показывается в панели и никогда не записывается в ЭМК
@@ -426,6 +433,7 @@ export function DermaVisitGallery({ patientId, visitId, disabled = false }: Derm
   // Удаление — только со второго, явного подтверждения (DERMAGALLERY-FE-006):
   // первый клик лишь взводит подтверждение и НЕ посылает DELETE.
   const handleDelete = useCallback(async (photoId: number) => {
+    if (readOnly) return;
     const actionContext = `${patientId}:${visitId}`;
     try {
       await api.delete(`/files/${photoId}`);
@@ -442,7 +450,7 @@ export function DermaVisitGallery({ patientId, visitId, disabled = false }: Derm
         notify.error(t('derma.derma_gallery_delete_failed'));
       }
     }
-  }, [patientId, visitId, loadGallery, t]);
+  }, [patientId, visitId, readOnly, loadGallery, t]);
 
   const visiblePhotos = photos.filter((photo) => photo.category === activeCategory);
   // DERMAAI-FE-005: панель подсказки всегда называет фото-источник и живёт
@@ -471,7 +479,7 @@ export function DermaVisitGallery({ patientId, visitId, disabled = false }: Derm
             type="button"
             className="derma-gallery-upload-btn"
             onClick={() => fileInputRef.current?.click()}
-            disabled={disabled || uploading}>
+            disabled={disabled || readOnly || uploading}>
             <Upload size={16} aria-hidden="true" />
             {uploading ? t('derma.derma_gallery_uploading') : t('derma.derma_gallery_upload')}
           </button>
@@ -488,7 +496,7 @@ export function DermaVisitGallery({ patientId, visitId, disabled = false }: Derm
           void handleUpload(event.target.files);
           event.target.value = '';
         }}
-        disabled={disabled || uploading} />
+        disabled={disabled || readOnly || uploading} />
 
       {loadFailed ?
         <div className="derma-gallery-state" role="alert">
@@ -530,7 +538,7 @@ export function DermaVisitGallery({ patientId, visitId, disabled = false }: Derm
                   onClick={() => void handleAnalyze(photo.id)}>
                   <Sparkles size={14} aria-hidden="true" />
                 </button>
-                {!disabled &&
+                {!disabled && !readOnly &&
                   (confirmDeleteId === photo.id ?
                     <span className="derma-gallery-delete-confirm" role="group" aria-label={t('derma.derma_gallery_delete_confirm')}>
                       <button

@@ -162,6 +162,7 @@ export interface Appointment {
   reason?: unknown;
   record_type?: unknown;
   remaining_amount?: unknown;
+  currency?: string | null;
   source?: unknown;
   source_type?: unknown;
   specialization?: unknown;

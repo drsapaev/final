@@ -1,0 +1,70 @@
+name: Isolated PostgreSQL backup recovery
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/backup-recovery-postgresql.yml'
+      - 'backend/tests/integration/test_windows_backup_restore_scope_pg.py'
+      - 'backend/app/db/windows_roles.py'
+      - 'scripts/provision_windows_postgres_roles.psql'
+      - 'ops/scripts/backup_local_to_r2.py'
+
+permissions:
+  contents: read
+
+jobs:
+  recovery:
+    name: PostgreSQL 17 snapshot, WAL and public export
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Prepare PostgreSQL 17 and the standalone backup dependencies
+        run: |
+          docker build -t local-recovery-test - <<'DOCKERFILE'
+          FROM postgres:17-bookworm
+          RUN apt-get update && apt-get install -y --no-install-recommends python3-venv \
+              && python3 -m venv /opt/probe \
+              && /opt/probe/bin/pip install --no-cache-dir \
+                'pytest>=8,<10' 'SQLAlchemy>=2,<2.2' 'psycopg[binary]>=3.1,<4' \
+                'cryptography>=50,<51' 'python-dotenv>=1,<2'
+          USER postgres
+          ENV BACKUP_SCOPE_PG_BIN=/usr/lib/postgresql/17/bin \
+              PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 PYTHONDONTWRITEBYTECODE=1
+          ENTRYPOINT ["/opt/probe/bin/python", "-"]
+          DOCKERFILE
+
+      - name: Require both isolated recovery scenarios without network or uploads
+        run: |
+          docker run --rm -i --network none --cap-drop ALL --security-opt no-new-privileges \
+            --mount "type=bind,source=$GITHUB_WORKSPACE,target=/repo,readonly" \
+            -w /repo/backend local-recovery-test <<'PY'
+          import subprocess
+          import sys
+          import tempfile
+          from pathlib import Path
+          from xml.etree import ElementTree
+
+          tests = {
+              "test_public_export_on_disposable_copy",
+              "test_verified_physical_copy_keeps_archive_access_off_source",
+          }
+          module = "tests/integration/test_windows_backup_restore_scope_pg.py"
+          with tempfile.TemporaryDirectory() as root:
+              report = Path(root) / "results.xml"
+              subprocess.run([
+                  sys.executable, "-m", "pytest", "--noconftest", "-o", "addopts=",
+                  "-p", "no:cacheprovider", "-v", "--tb=short", f"--junitxml={report}",
+                  *(f"{module}::{test}" for test in sorted(tests)),
+              ], check=True)
+              cases = list(ElementTree.parse(report).iter("testcase"))
+              if sorted(case.get("name") for case in cases) != sorted(tests) or any(
+                  case.find(tag) is not None
+                  for case in cases for tag in ("failure", "error", "skipped")
+              ):
+                  raise SystemExit("Incomplete PostgreSQL recovery checks")
+          PY

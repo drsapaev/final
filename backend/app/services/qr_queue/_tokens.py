@@ -247,8 +247,7 @@ class TokensMixin(QRQueueServiceMixinBase):
                             self.db,
                             daily_queue.queue_tag,
                             prefer_exact_key=(
-                                getattr(daily_queue, "queue_resource_id", None)
-                                is None
+                                getattr(daily_queue, "queue_resource_id", None) is None
                             ),
                         )
                     )
@@ -511,7 +510,8 @@ class TokensMixin(QRQueueServiceMixinBase):
                 "target_date": target_date.isoformat() if target_date else None,
                 "selectable_specialists": (
                     self._get_clinic_wide_selectable_specialists()
-                    if qr_token.is_clinic_wide or qr_token.specialist_id is None
+                    if (qr_token.is_clinic_wide or qr_token.specialist_id is None)
+                    and "selectable_specialists" not in time_check
                     else []
                 ),
             }
@@ -541,9 +541,7 @@ class TokensMixin(QRQueueServiceMixinBase):
                     result["online_bookings_remaining"] = None
             # For a concrete token without a daily queue, preserve the
             # owner-default quota facts returned by _check_online_time_restrictions.
-            logger.debug(
-                f"[QRQueueService.get_qr_token_info] Ответ сформирован успешно: {result}"
-            )
+            logger.debug("[QRQueueService.get_qr_token_info] Metadata resolved")
             return result
         except Exception as e:
             logger.error(

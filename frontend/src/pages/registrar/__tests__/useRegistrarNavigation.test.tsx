@@ -8,8 +8,8 @@
  * - currentView derives from the canonical path, not from ?view= (Phase 3)
  * - legacy ?view=welcome|queue redirects replace-only to /registrar/{view}
  *   preserving the other query params (Phase 2)
- * - patientId deep-link resolves the patient and writes their name into ?q=
- *   (404 swallowed silently)
+ * - patientId deep-link filters by record ID without putting patient FIO in the URL
+ * - action=new&patientId opens the wizard with the selected patient prefilled
  * - wizard launch triggers: `openAppointmentWizard` header event (P-008),
  *   ?action=new deep link (cleaned from the URL after firing),
  *   Ctrl+N shortcut (skipped while focus is in input/textarea/select)
@@ -101,13 +101,74 @@ describe('useRegistrarNavigation (PR-UI-13-5)', () => {
     expect(hook.current.searchParams.get('view')).toBe(null);
   });
 
-  it('writes the patient name into ?q= for a patientId deep link', async () => {
-    getPatient.mockResolvedValue({ last_name: 'Иванов', first_name: 'Иван' });
+  it('uses the patient record ID in ?q= without putting patient FIO in the URL', async () => {
+    getPatient.mockResolvedValue({ id: 42, last_name: 'SYNTHETIC-CARD', first_name: 'QR' });
     const { hook } = renderNavigationHook('/registrar?patientId=42');
     await waitFor(() => {
-      expect(hook.current.searchParams.get('q')).toBe('Иванов Иван');
+      expect(hook.current.searchParams.get('q')).toBe('42');
     });
     expect(getPatient).toHaveBeenCalledWith(42);
+    expect(hook.current.searchParams.get('patientName')).toBeNull();
+  });
+
+  it('prefills the appointment wizard from action=new&patientId and removes identifiers from the URL', async () => {
+    getPatient.mockResolvedValue({
+      id: 42,
+      last_name: 'SYNTHETIC-CARD',
+      first_name: 'QR',
+      middle_name: 'TEST',
+      phone: '+998000000000',
+      birth_date: '2000-01-01',
+      sex: 'male',
+      address: 'Синтетический адрес',
+    });
+    const { hook, setShowWizard, setWizardEditMode, setWizardInitialData } =
+      renderNavigationHook('/registrar?action=new&patientId=42');
+
+    await waitFor(() => expect(setShowWizard).toHaveBeenCalledWith(true));
+    expect(setWizardEditMode).toHaveBeenCalledWith(false);
+    expect(setWizardInitialData).toHaveBeenCalledWith(expect.objectContaining({
+      patient_id: 42,
+      patient_fio: 'SYNTHETIC-CARD QR TEST',
+      patient_phone: '+998000000000',
+      patient_birth_date: '2000-01-01',
+      patient_sex: 'male',
+      patient_address: 'Синтетический адрес',
+    }));
+    await waitFor(() => {
+      expect(hook.current.searchParams.get('action')).toBeNull();
+      expect(hook.current.searchParams.get('patientId')).toBeNull();
+    });
+    expect(hook.current.searchParams.get('patientName')).toBeNull();
+  });
+
+  it('never opens a blank wizard for an invalid card identifier', async () => {
+    const { hook, setShowWizard } = renderNavigationHook('/registrar?action=new&patientId=42x');
+    await waitFor(() => expect(hook.current.patientPrefillError).toBe(true));
+    expect(getPatient).not.toHaveBeenCalled();
+    expect(setShowWizard).not.toHaveBeenCalled();
+  });
+
+  it('does not accept a response for another card', async () => {
+    getPatient.mockResolvedValue({ id: 43, full_name: 'SYNTHETIC-OTHER' });
+    const { hook, setShowWizard, setWizardInitialData } = renderNavigationHook('/registrar?action=new&patientId=42');
+    await waitFor(() => expect(hook.current.patientPrefillError).toBe(true));
+    expect(setWizardInitialData).not.toHaveBeenCalled();
+    expect(setShowWizard).not.toHaveBeenCalled();
+  });
+
+  it('shows a recoverable error when the selected-patient handoff fails', async () => {
+    getPatient.mockRejectedValueOnce(new Error('temporary network failure'))
+      .mockResolvedValueOnce({ id: 42, full_name: 'SYNTHETIC-CARD QR' });
+    const { hook, setShowWizard } = renderNavigationHook('/registrar?action=new&patientId=42');
+
+    await waitFor(() => expect(hook.current.patientPrefillError).toBe(true));
+    expect(setShowWizard).not.toHaveBeenCalled();
+
+    await act(async () => hook.current.retryPatientPrefill());
+    await waitFor(() => expect(setShowWizard).toHaveBeenCalledWith(true));
+    expect(hook.current.patientPrefillError).toBe(false);
+    expect(getPatient).toHaveBeenCalledTimes(2);
   });
 
   it('does not throw and writes no ?q= on a 404 patient lookup', async () => {

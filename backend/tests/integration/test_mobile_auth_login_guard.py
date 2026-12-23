@@ -106,6 +106,8 @@ def test_mobile_login_uses_current_epoch_and_numeric_subject(
     )
     assert claims["sub"] == str(user.id)
     assert claims["auth_epoch"] == 7
+    # AUTH-BE-004: no second factor configured or presented in this session.
+    assert claims["two_factor_verified"] is False
 
 
 def test_mobile_login_rejects_2fa_without_a_factor(client, db_session):
@@ -173,6 +175,8 @@ def test_mobile_login_accepts_real_totp_and_current_epoch(
     )
     assert claims["sub"] == str(user.id)
     assert claims["auth_epoch"] == 9
+    # AUTH-BE-004: the inline TOTP verification is a proven second factor.
+    assert claims["two_factor_verified"] is True
 
 
 def test_mobile_backup_code_is_consumed_once(client, db_session, monkeypatch):
