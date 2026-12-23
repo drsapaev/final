@@ -63,8 +63,7 @@ def _create_invoice(
 def _manager(*, supported: set[str]) -> Mock:
     manager = Mock()
     manager.get_provider_info.return_value = {
-        provider: {"supported_currencies": ["UZS"]}
-        for provider in supported
+        provider: {"supported_currencies": ["UZS"]} for provider in supported
     }
     manager.supports_registrar_invoice_payment.side_effect = (
         lambda provider: provider.lower() in supported
@@ -76,7 +75,9 @@ def _registrar() -> SimpleNamespace:
     return SimpleNamespace(id=7, role="Registrar")
 
 
-def _observed_checkout(invoice: PaymentInvoice, *, outcome: str = "completed", **overrides) -> SimpleNamespace:
+def _observed_checkout(
+    invoice: PaymentInvoice, *, outcome: str = "completed", **overrides
+) -> SimpleNamespace:
     provider_data = {
         "merchant_trans_id": invoice.provider_payment_id,
         "status": {"completed": 2, "failed": -1, "cancelled": -2}[outcome],
@@ -86,7 +87,10 @@ def _observed_checkout(invoice: PaymentInvoice, *, outcome: str = "completed", *
     }
     provider_data.update(overrides)
     return SimpleNamespace(
-        success=True, status=outcome, payment_id=invoice.provider_payment_id, provider_data=provider_data,
+        success=True,
+        status=outcome,
+        payment_id=invoice.provider_payment_id,
+        provider_data=provider_data,
     )
 
 
@@ -332,29 +336,45 @@ def test_zero_amount_processing_link_still_reserves_visit(db_session, test_visit
     invoice.visits[0].visit_amount = Decimal("0.00")
     db_session.commit()
     with pytest.raises(invoice_module.HTTPException) as exc_info:
-        PaymentInvariantService(db_session).assert_no_processing_invoice_reservation([test_visit.id])
+        PaymentInvariantService(db_session).assert_no_processing_invoice_reservation(
+            [test_visit.id]
+        )
     assert exc_info.value.status_code == 409
     assert exc_info.value.detail["reason"] == "invoice_payment_in_progress"
 
 
-def test_checkout_context_locks_zero_link_and_detects_per_visit_staleness(db_session, test_visit):
+def test_checkout_context_locks_zero_link_and_detects_per_visit_staleness(
+    db_session, test_visit
+):
     invoice = _create_invoice(db_session, test_visit, amount=100)
-    second = Visit(patient_id=test_visit.patient_id, status="open", confirmation_context_epoch=1)
+    second = Visit(
+        patient_id=test_visit.patient_id, status="open", confirmation_context_epoch=1
+    )
     db_session.add(second)
     db_session.flush()
     line = VisitService(
-        visit_id=second.id, service_id=2, name="SYNTHETIC",
-        qty=1, price=Decimal("0.00"), currency="UZS",
+        visit_id=second.id,
+        service_id=2,
+        name="SYNTHETIC",
+        qty=1,
+        price=Decimal("0.00"),
+        currency="UZS",
     )
-    link = PaymentInvoiceVisit(invoice_id=invoice.id, visit_id=second.id, visit_amount=Decimal("0.00"))
+    link = PaymentInvoiceVisit(
+        invoice_id=invoice.id, visit_id=second.id, visit_amount=Decimal("0.00")
+    )
     db_session.add_all([line, link])
     db_session.commit()
-    _, visits, links = invoice_module._lock_invoice_settlement_context(db_session, invoice.id)
+    _, visits, links = invoice_module._lock_invoice_settlement_context(
+        db_session, invoice.id
+    )
     assert {visit.id for visit in visits} == {test_visit.id, second.id}
     assert {item.visit_id for item in links} == {test_visit.id, second.id}
     # Aggregate remains 100 while each allocation is now wrong.
     line.price = Decimal("10.00")
-    next(item for item in invoice.visits if item.visit_id == test_visit.id).visit_amount = Decimal("90.00")
+    next(
+        item for item in invoice.visits if item.visit_id == test_visit.id
+    ).visit_amount = Decimal("90.00")
     link.visit_amount = Decimal("10.00")
     db_session.flush()
     with pytest.raises(invoice_module.HTTPException) as error:
@@ -362,22 +382,33 @@ def test_checkout_context_locks_zero_link_and_detects_per_visit_staleness(db_ses
     assert error.value.status_code == 409
 
 
-def test_checkout_checks_pending_all_free_in_zero_allocation(db_session, test_visit, monkeypatch):
+def test_checkout_checks_pending_all_free_in_zero_allocation(
+    db_session, test_visit, monkeypatch
+):
     invoice = _create_invoice(db_session, test_visit)
     pending = Visit(
-        patient_id=test_visit.patient_id, status="pending_confirmation",
-        discount_mode="all_free", approval_status="pending", confirmation_context_epoch=1,
+        patient_id=test_visit.patient_id,
+        status="pending_confirmation",
+        discount_mode="all_free",
+        approval_status="pending",
+        confirmation_context_epoch=1,
     )
     db_session.add(pending)
     db_session.flush()
-    db_session.add(PaymentInvoiceVisit(invoice_id=invoice.id, visit_id=pending.id, visit_amount=Decimal("0")))
+    db_session.add(
+        PaymentInvoiceVisit(
+            invoice_id=invoice.id, visit_id=pending.id, visit_amount=Decimal("0")
+        )
+    )
     db_session.commit()
     manager_factory = Mock()
     monkeypatch.setattr(invoice_module, "get_payment_manager", manager_factory)
 
     with pytest.raises(invoice_module.HTTPException) as error:
         invoice_module.init_invoice_payment(
-            InvoicePaymentRequest(invoice_id=invoice.id, provider="click"), db_session, _registrar(),
+            InvoicePaymentRequest(invoice_id=invoice.id, provider="click"),
+            db_session,
+            _registrar(),
         )
     assert error.value.status_code == 409
     assert error.value.detail == "Визит All Free ожидает решения администратора"
@@ -587,7 +618,10 @@ def test_completed_invoice_aggregates_duplicate_visit_allocations(
     ],
 )
 def test_completed_status_without_exact_receipt_evidence_leaves_invoice_unsettled(
-    db_session, test_visit, monkeypatch, overrides,
+    db_session,
+    test_visit,
+    monkeypatch,
+    overrides,
 ):
     invoice = _create_invoice(db_session, test_visit)
     invoice.status = "processing"
@@ -607,7 +641,9 @@ def test_completed_status_without_exact_receipt_evidence_leaves_invoice_unsettle
 
 
 def test_stale_provider_cancellation_cannot_change_the_current_checkout(
-    db_session, test_visit, monkeypatch,
+    db_session,
+    test_visit,
+    monkeypatch,
 ):
     invoice = _create_invoice(db_session, test_visit)
     invoice.status = "processing"
@@ -633,61 +669,99 @@ def test_stale_provider_cancellation_cannot_change_the_current_checkout(
     assert invoice.provider_payment_id == "synthetic-new-checkout"
 
 
-def test_captured_group_records_positive_visits_only(db_session, test_visit, monkeypatch):
+def test_captured_group_records_positive_visits_only(
+    db_session, test_visit, monkeypatch
+):
     invoice = _create_invoice(db_session, test_visit, amount=60_000)
     invoice.status = "processing"
     invoice.provider = "click"
     invoice.provider_payment_id = "synthetic-group-settlement"
     invoice.total_amount = Decimal("100000.00")
     second = Visit(
-        patient_id=test_visit.patient_id, doctor_id=test_visit.doctor_id,
-        visit_date=test_visit.visit_date, status="pending_confirmation", confirmation_context_epoch=1,
+        patient_id=test_visit.patient_id,
+        doctor_id=test_visit.doctor_id,
+        visit_date=test_visit.visit_date,
+        status="pending_confirmation",
+        confirmation_context_epoch=1,
     )
     zero = Visit(
-        patient_id=test_visit.patient_id, status="pending_confirmation", confirmation_context_epoch=1,
-        discount_mode="all_free", approval_status="pending",
+        patient_id=test_visit.patient_id,
+        status="pending_confirmation",
+        confirmation_context_epoch=1,
+        discount_mode="all_free",
+        approval_status="pending",
     )
     db_session.add_all([second, zero])
     db_session.flush()
-    db_session.add_all([
-        VisitService(
-            visit_id=second.id, service_id=1, name="SYNTHETIC second visit",
-            qty=1, price=Decimal("40000.00"), currency="UZS",
-        ),
-        PaymentInvoiceVisit(invoice_id=invoice.id, visit_id=second.id, visit_amount=Decimal("40000.00")),
-        PaymentInvoiceVisit(invoice_id=invoice.id, visit_id=zero.id, visit_amount=Decimal("0.00")),
-    ])
+    db_session.add_all(
+        [
+            VisitService(
+                visit_id=second.id,
+                service_id=1,
+                name="SYNTHETIC second visit",
+                qty=1,
+                price=Decimal("40000.00"),
+                currency="UZS",
+            ),
+            PaymentInvoiceVisit(
+                invoice_id=invoice.id,
+                visit_id=second.id,
+                visit_amount=Decimal("40000.00"),
+            ),
+            PaymentInvoiceVisit(
+                invoice_id=invoice.id, visit_id=zero.id, visit_amount=Decimal("0.00")
+            ),
+        ]
+    )
     db_session.commit()
     manager = _manager(supported={"click"})
     manager.check_payment_status.return_value = _observed_checkout(invoice)
     monkeypatch.setattr(invoice_module, "get_payment_manager", lambda: manager)
 
-    assert invoice_module.check_invoice_status(invoice.id, db_session, _registrar())["status"] == "paid"
+    assert (
+        invoice_module.check_invoice_status(invoice.id, db_session, _registrar())[
+            "status"
+        ]
+        == "paid"
+    )
     assert invoice.provider_transaction_id == "10203"
     amounts = {
         receipt.visit_id: receipt.amount
-        for receipt in db_session.query(Payment).filter_by(provider_payment_id=invoice.provider_payment_id)
+        for receipt in db_session.query(Payment).filter_by(
+            provider_payment_id=invoice.provider_payment_id
+        )
     }
-    assert amounts == {test_visit.id: Decimal("60000.00"), second.id: Decimal("40000.00")}
+    assert amounts == {
+        test_visit.id: Decimal("60000.00"),
+        second.id: Decimal("40000.00"),
+    }
     assert zero.status == "pending_confirmation"
 
 
-def test_provider_completion_does_not_apply_redistributed_allocation(db_session, test_visit, monkeypatch):
+def test_provider_completion_does_not_apply_redistributed_allocation(
+    db_session, test_visit, monkeypatch
+):
     invoice = _create_invoice(db_session, test_visit)
     invoice.status = "processing"
     invoice.provider = "click"
     invoice.provider_payment_id = "synthetic-redistributed-allocation"
-    second = Visit(patient_id=test_visit.patient_id, status="open", confirmation_context_epoch=1)
+    second = Visit(
+        patient_id=test_visit.patient_id, status="open", confirmation_context_epoch=1
+    )
     db_session.add(second)
     db_session.flush()
-    link = PaymentInvoiceVisit(invoice_id=invoice.id, visit_id=second.id, visit_amount=Decimal("0.00"))
+    link = PaymentInvoiceVisit(
+        invoice_id=invoice.id, visit_id=second.id, visit_amount=Decimal("0.00")
+    )
     db_session.add(link)
     db_session.commit()
     observed = _observed_checkout(invoice)
     manager = _manager(supported={"click"})
 
     def change_allocation_during_check(*_):
-        primary = next(item for item in invoice.visits if item.visit_id == test_visit.id)
+        primary = next(
+            item for item in invoice.visits if item.visit_id == test_visit.id
+        )
         primary.visit_amount -= Decimal("1.00")
         link.visit_amount += Decimal("1.00")
         db_session.commit()
@@ -705,7 +779,12 @@ def test_provider_completion_does_not_apply_redistributed_allocation(db_session,
 
 
 def test_invoice_status_returns_only_already_issued_tickets_for_its_patient(
-    client, db_session, auth_headers, test_visit, patient_token, monkeypatch,
+    client,
+    db_session,
+    auth_headers,
+    test_visit,
+    patient_token,
+    monkeypatch,
 ):
     invoice = _create_invoice(db_session, test_visit)
     test_visit.status = "confirmed"
@@ -731,22 +810,31 @@ def test_invoice_status_returns_only_already_issued_tickets_for_its_patient(
     )
     db_session.add_all([unrelated_visit, foreign_visit, benefit_visit])
     ready = DailyQueue(
-        day=test_visit.visit_date, queue_tag="cardiology_common",
-        specialist_id=test_visit.doctor_id, active=True, cabinet_number="37",
+        day=test_visit.visit_date,
+        queue_tag="cardiology_common",
+        specialist_id=test_visit.doctor_id,
+        active=True,
+        cabinet_number="37",
     )
     archive = DailyQueue(
-        day=test_visit.visit_date, queue_tag="cardiology_archive",
-        specialist_id=test_visit.doctor_id, active=False,
+        day=test_visit.visit_date,
+        queue_tag="cardiology_archive",
+        specialist_id=test_visit.doctor_id,
+        active=False,
     )
     old_date = DailyQueue(
-        day=test_visit.visit_date - timedelta(days=1), queue_tag="cardiology_common",
-        specialist_id=test_visit.doctor_id, active=True,
+        day=test_visit.visit_date - timedelta(days=1),
+        queue_tag="cardiology_common",
+        specialist_id=test_visit.doctor_id,
+        active=True,
     )
     db_session.add_all([ready, archive, old_date])
     db_session.flush()
     db_session.add_all(
         [
-            PaymentInvoiceVisit(invoice_id=invoice.id, visit_id=visit_id, visit_amount=0)
+            PaymentInvoiceVisit(
+                invoice_id=invoice.id, visit_id=visit_id, visit_amount=0
+            )
             for visit_id in (test_visit.id, foreign_visit.id, benefit_visit.id)
         ]
     )
@@ -767,14 +855,19 @@ def test_invoice_status_returns_only_already_issued_tickets_for_its_patient(
     db_session.add_all(
         [
             OnlineQueueEntry(
-                queue_id=queue.id, visit_id=visit.id, patient_id=patient_id,
-                number=number, status=status,
+                queue_id=queue.id,
+                visit_id=visit.id,
+                patient_id=patient_id,
+                number=number,
+                status=status,
             )
             for queue, visit, patient_id, number, status in issued
         ]
     )
     db_session.commit()
-    payment_manager = Mock(side_effect=AssertionError("paid and pending reads use stored state"))
+    payment_manager = Mock(
+        side_effect=AssertionError("paid and pending reads use stored state")
+    )
     monkeypatch.setattr(invoice_module, "get_payment_manager", payment_manager)
     endpoint = f"/api/v1/registrar/invoice/{invoice.id}/status"
 
@@ -791,7 +884,11 @@ def test_invoice_status_returns_only_already_issued_tickets_for_its_patient(
     second = client.get(endpoint, headers=auth_headers)
 
     assert first.status_code == second.status_code == 200
-    assert first.headers["cache-control"] == second.headers["cache-control"] == "private, no-store"
+    assert (
+        first.headers["cache-control"]
+        == second.headers["cache-control"]
+        == "private, no-store"
+    )
     assert first.json() == second.json()
     assert first.json()["status"] == "paid"
     denied = client.get(endpoint, headers={"Authorization": f"Bearer {patient_token}"})
@@ -802,12 +899,24 @@ def test_invoice_status_returns_only_already_issued_tickets_for_its_patient(
         (ready.id, 41),
         (archive.id, 42),
     ]
-    assert all(t["visit_id"] == test_visit.id and t["patient_id"] == test_visit.patient_id for t in tickets)
+    assert all(
+        t["visit_id"] == test_visit.id and t["patient_id"] == test_visit.patient_id
+        for t in tickets
+    )
     assert tickets[0]["doctor_cabinet"] == "37"
     assert set(tickets[0]) == {
-        "visit_id", "queue_tag", "queue_name", "queue_number", "queue_id",
-        "patient_id", "patient_name", "doctor_name", "doctor_cabinet",
-        "department", "visit_date", "visit_time",
+        "visit_id",
+        "queue_tag",
+        "queue_name",
+        "queue_number",
+        "queue_id",
+        "patient_id",
+        "patient_name",
+        "doctor_name",
+        "doctor_cabinet",
+        "department",
+        "visit_date",
+        "visit_time",
     }
     assert db_session.query(Payment).count() == receipt_count
     assert db_session.query(OnlineQueueEntry).count() == queue_count
