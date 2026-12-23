@@ -135,9 +135,8 @@ export default function Search() {
 
   // Navigate to patient - open registrar panel with wizard for this patient
   const goToPatient = (patient: Patient) => {
-    // Open registrar panel with the patient pre-selected for new appointment
-    const patientName = `${patient.last_name || ''} ${patient.first_name || ''} ${patient.middle_name || ''}`.trim();
-    navigate(`${registrarHomeRoute}?action=new&patientId=${patient.id}&patientName=${encodeURIComponent(patientName)}`);
+    const params = new URLSearchParams({ action: 'new', patientId: String(patient.id) });
+    navigate(`${registrarHomeRoute}?${params.toString()}`);
   };
 
   // Navigate to visit details in registrar panel

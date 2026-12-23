@@ -1,5 +1,5 @@
-"""Split from qr_queue.py.
-"""
+"""Split from qr_queue.py."""
+
 from __future__ import annotations
 
 from app.api.v1.endpoints.qr_queue._helpers import *  # noqa: F401, F403
@@ -7,6 +7,8 @@ from app.api.v1.endpoints.qr_queue._helpers import (
     _ensure_doctor_can_mutate_specialist_queue,
     router,
 )
+from app.core.roles import DOCTOR_FAMILY_GATE_ROLES
+from app.services.queue_call_authorization import QueueCallAuthorizationError
 
 
 @router.get("/status/{specialist_id}", response_model=QueueStatusResponse)
@@ -45,7 +47,9 @@ async def call_next_patient(
         None, description="Дата очереди (YYYY-MM-DD), по умолчанию сегодня"
     ),
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_roles("Admin", "Doctor", "Registrar")),
+    current_user: User = Depends(
+        require_roles("Admin", "Registrar", *DOCTOR_FAMILY_GATE_ROLES)
+    ),
 ):
     """
     Вызывает следующего пациента в очереди
@@ -56,9 +60,7 @@ async def call_next_patient(
     try:
         # Парсим дату, если передана
         _ensure_doctor_can_mutate_specialist_queue(
-            db,
-            specialist_id=specialist_id,
-            current_user=current_user,
+            db, specialist_id=specialist_id, current_user=current_user
         )
         queue_date = None
         if target_date:
@@ -68,12 +70,21 @@ async def call_next_patient(
 
         # Вызываем пациента (синхронно, так как QRQueueService работает с синхронной сессией)
         from fastapi.concurrency import run_in_threadpool
+
         result = await run_in_threadpool(
-            service.call_next_patient, specialist_id, current_user.id, queue_date
+            service.call_next_patient,
+            specialist_id,
+            current_user.id,
+            queue_date,
+            resource_allowed_roles=("Admin", "Doctor", "Registrar"),
         )
 
         # --- Notification Logic ---
-        if result.get("success") and result.get("patient") and result["patient"].get("id"):
+        if (
+            result.get("success")
+            and result.get("patient")
+            and result["patient"].get("id")
+        ):
             entry_id = result["patient"]["id"]
 
             # QF-1 (REST/GQL audit parity): QRQueueService.call_next_patient
@@ -130,7 +141,11 @@ async def call_next_patient(
                 # Re-fetch entry to ensure attached to session if needed, or use ID
                 # Actually notify_patient_called needs entry object
                 notify_service = get_queue_position_service(db)
-                entry = db.query(OnlineQueueEntry).filter(OnlineQueueEntry.id == entry_id).first()
+                entry = (
+                    db.query(OnlineQueueEntry)
+                    .filter(OnlineQueueEntry.id == entry_id)
+                    .first()
+                )
 
                 if entry:
                     # Determine cabinet (optional)
@@ -153,9 +168,13 @@ async def call_next_patient(
                     ):  # Fallback to doctor's cabinet
                         cabinet = entry.queue.specialist.cabinet
 
-                    await notify_service.notify_patient_called(entry, cabinet_number=cabinet)
+                    await notify_service.notify_patient_called(
+                        entry, cabinet_number=cabinet
+                    )
             except Exception as e:
-                logger.warning(f"Failed to send user notification for entry {entry_id}: {e}")
+                logger.warning(
+                    f"Failed to send user notification for entry {entry_id}: {e}"
+                )
 
             # 2. Display Board Notification (TV)
             try:
@@ -164,8 +183,12 @@ async def call_next_patient(
                 manager = get_display_manager()
 
                 # Fetch fresh entry or use existing
-                if not entry: # Should have been fetched above
-                     entry = db.query(OnlineQueueEntry).filter(OnlineQueueEntry.id == entry_id).first()
+                if not entry:  # Should have been fetched above
+                    entry = (
+                        db.query(OnlineQueueEntry)
+                        .filter(OnlineQueueEntry.id == entry_id)
+                        .first()
+                    )
 
                 if entry:
                     # QD-2C (Codex round-13 P2): resource/bridged очередь —
@@ -246,15 +269,24 @@ async def call_next_patient(
                         data={"action": "call_next", "entry_id": entry_id},
                     )
             except Exception as e:
-                logger.warning(f"Failed to broadcast queue WS update for entry {entry_id}: {e}")
+                logger.warning(
+                    f"Failed to broadcast queue WS update for entry {entry_id}: {e}"
+                )
         # --------------------------
 
         return CallNextPatientResponse(**result)
 
     except HTTPException:
         raise
+    except QueueCallAuthorizationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Нет прав для вызова пациента из этой очереди",
+        ) from exc
     except ValueError:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Internal server error")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="Internal server error"
+        )
     except Exception as e:
         logger.error(
             "Error calling next patient",
@@ -264,5 +296,3 @@ async def call_next_patient(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Ошибка вызова пациента",
         )
-
-

@@ -25,6 +25,13 @@ const makeAppointment = (overrides: Record<string, unknown> = {}) => ({
   visit_id: pickOverride(overrides, 'visit_id', overrides.id ?? 1),
   appointment_id: pickOverride(overrides, 'appointment_id', overrides.id ?? 1),
   queue_entry_id: overrides.queue_entry_id ?? null,
+  queue_number: pickOverride(overrides, 'queue_number', null),
+  queue_name: pickOverride(overrides, 'queue_name', null),
+  queue_tag: pickOverride(overrides, 'queue_tag', null),
+  queue_cabinet: pickOverride(overrides, 'queue_cabinet', null),
+  queue_owner_kind: pickOverride(overrides, 'queue_owner_kind', null),
+  queue_owner_id: pickOverride(overrides, 'queue_owner_id', null),
+  queue_doctor_name: pickOverride(overrides, 'queue_doctor_name', null),
   queue_id: overrides.queue_id ?? null,
   canonical_record_id: overrides.canonical_record_id,
   visit_type: overrides.visit_type ?? null,
@@ -34,6 +41,8 @@ const makeAppointment = (overrides: Record<string, unknown> = {}) => ({
   status: overrides.status ?? 'waiting',
   date: overrides.date ?? '2026-04-15',
   appointment_date: overrides.appointment_date ?? '2026-04-15',
+  appointment_time: pickOverride(overrides, 'appointment_time', null),
+  time: pickOverride(overrides, 'time', null),
   created_at: overrides.created_at ?? '2026-04-15T10:00:00Z',
   queue_time: overrides.queue_time ?? '2026-04-15T09:45:00+05:00',
   services: overrides.services ?? [],
@@ -982,5 +991,51 @@ describe('REGAGG group100 — registrar aggregation integrity', () => {
 
     const records = result[0].grouped_records as Array<Record<string, unknown>>;
     expect(records.map((r) => r.status)).toEqual(['done', 'waiting']);
+  });
+
+  it('REG-UI: grouped rows preserve queue, owner, cabinet, service and time facts for disclosure', () => {
+    const [patient] = aggregatePatientsForAllDepartments([
+      makeAppointment({
+        id: 1,
+        queue_number: 4,
+        queue_name: 'Кардиолог Б',
+        queue_tag: 'cardiology',
+        queue_cabinet: '202',
+        queue_owner_kind: 'doctor',
+        queue_owner_id: 20,
+        queue_doctor_name: 'Кардиолог Б',
+        queue_time: '2026-04-15T09:45:00+05:00',
+        services: [{ name: 'ЭКГ' }],
+        appointment_time: '10:00',
+      }),
+      makeAppointment({ id: 2, queue_number: 5, queue_tag: 'lab' }),
+    ]);
+
+    const records = patient.grouped_records as Array<Record<string, unknown>>;
+    expect(records[0]).toMatchObject({
+      queue_number: 4,
+      queue_name: 'Кардиолог Б',
+      queue_cabinet: '202',
+      queue_owner_kind: 'doctor',
+      queue_owner_id: 20,
+      doctor_name: 'Кардиолог Б',
+      appointment_time: '10:00',
+      services: [{ name: 'ЭКГ' }],
+    });
+    expect(records[1]).toMatchObject({ queue_number: 5, queue_tag: 'lab' });
+  });
+});
+
+describe('registrar balance scope', () => {
+  it('counts a shared visit once and keeps clinic days separate', () => {
+    const row = { ...makeAppointment(), patient_id: 90, balance_visit_id: 10,
+      total_amount: '500.15', paid_amount: '100.10', remaining_amount: '400.05',
+      currency: 'UZS', payment_status: 'partial', record_date: '2026-12-12' };
+    const patients = aggregatePatientsForAllDepartments([row, { ...row, id: 2 },
+      { ...row, id: 3, record_date: '2026-12-13' }]);
+    expect(patients).toHaveLength(2);
+    expect(patients[0]).toMatchObject({ remaining_amount: 400.05, paid_amount: 100.10 });
+    const unknown = aggregatePatientsForAllDepartments([row, { ...row, id: 4, remaining_amount: null }]);
+    expect(unknown[0].remaining_amount).toBeNull();
   });
 });

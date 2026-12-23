@@ -10,6 +10,11 @@ set -euo pipefail
 : "${ENSURE_ADMIN:=1}"
 : "${RUN_ALEMBIC_ON_START:=1}"
 
+if [[ "${1:-}" == "--prepare-only" ]]; then
+  [[ "${ENV:-}" == "staging" && "${RUN_ALEMBIC_ON_START}" == "1" &&
+     "${ENSURE_ADMIN}" == "1" && "${ALLOW_ACTIVE_USERLESS_DOCTORS:-0}" == "0" ]] || exit 64
+fi
+
 mkdir -p /data
 export DATABASE_URL
 
@@ -49,6 +54,10 @@ fi
 
 if [[ "${ENSURE_ADMIN}" == "1" ]]; then
   echo "[entrypoint] Ensuring admin user..."
+  if [[ "${1:-}" == "--prepare-only" ]]; then
+    python app/scripts/ensure_admin.py
+    exit 0
+  fi
   python app/scripts/ensure_admin.py || echo "[entrypoint] Warning: Could not ensure admin user"
 fi
 

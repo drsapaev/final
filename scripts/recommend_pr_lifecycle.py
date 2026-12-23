@@ -15,9 +15,9 @@ from pathlib import Path
 from typing import Iterable
 
 try:
-    from scripts.check_pr_review_template import validate_pr_body
+    from scripts.check_pr_review_template import HTML_COMMENT_RE, validate_pr_body
 except ModuleNotFoundError:  # pragma: no cover - supports direct script execution
-    from check_pr_review_template import validate_pr_body
+    from check_pr_review_template import HTML_COMMENT_RE, validate_pr_body
 
 
 DEFAULT_MAIN_BRANCHES = {"main", "master"}
@@ -152,7 +152,10 @@ def _is_dependabot_pr(ctx: PullRequestContext) -> bool:
 
 
 def _is_ai_pr(ctx: PullRequestContext) -> bool:
-    text = " ".join((ctx.title, ctx.body, ctx.head_ref)).lower()
+    body = HTML_COMMENT_RE.sub("", ctx.body)
+    if re.search(r"(?im)^[ \t]*AI-authored by ChatGPT:[ \t]*yes[ \t]*\r?$", body):
+        return True
+    text = " ".join((ctx.title, body, ctx.head_ref)).lower()
     markers = ("ai-generated", "jules", "codex", "claude")
     return any(marker in text for marker in markers) or bool(re.search(r"\bv0\b", text))
 
@@ -182,9 +185,29 @@ def _has_explicit_validation_proof(ctx: PullRequestContext) -> bool:
     return "## validation" in body and any(term in body for term in proof_terms)
 
 
+def _impact_text(ctx: PullRequestContext) -> str:
+    """Use changed paths and affirmative impact, not the review form itself."""
+    lines = [ctx.title, *ctx.files]
+    section = ""
+    for raw in HTML_COMMENT_RE.sub("", ctx.body).splitlines():
+        line = raw.strip().lstrip("-* ").strip()
+        if line.startswith("## "):
+            section = line[3:].strip().lower()
+            continue
+        if section in {"cyclic execution evidence", "validation", "scope gate"}:
+            continue
+        if line.lower().startswith(("no ", "if no ", "not applicable", "ai-authored by chatgpt:")):
+            continue
+        lines.append(line)
+    # Keep ownership hints in QueuePanel, queue_ws.py and /api/ paths.
+    text = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", " ".join(lines))
+    text = re.sub(r"([A-Z])([A-Z][a-z])", r"\1 \2", text)
+    return text.replace("_", " ").lower().replace("web socket", "websocket")
+
+
 def classify_risk(ctx: PullRequestContext) -> tuple[tuple[str, ...], tuple[str, ...]]:
     files = ctx.files
-    text = " ".join((ctx.title, ctx.body, " ".join(files))).lower()
+    text = _impact_text(ctx)
 
     docs_only = _all_match(files, ("docs/", ".github/ISSUE_TEMPLATE/"), (".md", ".mdx", ".txt"))
     tests_only = not docs_only and _all_match(
@@ -216,6 +239,7 @@ def classify_risk(ctx: PullRequestContext) -> tuple[tuple[str, ...], tuple[str, 
             "backend/app/",
             "frontend/src/",
             "alembic/",
+            "backend/alembic/",
             "ops/",
             ".github/workflows/",
         ),
@@ -236,13 +260,16 @@ def classify_risk(ctx: PullRequestContext) -> tuple[tuple[str, ...], tuple[str, 
 
     domain_map = {
         "domain:contract": ("contract", "endpoint", "payload", "api", "websocket", "ws"),
-        "domain:rbac": ("rbac", "role", "permission", "403", "auth"),
+        "domain:rbac": ("rbac", "role", "permission", "403", "auth", "authentication", "authorization"),
         "domain:realtime": ("websocket", "ws", "realtime", "unread", "read-state", "chat"),
         "domain:notifications": ("notification", "telegram", "inbox", "quiet hours"),
-        "domain:queue": ("queue", "allocator", "diagnostic", "queue_time"),
+        "domain:queue": ("queue", "allocator", "diagnostic", "queue time"),
         "domain:registrar": ("registrar", "wizard", "batch create", "morning assignment"),
     }
-    domain_labels = tuple(label for label, needles in domain_map.items() if _contains_any(text, needles))
+    domain_labels = tuple(
+        label for label, needles in domain_map.items()
+        if any(re.search(rf"\b{re.escape(term)}s?\b", text) for term in needles)
+    )
 
     return tuple(dict.fromkeys(risk_labels)), domain_labels
 
@@ -307,13 +334,13 @@ def recommend(ctx: PullRequestContext) -> Recommendation:
 
     if not decisions and runtime_or_deps:
         decisions.append("needs-review")
-        reasons.append("Runtime/dependency change passed the body gate but still needs human code review.")
+        reasons.append("Runtime/dependency change passed the body gate but still needs technical review of the current head.")
         next_actions.append("Review contract/RBAC/runtime impact and wait for required CI checks.")
 
     if not decisions and docs_or_tests_only:
         decisions.append("safe-to-merge-candidate")
         reasons.append("Docs/tests-only change passed the body gate and is not stacked behind another branch.")
-        next_actions.append("Confirm CI status and merge if reviewers agree.")
+        next_actions.append("Verify the current head, applicable launcher evidence, required CI and review before requesting a protected merge.")
 
     if not decisions:
         decisions.append("needs-review")

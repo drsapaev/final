@@ -76,11 +76,15 @@ export const getEnhancedAppointmentRowKey = (row: Appointment, index: number) =>
   // с каноническим идентификатором (иначе та же запись ремоунтится на каждой
   // перестановке, теряя фокус/inline-состояние). Индекс остаётся только для
   // строк без какого-либо канонического id — там он единственный дискриминатор.
-  const canonicalId = row?.appointment_id ?? row?.visit_id ?? row?.queue_entry_id
-    ?? row?.queue_id ?? row?.payment_id ?? row?.id ?? null;
+  // A QR entry and an unrelated visit may have the same numeric ID.
+  // An entry identifies one ticket. A daily queue is shared by many rows.
+  const canonicalId = row?.appointment_id ?? row?.visit_id ?? row?.payment_id ?? row?.id ?? null;
+  const identity = row?.queue_entry_id != null
+    ? `entry-${row.queue_entry_id}`
+    : canonicalId ?? `no-id-${index}`;
   const parts = [
     row?.record_type || row?.source_type || row?.source || row?.entity_type || 'appointment',
-    canonicalId ?? `no-id-${index}`,
+    identity,
     row?.session_id || row?.queue_number || row?.number || '',
     row?.doctor_id || row?.specialist_id || row?.department_id || row?.department || '',
     row?.appointment_time || row?.visit_time || row?.time || row?.start_time || '',
@@ -131,6 +135,11 @@ export interface EnhancedAppointmentsTableProps {
   showCheckboxes?: boolean;
   /** Explicit opt-in for backend-only ticket numbers in the registrar worklist. */
   preferCanonicalQueueNumber?: boolean;
+  /** Compact, daily-action layout used only by the registrar's main worklist. */
+  compactRegistrarWorklist?: boolean;
+  registrarWorklist?: boolean;
+  /** Retained registrar rows may be previewed while fresh data is unavailable. */
+  viewOnly?: boolean;
   /** Caller-controlled CSV contract, using table-filtered rows across pages. */
   filteredExport?: {
     label: string;

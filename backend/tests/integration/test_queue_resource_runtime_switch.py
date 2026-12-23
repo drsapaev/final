@@ -704,6 +704,93 @@ def test_get_next_queue_number_doctor_queue_unchanged(db_session: Session) -> No
     assert queue.queue_resource_id is None
 
 
+def test_live_desk_and_qr_numbering_starts_at_one_around_future_confirmation(
+    db_session: Session,
+) -> None:
+    """A waiting, never-called confirmation reserves its number without
+    moving the live desk/QR cursor; the ordinary allocator still honors it."""
+    tag = "live_counter_confirm"
+    resource = _make_resource(
+        db_session, code=tag, queue_tag=tag, start_number_online=41
+    )
+    queue = queue_service.get_or_create_daily_queue(
+        db_session, day=_DAY, specialist_id=None, queue_tag=tag
+    )
+    reservation = OnlineQueueEntry(
+        queue_id=queue.id,
+        number=46,
+        status="waiting",
+        source="confirmation",
+    )
+    db_session.add(reservation)
+    db_session.commit()
+
+    first_live = queue_service.create_queue_entry(
+        db_session,
+        daily_queue=queue,
+        source="online",
+        auto_number=True,
+        live_numbering=True,
+    )
+    second_live = queue_service.create_queue_entry(
+        db_session,
+        daily_queue=queue,
+        source="desk",
+        auto_number=True,
+    )
+
+    db_session.refresh(reservation)
+    assert first_live.number == 1
+    assert second_live.number == 2
+    assert reservation.number == 46
+    # Appointment/confirmation allocation remains on the configured
+    # floor and above every occupied number.
+    assert (
+        queue_service.get_next_queue_number(
+            db_session, daily_queue=queue, queue_tag=tag
+        )
+        == 47
+    )
+    assert resource.start_number_online == 41
+
+
+def test_live_numbering_never_reuses_an_issued_number_around_reservation(
+    db_session: Session,
+) -> None:
+    """Previously issued online tickets remain occupied; a future
+    confirmation reservation is skipped rather than overwritten."""
+    tag = "live_counter_issued"
+    resource = _make_resource(
+        db_session, code=tag, queue_tag=tag, start_number_online=1
+    )
+    queue = queue_service.get_or_create_daily_queue(
+        db_session, day=_DAY, specialist_id=None, queue_tag=tag
+    )
+    issued = OnlineQueueEntry(
+        queue_id=queue.id,
+        number=5,
+        status="waiting",
+        source="online",
+    )
+    reservation = OnlineQueueEntry(
+        queue_id=queue.id,
+        number=6,
+        status="waiting",
+        source="confirmation",
+    )
+    db_session.add_all((issued, reservation))
+    db_session.commit()
+
+    next_live = queue_service.get_next_queue_number(
+        db_session, daily_queue=queue, queue_tag=tag, live_numbering=True
+    )
+
+    assert next_live == 7
+    assert issued.number == 5
+    assert reservation.number == 6
+    assert resource.start_number_online == 1
+
+
 # ===================== G. output contract =====================
 
 
@@ -1019,10 +1106,11 @@ def test_qr_call_next_advances_resource_owned_queue(db_session: Session) -> None
     )
     assert queue.specialist_id is None  # the invisible shape
     entry = _make_waiting_entry(db_session, queue)
+    caller = _make_user(db_session, username="lab_call_admin", role="Admin")
 
     service = QRQueueService(db_session)
     result = service.call_next_patient(
-        synthetic.id, called_by_user_id=None, target_date=_DAY
+        synthetic.id, called_by_user_id=caller.id, target_date=_DAY
     )
     assert result["success"] is True
     db_session.refresh(entry)
@@ -1048,8 +1136,46 @@ def test_qr_call_next_doctor_tag_queue_unchanged(db_session: Session) -> None:
         service.call_next_patient(doctor.id, called_by_user_id=None, target_date=_DAY)
 
 
+@pytest.mark.parametrize("role", ["Admin", "Registrar"])
+def test_qr_call_next_rejects_staff_on_physician_queue_without_mutation(
+    db_session: Session, role: str
+) -> None:
+    import asyncio
+
+    from fastapi import HTTPException
+
+    from app.api.v1.endpoints.qr_queue._queue_ops import call_next_patient
+
+    owner = _make_user(db_session, username=f"qr_owner_{role.lower()}", role="Doctor")
+    doctor = _make_doctor(db_session, user_id=owner.id, specialty="cardiology")
+    queue = _make_queue(
+        db_session,
+        specialist_id=doctor.id,
+        queue_tag="cardiology",
+    )
+    entry = _make_waiting_entry(db_session, queue)
+    caller = _make_user(db_session, username=f"qr_staff_{role.lower()}", role=role)
+
+    with pytest.raises(HTTPException) as exc_info:
+        asyncio.run(
+            call_next_patient(
+                doctor.id,
+                target_date=_DAY.isoformat(),
+                db=db_session,
+                current_user=caller,
+            )
+        )
+
+    assert exc_info.value.status_code == 403
+    db_session.refresh(entry)
+    assert entry.status == "waiting"
+    assert entry.called_at is None
+    assert entry.called_by_user_id is None
+
+
+@pytest.mark.parametrize("role", ["Admin", "Registrar"])
 def test_staff_call_next_patient_with_tag_resolves_resource_queue(
-    db_session: Session,
+    db_session: Session, role: str
 ) -> None:
     """staff_call_next_patient(specialist_id=synthetic, queue_tag='lab'):
     the tag is registry-backed → the (day, tag) surface is filtered
@@ -1067,13 +1193,18 @@ def test_staff_call_next_patient_with_tag_resolves_resource_queue(
     entry = _make_waiting_entry(db_session, queue)
     entry.queue_time = dt(2026, 9, 7, 8, 0, tzinfo=UTC)
     db_session.commit()
+    caller = _make_user(
+        db_session,
+        username=f"ecg_staff_{role.lower()}",
+        role=role,
+    )
 
     result = queue_service.staff_call_next_patient(
         db_session,
         specialist_id=synthetic.id,
         queue_tag="ecg",
         target_date=_DAY,
-        actor_user_id=None,
+        actor_user_id=caller.id,
         commit=False,
     )
     assert result["success"] is True
@@ -1098,12 +1229,13 @@ def test_staff_call_next_patient_specialist_only_registry_tag(
     entry = _make_waiting_entry(db_session, queue)
     entry.queue_time = dt(2026, 9, 7, 8, 0, tzinfo=UTC)
     db_session.commit()
+    caller = _make_user(db_session, username="lab_staff_registrar", role="Registrar")
 
     result = queue_service.staff_call_next_patient(
         db_session,
         specialist_id=synthetic.id,
         target_date=_DAY,
-        actor_user_id=None,
+        actor_user_id=caller.id,
         commit=False,
     )
     assert result["success"] is True
@@ -1282,6 +1414,7 @@ def test_deactivated_registry_keeps_resource_queue_routable(
     # mid-day deactivation
     resource.active = False
     db_session.commit()
+    caller = _make_user(db_session, username="lab_res8_registrar", role="Registrar")
 
     # 1. the writers do NOT fork a parallel legacy queue — the same
     #    queue is returned whatever caller identity is used
@@ -1452,13 +1585,16 @@ def test_staff_call_explicit_tag_survives_deactivation(
 
     resource.active = False
     db_session.commit()
+    caller = _make_user(
+        db_session, username="lab_res8_explicit_registrar", role="Registrar"
+    )
 
     result = queue_service.staff_call_next_patient(
         db_session,
         specialist_id=synthetic.id,
         queue_tag="lab",
         target_date=_DAY,
-        actor_user_id=None,
+        actor_user_id=caller.id,
         commit=False,
     )
     assert result["success"] is True
@@ -3222,7 +3358,8 @@ def test_call_next_prefers_surface_over_untagged_shadow(db_session: Session) -> 
         shadow_entry = _make_waiting_entry(db_session, shadow, number=99)
 
         service = QRQueueService(db_session)
-        result = service.call_next_patient(synthetic.id, None, target_date=_DAY)
+        caller = _make_user(db_session, username="lab_res_x1_admin", role="Admin")
+        result = service.call_next_patient(synthetic.id, caller.id, target_date=_DAY)
         assert result["success"] is True
         db_session.refresh(surface_entry)
         db_session.refresh(shadow_entry)
@@ -3708,6 +3845,62 @@ def test_full_update_independent_entry_uses_resource_floor(
     assert created_doctor.number == 1  # empty doctor queue: MAX+1
 
 
+@pytest.mark.parametrize("tag", ["lab", "ecg", "procedures"])
+def test_first_fill_qr_additional_service_uses_live_resource_sequence(
+    db_session: Session, tag: str
+) -> None:
+    from types import SimpleNamespace
+
+    from app.api.v1.endpoints.qr_queue._online_entries import (
+        _full_update_create_independent_entries,
+    )
+
+    doc_user = _make_user(db_session, username="dr_qr_live_extra", role="Doctor")
+    doctor = _make_doctor(db_session, user_id=doc_user.id, specialty="cardiology")
+    source_queue = _make_queue(
+        db_session, specialist_id=doctor.id, queue_tag="cardiology"
+    )
+    source = _make_waiting_entry(db_session, source_queue, number=5)
+    source.source = "online"
+    source.queue_time = datetime(2026, 9, 7, 8, 0)
+    qr_time = source.queue_time
+
+    resource = _make_resource(
+        db_session, code=tag, queue_tag=tag, start_number_online=6
+    )
+    target_queue = _make_queue(
+        db_session, specialist_id=None, queue_tag=tag, queue_resource_id=resource.id
+    )
+    target_queue.start_number = 6
+    reserved = _make_waiting_entry(db_session, target_queue, number=6)
+    reserved.source = "confirmation"
+    service = _make_service(db_session, queue_tag=tag, name=f"SYNTHETIC {tag}")
+    request = SimpleNamespace(
+        services=[{"service_id": service.id, "quantity": 1}],
+        discount_mode=None,
+        all_free=False,
+    )
+
+    returned_time, new_ids = _full_update_create_independent_entries(
+        db_session, source, request, set(), {}, False, True, []
+    )
+
+    assert new_ids == [service.id]
+    assert returned_time == source.queue_time == qr_time
+    assert source.number == 5
+    created = (
+        db_session.query(OnlineQueueEntry)
+        .filter(
+            OnlineQueueEntry.queue_id == target_queue.id,
+            OnlineQueueEntry.id != reserved.id,
+        )
+        .one()
+    )
+    assert created.number == 1
+    assert created.queue_time.replace(tzinfo=None) > qr_time
+    assert reserved.number == 6
+
+
 def test_cabinet_sync_rejects_existing_day_snapshots(db_session: Session) -> None:
     """Legacy sync cannot replace saved day snapshots from current defaults."""
     try:
@@ -4054,6 +4247,18 @@ def test_legacy_join_broadcasts_routing_room(db_session: Session, monkeypatch) -
             queue_tag="lab",
         )
 
+        reserved_queue = queue_service.get_or_create_daily_queue(
+            db_session, day=future_day, specialist_id=None, queue_tag="lab"
+        )
+        reservation = OnlineQueueEntry(
+            queue_id=reserved_queue.id,
+            number=6,
+            status="waiting",
+            source="confirmation",
+        )
+        db_session.add(reservation)
+        db_session.commit()
+
         response = join_queue(
             request=QueueJoinRequest(
                 token=token_value,
@@ -4063,7 +4268,9 @@ def test_legacy_join_broadcasts_routing_room(db_session: Session, monkeypatch) -
             db=db_session,
         )
         assert response.success is True
-        assert response.number is not None
+        assert response.number == 1
+        db_session.refresh(reservation)
+        assert reservation.number == 6
 
         routed = [
             c
@@ -5105,7 +5312,13 @@ def test_rest_status_and_call_next_default_to_clinic_day(
         assert status["queue_length"] >= 1
 
         # omitted date: the call-next advances the clinic-day surface
-        result = service.call_next_patient(synthetic.id, caller.id, None, None)
+        result = service.call_next_patient(
+            synthetic.id,
+            caller.id,
+            None,
+            None,
+            resource_allowed_roles=("Registrar",),
+        )
         assert result["success"] is True, result
         db_session.refresh(entry)
         assert entry.status == "called"
@@ -6873,7 +7086,7 @@ def test_transferred_doctor_visit_follows_the_new_queue_day(
         assert moved.visit_id == visit.id  # the link the transfer retained
 
         admin = _make_user(db_session, username="adm_yy1", role="Admin")
-        assert call_patient(entry_id=moved.id, db=db_session, current_user=admin)[
+        assert call_patient(entry_id=moved.id, db=db_session, current_user=doc_user)[
             "success"
         ]
         assert start_patient_visit(
@@ -7077,7 +7290,7 @@ def test_transferred_shared_doctor_visit_relinks_onto_queue_day(
         )
 
         admin = _make_user(db_session, username="adm_zz1", role="Admin")
-        assert call_patient(entry_id=moved.id, db=db_session, current_user=admin)[
+        assert call_patient(entry_id=moved.id, db=db_session, current_user=doc_user)[
             "success"
         ]
         assert start_patient_visit(
@@ -7219,7 +7432,7 @@ def test_re_dated_visit_moves_its_paired_appointment(db_session: Session) -> Non
             .one()
         )
         admin = _make_user(db_session, username="adm_ab1", role="Admin")
-        assert call_patient(entry_id=moved.id, db=db_session, current_user=admin)[
+        assert call_patient(entry_id=moved.id, db=db_session, current_user=doc_user)[
             "success"
         ]
         assert start_patient_visit(
@@ -7319,9 +7532,9 @@ def test_doctor_fall_through_scopes_to_the_queue_department(
         # 3808 review round 8: the untagged source queue transfers into the
         # doctor's UNTAGGED next-day queue — the specialty tag is no longer
         # re-derived for the destination surface
-        moved_queue = db_session.query(DailyQueue).filter(
-            DailyQueue.id == moved.queue_id
-        ).one()
+        moved_queue = (
+            db_session.query(DailyQueue).filter(DailyQueue.id == moved.queue_id).one()
+        )
         assert moved_queue.specialist_id == therapist.id
         assert moved_queue.queue_tag is None
         assert moved_queue.day == new_day
@@ -7339,7 +7552,7 @@ def test_doctor_fall_through_scopes_to_the_queue_department(
         db_session.commit()
 
         admin = _make_user(db_session, username="adm_ab2", role="Admin")
-        assert call_patient(entry_id=moved.id, db=db_session, current_user=admin)[
+        assert call_patient(entry_id=moved.id, db=db_session, current_user=doc_user)[
             "success"
         ]
         assert start_patient_visit(
@@ -7797,7 +8010,7 @@ def test_ambiguous_pairing_blocks_start_before_anything_moves(
             .one()
         )
         admin = _make_user(db_session, username="adm_ac1", role="Admin")
-        assert call_patient(entry_id=moved.id, db=db_session, current_user=admin)[
+        assert call_patient(entry_id=moved.id, db=db_session, current_user=doc_user)[
             "success"
         ]
 
