@@ -141,6 +141,23 @@ def pipeline_db(test_db, monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.fixture
+def disposed_job_engines(monkeypatch):
+    """Track disposal only for engines created by the job under test."""
+    import sqlalchemy as sa
+
+    create_engine = sa.create_engine
+    disposed = []
+
+    def track_engine(*args, **kwargs):
+        engine = create_engine(*args, **kwargs)
+        sa.event.listen(engine, "engine_disposed", disposed.append)
+        return engine
+
+    monkeypatch.setattr(sa, "create_engine", track_engine)
+    return disposed
+
+
+@pytest.fixture
 def make_visit(pipeline_db):
     """Create a committed Patient+Doctor(User)+Visit row set on the test DB.
 
@@ -241,7 +258,9 @@ def reminder_spy(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
 
     calls: list[dict] = []
 
-    async def _spy(self, db, visit_id, hours_before=24, channel=None, expected_context=None):
+    async def _spy(
+        self, db, visit_id, hours_before=24, channel=None, expected_context=None
+    ):
         calls.append(
             {
                 "db": db,
@@ -408,7 +427,7 @@ async def test_enqueue_missing_arq_raises_instead_of_fake_success(
 
 @pytest.mark.asyncio
 async def test_worker_calls_service_by_real_contract_and_stamps_reminder_sent_at(
-    pipeline_db, make_visit, reminder_spy
+    pipeline_db, make_visit, reminder_spy, disposed_job_engines
 ):
     """Criterion 2: the worker must call send_confirmation_reminder by its
     real signature (db, visit_id, hours_before=24) — the old code passed
@@ -431,6 +450,7 @@ async def test_worker_calls_service_by_real_contract_and_stamps_reminder_sent_at
     assert call["visit_id"] == visit_id
     assert call["hours_before"] == 24
     assert isinstance(call["db"], Session)  # a real DB session, not the visit
+    assert disposed_job_engines == [call["db"].get_bind()]
 
     fresh = sessionmaker(bind=pipeline_db)()
     try:
@@ -451,7 +471,9 @@ async def test_worker_send_failure_does_not_stamp_and_raises(
     from app.services.notifications_pkg._reminders import RemindersMixin
     from app.tasks.worker import send_visit_reminder
 
-    async def _failing(self, db, visit_id, hours_before=24, channel=None, expected_context=None):
+    async def _failing(
+        self, db, visit_id, hours_before=24, channel=None, expected_context=None
+    ):
         return {"success": False, "error": "telegram unavailable"}
 
     monkeypatch.setattr(RemindersMixin, "send_confirmation_reminder", _failing)
@@ -787,26 +809,42 @@ def test_reschedule_route_clears_reminder_stamp(pipeline_db, make_visit):
         s.close()
 
 
-def test_reschedule_tomorrow_route_clears_reminder_stamp(pipeline_db, make_visit):
-    """Same contract for POST /visits/{visit_id}/reschedule/tomorrow."""
-    from datetime import timedelta
-
-    from app.api.v1.endpoints.visits import (
-        reschedule_visit_tomorrow as reschedule_tomorrow_route,
-    )
+@pytest.mark.parametrize("days_until_visit", [2, 1], ids=["move", "already-tomorrow"])
+def test_reschedule_tomorrow_route_clears_reminder_stamp(
+    pipeline_db, make_visit, monkeypatch, days_until_visit
+):
+    """A real move clears the stamp. Repeating the existing date preserves it."""
+    from app.api.v1.endpoints import visits as visits_routes
     from app.models.visit import Visit
 
+    # The visit date was fixed at collection. Model both sides of midnight
+    # explicitly so the expected transition cannot change during the run.
+    class RouteDate(date):
+        @classmethod
+        def today(cls):
+            return FIXTURE_DATE - timedelta(days=days_until_visit)
+
+    monkeypatch.setattr(visits_routes, "date", RouteDate)
     visit_id, s, _new_date, stale_lease = _stamp_and_reschedule_setup(
         pipeline_db, make_visit
     )
     try:
-        reschedule_tomorrow_route(visit_id=visit_id, db=s)
+        before = s.get(Visit, visit_id)
+        assert before.visit_date == FIXTURE_DATE
+        stamp = before.reminder_sent_at
+        generation = before.reminder_generation
+        assert stamp is not None
 
+        visits_routes.reschedule_visit_tomorrow(visit_id=visit_id, db=s)
+        s.expire_all()
         row = s.query(Visit).filter(Visit.id == visit_id).first()
-        assert row.visit_date == date.today() + timedelta(days=1)
-        assert (
-            row.reminder_sent_at is None
-        ), "tomorrow-reschedule must invalidate the stale reminder stamp"
+        assert row.visit_date == RouteDate.today() + timedelta(days=1)
+        if days_until_visit == 2:
+            assert row.reminder_sent_at is None
+            assert row.reminder_generation == generation + 1
+        else:
+            assert row.reminder_sent_at == stamp
+            assert row.reminder_generation == generation
         assert row.reminder_claimed_at == stale_lease.replace(
             tzinfo=None
         ), "tomorrow-reschedule preserves the lease value (round 8; live refuses)"
@@ -885,7 +923,9 @@ def test_worker_failure_releases_only_own_claim(
     visit_id = make_visit()
     newer_lease = datetime.now(UTC) + timedelta(minutes=1)
 
-    async def _failing_spy(self, db, vid, hours_before=24, channel=None, expected_context=None):
+    async def _failing_spy(
+        self, db, vid, hours_before=24, channel=None, expected_context=None
+    ):
         # A concurrent delivery re-claims while OUR dispatch is in flight
         # (reschedule cleared our lease, the newer job took its own).
         db.query(Visit).filter(Visit.id == vid).update(
@@ -1782,7 +1822,9 @@ async def test_delivery_failure_gives_up_after_backoffs(
     from app.services.notifications_pkg._reminders import RemindersMixin
     from app.tasks.worker import send_visit_reminder
 
-    async def _failing(self, db, visit_id, hours_before=24, channel=None, expected_context=None):
+    async def _failing(
+        self, db, visit_id, hours_before=24, channel=None, expected_context=None
+    ):
         return {"success": False, "error": "telegram unavailable"}
 
     monkeypatch.setattr(RemindersMixin, "send_confirmation_reminder", _failing)
@@ -1923,7 +1965,6 @@ def test_transient_database_failure_defers(pipeline_db, make_visit, monkeypatch)
 # ---------------------------------------------------------------------------
 
 
-
 def _clinic_wall_clock(when) -> tuple:
     """(visit_date, visit_time) for an aware UTC datetime — the sweep
     interprets visit_date/visit_time as CLINIC wall-clock (settings.TIMEZONE),
@@ -1958,7 +1999,9 @@ def test_sweep_is_registered_as_production_producer():
     assert sweep in WorkerSettings.functions, "the sweep is a registered job function"
 
 
-def test_sweep_enqueues_only_window_visits(pipeline_db, make_visit, monkeypatch):
+def test_sweep_enqueues_only_window_visits(
+    pipeline_db, make_visit, monkeypatch, disposed_job_engines
+):
     """The sweep selects ONLY reminder-eligible visits whose reminder moment
     (appointment − 24h) has arrived: already-reminded, canceled, past,
     far-future and live-lease visits are skipped; exactly one enqueue with
@@ -2053,16 +2096,36 @@ def test_sweep_enqueues_only_window_visits(pipeline_db, make_visit, monkeypatch)
 
         monkeypatch.setattr(scheduler_mod, "enqueue_reminder", _capture_enqueue)
 
-        asyncio.run(run_visit_reminder_sweep({}))
+        from sqlalchemy import event
 
+        reads = []
+
+        def capture_schedule(state):
+            if state.is_select:
+                reads.append(set(state.statement.selected_columns.keys()))
+
+        event.listen(Session, "do_orm_execute", capture_schedule)
+        try:
+            asyncio.run(run_visit_reminder_sweep({}))
+        finally:
+            event.remove(Session, "do_orm_execute", capture_schedule)
+
+        assert reads == [
+            {
+                "id",
+                "visit_date",
+                "visit_time",
+                "reminder_claimed_at",
+                "reminder_generation",
+            }
+        ]
+        assert len(disposed_job_engines) == 1
         got_ids = {c["visit_id"] for c in enqueued}
         assert got_ids == {eligible_id, overdue_id}, (
             "the window visit AND the overdue visit are enqueued, "
             f"nothing else: {sorted(got_ids)}"
         )
-        expected_version = (
-            f"{window_date.isoformat()}T{window_time}#0"
-        )
+        expected_version = f"{window_date.isoformat()}T{window_time}#0"
         by_id = {c["visit_id"]: c for c in enqueued}
         assert by_id[eligible_id]["schedule_version"] == expected_version
     finally:
@@ -2368,10 +2431,9 @@ def test_visit_reminder_moment_resolves_clinic_timezone():
     visit = SimpleNamespace(visit_date=date(2026, 3, 10), visit_time="10:00")
     moment = _visit_reminder_moment(visit)
     tz = ZoneInfo(settings.TIMEZONE)
-    expected = (
-        datetime(2026, 3, 10, 10, 0, tzinfo=tz).astimezone(timezone.utc)
-        - timedelta(hours=24)
-    )
+    expected = datetime(2026, 3, 10, 10, 0, tzinfo=tz).astimezone(
+        timezone.utc
+    ) - timedelta(hours=24)
     assert moment == expected
     if str(settings.TIMEZONE) == "Asia/Tashkent":
         # +05:00 fixed offset — the moment is exactly five hours EARLIER
@@ -2471,17 +2533,13 @@ def test_sweep_does_not_starve_due_visits_behind_coarse_page(
         # row-count-asserted by unrelated tests.
         s2 = sessionmaker(bind=pipeline_db)()
         try:
-            bulk_user = (
-                s2.query(User).filter(User.username == username).first()
-            )
+            bulk_user = s2.query(User).filter(User.username == username).first()
             if bulk_user is not None:
                 bulk_doctor = (
                     s2.query(Doctor).filter(Doctor.user_id == bulk_user.id).first()
                 )
                 if bulk_doctor is not None:
-                    s2.query(Visit).filter(
-                        Visit.doctor_id == bulk_doctor.id
-                    ).delete()
+                    s2.query(Visit).filter(Visit.doctor_id == bulk_doctor.id).delete()
                     s2.query(Doctor).filter(Doctor.id == bulk_doctor.id).delete()
                 s2.query(Patient).filter(
                     Patient.address == "SYNTHETIC-REMINDER-BULK"
@@ -2493,9 +2551,7 @@ def test_sweep_does_not_starve_due_visits_behind_coarse_page(
         s.close()
 
 
-def test_set_status_loses_claim_race(
-    pipeline_db, make_visit, monkeypatch
-):
+def test_set_status_loses_claim_race(pipeline_db, make_visit, monkeypatch):
     """Round 15, P1: the wait alone is not atomic — a reminder worker can
     claim the visit AFTER the wait returns but BEFORE the route commits
     the status change. The status mutation itself is bound to the
@@ -2534,16 +2590,14 @@ def test_set_status_loses_claim_race(
         assert "Reminder delivery is in progress" in exc_info.value.detail
 
         row = s.query(Visit).filter(Visit.id == visit_id).first()
-        assert row.status == "pending_confirmation", (
-            "the cancel must NOT commit under the claim that landed"
-        )
+        assert (
+            row.status == "pending_confirmation"
+        ), "the cancel must NOT commit under the claim that landed"
     finally:
         s.close()
 
 
-def test_transition_status_waits_before_row_lock(
-    pipeline_db, make_visit, monkeypatch
-):
+def test_transition_status_waits_before_row_lock(pipeline_db, make_visit, monkeypatch):
     """Round 15, P2: the lease wait must happen BEFORE the FOR UPDATE row
     lock — waiting under the lock deadlocks the worker's finalize UPDATE
     (it needs the lock we hold to clear the very field we poll). The wait
@@ -2572,9 +2626,7 @@ def test_transition_status_waits_before_row_lock(
         order.append("lock")
         return orig_load(self, vid)
 
-    monkeypatch.setattr(
-        VisitLifecycleService, "_load_visit_for_update", _spy_load
-    )
+    monkeypatch.setattr(VisitLifecycleService, "_load_visit_for_update", _spy_load)
 
     s = sessionmaker(bind=pipeline_db)()
     try:
@@ -2637,9 +2689,7 @@ def test_transition_status_revalidates_lease_after_lock(
 # ---------------------------------------------------------------------------
 
 
-def test_worker_rejects_started_appointment(
-    pipeline_db, make_visit, reminder_spy
-):
+def test_worker_rejects_started_appointment(pipeline_db, make_visit, reminder_spy):
     """Round 16, P2: a job that sat in Redis through a long worker outage
     must not dispatch for an appointment that has already started — the
     claim matches the stored schedule but the worker rechecks the
@@ -2728,17 +2778,15 @@ def test_worker_refreshes_expired_confirmation_token(
         expires = fresh.confirmation_expires_at
         if expires.tzinfo is None:
             expires = expires.replace(tzinfo=UTC)
-        assert expires > datetime.now(UTC) + timedelta(hours=47), (
-            "the fresh token carries the full 48h lifetime"
-        )
+        assert expires > datetime.now(UTC) + timedelta(
+            hours=47
+        ), "the fresh token carries the full 48h lifetime"
         assert fresh.reminder_sent_at is not None, "delivery recorded"
     finally:
         s.close()
 
 
-def test_worker_keeps_valid_confirmation_token(
-    pipeline_db, make_visit, reminder_spy
-):
+def test_worker_keeps_valid_confirmation_token(pipeline_db, make_visit, reminder_spy):
     """The inverse: a still-valid token is left untouched (re-issuing
     would invalidate links already in the patient's hands)."""
     from datetime import UTC, datetime, timedelta
@@ -2775,9 +2823,7 @@ def test_worker_keeps_valid_confirmation_token(
 
         s.expire_all()  # the worker committed via its own session
         fresh = s.query(Visit).filter(Visit.id == visit_id).first()
-        assert fresh.confirmation_token == old_token, (
-            "a valid token is never re-issued"
-        )
+        assert fresh.confirmation_token == old_token, "a valid token is never re-issued"
     finally:
         s.close()
 
@@ -2827,9 +2873,7 @@ def test_confirmation_claim_refuses_under_live_lease(
         s.close()
 
 
-def test_telegram_move_rejects_stale_generation(
-    pipeline_db, make_visit, monkeypatch
-):
+def test_telegram_move_rejects_stale_generation(pipeline_db, make_visit, monkeypatch):
     """Round 16, P2: two overlapping Telegram moves that both read the
     same generation cannot both pass — the stale writer's UPDATE is bound
     to the generation it read, matches zero rows, and is refused with a
@@ -2898,9 +2942,9 @@ def test_telegram_move_rejects_stale_generation(
         s.expire_all()  # B mutated with synchronize_session=False
         row = s.query(Visit).filter(Visit.id == visit_id).first()
         assert row.visit_date == b_date, "B's fresh schedule survives"
-        assert row.reminder_generation == 1, (
-            "the stale writer must not bump the generation"
-        )
+        assert (
+            row.reminder_generation == 1
+        ), "the stale writer must not bump the generation"
         s.query(AuditLog).filter(
             AuditLog.entity_id == visit_id, AuditLog.entity_type == "visit"
         ).delete()
@@ -2946,9 +2990,9 @@ def test_worker_pins_phone_channel_for_phone_contract(
         )
 
         assert len(reminder_spy) == 1, "the phone-contract visit is dispatched"
-        assert reminder_spy[0]["channel"] == "phone", (
-            "the dispatch channel is pinned to the visit's contract"
-        )
+        assert (
+            reminder_spy[0]["channel"] == "phone"
+        ), "the dispatch channel is pinned to the visit's contract"
         s.expire_all()
         fresh = s.query(Visit).filter(Visit.id == visit_id).first()
         assert fresh.reminder_sent_at is not None, "delivery recorded"
@@ -2956,9 +3000,7 @@ def test_worker_pins_phone_channel_for_phone_contract(
         s.close()
 
 
-def test_worker_skips_unlinked_telegram_contract(
-    pipeline_db, make_visit, reminder_spy
-):
+def test_worker_skips_unlinked_telegram_contract(pipeline_db, make_visit, reminder_spy):
     """Round 18, P1: a 'telegram'-contract visit whose patient has NO live
     TelegramUser link has no working reminder path (no chat to deliver to;
     a PWA link would be rejected by confirm_by_pwa for this contract) —
@@ -3044,9 +3086,7 @@ def test_worker_dispatches_linked_telegram_contract(
         s.close()
 
 
-def test_worker_normalizes_null_channel_to_auto(
-    pipeline_db, make_visit, reminder_spy
-):
+def test_worker_normalizes_null_channel_to_auto(pipeline_db, make_visit, reminder_spy):
     """Round 18, P1: a NULL confirmation_channel (GraphQL-created visits)
     is normalized to 'auto' IN THE PERSISTED CONTRACT before dispatch —
     confirm_by_pwa() accepts only literal 'pwa'/'auto', so the old null
@@ -3078,9 +3118,9 @@ def test_worker_normalizes_null_channel_to_auto(
         assert len(reminder_spy) == 1, "the null-channel visit is dispatched"
         s.expire_all()  # the worker committed via its own session
         fresh = s.query(Visit).filter(Visit.id == null_id).first()
-        assert fresh.confirmation_channel == "auto", (
-            "null must be normalized to 'auto' in the persisted contract"
-        )
+        assert (
+            fresh.confirmation_channel == "auto"
+        ), "null must be normalized to 'auto' in the persisted contract"
         assert fresh.reminder_sent_at is not None
     finally:
         s.close()
@@ -3103,20 +3143,27 @@ async def test_context_trigger_keeps_worker_reissue_for_blank_channel(
     from app.tasks.scheduler import build_reminder_schedule_version
     from app.tasks.worker import send_visit_reminder
 
-    path = Path(__file__).resolve().parents[2] / "alembic/versions/0102_visit_confirmation_context.py"
+    path = (
+        Path(__file__).resolve().parents[2]
+        / "alembic/versions/0102_visit_confirmation_context.py"
+    )
     spec = importlib.util.spec_from_file_location("context_worker_migration", path)
     migration = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(migration)
     with pipeline_db.begin() as conn:
         # Base.metadata.create_all already includes the new column; apply the
         # actual revision against its pre-migration schema for this test.
-        conn.exec_driver_sql("ALTER TABLE visits DROP COLUMN confirmation_context_epoch")
+        conn.exec_driver_sql(
+            "ALTER TABLE visits DROP COLUMN confirmation_context_epoch"
+        )
         migration.op = Operations(MigrationContext.configure(conn))
         migration.upgrade()
 
     captured = []
 
-    async def inspect_dispatch(self, db, visit_id, hours_before=24, channel=None, expected_context=None):
+    async def inspect_dispatch(
+        self, db, visit_id, hours_before=24, channel=None, expected_context=None
+    ):
         visit = db.query(Visit).filter(Visit.id == visit_id).populate_existing().one()
         assert visit.confirmation_token and visit.confirmation_expires_at
         assert visit.confirmation_channel == "auto"
@@ -3135,7 +3182,9 @@ async def test_context_trigger_keeps_worker_reissue_for_blank_channel(
         visit = session.query(Visit).filter(Visit.id == visit_id).one()
         assert visit.confirmation_token is None
         version = build_reminder_schedule_version(visit)
-        await send_visit_reminder({}, visit_id=visit_id, channel="telegram", schedule_version=version)
+        await send_visit_reminder(
+            {}, visit_id=visit_id, channel="telegram", schedule_version=version
+        )
         session.expire_all()
         visit = session.query(Visit).filter(Visit.id == visit_id).one()
         assert len(captured) == 1 and visit.confirmation_token == captured[0]
@@ -3149,7 +3198,9 @@ async def test_context_trigger_keeps_worker_reissue_for_blank_channel(
         visit = session.query(Visit).filter(Visit.id == visit_id).one()
         assert visit.confirmation_token is None and visit.reminder_sent_at is None
         await send_visit_reminder(
-            {}, visit_id=visit_id, channel="telegram",
+            {},
+            visit_id=visit_id,
+            channel="telegram",
             schedule_version=build_reminder_schedule_version(visit),
         )
         session.expire_all()
@@ -3162,4 +3213,6 @@ async def test_context_trigger_keeps_worker_reissue_for_blank_channel(
         with pipeline_db.begin() as conn:
             migration.op = Operations(MigrationContext.configure(conn))
             migration.downgrade()
-            conn.exec_driver_sql("ALTER TABLE visits ADD COLUMN confirmation_context_epoch BIGINT NOT NULL DEFAULT 0")
+            conn.exec_driver_sql(
+                "ALTER TABLE visits ADD COLUMN confirmation_context_epoch BIGINT NOT NULL DEFAULT 0"
+            )

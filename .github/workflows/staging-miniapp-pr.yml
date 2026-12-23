@@ -84,6 +84,7 @@ jobs:
       github.repository == 'drsapaev/final' &&
       !inputs.native-arq &&
       !inputs.native-live &&
+      !inputs.native-booking &&
       ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
        (github.event_name == 'pull_request' &&
         github.event.pull_request.head.repo.full_name == 'drsapaev/final' &&
@@ -743,7 +744,7 @@ jobs:
     if: >-
       github.repository == 'drsapaev/final' &&
       github.event_name == 'workflow_dispatch' &&
-      ((github.ref == 'refs/heads/main' && !inputs.native-menu && !inputs.native-booking) ||
+      ((github.ref == 'refs/heads/main' && !inputs.native-menu) ||
        (github.ref == 'refs/heads/codex/telegram-patient-menu' && inputs.native-menu) ||
        (github.ref == 'refs/heads/codex/telegram-miniapp-sessions-20261116' &&
         inputs.native-live && inputs.source-sha == github.sha) ||
@@ -761,7 +762,7 @@ jobs:
         ((!inputs.native-lab-release &&
           inputs.source-sha == '6032573b5324ea9229d9ebf6c145b04570976dd3') ||
          (inputs.native-lab-release &&
-          inputs.source-sha == 'd0e4001bf49b79046b7a5c5d7c0ce2ab7a801d02')))) &&
+          inputs.source-sha == '354175777cccda4563ee3e46965e720911e2290f')))) &&
       (!inputs.native-live-merged ||
        (inputs.native-live && !inputs.native-arq &&
         github.workflow_ref == 'drsapaev/final/.github/workflows/staging-miniapp-native-live.yml@refs/heads/main')) &&
@@ -782,8 +783,14 @@ jobs:
       (!inputs.native-booking ||
        (!inputs.native-protected && !inputs.native-live && !inputs.native-arq &&
         !inputs.native-lab-arq && !inputs.native-menu && !inputs.native-live-merged &&
+        !inputs.native-queue-clear && !inputs.clear-staging-menu-queue && !inputs.confirm-queue-clear &&
         inputs.source-sha != '' && inputs.source-sha == github.sha &&
-        github.workflow_ref == 'drsapaev/final/.github/workflows/staging-miniapp-native-live.yml@refs/heads/codex/telegram-miniapp-booking-request-20261213')) &&
+        ((github.ref == 'refs/heads/codex/telegram-miniapp-booking-request-20261213' &&
+          github.workflow_ref == 'drsapaev/final/.github/workflows/staging-miniapp-native-live.yml@refs/heads/codex/telegram-miniapp-booking-request-20261213') ||
+         (github.ref == 'refs/heads/main' &&
+          github.workflow_ref == 'drsapaev/final/.github/workflows/staging-miniapp-native-live.yml@refs/heads/main' &&
+          github.workflow_sha == github.sha && github.run_attempt == '1' &&
+          github.actor == github.repository_owner && github.triggering_actor == github.repository_owner)))) &&
       (!inputs.native-queue-clear ||
        (inputs.confirm-queue-clear && inputs.native-arq && inputs.native-lab-arq &&
         !inputs.native-live && !inputs.native-menu &&
@@ -806,11 +813,12 @@ jobs:
       CLEAR_STAGING_MENU_QUEUE: ${{ inputs.native-menu && inputs.clear-staging-menu-queue }}
       RUN_MENU_ACCEPTANCE: ${{ inputs.native-menu }}
       RUN_BOOKING_ACCEPTANCE: ${{ inputs.native-booking }}
+      RUN_MAIN_BOOKING: ${{ inputs.native-booking && github.ref == 'refs/heads/main' }}
       WORKFLOW_SHA: ${{ github.workflow_sha }}
       WORKFLOW_REF: ${{ github.workflow_ref }}
     steps:
       - name: Verify exact ready and approved PR 4408 booking head
-        if: env.RUN_BOOKING_ACCEPTANCE == 'true'
+        if: inputs.native-booking && github.ref != 'refs/heads/main'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1094,6 +1102,18 @@ jobs:
               printf 'PR #4118 source verification: PASS at exact approved head %s on current main %s.\n' \
                 "$sha" "$main_sha" >> "$GITHUB_STEP_SUMMARY"
             fi
+          elif [[ "$RUN_MAIN_BOOKING" == true ]]; then
+            # Only build the tip of main fetched by this runner, never an input ref.
+            git -C "$source" fetch -q --no-tags --depth=1 "$origin" \
+              refs/heads/main:refs/remotes/origin/main
+            main_sha="$(git -C "$source" rev-parse refs/remotes/origin/main)"
+            if [[ "$WORKFLOW_REF" != 'drsapaev/final/.github/workflows/staging-miniapp-native-live.yml@refs/heads/main' ||
+                  ! "$sha" =~ ^[a-f0-9]{40}$ || "$sha" != "$WORKFLOW_SHA" ||
+                  "$sha" != "$GITHUB_SHA" || "$sha" != "$main_sha" ]]; then
+              echo '::error::Booking requires the exact current main source and workflow.'
+              exit 1
+            fi
+            printf 'CURRENT_MAIN_SHA=%s\n' "$main_sha" >> "$GITHUB_ENV"
           elif [[ "$RUN_BOOKING_ACCEPTANCE" == true ]]; then
             for revision in "$sha" "$WORKFLOW_SHA"; do
               if [[ ! "$revision" =~ ^[a-f0-9]{40}$ ]]; then
@@ -1181,13 +1201,13 @@ jobs:
               "$sha" "$pinned_app" "$review_base" "$WORKFLOW_SHA" >> "$GITHUB_STEP_SUMMARY"
           elif [[ "$RUN_LAB_RELEASE" == true ]]; then
             # Only the reviewed staging update may follow the tested release on main.
-            test "$sha" = d0e4001bf49b79046b7a5c5d7c0ce2ab7a801d02
+            test "$sha" = 354175777cccda4563ee3e46965e720911e2290f
             test "$GITHUB_RUN_ATTEMPT" = 1
             git -C "$source" fetch -q --no-tags --depth=2 "$origin" \
               refs/heads/main:refs/remotes/origin/main
             test "$(git -C "$source" rev-parse refs/remotes/origin/main)" = "$WORKFLOW_SHA"
             test "$(git -C "$source" rev-list --parents -n1 "$WORKFLOW_SHA")" = "$WORKFLOW_SHA $sha"
-            test "$(git -C "$source" rev-parse "$sha^{tree}")" = 1d3a03bed5a37b8a852fe8aa4035f5587b832e5d
+            test "$(git -C "$source" rev-parse "$sha^{tree}")" = 07486aaa92bdf5e731677dd5da590471dda1b762
             test "$(git -C "$source" rev-parse "$sha:docs/audit-registry/registry.json")" = 093968f1364b9eb8004d6c5bf6bfa753e6f85045
             git -C "$source" diff --quiet --no-ext-diff --no-renames --ignore-submodules=none \
               "$sha" "$WORKFLOW_SHA" -- . \
@@ -1266,7 +1286,7 @@ jobs:
           fi
           if [[ ( "$RUN_LAB_ARQ_ACCEPTANCE" == true || "$RUN_REGISTRAR_ARQ" == true ) && "$RUN_QUEUE_CLEAR" == false ]]; then
             worker_path=ops/scripts/staging_lab_arq_worker.py
-            test "$(git -C "$source" rev-parse "$WORKFLOW_SHA:$worker_path")" = ffb24cc822c757bb3f2779c03e636f153df976f9
+            test "$(git -C "$source" rev-parse "$WORKFLOW_SHA:$worker_path")" = 56c7180509e4d4398ecd7cb69bd10ff4a88a941c
             git -C "$source" show "$WORKFLOW_SHA:$worker_path" > "$d/limited-worker.py"
             test -s "$d/limited-worker.py"
           fi
@@ -1880,10 +1900,21 @@ jobs:
           export DOCKER_CONFIG="$docker_config"
           "$d/compose" pull postgres redis
           "$d/compose" build backend frontend
+
+      - name: Recheck main after the booking build before loading staging credentials
+        if: env.RUN_MAIN_BOOKING == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          main_sha="$(git ls-remote --exit-code https://github.com/drsapaev/final.git refs/heads/main | cut -f1)"
+          test "$main_sha" = "$CURRENT_MAIN_SHA"
+          test "$main_sha" = "$REVIEWED_SHA"
+
       - name: Start protected synthetic stack with token only in sealed backend
         if: >-
           github.event_name == 'workflow_dispatch' &&
-          ((github.ref == 'refs/heads/main' && !inputs.native-menu && !inputs.native-booking) ||
+          ((github.ref == 'refs/heads/main' && !inputs.native-menu &&
+            (!inputs.native-booking || env.CURRENT_MAIN_SHA == github.sha)) ||
            (github.ref == 'refs/heads/codex/telegram-patient-menu' && inputs.native-menu) ||
            (github.ref == 'refs/heads/codex/telegram-miniapp-sessions-20261116' &&
             inputs.native-live && inputs.source-sha == github.sha) ||
@@ -2042,6 +2073,7 @@ jobs:
           "$d/compose" exec -T frontend find /usr/share/nginx/html/assets -type f > "$d/asset-list"
           python3 - "$d" "$RUN_ARQ_ACCEPTANCE" "$RUN_MENU_ACCEPTANCE" "$RUN_LAB_ARQ_ACCEPTANCE" "$RUN_QUEUE_CLEAR" "$RUN_BOOKING_ACCEPTANCE" <<'PY'
           from pathlib import Path
+          import os
           import re
           import sys
 
@@ -2067,6 +2099,11 @@ jobs:
               *[f'    "GET:{path}" static;' for path in assets],
               *[f'    "POST:{prefix}{path}" api;' for path in exact_api],
           ]
+          # Only the pinned Lab release may read sessions during the reminder probe.
+          if (sys.argv[2:] == ["true", "false", "false", "false", "false"]
+                  and os.environ.get("RUN_LAB_RELEASE") == "true"
+                  and os.environ.get("RUN_REGISTRAR_ARQ") == "true"):
+              routes.append(f'    ~^POST:{prefix}sessions/list$ api;')
           if sys.argv[2] == "true":
               routes.append('    "GET:/telegram/mini-app/patient?section=appointments" static;')
           else:
@@ -2379,7 +2416,7 @@ jobs:
                       == ("postgresql", "postgres", 5432, "miniapp_synthetic", "miniapp_synthetic"))
               require(not url.query)
               require(not os.environ.get("TELEGRAM_BOT_TOKEN"))
-              registrar = sys.argv[1] == "6032573b5324ea9229d9ebf6c145b04570976dd3" or sys.argv[1] == "d0e4001bf49b79046b7a5c5d7c0ce2ab7a801d02"
+              registrar = sys.argv[1] == "6032573b5324ea9229d9ebf6c145b04570976dd3" or sys.argv[1] == "354175777cccda4563ee3e46965e720911e2290f"
               runtime = "registrar_reminder_runtime" if registrar else "lab_seed_runtime"
               capability = "registrar_finance_capability" if registrar else "lab_finance_capability"
               with tempfile.TemporaryDirectory(prefix="reminder-role-setup-") as temp:
@@ -2899,7 +2936,11 @@ jobs:
           MENU_RECEIPT_DIGEST: ${{ steps.lab-menu-receipt.outputs.artifact-digest }}
           MENU_SNAPSHOT_SHA: ${{ steps.lab-menu-snapshot.outputs.sha }}
           TUNNEL_TOKEN: ${{ secrets.STAGING_MINIAPP_TUNNEL_TOKEN }}
-          BOOKING_BACKEND_TOKEN: ${{ inputs.native-booking && github.ref == 'refs/heads/codex/telegram-miniapp-booking-request-20261213' && inputs.source-sha == github.sha && secrets.STAGING_TELEGRAM_BOT_TOKEN || '' }}
+          BOOKING_BACKEND_TOKEN: >-
+            ${{ inputs.native-booking && inputs.source-sha == github.sha &&
+                (github.ref == 'refs/heads/codex/telegram-miniapp-booking-request-20261213' ||
+                 (env.RUN_MAIN_BOOKING == 'true' && env.CURRENT_MAIN_SHA == github.sha)) &&
+                secrets.STAGING_TELEGRAM_BOT_TOKEN || '' }}
           STAGING_TELEGRAM_CHAT_ID: ${{ (inputs.native-live || inputs.native-menu || inputs.native-lab-arq || inputs.native-registrar-arq || inputs.native-booking) && secrets.STAGING_TELEGRAM_CHAT_ID || '' }}
         run: |
           set -euo pipefail
@@ -3750,6 +3791,10 @@ jobs:
               fail(stage, type(exc).__name__)
           PY
             )
+            if [[ "$RUN_MAIN_BOOKING" == true ]]; then
+              main_sha="$(git ls-remote --exit-code https://github.com/drsapaev/final.git refs/heads/main | cut -f1)"
+              test "$main_sha" = "$REVIEWED_SHA"
+            fi
             set +e
             launch_mode=sessions
             launch_query=section=cabinet
@@ -4414,14 +4459,14 @@ jobs:
             test -s "$d/recheck-bot.py"
             test "$GITHUB_RUN_ATTEMPT" = 1
             if [[ "$RUN_LAB_RELEASE" == true ]]; then
-              test "$REVIEWED_SHA" = d0e4001bf49b79046b7a5c5d7c0ce2ab7a801d02
+              test "$REVIEWED_SHA" = 354175777cccda4563ee3e46965e720911e2290f
               git -C "$d/source" fetch -q --no-tags --depth=2 https://github.com/drsapaev/final.git \
                 refs/heads/main:refs/remotes/origin/main
               test "$(git -C "$d/source" rev-parse refs/remotes/origin/main)" = "$WORKFLOW_SHA"
               test "$(git -C "$d/source" rev-parse HEAD)" = "$REVIEWED_SHA"
               test "$(git -C "$d/source" rev-list --parents -n1 "$WORKFLOW_SHA")" = "$WORKFLOW_SHA $REVIEWED_SHA"
-              test "$(git -C "$d/source" rev-parse "HEAD^{tree}")" = 1d3a03bed5a37b8a852fe8aa4035f5587b832e5d
-              test "$(git hash-object --no-filters "$d/limited-worker.py")" = ffb24cc822c757bb3f2779c03e636f153df976f9
+              test "$(git -C "$d/source" rev-parse "HEAD^{tree}")" = 07486aaa92bdf5e731677dd5da590471dda1b762
+              test "$(git hash-object --no-filters "$d/limited-worker.py")" = 56c7180509e4d4398ecd7cb69bd10ff4a88a941c
               test "$(git hash-object --no-filters "$d/arq-check.py")" = 706ecb114ed1994c33ec552dd1514d9d6b787eaa
             else
               git -C "$d/source" fetch -q --no-tags --depth=1 https://github.com/drsapaev/final.git \
@@ -4659,8 +4704,18 @@ jobs:
           printf 'Isolated Mini App teardown: %s.\n' "$result" >> "$GITHUB_STEP_SUMMARY"
           test "$result" = PASS
 
+      - name: Recheck main after booking teardown
+        if: env.RUN_MAIN_BOOKING == 'true' && success()
+        shell: bash
+        run: |
+          set -euo pipefail
+          main_sha="$(git ls-remote --exit-code https://github.com/drsapaev/final.git refs/heads/main | cut -f1)"
+          test "$main_sha" = "$CURRENT_MAIN_SHA"
+          test "$main_sha" = "$REVIEWED_SHA"
+          printf 'Booking source and workflow stayed on main at `%s` through teardown.\n' "$main_sha" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Recheck PR 4408 head, approval and main after booking acceptance
-        if: inputs.native-booking && success()
+        if: inputs.native-booking && github.ref != 'refs/heads/main' && success()
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}

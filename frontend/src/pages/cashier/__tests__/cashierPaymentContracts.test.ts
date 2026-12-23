@@ -48,6 +48,7 @@ import {
   isBackendGroupedCashierPayment,
   resolveCashierVisitIds,
   resolvePaymentId,
+  resolveReceiptPaymentIds,
   resolvePaymentMethodCode,
   resolvePaymentMethodLabel,
   resolveSingleCashierVisitId,
@@ -59,6 +60,21 @@ const t = (key: string) => `t:${key}`;
 beforeEach(() => {
   apiPost.mockReset();
   getAccessToken.mockReset();
+});
+
+describe('exact receipt payment identities', () => {
+  it('keeps valid members distinct and deduplicates numeric/string representations', () => {
+    expect(resolveReceiptPaymentIds({ id: 99, grouped_payments: [20, '20', 21] })).toEqual([20, 21]);
+    expect(resolveReceiptPaymentIds({ payment_id: 12 })).toEqual([12]);
+  });
+  it.each([[0, 2], [7, null], [1, 'invalid'], ['1/../2']])('fails closed for partially invalid groups: %j', (...members) => {
+    expect(resolveReceiptPaymentIds({ id: 9, grouped_payments: members })).toEqual([]);
+  });
+  it('rejects unsafe primitive IDs and contradictory direct IDs', () => {
+    expect(resolveReceiptPaymentIds('1/../2')).toEqual([]);
+    expect(resolveReceiptPaymentIds({ id: 1, payment_id: 2 })).toEqual([]);
+    expect(resolveReceiptPaymentIds(0)).toEqual([]);
+  });
 });
 
 describe('resolvePaymentId (PR-UI-14-1)', () => {
