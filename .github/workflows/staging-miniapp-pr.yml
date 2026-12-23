@@ -762,7 +762,7 @@ jobs:
         ((!inputs.native-lab-release &&
           inputs.source-sha == '6032573b5324ea9229d9ebf6c145b04570976dd3') ||
          (inputs.native-lab-release &&
-          inputs.source-sha == 'd0e4001bf49b79046b7a5c5d7c0ce2ab7a801d02')))) &&
+          inputs.source-sha == '354175777cccda4563ee3e46965e720911e2290f')))) &&
       (!inputs.native-live-merged ||
        (inputs.native-live && !inputs.native-arq &&
         github.workflow_ref == 'drsapaev/final/.github/workflows/staging-miniapp-native-live.yml@refs/heads/main')) &&
@@ -1201,13 +1201,13 @@ jobs:
               "$sha" "$pinned_app" "$review_base" "$WORKFLOW_SHA" >> "$GITHUB_STEP_SUMMARY"
           elif [[ "$RUN_LAB_RELEASE" == true ]]; then
             # Only the reviewed staging update may follow the tested release on main.
-            test "$sha" = d0e4001bf49b79046b7a5c5d7c0ce2ab7a801d02
+            test "$sha" = 354175777cccda4563ee3e46965e720911e2290f
             test "$GITHUB_RUN_ATTEMPT" = 1
             git -C "$source" fetch -q --no-tags --depth=2 "$origin" \
               refs/heads/main:refs/remotes/origin/main
             test "$(git -C "$source" rev-parse refs/remotes/origin/main)" = "$WORKFLOW_SHA"
             test "$(git -C "$source" rev-list --parents -n1 "$WORKFLOW_SHA")" = "$WORKFLOW_SHA $sha"
-            test "$(git -C "$source" rev-parse "$sha^{tree}")" = 1d3a03bed5a37b8a852fe8aa4035f5587b832e5d
+            test "$(git -C "$source" rev-parse "$sha^{tree}")" = 07486aaa92bdf5e731677dd5da590471dda1b762
             test "$(git -C "$source" rev-parse "$sha:docs/audit-registry/registry.json")" = 093968f1364b9eb8004d6c5bf6bfa753e6f85045
             git -C "$source" diff --quiet --no-ext-diff --no-renames --ignore-submodules=none \
               "$sha" "$WORKFLOW_SHA" -- . \
@@ -1286,7 +1286,7 @@ jobs:
           fi
           if [[ ( "$RUN_LAB_ARQ_ACCEPTANCE" == true || "$RUN_REGISTRAR_ARQ" == true ) && "$RUN_QUEUE_CLEAR" == false ]]; then
             worker_path=ops/scripts/staging_lab_arq_worker.py
-            test "$(git -C "$source" rev-parse "$WORKFLOW_SHA:$worker_path")" = ffb24cc822c757bb3f2779c03e636f153df976f9
+            test "$(git -C "$source" rev-parse "$WORKFLOW_SHA:$worker_path")" = 56c7180509e4d4398ecd7cb69bd10ff4a88a941c
             git -C "$source" show "$WORKFLOW_SHA:$worker_path" > "$d/limited-worker.py"
             test -s "$d/limited-worker.py"
           fi
@@ -2073,6 +2073,7 @@ jobs:
           "$d/compose" exec -T frontend find /usr/share/nginx/html/assets -type f > "$d/asset-list"
           python3 - "$d" "$RUN_ARQ_ACCEPTANCE" "$RUN_MENU_ACCEPTANCE" "$RUN_LAB_ARQ_ACCEPTANCE" "$RUN_QUEUE_CLEAR" "$RUN_BOOKING_ACCEPTANCE" <<'PY'
           from pathlib import Path
+          import os
           import re
           import sys
 
@@ -2098,6 +2099,11 @@ jobs:
               *[f'    "GET:{path}" static;' for path in assets],
               *[f'    "POST:{prefix}{path}" api;' for path in exact_api],
           ]
+          # Only the pinned Lab release may read sessions during the reminder probe.
+          if (sys.argv[2:] == ["true", "false", "false", "false", "false"]
+                  and os.environ.get("RUN_LAB_RELEASE") == "true"
+                  and os.environ.get("RUN_REGISTRAR_ARQ") == "true"):
+              routes.append(f'    ~^POST:{prefix}sessions/list$ api;')
           if sys.argv[2] == "true":
               routes.append('    "GET:/telegram/mini-app/patient?section=appointments" static;')
           else:
@@ -2410,7 +2416,7 @@ jobs:
                       == ("postgresql", "postgres", 5432, "miniapp_synthetic", "miniapp_synthetic"))
               require(not url.query)
               require(not os.environ.get("TELEGRAM_BOT_TOKEN"))
-              registrar = sys.argv[1] == "6032573b5324ea9229d9ebf6c145b04570976dd3" or sys.argv[1] == "d0e4001bf49b79046b7a5c5d7c0ce2ab7a801d02"
+              registrar = sys.argv[1] == "6032573b5324ea9229d9ebf6c145b04570976dd3" or sys.argv[1] == "354175777cccda4563ee3e46965e720911e2290f"
               runtime = "registrar_reminder_runtime" if registrar else "lab_seed_runtime"
               capability = "registrar_finance_capability" if registrar else "lab_finance_capability"
               with tempfile.TemporaryDirectory(prefix="reminder-role-setup-") as temp:
@@ -4453,14 +4459,14 @@ jobs:
             test -s "$d/recheck-bot.py"
             test "$GITHUB_RUN_ATTEMPT" = 1
             if [[ "$RUN_LAB_RELEASE" == true ]]; then
-              test "$REVIEWED_SHA" = d0e4001bf49b79046b7a5c5d7c0ce2ab7a801d02
+              test "$REVIEWED_SHA" = 354175777cccda4563ee3e46965e720911e2290f
               git -C "$d/source" fetch -q --no-tags --depth=2 https://github.com/drsapaev/final.git \
                 refs/heads/main:refs/remotes/origin/main
               test "$(git -C "$d/source" rev-parse refs/remotes/origin/main)" = "$WORKFLOW_SHA"
               test "$(git -C "$d/source" rev-parse HEAD)" = "$REVIEWED_SHA"
               test "$(git -C "$d/source" rev-list --parents -n1 "$WORKFLOW_SHA")" = "$WORKFLOW_SHA $REVIEWED_SHA"
-              test "$(git -C "$d/source" rev-parse "HEAD^{tree}")" = 1d3a03bed5a37b8a852fe8aa4035f5587b832e5d
-              test "$(git hash-object --no-filters "$d/limited-worker.py")" = ffb24cc822c757bb3f2779c03e636f153df976f9
+              test "$(git -C "$d/source" rev-parse "HEAD^{tree}")" = 07486aaa92bdf5e731677dd5da590471dda1b762
+              test "$(git hash-object --no-filters "$d/limited-worker.py")" = 56c7180509e4d4398ecd7cb69bd10ff4a88a941c
               test "$(git hash-object --no-filters "$d/arq-check.py")" = 706ecb114ed1994c33ec552dd1514d9d6b787eaa
             else
               git -C "$d/source" fetch -q --no-tags --depth=1 https://github.com/drsapaev/final.git \
