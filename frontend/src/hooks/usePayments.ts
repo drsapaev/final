@@ -68,7 +68,7 @@ export interface UsePaymentsReturn {
   getStats: (params?: DateRangeParams) => Promise<PaymentOperationResult>;
   exportPayments: (params?: DateRangeParams) => Promise<{ success: boolean; error?: string }>;
   refundPayment: (paymentId: string | number, params: RefundParams) => Promise<PaymentOperationResult>;
-  getReceipt: (paymentId: string | number) => Promise<{ success: boolean; error?: string }>;
+  getReceipt: (paymentId: string | number, options?: { preview?: boolean }) => Promise<{ success: boolean; delivery?: 'preview' | 'download'; error?: string }>;
   getHourlyStats: (params?: HourlyStatsParams) => Promise<PaymentOperationResult>;
 }
 
@@ -388,28 +388,73 @@ export const usePayments = (): UsePaymentsReturn => {
   );
 
   const getReceipt = useCallback(
-    async (paymentId: string | number): Promise<{ success: boolean; error?: string }> => {
+    async (paymentId: string | number, options?: { preview?: boolean }): Promise<{ success: boolean; delivery?: 'preview' | 'download'; error?: string }> => {
+      let previewWindow: Window | null = null;
+      let objectUrl: string | null = null;
+      const closePreview = () => {
+        try { if (previewWindow && !previewWindow.closed) previewWindow.close(); } catch { /* browser closed it */ }
+      };
+      // Open while handling the user's click, before awaiting the authenticated PDF.
+      // No receipt content or payment fields are taken from the list row.
+      if (options?.preview) {
+        try {
+          previewWindow = window.open('', '_blank', 'width=720,height=900');
+          if (previewWindow) previewWindow.opener = null;
+        } catch {
+          closePreview();
+          previewWindow = null;
+        }
+      }
       try {
-        const response = await api.get(`/cashier/payments/${paymentId}/receipt`, {
+        const response = await api.get(`/cashier/payments/${encodeURIComponent(String(paymentId))}/receipt`, {
           responseType: 'blob',
         });
-
-        const blob =
-          response.data instanceof Blob
-            ? response.data
-            : new Blob([response.data as BlobPart], { type: 'application/pdf' });
-        const url = window.URL.createObjectURL(blob);
+        const received = response.data;
+        if (!(received instanceof Blob) || (await received.slice(0, 5).text()) !== '%PDF-') {
+          closePreview();
+          return { success: false };
+        }
+        const blob = received.type === 'application/pdf'
+          ? received
+          : new Blob([received], { type: 'application/pdf' });
+        objectUrl = window.URL.createObjectURL(blob);
+        const url = objectUrl;
+        if (previewWindow) {
+          const target = previewWindow;
+          if (target.closed) {
+            window.URL.revokeObjectURL(url);
+            return { success: false };
+          }
+          try {
+            target.location.replace(url);
+          } catch {
+            closePreview();
+            previewWindow = null;
+          }
+          if (previewWindow) {
+            // The built-in PDF viewer owns the print controls; do not claim an
+            // OS print dialog opened or revoke its URL before the viewer closes.
+            const timer = window.setInterval(() => {
+              if (target.closed) {
+                window.clearInterval(timer);
+                window.URL.revokeObjectURL(url);
+              }
+            }, 1000);
+            return { success: true, delivery: 'preview' };
+          }
+        }
         const a = document.createElement('a');
         a.href = url;
         a.download = `receipt_${paymentId}.pdf`;
         document.body.appendChild(a);
-        a.click();
-        a.remove();
-        window.URL.revokeObjectURL(url);
-
-        return { success: true };
+        try { a.click(); } finally { a.remove(); }
+        // Allow the browser to consume the download before revoking its URL.
+        window.setTimeout(() => window.URL.revokeObjectURL(url), 60000);
+        return { success: true, delivery: 'download' };
       } catch (err) {
-        logger.error('Error getting receipt:', err);
+        closePreview();
+        if (objectUrl) window.URL.revokeObjectURL(objectUrl);
+        logger.error('Error getting receipt:', err instanceof Error ? err.name : 'UnknownError');
         return {
           success: false,
           error: formatPaymentError(
