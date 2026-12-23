@@ -89,9 +89,8 @@ class TelegramStaffConfirmationTokenService:
         try:
             logger.info(
                 "Issuing Telegram staff confirmation token user_id=%s "
-                "chat_id=%s operation_key=%s",
+                "operation_key=%s",
                 staff_user_id,
-                telegram_chat_id,
                 operation_key,
             )
             record = self.repository.create(
@@ -109,14 +108,15 @@ class TelegramStaffConfirmationTokenService:
             )
             self.repository.commit()
             return record
-        except Exception:
+        except Exception as exc:
             self.repository.rollback()
-            logger.exception(
+            # SQLAlchemy exceptions can contain bound token and chat parameters.
+            logger.error(
                 "Failed to issue Telegram staff confirmation token user_id=%s "
-                "chat_id=%s operation_key=%s",
+                "operation_key=%s error_type=%s",
                 staff_user_id,
-                telegram_chat_id,
                 operation_key,
+                type(exc).__name__,
             )
             raise
 
@@ -136,10 +136,9 @@ class TelegramStaffConfirmationTokenService:
         if record is None:
             return {"valid": False, "reason": "token_not_issued"}
 
-        if (
-            int(record.staff_user_id) != int(staff_user_id)
-            or int(record.telegram_chat_id) != int(telegram_chat_id)
-        ):
+        if int(record.staff_user_id) != int(staff_user_id) or int(
+            record.telegram_chat_id
+        ) != int(telegram_chat_id):
             return {"valid": False, "reason": "token_binding_mismatch"}
 
         if (
@@ -173,10 +172,8 @@ class TelegramStaffConfirmationTokenService:
 
         self.repository.commit()
         logger.info(
-            "Consumed Telegram staff confirmation token user_id=%s "
-            "chat_id=%s operation_key=%s",
+            "Consumed Telegram staff confirmation token user_id=%s " "operation_key=%s",
             staff_user_id,
-            telegram_chat_id,
             operation_key,
         )
         return {
