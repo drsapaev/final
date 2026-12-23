@@ -3,7 +3,6 @@ import { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { Printer, CheckCircle, Clock, X } from 'lucide-react';
 import './MultipleTicketsPrinter.css';
 import {
-  buildPanelTicketPayload,
   printPanelTicketInBrowserAsync,
   openPanelTicketBatchWindow,
   printPanelTicketsBatchInExistingWindow
@@ -73,7 +72,8 @@ const MultipleTicketsPrinter = ({ tickets, onClose, onAllPrinted }: {
     setCurrentPrinting(identity);
 
     try {
-      const result = await printPanelTicketInBrowserAsync(buildPanelTicketPayload(ticket));
+      // panelPrint normalizes the original row once, retaining its source timestamps.
+      const result = await printPanelTicketInBrowserAsync(ticket);
       if (!result?.opened) {
         logger.warn('Browser popup blocked for ticket print', ticket);
       } else if (!result?.success) {
@@ -108,7 +108,7 @@ const MultipleTicketsPrinter = ({ tickets, onClose, onAllPrinted }: {
       } else {
         const result = await printPanelTicketsBatchInExistingWindow(
           batchWindow,
-          pendingTickets.map((ticket) => buildPanelTicketPayload(ticket))
+          pendingTickets
         );
 
         if (!result.opened || !result.success) {
