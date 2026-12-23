@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import shutil
 import subprocess
+import sys
 import textwrap
 from pathlib import Path
 
@@ -159,14 +161,16 @@ def test_registrar_uses_the_reviewed_limited_worker_before_any_send():
     )
 
 
-LAB_RELEASE = "d0e4001bf49b79046b7a5c5d7c0ce2ab7a801d02"
-LAB_TREE = "1d3a03bed5a37b8a852fe8aa4035f5587b832e5d"
+LAB_RELEASE = "354175777cccda4563ee3e46965e720911e2290f"
+LAB_TREE = "07486aaa92bdf5e731677dd5da590471dda1b762"
 REGISTRY_BLOB = "093968f1364b9eb8004d6c5bf6bfa753e6f85045"
 
 
 def test_lab_release_is_owner_only_and_bound_to_the_restricted_worker():
-    mode = "lab-d0e4001b-arq"
+    mode = "lab-35417577-arq"
     assert "lab-a86c0178-arq" not in DISPATCH
+    assert "lab-d0e4001b-arq" not in DISPATCH
+    assert "d0e4001bf49b79046b7a5c5d7c0ce2ab7a801d02" not in PROTECTED
     assert f"native-lab-release: ${{{{ inputs.acceptance == '{mode}' }}}}" in DISPATCH
     for key in ("native-registrar-arq", "native-arq"):
         binding = DISPATCH.split(f"      {key}: ", 1)[1].splitlines()[0]
@@ -372,3 +376,64 @@ def test_lab_release_rechecks_files_and_source_before_private_send(tmp_path, dri
         check=False,
     )
     assert (result.returncode == 0) == (drift is None), result.stderr
+
+
+@pytest.mark.parametrize(
+    ("release", "registrar", "other_flags", "allowed"),
+    [
+        ("true", "true", (), True),
+        ("false", "true", (), False),
+        ("false", "false", (), False),
+        ("true", "false", (), False),
+        ("TRUE", "true", (), False),
+        ("false", "false", ("lab_pr",), False),
+        *[("true", "true", (flag,), False) for flag in ("menu", "lab_pr", "clear", "booking")],
+    ],
+)
+def test_lab_release_gateway_adds_only_session_list(
+    tmp_path, release, registrar, other_flags, allowed
+):
+    marker = 'python3 - "$d" "$RUN_ARQ_ACCEPTANCE" "$RUN_MENU_ACCEPTANCE" '
+    assert PROTECTED.count(marker) == 1
+    block = PROTECTED.split(marker)[1].split("<<'PY'\n", 1)[1].split("\n          PY\n", 1)[0]
+    (tmp_path / "asset-list").write_text(
+        "/usr/share/nginx/html/assets/synthetic.js\n", encoding="utf-8"
+    )
+    flags = [str(key in other_flags).lower() for key in ("menu", "lab_pr", "clear", "booking")]
+    env = {"RUN_LAB_RELEASE": release, "RUN_REGISTRAR_ARQ": registrar}
+    if os.name == "nt":
+        env["SystemRoot"] = os.environ["SystemRoot"]
+    subprocess.run(
+        [sys.executable, "-I", "-c", textwrap.dedent(block), str(tmp_path), "true", *flags],
+        env=env,
+        cwd=tmp_path,
+        check=True,
+        timeout=10,
+    )
+    config = (tmp_path / "ingress.conf").read_text(encoding="utf-8")
+    routes = config.split(" $destination {", 1)[1].split("\n}", 1)[0]
+    assert "default denied;" in routes and "if ($destination = denied) { return 404; }" in config
+    prefix = "/api/v1/telegram/mini-app/"
+    expected = {
+        f'"POST:{prefix}{path}" api;'
+        for path in ("auth/exchange", "patient/manifest", "cabinet/summary", "onboarding/requests")
+    }
+    if allowed:
+        expected.add(f"~^POST:{prefix}sessions/list$ api;")
+    assert {line.strip() for line in routes.splitlines() if prefix in line} == expected
+
+    if allowed:
+        rule = next(
+            line.split()[0] for line in routes.splitlines() if "sessions/list" in line
+        )
+        pattern = re.compile(rule.removeprefix("~"))
+        assert pattern.search(f"POST:{prefix}sessions/list")
+        for method, path in (
+            ("GET", "sessions/list"),
+            ("POST", "sessions/list/"),
+            ("POST", "sessions/list?extra=1"),
+            ("POST", "sessions/List"),
+            ("POST", "sessions/revoke-all"),
+            ("POST", "sessions/abc/revoke"),
+        ):
+            assert not pattern.search(f"{method}:{prefix}{path}")
