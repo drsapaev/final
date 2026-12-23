@@ -6,6 +6,7 @@ file with pytest --noconftest -o addopts=. Only a new scratch cluster is used.
 
 from __future__ import annotations
 
+import gzip
 import os
 import runpy
 import secrets
@@ -181,6 +182,106 @@ def _running_cluster(run, tools, user, data):
     finally:
         if (data / "postmaster.pid").is_file():
             run("pg_ctl", "stop", "-D", data, "-m", "fast", "-w", "-t", 25)
+
+
+def test_service_gzip_restore_reads_back_and_rolls_back(
+    scratch_pg, monkeypatch, tmp_path
+):
+    """Exercise the real backup, gzip and pg_restore tools on fixture databases."""
+    from app.services import backup_service as service
+
+    sql, invoke, _ = scratch_pg
+    source, target = "synthetic_source", "synthetic_restore"
+    password = secrets.token_hex(24)
+    # Keep the ephemeral login out of psql's argv.
+    invoke(
+        "psql",
+        "postgres",
+        "-X",
+        "-v",
+        "ON_ERROR_STOP=1",
+        "-f",
+        "-",
+        archive=(
+            "CREATE ROLE synthetic_operator LOGIN NOSUPERUSER NOBYPASSRLS "
+            f"NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD '{password}';"
+        ).encode("ascii"),
+    )
+    for db in (source, target):
+        sql(
+            db,
+            "GRANT CREATE ON SCHEMA public TO synthetic_operator; "
+            "SET ROLE synthetic_operator; "
+            "CREATE TABLE public.synthetic_probe (value text NOT NULL)",
+        )
+    sql(source, "INSERT INTO public.synthetic_probe VALUES ('SYNTHETIC-restored')")
+    sql(target, "INSERT INTO public.synthetic_probe VALUES ('SYNTHETIC-before')")
+
+    def dump():
+        return invoke("pg_dump", source, "-Fc", "--table=public.synthetic_probe").stdout
+
+    def read_target():
+        return sql(target, "SELECT value FROM public.synthetic_probe").stdout.strip()
+
+    tools = {
+        "pg_restore": invoke.pg_restore,
+        "pg_dump": invoke.pg_restore.with_name("pg_dump" + invoke.pg_restore.suffix),
+    }
+    monkeypatch.setattr(service, "_resolve_pg_tool", lambda name: str(tools[name]))
+    monkeypatch.setattr(
+        service,
+        "_get_database_url",
+        lambda: f"postgresql://synthetic_operator:{password}@127.0.0.1:{invoke.port}/{target}",
+    )
+    monkeypatch.setattr(service.r2_uploader, "r2_configured", lambda: False)
+    monkeypatch.setenv("BACKUP_COMPRESS", "true")
+    monkeypatch.setenv("BACKUP_RETENTION_DAYS", "7")
+    monkeypatch.setenv("MAX_BACKUPS", "10")
+    svc = service.BackupService(None, str(tmp_path / "archives"))
+    plain = svc.backup_dir / "synthetic.db"
+    payload = dump()
+    plain.write_bytes(payload)
+    assert svc.verify_backup(plain.name)["valid"]
+    plain.unlink()
+    archive = svc.backup_dir / "synthetic.db.gz"
+    original = gzip.compress(payload)
+    archive.write_bytes(original)
+    assert read_target() == b"SYNTHETIC-before"
+    assert svc.verify_backup(archive.name)["valid"]
+    restored = svc.restore_backup(archive.name)
+    assert restored["success"] and read_target() == b"SYNTHETIC-restored"
+    assert svc.verify_backup(restored["safety_backup"])["valid"]
+    assert archive.read_bytes() == original
+
+    sql(target, "UPDATE public.synthetic_probe SET value = 'SYNTHETIC-keep'")
+    for content, error in ((original[:-4], EOFError), (gzip.compress(b""), ValueError)):
+        archive.write_bytes(content)
+        assert not svc.verify_backup(archive.name)["valid"]
+        with pytest.raises(error):
+            svc.restore_backup(archive.name)
+        assert archive.read_bytes() == content
+        assert read_target() == b"SYNTHETIC-keep"
+
+    # A table-only dump has a valid TOC but its default needs a source-only
+    # function. CREATE fails after DROP, so the old table must be rolled back.
+    sql(
+        source,
+        "CREATE FUNCTION public.synthetic_default() RETURNS text LANGUAGE SQL "
+        "AS $$ SELECT 'SYNTHETIC-default'::text $$; "
+        "ALTER TABLE public.synthetic_probe ALTER COLUMN value "
+        "SET DEFAULT public.synthetic_default()",
+    )
+    incomplete = gzip.compress(dump())
+    archive.write_bytes(incomplete)
+    assert svc.verify_backup(archive.name)["valid"]
+    with pytest.raises(RuntimeError, match="pg_restore failed"):
+        svc.restore_backup(archive.name)
+    assert archive.read_bytes() == incomplete
+    assert read_target() == b"SYNTHETIC-keep"
+
+    # Also recover the pre-restore sentinel from the service's own safety dump.
+    assert svc.restore_backup(restored["safety_backup"])["success"]
+    assert read_target() == b"SYNTHETIC-before"
 
 
 def _seed_cross_schema(sql):
