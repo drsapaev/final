@@ -17,19 +17,19 @@ SCENARIOS = [
         "id": "simple_locate",
         "query": "Where is runtime API/WS origin resolution implemented on the frontend?",
         "expected_concept": None,
-        "required_any": ["frontend/src/api/runtime.js"],
+        "required_any": ["frontend/src/api/runtime.ts"],
     },
     {
         "id": "telegram_mixed_contract",
         "query": "align Telegram frontend manager with backend contract",
         "expected_concept": "telegram_token_security_storage",
-        "required_any": ["backend/app/api/v1/endpoints/admin_telegram.py", "frontend/src/components/TelegramManager.jsx"],
+        "required_any": ["backend/app/services/telegram_token_store.py", "frontend/src/components/TelegramManager.tsx"],
     },
     {
         "id": "registrar_payment_status_persistence",
         "query": "fix registrar payment status persistence ownership",
         "expected_concept": "registrar_payment_status",
-        "required_any": ["backend/app/services/billing_service.py", "backend/app/models/payment.py", "frontend/src/api/registrarBatch.js"],
+        "required_any": ["backend/app/services/billing_service.py", "backend/app/models/payment.py", "frontend/src/api/registrarBatch.ts"],
         "requires_relationship_packet": True,
     },
     {
@@ -42,7 +42,7 @@ SCENARIOS = [
         "id": "notification_catalog_anti_noise",
         "query": "implement notification preferences mute snooze DND runtime policy",
         "expected_concept": "notification_catalog_anti_noise",
-        "required_any": ["backend/app/services/notifications.py", "backend/app/schemas/notification.py", "frontend/src/api/services.js"],
+        "required_any": ["backend/app/services/notifications.py", "backend/app/schemas/notification.py", "frontend/src/api/services.ts"],
     },
     {
         "id": "queue_identity_fairness",
@@ -97,8 +97,8 @@ def scenario_check(scenario: dict) -> tuple[str, list[str]]:
         reasons.append("relationship packet includes canonical anchors, first-touch, and verification")
 
     if scenario["id"] == "simple_locate":
-        if not any("frontend/src/api/runtime.js" in result_paths(item) for item in results):
-            return "FAIL", ["simple locate did not surface frontend/src/api/runtime.js"]
+        if not any("frontend/src/api/runtime.ts" in result_paths(item) for item in results):
+            return "FAIL", ["simple locate did not surface frontend/src/api/runtime.ts"]
 
     return "PASS", reasons
 
