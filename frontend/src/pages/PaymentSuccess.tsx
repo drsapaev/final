@@ -20,6 +20,7 @@ import { api as apiClient } from '../api/client';
 
 import logger from '../utils/logger';
 import { openPrintableWindow } from '../utils/printWindow';
+import { escapeHTML } from '../utils/sanitizer';
 import { notify } from '../services/notify';
 
 const pageStyle: CSSProperties = {
@@ -107,7 +108,7 @@ const spinnerStyle: CSSProperties = {
 };
 
 const PaymentSuccess = () => {
-  const { t: rawT } = useTranslation();
+  const { t: rawT, language } = useTranslation();
   const t = rawT;
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
@@ -149,11 +150,11 @@ const PaymentSuccess = () => {
           generateReceipt();
         }
       } else {
-        setError(t('misc.ps_dannye_platezha_ne_naydeny'));
+        setError('misc.ps_dannye_platezha_ne_naydeny');
       }
     } catch (err) {
       logger.error('Ошибка загрузки платежа:', err);
-      setError(t('misc.ps_ne_udalos_zagruzit_informats'));
+      setError('misc.ps_ne_udalos_zagruzit_informats');
     } finally {
       setLoading(false);
     }
@@ -163,7 +164,7 @@ const PaymentSuccess = () => {
     if (paymentId) {
       loadPaymentDetails();
     } else {
-      setError(t('misc.ps_ne_ukazan_id_platezha'));
+      setError('misc.ps_ne_ukazan_id_platezha');
       setLoading(false);
     }
   }, [loadPaymentDetails, paymentId]);
@@ -188,18 +189,18 @@ const PaymentSuccess = () => {
     if (!paymentData) return '';
 
     return `
-КВИТАНЦИЯ ОБ ОПЛАТЕ
+${t('misc.ps_kvitantsiya_ob_oplate')}
 ===================
 
-Номер платежа: ${paymentId}
-Дата: ${new Date(String(paymentData.created_at ?? '')).toLocaleString('ru-RU')}
-Сумма: ${formatAmount(paymentData.amount, paymentData.currency)}
-Провайдер: ${getProviderName(paymentData.provider)}
-Статус: ${getStatusText(paymentData.status)}
+${t('misc.ps_nomer_platezha')}: ${paymentId}
+${t('misc.ps_data_i_vremya')}: ${new Date(String(paymentData.created_at ?? '')).toLocaleString(language || 'ru')}
+${t('misc.ps_summa')}: ${formatAmount(paymentData.amount, paymentData.currency)}
+${t('misc.ps_sposob_oplaty')}: ${getProviderName(paymentData.provider)}
+${t('misc.ps_status_2')}: ${getStatusText(paymentData.status)}
 
-Описание: ${String(paymentData.description || '') || t('misc.ps_oplata_meditsinskih_uslug')}
+${t('misc.ps_opisanie')}: ${String(paymentData.description || '') || t('misc.ps_oplata_meditsinskih_uslug')}
 
-Спасибо за использование наших услуг!
+${t('misc.ps_thank_you')}
     `.trim();
   };
 
@@ -209,7 +210,7 @@ const PaymentSuccess = () => {
       html: `
       <html>
         <head>
-          <title>Квитанция ${paymentId}</title>
+          <title>${escapeHTML(t('misc.ps_kvitantsiya_ob_oplate'))} ${escapeHTML(paymentId ?? '')}</title>
           <style>
             body { font-family: monospace; margin: 24px; color: #111827; }
             h1 { font-size: 20px; margin-bottom: 12px; }
@@ -218,12 +219,12 @@ const PaymentSuccess = () => {
           </style>
         </head>
         <body>
-          <h1>{t('misc.ps_kvitantsiya_ob_oplate')}</h1>
+          <h1>${escapeHTML(t('misc.ps_kvitantsiya_ob_oplate'))}</h1>
           <div class="meta">
-            <div><strong>{t('misc.ps_platezh')}</strong> ${paymentId}</div>
-            <div><strong>{t('misc.ps_status')}</strong> ${getStatusText(paymentData?.status)}</div>
+            <div><strong>${escapeHTML(t('misc.ps_platezh'))}</strong> ${escapeHTML(paymentId ?? '')}</div>
+            <div><strong>${escapeHTML(t('misc.ps_status'))}</strong> ${escapeHTML(getStatusText(paymentData?.status))}</div>
           </div>
-          <pre>${receiptContent}</pre>
+          <pre>${escapeHTML(receiptContent)}</pre>
         </body>
       </html>
     `
@@ -234,8 +235,8 @@ const PaymentSuccess = () => {
     if (navigator.share && paymentData) {
       try {
         await navigator.share({
-          title: t('misc.ps_kvitantsiya_ob_oplate_paymen', { paymentId: paymentId }),
-          text: t('misc.ps_oplata_na_summu_formatamount', { currency: formatAmount(paymentData.amount, paymentData.currency) }),
+          title: `${t('misc.ps_kvitantsiya_ob_oplate')} ${paymentId ?? ''}`,
+          text: `${t('misc.ps_summa')}: ${formatAmount(paymentData.amount, paymentData.currency)}\n${t('misc.ps_status')} ${getStatusText(paymentData.status)}`,
           url: window.location.href
         });
       } catch (err) {
@@ -248,15 +249,22 @@ const PaymentSuccess = () => {
     }
   };
 
+  // PaymentStatusResponse exposes major currency units. Do not apply the
+  // provider's minor-unit conversion here, or infer missing financial data.
   const formatAmount = (amount: unknown, currency: unknown) => {
-    const numAmount = parseFloat(String(amount));
-    if (currency === 'UZS') {
-      return t('misc.ps_numamount_100_tolocalestring', { RU: (numAmount / 100).toLocaleString('ru-RU') });
-    } else if (currency === 'KZT') {
-      return t('misc.ps_numamount_100_tolocalestring_2', { RU: (numAmount / 100).toLocaleString('ru-RU') });
-    } else {
-      return `${numAmount} ${currency}`;
+    const validAmount = typeof amount === 'number'
+      || (typeof amount === 'string' && /^-?\d+(?:\.\d+)?$/.test(amount.trim()));
+    if (!validAmount || !Number.isFinite(Number(amount))
+      || typeof currency !== 'string' || !/^[A-Z]{3}$/.test(currency) || currency === 'XXX') {
+      return '—';
     }
+
+    return new Intl.NumberFormat(language || 'ru', {
+      style: 'currency',
+      currency,
+      minimumFractionDigits: 0,
+      maximumFractionDigits: 2,
+    }).format(Number(amount));
   };
 
   const getProviderName = (provider: unknown) => {
@@ -300,10 +308,10 @@ const PaymentSuccess = () => {
         <Card padding="large" shadow="large" style={{ width: '100%', maxWidth: '420px', textAlign: 'center' }}>
           <div style={spinnerStyle} aria-hidden="true" />
           <h1 style={{ margin: '0 0 8px', fontSize: 'var(--mac-font-size-2xl)' }}>
-            Проверяем платеж
+            {t('misc.ps_loading_title')}
           </h1>
           <p style={{ margin: 0, color: 'var(--mac-text-secondary)', lineHeight: 1.5 }}>
-            Загружаем информацию и готовим квитанцию.
+            {t('misc.ps_loading_info')}
           </p>
           <style>{`
             @keyframes payment-success-spin {
@@ -329,9 +337,9 @@ const PaymentSuccess = () => {
               <AlertCircle size={20} style={{ flexShrink: 0, color: 'var(--mac-danger)' }} />
               <div>
                 <strong style={{ display: 'block', marginBottom: 'var(--mac-spacing-1)' }}>
-                  Платеж не найден
+                  {t('misc.ps_not_found_title')}
                 </strong>
-                <span>{error}</span>
+                <span>{t(error)}</span>
               </div>
             </div>
           </Alert>
@@ -340,7 +348,7 @@ const PaymentSuccess = () => {
             onClick={() => navigate('/')}
           >
             <Home style={buttonIconStyle} />
-            На главную
+            {t('misc.ps_go_home')}
           </Button>
         </Card>
       </main>
@@ -366,10 +374,10 @@ const PaymentSuccess = () => {
               <CheckCircle size={52} />
             </div>
             <h1 style={{ margin: '0 0 8px', fontSize: '26px', color: 'var(--mac-success)' }}>
-              Оплата успешно завершена
+              {t('misc.ps_paid_title')}
             </h1>
             <p style={{ margin: 0, color: 'var(--mac-text-secondary)', fontSize: 'var(--mac-font-size-lg)', lineHeight: 1.5 }}>
-              Спасибо за использование наших услуг.
+              {t('misc.ps_thank_you')}
             </p>
           </>
         ) : (
@@ -386,10 +394,10 @@ const PaymentSuccess = () => {
               <AlertCircle size={52} />
             </div>
             <h1 style={{ margin: '0 0 8px', fontSize: '26px', color: 'var(--mac-warning)' }}>
-              Статус платежа: {getStatusText(paymentData?.status)}
+              {t('misc.ps_payment_status_title')} {getStatusText(paymentData?.status)}
             </h1>
             <p style={{ margin: 0, color: 'var(--mac-text-secondary)', fontSize: 'var(--mac-font-size-lg)', lineHeight: 1.5 }}>
-              Информация о вашем платеже.
+              {t('misc.ps_payment_info')}
             </p>
           </>
         )}
@@ -400,7 +408,7 @@ const PaymentSuccess = () => {
           <CardContent>
             <h2 style={{ display: 'flex', alignItems: 'center', gap: 'var(--mac-spacing-2)', margin: 0, fontSize: 'var(--mac-font-size-xl)' }}>
               <Receipt size={20} aria-hidden="true" />
-              Детали платежа
+              {t('misc.ps_payment_details')}
             </h2>
 
             <div style={detailGridStyle}>
@@ -433,7 +441,7 @@ const PaymentSuccess = () => {
               <div style={{ ...detailItemStyle, gridColumn: '1 / -1' }}>
                 <p style={detailLabelStyle}>{t('misc.ps_data_i_vremya')}</p>
                 <p style={{ ...detailValueStyle, fontWeight: 'var(--mac-font-weight-medium)' }}>
-                  {new Date(String(paymentData.created_at ?? '')).toLocaleString('ru-RU')}
+                  {new Date(String(paymentData.created_at ?? '')).toLocaleString(language || 'ru')}
                 </p>
               </div>
 
@@ -453,7 +461,7 @@ const PaymentSuccess = () => {
       <Card padding="large" shadow="default">
         <CardContent>
           <h2 style={{ margin: 0, fontSize: 'var(--mac-font-size-xl)' }}>
-            Действия
+            {t('misc.ps_actions')}
           </h2>
 
           <div style={actionGridStyle}>
@@ -464,7 +472,7 @@ const PaymentSuccess = () => {
               disabled={!paymentData}
             >
               <Download style={buttonIconStyle} />
-              Скачать квитанцию
+              {t('misc.ps_download_receipt')}
             </Button>
 
             <Button
@@ -474,7 +482,7 @@ const PaymentSuccess = () => {
               disabled={!paymentData}
             >
               <Printer style={buttonIconStyle} />
-              Печать
+              {t('misc.ps_receipt_print')}
             </Button>
 
             <Button
@@ -484,7 +492,7 @@ const PaymentSuccess = () => {
               disabled={!paymentData}
             >
               <Share2 style={buttonIconStyle} />
-              Поделиться
+              {t('misc.ps_share')}
             </Button>
 
             <Button
@@ -493,14 +501,14 @@ const PaymentSuccess = () => {
               onClick={() => navigate('/')}
             >
               <Home style={buttonIconStyle} />
-              На главную
+              {t('misc.ps_go_home')}
             </Button>
           </div>
         </CardContent>
       </Card>
 
       <p style={{ margin: '24px 0 0', textAlign: 'center', color: 'var(--mac-text-secondary)', fontSize: 'var(--mac-font-size-sm)' }}>
-        При возникновении вопросов обратитесь в службу поддержки.
+        {t('misc.ps_support')}
       </p>
     </main>
   );
