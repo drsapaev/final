@@ -83,6 +83,7 @@ The ``allow_overpayment`` parameter (default True) can be set to False
 by callers that want to reject overpayment (e.g. a strict mode where
 only exact amounts are accepted).
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -162,11 +163,15 @@ class PaymentInvariantService:
             self.db.rollback()
             raise
         except DBAPIError as exc:
-            sqlstate = getattr(exc.orig, "sqlstate", None) or getattr(exc.orig, "pgcode", None)
+            sqlstate = getattr(exc.orig, "sqlstate", None) or getattr(
+                exc.orig, "pgcode", None
+            )
             if sqlstate != "55P03":
                 raise
             self.db.rollback()
-            raise HTTPException(status_code=409, detail="Обращение занято, повторите оплату") from exc
+            raise HTTPException(
+                status_code=409, detail="Обращение занято, повторите оплату"
+            ) from exc
 
     def preflight_new_payment(self, visit_ids: list[int]) -> None:
         """Check settlement evidence before any new collection."""
@@ -178,10 +183,15 @@ class PaymentInvariantService:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except DBAPIError as exc:
             self.db.rollback()
-            sqlstate = getattr(exc.orig, "sqlstate", None) or getattr(exc.orig, "pgcode", None)
+            sqlstate = getattr(exc.orig, "sqlstate", None) or getattr(
+                exc.orig, "pgcode", None
+            )
             if sqlstate not in {"42501", "55P03"}:
                 raise
-            raise HTTPException(status_code=409, detail="История списаний с депозита временно недоступна") from None
+            raise HTTPException(
+                status_code=409,
+                detail="История списаний с депозита временно недоступна",
+            ) from None
 
     def preflight_payment_record(self, payment_id: int) -> LockedPaymentRecord:
         """Acquire and verify all PaymentVisit links before staff mutation."""
@@ -194,11 +204,15 @@ class PaymentInvariantService:
             self.db.rollback()
             raise
         except DBAPIError as exc:
-            sqlstate = getattr(exc.orig, "sqlstate", None) or getattr(exc.orig, "pgcode", None)
+            sqlstate = getattr(exc.orig, "sqlstate", None) or getattr(
+                exc.orig, "pgcode", None
+            )
             if sqlstate != "55P03":
                 raise
             self.db.rollback()
-            raise HTTPException(status_code=409, detail="Обращение занято, повторите оплату") from exc
+            raise HTTPException(
+                status_code=409, detail="Обращение занято, повторите оплату"
+            ) from exc
 
     # ─── Visit loading + locking ──────────────────────────────────────
 
@@ -267,9 +281,7 @@ class PaymentInvariantService:
         if exclude_invoice_id is not None:
             query = query.filter(PaymentInvoice.id != exclude_invoice_id)
         reservation = (
-            query.order_by(PaymentInvoice.id)
-            .with_for_update(of=PaymentInvoice)
-            .first()
+            query.order_by(PaymentInvoice.id).with_for_update(of=PaymentInvoice).first()
         )
         if reservation is not None:
             raise HTTPException(
@@ -286,13 +298,19 @@ class PaymentInvariantService:
     # ─── Calculations (single source of truth — remove duplication) ───
 
     @staticmethod
-    def _compute_unadjusted_total(visit: Visit, *, empty_services: bool = False) -> Decimal:
+    def _compute_unadjusted_total(
+        visit: Visit, *, empty_services: bool = False
+    ) -> Decimal:
         with localcontext() as context:
             context.prec = 40
-            return PaymentInvariantService._compute_unadjusted_total_inner(visit, empty_services=empty_services)
+            return PaymentInvariantService._compute_unadjusted_total_inner(
+                visit, empty_services=empty_services
+            )
 
     @staticmethod
-    def _compute_unadjusted_total_inner(visit: Visit, *, empty_services: bool = False) -> Decimal:
+    def _compute_unadjusted_total_inner(
+        visit: Visit, *, empty_services: bool = False
+    ) -> Decimal:
         """Validate a legacy, unadjusted in-memory amount.
 
         This is the canonical implementation — replaces the duplicated
@@ -306,14 +324,18 @@ class PaymentInvariantService:
         3. If that is also empty, fall back to ``visit.total_amount``.
         4. If all are empty, return Decimal("0").
         """
+
         def checked_money(value: Any) -> Decimal:
             try:
                 if value is None or isinstance(value, bool):
                     raise ValueError
                 amount = Decimal(str(value))
-                if (not amount.is_finite() or amount < 0
-                        or amount > Decimal("9999999999.99")
-                        or amount != amount.quantize(Decimal("0.01"))):
+                if (
+                    not amount.is_finite()
+                    or amount < 0
+                    or amount > Decimal("9999999999.99")
+                    or amount != amount.quantize(Decimal("0.01"))
+                ):
                     raise ValueError
                 return amount
             except (ArithmeticError, ValueError, TypeError, InvalidOperation) as exc:
@@ -351,6 +373,9 @@ class PaymentInvariantService:
         return Decimal("0.00")
 
     def compute_visit_quote(self, visit: Visit):
+        return self._visit_quote(visit)
+
+    def _visit_quote(self, visit: Visit, *, snapshots=None):
         """Read one complete benefit-aware snapshot with exact line totals.
 
         Each line total is an aggregate over quantity, so callers must not
@@ -367,17 +392,41 @@ class PaymentInvariantService:
 
         visit_id = getattr(visit, "id", None)
         if self.db is None or type(visit_id) is not int or visit_id <= 0:
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Стоимость визита требует проверки")
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Стоимость визита требует проверки",
+            )
         # SQLite refreshes objects in the identity map while building its
         # snapshot. Preserve the caller's context before that refresh.
-        original_identity = (getattr(visit, "patient_id", None), getattr(visit, "encounter_id", None),
-                             getattr(visit, "confirmation_context_epoch", None))
+        original_identity = (
+            getattr(visit, "patient_id", None),
+            getattr(visit, "encounter_id", None),
+            getattr(visit, "confirmation_context_epoch", None),
+        )
         try:
-            quote = visit_financial_quote(self.db, visit_id)
+            if snapshots is None:
+                quote = visit_financial_quote(self.db, visit_id)
+            else:
+                from app.services.encounter_benefit_net import (
+                    quote_from_financial_snapshot,
+                )
+
+                quote = quote_from_financial_snapshot(
+                    snapshots.get(visit_id), visit_id=visit_id
+                )
         except BenefitQuoteError as exc:
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Стоимость визита требует проверки") from exc
-        if original_identity != (quote.patient_id, quote.encounter_id, quote.visit_context_epoch):
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Контекст визита изменился")
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Стоимость визита требует проверки",
+            ) from exc
+        if original_identity != (
+            quote.patient_id,
+            quote.encounter_id,
+            quote.visit_context_epoch,
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT, detail="Контекст визита изменился"
+            )
         if not quote.line_totals:
             # The canonical Visit model has no persisted total columns. Keep
             # the pre-existing legacy in-memory fallback only when the shared
@@ -385,10 +434,19 @@ class PaymentInvariantService:
             legacy_total = self._compute_unadjusted_total(visit, empty_services=True)
             if legacy_total:
                 if quote.has_benefit:
-                    raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Стоимость визита требует проверки")
-                return BenefitVisitQuote(legacy_total, quote.line_totals, patient_id=quote.patient_id,
-                                         encounter_id=quote.encounter_id, visit_context_epoch=quote.visit_context_epoch,
-                                         snapshot_digest=quote.snapshot_digest, currency=quote.currency)
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail="Стоимость визита требует проверки",
+                    )
+                return BenefitVisitQuote(
+                    legacy_total,
+                    quote.line_totals,
+                    patient_id=quote.patient_id,
+                    encounter_id=quote.encounter_id,
+                    visit_context_epoch=quote.visit_context_epoch,
+                    snapshot_digest=quote.snapshot_digest,
+                    currency=quote.currency,
+                )
         return quote
 
     def compute_total_cost(self, visit: Visit) -> Decimal:
@@ -403,39 +461,66 @@ class PaymentInvariantService:
         is inferred from today's catalog or silently converted.
         """
         quote = self.compute_visit_quote(visit)
-        if (type(currency) is not str or quote.currency is None or currency != quote.currency):
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Валюта визита требует сверки")
+        if (
+            type(currency) is not str
+            or quote.currency is None
+            or currency != quote.currency
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Валюта визита требует сверки",
+            )
         mismatch_payment = (
             self.db.query(Payment.id)
             .outerjoin(PaymentVisit, PaymentVisit.payment_id == Payment.id)
-            .filter(or_(Payment.visit_id == visit.id, PaymentVisit.visit_id == visit.id))
+            .filter(
+                or_(Payment.visit_id == visit.id, PaymentVisit.visit_id == visit.id)
+            )
             .filter(or_(Payment.currency.is_(None), Payment.currency != currency))
             .first()
         )
         mismatch_invoice = (
             self.db.query(PaymentInvoice.id)
-            .join(PaymentInvoiceVisit, PaymentInvoiceVisit.invoice_id == PaymentInvoice.id)
+            .join(
+                PaymentInvoiceVisit, PaymentInvoiceVisit.invoice_id == PaymentInvoice.id
+            )
             .filter(PaymentInvoiceVisit.visit_id == visit.id)
-            .filter(or_(PaymentInvoice.currency.is_(None), PaymentInvoice.currency != currency))
+            .filter(
+                or_(
+                    PaymentInvoice.currency.is_(None),
+                    PaymentInvoice.currency != currency,
+                )
+            )
             .first()
         )
         if mismatch_payment or mismatch_invoice:
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Валюта платежной истории требует сверки")
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Валюта платежной истории требует сверки",
+            )
         return quote
 
     def _has_unresolved_payment_intent(self, visit_id: int) -> bool:
         # The caller owns the Visit lock and has verified full RLS visibility.
         # The reservation's non-deferrable Visit FK prevents a concurrent
         # insertion from passing that lock until this transaction finishes.
-        if self.db.query(ProviderActiveVisitReservation.visit_id).filter_by(visit_id=visit_id).first() is not None:
+        if (
+            self.db.query(ProviderActiveVisitReservation.visit_id)
+            .filter_by(visit_id=visit_id)
+            .first()
+            is not None
+        ):
             return True
         return (
             self.db.query(Payment.id)
             .outerjoin(PaymentVisit, PaymentVisit.payment_id == Payment.id)
             .filter(
                 or_(Payment.visit_id == visit_id, PaymentVisit.visit_id == visit_id),
-                or_(Payment.status.in_(["pending", "processing"]),
-                    (Payment.status == "failed") & Payment.provider_payment_id.is_not(None)),
+                or_(
+                    Payment.status.in_(["pending", "processing"]),
+                    (Payment.status == "failed")
+                    & Payment.provider_payment_id.is_not(None),
+                ),
             )
             .first()
         ) is not None
@@ -445,16 +530,22 @@ class PaymentInvariantService:
         try:
             visit_ids = require_preflighted_payment_visits(self.db, visit_id)
             if any(self._has_unresolved_payment_intent(item) for item in visit_ids):
-                raise FinancialFenceError("Существующая попытка оплаты требует проверки")
+                raise FinancialFenceError(
+                    "Существующая попытка оплаты требует проверки"
+                )
         except FinancialFenceError as exc:
             self.db.rollback()
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except DBAPIError as exc:
-            sqlstate = getattr(exc.orig, "sqlstate", None) or getattr(exc.orig, "pgcode", None)
+            sqlstate = getattr(exc.orig, "sqlstate", None) or getattr(
+                exc.orig, "pgcode", None
+            )
             if sqlstate != "55P03":
                 raise
             self.db.rollback()
-            raise HTTPException(status_code=409, detail="Обращение занято, повторите оплату") from exc
+            raise HTTPException(
+                status_code=409, detail="Обращение занято, повторите оплату"
+            ) from exc
 
     def compute_paid_amount(self, visit_id: int) -> Decimal:
         """Compute the total paid amount for a visit.
@@ -527,10 +618,9 @@ class PaymentInvariantService:
         for credit in deposit_credits:
             if credit.payment_id is None:
                 continue
-            completed[credit.payment_id] = (
-                completed.get(credit.payment_id, Decimal("0"))
-                + Decimal(str(credit.amount or 0))
-            )
+            completed[credit.payment_id] = completed.get(
+                credit.payment_id, Decimal("0")
+            ) + Decimal(str(credit.amount or 0))
 
         completed_requests = (
             self.db.query(RefundRequest)
@@ -543,10 +633,9 @@ class PaymentInvariantService:
         for request in completed_requests:
             if request.payment_id is None:
                 continue
-            completed[request.payment_id] = (
-                completed.get(request.payment_id, Decimal("0"))
-                + Decimal(str(request.refund_amount or 0))
-            )
+            completed[request.payment_id] = completed.get(
+                request.payment_id, Decimal("0")
+            ) + Decimal(str(request.refund_amount or 0))
 
         return completed
 
@@ -562,26 +651,40 @@ class PaymentInvariantService:
             try:
                 _verify_complete_backend_reads(self.db, _financial_schema(self.db))
             except FinancialFenceError as exc:
-                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT, detail=str(exc)
+                ) from exc
 
     def _read_payment_ledger(
-        self, visit_ids: list[int], *, require_resolved: bool = True,
+        self,
+        visit_ids: list[int],
+        *,
+        require_resolved: bool = True,
     ) -> tuple[list[Row], set[int]]:
         """Read receipts and their complete allocation links in one snapshot."""
         if not visit_ids:
             return [], set()
         self._require_complete_payment_ledger()
         requested = set(visit_ids)
-        linked_payment_ids = select(PaymentVisit.payment_id).where(PaymentVisit.visit_id.in_(requested))
+        linked_payment_ids = select(PaymentVisit.payment_id).where(
+            PaymentVisit.visit_id.in_(requested)
+        )
         rows = (
             self.db.query(
-                Payment.id, Payment.visit_id, Payment.amount, Payment.status,
-                Payment.refunded_amount, Payment.currency, Payment.method,
+                Payment.id,
+                Payment.visit_id,
+                Payment.amount,
+                Payment.status,
+                Payment.refunded_amount,
+                Payment.currency,
+                Payment.method,
                 PaymentVisit.visit_id.label("linked_visit_id"),
                 PaymentVisit.amount.label("linked_amount"),
             )
             .outerjoin(PaymentVisit, PaymentVisit.payment_id == Payment.id)
-            .filter(or_(Payment.visit_id.in_(requested), Payment.id.in_(linked_payment_ids)))
+            .filter(
+                or_(Payment.visit_id.in_(requested), Payment.id.in_(linked_payment_ids))
+            )
             .order_by(Payment.id, PaymentVisit.id)
             .all()
         )
@@ -597,22 +700,33 @@ class PaymentInvariantService:
             if (
                 payment.status in {"paid", "completed"}
                 and payment.linked_visit_id is not None
-                and (len(links) != 1 or payment.linked_visit_id != payment.visit_id
-                     or payment.linked_amount != payment.amount)
+                and (
+                    len(links) != 1
+                    or payment.linked_visit_id != payment.visit_id
+                    or payment.linked_amount != payment.amount
+                )
             ):
                 unresolved.add(payment.visit_id)
                 unresolved.update(link.linked_visit_id for link in links)
         unresolved.intersection_update(requested)
         if unresolved and require_resolved:
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Распределение платежей требует сверки")
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Распределение платежей требует сверки",
+            )
         return direct_payments, unresolved
 
-    def recorded_payment_states(self, visits: list[Visit]) -> dict[int, tuple[str, str | None]]:
-        """Project each visit's receipt status independently for registrar lists."""
+    def recorded_payment_states(
+        self, visits: list[Visit], *, balances: dict | None = None
+    ) -> dict[int, tuple[str, str | None]]:
+        """Project receipt states and optionally fill a fresh map of verified balances."""
+        if balances is not None:
+            balances.clear()
         reconciliation = (PAYMENT_RECONCILIATION_REQUIRED, None)
         try:
             payments, unresolved = self._read_payment_ledger(
-                [visit.id for visit in visits], require_resolved=False,
+                [visit.id for visit in visits],
+                require_resolved=False,
             )
         except HTTPException as exc:
             if exc.status_code != status.HTTP_409_CONFLICT:
@@ -623,14 +737,44 @@ class PaymentInvariantService:
         for payment in payments:
             payments_by_visit.setdefault(payment.visit_id, []).append(payment)
 
+        from app.services.encounter_benefit_net import (
+            BenefitQuoteError,
+            registrar_financial_snapshots,
+        )
+
         states = dict.fromkeys(unresolved, reconciliation)
+        snapshots = None
+        if balances is not None:
+            try:
+                snapshots = registrar_financial_snapshots(
+                    self.db, [visit.id for visit in visits]
+                )
+            except BenefitQuoteError:
+                return dict.fromkeys((visit.id for visit in visits), reconciliation)
         for visit in visits:
             visit_payments = payments_by_visit.get(visit.id)
-            if visit.id in unresolved or not visit_payments:
+            if visit.id in unresolved or (not visit_payments and balances is None):
                 continue
             try:
-                row = self._summarize_visits([visit], visit_payments)["visits"][0]
-                states[visit.id] = (row["payment_status"], row["payment_type"])
+                summary = self._summarize_visits(
+                    [visit], visit_payments or [], snapshots=snapshots
+                )
+                row = summary["visits"][0]
+                if balances is not None and summary["currency"]:
+                    balances[visit.id] = {
+                        "balance_visit_id": visit.id,
+                        "currency": summary["currency"],
+                        **{
+                            key: str(row[key])
+                            for key in (
+                                "total_amount",
+                                "paid_amount",
+                                "remaining_amount",
+                            )
+                        },
+                    }
+                if visit_payments:
+                    states[visit.id] = (row["payment_status"], row["payment_type"])
             except HTTPException as exc:
                 if exc.status_code != status.HTTP_409_CONFLICT:
                     raise
@@ -647,7 +791,9 @@ class PaymentInvariantService:
         payments, _ = self._read_payment_ledger([visit.id for visit in ordered_visits])
         return self._summarize_visits(ordered_visits, payments)
 
-    def _summarize_visits(self, visits: list[Visit], payments: Sequence[Row]) -> dict[str, Any]:
+    def _summarize_visits(
+        self, visits: list[Visit], payments: Sequence[Row], *, snapshots=None
+    ) -> dict[str, Any]:
         settled_by_visit: dict[int, list[Row]] = {}
         for payment in payments:
             if payment.status in {"paid", "completed"}:
@@ -657,16 +803,26 @@ class PaymentInvariantService:
         currencies: set[str] = set()
         quote_contexts = []
         for visit in visits:
-            quote = self.compute_visit_quote(visit)
+            quote = (
+                self.compute_visit_quote(visit)
+                if snapshots is None
+                else self._visit_quote(visit, snapshots=snapshots)
+            )
             total = quote.total
             quote_contexts.append((visit.id, quote.snapshot_digest))
             settled = settled_by_visit.get(visit.id, [])
             if quote.currency is None and (quote.line_totals or total or settled):
-                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Валюта визита требует сверки")
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Валюта визита требует сверки",
+                )
             if quote.currency is not None:
                 currencies.add(quote.currency)
                 if any(payment.currency != quote.currency for payment in settled):
-                    raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Валюта платежа требует сверки")
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail="Валюта платежа требует сверки",
+                    )
             paid = sum(
                 (self._net_settled_amount(payment) for payment in settled),
                 Decimal("0"),
@@ -678,16 +834,19 @@ class PaymentInvariantService:
                     "total_amount": total,
                     "paid_amount": paid,
                     "remaining_amount": remaining,
-                    "payment_status": "paid"
-                    if (total > 0 or paid > 0) and remaining == 0
-                    else "partial"
-                    if paid > 0
-                    else "pending",
+                    "payment_status": (
+                        "paid"
+                        if (total > 0 or paid > 0) and remaining == 0
+                        else ("partial" if paid > 0 else "pending")
+                    ),
                     "payment_type": settled[-1].method if settled else None,
                 }
             )
         if len(currencies) > 1:
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Визиты в разных валютах требуют сверки")
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Визиты в разных валютах требуют сверки",
+            )
         total = sum((row["total_amount"] for row in rows), Decimal("0"))
         paid = sum((row["paid_amount"] for row in rows), Decimal("0"))
         remaining = sum((row["remaining_amount"] for row in rows), Decimal("0"))
@@ -695,7 +854,15 @@ class PaymentInvariantService:
             "visits": rows,
             "quote_contexts": quote_contexts,
             "payments": [
-                (p.id, p.visit_id, p.amount, p.status, p.refunded_amount, p.currency, p.method)
+                (
+                    p.id,
+                    p.visit_id,
+                    p.amount,
+                    p.status,
+                    p.refunded_amount,
+                    p.currency,
+                    p.method,
+                )
                 for p in payments
             ],
         }
@@ -707,11 +874,11 @@ class PaymentInvariantService:
             "paid_amount": paid,
             "remaining_amount": remaining,
             "currency": next(iter(currencies)) if currencies else None,
-            "payment_status": "paid"
-            if (total > 0 or paid > 0) and remaining == 0
-            else "partial"
-            if paid > 0
-            else "pending",
+            "payment_status": (
+                "paid"
+                if (total > 0 or paid > 0) and remaining == 0
+                else ("partial" if paid > 0 else "pending")
+            ),
             "can_pay": remaining > 0,
             "snapshot": snapshot,
             "visits": rows,
@@ -944,7 +1111,11 @@ class PaymentInvariantService:
                 detail="Payment amount must be positive",
             )
 
-        if method in CASHIER_IMMEDIATE_PAID_METHODS and provider is None and settling_invoice_id is None:
+        if (
+            method in CASHIER_IMMEDIATE_PAID_METHODS
+            and provider is None
+            and settling_invoice_id is None
+        ):
             self.preflight_new_payment([visit_id])
         else:
             self.preflight_payment_groups([visit_id])
@@ -962,8 +1133,10 @@ class PaymentInvariantService:
 
         total_cost = self._require_payment_currency(visit, currency).total
         if method in {"cash", "card"} and self._has_unresolved_payment_intent(visit_id):
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT,
-                                detail="Существующая попытка оплаты требует проверки до приёма платежа")
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Существующая попытка оплаты требует проверки до приёма платежа",
+            )
         paid_amount = self.compute_paid_amount(visit_id)
         remaining_debt = total_cost - paid_amount
 
@@ -1161,8 +1334,10 @@ class PaymentInvariantService:
         # if the user already has a pending PayMe payment, don't create
         # another one for the same provider.
         if self._has_unresolved_payment_intent(visit_id):
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT,
-                                detail="Существующая попытка оплаты требует проверки до повторного запуска")
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Существующая попытка оплаты требует проверки до повторного запуска",
+            )
 
         # Create the pending payment.
         new_payment = Payment(

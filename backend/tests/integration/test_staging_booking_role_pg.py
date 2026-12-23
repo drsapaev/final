@@ -27,6 +27,28 @@ from tests.conftest import mint_access_token
 from tests.unit.test_telegram_mini_app_jwt import BOT_TOKEN, signed_init_data
 
 
+def _check_policy_drift(owner):
+    from provision_staging_booking_role import _check_booking_tables
+
+    # Each connection rolls back its DDL before the actual rehearsal.
+    changes = (
+        "DROP POLICY financial_fence_lock ON public.visits",
+        "ALTER POLICY financial_fence_read ON public.visits TO PUBLIC",
+        "ALTER POLICY financial_fence_read ON public.visits USING (true)",
+        "ALTER POLICY financial_fence_lock ON public.visits WITH CHECK (true)",
+        "CREATE POLICY unexpected ON public.visits FOR SELECT USING (true)",
+        "CREATE POLICY financial_fence_read ON public.patients FOR SELECT "
+        "TO pg_database_owner USING (true)",
+    )
+    for ddl in changes:
+        with owner.connect() as db:
+            db.exec_driver_sql("SET LOCAL search_path = pg_catalog")
+            _check_booking_tables(db)
+            db.exec_driver_sql(ddl)
+            with pytest.raises(ValueError, match="Unexpected booking RLS policies"):
+                _check_booking_tables(db)
+
+
 @pytest.mark.integration
 def test_booking_role_on_disposable_postgres(monkeypatch, request):
     directory = os.environ.get("T2_DISPOSABLE_PGDATA")
@@ -65,6 +87,7 @@ def test_booking_role_on_disposable_postgres(monkeypatch, request):
         fixture = seed_staging_booking_fixture(db, chat)
         db.commit()
 
+    _check_policy_drift(owner)
     password = secrets.token_hex(32)
     provision(owner, password)
     with pytest.raises(ValueError, match="fresh synthetic"):
@@ -193,16 +216,13 @@ def test_booking_role_on_disposable_postgres(monkeypatch, request):
             db.execute(text("SELECT patient_id FROM appointments")).scalar_one()
             == fixture["patient_id"]
         )
-        assert (
-            db.execute(
-                text(
-                    """
-            SELECT event_type, actor_user_id FROM public_booking_request_events ORDER BY id
-        """
-                )
-            ).all()
-            == [("submitted", None), ("confirmed", admin_id)]
-        )
+        events = db.execute(
+            text(
+                "SELECT event_type, actor_user_id "
+                "FROM public_booking_request_events ORDER BY id"
+            )
+        ).all()
+        assert events == [("submitted", None), ("confirmed", admin_id)]
         audit = db.execute(
             text(
                 """

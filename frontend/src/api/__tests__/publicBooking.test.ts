@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { AxiosHeaders } from 'axios';
 
 vi.mock('../client', () => ({
   api: { get: vi.fn(), post: vi.fn(), delete: vi.fn() },
@@ -51,11 +52,17 @@ describe('publicBooking API adapter', () => {
     expect(mockedApi.get).toHaveBeenCalledTimes(1);
   });
 
-  it('honors a gateway Retry-After header', async () => {
-    const failure = { isAxiosError: true, response: { status: 502, headers: { 'retry-after': '5' } } };
+  it.each([
+    { 'retry-after': '5' },
+    { 'Retry-After': '5' },
+    { 'ReTrY-AfTeR': '0' },
+    new AxiosHeaders({ 'Retry-After': '5' }),
+  ])('honors a gateway Retry-After header regardless of casing (%j)', async headers => {
+    const failure = { isAxiosError: true, response: { status: 502, headers } };
     mockedApi.get.mockRejectedValue(failure);
     await expect(getPublicBookingOptions('ru')).rejects.toBe(failure);
     expect(mockedApi.get).toHaveBeenCalledTimes(1);
+    expect(mockedApi.post).not.toHaveBeenCalled();
   });
 
   it('limits network recovery to one more GET', async () => {

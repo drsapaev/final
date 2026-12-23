@@ -281,9 +281,13 @@ export async function getPublicBookingOptions(
   } catch (error) {
     if (!isAxiosError(error) || signal?.aborted) throw error;
     const { response } = error;
+    const headers = response?.headers;
+    const retryAfter = typeof headers?.get === 'function'
+      ? headers.get('Retry-After')
+      : Object.entries(headers ?? {}).find(([name]) => name.toLowerCase() === 'retry-after')?.[1];
     // A structured 503 can indicate invalid clinic settings. Leave it closed.
     const transient = response
-      ? [502, 504].includes(response.status) && response.headers?.['retry-after'] == null
+      ? [502, 504].includes(response.status) && retryAfter == null
       : error.code === 'ERR_NETWORK';
     if (!transient || Date.now() + retryDelay >= retryDeadline) throw error;
     await new Promise(resolve => setTimeout(resolve, retryDelay));

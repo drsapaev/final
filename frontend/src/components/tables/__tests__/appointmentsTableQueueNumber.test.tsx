@@ -315,7 +315,7 @@ describe('registrar online intake direction', () => {
 });
 
 describe('registrar daily worklist layout', () => {
-  const getColumns = (isDoctorView = false, onActionClick = () => {}) => {
+  const getColumns = (isDoctorView = false, onActionClick = () => {}, compact = true) => {
     const { result } = renderHook(() => useAppointmentsTableRenderers({
       t,
       services: {},
@@ -325,7 +325,8 @@ describe('registrar daily worklist layout', () => {
     return buildAppointmentsTableColumns({
       t,
       isDoctorView,
-      compactRegistrarWorklist: true,
+      compactRegistrarWorklist: compact,
+      registrarWorklist: !isDoctorView,
       showCheckboxes: false,
       selectedRows: new Set(),
       paginatedData: [],
@@ -334,9 +335,45 @@ describe('registrar daily worklist layout', () => {
       onActionClick,
       ...result.current,
       formatPhoneNumber: (phone) => phone,
-      getDisplayAmount: () => 0,
+      getDisplayAmount: (record) => Number(record.cost ?? 0),
     });
   };
+
+  it.each([false, true])('keeps a visible payment opener for focus return (compact %s)', (compact) => {
+    const row: AppointmentRow = {
+      id: 401,
+      remaining_amount: 10000,
+      available_actions: ['mark_paid'],
+      grouped_records: [
+        { visit_id: 401, available_actions: ['mark_paid'] },
+        { visit_id: 402, available_actions: [] },
+      ],
+    };
+    const onActionClick = vi.fn(() => document.activeElement);
+    const column = getColumns(false, onActionClick, compact).find(({ key }) => key === 'actions');
+    const { container } = render(<div>{column?.render?.(null, row, 0)}</div>);
+    const pay = screen.getByText('misc.eat_payment');
+    const menu = container.querySelector('details');
+    if (compact) {
+      expect(menu).toBeTruthy();
+      menu!.open = true;
+      pay.focus();
+    }
+    fireEvent.mouseDown(pay);
+    fireEvent.click(pay);
+    expect(onActionClick).toHaveBeenCalledOnce();
+    expect(onActionClick.mock.results[0].value).toBe(compact ? menu?.querySelector('summary') : pay);
+    if (compact) expect(menu?.open).toBe(false);
+  });
+
+  it.each([false, true])('keeps the server currency on verified totals (compact %s)', (compact) => {
+    const row: AppointmentRow = { id: 401, cost: 42000, currency: 'KZT', remaining_amount: 27000 };
+    const column = getColumns(false, vi.fn(), compact).find(({ key }) => key === (compact ? 'payment_type' : 'cost'));
+    const { container } = render(<div>{column?.render?.(null, row, 0)}</div>);
+    expect(container).toHaveTextContent('KZT');
+    expect(container).not.toHaveTextContent('misc.eat_amount_with_currency');
+    if (compact) expect(container.querySelector('.eat-worklist-payment-balance')).toHaveTextContent('KZT');
+  });
 
   it('uses six daily-action columns in the recommended order', () => {
     const columns = getColumns();

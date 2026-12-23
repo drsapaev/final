@@ -6,12 +6,15 @@ file with pytest --noconftest -o addopts=. Only a new scratch cluster is used.
 
 from __future__ import annotations
 
+import gzip
 import os
 import runpy
 import secrets
 import socket
 import subprocess
+from contextlib import contextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pytest
 
@@ -35,23 +38,39 @@ def scratch_pg(tmp_path):
 
     user = "rehearsal_" + secrets.token_hex(6)
     password = secrets.token_hex(24)
+    # Keep the cluster lifetime shorter than pytest's retained temp directories.
+    with TemporaryDirectory(dir=tmp_path) as root:
+        with _scratch_cluster(tools, user, password, Path(root)) as cluster:
+            yield cluster
+
+
+@contextmanager
+def _scratch_cluster(tools, user, password, tmp_path):
     data = tmp_path / "cluster"
-    pwfile = tmp_path / "synthetic.pw"
-    pwfile.write_text(password + "\n", encoding="ascii")
     env = {
         key: value
         for key, value in os.environ.items()
         if not key.upper().startswith("PG")
     }
     env.update(
-        PGPASSWORD=password,
         PGPASSFILE=str(tmp_path / "unused.pgpass"),
         PGCONNECT_TIMEOUT="4",
     )
     env.update(LC_ALL="C", LANG="C")
-    startup = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 
     def run(name, *args, archive=None, success=True, password_override=None):
+        # initdb asks twice. Both prompts must read the pipe, never a console.
+        init = name == "initdb"
+        startup = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+        child_env = env.copy()
+        if init and os.name == "nt":
+            # PostgreSQL 17 simple_prompt can reopen CONIN$ in its Windows
+            # subprocess. Use its standard stdin fallback for initdb only.
+            child_env["OSTYPE"] = "msys"
+        if name in {"psql", "pg_dump", "pg_restore", "pg_basebackup"}:
+            child_env["PGPASSWORD"] = (
+                password if password_override is None else password_override
+            )
         # On Windows a started server can inherit pg_ctl's pipe handles.
         # Use no pipes for cluster control; server startup goes to pg.log.
         output = (
@@ -61,14 +80,11 @@ def scratch_pg(tmp_path):
         )
         result = subprocess.run(
             [str(tools[name]), *map(str, args)],
-            input=archive,
-            env=(
-                env
-                if password_override is None
-                else {**env, "PGPASSWORD": password_override}
-            ),
+            input=(password + "\n").encode("ascii") * 2 if init else archive,
+            env=child_env,
             timeout=45,
             creationflags=startup,
+            start_new_session=init and os.name != "nt",
             check=False,
             **output,
         )
@@ -87,12 +103,21 @@ def scratch_pg(tmp_path):
         "--encoding=UTF8",
         "--no-locale",
         "--auth=scram-sha-256",
-        f"--pwfile={pwfile}",
+        "--pwprompt",
     )
-    pwfile.unlink()
+    with _running_cluster(run, tools, user, data) as cluster:
+        sql, invoke, _ = cluster
+        for name in ("synthetic_source", "synthetic_negative", "synthetic_restore"):
+            sql("postgres", f"CREATE DATABASE {name} TEMPLATE template0")
+        yield cluster
+
+
+@contextmanager
+def _running_cluster(run, tools, user, data):
     with socket.socket() as reserved:
         reserved.bind(("127.0.0.1", 0))
         port = reserved.getsockname()[1]
+    assert port != 5432
     connect = ("-h", "127.0.0.1", "-p", port, "-U", user)
 
     def sql(db, statement, *, success=True):
@@ -125,33 +150,141 @@ def scratch_pg(tmp_path):
         )
 
     invoke.port = port
+    invoke.endpoint = connect
+    invoke.user = user
+    invoke.data = data
+    invoke.tools = tools
     invoke.pg_restore = tools["pg_restore"]
     try:
+        options = f"-h 127.0.0.1 -p {port} -c shared_buffers=16MB -c max_connections=20"
+        if os.name != "nt":
+            options += " -c unix_socket_directories="
         run(
             "pg_ctl",
             "start",
             "-D",
             data,
             "-l",
-            tmp_path / "pg.log",
+            data.with_suffix(".log"),
             "-w",
             "-t",
             25,
             "-o",
-            f"-h 127.0.0.1 -p {port}",
+            options,
         )
         identity = sql("postgres", "SHOW data_directory").stdout.decode().strip()
         assert Path(identity).resolve() == data.resolve()
-        for name in ("synthetic_source", "synthetic_negative", "synthetic_restore"):
-            sql("postgres", f"CREATE DATABASE {name} TEMPLATE template0")
+        assert (
+            sql("postgres", "SELECT inet_server_port()").stdout.strip()
+            == str(port).encode()
+        )
         yield sql, invoke, run
     finally:
         if (data / "postmaster.pid").is_file():
             run("pg_ctl", "stop", "-D", data, "-m", "fast", "-w", "-t", 25)
 
 
-def test_public_only_archive_is_not_a_recovery_of_cross_schema_dependencies(scratch_pg):
-    sql, invoke, run = scratch_pg
+def test_service_gzip_restore_reads_back_and_rolls_back(
+    scratch_pg, monkeypatch, tmp_path
+):
+    """Exercise the real backup, gzip and pg_restore tools on fixture databases."""
+    from app.services import backup_service as service
+
+    sql, invoke, _ = scratch_pg
+    source, target = "synthetic_source", "synthetic_restore"
+    password = secrets.token_hex(24)
+    # Keep the ephemeral login out of psql's argv.
+    invoke(
+        "psql",
+        "postgres",
+        "-X",
+        "-v",
+        "ON_ERROR_STOP=1",
+        "-f",
+        "-",
+        archive=(
+            "CREATE ROLE synthetic_operator LOGIN NOSUPERUSER NOBYPASSRLS "
+            f"NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD '{password}';"
+        ).encode("ascii"),
+    )
+    for db in (source, target):
+        sql(
+            db,
+            "GRANT CREATE ON SCHEMA public TO synthetic_operator; "
+            "SET ROLE synthetic_operator; "
+            "CREATE TABLE public.synthetic_probe (value text NOT NULL)",
+        )
+    sql(source, "INSERT INTO public.synthetic_probe VALUES ('SYNTHETIC-restored')")
+    sql(target, "INSERT INTO public.synthetic_probe VALUES ('SYNTHETIC-before')")
+
+    def dump():
+        return invoke("pg_dump", source, "-Fc", "--table=public.synthetic_probe").stdout
+
+    def read_target():
+        return sql(target, "SELECT value FROM public.synthetic_probe").stdout.strip()
+
+    tools = {
+        "pg_restore": invoke.pg_restore,
+        "pg_dump": invoke.pg_restore.with_name("pg_dump" + invoke.pg_restore.suffix),
+    }
+    monkeypatch.setattr(service, "_resolve_pg_tool", lambda name: str(tools[name]))
+    monkeypatch.setattr(
+        service,
+        "_get_database_url",
+        lambda: f"postgresql://synthetic_operator:{password}@127.0.0.1:{invoke.port}/{target}",
+    )
+    monkeypatch.setattr(service.r2_uploader, "r2_configured", lambda: False)
+    monkeypatch.setenv("BACKUP_COMPRESS", "true")
+    monkeypatch.setenv("BACKUP_RETENTION_DAYS", "7")
+    monkeypatch.setenv("MAX_BACKUPS", "10")
+    svc = service.BackupService(None, str(tmp_path / "archives"))
+    plain = svc.backup_dir / "synthetic.db"
+    payload = dump()
+    plain.write_bytes(payload)
+    assert svc.verify_backup(plain.name)["valid"]
+    plain.unlink()
+    archive = svc.backup_dir / "synthetic.db.gz"
+    original = gzip.compress(payload)
+    archive.write_bytes(original)
+    assert read_target() == b"SYNTHETIC-before"
+    assert svc.verify_backup(archive.name)["valid"]
+    restored = svc.restore_backup(archive.name)
+    assert restored["success"] and read_target() == b"SYNTHETIC-restored"
+    assert svc.verify_backup(restored["safety_backup"])["valid"]
+    assert archive.read_bytes() == original
+
+    sql(target, "UPDATE public.synthetic_probe SET value = 'SYNTHETIC-keep'")
+    for content, error in ((original[:-4], EOFError), (gzip.compress(b""), ValueError)):
+        archive.write_bytes(content)
+        assert not svc.verify_backup(archive.name)["valid"]
+        with pytest.raises(error):
+            svc.restore_backup(archive.name)
+        assert archive.read_bytes() == content
+        assert read_target() == b"SYNTHETIC-keep"
+
+    # A table-only dump has a valid TOC but its default needs a source-only
+    # function. CREATE fails after DROP, so the old table must be rolled back.
+    sql(
+        source,
+        "CREATE FUNCTION public.synthetic_default() RETURNS text LANGUAGE SQL "
+        "AS $$ SELECT 'SYNTHETIC-default'::text $$; "
+        "ALTER TABLE public.synthetic_probe ALTER COLUMN value "
+        "SET DEFAULT public.synthetic_default()",
+    )
+    incomplete = gzip.compress(dump())
+    archive.write_bytes(incomplete)
+    assert svc.verify_backup(archive.name)["valid"]
+    with pytest.raises(RuntimeError, match="pg_restore failed"):
+        svc.restore_backup(archive.name)
+    assert archive.read_bytes() == incomplete
+    assert read_target() == b"SYNTHETIC-keep"
+
+    # Also recover the pre-restore sentinel from the service's own safety dump.
+    assert svc.restore_backup(restored["safety_backup"])["success"]
+    assert read_target() == b"SYNTHETIC-before"
+
+
+def _seed_cross_schema(sql):
     sql("postgres", "CREATE ROLE synthetic_app NOLOGIN NOSUPERUSER NOBYPASSRLS")
     sql(
         "synthetic_source",
@@ -180,6 +313,10 @@ def test_public_only_archive_is_not_a_recovery_of_cross_schema_dependencies(scra
     """,
     )
 
+
+def test_public_only_archive_is_not_a_recovery_of_cross_schema_dependencies(scratch_pg):
+    sql, invoke, run = scratch_pg
+    _seed_cross_schema(sql)
     flags = ("--format=custom", "--no-owner", "--no-privileges")
     partial = invoke(
         "pg_dump", "synthetic_source", *flags, f"--schema={_PUBLIC}"
@@ -488,12 +625,55 @@ def test_windows_role_reservation_is_atomic(scratch_pg):
     )
 
 
+def _archive_runner(invoke, url, tmp_path, monkeypatch):
+    from cryptography.fernet import Fernet
+
+    backend = Path(__file__).resolve().parents[2]
+    runner = runpy.run_path(str(backend.parent / "ops/scripts/backup_local_to_r2.py"))
+    env = runner["main"].__globals__
+    # Load the same standalone contract as the task, without importing the
+    # application's engine or reading a real configuration. Only the target
+    # database and port differ, both belonging to the new test cluster.
+    contract = runpy.run_path(str(backend / "app/db/windows_roles.py"))
+    contract["local_url"].__globals__.update(
+        DATABASE="synthetic_source", PORT=invoke.port
+    )
+    monkeypatch.setitem(env, "_reader_contract", lambda: contract)
+    monkeypatch.setitem(
+        env,
+        "PG_DUMP",
+        str(invoke.pg_restore.with_name("pg_dump" + invoke.pg_restore.suffix)),
+    )
+    monkeypatch.setitem(env, "PG_RESTORE", str(invoke.pg_restore))
+    profile = tmp_path / "backup.env"
+    cipher_key = Fernet.generate_key()
+    profile.write_text(
+        "BACKUP_DATABASE_URL="
+        + url.render_as_string(hide_password=False)
+        + "\nENCRYPTION_KEY="
+        + cipher_key.decode(),
+        encoding="utf-8",
+    )
+    args = [
+        "--source",
+        "local",
+        "--schema",
+        "public",
+        "--dedicated-reader",
+        "--preserve-existing",
+        "--backup-dir",
+        str(tmp_path),
+        "--env-file",
+        str(profile),
+    ]
+    return runner["main"], args, Fernet(cipher_key)
+
+
 def test_isolated_windows_database_roles(scratch_pg, monkeypatch, tmp_path):
     """Use real LOGIN sessions, never SET ROLE as a substitute for authentication."""
     import shutil
 
     from alembic.config import Config
-    from cryptography.fernet import Fernet
     from sqlalchemy import create_engine, text
     from sqlalchemy.engine import URL
     from sqlalchemy.exc import DBAPIError
@@ -688,41 +868,14 @@ def test_isolated_windows_database_roles(scratch_pg, monkeypatch, tmp_path):
 
     # Exercise the scheduled runner with the real dump, encryption, verification
     # and restore path. The temporary profile is never uploaded.
-    runner = runpy.run_path(str(backend.parent / "ops/scripts/backup_local_to_r2.py"))
-    env = runner["main"].__globals__
-    monkeypatch.setitem(env, "_reader_contract", lambda: vars(roles))
-    monkeypatch.setitem(
-        env,
-        "PG_DUMP",
-        str(invoke.pg_restore.with_name("pg_dump" + invoke.pg_restore.suffix)),
+    backup, args, cipher = _archive_runner(
+        invoke, reader.url, invoke.data.parent, monkeypatch
     )
-    monkeypatch.setitem(env, "PG_RESTORE", str(invoke.pg_restore))
-    profile = tmp_path / "backup.env"
-    cipher_key = Fernet.generate_key()
-    profile.write_text(
-        "BACKUP_DATABASE_URL="
-        + reader.url.render_as_string(hide_password=False)
-        + "\nENCRYPTION_KEY="
-        + cipher_key.decode(),
-        encoding="utf-8",
-    )
-    args = [
-        "--source",
-        "local",
-        "--schema",
-        "public",
-        "--dedicated-reader",
-        "--preserve-existing",
-        "--backup-dir",
-        str(tmp_path),
-        "--env-file",
-        str(profile),
-    ]
     sql(
         target, "GRANT UPDATE (visible) ON public.synthetic_probe TO clinic_prod_backup"
     )
-    assert runner["main"](args) == 1
-    assert not list(tmp_path.glob("*.dump.enc"))
+    assert backup(args) == 1
+    assert not list(invoke.data.parent.glob("*.dump.enc"))
     sql(
         target,
         "REVOKE UPDATE (visible) ON public.synthetic_probe FROM clinic_prod_backup",
@@ -734,20 +887,20 @@ def test_isolated_windows_database_roles(scratch_pg, monkeypatch, tmp_path):
     )
     with reader.connect() as conn:
         assert conn.scalar(text("SELECT count(*) FROM public.synthetic_probe")) == 1
-    assert runner["main"](args) == 1
-    assert not list(tmp_path.glob("*.dump.enc"))
+    assert backup(args) == 1
+    assert not list(invoke.data.parent.glob("*.dump.enc"))
     sql(target, "DROP POLICY synthetic_hidden ON public.synthetic_probe")
     sql(target, "DROP POLICY archive_read ON public.synthetic_probe")
-    assert runner["main"](args) == 1
-    assert not list(tmp_path.glob("*.dump.enc"))
+    assert backup(args) == 1
+    assert not list(invoke.data.parent.glob("*.dump.enc"))
     sql(
         target,
         "CREATE POLICY archive_read ON public.synthetic_probe FOR SELECT "
         "TO clinic_prod_backup USING (true)",
     )
-    assert runner["main"](args) == 0
-    (archive,) = list(tmp_path.glob("*.dump.enc"))
-    raw = Fernet(cipher_key).decrypt(archive.read_bytes())
+    assert backup(args) == 0
+    (archive,) = list(invoke.data.parent.glob("*.dump.enc"))
+    raw = cipher.decrypt(archive.read_bytes())
     invoke(
         "pg_restore",
         "synthetic_restore",
@@ -764,3 +917,179 @@ def test_isolated_windows_database_roles(scratch_pg, monkeypatch, tmp_path):
         ).stdout.strip()
         == b"2"
     )
+
+
+def _assert_original_boundary(sql):
+    # This reader is deliberately unusable in the serving cluster.
+    assert (
+        sql(
+            "synthetic_source",
+            """SELECT NOT rolcanlogin AND NOT rolreplication
+              AND NOT has_table_privilege(oid,'public.synthetic_rows','SELECT')
+              AND NOT has_schema_privilege(oid,'clinic_internal_synthetic','USAGE')
+              AND NOT EXISTS (SELECT FROM pg_policies WHERE schemaname='public'
+                              AND policyname='archive_read')
+           FROM pg_roles WHERE rolname='clinic_prod_backup'""",
+        ).stdout.strip()
+        == b"t"
+    )
+    assert (
+        sql(
+            "synthetic_source",
+            "SET ROLE synthetic_app; SELECT payload FROM public.synthetic_rows",
+        ).stdout.strip()
+        == b"ALPHA"
+    )
+
+
+def _check_copy_export(cluster, monkeypatch, folder):
+    """Only the disposable copy gets a login and a policy exposing both rows."""
+    from sqlalchemy.engine import URL
+
+    sql, invoke, run = cluster
+    target = "synthetic_source"
+    _assert_original_boundary(sql)
+    # Capture clean structure before the temporary archive grants. The public
+    # trigger needs the private schema even though its rows must stay local.
+    structure = invoke("pg_dump", target, "-Fc", "--schema-only").stdout
+    secret = secrets.token_hex(24)
+    invoke(
+        "psql",
+        target,
+        "-X",
+        "-q",
+        "-v",
+        "ON_ERROR_STOP=1",
+        archive=f"ALTER ROLE clinic_prod_backup LOGIN PASSWORD '{secret}';".encode(),
+    )
+    url = URL.create(
+        "postgresql+psycopg",
+        username="clinic_prod_backup",
+        password=secret,
+        host="127.0.0.1",
+        port=invoke.port,
+        database=target,
+    )
+    backup, args, cipher = _archive_runner(invoke, url, folder, monkeypatch)
+    sql(
+        target,
+        """GRANT USAGE ON SCHEMA public TO clinic_prod_backup;
+           GRANT SELECT ON public.synthetic_rows TO clinic_prod_backup;
+           GRANT SELECT ON SEQUENCE public.synthetic_rows_id_seq TO clinic_prod_backup""",
+    )
+    # SELECT alone silently misses rows under forced RLS. Never publish this.
+    assert backup(args) == 1
+    assert not list(folder.glob("*.dump.enc"))
+    sql(
+        target,
+        """CREATE POLICY archive_read ON public.synthetic_rows
+           FOR SELECT TO clinic_prod_backup USING (true)""",
+    )
+    assert backup(args) == 0
+    (archive,) = folder.glob("*.dump.enc")
+    public = cipher.decrypt(archive.read_bytes())
+    assert (
+        b"clinic_internal_synthetic"
+        not in run("pg_restore", "--list", archive=public).stdout
+    )
+    assert (
+        sql(
+            target,
+            """SELECT NOT has_schema_privilege('clinic_prod_backup',
+                                          'clinic_internal_synthetic','USAGE')
+           AND NOT has_table_privilege('clinic_prod_backup',
+                                       'public.synthetic_rows','UPDATE')""",
+        ).stdout.strip()
+        == b"t"
+    )
+    restore = "synthetic_restore"
+    for raw, section in [
+        (structure, "--section=pre-data"),
+        (public, "--data-only"),
+        (structure, "--section=post-data"),
+    ]:
+        invoke("pg_restore", restore, "--single-transaction", section, archive=raw)
+    assert (
+        sql(
+            restore,
+            """SELECT id,payload FROM public.synthetic_rows ORDER BY id;
+           SELECT last_value,is_called FROM public.synthetic_rows_id_seq;
+           SELECT count(*) FROM clinic_internal_synthetic.metadata;
+           SET ROLE synthetic_app; SELECT count(*) FROM public.synthetic_rows""",
+        ).stdout.splitlines()
+        == [b"1|ALPHA", b"2|BETA", b"41|t", b"0", b"1"]
+    )
+
+
+def test_public_export_on_disposable_copy(scratch_pg, monkeypatch):
+    """Independent logical check. This test cannot certify a physical backup."""
+    sql, invoke, _ = scratch_pg
+    _seed_cross_schema(sql)
+    sql("synthetic_source", _reservation(invoke))
+    _check_copy_export(scratch_pg, monkeypatch, invoke.data.parent)
+
+
+def test_verified_physical_copy_keeps_archive_access_off_source(
+    scratch_pg, monkeypatch
+):
+    """No configured server, external upload or fallback that omits WAL."""
+    sql, invoke, run = scratch_pg
+    target = "synthetic_source"
+    _seed_cross_schema(sql)
+    sql(target, _reservation(invoke))
+    _assert_original_boundary(sql)
+    for tool in ("pg_basebackup", "pg_verifybackup", "pg_waldump"):
+        path = invoke.pg_restore.with_name(tool + invoke.pg_restore.suffix)
+        assert path.is_file(), f"PostgreSQL 17 tool required: {tool}"
+        invoke.tools[tool] = path
+
+    # No clinic login is used as the cluster-wide snapshot identity. Only
+    # this random, initdb-created test administrator can reach the source.
+    mirror = invoke.data.parent / "mirror"
+    assert not mirror.exists()
+    run(
+        "pg_basebackup",
+        *invoke.endpoint,
+        "--no-password",
+        "-D",
+        mirror,
+        "--checkpoint=fast",
+        "--wal-method=stream",
+        "--manifest-checksums=SHA256",
+    )
+    run("pg_verifybackup", mirror)
+    marker = mirror / "PG_VERSION"
+    original = marker.read_bytes()
+    assert original.strip() == b"17"
+    marker.write_bytes(original.replace(b"17", b"16"))
+    try:
+        damaged = run("pg_verifybackup", mirror, success=False)
+        assert damaged.returncode != 0 and b"PG_VERSION" in damaged.stderr
+    finally:
+        marker.write_bytes(original)
+    run("pg_verifybackup", mirror)
+    # A write after the snapshot must stay in the source. If the second
+    # connection were accidentally pointed there, stop before any grants.
+    sql(target, "INSERT INTO public.synthetic_rows(cohort,payload) VALUES (2,'after')")
+    with _running_cluster(run, invoke.tools, invoke.user, mirror) as copy:
+        copied_sql, copied_invoke, _ = copy
+        assert copied_invoke.port != invoke.port
+        assert (
+            copied_sql(
+                target,
+                """SELECT NOT pg_is_in_recovery();
+               SELECT count(*) FROM public.synthetic_rows;
+               SELECT value FROM clinic_internal_synthetic.metadata""",
+            ).stdout.splitlines()
+            == [b"t", b"2", b"private-sentinel"]
+        )
+        _check_copy_export(copy, monkeypatch, mirror.parent)
+        _assert_original_boundary(sql)
+    assert not (mirror / "postmaster.pid").exists()
+    assert (
+        sql(
+            target, "SELECT id,payload FROM public.synthetic_rows WHERE id=42"
+        ).stdout.strip()
+        == b"42|AFTER"
+    )
+    _assert_original_boundary(sql)
