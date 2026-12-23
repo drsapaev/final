@@ -374,6 +374,7 @@ def _paid_invoice_print_tickets(
     )
     statement = (
         select(
+            OnlineQueueEntry.id.label("queue_entry_id"),
             OnlineQueueEntry.number.label("queue_number"),
             OnlineQueueEntry.status.label("queue_status"),
             DailyQueue.id.label("queue_id"),
@@ -424,12 +425,33 @@ def _paid_invoice_print_tickets(
         .order_by(Visit.id, DailyQueue.id, OnlineQueueEntry.number, OnlineQueueEntry.id)
     )
 
-    tickets = []
-    for row in db.execute(statement):
-        status = normalize_queue_status(row.queue_status)
-        if status != "served" and (
-            not row.queue_active or status not in POSITION_VISIBLE_RAW_STATUSES
+    # A paid-invoice print action must not offer a superseded station ticket
+    # as another current instruction. Keep served history if there is no newer
+    # live ticket for this exact visit and daily queue. Never compare numbers
+    # across queues: different stations can issue the same number.
+    rows = db.execute(statement).all()
+    latest_live_entry: dict[tuple[int, int], int] = {}
+    for row in rows:
+        if (
+            row.queue_active
+            and normalize_queue_status(row.queue_status)
+            in POSITION_VISIBLE_RAW_STATUSES
         ):
+            key = (row.visit_id, row.queue_id)
+            latest_live_entry[key] = max(
+                latest_live_entry.get(key, 0), row.queue_entry_id
+            )
+
+    tickets = []
+    for row in rows:
+        status = normalize_queue_status(row.queue_status)
+        if status == "served":
+            if (
+                latest_live_entry.get((row.visit_id, row.queue_id), 0)
+                > row.queue_entry_id
+            ):
+                continue
+        elif not row.queue_active or status not in POSITION_VISIBLE_RAW_STATUSES:
             continue
         tickets.append(
             {

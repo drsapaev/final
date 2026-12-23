@@ -751,6 +751,9 @@ def test_invoice_status_returns_only_already_issued_tickets_for_its_patient(
         ]
     )
     issued = [
+        # The new current ticket replaces an earlier served ticket in this
+        # exact visit/queue; the separate archived ticket must remain printable.
+        (ready, test_visit, test_visit.patient_id, 40, "served"),
         (ready, test_visit, test_visit.patient_id, 41, "waiting"),
         (archive, test_visit, test_visit.patient_id, 42, "completed"),
         (archive, test_visit, test_visit.patient_id, 43, "waiting"),
