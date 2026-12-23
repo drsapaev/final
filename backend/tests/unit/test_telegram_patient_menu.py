@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -653,3 +653,52 @@ async def test_group_bot_name_requires_same_credential_telegram_identity(
 
     monkeypatch.setattr(telegram_bot.httpx, "AsyncClient", fake_client)
     assert await telegram_bot._fetch_group_bot_username(token) == expected
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"sender_chat": {"id": -370024, "type": "supergroup"}},
+        {"is_topic_message": True},
+        {"is_topic_message": True, "message_thread_id": False},
+        {"is_topic_message": True, "message_thread_id": -1},
+        {"is_topic_message": True, "message_thread_id": "21"},
+        {"is_topic_message": "true", "message_thread_id": 21},
+        {
+            "chat": {"type": "supergroup", "id": -370024, "is_forum": True},
+            "message_thread_id": 21,
+        },
+    ],
+)
+async def test_group_start_requires_unambiguous_author_and_topic(monkeypatch, extra):
+    bot = TelegramBotService()
+    bot._send_message = AsyncMock()
+    resolve = AsyncMock(return_value="synthetic_clinic_bot")
+    monkeypatch.setattr(telegram_bot, "_resolve_group_bot_username", resolve)
+    message = _update("/start", chat_id=-370024, chat_type="supergroup")["message"]
+    message.update(message_id=8, **extra)
+
+    await telegram_bot._send_group_start_hint(bot, message)
+
+    resolve.assert_not_awaited()
+    bot._send_message.assert_not_awaited()
+
+
+async def test_group_reply_forbidden_does_not_touch_private_preferences(
+    monkeypatch, caplog
+):
+    bot = TelegramBotService()
+    bot.bot_token = "SYNTHETIC-credential"
+    bot.db = Mock()
+    post = Mock(return_value=SimpleNamespace(status_code=403))
+    monkeypatch.setattr(telegram_bot.requests, "post", post)
+    message = _update("/start", chat_id=-370024, chat_type="group")["message"]
+    message["message_id"] = 8
+
+    await telegram_bot._send_group_start_hint(bot, message)
+
+    post.assert_called_once()
+    bot.db.query.assert_not_called()
+    bot.db.commit.assert_not_called()
+    assert "SYNTHETIC-credential" not in caplog.text
+    assert "-370024" not in caplog.text

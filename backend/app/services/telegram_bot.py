@@ -215,15 +215,29 @@ async def _send_group_start_hint(bot_service: Any, message: dict[str, Any]) -> N
     raw_text = message.get("text")
     message_id = message.get("message_id")
     if (
-        chat.get("type") not in {"group", "supergroup"}
+        chat.get("type") not in ("group", "supergroup")
         or chat["id"] >= 0
+        or message.get("sender_chat") is not None
         or not isinstance(sender, dict)
+        or sender.get("is_bot", False) is not False
         or type(sender.get("id")) is not int
         or sender["id"] <= 0
         or type(message_id) is not int
         or message_id <= 0
         or not isinstance(raw_text, str)
     ):
+        return
+
+    # A selective removal targets the author of the replied-to message.
+    # Never fall back to a different topic when the topic envelope is invalid.
+    is_topic = message.get("is_topic_message", False)
+    topic_id = message.get("message_thread_id")
+    if type(is_topic) is not bool:
+        return
+    if is_topic:
+        if chat["type"] != "supergroup" or type(topic_id) is not int or topic_id <= 0:
+            return
+    elif chat.get("is_forum") and topic_id is not None:
         return
 
     command, separator, target = raw_text.strip().lower().partition("@")
@@ -244,12 +258,7 @@ async def _send_group_start_hint(bot_service: Any, message: dict[str, Any]) -> N
     if username:
         hint += f"\nhttps://t.me/{username}"
     reply_kwargs = {"reply_to_message_id": message_id}
-    topic_id = message.get("message_thread_id")
-    if (
-        message.get("is_topic_message") is True
-        and type(topic_id) is int
-        and topic_id > 0
-    ):
+    if is_topic:
         reply_kwargs["topic_id"] = topic_id
     sent = await bot_service._send_message(
         chat["id"],
@@ -958,7 +967,8 @@ class TelegramBotService:
             # Используем ``requests.post`` (синхронный), чтобы тесты могли
             # monkeypatch-ить ``telegram_bot.requests.post`` и подменять
             # исходящий HTTP-запрос к Telegram API.
-            if chat_id < 0 and reply_to_message_id is not None:
+            group_reply = chat_id < 0 and reply_to_message_id is not None
+            if group_reply:
                 # Only the HTTP call leaves the event loop; session work stays here.
                 response = await asyncio.to_thread(
                     requests.post, url, json=data, timeout=10
@@ -971,6 +981,9 @@ class TelegramBotService:
                 return result.get("ok", False)
             else:
                 logger.error(f"Ошибка отправки сообщения: {response.status_code}")
+            # A group permission failure says nothing about private preferences.
+            if group_reply:
+                return False
             # P1-8: detect bot blocked by user (HTTP 403)
             if response.status_code == 403 and hasattr(self, "db") and self.db:
                 try:

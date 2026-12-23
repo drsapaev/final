@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
 import pytest
+from sqlalchemy.orm import sessionmaker
 
 from app.api.v1.endpoints import telegram_webhook
 from app.models.telegram_config import TelegramConfig, TelegramUser
@@ -259,3 +260,82 @@ def test_group_start_does_not_block_webhook_loop(client, monkeypatch, bot):
         "remove_keyboard": True,
         "selective": True,
     }
+
+
+@pytest.mark.parametrize("first", ["polling", "webhook"])
+def test_group_start_replay_across_transports_sends_one_selective_reply(
+    client, db_session, bot, monkeypatch, first
+):
+    """Deliver locally to the real handlers. Never start a polling loop."""
+    from app.scripts import telegram_polling_worker as polling
+    from app.services import telegram_bot
+
+    monkeypatch.setattr(
+        polling, "SessionLocal", sessionmaker(bind=db_session.get_bind())
+    )
+    monkeypatch.setattr(
+        polling, "get_telegram_bot_service", AsyncMock(return_value=bot)
+    )
+    resolve = AsyncMock(return_value="synthetic_clinic_bot")
+    monkeypatch.setattr(telegram_bot, "_resolve_group_bot_username", resolve)
+    worker = polling.TelegramPollingWorker(
+        poll_timeout=1,
+        request_timeout=2,
+        retry_delay=0,
+        drop_pending_updates=False,
+        keep_webhook=True,
+        once=True,
+        max_updates=None,
+    )
+    identity = "SYNTHETIC-bot"
+    update = {
+        "update_id": 654321,
+        "message": {
+            "message_id": 42,
+            "chat": {"id": -370023, "type": "supergroup", "is_forum": True},
+            "from": {"id": 370023, "first_name": "SYNTHETIC-PRIVATE"},
+            "text": "/start@synthetic_clinic_bot",
+            "is_topic_message": True,
+            "message_thread_id": 21,
+        },
+    }
+
+    def webhook():
+        return client.post(
+            "/api/v1/telegram/webhook",
+            json=update,
+            headers={"x-telegram-bot-api-secret-token": "SYNTHETIC-webhook-secret"},
+        )
+
+    def poll():
+        return asyncio.run(worker._handle_update(update, identity))
+
+    # A live claim must not be acknowledged by either transport.
+    claim = telegram_webhook_dedup.claim_update(
+        db_session, update["update_id"], identity
+    )
+    assert claim == telegram_webhook_dedup.CLAIMED
+    assert webhook().status_code == 503
+    assert poll() == telegram_webhook_dedup.IN_FLIGHT
+    bot._send_message.assert_not_awaited()
+    telegram_webhook_dedup.release_claim(
+        db_session, update["update_id"], identity, claim.owner_token
+    )
+
+    if first == "polling":
+        assert poll() == telegram_webhook_dedup.CLAIMED
+    else:
+        assert webhook().json()["handled"] == "clinic_bot_update"
+    assert webhook().json()["handled"] == "duplicate_update"
+    assert poll() == telegram_webhook_dedup.DUPLICATE
+    resolve.assert_awaited_once()
+    bot._send_message.assert_awaited_once_with(
+        -370023,
+        "Чтобы выбрать язык, откройте личный чат с ботом.\n"
+        "Tilni tanlash uchun botni shaxsiy chatda oching.\n"
+        "https://t.me/synthetic_clinic_bot",
+        {"remove_keyboard": True, "selective": True},
+        reply_to_message_id=42,
+        topic_id=21,
+    )
+    assert db_session.query(TelegramUser).filter_by(chat_id=-370023).first() is None
