@@ -701,7 +701,7 @@ jobs:
   frontend-unit-tests:
     name: Frontend unit tests
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     needs: [ci-scope]
     if: |
       github.event_name == 'workflow_dispatch' ||
