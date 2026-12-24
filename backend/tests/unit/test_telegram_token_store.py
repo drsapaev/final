@@ -24,6 +24,7 @@ from app.models.clinic import ClinicSettings
 from app.models.telegram_config import TelegramConfig
 from app.schemas.notifications import UpdateTelegramSettingsRequest
 from app.services import telegram_bot as telegram_bot_module
+from app.services.telegram_webhook_dedup import CLAIMED
 from app.services.telegram_token_store import (
     clear_patient_bot_token,
     decrypt_token,
@@ -934,7 +935,7 @@ class TestPollingWorkerTokenReload:
             return next(tokens)
 
         async def fake_handle(update, identity=None):
-            return None
+            return CLAIMED
 
         def fake_get_updates(session, token, offset):
             return [] if token.endswith("token-a") else [{"update_id": 1}]
@@ -981,7 +982,7 @@ class TestPollingWorkerTokenReload:
             return value
 
         async def fake_handle(update, identity=None):
-            return None
+            return CLAIMED
 
         response = _requests.Response()
         response.status_code = 401
@@ -1041,6 +1042,7 @@ class TestPollingWorkerTokenReload:
 
         async def fake_handle(update, identity=None):
             handled.append(update.get("update_id"))
+            return CLAIMED
 
         def fake_get_updates(session, token, offset):
             poll_calls.append((token, offset))
@@ -1102,6 +1104,7 @@ class TestPollingWorkerTokenReload:
 
         async def fake_handle(update, identity=None):
             handled.append(update.get("update_id"))
+            return CLAIMED
 
         def fake_get_updates(session, token, offset):
             return [{"update_id": 1 if token.endswith("token-a") else 2}]
@@ -1145,6 +1148,7 @@ class TestPollingWorkerTokenReload:
 
         async def fake_handle(update, identity=None):
             handled.append(update.get("update_id"))
+            return CLAIMED
 
         def fake_get_updates(session, token, offset):
             return [{"update_id": 1}]

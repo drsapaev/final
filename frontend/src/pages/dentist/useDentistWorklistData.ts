@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-import { apiClient } from '../../api/client';
+import { apiClient, getAuthSessionGeneration } from '../../api/client';
 import logger from '../../utils/logger';
 import tokenManager from '../../utils/tokenManager';
 import { adaptTimeFields } from '../../utils/registrarAggregation';
@@ -15,6 +15,8 @@ import {
   resolveDoctorQueueEntryId,
   type SelectedPatient,
 } from './dentistContracts';
+
+let dentistAppointmentsGeneration = 0;
 
 /**
  * PR-UI-15-3: the dentistry worklist data lifecycle extracted verbatim from
@@ -127,6 +129,11 @@ export function useDentistWorklistData({
     // (context switch, unmount, principal change), the response loses its
     // right to write the module cache or the panel state.
     const loadEpoch = dentistCache.appointmentsEpoch;
+    const generation = ++dentistAppointmentsGeneration;
+    const sessionAtLaunch = getAuthSessionGeneration();
+    const isCurrent = () => loadEpoch === dentistCache.appointmentsEpoch
+      && generation === dentistAppointmentsGeneration
+      && sessionAtLaunch === getAuthSessionGeneration();
     const loadPromise = (async (): Promise<Appointment[]> => {
       setAppointmentsLoading(true);
       try {
@@ -137,16 +144,15 @@ export function useDentistWorklistData({
         }
 
         // Загружаем ВСЕ очереди для получения полной картины услуг пациентов
-        const [response, doctorQueueResponse] = await Promise.all([
-          apiClient.get('/registrar/queues/today'),
-          apiClient.get('/doctor/dentistry/queue/today').catch(() => null),
-        ]);
+        const registrarRequest = apiClient.get('/registrar/queues/today');
+        const completedRequest = apiClient.get('/doctor/dentistry/queue/today').catch(() => null);
+        const response = await registrarRequest;
 
         if (response.status < 400) {
           // DENTCACHE-FE-001 (audit 3892): a revoked load (cache invalidated
           // while the request was in flight) must not repopulate the module
           // cache or the panel state — a newer load owns them now.
-          if (loadEpoch !== dentistCache.appointmentsEpoch) {
+          if (!isCurrent()) {
             logger.info('[Dentist] Dropping a stale worklist response whose cache ownership was revoked');
             return [];
           }
@@ -207,19 +213,8 @@ export function useDentistWorklistData({
             });
           }
 
-          // Фильтруем только стоматологические записи для отображения
-          const appointmentsWithCompletedQueueEntries = mergeCompletedDoctorQueueEntries(
-            allAppointments,
-            doctorQueueResponse?.data,
-            'dentistry',
-          );
-
-          const appointmentsData = appointmentsWithCompletedQueueEntries.filter((apt) =>
-            isDentistrySpecialty(apt.specialty)
-          );
-
-          // Добавляем информацию о всех услугах пациента в каждую запись
-          const enrichedAppointmentsData = appointmentsData.map((apt) => {
+          const appointmentsData = allAppointments.filter((apt) => isDentistrySpecialty(apt.specialty));
+          const enrichAppointments = (rows: Appointment[]) => rows.map((apt) => {
             const allPatientServices = getAllPatientServicesCb(apt.patient_id, allAppointments);
             return {
               ...apt,
@@ -228,13 +223,26 @@ export function useDentistWorklistData({
             };
           });
 
-        dentistCache.appointments = enrichedAppointmentsData;
-        appointmentsTableDataRef.current = enrichedAppointmentsData;
-        setAppointmentsTableData(enrichedAppointmentsData);
-        setPatients((prev) => {
-          const derivedPatients = buildPatientsFromAppointments(enrichedAppointmentsData, tI18n);
-            return derivedPatients.length > 0 ? derivedPatients : prev;
-          });
+          const publish = (rows: Appointment[]) => {
+            dentistCache.appointments = rows;
+            appointmentsTableDataRef.current = rows;
+            setAppointmentsTableData(rows);
+            setPatients((prev) => {
+              if (!isCurrent()) return prev;
+              const derivedPatients = buildPatientsFromAppointments(rows, tI18n);
+              return derivedPatients.length > 0 ? derivedPatients : prev;
+            });
+          };
+          const enrichedAppointmentsData = enrichAppointments(appointmentsData);
+          publish(enrichedAppointmentsData);
+          void completedRequest.then((completed) => {
+            if (!completed || !isCurrent()) return;
+            const current = appointmentsTableDataRef.current;
+            const merged = mergeCompletedDoctorQueueEntries(current, completed.data, 'dentistry');
+            if (merged.length > current.length) {
+              publish([...current, ...enrichAppointments(merged.slice(current.length))]);
+            }
+          }).catch(() => { /* Keep the primary worklist if augmentation fails. */ });
           return enrichedAppointmentsData;
         }
 
@@ -244,7 +252,9 @@ export function useDentistWorklistData({
         logger.error('Ошибка загрузки записей стоматолога');
         return [];
       } finally {
-        setAppointmentsLoading(false);
+        if (loadEpoch === dentistCache.appointmentsEpoch && generation === dentistAppointmentsGeneration) {
+          setAppointmentsLoading(false);
+        }
       }
     })();
 
@@ -301,13 +311,11 @@ export function useDentistWorklistData({
       }
 
       logger.info('[Dentist] Пациенты будут загружены из очереди и записей стоматолога');
-      const refreshedAppointments = await loadDentistryAppointments();
-      const refreshedPatients = buildPatientsFromAppointments(
-        Array.isArray(refreshedAppointments) && refreshedAppointments.length > 0
-          ? refreshedAppointments
-          : appointmentsTableDataRef.current,
-        tI18n,
-      );
+      const loadEpoch = dentistCache.appointmentsEpoch;
+      const sessionAtLaunch = getAuthSessionGeneration();
+      await loadDentistryAppointments();
+      if (loadEpoch !== dentistCache.appointmentsEpoch || sessionAtLaunch !== getAuthSessionGeneration()) return;
+      const refreshedPatients = buildPatientsFromAppointments(appointmentsTableDataRef.current, tI18n);
 
       if (refreshedPatients.length > 0) {
         setPatients(refreshedPatients);
