@@ -466,12 +466,16 @@ describe('PatientBookingPage', () => {
       mode: 'confirmed_appointment',
       settings_version: 2,
     } as never);
-    mockedAvailability.mockImplementation(async ({ date }) => ({
-      date,
+    const refreshedAvailability: Awaited<ReturnType<typeof getPublicBookingAvailability>> = {
+      date: todayInTashkent(),
       timezone: 'Asia/Tashkent',
       settings_version: 2,
       slots: ['09:00:00'],
-    }) as never);
+    };
+    const reload = deferred<Awaited<ReturnType<typeof getPublicBookingAvailability>>>();
+    // The submit refresh sees the new policy; the effect reloads slots afterward.
+    mockedAvailability.mockResolvedValueOnce(refreshedAvailability)
+      .mockImplementation(() => reload.promise);
 
     fireEvent.click(screen.getByRole('button', { name: 'Отправить заявку' }));
 
@@ -482,7 +486,14 @@ describe('PatientBookingPage', () => {
 
     fireEvent.click(policyAcknowledgement);
     await waitFor(() => expect(policyAcknowledgement).toBeChecked());
-    fireEvent.click(screen.getByRole('button', { name: 'Подтвердить запись' }));
+    const confirm = screen.getByRole('button', { name: 'Подтвердить запись' });
+    expect(confirm).toBeDisabled();
+    expect(mockedCreateAppointment).not.toHaveBeenCalled();
+    expect(mockedCreateRequest).not.toHaveBeenCalled();
+
+    reload.resolve(refreshedAvailability);
+    await waitFor(() => expect(confirm).toBeEnabled());
+    fireEvent.click(confirm);
 
     await screen.findByRole('heading', { name: 'Запись подтверждена.' });
     expect(mockedCreateAppointment).toHaveBeenCalledTimes(1);
