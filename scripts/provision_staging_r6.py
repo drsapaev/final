@@ -64,12 +64,17 @@ def check_identity(db):
 
 def seed(db, password):
     from app.core.security import get_password_hash
+    from app.models.clinic import Branch, ClinicSettings
     from app.models.patient import Patient
     from app.models.payment_invoice import PaymentInvoice, PaymentInvoiceVisit
     from app.models.service import Service
     from app.models.user import User
     from app.models.visit import Visit, VisitService
 
+    # The first-run guard accepts a named clinic with a branch. Keep the
+    # registrar as the only user and let the API evaluate the normal guard.
+    db.add(ClinicSettings(key="clinic_name", value="SYNTHETIC-R6", category="clinic"))
+    db.add(Branch(name="SYNTHETIC-R6", code="SYNTHETIC-R6"))
     day = datetime.now(ZoneInfo("Asia/Tashkent")).date()
     db.add(
         User(
@@ -193,12 +198,24 @@ def restrict(db):
             session,
         )
     )
-    reads.update(users=actor, patients=subject)
+    # The registrar shell reads its own unread counts on every sign-in.
+    recipient = "recipient_id IN (SELECT id FROM public.users)"
+    reads.update(
+        users=actor,
+        patients=subject,
+        messages=recipient,
+        notification_deliveries=recipient,
+        notification_events="id IN (SELECT event_id FROM public.notification_deliveries)",
+    )
     for table, predicate in reads.items():
         sql(f"GRANT SELECT ON public.{table} TO {API}")
         sql(
             f"CREATE POLICY r6_read ON public.{table} FOR SELECT TO {API} USING ({predicate})"
         )
+    sql(f"GRANT SELECT (id) ON public.branches TO {API}")
+    sql(
+        f"CREATE POLICY r6_read ON public.branches FOR SELECT TO {API} USING (code='SYNTHETIC-R6')"
+    )
     sql(f"GRANT SELECT ON public.payments TO {API}")
     sql(f"GRANT SELECT (created_at) ON public.payment_visits TO {API}")
     # ORM INSERT ... RETURNING requires read access to the returned columns.
@@ -280,6 +297,15 @@ def verify_runtime(url):
                     AND NOT has_column_privilege('public.users','role','UPDATE')
                     AND NOT has_table_privilege('public.all_free_requests','SELECT,INSERT')
                     AND row_security_active('public.payments')
+                    AND NOT has_any_column_privilege('public.branches','INSERT,UPDATE')
+                    AND NOT has_table_privilege('public.branches','DELETE')
+                    AND (SELECT count(id) FROM public.branches)=1
+                    AND row_security_active('public.messages')
+                    AND row_security_active('public.notification_deliveries')
+                    AND row_security_active('public.notification_events')
+                    AND NOT has_table_privilege('public.messages','INSERT,UPDATE,DELETE')
+                    AND NOT has_table_privilege('public.notification_deliveries','INSERT,UPDATE,DELETE')
+                    AND NOT has_table_privilege('public.notification_events','INSERT,UPDATE,DELETE')
                     AND (SELECT count(*) FROM public.visits)=2
                     AND (SELECT count(*) FROM public.patients)=2
                     AND NOT EXISTS (SELECT FROM public.payments)
@@ -287,6 +313,10 @@ def verify_runtime(url):
             """).scalar(),
                 "Unexpected R6 privileges or fixture",
             )
+            from app.services.setup_service import SetupService
+
+            with Session(db) as session:
+                require(SetupService(session).is_initialized(), "R6 setup incomplete")
     finally:
         runtime.dispose()
 
@@ -306,6 +336,7 @@ def install(engine, password, login):
             "payments",
             "payment_invoices",
             "appointments",
+            "branches",
         ):
             require(
                 not db.exec_driver_sql(
