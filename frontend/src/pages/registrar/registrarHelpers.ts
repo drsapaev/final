@@ -30,6 +30,7 @@ export interface RegistrarRecordLike {
   grouped_records?: Array<Record<string, unknown>>;
   available_actions?: unknown[];
   can_mark_paid?: boolean;
+  blocks_group_payment?: boolean;
   can_start_visit?: boolean;
   can_print_ticket?: boolean;
   can_complete?: boolean;
@@ -154,6 +155,15 @@ export const getRegistrarRecordKind = (record: RegistrarRecordLike | null | unde
   record?.record_kind ?? record?.source_kind ?? record?.record_type ?? record?.type
 );
 
+export const getAddServiceTodayPatientId = (row: Record<string, unknown>): number | null => {
+  if (normalizeRegistrarContractValue(row.source_kind ?? row.source) !== 'online') return null;
+  const id = row.patient_id;
+  if (typeof id !== 'number' && typeof id !== 'string') return null;
+  if (typeof id === 'string' && !/^\d+$/.test(id)) return null;
+  const patientId = Number(id);
+  return Number.isSafeInteger(patientId) && patientId > 0 ? patientId : null;
+};
+
 export const getRegistrarRecordId = (
   record: RegistrarRecordLike | null | undefined,
   recordKind = getRegistrarRecordKind(record)
@@ -239,6 +249,10 @@ const hasOwn = (object: Record<string, unknown> | null | undefined, key: string)
 export const hasBackendAction = (record: RegistrarRecordLike | null | undefined, action: unknown): boolean => {
   if (!record) return false;
   const normalizedAction = String(action || '').trim();
+  const isPayment = normalizedAction.replace('-', '_') === 'mark_paid';
+  if (isPayment && record.blocks_group_payment === true) {
+    return false;
+  }
   const equivalentActions = new Set([
     normalizedAction,
     normalizedAction.replace('_', '-'),
@@ -248,9 +262,11 @@ export const hasBackendAction = (record: RegistrarRecordLike | null | undefined,
     const exposesAction = (groupedRecord: RegistrarRecordLike) => hasBackendAction(groupedRecord, normalizedAction);
     // The grouped payment command skips settled visits and receives money only
     // against debt. Keep every record ref; the server validates the group/snapshot.
-    return normalizedAction.replace('-', '_') === 'mark_paid'
-      ? record.grouped_records.some(exposesAction)
-      : record.grouped_records.every(exposesAction);
+    if (isPayment) {
+      return !record.grouped_records.some((row) => row.blocks_group_payment === true)
+        && record.grouped_records.some(exposesAction);
+    }
+    return record.grouped_records.every(exposesAction);
   }
   if (Array.isArray(record.available_actions)) {
     return record.available_actions.some((availableAction) =>
@@ -521,6 +537,22 @@ export const buildPostWizardPaymentRow = (wizardResult: Record<string, unknown> 
 // ───────────────────────────────────────────────────────────
 // Multi-record aggregate row helpers
 // ───────────────────────────────────────────────────────────
+
+export const canAddServiceTodayForRow = (row: Record<string, unknown>): boolean => {
+  // A summary can contain several source records, so none of them is a safe
+  // implicit patient context for this one-record action.
+  if (isMultiRecordAggregateRow(row)) return false;
+  if (getAddServiceTodayPatientId(row) !== null) return true;
+  // Only one actual QR entry can ask for a card. A missing link is not the same
+  // as a malformed link, and a summary row is not a patient identity.
+  const recordId = getRegistrarRecordId(row);
+  const validRecordId = (typeof recordId === 'number' || (typeof recordId === 'string' && /^\d+$/.test(recordId)))
+    && Number.isSafeInteger(Number(recordId)) && Number(recordId) > 0;
+  return row.patient_id == null
+    && normalizeRegistrarContractValue(row.source_kind ?? row.source) === 'online'
+    && getRegistrarRecordKind(row) === 'online_queue'
+    && validRecordId;
+};
 
 const hasMultipleRecordRefs = (value: unknown) => Array.isArray(value) && value.filter(Boolean).length > 1;
 

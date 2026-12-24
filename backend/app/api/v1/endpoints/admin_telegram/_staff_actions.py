@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from sqlalchemy.exc import DBAPIError
+
 from app.api.v1.endpoints.admin_telegram._helpers import *  # noqa
 from app.api.v1.endpoints.admin_telegram._helpers import (
     _normalize_staff_role,
@@ -8,6 +10,10 @@ from app.api.v1.endpoints.admin_telegram._helpers import (
     _validate_staff_action_target_binding,
     _validate_staff_action_target_request,
 )  # noqa: F401
+from app.services.encounter_financial_fence import FinancialFenceError
+from app.services.telegram_staff_action_adapter_service import (
+    TelegramStaffActionAdapterError,
+)
 from app.services.telegram_token_store import (  # noqa: F401
     decrypt_token,
     resolve_patient_bot_token,
@@ -15,7 +21,9 @@ from app.services.telegram_token_store import (  # noqa: F401
 )
 
 
-@router.post("/telegram/staff-actions/{confirmation_id}/confirm", response_model=dict[str, Any])
+@router.post(
+    "/telegram/staff-actions/{confirmation_id}/confirm", response_model=dict[str, Any]
+)
 def confirm_staff_action(
     confirmation_id: int,
     db: Session = Depends(get_db),
@@ -144,6 +152,32 @@ def confirm_staff_action(
             detail=target_binding_error,
         )
 
+    call_target_queue_id: int | None = None
+    if command_key.lower() == "/call":
+        # Resolve and authorize the exact waiting bucket before the
+        # single-use confirmation token is consumed. The adapter rechecks the
+        # same queue id immediately before mutation to keep the denial before
+        # any queue update or broadcast if the target changes concurrently.
+        from app.services.queue_call_authorization import QueueCallAuthorizationError
+        from app.services.queue_service import QueueBusinessService, QueueNotFoundError
+
+        try:
+            target = QueueBusinessService().preview_staff_call_next_patient(
+                db,
+                actor_user_id=int(current_user.id),
+            )
+            call_target_queue_id = target["queue_id"]
+        except QueueCallAuthorizationError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Нет прав для вызова пациента из этой очереди",
+            ) from exc
+        except QueueNotFoundError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Нет ожидающих пациентов для вызова",
+            ) from exc
+
     consume_result = TelegramStaffConfirmationTokenService(db).consume_for_confirmation(
         token_hash=record.token_hash,
         staff_user_id=int(current_user.id),
@@ -166,18 +200,27 @@ def confirm_staff_action(
             status_code=status.HTTP_409_CONFLICT,
             detail={
                 "reason": consume_result.get("reason") or "confirmation_rejected",
-                "single_use_enforced": bool(
-                    consume_result.get("single_use_enforced")
-                ),
+                "single_use_enforced": bool(consume_result.get("single_use_enforced")),
             },
         )
 
     if command_key.lower() == "/call":
-        action_result = TelegramStaffActionAdapterService(db).staff_call_next_patient(
-            actor_user_id=int(current_user.id),
-            telegram_chat_id=int(record.telegram_chat_id),
-            commit=True,
-        )
+        from app.services.queue_call_authorization import QueueCallAuthorizationError
+
+        try:
+            action_result = TelegramStaffActionAdapterService(
+                db
+            ).staff_call_next_patient(
+                actor_user_id=int(current_user.id),
+                queue_id=call_target_queue_id,
+                telegram_chat_id=int(record.telegram_chat_id),
+                commit=True,
+            )
+        except QueueCallAuthorizationError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Нет прав для вызова пациента из этой очереди",
+            ) from exc
         return {
             "success": True,
             "confirmation_id": confirmation_id,
@@ -235,35 +278,19 @@ def confirm_staff_action(
             "operation_key": operation_key,
             "command_key": command_key,
             "action": action_result.get("action"),
-            "visit_date": action_result.get("visit_date").isoformat()
-            if action_result.get("visit_date")
-            else None,
+            "visit_date": (
+                action_result.get("visit_date").isoformat()
+                if action_result.get("visit_date")
+                else None
+            ),
         }
 
     if command_key.lower() == "/payment_status":
-        action_result = (
-            TelegramStaffActionAdapterService(db).staff_change_payment_status(
-                payment_id=int(request.payment_id),
-                new_status=str(request.new_status),
-                actor_user_id=int(current_user.id),
-                telegram_chat_id=int(record.telegram_chat_id),
-                commit=True,
-            )
-        )
-        return {
-            "success": True,
-            "confirmation_id": confirmation_id,
-            "operation_key": operation_key,
-            "command_key": command_key,
-            "action": action_result.get("action"),
-            "status": action_result.get("status"),
-        }
-
-    if command_key.lower() == "/refund":
-        action_result = TelegramStaffActionAdapterService(db).staff_refund_payment(
+        action_result = TelegramStaffActionAdapterService(
+            db
+        ).staff_change_payment_status(
             payment_id=int(request.payment_id),
-            amount=request.refund_amount,
-            reason=request.refund_reason,
+            new_status=str(request.new_status),
             actor_user_id=int(current_user.id),
             telegram_chat_id=int(record.telegram_chat_id),
             commit=True,
@@ -277,18 +304,58 @@ def confirm_staff_action(
             "status": action_result.get("status"),
         }
 
-    if command_key.lower() == "/change_schedule":
-        action_result = (
-            TelegramStaffActionAdapterService(db).staff_change_doctor_schedule(
-                schedule_id=int(request.schedule_id),
-                start_time=request.start_time,
-                end_time=request.end_time,
-                breaks=request.breaks,
-                active=request.active,
+    if command_key.lower() == "/refund":
+        try:
+            action_result = TelegramStaffActionAdapterService(db).staff_refund_payment(
+                payment_id=int(request.payment_id),
+                amount=request.refund_amount,
+                reason=request.refund_reason,
                 actor_user_id=int(current_user.id),
                 telegram_chat_id=int(record.telegram_chat_id),
                 commit=True,
             )
+        except TelegramStaffActionAdapterError as exc:
+            detail = str(exc)
+            code = 422 if detail == "payment_refund_amount_invalid" else 409
+            raise HTTPException(status_code=code, detail=detail) from None
+        except FinancialFenceError:
+            raise HTTPException(
+                status_code=503, detail="История возвратов временно недоступна"
+            ) from None
+        except DBAPIError as exc:
+            code = getattr(exc.orig, "sqlstate", None) or getattr(
+                exc.orig, "pgcode", None
+            )
+            if code in {"55P03", "40001"}:
+                raise HTTPException(
+                    status_code=409, detail="Платёж изменяется. Повторите операцию"
+                ) from None
+            if code == "42501":
+                raise HTTPException(
+                    status_code=503, detail="История возвратов временно недоступна"
+                ) from None
+            raise
+        return {
+            "success": True,
+            "confirmation_id": confirmation_id,
+            "operation_key": operation_key,
+            "command_key": command_key,
+            "action": action_result.get("action"),
+            "status": action_result.get("status"),
+        }
+
+    if command_key.lower() == "/change_schedule":
+        action_result = TelegramStaffActionAdapterService(
+            db
+        ).staff_change_doctor_schedule(
+            schedule_id=int(request.schedule_id),
+            start_time=request.start_time,
+            end_time=request.end_time,
+            breaks=request.breaks,
+            active=request.active,
+            actor_user_id=int(current_user.id),
+            telegram_chat_id=int(record.telegram_chat_id),
+            commit=True,
         )
         return {
             "success": True,
@@ -537,5 +604,5 @@ def _fetch_telegram_webhook_info(bot_token: str) -> dict[str, Any]:
         raise RuntimeError(result.get("description") or "Telegram API error")
     return result["result"]
 
-# ===================== НАСТРОЙКИ TELEGRAM =====================
 
+# ===================== НАСТРОЙКИ TELEGRAM =====================

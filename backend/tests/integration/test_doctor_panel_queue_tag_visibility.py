@@ -31,12 +31,13 @@ from __future__ import annotations
 import os
 import sys
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import sessionmaker
 
@@ -180,8 +181,15 @@ def pg_engine():
             import subprocess  # noqa: E402
 
             r = subprocess.run(
-                [sys.executable, "-m", "alembic", "-c", "alembic.ini",
-                 "upgrade", "head"],
+                [
+                    sys.executable,
+                    "-m",
+                    "alembic",
+                    "-c",
+                    "alembic.ini",
+                    "upgrade",
+                    "head",
+                ],
                 capture_output=True,
                 text=True,
                 cwd=str(BACKEND_DIR),
@@ -224,7 +232,9 @@ def pg_engine():
     engine = create_engine(sa_url, future=True)
     try:
         with engine.connect() as conn:
-            version = conn.execute(text("select version_num from alembic_version")).scalar()
+            version = conn.execute(
+                text("select version_num from alembic_version")
+            ).scalar()
         if not version:
             pytest.skip(
                 "DATABASE_URL points at a local PostgreSQL without an alembic "
@@ -241,13 +251,27 @@ def pg_engine():
             _drop_scratch_quietly(admin_url)
 
 
+@contextmanager
+def _isolated_test_session(pg_engine):
+    # mutmut repeats the suite against the same pre-provisioned database.
+    # Fixture helpers and the endpoint commit through this shared session.
+    with pg_engine.connect() as connection:
+        outer = connection.begin()
+        try:
+            with sessionmaker(
+                bind=connection, future=True, join_transaction_mode="create_savepoint"
+            )() as session:
+                yield session
+        finally:
+            if not outer.is_active:
+                raise AssertionError("RQ-08 escaped the isolated test transaction")
+            outer.rollback()
+
+
 @pytest.fixture
 def pg_session(pg_engine):
-    Session = sessionmaker(bind=pg_engine, future=True)
-    session = Session()
-    yield session
-    session.rollback()
-    session.close()
+    with _isolated_test_session(pg_engine) as session:
+        yield session
 
 
 @pytest.fixture
@@ -280,9 +304,7 @@ def _doctor_with_user(pg_session, *, specialty: str, label: str):
     from app.models.clinic import Doctor
     from app.models.user import User
 
-    user = (
-        pg_session.query(User).filter(User.username == f"rq08_{label}").first()
-    )
+    user = pg_session.query(User).filter(User.username == f"rq08_{label}").first()
     if user is None:
         user = User(
             username=f"rq08_{label}",
@@ -294,9 +316,7 @@ def _doctor_with_user(pg_session, *, specialty: str, label: str):
         )
         pg_session.add(user)
         pg_session.flush()
-    doctor = (
-        pg_session.query(Doctor).filter(Doctor.user_id == user.id).first()
-    )
+    doctor = pg_session.query(Doctor).filter(Doctor.user_id == user.id).first()
     if doctor is None:
         doctor = Doctor(
             user_id=user.id,
@@ -359,13 +379,36 @@ def _owned_queue(pg_session, doctor, *, queue_tag: str | None, number: int, labe
 # ===================== profile/service tags (RED before the fix)
 
 
+def test_committed_queue_does_not_survive_a_test_session(pg_engine):
+    from app.models.online_queue import DailyQueue
+
+    for _attempt in range(2):
+        with _isolated_test_session(pg_engine) as session:
+            _, doctor = _doctor_with_user(
+                session, specialty="cardiology", label="isolated"
+            )
+            queue, _entry = _owned_queue(
+                session,
+                doctor,
+                queue_tag="cardiology_diagnostics",
+                number=11,
+                label="Isolated",
+            )
+            queue_id = queue.id
+        with pg_engine.connect() as check:
+            assert (
+                check.scalar(select(DailyQueue.id).where(DailyQueue.id == queue_id))
+                is None
+            )
+
+
 def test_own_queue_with_profile_tag_visible(pg_client, pg_session):
     """cardiology_diagnostics is the seeded cardiology profile tag
     (characterization pins) yet it is NOT in DOCTOR_QUEUE_ALLOWED_TAGS —
     the doctor must still see their own queue."""
-    from app.models.online_queue import DailyQueue
-
-    user, doctor = _doctor_with_user(pg_session, specialty="cardiology", label="proftag")
+    user, doctor = _doctor_with_user(
+        pg_session, specialty="cardiology", label="proftag"
+    )
     queue, entry = _owned_queue(
         pg_session,
         doctor,
@@ -407,9 +450,9 @@ def test_own_queue_with_fully_custom_tag_visible(pg_client, pg_session):
     )
     assert response.status_code == 200, response.text
     body = response.json()
-    assert body["queue_exists"] is True, (
-        f"RQ-08 defect: owned queue with custom tag {queue.queue_tag!r} hidden"
-    )
+    assert (
+        body["queue_exists"] is True
+    ), f"RQ-08 defect: owned queue with custom tag {queue.queue_tag!r} hidden"
     numbers = [e["number"] for e in body["entries"]]
     assert entry.number in numbers
 
@@ -433,9 +476,9 @@ def test_new_specialty_own_custom_tag_visible(pg_client, pg_session):
     )
     assert response.status_code == 200, response.text
     body = response.json()
-    assert body["queue_exists"] is True, (
-        f"RQ-08 defect: new-specialty owned queue hidden (tag={queue.queue_tag!r})"
-    )
+    assert (
+        body["queue_exists"] is True
+    ), f"RQ-08 defect: new-specialty owned queue hidden (tag={queue.queue_tag!r})"
     numbers = [e["number"] for e in body["entries"]]
     assert entry.number in numbers
 
@@ -463,7 +506,9 @@ def test_own_queue_legacy_hardcoded_tag_still_visible(pg_client, pg_session):
 
 def test_own_queue_null_tag_still_visible(pg_client, pg_session):
     """NULL-tag owned queues were reachable via the legacy fallback — pin it."""
-    user, doctor = _doctor_with_user(pg_session, specialty="cardiology", label="nulltag")
+    user, doctor = _doctor_with_user(
+        pg_session, specialty="cardiology", label="nulltag"
+    )
     queue, entry = _owned_queue(
         pg_session, doctor, queue_tag=None, number=15, label="Nulltag"
     )

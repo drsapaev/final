@@ -4,7 +4,6 @@ Telegram бот для системы клиники
 
 import logging
 import re
-from datetime import datetime
 from typing import Any
 
 from aiogram import Bot, Dispatcher, types
@@ -14,6 +13,7 @@ from aiogram.webhook.aiohttp_server import SimpleRequestHandler
 from starlette.concurrency import run_in_threadpool
 
 from ...core.config import settings
+from ...core.logging_config import protect_telegram_preview_logs
 from ...db.session import SessionLocal
 from ..appointment_rsvp import (
     apply_appointment_decision,
@@ -24,6 +24,16 @@ from ..appointment_rsvp import (
 from ..queue_service import QueueBusinessService
 
 logger = logging.getLogger(__name__)
+
+PATIENT_MINI_APP_ROUTE = "/telegram/mini-app/patient"
+
+
+def _patient_mini_app_url(section: str | None = None) -> str:
+    """Canonical patient Mini App URL (never the staff route aliases)."""
+    base = f"{settings.FRONTEND_URL.rstrip('/')}{PATIENT_MINI_APP_ROUTE}"
+    if section:
+        return f"{base}?section={section}"
+    return base
 
 
 def _markdown_escape(value: object) -> str:
@@ -57,7 +67,9 @@ def _run_appointment_decision(callback_data: str, chat_id: int) -> str:
 
 def _run_appointment_preview(callback_data: str, chat_id: int) -> dict | None:
     with SessionLocal() as db:
-        return preview_appointment_decision(db, callback_data=callback_data, chat_id=chat_id)
+        return preview_appointment_decision(
+            db, callback_data=callback_data, chat_id=chat_id
+        )
 
 
 def _run_visit_preview(token: str, actor: int) -> dict | None:
@@ -65,7 +77,9 @@ def _run_visit_preview(token: str, actor: int) -> dict | None:
 
     with SessionLocal() as db:
         try:
-            return VisitConfirmationService(db).preview_by_telegram(token=token, telegram_user_id=str(actor))
+            return VisitConfirmationService(db).preview_by_telegram(
+                token=token, telegram_user_id=str(actor)
+            )
         finally:
             db.rollback()
 
@@ -79,35 +93,88 @@ def _run_visit_decision(token: str, actor: int, confirm: bool) -> dict[str, Any]
         service = VisitConfirmationService(db)
         method = service.confirm_by_telegram if confirm else service.cancel_by_telegram
         return method(
-            token=token, telegram_user_id=str(actor), source_ip=None, user_agent="telegram"
+            token=token,
+            telegram_user_id=str(actor),
+            source_ip=None,
+            user_agent="telegram",
         )
 
 
-"""P1-18: This is the PATIENT bot (aiogram-based, env-var token).
+"""P1-18: the patient bot (aiogram). The credential bootstraps from the env
+token, but webhook and send paths re-sync it from the canonical patient bot
+token SSOT (telegram_configs -> clinic settings -> env).
 Use services/telegram_bot.py:TelegramBotService for the STAFF bot
 (httpx-based, DB-stored token). Do not confuse the two.
 """
+
+
 class ClinicTelegramBot:
     """Telegram бот клиники"""
 
     def __init__(self):
         self.token = settings.TELEGRAM_BOT_TOKEN
+        self.bot = None
+        self.dp = None
+        self.queue_service = QueueBusinessService()
         if not self.token:
             logger.warning("TELEGRAM_BOT_TOKEN not set. Telegram bot disabled.")
-            self.bot = None
-            self.dp = None
             return
 
-        self.bot = Bot(token=self.token)
-        self.dp = Dispatcher()
-        self.queue_service = QueueBusinessService()
-        self._setup_handlers()
+        self._install_token(self.token)
+
+    def _install_token(self, token: str) -> None:
+        self.token = token
+        self.bot = Bot(token=token)
+        if self.dp is None:
+            self.dp = Dispatcher()
+            self._setup_handlers()
+
+    async def _discard_bot(self) -> None:
+        bot = self.bot
+        self.bot = None
+        if bot is None:
+            return
+        session = getattr(bot, "session", None)
+        close = getattr(session, "close", None)
+        if close is None:
+            return
+        try:
+            await close()
+        except Exception as exc:  # pragma: no cover - transport teardown
+            logger.warning(
+                "Telegram bot session close failed error_type=%s",
+                type(exc).__name__,
+            )
+
+    async def refresh_from_canonical_store(self, db=None) -> None:
+        """Adopt the DB-configured patient bot token when it changed.
+
+        The startup env token is only a bootstrap fallback: admin rotations
+        and revocations live in the canonical store, and a stale in-process
+        aiogram bot would otherwise keep sending with the superseded token.
+        """
+        from ..telegram_token_store import resolve_patient_bot_token
+
+        if db is None:
+            with SessionLocal() as session:
+                canonical = resolve_patient_bot_token(session)
+        else:
+            canonical = resolve_patient_bot_token(db)
+        if not canonical:
+            # No credential exists anywhere in the SSOT chain; keep the
+            # runtime state instead of tearing a working env bot down.
+            return
+        if canonical == self.token and self.bot is not None:
+            return
+        await self._discard_bot()
+        self._install_token(canonical)
 
     async def send_confirmation_invitation(
-        self, chat_id: int, message: str, keyboard: list
+        self, chat_id: int, message: str, keyboard: list, *, db=None
     ) -> dict[str, Any]:
         """Отправляет приглашение на подтверждение визита"""
         try:
+            await self.refresh_from_canonical_store(db)
             if not self.bot:
                 return {"success": False, "error": "Telegram bot не инициализирован"}
 
@@ -184,20 +251,23 @@ class ClinicTelegramBot:
                 [
                     InlineKeyboardButton(
                         text="📱 Открыть веб-приложение",
-                        web_app=WebAppInfo(url=f"{settings.FRONTEND_URL}/mobile"),
+                        web_app=WebAppInfo(url=_patient_mini_app_url()),
                     )
                 ],
                 [
                     InlineKeyboardButton(
-                        text="🏥 Утренняя очередь", callback_data="queue"
+                        text="🏥 Утренняя очередь",
+                        web_app=WebAppInfo(url=_patient_mini_app_url("queue")),
                     ),
                     InlineKeyboardButton(
-                        text="📅 Записаться на прием", callback_data="appointment"
+                        text="📅 Записаться на прием",
+                        web_app=WebAppInfo(url=_patient_mini_app_url("appointments")),
                     ),
                 ],
                 [
                     InlineKeyboardButton(
-                        text="📋 Мои записи", callback_data="my_appointments"
+                        text="📋 Мои записи",
+                        web_app=WebAppInfo(url=_patient_mini_app_url("appointments")),
                     ),
                     InlineKeyboardButton(text="ℹ️ Помощь", callback_data="help"),
                 ],
@@ -210,7 +280,7 @@ class ClinicTelegramBot:
 Привет, {first_name}!
 
 Я помогу вам:
-• 🏥 Встать в утреннюю очередь (с 07:00)
+• 🏥 Открыть утреннюю очередь в приложении
 • 📅 Записаться на прием к врачу
 • 📋 Посмотреть ваши записи
 • 📄 Получить результаты анализов
@@ -223,46 +293,23 @@ class ClinicTelegramBot:
 
     async def handle_queue(self, message: types.Message):
         """Обработка команды /queue"""
-        # Проверяем время (07:00 - 08:00)
-        current_time = datetime.now()
-        if current_time.hour < 7 or current_time.hour >= 8:
-            await message.answer(
-                "⏰ Утренняя очередь доступна только с 07:00 до 08:00!\n"
-                f"Сейчас: {current_time.strftime('%H:%M')}"
-            )
-            return
-
-        # Показываем доступных специалистов
-        keyboard = InlineKeyboardMarkup(
-            inline_keyboard=[
-                [
-                    InlineKeyboardButton(
-                        text="👨‍⚕️ Терапевт", callback_data="queue_therapist"
-                    ),
-                    InlineKeyboardButton(
-                        text="❤️ Кардиолог", callback_data="queue_cardiologist"
-                    ),
-                ],
-                [
-                    InlineKeyboardButton(
-                        text="👩‍⚕️ Дерматолог", callback_data="queue_dermatologist"
-                    ),
-                    InlineKeyboardButton(
-                        text="🦷 Стоматолог", callback_data="queue_dentist"
-                    ),
-                ],
-                [
-                    InlineKeyboardButton(
-                        text="🔬 Лаборатория", callback_data="queue_lab"
-                    )
-                ],
-            ]
-        )
-
+        # NOTIFYTGQUEUEWINDOW-BE-001: queue enrollment needs the clinic QR /
+        # Mini App; the bot must not gate on host-local time or fake a
+        # specialist menu it cannot enroll into.
         await message.answer(
-            "🏥 Выберите специалиста для утренней очереди:\n\n"
-            "⚠️ Внимание: очередь закрывается в 08:00!",
-            reply_markup=keyboard,
+            "🏥 Утренняя очередь\n\n"
+            "Запись в очередь через Telegram-бота недоступна: нужен QR-код клиники.\n"
+            "Откройте мини-приложение или отсканируйте QR-код на ресепшене.",
+            reply_markup=InlineKeyboardMarkup(
+                inline_keyboard=[
+                    [
+                        InlineKeyboardButton(
+                            text="📱 Открыть очередь",
+                            web_app=WebAppInfo(url=_patient_mini_app_url("queue")),
+                        )
+                    ]
+                ]
+            ),
         )
 
     async def handle_appointment(self, message: types.Message):
@@ -273,7 +320,7 @@ class ClinicTelegramBot:
                 [
                     InlineKeyboardButton(
                         text="📅 Записаться на прием",
-                        web_app=WebAppInfo(url=f"{settings.FRONTEND_URL}/appointment"),
+                        web_app=WebAppInfo(url=_patient_mini_app_url("appointments")),
                     )
                 ],
                 [
@@ -296,15 +343,15 @@ class ClinicTelegramBot:
 
 **Доступные команды:**
 • `/start` - Главное меню
-• `/queue` - Утренняя очередь (07:00-08:00)
+• `/queue` - Утренняя очередь
 • `/appointment` - Запись на прием
 • `/help` - Эта справка
 
 **Функции бота:**
 🏥 **Утренняя очередь**
-- Доступна с 07:00 до 08:00
-- Выберите специалиста
-- Получите номер очереди
+- Открывается в мини-приложении
+- Требуется QR-код клиники
+- Номер очереди выдаётся в приложении
 
 📅 **Запись на прием**
 - Выберите врача и время
@@ -352,7 +399,9 @@ class ClinicTelegramBot:
 
             if data.startswith("confirm_") or data.startswith("cancel_"):
                 # Previous buttons were unbound to a specific occurrence.
-                await callback.answer("Напоминание устарело; запросите новое", show_alert=True)
+                await callback.answer(
+                    "Напоминание устарело; запросите новое", show_alert=True
+                )
                 return
 
             if data.startswith("queue_"):
@@ -376,7 +425,9 @@ class ClinicTelegramBot:
             except Exception:
                 pass
 
-    async def _handle_appointment_decision(self, callback: types.CallbackQuery, data: str) -> None:
+    async def _handle_appointment_decision(
+        self, callback: types.CallbackQuery, data: str
+    ) -> None:
         """Persist one authenticated RSVP, then acknowledge exactly once."""
         actor = _private_callback_actor(callback)
         parsed = parse_appointment_callback(data) if actor is not None else None
@@ -386,11 +437,11 @@ class ClinicTelegramBot:
         result = "unavailable"
         if parsed is not None:
             try:
-                result = await run_in_threadpool(
-                    _run_appointment_decision, data, actor
-                )
+                result = await run_in_threadpool(_run_appointment_decision, data, actor)
             except Exception as exc:
-                logger.error("Appointment callback failed error_type=%s", type(exc).__name__)
+                logger.error(
+                    "Appointment callback failed error_type=%s", type(exc).__name__
+                )
         if result in {"confirmed", "already_confirmed", "cancelled"}:
             message = {
                 "confirmed": "✅ Запись подтверждена",
@@ -403,29 +454,46 @@ class ClinicTelegramBot:
             except Exception as exc:
                 # The commit already happened; do not misreport a UI edit as
                 # a failed decision or retry the mutation.
-                logger.warning("Appointment callback edit failed error_type=%s", type(exc).__name__)
+                logger.warning(
+                    "Appointment callback edit failed error_type=%s", type(exc).__name__
+                )
             try:
                 await callback.answer(message)
             except Exception:
                 logger.warning("Appointment callback acknowledgement failed")
             return
-        message = "Напоминание устарело; запросите новое" if result == "stale" else "Действие недоступно"
+        message = (
+            "Напоминание устарело; запросите новое"
+            if result == "stale"
+            else "Действие недоступно"
+        )
         try:
             await callback.answer(message, show_alert=True)
         except Exception:
             logger.warning("Appointment callback acknowledgement failed")
 
-    async def _handle_appointment_preview(self, callback, data: str, actor: int) -> None:
+    async def _handle_appointment_preview(
+        self, callback, data: str, actor: int
+    ) -> None:
         try:
             preview = await run_in_threadpool(_run_appointment_preview, data, actor)
             if not preview:
                 await callback.answer("Запись недоступна", show_alert=True)
                 return
-            buttons = [InlineKeyboardButton(text="✅ Подтвердить", callback_data=preview["confirm_data"])]
+            buttons = [
+                InlineKeyboardButton(
+                    text="✅ Подтвердить", callback_data=preview["confirm_data"]
+                )
+            ]
             if preview["cancel_data"]:
-                buttons.append(InlineKeyboardButton(text="❌ Отменить", callback_data=preview["cancel_data"]))
+                buttons.append(
+                    InlineKeyboardButton(
+                        text="❌ Отменить", callback_data=preview["cancel_data"]
+                    )
+                )
             await callback.message.answer(
-                text=preview["text"], parse_mode=None,
+                text=preview["text"],
+                parse_mode=None,
                 reply_markup=InlineKeyboardMarkup(inline_keyboard=[buttons]),
             )
             await callback.answer()
@@ -443,11 +511,29 @@ class ClinicTelegramBot:
             if not preview:
                 await callback.answer("Визит недоступен", show_alert=True)
                 return
-            keyboard = InlineKeyboardMarkup(inline_keyboard=[[
-                InlineKeyboardButton(text="✅ Подтвердить", callback_data=f"confirm_visit:{preview['action_token']}"),
-                InlineKeyboardButton(text="❌ Отменить", callback_data=f"cancel_visit:{preview['action_token']}"),
-            ]])
-            await callback.message.answer(text=preview["text"], parse_mode=None, reply_markup=keyboard)
+            keyboard = InlineKeyboardMarkup(
+                inline_keyboard=[
+                    [
+                        InlineKeyboardButton(
+                            text="Открыть визит", url=preview["view_url"]
+                        )
+                    ],
+                    [
+                        InlineKeyboardButton(
+                            text="✅ Подтвердить",
+                            callback_data=f"confirm_visit:{preview['action_token']}",
+                        ),
+                        InlineKeyboardButton(
+                            text="❌ Отменить",
+                            callback_data=f"cancel_visit:{preview['action_token']}",
+                        ),
+                    ],
+                ]
+            )
+            with protect_telegram_preview_logs():
+                await callback.message.answer(
+                    text=preview["text"], parse_mode=None, reply_markup=keyboard
+                )
             await callback.answer()
         except Exception as exc:
             logger.error("Visit preview failed error_type=%s", type(exc).__name__)
@@ -456,12 +542,11 @@ class ClinicTelegramBot:
     async def _handle_queue_callback(self, callback: types.CallbackQuery, data: str):
         """Обработка выбора специалиста для очереди"""
         specialist_map = {
-            # P3: hardcoded specialist IDs — should query DB (Specialty table)
-            "queue_therapist": {"name": "Терапевт", "id": 1},
-            "queue_cardiologist": {"name": "Кардиолог", "id": 2},
-            "queue_dermatologist": {"name": "Дерматолог", "id": 3},
-            "queue_dentist": {"name": "Стоматолог", "id": 4},
-            "queue_lab": {"name": "Лаборатория", "id": 5},
+            "queue_therapist": "Терапевт",
+            "queue_cardiologist": "Кардиолог",
+            "queue_dermatologist": "Дерматолог",
+            "queue_dentist": "Стоматолог",
+            "queue_lab": "Лаборатория",
         }
 
         specialist = specialist_map.get(data)
@@ -469,53 +554,39 @@ class ClinicTelegramBot:
             await callback.message.answer("❌ Неизвестный специалист")
             return
 
-        user_id = callback.from_user.id
-        phone = callback.from_user.username or str(user_id)
-
-        try:
-            # Пытаемся встать в очередь
-            result = await self.queue_service.join_queue(
-                specialist_id=specialist["id"],
-                phone=phone,
-                telegram_id=user_id,
-                patient_name=callback.from_user.first_name,
-            )
-
-            if result.get("success"):
-                queue_number = result.get("queue_number", "?")
-                estimated_time = result.get("estimated_time", "неизвестно")
-
-                await callback.message.answer(
-                    f"✅ Вы записаны в очередь!\n\n"
-                    f"👨‍⚕️ Специалист: {specialist['name']}\n"
-                    f"🎫 Ваш номер: {queue_number}\n"
-                    f"⏰ Примерное время: {estimated_time}\n\n"
-                    f"📱 Следите за очередью в приложении или ждите уведомления."
-                )
-            else:
-                error_msg = result.get("message", "Неизвестная ошибка")
-                await callback.message.answer(
-                    f"❌ Не удалось встать в очередь:\n{error_msg}"
-                )
-
-        except Exception:
-            logger.error("Internal error")
-            await callback.message.answer("❌ Произошла ошибка. Попробуйте позже.")
+        # NOTIFYTGBOTJOIN-BE-001: QueueBusinessService exposes no join_queue;
+        # the canonical join_queue_with_token flow needs a QR token. Never
+        # pretend to enroll a patient the backend cannot enroll.
+        await callback.message.answer(
+            "ℹ️ Запись в очередь через Telegram-бота пока недоступна.\n\n"
+            f"Специалист: {specialist}\n"
+            "Чтобы взять талон, откройте мини-приложение "
+            "или отсканируйте QR-код в клинике.",
+            reply_markup=InlineKeyboardMarkup(
+                inline_keyboard=[
+                    [
+                        InlineKeyboardButton(
+                            text="📱 Открыть очередь",
+                            web_app=WebAppInfo(url=_patient_mini_app_url("queue")),
+                        )
+                    ]
+                ]
+            ),
+        )
 
     async def _handle_my_appointments(self, callback: types.CallbackQuery):
         """Показать записи пользователя"""
-        # В реальном приложении здесь будет запрос к БД
+        # NOTIFYTGBOTLINKS-BE-001: never claim data is loading and never
+        # point at the staff /appointments alias; the Mini App owns the data.
         await callback.message.answer(
-            "📋 Ваши записи:\n\n"
-            "🔄 Загрузка данных...\n\n"
-            "Для полной информации используйте веб-приложение.",
+            "📋 Ваши записи доступны в мини-приложении.",
             reply_markup=InlineKeyboardMarkup(
                 inline_keyboard=[
                     [
                         InlineKeyboardButton(
                             text="📱 Открыть приложение",
                             web_app=WebAppInfo(
-                                url=f"{settings.FRONTEND_URL}/appointments"
+                                url=_patient_mini_app_url("appointments")
                             ),
                         )
                     ]
@@ -554,7 +625,9 @@ class ClinicTelegramBot:
             revision = appointment_data["occurrence_revision"]
             link_id = appointment_data["telegram_link_id"]
             link_epoch = appointment_data["patient_link_epoch"]
-            view_data = make_appointment_callback("v", appointment_id, revision, user_id, link_id, link_epoch)
+            view_data = make_appointment_callback(
+                "v", appointment_id, revision, user_id, link_id, link_epoch
+            )
         except (KeyError, TypeError, ValueError):
             logger.warning("Appointment reminder missing a valid occurrence")
             return False
@@ -587,7 +660,7 @@ class ClinicTelegramBot:
                 [
                     InlineKeyboardButton(
                         text="📄 Посмотреть результаты",
-                        web_app=WebAppInfo(url=f"{settings.FRONTEND_URL}/lab-results"),
+                        web_app=WebAppInfo(url=_patient_mini_app_url("results")),
                     )
                 ]
             ]
@@ -629,7 +702,9 @@ class ClinicTelegramBot:
         if not self.bot or not self.dp or not secret_token:
             return None
 
-        return SimpleRequestHandler(dispatcher=self.dp, bot=self.bot, secret_token=secret_token)
+        return SimpleRequestHandler(
+            dispatcher=self.dp, bot=self.bot, secret_token=secret_token
+        )
 
     async def _handle_visit_confirmation(
         self, callback: types.CallbackQuery, token: str, confirm: bool
@@ -733,7 +808,9 @@ class ClinicTelegramBot:
     ) -> dict[str, Any]:
         """Use the internal service, not an unauthenticated identity claim."""
         try:
-            return await run_in_threadpool(_run_visit_decision, token, telegram_user_id, True)
+            return await run_in_threadpool(
+                _run_visit_decision, token, telegram_user_id, True
+            )
         except Exception as e:
             logger.error("Visit confirmation failed error_type=%s", type(e).__name__)
             return {"success": False, "message": "Подтверждение временно недоступно"}
@@ -743,7 +820,9 @@ class ClinicTelegramBot:
     ) -> dict[str, Any]:
         """Use the internal service with a Telegram-authenticated identity."""
         try:
-            return await run_in_threadpool(_run_visit_decision, token, telegram_user_id, False)
+            return await run_in_threadpool(
+                _run_visit_decision, token, telegram_user_id, False
+            )
         except Exception as e:
             logger.error("Visit cancellation failed error_type=%s", type(e).__name__)
             return {"success": False, "message": "Отмена временно недоступна"}
@@ -760,10 +839,12 @@ class TelegramBotService:
         self.bot = telegram_bot
 
     async def send_confirmation_invitation(
-        self, chat_id: int, message: str, keyboard: list
+        self, chat_id: int, message: str, keyboard: list, *, db=None
     ) -> dict[str, Any]:
         """Отправляет приглашение на подтверждение визита"""
         if not self.bot or not self.bot.bot:
             return {"success": False, "error": "Telegram bot не доступен"}
 
-        return await self.bot.send_confirmation_invitation(chat_id, message, keyboard)
+        return await self.bot.send_confirmation_invitation(
+            chat_id, message, keyboard, db=db
+        )

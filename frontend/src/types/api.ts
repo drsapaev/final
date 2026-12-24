@@ -82,6 +82,9 @@ export type PublicBookingCompatiblePairDto = Schemas['PublicBookingCompatiblePai
 export type PublicBookingOptionsDto = Schemas['PublicBookingOptionsOut'];
 export type PublicBookingAvailabilityDto = Schemas['PublicBookingAvailabilityOut'];
 export type PublicBookingRequestCreateDto = Schemas['PublicBookingRequestCreate'];
+export type PublicBookingAttemptRecoveryOperationDto = Schemas['PublicBookingAttemptOperation'];
+export type PublicBookingAttemptRecoveryCreateDto = Schemas['PublicBookingAttemptRecoveryCreate'];
+export type PublicBookingAttemptRecoveryOutDto = Schemas['PublicBookingAttemptRecoveryOut'];
 export type PublicBookingRequestOutDto = Schemas['PublicBookingRequestOut'];
 export type PublicBookingRequestListOutDto = Schemas['PublicBookingRequestListOut'];
 
@@ -192,7 +195,10 @@ export type QueueJoinResponse = Schemas['app__api__v1__endpoints__queue__QueueJo
 // ============================================================================
 
 export type PaymentHistoryItem = Schemas['PaymentHistoryItem'];
+export type BillingPaymentListItem = Schemas['BillingPaymentListItem'];
 export type PaymentInvoiceCreateDto = Schemas['PaymentInvoiceCreateRequest'];
+export type RegistrarBenefitApprovalDto = Schemas['ApproveRegistrarBenefitRequest'];
+export type RegistrarBenefitDecisionDto = Schemas['EncounterBenefitDecision'];
 export type PaymentInitRequest = Schemas['PaymentInitRequest'];
 export type PaymentInitResponse = Schemas['PaymentInitResponse'];
 export type PaymentStatusResponse = Schemas['PaymentStatusResponse'];
@@ -258,3 +264,7 @@ export type NurseServingExecutionCreateRequestDto = Schemas['NurseServingExecuti
 export type NurseServingReasonRequestDto = Schemas['NurseServingExecutionIncompleteRequest'];
 export type NurseServingDrainingExecutionItemDto = Schemas['NurseServingDrainingExecutionItem'];
 export type NurseServingDrainingExecutionListDto = Schemas['NurseServingDrainingExecutionListResponse'];
+
+export type TelegramMiniAppTokenResponseDto = Schemas['TelegramMiniAppTokenResponse'];
+export type TelegramMiniAppSessionItemDto = Schemas['TelegramMiniAppSessionItem'];
+export type TelegramMiniAppSessionListResponseDto = Schemas['TelegramMiniAppSessionListResponse'];

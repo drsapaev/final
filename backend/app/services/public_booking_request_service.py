@@ -33,6 +33,7 @@ from app.schemas.public_booking_request import (
     PublicBookingRequestEventOut,
     PublicBookingRequestOut,
     PublicBookingRequestPatientOut,
+    PublicBookingRequestSourceChannel,
     PublicBookingRequestStatus,
 )
 from app.schemas.public_booking_settings import (
@@ -51,6 +52,7 @@ from app.services.appointment_slot_guard import (
     lock_department_for_booking,
     lock_doctor_for_slot_reservation,
 )
+from app.services.patient_subject_lock import PatientSubjectLockError
 from app.services.public_booking_availability_service import (
     PUBLIC_BOOKING_TIMEZONE,
     PublicBookingAvailabilityService,
@@ -102,7 +104,7 @@ class PublicBookingRequestService:
         self,
         *,
         patient_id: int,
-        actor_user_id: int,
+        actor_user_id: int | None,
         service_slug: str,
         doctor_slug: str,
         appointment_date: date,
@@ -110,6 +112,7 @@ class PublicBookingRequestService:
         expected_settings_version: int,
         idempotency_key: str,
         operation_scope: str,
+        source_channel: PublicBookingRequestSourceChannel,
     ) -> PublicBookingRequestOut:
         key_hash, payload_hash = self._idempotency_hashes(
             patient_id=patient_id,
@@ -165,6 +168,7 @@ class PublicBookingRequestService:
             appointment_date=appointment_date,
             appointment_time=appointment_time,
             status=PublicBookingRequestStatus.PENDING.value,
+            source_channel=source_channel,
             settings_version=settings.version,
             version=1,
         )
@@ -723,7 +727,12 @@ class PublicBookingRequestService:
         )
 
     def _lock_patient_for_booking(self, patient_id: int) -> None:
-        patient = self.repository.lock_patient_for_booking(patient_id=patient_id)
+        try:
+            patient = self.repository.lock_patient_for_booking(patient_id=patient_id)
+        except PatientSubjectLockError as exc:
+            raise PublicBookingRequestError(
+                exc.status_code, "public_booking_unavailable"
+            ) from None
         if patient is None or patient.is_deleted:
             raise PublicBookingRequestError(409, "public_booking_unavailable")
 
@@ -862,7 +871,7 @@ class PublicBookingRequestService:
         self,
         *,
         request: PublicBookingRequest,
-        actor_user_id: int,
+        actor_user_id: int | None,
         event_type: str,
         from_status: str | None,
         to_status: str,
@@ -965,6 +974,7 @@ class PublicBookingRequestService:
             appointment_time=request.appointment_time,
             appointment_id=request.appointment_id,
             status=request.status,
+            source_channel=request.source_channel,
             settings_version=request.settings_version,
             version=request.version,
             created_at=request.created_at,

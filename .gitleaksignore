@@ -1,0 +1,2 @@
+# SHA-256 integrity fingerprint of public protect_invite_price_auth() in migration 0128; exact Gitleaks fingerprint is pinned to its source commit.
+f25395ab5f0561f39630a911d38ebf0f0e8e3103:backend/scripts/provision_invitation_delivery_role.py:generic-api-key:228

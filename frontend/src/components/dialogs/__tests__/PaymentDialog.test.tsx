@@ -5,10 +5,12 @@ import PaymentDialog from '../PaymentDialog';
 import { getRegistrarPaymentSummary } from '../../../api/registrarPayments';
 import type { RegistrarPaymentSummary } from '../../../api/registrarPayments';
 import { toast } from 'react-toastify';
-import type { AppointmentId } from '../../../types/domain/branded';
+import type { AppointmentId, PatientId } from '../../../types/domain/branded';
 
 vi.mock('../../../api/registrarPayments', () => ({ getRegistrarPaymentSummary: vi.fn() }));
-vi.mock('../../../i18n/useTranslation', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('../../../i18n/useTranslation', () => ({ useTranslation: () => ({
+  t: (key: string, args?: { id?: number }) => args?.id ? `${key} ${args.id}` : key,
+}) }));
 vi.mock('../../../hooks/usePaymentMethods', () => ({ usePaymentMethods: () => ({ paymentMethods: [{ value: 'cash', label: 'SYNTHETIC cash' }] }) }));
 vi.mock('../../../utils/logger', () => ({ default: { error: vi.fn() } }));
 vi.mock('react-toastify', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
@@ -22,6 +24,91 @@ describe('PaymentDialog', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(getRegistrarPaymentSummary).mockResolvedValue(before);
+  });
+
+  it('handles immediate Escape from a keyboard-isolated table action on each opening', () => {
+    vi.mocked(getRegistrarPaymentSummary).mockImplementation(() => new Promise(() => {}));
+    const onPaymentSuccess = vi.fn();
+    const onClose = vi.fn();
+    const tableKey = vi.fn();
+    const view = (open: boolean) => (
+      <>
+        <button type="button" onKeyDown={(event) => {
+          event.stopPropagation();
+          tableKey();
+        }}>SYNTHETIC payment</button>
+        <PaymentDialog isOpen={open} appointment={appointment} onClose={onClose} onPaymentSuccess={onPaymentSuccess} />
+      </>
+    );
+    const { rerender } = render(view(false));
+    const trigger = screen.getByRole('button', { name: 'SYNTHETIC payment' });
+    trigger.focus();
+    for (const count of [1, 2]) {
+      rerender(view(true));
+      fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+      expect(onClose).toHaveBeenCalledTimes(count);
+      expect(screen.getByRole('button', { name: 'misc.pd_otmena_2' })).toHaveFocus();
+      rerender(view(false));
+      expect(trigger).toHaveFocus();
+    }
+    expect(tableKey).not.toHaveBeenCalled();
+    expect(onPaymentSuccess).not.toHaveBeenCalled();
+  });
+
+  it('commits an empty, disabled form on the first frame of each selection and reopening', async () => {
+    const props = { onClose: vi.fn(), onPaymentSuccess: vi.fn() };
+    const first = { ...appointment, grouped_record_refs: [{ record_kind: 'visit', record_id: 501 }] };
+    const next = { ...appointment, grouped_record_refs: [{ record_kind: 'visit', record_id: 502 }] };
+    const frames: Array<[string | undefined, boolean | undefined, boolean, boolean]> = [];
+    const observe = () => {
+      const amount = document.querySelector<HTMLInputElement>('#payment-amount');
+      const pay = screen.queryByRole('button', { name: 'misc.pd_oplatit' });
+      frames.push([amount?.value, amount?.disabled, !!document.querySelector('dl'), pay?.hasAttribute('disabled') ?? false]);
+    };
+    const view = (row: typeof first, open = true) => (
+      <React.Profiler id="payment" onRender={observe}>
+        <PaymentDialog {...props} isOpen={open} appointment={row} />
+      </React.Profiler>
+    );
+    const { rerender } = render(view(first));
+    await waitFor(() => expect(screen.getByRole('spinbutton')).toHaveValue(100000));
+    fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '25000' } });
+    let resolve!: (summary: RegistrarPaymentSummary) => void;
+    vi.mocked(getRegistrarPaymentSummary).mockReturnValueOnce(new Promise(done => { resolve = done; }));
+    frames.length = 0;
+    rerender(view(next));
+    expect(frames[0]).toEqual(['', true, false, true]);
+    expect(screen.getByRole('spinbutton')).toHaveValue(null);
+    expect(screen.getByRole('status')).toBeInTheDocument();
+    await act(async () => { resolve(after); });
+    expect(screen.getByRole('spinbutton')).toHaveValue(70000);
+    rerender(view(next, false));
+    vi.mocked(getRegistrarPaymentSummary).mockRejectedValueOnce(new Error('network'));
+    frames.length = 0;
+    rerender(view(next));
+    expect(frames[0]).toEqual(['', true, false, true]);
+    await screen.findByRole('alert');
+    expect(screen.getByRole('spinbutton')).toHaveValue(null);
+    expect(screen.getByRole('button', { name: 'misc.pd_oplatit' })).toBeDisabled();
+    expect(props.onPaymentSuccess).not.toHaveBeenCalled();
+  });
+
+  it('ignores a late summary and submits only the current selection snapshot', async () => {
+    let resolveOld!: (summary: RegistrarPaymentSummary) => void;
+    vi.mocked(getRegistrarPaymentSummary)
+      .mockReturnValueOnce(new Promise(done => { resolveOld = done; }))
+      .mockResolvedValueOnce(after);
+    const props = { isOpen: true, onClose: vi.fn(), onPaymentSuccess: vi.fn().mockResolvedValue(after) };
+    const { rerender } = render(<PaymentDialog {...props} appointment={appointment} />);
+    rerender(<PaymentDialog {...props} appointment={{ ...appointment, id: '2' as AppointmentId }} />);
+    await waitFor(() => expect(screen.getByRole('spinbutton')).toHaveValue(70000));
+    await act(async () => { resolveOld(before); });
+    expect(screen.getByRole('spinbutton')).toHaveValue(70000);
+    fireEvent.click(screen.getByRole('button', { name: 'misc.pd_oplatit' }));
+    await screen.findByText('admin2.bill_status_partially_paid');
+    expect(props.onPaymentSuccess).toHaveBeenCalledExactlyOnceWith({
+      amount: 70000, method: 'cash', payment_snapshot: 'after',
+    });
   });
 
   it('uses current server debt instead of the wizard delta and shows remaining debt', async () => {
@@ -63,6 +150,82 @@ describe('PaymentDialog', () => {
     expect(onPaymentSuccess).toHaveBeenCalledOnce();
     expect(onClose).not.toHaveBeenCalled();
     await act(async () => { finish(after); });
+  });
+
+  it('keeps the reported worklist currency on each amount and outstanding visit', async () => {
+    vi.mocked(getRegistrarPaymentSummary).mockResolvedValue({
+      ...before, visits: [{ visit_id: 501, remaining_amount: 100000 }],
+    });
+    const row = { ...appointment, currency: 'KZT', grouped_records: [{ visit_id: 501 }] };
+    render(<PaymentDialog isOpen appointment={row} onClose={vi.fn()} onPaymentSuccess={vi.fn()} />);
+    const visit = await screen.findByRole('listitem');
+    expect(visit).toHaveTextContent('KZT');
+    expect(screen.getAllByRole('definition')).toHaveLength(3);
+    for (const amount of screen.getAllByRole('definition')) expect(amount).toHaveTextContent('KZT');
+    expect(screen.queryByText(/admin2\.bill_currency/)).toBeNull();
+  });
+
+  it('clears the amount if the same row becomes linked to a different patient', async () => {
+    const view = (id: PatientId) => <PaymentDialog isOpen onClose={vi.fn()}
+      appointment={{ ...appointment, patient_id: id }} onPaymentSuccess={vi.fn()} />;
+    const { rerender } = render(view('1' as PatientId));
+    await waitFor(() => expect(screen.getByRole('spinbutton')).toHaveValue(100000));
+    vi.mocked(getRegistrarPaymentSummary).mockImplementationOnce(() => new Promise(() => {}));
+    rerender(view('2' as PatientId));
+    expect(screen.getByRole('spinbutton')).toHaveValue(null);
+    expect(screen.getByRole('button', { name: 'misc.pd_oplatit' })).toBeDisabled();
+    expect(getRegistrarPaymentSummary).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the pending receipt locked when the same selected row is refreshed', async () => {
+    let finish!: (value: RegistrarPaymentSummary) => void;
+    const onPaymentSuccess = vi.fn(() => new Promise<RegistrarPaymentSummary>(resolve => { finish = resolve; }));
+    const props = { isOpen: true, onPaymentSuccess, onClose: vi.fn() };
+    const row = { ...appointment, grouped_record_refs: [{ record_kind: 'visit', record_id: 501 }] };
+    const { rerender } = render(<PaymentDialog {...props} appointment={row} />);
+    const pay = screen.getByRole('button', { name: 'misc.pd_oplatit' });
+    await waitFor(() => expect(pay).toBeEnabled());
+    fireEvent.click(pay);
+    rerender(<PaymentDialog {...props} appointment={{ ...row }} />);
+    expect(getRegistrarPaymentSummary).toHaveBeenCalledOnce();
+    expect(pay).toBeDisabled();
+    fireEvent.click(pay);
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(props.onClose).not.toHaveBeenCalled();
+    expect(onPaymentSuccess).toHaveBeenCalledOnce();
+    await act(async () => { finish(after); });
+    await screen.findByText('admin2.bill_status_partially_paid');
+  });
+
+  it('shows only outstanding summary visits and matches services by visit, never queue id or position', async () => {
+    vi.mocked(getRegistrarPaymentSummary).mockResolvedValue({
+      ...before, visits: [
+        { visit_id: 503, remaining_amount: '40000' },
+        { visit_id: 501, remaining_amount: 60000 },
+        { visit_id: 502, remaining_amount: '0.00' },
+      ],
+    });
+    const grouped_records = [
+      { visit_id: 501, services: [{ name: 'SYNTHETIC-A' }] },
+      { visit_id: 502, record_ref: { record_id: 503 }, services: ['SYNTHETIC-settled'] },
+      { visit_id: 503, services: [{ code: 'SYNTHETIC-C' }] },
+      { visit_id: 503, services: ['SYNTHETIC-D'] },
+    ];
+    render(<PaymentDialog isOpen onClose={vi.fn()} appointment={{ ...appointment, grouped_records }}
+      onPaymentSuccess={vi.fn()} />);
+    const rows = await screen.findAllByRole('listitem');
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toHaveTextContent(/503.*SYNTHETIC-C.*SYNTHETIC-D/);
+    expect(rows[1]).toHaveTextContent(/501.*SYNTHETIC-A/);
+    expect(screen.queryByText(/SYNTHETIC-settled|object Object/)).toBeNull();
+  });
+
+  it('formats service objects on a single booking without showing object placeholders', async () => {
+    render(<PaymentDialog isOpen onClose={vi.fn()}
+      appointment={{ ...appointment, services: [{ name: 'SYNTHETIC-A' }, { code: 'SYNTHETIC-B' }] }}
+      onPaymentSuccess={vi.fn()} />);
+    await screen.findByText(/SYNTHETIC-A, SYNTHETIC-B/);
+    expect(screen.queryByText(/object Object/)).toBeNull();
   });
 
   it('does not accept payment when loading the balance failed', async () => {

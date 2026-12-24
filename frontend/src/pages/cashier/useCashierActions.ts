@@ -13,7 +13,7 @@
  *  - confirmPayment / openCancelDialog / handleCancelPayment
  *  - exportToCSV / handleRefresh
  *  - openRefundDialog / handleRefund
- *  - handlePrintReceipt (browser-print-first with PDF fallback)
+ *  - handlePrintReceipt (exact server PDF preview with download fallback)
  *  - loadHourlyStats
  *  - hotkeys (MEDIUM #15: Ctrl+F search focus, F5/Ctrl+R refresh, Ctrl+E export)
  *
@@ -30,18 +30,17 @@ import logger from '../../utils/logger';
 import { useHotkeys } from '../../hooks/useHotkeys';
 import { getErrorMessage } from '../../utils/errorHandler';
 import { formatUZS } from '../../utils/formatCurrency';
-import { printPanelReceiptInBrowser } from '../../services/panelPrint';
 import useModal from '../../hooks/useModal';
 import type { Appointment } from '../../types/domain/clinic';
 import type { UsePaymentsReturn } from '../../hooks/usePayments';
 import {
-  buildPaymentMethodLabels,
-  buildReceiptPrintPayload,
   buildCashierPaymentPayload,
   canCreateDirectCashierPayment,
   createGroupedCashierPayment,
+  generateCashierClientRequestId,
   isBackendGroupedCashierPayment,
   resolvePaymentId,
+  resolveReceiptPaymentIds,
   resolveSingleCashierVisitId,
   type CashierPaymentData,
   type CashierPaymentRow,
@@ -107,6 +106,9 @@ export const useCashierActions = ({
   // re-POST the non-idempotent /cashier/payments. A ref (not state) so the
   // check is synchronous inside the same tick as the duplicate call.
   const processPaymentInFlightRef = useRef(false);
+  const refundInFlightRef = useRef(false);
+  const receiptInFlightRef = useRef(false);
+  const refundRequestIdsRef = useRef(new Map<string, string>());
 
   const { getDateParams, setPendingPage, bumpRefreshKey, triggerDataReload } = worklist;
   const {
@@ -116,10 +118,6 @@ export const useCashierActions = ({
     showHourlyStats,
   } = dialogs;
   const { cancelPaymentContext, cancelReason, refundPaymentId, refundAmount, refundReason } = dialogValues;
-
-  // STRAT#31 i18n: paymentMethodLabels — replaces module-level
-  // PAYMENT_METHOD_LABELS constant (reactive to language changes via tI18n).
-  const paymentMethodLabels = buildPaymentMethodLabels(tI18n);
 
   // MEDIUM #15: CashierPanel hotkeys — focus search (Ctrl+F), refresh (F5 / Ctrl+R), export (Ctrl+E).
   // Only triggers when not focused in input/textarea to avoid hijacking text entry.
@@ -341,18 +339,26 @@ export const useCashierActions = ({
 
   // ✅ v2.0: Обработчик возврата
   const handleRefund = async () => {
-    if (!refundAmount || !refundReason || refundReason.length < 3) {
+    if (!refundPaymentId || !refundAmount || !refundReason || refundReason.length < 3) {
       notify.warning(tI18n('cashier.refund_fields_required'));
       return;
     }
+    if (refundInFlightRef.current) return;
+
+    const paymentKey = String(refundPaymentId);
+    const requestId = refundRequestIdsRef.current.get(paymentKey) ?? generateCashierClientRequestId();
+    refundRequestIdsRef.current.set(paymentKey, requestId);
+    refundInFlightRef.current = true;
     try {
       // UX Audit #4.5: anti-double-click protection.
       setProcessingAction({ type: 'refund', id: refundPaymentId ?? undefined });
-      const result = await paymentsApi.refundPayment(refundPaymentId ?? 0, {
-        amount: parseFloat(refundAmount),
-        reason: refundReason
+      const result = await paymentsApi.refundPayment(refundPaymentId, {
+        amount: refundAmount,
+        reason: refundReason,
+        client_request_id: requestId,
       });
       if ((result as { success?: boolean }).success) {
+        refundRequestIdsRef.current.delete(paymentKey);
         resetRefundDialog();
         notify.success(tI18n('cashier.refund_success_amount', { amount: ((result as { data?: { refunded_amount?: number } }).data?.refunded_amount) }));
         triggerDataReload();
@@ -362,58 +368,36 @@ export const useCashierActions = ({
     } catch (error: unknown) {
       notify.error(getErrorMessage(error, tI18n('cashier.refund_failed')));
     } finally {
+      refundInFlightRef.current = false;
       setProcessingAction(null);
     }
   };
 
-  // ✅ v2.0: Обработчик печати чека
+  // Only server-produced PDF receipts may be presented as payment proof.
+  // The history table offers one action per member of a grouped row.
   const handlePrintReceipt = async (paymentRowOrId: CashierPaymentRowOrId) => {
-    const paymentId = resolvePaymentId(paymentRowOrId);
-
-    if (!paymentId) {
-      notify.error(tI18n('cashier.no_payment_for_receipt'));
+    const ids = resolveReceiptPaymentIds(paymentRowOrId);
+    if (ids.length !== 1) {
+      notify.error(tI18n(ids.length > 1 ? 'cashier.receipt_select_payment' : 'cashier.no_payment_for_receipt'));
       return;
     }
-
-    // UX Audit #4.5: anti-double-click protection.
+    if (receiptInFlightRef.current) return;
+    const paymentId = ids[0];
+    receiptInFlightRef.current = true;
     setProcessingAction({ type: 'print_receipt', id: paymentId });
     try {
-      if (paymentRowOrId && typeof paymentRowOrId === 'object') {
-        try {
-          const outcome = printPanelReceiptInBrowser(buildReceiptPrintPayload(paymentRowOrId, paymentMethodLabels, tI18n('cashier.default_patient')));
-          // CSH-FE-044 (follow-up audit 2026-11-02): прежде обёртка
-          // возвращала «true всегда»: print() бросал исключение, а кассир
-          // видел тост «диалог печати открыт» и PDF-fallback пропускался.
-          // Теперь ветвление честное: успех = окно открыто И печать
-          // подтверждена/отложена (printInvoked|deferred); провал
-          // print-вызова ведёт в серверный PDF.
-          if (outcome?.opened && (outcome.printInvoked || outcome.deferred)) {
-            notify.success(tI18n('cashier.print_dialog_opened'));
-            return;
-          }
-
-          if (!outcome?.opened) {
-            logger.warn('[Cashier] Browser receipt print popup blocked, falling back to PDF', {
-              paymentId
-            });
-          } else {
-            logger.warn('[Cashier] Browser print invocation failed, falling back to PDF', {
-              paymentId
-            });
-          }
-        } catch (error: unknown) {
-          logger.error('[Cashier] Unexpected browser receipt print error:', error);
-        }
-      }
-
-      const result = await paymentsApi.getReceipt(paymentId);
-      if (!(result as { success?: boolean }).success) {
-        notify.error(getErrorMessage((result as { error?: string }).error, tI18n('cashier.receipt_load_failed')));
+      const result = await paymentsApi.getReceipt(paymentId, { preview: true });
+      if (!result.success) {
+        notify.error(getErrorMessage(result.error, tI18n('cashier.receipt_load_failed')));
         return;
       }
-
-      notify.warning(tI18n('cashier.print_dialog_failed'));
+      if (result.delivery === 'preview') notify.success(tI18n('cashier.print_dialog_opened'));
+      else if (result.delivery === 'download') notify.warning(tI18n('cashier.print_dialog_failed'));
+      else notify.error(tI18n('cashier.receipt_load_failed'));
+    } catch (error: unknown) {
+      notify.error(getErrorMessage(error, tI18n('cashier.receipt_load_failed')));
     } finally {
+      receiptInFlightRef.current = false;
       setProcessingAction(null);
     }
   };
