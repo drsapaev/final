@@ -33003,6 +33003,21 @@ export type components = {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
         };
+        /** HealthUnavailable */
+        HealthUnavailable: {
+            /**
+             * Ok
+             * @constant
+             */
+            ok: false;
+            /**
+             * Db
+             * @constant
+             */
+            db: "unavailable";
+            /** Revision */
+            revision?: string | null;
+        };
         /** HourlyCurrencyStatItem */
         HourlyCurrencyStatItem: {
             /** Hour */
@@ -88907,6 +88922,15 @@ export interface operations {
                     };
                 };
             };
+            /** @description Database unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HealthUnavailable"];
+                };
+            };
         };
     };
     get_status_api_v1_status_get: {
@@ -89374,6 +89398,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Login temporarily unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceUnavailableDetail"];
                 };
             };
         };

@@ -104,3 +104,75 @@ def test_runtime_backup_and_restore_cannot_reuse_application_credentials(monkeyp
     monkeypatch.setattr(config, "DATABASE_URL", endpoint(roles.RUNTIME))
     with pytest.raises(BackupSecurityError):
         _get_database_url()
+
+
+def recovery_url(role):
+    return URL.create(
+        "postgresql+psycopg",
+        role,
+        "SYNTHETIC-profile",
+        "127.0.0.1",
+        25432,
+        "kosmed_recovery",
+    ).render_as_string(hide_password=False)
+
+
+def test_pg1712_is_an_explicit_indivisible_profile(monkeypatch, tmp_path):
+    config = settings()
+    raw = recovery_url("km17_app")
+    with pytest.raises(roles.RoleBoundaryError):
+        roles.split_enabled(config, raw)
+    config.TRUSTED_DB_RUNTIME_ROLE = "km17_app"
+    with pytest.raises(roles.RoleBoundaryError):
+        roles.split_enabled(config, raw)
+    config.TRUSTED_DB_SCHEMA_OWNER = "km17_owner"
+    assert roles.split_enabled(config, raw)
+    for bad in (
+        endpoint("km17_app"),
+        endpoint(roles.RUNTIME),
+        raw + "?service=other",
+        raw.replace("25432", "5432"),
+        raw.replace("kosmed_recovery", "clinic_prod_local"),
+        raw.replace("127.0.0.1", "localhost"),
+        recovery_url("km17_migrator"),
+    ):
+        with pytest.raises(roles.RoleBoundaryError):
+            roles.split_enabled(config, bad)
+    legacy, new = tmp_path / "legacy.env", tmp_path / "recovery.env"
+    monkeypatch.setattr(roles, "MIGRATION_FILE", legacy)
+    monkeypatch.setattr(roles, "RECOVERY_MIGRATION_FILE", new)
+    legacy.write_text("MIGRATION_DATABASE_URL=" + endpoint(roles.MIGRATOR))
+    with pytest.raises(roles.RoleBoundaryError):
+        roles.migration_url("km17_app")
+    for bad in (raw, endpoint(roles.MIGRATOR), recovery_url("km17_backup")):
+        new.write_text("MIGRATION_DATABASE_URL=" + bad)
+        with pytest.raises(roles.RoleBoundaryError):
+            roles.migration_url("km17_app")
+    migration = recovery_url("km17_migrator")
+    new.write_text("MIGRATION_DATABASE_URL=" + migration)
+    assert roles.migration_url("km17_app") == migration
+    assert roles.migration_url() == endpoint(roles.MIGRATOR)
+
+
+@pytest.mark.parametrize(
+    "user",
+    [
+        "km17_app",
+        "km17_migrator",
+        "km17_reader",
+        "km17_backup",
+        "km17_owner",
+        "km17_admin",
+    ],
+)
+def test_pg1712_cannot_fall_back_to_shared_credentials(user):
+    config = settings()
+    config.WINDOWS_POSTGRES_ROLE_SPLIT = False
+    for raw in (recovery_url(user), endpoint(user), recovery_url("other")):
+        with pytest.raises(roles.RoleBoundaryError):
+            roles.split_enabled(config, raw)
+    with pytest.raises(roles.RoleBoundaryError):
+        roles.local_url(recovery_url(user), roles.READER)
+    if user not in ("km17_app", "km17_migrator", "km17_reader"):
+        with pytest.raises(roles.RoleBoundaryError):
+            roles.local_url(recovery_url(user), user)
