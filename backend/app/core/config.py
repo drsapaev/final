@@ -271,6 +271,10 @@ class Settings(BaseSettings):
     APP_NAME: str = "Clinic Manager"
     APP_VERSION: str = "0.9.0"
     ENV: str = "dev"
+    GRAPHQL_IDE_ENABLED: bool = Field(
+        default=False,
+        description="Enable GraphiQL only when a development ENV is set explicitly",
+    )
     LOG_LEVEL: str = Field(default="INFO", description="Root logging level")
     LOG_STRUCTURED: bool = Field(
         default=True, description="Enable JSON structured logs to stdout"

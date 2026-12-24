@@ -146,7 +146,7 @@ export async function searchPatients(
  */
 export async function checkAuthProbe(): Promise<boolean> {
   try {
-    await api.get('/patients/', { params: { _limit: 1 } });
+    await api.get('/patients/', { params: { limit: 1 } });
     return true;
   } catch (error) {
     const status = (error as HttpApiError)?.response?.status;
