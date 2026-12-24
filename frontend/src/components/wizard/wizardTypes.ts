@@ -1,3 +1,6 @@
+import type { ReactNode } from 'react';
+import type { SavedRegistrarBenefitCart } from '../../api/registrarBenefits';
+
 export interface CartItem {
   id?: string | number;
   service_id?: string | number;
@@ -67,4 +70,57 @@ export interface RepeatCandidate {
   doctor_id?: string | number;
   service_id?: string | number;
   visit_date: string;
+}
+
+export interface WizardProps {
+  isOpen?: boolean;
+  onClose?: () => void;
+  onComplete?: (result: unknown) => void;
+  isProcessing?: boolean;
+  setIsProcessing?: (v: boolean) => void;
+  activeTab?: string | null;
+  editMode?: boolean;
+  initialData?: Record<string, unknown> | null;
+}
+
+export interface PendingBenefitReview {
+  cart: SavedRegistrarBenefitCart;
+  patientId: number;
+  result: Record<string, unknown>;
+}
+
+export interface WizardAction {
+  label?: string;
+  variant?: string;
+  onClick?: () => void;
+  disabled?: boolean;
+  loading?: boolean;
+  icon?: ReactNode;
+  [k: string]: unknown;
+}
+
+export interface WizardData {
+  patient: {
+    id: string | number | null;
+    fio: string;
+    birth_date: string;
+    phone: string;
+    address: string;
+    gender: string;
+    [k: string]: unknown;
+  };
+  cart: {
+    items: CartItem[];
+    discount_mode: string;
+    all_free: boolean;
+    notes: string;
+    [k: string]: unknown;
+  };
+  payment: {
+    method: string;
+    total_amount: number;
+    [k: string]: unknown;
+  };
+  doctors?: unknown[];
+  [k: string]: unknown;
 }

@@ -16,7 +16,15 @@ from datetime import UTC, date, datetime, timedelta  # noqa: F401
 from decimal import Decimal  # noqa: F401
 from typing import Any  # noqa: F401
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, Response, status  # noqa: F401
+from fastapi import (  # noqa: F401
+    APIRouter,
+    Body,
+    Depends,
+    HTTPException,
+    Query,
+    Response,
+    status,
+)
 from pydantic import BaseModel, Field  # noqa: F401
 from sqlalchemy import String, literal  # noqa: F401
 from sqlalchemy.orm import Session  # noqa: F401
@@ -121,6 +129,10 @@ class VisitRequest(BaseModel):
 class CartRequest(BaseModel):
     patient_id: int
     visits: list[VisitRequest]
+    today_only: bool = Field(
+        default=False,
+        description="Require a ticket in today's clinic queue for each visit and an Idempotency-Key header.",
+    )
     discount_mode: str = Field(default="none")  # none|repeat|benefit|all_free
     payment_method: str = Field(default="cash")  # cash|card|online|click|payme
     all_free: bool = Field(default=False)  # Чекбокс "All Free"
@@ -721,7 +733,11 @@ def _resolve_payment_truth(
 
         visit = db.get(Visit, visit_id)
         if visit:
-            state = PaymentInvariantService(db).recorded_payment_states([visit]).get(visit_id)
+            state = (
+                PaymentInvariantService(db)
+                .recorded_payment_states([visit])
+                .get(visit_id)
+            )
             if state is not None:
                 return state
     return ("paid", None) if legacy_paid_at else ("pending", None)
@@ -780,13 +796,22 @@ def _build_repeat_eligibility_preview_item(
     doctor = (
         db.query(Doctor)
         .join(User, User.id == Doctor.user_id)
-        .filter(Doctor.id == candidate.doctor_id, Doctor.active.is_(True), User.is_active.is_(True))
+        .filter(
+            Doctor.id == candidate.doctor_id,
+            Doctor.active.is_(True),
+            User.is_active.is_(True),
+        )
         .first()
     )
     eligible = bool(
-        doctor and doctor.user_id and 1 <= repeat_visit_days <= 365
+        doctor
+        and doctor.user_id
+        and 1 <= repeat_visit_days <= 365
         and repeat_candidate_ids(
-            db, patient_id=patient_id, doctor_id=doctor.id, doctor_user_id=doctor.user_id,
+            db,
+            patient_id=patient_id,
+            doctor_id=doctor.id,
+            doctor_user_id=doctor.user_id,
             earliest=candidate.visit_date - timedelta(days=repeat_visit_days),
             latest=min(candidate.visit_date, crud_clinic.clinic_today(db)),
         )

@@ -1,4 +1,4 @@
-import { useState, useCallback, useRef, useMemo } from 'react';
+import { useState, useCallback, useRef, useMemo, useEffect } from 'react';
 import Tabs from '../components/navigation/Tabs';
 import { useBreakpoint } from '../hooks/useEnhancedMediaQuery';
 import { useTheme } from '../contexts/ThemeContext';
@@ -6,13 +6,9 @@ import '../components/ui/animations.css';
 import '../styles/responsive.css';
 import '../styles/animations.css';
 import '../styles/dark-theme-visibility-fix.css';
-// DS-3: utility classes for common inline style patterns
 import './registrar/registrar.css';
-// P-013: shared ConfirmDialog hook (replaces window.confirm).
 import { useConfirm } from '../components/common/ConfirmDialog';
-// Unified i18n: single useTranslation for registrarPanel.* + registrar.* keys.
 import { useTranslation } from '../i18n/useTranslation';
-// Registrar domain modules (see the migration map below for the full trail).
 import { useRegistrarHotkeys } from './registrar/useRegistrarHotkeys';
 import { useRegistrarReschedule } from './registrar/useRegistrarReschedule';
 import { useRegistrarData } from './registrar/useRegistrarData';
@@ -25,6 +21,7 @@ import {
 } from './registrar/registrarWorklistRows';
 import { useRegistrarDialogs } from './registrar/useRegistrarDialogs';
 import { useRegistrarWizard } from './registrar/useRegistrarWizard';
+import { useRegistrarToolbar } from './registrar/views/RegistrarToolbar';
 import WorklistView from './registrar/views/WorklistView';
 import { useRegistrarNavigation } from './registrar/useRegistrarNavigation';
 import { useRegistrarDoctorWorklistFacts } from './registrar/useRegistrarDoctorWorklistFacts';
@@ -35,45 +32,24 @@ import RegistrarDialogsLayer from './registrar/views/RegistrarDialogsLayer';
 import { useRegistrarActions } from './registrar/useRegistrarActions';
 import QueueView from './registrar/views/QueueView';
 import WelcomeView from './registrar/views/WelcomeView';
-// Migration map (PR-UI-13 decomp trail): queue adapter + data lifecycle →
-// registrarQueueAdapter/useRegistrarWorklistData; view-model →
-// registrarWorklistRows/registrarServiceFilter; dialogs + wizard state →
-// useRegistrarDialogs/useRegistrarWizard; row actions → useRegistrarRowActions;
-// navigation + launch triggers → useRegistrarNavigation; calendar →
-// useRegistrarCalendar; worklist/breadcrumb/dialogs JSX → views/*; helpers →
-// registrarHelpers; reference data → useRegistrarData.
-import {
-  resolveRegistrarTabLabel,
-  REGISTRAR_STATUS_LABEL_KEYS,
-} from './registrar/registrarHelpers';
+import { resolveRegistrarTabLabel } from './registrar/registrarHelpers';
 import { getLocalDateString } from '../utils/dateUtils';
 import DataSourceIndicator from './registrar/DataSourceIndicator';
 import { generateCSV, downloadCSV } from './registrar/registrarCsv';
-
-// PR-UI-13-2: QueueProfileItem moved to ./registrar/registrarWorklistRows.ts
 
 const RegistrarPanel = () => {
   // P-013 fix: shared ConfirmDialog hook (replaces 1 window.confirm() call).
   const [confirmRaw, confirmDialog] = useConfirm();
   const confirm = confirmRaw;
-  // Рендер компонента (debug отключен)
-  // Адаптивные хуки
   const { isMobile, isTablet } = useBreakpoint();
 
-  // Основные состояния
-  // ✅ ДИНАМИЧЕСКИЕ ОТДЕЛЕНИЯ: PR-UI-13-4 — reference-data state (doctors,
-  // services, dynamicDepartments) is owned by useRegistrarData below.
-
   const todayStr = getLocalDateString();
-  // PR-UI-13-5 (Decomp 15): calendar slice (showCalendar/historyDate/tempDateInput).
   const {
     showCalendar,
     historyDate,
   } = useRegistrarCalendar();
   const [welcomeCalendarOpen, setWelcomeCalendarOpen] = useState(false);
 
-  // ⭐ SSOT: Queue profiles loaded from API (via Tabs)
-  // Used for filtering entries by queue_tags instead of hardcoded mapping
   const [queueProfiles, setQueueProfiles] = useState<QueueProfileItem[]>([]);
 
   // PR-UI-09c-4: onProfilesLoaded MUST be referentially stable — an unstable
@@ -82,7 +58,6 @@ const RegistrarPanel = () => {
     setQueueProfiles(profiles as QueueProfileItem[]);
   }, []);
 
-  // PR-UI-13-5 (Decomp 15): calendar date-selection slice → useRegistrarCalendar.
   // Unified i18n: registrarPanel.* (flat UI keys) + registrar.* (confirm/notify).
   const { t: tI18n, language } = useTranslation();
   const legacyLanguage = language?.startsWith('uz') ? 'uz' : language?.split('-')[0] || 'ru';
@@ -93,10 +68,8 @@ const RegistrarPanel = () => {
   };
   const { theme, getSpacing, getFontSize, getColor } = useTheme();
   // Адаптивные цвета из централизованной системы темизации
-  // DS-2 fix: replaced --color-* variables with --mac-* canonical tokens
   const textColor = 'var(--mac-text-primary)';
 
-  // Reference data (doctors/services/departments) — owned by useRegistrarData.
   const {
     doctors,
     services,
@@ -115,7 +88,7 @@ const RegistrarPanel = () => {
     paymentDialog, setPaymentDialog,
     recordPreviewDialog, setRecordPreviewDialog,
     forceMajeureModal, setForceMajeureModal,
-    contextMenu, setContextMenu,
+    contextMenu, setContextMenu, closeContextMenu,
     rescheduleDialog,
     openRescheduleDialog, closeRescheduleDialog,
     showPaymentManager, setShowPaymentManager,
@@ -133,15 +106,10 @@ const RegistrarPanel = () => {
     setPaymentDialog,
     setPrintDialog,
     // Ref indirection breaks the loadAppointments↔showWizard wiring cycle.
-    // Behaviorally identical: React events fire against the latest committed
-    // render, so ref.current at call time IS the closure the original inline
-    // onComplete captured.
     loadAppointmentsRef,
     loadIntegratedData,
     tI18n,
   });
-// Decomp 12 (PR-UI-13-5): navigation/URL state + wizard launch triggers
-// → useRegistrarNavigation (verbatim port).
   const {
     searchParams,
     setSearchParams,
@@ -154,14 +122,14 @@ const RegistrarPanel = () => {
     currentView,
     searchQuery,
     statusFilter,
+    patientPrefillError,
+    retryPatientPrefill,
   } = useRegistrarNavigation({
     showWizard,
     setShowWizard,
     setWizardEditMode,
     setWizardInitialData,
   });
-
-  const statusFilterLabel = statusFilter ? tI18n('registrarPanel.' + (REGISTRAR_STATUS_LABEL_KEYS[statusFilter as keyof typeof REGISTRAR_STATUS_LABEL_KEYS] || statusFilter)) : null;
 
   // Legacy aliases over the consolidated reschedule slice { open, data }.
   const showSlotsModal = rescheduleDialog.open;
@@ -184,10 +152,6 @@ const RegistrarPanel = () => {
     showPaymentManager
   );
 
-// Decomp 8 (PR-UI-13-1): worklist data lifecycle (fetch + reducer +
-// refresh lifecycle; anyDialogOpenRef preserves the original stale-closure
-// semantics of the auto-refresh deps).
-
   const {
     appointments,
     setAppointments,
@@ -209,21 +173,12 @@ const RegistrarPanel = () => {
   });
   loadAppointmentsRef.current = loadAppointments;
 
-  // Reschedule helpers (wired to the worklist setAppointments shim).
   const {
     getRescheduleVisitIds,
     resolveRescheduleVisitId,
     removeRescheduledAppointmentFromView,
   } = useRegistrarReschedule({ setAppointments: setAppointments as unknown as (updater: (prev: Record<string, unknown>[]) => Record<string, unknown>[]) => void });
 
-  // UX Audit R-1.7: lastQueueJoin localStorage polling removed — the
-  // `queueUpdated` WebSocket event (in useRegistrarWorklistData) covers it.
-
-  // Функции для жесткого потока
-  // Decomp 5: record action handlers extracted to useRegistrarActions hook.
-  // openRecordPreview, openRecordEditor, handleContextMenuAction remain
-  // inline because they are simple state setters (1-3 lines each).
-  // R-33 fix: RU messages applied in useRegistrarActions hook.
   const {
     runRegistrarRecordAction,
     handleStartVisit,
@@ -231,12 +186,7 @@ const RegistrarPanel = () => {
     updateAppointmentStatus,
   } = useRegistrarActions({ appointments, loadAppointments });
 
-  // QW-01 fix: handleBulkAction removed along with bulk-action UI.
 
-  // PR-UI-13-5: filteredAppointmentsRef removed (write-only dead code).
-
-  // Горячие клавиши — extracted to useRegistrarHotkeys hook (Decomp 2)
-  // Phase 2: navigate replaces setSearchParams for canonical routes
   useRegistrarHotkeys({
     setShowWizard,
     setShowSlotsModal,
@@ -247,31 +197,32 @@ const RegistrarPanel = () => {
     appointments,
   });
 
-  // Мемоизированные счетчики и индикаторы по отделам
-  // PR-UI-13-2: computation extracted to registrarWorklistRows.ts
-  // (computeDepartmentStats) — pure function, same deps.
+  const [ticket, setTicket] = useState<{entryId: number; queueId: number; number: number} | null>(null);
+  const openNew = () => { setWizardEditMode(false); setWizardInitialData(null); setShowWizard(true); };
+  const { toolbar, statusChips, statusFilterLabel, appliedSearch, classic, offline } = useRegistrarToolbar({
+    currentView, activeDoctorId, searchParams, setSearchParams, searchQuery, statusFilter, selectedDate, navigate, onNew: openNew,
+    patientPrefillError, retryPatientPrefill,
+  });
+
   const departmentStats = useMemo(
-    () => computeDepartmentStats(appointments, todayStr, queueProfiles),
-    [appointments, todayStr, queueProfiles],
+    () => computeDepartmentStats(appointments, loadedDate || selectedDate, queueProfiles),
+    [appointments, loadedDate, selectedDate, queueProfiles],
   );
   const { selectedDoctorLabel, doctorStats, doctorCountLabel } = useRegistrarDoctorWorklistFacts({
     appointments, doctors, activeDoctorId, showCalendar, historyDate,
     urlDate: searchParams.get('date'), todayStr, loadedDate, tI18n,
   });
   const currentWorklistLabel = selectedDoctorLabel || resolveRegistrarTabLabel(activeTab, queueProfiles, (key) => tI18n('registrarPanel.' + key));
-  // View-model rows (PR-UI-13-2: pure functions in registrarWorklistRows.ts;
-  // memo deps preserve the original recompute triggers).
   const filteredAppointments = useMemo(() => computeRegistrarWorklistRows({
-    appointments, activeTab, activeDoctorId, statusFilter, searchQuery,
+    appointments, activeTab, activeDoctorId, statusFilter, searchQuery: appliedSearch,
     queueProfiles, services,
     fallbackPatientLabel: tI18n('registrarPanel.rp_unknown_patient'),
-   }), [appointments, activeTab, activeDoctorId, statusFilter, searchQuery, queueProfiles, services]);
+   }), [appointments, activeTab, activeDoctorId, statusFilter, appliedSearch, queueProfiles, services]);
 
-  // Row action routing (PR-UI-13-5 → useRegistrarRowActions).
   const {
     openRecordPreview,
     openRecordEditor,
-    handleTableAction,
+    handleTableAction: routeAction,
     handleContextMenuAction,
   } = useRegistrarRowActions({
     setRecordPreviewDialog,
@@ -289,6 +240,33 @@ const RegistrarPanel = () => {
     handleStartVisit,
     tI18n,
   });
+  const blocked = offline || worklistStale || appointmentsLoading || loadedDate !== selectedDate;
+  useEffect(() => {
+    closeContextMenu();
+  }, [closeContextMenu, blocked, selectedDate, activeTab, activeDoctorId, statusFilter, appliedSearch, classic]);
+  const handleTableAction: typeof routeAction = async (action, row, event) => {
+    if (blocked && action !== 'view') return;
+    if (action === 'phone' || action === 'force_majeure') {
+      return handleContextMenuAction(action === 'phone' ? 'call_patient' : action, row as Parameters<typeof handleContextMenuAction>[1]);
+    }
+    if (action === 'add_service_today') {
+      return handleContextMenuAction(action, row as Parameters<typeof handleContextMenuAction>[1]);
+    }
+    if (action === 'add_today') {
+      const params = new URLSearchParams(searchParams);
+      params.set('patientId', String(row.patient_id));
+      params.set('action', 'new');
+      setSearchParams(params);
+      return;
+    }
+    return routeAction(action, row, event);
+  };
+  const onTransferred = async (entryId: number, queueId: number, number: number) => {
+    setTicket({ entryId, queueId, number });
+    await loadAppointments({ silent: false, source: 'queue_transfer' });
+  };
+  const ticketRow = ticket && !blocked && appointments.find(row => Number(row.queue_entry_id) === ticket.entryId
+    && Number(row.daily_queue_id) === ticket.queueId && Number(row.queue_number) === ticket.number);
   return (
     <div
       className="registrar-page-root"
@@ -334,6 +312,7 @@ const RegistrarPanel = () => {
         tI18n={tI18n}
       />
 
+      {toolbar}
       {/* Современные вкладки */}
       {(!currentView || currentView !== 'welcome' && currentView !== 'queue') &&
       <div className="registrar-tabs-wrapper">
@@ -347,6 +326,13 @@ const RegistrarPanel = () => {
         </div>
       }
 
+      {statusChips}
+      {ticketRow && <div role="status" className="reg-toolbar">
+        <button type="button" onClick={() => { void handleTableAction('print', { ...ticketRow }); setTicket(null); }}>
+          {tI18n('misc.eat_print')} №{ticket?.number}
+        </button>
+        <button type="button" onClick={() => setTicket(null)}>{tI18n('common.cancel')}</button>
+      </div>}
       {/* Основной контент без отступа сверху */}
       <div className="registrar-overflow-hidden">
         {/* Экран приветствия — extracted to WelcomeView component (Decomp 6b) */}
@@ -363,7 +349,7 @@ const RegistrarPanel = () => {
             today={todayStr}
             selectedDate={selectedDate}
             loadedDate={loadedDate}
-            stale={worklistStale}
+            stale={offline || worklistStale}
             hasUrlFilters={Boolean(searchQuery || statusFilter)}
             showCalendar={welcomeCalendarOpen}
             loadAppointments={loadAppointments}
@@ -412,9 +398,11 @@ const RegistrarPanel = () => {
         {/* Основная панель с записями — extracted to WorklistView (PR-UI-13-4) */}
         {(!currentView || currentView !== 'welcome' && currentView !== 'queue') &&
           <WorklistView
+            key={JSON.stringify([selectedDate, activeTab, activeDoctorId, statusFilter, appliedSearch, classic])}
             activeTab={activeTab} activeDoctorId={activeDoctorId} currentWorklistLabel={currentWorklistLabel}
             statusFilterLabel={statusFilterLabel}
             showCalendar={showCalendar} historyDate={historyDate}
+            selectedDate={selectedDate} loadedDate={loadedDate} today={todayStr}
             language={language}
             legacyLanguage={legacyLanguage}
             isMobile={isMobile}
@@ -424,13 +412,15 @@ const RegistrarPanel = () => {
             appointmentsLoading={appointmentsLoading}
             dataSource={dataSource}
             paginationInfo={paginationInfo}
+            classic={classic}
             onActionClick={handleTableAction}
+            onTransferComplete={onTransferred}
             loadMoreAppointments={loadMoreAppointments}
-            onNewAppointment={() => { setWizardEditMode(false); setWizardInitialData(null); setShowWizard(true); }}
-            onEmptyStateCta={() => setShowWizard(true)}
+            onNewAppointment={openNew}
+            onEmptyStateCta={openNew}
             // RQ-20.b: явный сброс активного статус-фильтра (владелец URL — useRegistrarNavigation).
             onClearStatusFilter={clearStatusFilter}
-            stale={worklistStale} onRetry={() => { void loadAppointments({ silent: false, source: 'worklist_retry' }); }}
+            stale={blocked && !appointmentsLoading} onRetry={() => { void loadAppointments({ silent: false, source: 'worklist_retry' }); }}
              {...resolveRegistrarWorklistPresentationFacts({ appointments, activeTab, activeDoctorId, queueProfiles, rows: filteredAppointments as Record<string, unknown>[], hasMore: paginationInfo.hasMore })}
             tI18n={tI18n}
           />
@@ -475,7 +465,9 @@ const RegistrarPanel = () => {
         loadAppointments={loadAppointments}
         loadIntegratedData={loadIntegratedData}
         openRecordEditor={openRecordEditor}
-        handleContextMenuAction={handleContextMenuAction}
+        handleContextMenuAction={(action, row) => {
+          if (!blocked || action === 'view') return handleContextMenuAction(action, row);
+        }}
         handleWizardComplete={handleWizardComplete}
         runRegistrarRecordAction={runRegistrarRecordAction}
         handlePayment={handlePayment}

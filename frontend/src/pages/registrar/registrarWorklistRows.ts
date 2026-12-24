@@ -26,6 +26,7 @@ import {
   aggregatePatientsForAllDepartments as aggregateRegistrarPatients,
   sortRegistrarRowsForPresentation,
 } from '../../utils/registrarAggregation';
+import { normalizeIssuedQueueTicket } from './registrarHelpers';
 import { filterServicesByDepartment } from './registrarServiceFilter';
 
 export interface QueueProfileItem {
@@ -45,9 +46,29 @@ export interface RegistrarDepartmentStats {
   };
 }
 
+const matchesFilter = (row: Appointment, filter: string | null) => {
+  const status = String(row.status);
+  switch (filter) {
+    case 'due': return Number(row.remaining_amount) > 0;
+    case 'partial': return row.payment_status === 'partial';
+    case 'waiting': return ['queued', 'waiting'].includes(status);
+    case 'in_progress': return ['in_progress', 'in_service', 'in_visit', 'in_cabinet'].includes(status);
+    case 'done': return ['done', 'completed', 'served'].includes(status);
+    default: return !filter || status === filter;
+  }
+};
+
 const belongsToDoctor = (entry: Appointment, doctorId: number): boolean => {
   return entry.queue_owner_kind === 'doctor' && entry.queue_owner_id === doctorId;
 };
+
+const hasActiveTicket = (entry: Appointment) =>
+  entry.queue_numbers?.some(ticket => normalizeIssuedQueueTicket(ticket.number) !== null) === true
+  && ['waiting', 'queued', 'called', 'in_service', 'in_cabinet'].includes(String(entry.status));
+
+const hasOutstandingPayment = (entry: Appointment) =>
+  Number(entry.remaining_amount) > 0 || entry.status === 'paid_pending'
+    || ['pending', 'partial', 'paid_pending'].includes(String(entry.payment_status));
 
 /** Doctor tabs use the entry's own queue owner, never a specialty bucket. */
 export const computeDoctorStats = (
@@ -55,14 +76,12 @@ export const computeDoctorStats = (
   date: string,
   doctorIds: number[],
 ): RegistrarDepartmentStats => Object.fromEntries(doctorIds.map((id) => {
-  const rows = appointments.filter((entry) => belongsToDoctor(entry, id));
+  const rows = appointments.filter((entry) => belongsToDoctor(entry, id)
+    && (entry.date || entry.appointment_date) === date);
   return [String(id), {
-    todayCount: rows.filter((entry) => (entry.date || entry.appointment_date) === date).length,
-    hasActiveQueue: rows.some((entry) =>
-      entry.queue_numbers && entry.queue_numbers.length > 0 &&
-      ['waiting', 'called', 'in_service'].includes(String(entry.status || ''))),
-    hasPendingPayments: rows.some((entry) =>
-      entry.status === 'paid_pending' || entry.payment_status === 'pending'),
+    todayCount: rows.length,
+    hasActiveQueue: rows.some(hasActiveTicket),
+    hasPendingPayments: rows.some(hasOutstandingPayment),
   }];
 })) as RegistrarDepartmentStats;
 
@@ -106,13 +125,8 @@ export const computeDepartmentStats = (
 
     stats[safeProfileKey] = {
       todayCount: todayAppointments.length,
-      hasActiveQueue: profileAppointments.some((a) =>
-      a.queue_numbers && a.queue_numbers.length > 0 &&
-      ['waiting', 'called', 'in_service'].includes(String(a.status || ''))
-      ),
-      hasPendingPayments: profileAppointments.some((a) =>
-      a.status === 'paid_pending' || a.payment_status === 'pending'
-      )
+      hasActiveQueue: todayAppointments.some(hasActiveTicket),
+      hasPendingPayments: todayAppointments.some(hasOutstandingPayment),
     };
   });
 
@@ -188,12 +202,12 @@ export const computeRegistrarWorklistRows = ({
       if (!matchesTab) return false;
 
       // Фильтр по статусу
-      if (statusFilter && entry.status !== statusFilter) return false;
+      if (!matchesFilter(entry, statusFilter)) return false;
 
       // Фильтр по поиску
       if (searchQuery) {
         const inFio = (entry.patient_fio || entry.patient_name || '').toLowerCase().includes(searchQuery);
-        const inId = String(entry.id).includes(searchQuery);
+        const inId = String(entry.id).includes(searchQuery) || String(entry.patient_id ?? '') === searchQuery;
         const phoneDigits = String(entry.patient_phone || entry.phone || '').replace(/\D/g, '');
         const searchDigits = searchQuery.replace(/\D/g, '');
         // RQ-02: the phone branch participates only when the query has digits.
@@ -220,18 +234,27 @@ export const computeRegistrarWorklistRows = ({
     });
 
     // Каждая entry уже содержит свой queue_time — никакого переопределения не нужно
-    return sorted.map((entry) => ({
-      ...entry,
-      // Нормализуем поля для совместимости с EnhancedAppointmentsTable
-      patient_fio: entry.patient_fio || entry.patient_name || fallbackPatientLabel,
-      queue_number: entry.number || entry.queue_number,
-      queue_numbers: entry.queue_numbers || [{
-        number: entry.number,
-        queue_tag: entry.queue_tag || entry.specialty,
-        status: entry.status,
-        queue_time: entry.queue_time
-      }]
-    }));
+    return sorted.map((entry) => {
+      // Keep only an issued ticket value. In particular, do not turn a
+      // missing ticket or the historical zero sentinel into a row number.
+      const candidateQueueNumber = entry.queue_number ?? entry.number;
+      const queueNumber = normalizeIssuedQueueTicket(candidateQueueNumber)
+        ? candidateQueueNumber
+        : null;
+
+      return {
+        ...entry,
+        // Нормализуем поля для совместимости с EnhancedAppointmentsTable
+        patient_fio: entry.patient_fio || entry.patient_name || fallbackPatientLabel,
+        queue_number: queueNumber,
+        queue_numbers: entry.queue_numbers || [{
+          number: queueNumber,
+          queue_tag: entry.queue_tag || entry.specialty,
+          status: entry.status,
+          queue_time: entry.queue_time
+        }]
+      };
+    });
   }
 
   // Для вкладки "Все отделения" (activeTab === null или undefined) - агрегируем пациентов
@@ -239,7 +262,7 @@ export const computeRegistrarWorklistRows = ({
     // Сначала фильтруем по статусу, если задан
     const filtered = sortRegistrarRowsForPresentation(appointments.filter((appointment: Appointment) => {
       // Фильтр по статусу (если задан)
-      if (statusFilter && appointment.status !== statusFilter) return false;
+      if (!matchesFilter(appointment, statusFilter)) return false;
       return true;
     }) as Record<string, unknown>[]);
 
@@ -262,7 +285,7 @@ export const computeRegistrarWorklistRows = ({
         const inFio = String(p.patient_fio || '').toLowerCase().includes(searchQuery);
 
         // Поиск по ID записи
-        const inId = String(p.id).includes(searchQuery);
+        const inId = String(p.id).includes(searchQuery) || String(p.patient_id ?? '') === searchQuery;
 
         // Улучшенный поиск по телефону
         const originalPhone = String(p.patient_phone || '').toLowerCase();

@@ -102,6 +102,12 @@ describe('RegistrarPanel command contract', () => {
     expect(source).not.toContain('/online-queue/entries/${targetId}/cancel');
   });
 
+  it('routes the compact QR same-day action through the shared context-menu guard', () => {
+    const source = fs.readFileSync(registrarPanelPath, 'utf8');
+    expect(source).toContain('if (action === \'add_service_today\')');
+    expect(source).toContain('return handleContextMenuAction(action, row as Parameters<typeof handleContextMenuAction>[1]);');
+  });
+
   it('passes through registrar queue patient display fields before legacy patient fetch fallback', () => {
     const source = readRegistrarSourceTree();
     // Decomp 4: enrichAppointmentsWithPatientData moved to useRegistrarData.js.
@@ -361,13 +367,13 @@ describe('RegistrarPanel command contract', () => {
     const hookSource = normalizeSource(fs.readFileSync(useRegistrarWorklistDataPath, 'utf8'));
 
     expect(panelSource).toContain('useRegistrarWorklistData({');
-    expect(panelSource).not.toContain("api.get('/registrar/queues/today'");
-    expect(hookSource).toContain("api.get('/registrar/queues/today'");
+    expect(panelSource).not.toContain('api.get(\'/registrar/queues/today\'');
+    expect(hookSource).toContain('api.get(\'/registrar/queues/today\'');
     // Reducer state machine (plan §PR-UI-13): state slice owned by useReducer.
     expect(hookSource).toContain('useReducer(worklistDataReducer');
     // Refresh lifecycle ports (window-event listeners + interval).
-    expect(hookSource).toContain("window.addEventListener('queueUpdated'");
-    expect(hookSource).toContain("window.addEventListener('departments:updated'");
+    expect(hookSource).toContain('window.addEventListener(\'queueUpdated\'');
+    expect(hookSource).toContain('window.addEventListener(\'departments:updated\'');
     expect(hookSource).toContain('setInterval');
   });
 
@@ -379,7 +385,7 @@ describe('RegistrarPanel command contract', () => {
     const rowsSource = normalizeSource(fs.readFileSync(registrarWorklistRowsPath, 'utf8'));
 
     expect(panelSource).toContain('computeRegistrarWorklistRows({');
-    expect(panelSource).toContain('computeDepartmentStats(appointments, todayStr, queueProfiles)');
+    expect(panelSource).toContain('computeDepartmentStats(appointments, loadedDate || selectedDate, queueProfiles)');
     // 5 presentation-only sorting call-sites live in the rows module now.
     expect(rowsSource).toContain('const sorted = sortRegistrarRowsForPresentation(entriesForTab');
     expect(rowsSource).toContain('const filtered = sortRegistrarRowsForPresentation(appointments.filter');
@@ -440,11 +446,11 @@ describe('RegistrarPanel command contract', () => {
     expect(source).toContain('appointment_id: fullEntry.appointment_id || entry.appointment_id || null');
     expect(source).not.toContain('appointment_id: fullEntry.appointment_id || entry.appointment_id || entryId');
     expect(resolverBlock).toContain('record.visit_id ?? record.visitId');
-    expect(resolverBlock).toContain("hasBackendAction(record, 'reschedule')");
+    expect(resolverBlock).toContain('hasBackendAction(record, \'reschedule\')');
     expect(resolverBlock).not.toContain('appointment_id');
     expect(resolverBlock).not.toContain('appointment_ids');
     expect(resolverBlock).not.toContain('record.id');
-    expect(source).toContain("tI18n('registrar.no_visit_for_postpone')");
+    expect(source).toContain('tI18n(\'registrar.no_visit_for_postpone\')');
   });
 
   // REG-NS-1 follow-up (Codex P2): the registrar sidebar no longer renders,
@@ -458,9 +464,9 @@ describe('RegistrarPanel command contract', () => {
     expect(breadcrumb).toContain('onNavigateToAppointments');
     expect(breadcrumb).toContain('onNavigateToQueue');
     expect(breadcrumb).toContain('onNavigateToPatients');
-    expect(breadcrumb).toContain("tI18n('nav.appointments')");
-    expect(breadcrumb).toContain("tI18n('nav.queue')");
-    expect(breadcrumb).toContain("tI18n('nav.patients')");
+    expect(breadcrumb).toContain('tI18n(\'nav.appointments\')');
+    expect(breadcrumb).toContain('tI18n(\'nav.queue\')');
+    expect(breadcrumb).toContain('tI18n(\'nav.patients\')');
     // Codex P2 round 2: coarse-pointer hit areas — 44px minimum on every
     // link in the row (root crumb + quick links).
     expect(breadcrumb).toContain('registrar-breadcrumb-quicklink');
@@ -469,9 +475,9 @@ describe('RegistrarPanel command contract', () => {
   it('wires breadcrumb quick links to the shared clinical routes (REG-NS-1)', () => {
     const source = readRegistrarPanelSource();
 
-    expect(source).toContain("onNavigateToAppointments={() => navigate('/clinical/appointments')}");
-    expect(source).toContain("onNavigateToQueue={() => navigate('/registrar/queue')}");
-    expect(source).toContain("onNavigateToPatients={() => navigate('/clinical/search')}");
+    expect(source).toContain('onNavigateToAppointments={() => navigate(\'/clinical/appointments\')}');
+    expect(source).toContain('onNavigateToQueue={() => navigate(\'/registrar/queue\')}');
+    expect(source).toContain('onNavigateToPatients={() => navigate(\'/clinical/search\')}');
   });
 
   it('renders the locale-complete all-departments tab label (REG-NS-1, Codex P2 round 2)', () => {
@@ -480,9 +486,9 @@ describe('RegistrarPanel command contract', () => {
 
     // queue.all never existed; queue.filter_all is untranslated in en/kk/uz-Cyrl.
     // The tab must use the locale-complete all_departments key.
-    expect(tabs).toContain("t('queue.all_departments')");
-    expect(tabs).not.toContain("t('queue.all')");
-    expect(tabs).not.toContain("t('queue.filter_all')");
+    expect(tabs).toContain('t(\'queue.all_departments\')');
+    expect(tabs).not.toContain('t(\'queue.all\')');
+    expect(tabs).not.toContain('t(\'queue.filter_all\')');
 
     for (const locale of ['ru', 'en', 'kk', 'uz-Cyrl', 'uz-Latn']) {
       const localeSrc = normalizeSource(fs.readFileSync(path.resolve(__dirname, `../../i18n/locales/${locale}.ts`), 'utf8'));

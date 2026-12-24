@@ -108,8 +108,13 @@ def test_doctor_next_matches_qr_call_order_across_queues(
     [(0, True, True), (2, False, False), (1, True, False)],
 )
 def test_priority_return_respects_ranking_on_manual_and_doctor_paths(
-    client, db_session, test_doctor_user, monkeypatch,
-    competitor_priority, earlier, restored_wins,
+    client,
+    db_session,
+    test_doctor_user,
+    monkeypatch,
+    competitor_priority,
+    earlier,
+    restored_wins,
 ):
     doctor, headers = _doctor(client, db_session, test_doctor_user)
     clinic_day = clinic_today(db_session)
@@ -120,14 +125,19 @@ def test_priority_return_respects_ranking_on_manual_and_doctor_paths(
     # result here: waiting at priority 1, original enqueue time retained.
     returned = _entry(db_session, queue_a, 9, priority=1, queue_time=enqueue)
     competitor = _entry(
-        db_session, queue_b, 1, priority=competitor_priority,
+        db_session,
+        queue_b,
+        1,
+        priority=competitor_priority,
         queue_time=enqueue + timedelta(minutes=-10 if earlier else 10),
     )
     expected = returned if restored_wins else competitor
     other = competitor if restored_wins else returned
 
     manual = QRQueueService(db_session).call_next_patient(
-        doctor.id, test_doctor_user.id, clinic_day,
+        doctor.id,
+        test_doctor_user.id,
+        clinic_day,
     )
     assert manual["patient"]["id"] == expected.id
     # Restore the independent starting state before exercising exactly
@@ -137,6 +147,7 @@ def test_priority_return_respects_ranking_on_manual_and_doctor_paths(
     expected.called_at = None
     expected.called_by_user_id = None
     db_session.commit()
+
     def offline_board():
         raise RuntimeError("synthetic offline board")
 
@@ -262,6 +273,62 @@ def test_doctor_call_loses_a_claim_after_reading_waiting(
     monkeypatch.setattr(display_websocket, "get_display_manager", get_manager)
     response = client.post(f"/api/v1/doctor/queue/{entry_id}/call", headers=headers)
     assert response.status_code == 409
+    get_manager.assert_not_called()
+
+
+def test_same_specialty_doctor_cannot_call_another_owners_queue(
+    client, db_session, test_doctor_user, monkeypatch
+):
+    caller_doctor, headers = _doctor(client, db_session, test_doctor_user)
+    foreign_doctor = Doctor(
+        specialty=caller_doctor.specialty,
+        active=True,
+        cabinet="202",
+    )
+    db_session.add(foreign_doctor)
+    db_session.flush()
+    queue = _queue(db_session, foreign_doctor, "dermatology_foreign")
+    entry = _entry(db_session, queue, 31)
+    get_manager = AsyncMock()
+    monkeypatch.setattr(display_websocket, "get_display_manager", get_manager)
+
+    response = client.post(f"/api/v1/doctor/queue/{entry.id}/call", headers=headers)
+
+    assert response.status_code == 403
+    db_session.refresh(entry)
+    assert entry.status == "waiting"
+    assert entry.called_at is None
+    assert entry.called_by_user_id is None
+    get_manager.assert_not_called()
+
+
+@pytest.mark.parametrize("staff_role", ["admin", "registrar"])
+def test_admin_and_registrar_cannot_call_physician_queue(
+    client,
+    db_session,
+    test_doctor,
+    staff_role,
+    admin_auth_headers,
+    registrar_token,
+    monkeypatch,
+):
+    queue = _queue(db_session, test_doctor, f"doctor_staff_denied_{staff_role}")
+    entry = _entry(db_session, queue, 32)
+    get_manager = AsyncMock()
+    monkeypatch.setattr(display_websocket, "get_display_manager", get_manager)
+    headers = (
+        admin_auth_headers
+        if staff_role == "admin"
+        else {"Authorization": f"Bearer {registrar_token}"}
+    )
+
+    response = client.post(f"/api/v1/doctor/queue/{entry.id}/call", headers=headers)
+
+    assert response.status_code == 403
+    db_session.refresh(entry)
+    assert entry.status == "waiting"
+    assert entry.called_at is None
+    assert entry.called_by_user_id is None
     get_manager.assert_not_called()
 
 

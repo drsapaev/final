@@ -4,11 +4,20 @@ set -euo pipefail
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 docker=(env -u DOCKER_HOST -u DOCKER_CONTEXT docker --host unix:///var/run/docker.sock)
 
+# A Cloud checkout may have a restrictive umask. Keep the probe unprivileged
+# and bind only disposable copies of the three public configuration templates.
+mkdir -p "$root/.scratch"
+configs=$(mktemp -d "$root/.scratch/nginx-probe.XXXXXXXX")
+trap 'rm -f -- "$configs/docker.conf" "$configs/staging.conf" "$configs/vps.conf"; rmdir -- "$configs"' EXIT
+install -m 0644 "$root/frontend/docker/nginx.conf" "$configs/docker.conf"
+install -m 0644 "$root/frontend/docker/nginx.staging.conf" "$configs/staging.conf"
+install -m 0644 "$root/ops/vps/nginx/clinic.conf.template" "$configs/vps.conf"
+
 "${docker[@]}" run --rm -i --pull=never --network none --add-host backend:127.0.0.1 \
   --user nginx --cap-drop ALL --security-opt no-new-privileges \
-  --mount "type=bind,source=$root/frontend/docker/nginx.conf,target=/docker.conf,readonly" \
-  --mount "type=bind,source=$root/frontend/docker/nginx.staging.conf,target=/staging.conf,readonly" \
-  --mount "type=bind,source=$root/ops/vps/nginx/clinic.conf.template,target=/vps.conf,readonly" \
+  --mount "type=bind,source=$configs/docker.conf,target=/docker.conf,readonly" \
+  --mount "type=bind,source=$configs/staging.conf,target=/staging.conf,readonly" \
+  --mount "type=bind,source=$configs/vps.conf,target=/vps.conf,readonly" \
   --entrypoint /bin/sh nginx:1.27-alpine -s <<'PROBE'
 set -eu
 fixture=/tmp/analytics-proxy
@@ -64,7 +73,7 @@ failed=0
 
 probe_post() {
     target=$1
-    if ! response=$(wget -q -T 5 -O - --header="Host: $host" \
+    if ! response=$(wget -Y off -q -T 5 -O - --header="Host: $host" \
         --header="X-Forwarded-For: $forwarded" --post-data=site_view "http://127.0.0.1$target"); then
         echo "FAIL $variant: synthetic proxy request failed" >&2
         exit 1
@@ -77,7 +86,7 @@ probe_post() {
 
 probe_bad_gateway() {
     target=$1
-    if response=$(wget -S -T 5 -O /dev/null --header="Host: $host" \
+    if response=$(wget -Y off -S -T 5 -O /dev/null --header="Host: $host" \
         --post-data=site_view "http://127.0.0.1$target" 2>&1) ||
         ! printf '%s\n' "$response" | grep -Eq 'HTTP/1\.[01] 502([[:space:]]|$)'; then
         echo "FAIL $variant: synthetic upstream close did not return 502" >&2
@@ -105,7 +114,7 @@ for variant in docker staging vps; do
     nginx -p "$fixture/" -c "$fixture/nginx.conf" -g 'daemon off;' > "$fixture/error-stderr.log" 2>&1 &
     pid=$!
     for attempt in 1 2 3 4 5; do
-        if wget -q -T 1 -O /dev/null http://127.0.0.1:18000/ready 2>/dev/null; then break; fi
+        if wget -Y off -q -T 1 -O /dev/null http://127.0.0.1:18000/ready 2>/dev/null; then break; fi
         if [ "$attempt" = 5 ]; then
             echo "FAIL $variant: synthetic upstream did not start" >&2
             exit 1

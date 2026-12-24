@@ -155,6 +155,7 @@ vi.mock('../../api/runtime', () => ({
 }));
 vi.mock('../../api/client', () => ({
   default: { get: vi.fn(), post: vi.fn() },
+  getAuthSessionGeneration: () => 1, // Each synthetic test keeps one login generation.
 }));
 vi.mock('../../utils/tokenManager', () => ({
   default: { getAccessToken: () => 'synthetic-test-only-token' },

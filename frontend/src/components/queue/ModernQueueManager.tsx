@@ -3,6 +3,7 @@ import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import type { CSSProperties } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import ModernDialog from '../dialogs/ModernDialog';
+import MorningQueuePrint from './MorningQueuePrint';
 import { toast } from 'react-toastify';
 // UX Audit Registrar #2: useConfirm hook для замены window.confirm().
 import { useConfirm } from '../common/ConfirmDialog';
@@ -881,6 +882,11 @@ const ModernQueueManager = ({
             </div>
           </div>
         </div>
+        {isRegistrarMode && (
+          <MorningQueuePrint
+            doctor={doctorOptions.find((item) => String(item.id) === effectiveDoctor)}
+          />
+        )}
         {!isRegistrarMode && onStartVisit && calledPatients.length > 0 && (
           <section className="mqm-called-visits" aria-label={t('dental.dental_panel_called_waiting')}>
             <h4 className="mqm-called-visits-title">{t('dental.dental_panel_called_waiting')}</h4>

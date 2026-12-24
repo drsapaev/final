@@ -1,5 +1,7 @@
 # Clinic Release Candidate Summary
 
+> **Historical evidence for `923010c00bf3` only.** For any other commit, start a fresh [candidate checklist](CLINIC_PRE_RELEASE_CHECKLIST.md) and record the target, artifact and validation results for that revision.
+
 [← Previous Page](CLINIC_PRE_RELEASE_EVIDENCE_PACK.md) · [Back to README](../README.md) · [Next Page →](PILOT_START_CHECKLIST.md)
 
 ## Release Candidate

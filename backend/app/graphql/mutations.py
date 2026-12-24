@@ -106,7 +106,9 @@ from app.models.service import Service
 from app.models.visit import Visit
 
 
-def _create_standard_visit(info, input: VisitInput, discount_mode: str) -> VisitMutationResponse:
+def _create_standard_visit(
+    info, input: VisitInput, discount_mode: str
+) -> VisitMutationResponse:
     """Create a normal or repeat visit from locked server-owned prices."""
     from sqlalchemy.exc import DBAPIError
 
@@ -137,7 +139,9 @@ def _create_standard_visit(info, input: VisitInput, discount_mode: str) -> Visit
     actor_context = getattr(info.context, "user", None) if info.context else None
     request = getattr(info.context, "request", None) if info.context else None
     if actor_context is None or request is None:
-        return VisitMutationResponse(success=False, message=t("error.unauthorized"), errors=["UNAUTHENTICATED"])
+        return VisitMutationResponse(
+            success=False, message=t("error.unauthorized"), errors=["UNAUTHENTICATED"]
+        )
 
     try:
         bearer = capture_profile_bearer(request, actor_context)
@@ -145,7 +149,8 @@ def _create_standard_visit(info, input: VisitInput, discount_mode: str) -> Visit
             raise ProfileBearerInvalid("Bearer session unavailable")
         with get_db_session() as db:
             pin_application_schema(
-                db, schema=settings.TRUSTED_DB_SCHEMA,
+                db,
+                schema=settings.TRUSTED_DB_SCHEMA,
                 expected_owner=settings.TRUSTED_DB_SCHEMA_OWNER,
                 expected_runtime_role=settings.TRUSTED_DB_RUNTIME_ROLE,
                 trusted_owner_members=settings.TRUSTED_DB_OWNER_MEMBERS,
@@ -159,14 +164,27 @@ def _create_standard_visit(info, input: VisitInput, discount_mode: str) -> Visit
             )
             # Probe only to determine which User rows to lock. Recheck the
             # Doctor after both actor and owner are locked in stable order.
-            doctor_user_id = db.query(Doctor.user_id).filter(Doctor.id == input.doctor_id).scalar() if input.doctor_id else None
+            doctor_user_id = (
+                db.query(Doctor.user_id).filter(Doctor.id == input.doctor_id).scalar()
+                if input.doctor_id
+                else None
+            )
             user_ids = {bearer.user_id}
             if doctor_user_id is not None:
                 user_ids.add(doctor_user_id)
-            users = (db.query(User).filter(User.id.in_(user_ids))
-                     .order_by(User.id).with_for_update(nowait=True).populate_existing().all())
+            users = (
+                db.query(User)
+                .filter(User.id.in_(user_ids))
+                .order_by(User.id)
+                .with_for_update(nowait=True)
+                .populate_existing()
+                .all()
+            )
             users_by_id = {user.id: user for user in users}
-            actor, owner = users_by_id.get(bearer.user_id), users_by_id.get(doctor_user_id)
+            actor, owner = (
+                users_by_id.get(bearer.user_id),
+                users_by_id.get(doctor_user_id),
+            )
             if actor is None:
                 raise ProfileBearerInvalid("Bearer session unavailable")
             check_profile_bearer(db, actor, bearer)
@@ -174,32 +192,74 @@ def _create_standard_visit(info, input: VisitInput, discount_mode: str) -> Visit
             require_active_roles("Admin")(current_user=actor, db=db, _role_gated=gated)
             doctor = None
             if input.doctor_id:
-                doctor = (db.query(Doctor).filter(Doctor.id == input.doctor_id)
-                          .with_for_update(nowait=True).populate_existing().first())
-                if (doctor is None or not doctor.active or doctor.user_id != doctor_user_id
-                        or owner is None or not owner.is_active):
-                    return VisitMutationResponse(success=False, message=t("doctor.not_found"), errors=["DOCTOR_NOT_FOUND"])
+                doctor = (
+                    db.query(Doctor)
+                    .filter(Doctor.id == input.doctor_id)
+                    .with_for_update(nowait=True)
+                    .populate_existing()
+                    .first()
+                )
+                if (
+                    doctor is None
+                    or not doctor.active
+                    or doctor.user_id != doctor_user_id
+                    or owner is None
+                    or not owner.is_active
+                ):
+                    return VisitMutationResponse(
+                        success=False,
+                        message=t("doctor.not_found"),
+                        errors=["DOCTOR_NOT_FOUND"],
+                    )
             elif discount_mode == "repeat":
                 raise RepeatPolicyError("Повторный визит требует назначенного врача")
             if not lock_patient_subject(db, input.patient_id):
-                return VisitMutationResponse(success=False, message=t("patient.not_found"), errors=["PATIENT_NOT_FOUND"])
+                return VisitMutationResponse(
+                    success=False,
+                    message=t("patient.not_found"),
+                    errors=["PATIENT_NOT_FOUND"],
+                )
 
             today = clinic_today(db)
             visit_date = input.visit_date or today
-            snapshot = (prepare_repeat_discount(
-                db, patient_id=input.patient_id, doctor_id=doctor.id,
-                doctor_user_id=doctor_user_id, target_date=visit_date, clinic_today=today,
-            ) if discount_mode == "repeat" else None)
+            snapshot = (
+                prepare_repeat_discount(
+                    db,
+                    patient_id=input.patient_id,
+                    doctor_id=doctor.id,
+                    doctor_user_id=doctor_user_id,
+                    target_date=visit_date,
+                    clinic_today=today,
+                )
+                if discount_mode == "repeat"
+                else None
+            )
             ids = input.service_ids or []
-            if ((discount_mode == "repeat" and not ids)
-                    or any(type(item) is not int or item <= 0 for item in ids)
-                    or len(set(ids)) != len(ids)):
+            if (
+                (discount_mode == "repeat" and not ids)
+                or any(type(item) is not int or item <= 0 for item in ids)
+                or len(set(ids)) != len(ids)
+            ):
                 raise RepeatPolicyError("Услуги повторного визита недоступны")
-            services = (db.query(Service).filter(Service.id.in_(ids)).order_by(Service.id)
-                        .with_for_update(nowait=True).populate_existing().all()) if ids else []
+            services = (
+                (
+                    db.query(Service)
+                    .filter(Service.id.in_(ids))
+                    .order_by(Service.id)
+                    .with_for_update(nowait=True)
+                    .populate_existing()
+                    .all()
+                )
+                if ids
+                else []
+            )
             by_id = {service.id: service for service in services if service.active}
             if len(by_id) != len(ids):
-                return VisitMutationResponse(success=False, message="Одна или несколько услуг не найдены", errors=["SERVICES_NOT_FOUND"])
+                return VisitMutationResponse(
+                    success=False,
+                    message="Одна или несколько услуг не найдены",
+                    errors=["SERVICES_NOT_FOUND"],
+                )
             if snapshot is not None:
                 snapshot.require_eligible(db, by_id, ids)
             total = Decimal("0.00")
@@ -208,30 +268,56 @@ def _create_standard_visit(info, input: VisitInput, discount_mode: str) -> Visit
             for service_id in ids:
                 service = by_id[service_id]
                 currency = service.currency
-                if (not isinstance(currency, str) or len(currency) != 3
-                        or not currency.isascii() or not currency.isalpha() or not currency.isupper()):
+                if (
+                    not isinstance(currency, str)
+                    or len(currency) != 3
+                    or not currency.isascii()
+                    or not currency.isalpha()
+                    or not currency.isupper()
+                ):
                     raise MoneyInputError("Валюта услуги недоступна")
                 currencies[service_id] = currency
                 base_price = parse_money(service.price)
-                amount = snapshot.price(base_price, bool(service.is_consultation)) if snapshot else base_price
+                amount = (
+                    snapshot.price(base_price, bool(service.is_consultation))
+                    if snapshot
+                    else base_price
+                )
                 # The surrounding worker's Decimal settings must not round
                 # or trap a valid catalog sum before the database bound check.
                 with localcontext(Context(prec=40)):
                     total += amount
                 if total > MAX_MONEY:
                     raise MoneyInputError("Некорректная денежная сумма")
-                services_data.append({"service_id": service.id,
-                    "code": service.service_code or get_service_code(service.id, db),
-                    "name": service.name, "qty": 1, "price": amount})
+                services_data.append(
+                    {
+                        "service_id": service.id,
+                        "code": service.service_code
+                        or get_service_code(service.id, db),
+                        "name": service.name,
+                        "qty": 1,
+                        "price": amount,
+                    }
+                )
             if len(set(currencies.values())) > 1:
                 raise MoneyInputError("Валюты услуг не совпадают")
             encounter = create_standalone_encounter(db, patient_id=input.patient_id)
             visit = create_visit(
-                db=db, patient_id=input.patient_id, doctor_id=doctor.id if doctor else None,
-                visit_date=visit_date, visit_time=input.visit_time, discount_mode=discount_mode,
-                notes=input.notes, services=services_data, status="pending_confirmation",
-                approval_status="approved", auto_status=False, notify=False, log=True,
-                commit=False, encounter_id=encounter.id,
+                db=db,
+                patient_id=input.patient_id,
+                doctor_id=doctor.id if doctor else None,
+                visit_date=visit_date,
+                visit_time=input.visit_time,
+                discount_mode=discount_mode,
+                notes=input.notes,
+                services=services_data,
+                status="pending_confirmation",
+                approval_status="approved",
+                auto_status=False,
+                notify=False,
+                log=True,
+                commit=False,
+                encounter_id=encounter.id,
                 trusted_currency_by_service=currencies,
             )
             db.flush()
@@ -241,42 +327,84 @@ def _create_standard_visit(info, input: VisitInput, discount_mode: str) -> Visit
             try:
                 with db.begin_nested():
                     entry = _build_patient_access_entry(
-                        db, actor_user=actor, subject_patient_id=input.patient_id,
-                        resource_type="visit", action="view", request=request,
+                        db,
+                        actor_user=actor,
+                        subject_patient_id=input.patient_id,
+                        resource_type="visit",
+                        action="view",
+                        request=request,
                     )
                     if entry is not None:
                         db.add(entry)
                     _, new_data = extract_model_changes(None, visit)
-                    log_critical_change(db=db, user_id=actor.id, action="CREATE",
-                        table_name="visits", row_id=visit.id, old_data=None,
-                        new_data=mask_pii(new_data), request=request,
-                        description="Создание визита (GraphQL createVisit)")
+                    log_critical_change(
+                        db=db,
+                        user_id=actor.id,
+                        action="CREATE",
+                        table_name="visits",
+                        row_id=visit.id,
+                        old_data=None,
+                        new_data=mask_pii(new_data),
+                        request=request,
+                        description="Создание визита (GraphQL createVisit)",
+                    )
                     db.flush()
             except Exception as exc:  # audit remains non-blocking
-                logger.warning("GraphQL repeat visit audit unavailable (%s)", type(exc).__name__)
+                logger.warning(
+                    "GraphQL repeat visit audit unavailable (%s)", type(exc).__name__
+                )
             check_bearer_expiry(bearer)
             db.commit()
-            return VisitMutationResponse(success=True, message="Визит успешно создан", visit=projected)
+            return VisitMutationResponse(
+                success=True, message="Визит успешно создан", visit=projected
+            )
     except RepeatPolicyError as exc:
-        return VisitMutationResponse(success=False, message=str(exc),
-            errors=["REPEAT_VISIT_NOT_ELIGIBLE" if discount_mode == "repeat" else "SERVICES_NOT_FOUND"])
+        return VisitMutationResponse(
+            success=False,
+            message=str(exc),
+            errors=[
+                (
+                    "REPEAT_VISIT_NOT_ELIGIBLE"
+                    if discount_mode == "repeat"
+                    else "SERVICES_NOT_FOUND"
+                )
+            ],
+        )
     except (ProfileBearerInvalid, HTTPException):
-        return VisitMutationResponse(success=False, message=t("error.unauthorized"), errors=["UNAUTHENTICATED"])
+        return VisitMutationResponse(
+            success=False, message=t("error.unauthorized"), errors=["UNAUTHENTICATED"]
+        )
     except PatientSubjectLockError as exc:
         code = "RETRYABLE_CONFLICT" if exc.status_code == 409 else "SERVICE_UNAVAILABLE"
-        return VisitMutationResponse(success=False, message="Сервис записи временно недоступен", errors=[code])
+        return VisitMutationResponse(
+            success=False, message="Сервис записи временно недоступен", errors=[code]
+        )
     except (TrustedSchemaUnavailable, MoneyInputError):
-        return VisitMutationResponse(success=False, message="Сервис записи временно недоступен", errors=["SERVICE_UNAVAILABLE"])
+        return VisitMutationResponse(
+            success=False,
+            message="Сервис записи временно недоступен",
+            errors=["SERVICE_UNAVAILABLE"],
+        )
     except DBAPIError as exc:
         code = getattr(exc.orig, "sqlstate", None) or getattr(exc.orig, "pgcode", None)
         sqlite_code = getattr(exc.orig, "sqlite_errorcode", None)
-        if code in {"55P03", "40P01"} or (sqlite_code is not None and sqlite_code & 0xff in {5, 6}):
-            return VisitMutationResponse(success=False, message="Повторите запрос", errors=["RETRYABLE_CONFLICT"])
-        logger.error("GraphQL repeat visit database error (%s)", type(exc.orig).__name__)
-        return VisitMutationResponse(success=False, message=t("error.internal"), errors=["INTERNAL_ERROR"])
+        if code in {"55P03", "40P01"} or (
+            sqlite_code is not None and sqlite_code & 0xFF in {5, 6}
+        ):
+            return VisitMutationResponse(
+                success=False, message="Повторите запрос", errors=["RETRYABLE_CONFLICT"]
+            )
+        logger.error(
+            "GraphQL repeat visit database error (%s)", type(exc.orig).__name__
+        )
+        return VisitMutationResponse(
+            success=False, message=t("error.internal"), errors=["INTERNAL_ERROR"]
+        )
     except Exception as exc:
         logger.error("GraphQL repeat visit unavailable (%s)", type(exc).__name__)
-        return VisitMutationResponse(success=False, message=t("error.internal"), errors=["INTERNAL_ERROR"])
+        return VisitMutationResponse(
+            success=False, message=t("error.internal"), errors=["INTERNAL_ERROR"]
+        )
 
 
 @strawberry.type
@@ -781,6 +909,7 @@ class Mutation:
                 message="Оформите льготу или бесплатный визит через регистратуру",
                 errors=["REVIEW_WORKFLOW_REQUIRED"],
             )
+
     @strawberry.mutation
     @offloop
     def update_visit_status(
@@ -814,14 +943,20 @@ class Mutation:
                         http_request=info.context.request,
                         db=db,
                         current_user=actor,
-                        projector=lambda visit: (visit_to_type(visit), visit.patient_id),
+                        projector=lambda visit: (
+                            visit_to_type(visit),
+                            visit.patient_id,
+                        ),
                     )
                     projected, patient_id = snapshot
                     if patient_id:
                         try:
                             _audit_patient_access(info, db, [patient_id], "visit")
                         except Exception as exc:
-                            logger.warning("GraphQL visit confirmation audit unavailable (%s)", type(exc).__name__)
+                            logger.warning(
+                                "GraphQL visit confirmation audit unavailable (%s)",
+                                type(exc).__name__,
+                            )
                     return VisitMutationResponse(
                         success=True,
                         message="Визит подтвержден (канонический confirmation-workflow)",
@@ -856,8 +991,13 @@ class Mutation:
             return VisitMutationResponse(
                 success=False,
                 message=str(exc.detail),
-                errors=["VISIT_NOT_FOUND" if status == "confirmed" and exc.status_code == 404
-                        else "INVALID_STATUS_TRANSITION"],
+                errors=[
+                    (
+                        "VISIT_NOT_FOUND"
+                        if status == "confirmed" and exc.status_code == 404
+                        else "INVALID_STATUS_TRANSITION"
+                    )
+                ],
             )
         except Exception:
             return VisitMutationResponse(
@@ -1816,7 +1956,17 @@ class Mutation:
                 "queue_not_active": True,
                 "message": str(exc),
             }
-        except Exception:
+        except Exception as exc:
+            from app.services.queue_call_authorization import (
+                QueueCallAuthorizationError,
+            )
+
+            if isinstance(exc, QueueCallAuthorizationError):
+                return {
+                    "success": False,
+                    "forbidden": True,
+                    "message": "Нет прав для вызова пациента из этой очереди",
+                }
             logger.exception("GraphQL callNext: impl failure")
             return {"success": False, "internal": True}
 
@@ -1847,6 +1997,12 @@ class Mutation:
                 success=False,
                 message=t("error.unauthorized"),
                 errors=["UNAUTHENTICATED"],
+            )
+        if payload.get("forbidden"):
+            return QueueMutationResponse(
+                success=False,
+                message=payload.get("message") or "Нет прав для вызова пациента",
+                errors=["FORBIDDEN"],
             )
         if payload.get("queue_not_active"):
             return QueueMutationResponse(

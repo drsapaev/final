@@ -1,0 +1,95 @@
+name: Agent policy and handoff contract
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'AGENTS.md'
+      - 'docs/runbooks/AGENT_POLICIES.md'
+      - 'docs/runbooks/CODEX_SUPERPOWERS_GUARD.md'
+      - 'docs/runbooks/AGENT_CYCLIC_WORKFLOW.md'
+      - '.github/pull_request_template.md'
+      - 'scripts/agent_handoff.py'
+      - 'scripts/tests/test_agent_handoff.py'
+      - '.github/workflows/agent-policy-contract.yml'
+      - 'scripts/devbrain_memory.py'
+      - 'ai/langgraph/scripts/agent_gate.py'
+      - 'ai/langgraph/scripts/run_agent_gate.ps1'
+      - 'scripts/run_python.ps1'
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the proposed scope on the exact PR revision
+        if: github.event_name == 'pull_request'
+        shell: pwsh
+        working-directory: ai/langgraph
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((git rev-parse HEAD) -ne $env:EXPECTED) { throw 'Unexpected revision' }
+          $reviewed = @(
+            'AGENTS.md'
+            'docs/runbooks/AGENT_POLICIES.md'
+            'docs/runbooks/AGENT_CYCLIC_WORKFLOW.md'
+            '.github/pull_request_template.md'
+            'scripts/agent_handoff.py'
+            'scripts/tests/test_agent_handoff.py'
+            '.github/workflows/agent-policy-contract.yml'
+            'docs/runbooks/CODEX_SUPERPOWERS_GUARD.md'
+          )
+          $paths = @(git -C ../.. diff --no-renames --name-only "$env:BASE...HEAD")
+          if ($LASTEXITCODE -ne 0 -or !$paths.Count) { throw 'Missing change list' }
+          if ('docs/runbooks/AGENT_CYCLIC_WORKFLOW.md' -cnotin $paths -or @($paths | Where-Object { $_ -cnotin $reviewed }).Count) {
+            Write-Output 'Different scope. This probe supplies no launcher evidence for this PR.'
+            exit 0
+          }
+          $task = 'Reconcile agent policy, handoff and CI in docs/runbooks/AGENT_CYCLIC_WORKFLOW.md'
+          $params = @($task, '--known-root-cause', 'docs/runbooks/AGENT_CYCLIC_WORKFLOW.md', '--handoff')
+          foreach ($path in $paths) { $params += @('--scope', $path) }
+          Write-Output ("HEAD={0} UTC={1:o}" -f $env:EXPECTED, [datetime]::UtcNow)
+          Write-Output ("scripts/run_agent_gate.ps1 '{0}' {1}" -f $task, ($params[1..($params.Count-1)] -join ' '))
+          $raw = & ./scripts/run_agent_gate.ps1 @params
+          Write-Output "launcher exit=$LASTEXITCODE"
+          if ($LASTEXITCODE -ne 0) { throw 'Launcher stopped' }
+          $gate = $raw | ConvertFrom-Json
+          if ($gate.result -ne 'gate_ok' -or $gate.override_used -or $gate.gate_misroute -or
+              !$gate.execution_prompt -or (Compare-Object $paths $gate.first_touch_files -CaseSensitive)) {
+            throw 'Stop and review the launcher verdict or changed scope'
+          }
+          $raw
+          git -C ../.. diff --check "$env:BASE...HEAD"
+          if ($LASTEXITCODE) { throw 'Whitespace errors' }
+          $python = @($paths | Where-Object { $_ -like '*.py' } | ForEach-Object { "../../$_" })
+          if ($python.Count) { & ../../scripts/run_python.ps1 -PythonArgs (@('-m','py_compile') + $python) }
+      - name: Exercise both documented launcher routes without changing a database
+        shell: pwsh
+        working-directory: ai/langgraph
+        run: |
+          $raw = & ./scripts/run_agent_gate.ps1 'Model exists but table missing. Add an Alembic migration for backend/app/models/telegram_config.py' --known-root-cause backend/app/models/telegram_config.py --handoff
+          if ($LASTEXITCODE) { throw 'Migration routing failed' }
+          $data = $raw | ConvertFrom-Json
+          if ($data.result -ne 'gate_ok' -or $data.mode -ne 'migration' -or !$data.handoff_required -or
+              $data.first_touch_files.Count -ne 1 -or $data.first_touch_files[0] -notlike 'backend/alembic/versions/*') {
+            throw 'Incorrect migration ownership'
+          }
+          $owner = 'ai/langgraph/scripts/agent_gate.py'
+          $test = 'ai/langgraph/tests/test_agent_gate.py'
+          $raw = & ./scripts/run_agent_gate.ps1 'Review ai/langgraph/scripts/agent_gate.py and its test for a gate regression' --known-root-cause $owner --scope $owner --scope $test --handoff
+          if ($LASTEXITCODE) { throw 'Ordinary routing failed' }
+          $data = $raw | ConvertFrom-Json
+          if ($data.result -ne 'gate_ok' -or $data.mode -ne 'execute' -or !$data.execution_prompt -or
+              (Compare-Object @($owner, $test) $data.first_touch_files)) { throw 'Unexpected ordinary scope' }
+      - name: Exercise handoffs in a temporary Git repository
+        run: python3 -m unittest -v scripts.tests.test_agent_handoff

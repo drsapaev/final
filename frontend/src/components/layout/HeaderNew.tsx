@@ -413,7 +413,7 @@ export default function HeaderNew() {
     })}
 
       {roleNormalized === 'registrar' && isRegistrarSurface &&
-    <>
+    <span className="registrar-header-create">
           {/* PR-UI-04: removed hardcoded "Home" and "Queue" nav buttons —
               they're now in canonical Sidebar via SIDEBAR_PRESETS.registrar.
               Kept only the "New appointment" CTA — it's a primary action, not navigation. */}
@@ -442,7 +442,7 @@ export default function HeaderNew() {
                 1025-1310px dead zone where the CTA text clipped). */}
             <span className="hdr-hide-nav-label">{t('legacy.hn_new_appointment_title')}</span>
           </Button>
-        </>
+        </span>
     }
     </div>;
 

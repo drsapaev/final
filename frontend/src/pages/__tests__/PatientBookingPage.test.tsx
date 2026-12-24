@@ -1,7 +1,7 @@
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, useLocation } from 'react-router-dom';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../api/client', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../api/client')>(),
@@ -15,6 +15,7 @@ vi.mock('../../api/publicBooking', async () => {
     getPublicBookingOptions: vi.fn(),
     getPublicBookingAvailability: vi.fn(),
     getPatientPublicBookingAttemptRecovery: vi.fn(),
+    listPatientPublicBookingRequests: vi.fn(),
     createPatientPublicBookingAttemptRecovery: vi.fn(),
     resolvePatientPublicBookingAttemptRecovery: vi.fn(),
     submitPatientPublicBookingAttemptRecovery: vi.fn(),
@@ -38,6 +39,7 @@ import {
   getPublicBookingAvailability,
   getPublicBookingOptions,
   getPatientPublicBookingAttemptRecovery,
+  listPatientPublicBookingRequests,
   createPatientPublicBookingAttemptRecovery,
   resolvePatientPublicBookingAttemptRecovery,
   submitPatientPublicBookingAttemptRecovery,
@@ -53,6 +55,7 @@ const mockedCreateAppointment = vi.mocked(createPatientConfirmedPublicBookingApp
 const mockedCreateRequest = vi.mocked(createPatientPublicBookingRequest);
 const mockedResubmitRequest = vi.mocked(resubmitPatientPublicBookingRequest);
 const mockedGetRecovery = vi.mocked(getPatientPublicBookingAttemptRecovery);
+const mockedListRequests = vi.mocked(listPatientPublicBookingRequests);
 const mockedCreateRecovery = vi.mocked(createPatientPublicBookingAttemptRecovery);
 const mockedResolveRecovery = vi.mocked(resolvePatientPublicBookingAttemptRecovery);
 const mockedSubmitRecovery = vi.mocked(submitPatientPublicBookingAttemptRecovery);
@@ -130,7 +133,7 @@ describe('PatientBookingPage', () => {
       request_id: input.requestId ?? null,
       idempotency_key: input.idempotencyKey,
       request_body: input.requestBody,
-      expires_at: '2030-04-05T09:15:00Z',
+      expires_at: new Date(Date.now() + 15 * 60_000).toISOString(),
     }) as never);
     mockedResolveRecovery.mockResolvedValue(undefined);
     mockedSubmitRecovery.mockImplementation(async (attempt, sessionGeneration) => {
@@ -230,7 +233,7 @@ describe('PatientBookingPage', () => {
         request_id: input.requestId ?? null,
         idempotency_key: input.idempotencyKey,
         request_body: input.requestBody,
-        expires_at: '2030-04-05T09:15:00Z',
+        expires_at: new Date(Date.now() + 15 * 60_000).toISOString(),
       } as never;
     });
     mockedSubmitRecovery.mockImplementationOnce(async () => { order.push('submit'); });
@@ -255,6 +258,56 @@ describe('PatientBookingPage', () => {
     expect(mockedSubmitRecovery.mock.calls[0][0].idempotency_key).toBe(stored.idempotencyKey);
   });
 
+  describe('reopening a time change', () => {
+    const requestId = '3d7bdb53-c26e-46ed-81ec-9e7bdebd12ab';
+    const request = { id: requestId, version: 4, status: 'needs_new_time' };
+    const body = { expected_version: 4, appointment_date: todayInTashkent(), appointment_time: '09:00', expected_settings_version: 1 };
+    beforeEach(() => {
+      mockedGetRecovery.mockResolvedValue({
+        id: 'server-attempt-id',
+        operation: 'resubmit_request',
+        request_id: requestId,
+        idempotency_key: 'original-exact-key',
+        request_body: JSON.stringify(body),
+        expires_at: new Date(Date.now() + 900_000).toISOString(),
+      } as never);
+    });
+
+    it.each([
+      [{ ...request, status: 'pending', version: 5 }],
+      [{ ...request, status: 'confirmed' }],
+      [{ ...request, version: 6 }],
+      [{ ...request, id: 'unrelated' }],
+    ])('keeps replay hidden unless the original version still needs a time change (%o)', async (item) => {
+      mockedListRequests.mockResolvedValueOnce([item] as never);
+      renderPage();
+      expect(await screen.findByRole('link', { name: 'Проверить заявку в личном кабинете' })).toHaveAttribute('href', '/patient');
+      expect(screen.queryByRole('button', { name: 'Повторить ту же отправку' })).not.toBeInTheDocument();
+      expect(mockedSubmitRecovery).not.toHaveBeenCalled();
+      expect(mockedResolveRecovery).not.toHaveBeenCalled();
+    });
+
+    it('does not offer replay while checking a later page and preserves the original key', async () => {
+      const pending = deferred<Awaited<ReturnType<typeof listPatientPublicBookingRequests>>>();
+      mockedListRequests.mockResolvedValueOnce(Array(100).fill({ ...request, id: 'other' }))
+        .mockReturnValueOnce(pending.promise);
+      renderPage();
+      await waitFor(() => expect(mockedListRequests).toHaveBeenCalledWith({ limit: 100, offset: 100 }));
+      expect(screen.queryByRole('button', { name: 'Повторить ту же отправку' })).not.toBeInTheDocument();
+      await act(async () => pending.resolve([request] as never));
+      fireEvent.click(await screen.findByRole('button', { name: 'Повторить ту же отправку' }));
+      await waitFor(() => expect(mockedResubmitRequest).toHaveBeenCalledWith(requestId, body, 'original-exact-key', 1));
+    });
+
+    it('keeps submission locked if the status check fails', async () => {
+      mockedListRequests.mockRejectedValueOnce(new Error('offline'));
+      renderPage();
+      await screen.findByText(/Не удалось проверить незавершённую отправку/);
+      expect(screen.queryByRole('button', { name: 'Повторить ту же отправку' })).not.toBeInTheDocument();
+      expect(mockedSubmitRecovery).not.toHaveBeenCalled();
+    });
+  });
+
   it('restores and retries a server-owned attempt after the page is reopened', async () => {
     const record = {
       id: 'server-attempt-id',
@@ -262,7 +315,7 @@ describe('PatientBookingPage', () => {
       request_id: null,
       idempotency_key: 'original-exact-key',
       request_body: '{ "service_slug" : "cardiology", "service_extra":1 }',
-      expires_at: '2030-04-05T09:15:00Z',
+      expires_at: new Date(Date.now() + 15 * 60_000).toISOString(),
     } as const;
     mockedGetRecovery.mockResolvedValueOnce(record as never);
     mockedSubmitRecovery.mockResolvedValueOnce();
@@ -274,6 +327,78 @@ describe('PatientBookingPage', () => {
     expect(mockedCreateRecovery).not.toHaveBeenCalled();
     expect(mockedSubmitRecovery).toHaveBeenCalledWith(record, 1);
     expect(mockedResolveRecovery).toHaveBeenCalledWith(record.id, 1);
+  });
+
+  describe('server recovery deadline', () => {
+    beforeEach(() => { vi.useFakeTimers(); });
+    afterEach(() => { vi.useRealTimers(); });
+
+    async function openRecovery(expiresAt: string, path = '/ru/booking') {
+      mockedGetRecovery.mockResolvedValueOnce({
+        id: 'server-attempt-id',
+        operation: 'confirmed_appointment',
+        request_id: null,
+        idempotency_key: 'original-exact-key',
+        request_body: '{}',
+        expires_at: expiresAt,
+      });
+      await act(async () => { renderPage(path); });
+    }
+
+    it('retires retry at the original deadline in an open tab and keeps new bookings locked', async () => {
+      await openRecovery(new Date(Date.now() + 4_000).toISOString());
+      await act(async () => { await vi.advanceTimersByTimeAsync(3_999); });
+      expect(screen.getByRole('button', { name: 'Повторить ту же отправку' })).toBeEnabled();
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      expect(screen.queryByRole('button', { name: 'Повторить ту же отправку' })).not.toBeInTheDocument();
+      expect(screen.getByRole('alert')).toHaveTextContent(/Срок повтора истёк/);
+      expect(screen.getByLabelText('Услуга')).toBeDisabled();
+      expect(mockedSubmitRecovery).not.toHaveBeenCalled();
+      expect(mockedResolveRecovery).not.toHaveBeenCalled();
+      expect(mockedCreateRecovery).not.toHaveBeenCalled();
+    });
+
+    it('checks the deadline on click even when a suspended tab has not run its timer', async () => {
+      const deadline = Date.now() + 4_000;
+      await openRecovery(new Date(deadline).toISOString(), '/booking');
+      const retry = screen.getByRole('button', { name: 'Ayni yuborishni takrorlash' });
+      vi.setSystemTime(deadline + 1);
+      fireEvent.click(retry);
+      expect(mockedSubmitRecovery).not.toHaveBeenCalled();
+      expect(mockedCreateRecovery).not.toHaveBeenCalled();
+      expect(screen.getByRole('alert')).toHaveTextContent(/Qayta yuborish muddati tugadi/);
+      expect(retry).not.toBeInTheDocument();
+    });
+
+    it('retires retry when a background tab becomes visible past its deadline', async () => {
+      const deadline = Date.now() + 4_000;
+      await openRecovery(new Date(deadline).toISOString());
+      vi.setSystemTime(deadline);
+      fireEvent(document, new Event('visibilitychange'));
+      expect(screen.getByRole('alert')).toHaveTextContent(/Срок повтора истёк/);
+      expect(mockedSubmitRecovery).not.toHaveBeenCalled();
+    });
+
+    it('keeps a definitive result for a retry started before the deadline', async () => {
+      const response = deferred<void>();
+      mockedSubmitRecovery.mockReturnValueOnce(response.promise);
+      await openRecovery(new Date(Date.now() + 4_000).toISOString());
+      fireEvent.click(screen.getByRole('button', { name: 'Повторить ту же отправку' }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(4_001); });
+      expect(screen.queryByText(/Срок повтора истёк/)).not.toBeInTheDocument();
+      await act(async () => { response.resolve(); });
+      expect(screen.getByRole('heading', { name: 'Запись подтверждена.' })).toBeInTheDocument();
+      expect(mockedSubmitRecovery).toHaveBeenCalledTimes(1);
+      expect(mockedResolveRecovery).toHaveBeenCalledWith('server-attempt-id', 1);
+    });
+
+    it.each(['2000-01-01T00:00:00Z', 'invalid'])('locks a stale or unreadable deadline (%s)', async (expiresAt) => {
+      await openRecovery(expiresAt);
+      expect(screen.getByRole('alert')).toHaveTextContent(/Срок повтора истёк/);
+      expect(screen.queryByRole('button', { name: 'Повторить ту же отправку' })).not.toBeInTheDocument();
+      expect(mockedSubmitRecovery).not.toHaveBeenCalled();
+    });
   });
 
   it('fails closed when checking for an existing attempt fails, then unlocks after a successful check', async () => {
@@ -341,12 +466,16 @@ describe('PatientBookingPage', () => {
       mode: 'confirmed_appointment',
       settings_version: 2,
     } as never);
-    mockedAvailability.mockImplementation(async ({ date }) => ({
-      date,
+    const refreshedAvailability: Awaited<ReturnType<typeof getPublicBookingAvailability>> = {
+      date: todayInTashkent(),
       timezone: 'Asia/Tashkent',
       settings_version: 2,
       slots: ['09:00:00'],
-    }) as never);
+    };
+    const reload = deferred<Awaited<ReturnType<typeof getPublicBookingAvailability>>>();
+    // The submit refresh sees the new policy; the effect reloads slots afterward.
+    mockedAvailability.mockResolvedValueOnce(refreshedAvailability)
+      .mockImplementation(() => reload.promise);
 
     fireEvent.click(screen.getByRole('button', { name: 'Отправить заявку' }));
 
@@ -357,7 +486,14 @@ describe('PatientBookingPage', () => {
 
     fireEvent.click(policyAcknowledgement);
     await waitFor(() => expect(policyAcknowledgement).toBeChecked());
-    fireEvent.click(screen.getByRole('button', { name: 'Подтвердить запись' }));
+    const confirm = screen.getByRole('button', { name: 'Подтвердить запись' });
+    expect(confirm).toBeDisabled();
+    expect(mockedCreateAppointment).not.toHaveBeenCalled();
+    expect(mockedCreateRequest).not.toHaveBeenCalled();
+
+    reload.resolve(refreshedAvailability);
+    await waitFor(() => expect(confirm).toBeEnabled());
+    fireEvent.click(confirm);
 
     await screen.findByRole('heading', { name: 'Запись подтверждена.' });
     expect(mockedCreateAppointment).toHaveBeenCalledTimes(1);
@@ -385,6 +521,35 @@ describe('PatientBookingPage', () => {
     expect(mockedCreateAppointment).toHaveBeenCalledTimes(2);
     expect(mockedCreateAppointment.mock.calls[1]).toEqual(firstAttempt);
     expect(mockedCreateRequest).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['/ru/booking', 'Дата', 'Отправить новое время', 'Повторить ту же отправку', 'Проверить заявку в личном кабинете'],
+    ['/booking', 'Sana', 'Yangi vaqtni yuborish', 'Ayni yuborishni takrorlash', 'So‘rovni shaxsiy kabinetda tekshirish'],
+  ])('stops replaying a resubmission when reconciliation is required on %s', async (path, date, send, retry, check) => {
+    const requestId = '3d7bdb53-c26e-46ed-81ec-9e7bdebd12ab';
+    mockedResubmitRequest
+      .mockRejectedValueOnce({ isAxiosError: true, request: {} })
+      .mockRejectedValueOnce({
+        isAxiosError: true,
+        response: { status: 409, data: { code: 'idempotency_reconciliation_required' } },
+      });
+    renderPage(path, {
+      publicBookingResubmit: { requestId, expectedVersion: 4, serviceSlug: 'cardiology', doctorSlug: 'doctor-one' },
+    });
+    fireEvent.change(await screen.findByLabelText(date), { target: { value: todayInTashkent() } });
+    fireEvent.click(await screen.findByLabelText('09:00'));
+    fireEvent.click(screen.getByRole('button', { name: send }));
+    fireEvent.click(await screen.findByRole('button', { name: retry }));
+
+    expect(await screen.findByRole('link', { name: check })).toHaveAttribute('href', '/patient');
+    expect(screen.queryByRole('button', { name: retry })).not.toBeInTheDocument();
+    expect(screen.getByLabelText(date)).toBeDisabled();
+    expect(mockedResubmitRequest).toHaveBeenCalledTimes(2);
+    expect(mockedResubmitRequest.mock.calls[1]).toEqual(mockedResubmitRequest.mock.calls[0]);
+    expect(mockedResolveRecovery).not.toHaveBeenCalled();
+    expect(mockedCreateRequest).not.toHaveBeenCalled();
+    expect(mockedCreateAppointment).not.toHaveBeenCalled();
   });
 
   it('resubmits a changed time against the existing request instead of creating another one', async () => {
@@ -439,7 +604,7 @@ describe('PatientBookingPage', () => {
           serviceSlug: 'cardiology',
           doctorSlug: 'doctor-one',
           locale: 'ru',
-          createdAt: startedAt,
+          createdAt: startedAt - 60_000,
         },
       });
 
@@ -460,7 +625,8 @@ describe('PatientBookingPage', () => {
         expected_settings_version: 1,
       }, expect.stringMatching(/^[0-9a-f-]{36}$/i), 1]);
 
-      clock.mockReturnValue(startedAt + PUBLIC_BOOKING_SELECTION_TTL_MS + 1);
+      // The initial handoff expires before the later server-owned attempt.
+      clock.mockReturnValue(startedAt + PUBLIC_BOOKING_SELECTION_TTL_MS - 1);
       fireEvent.click(screen.getByRole('link', { name: 'O‘zbekcha' }));
       expect(screen.getByTestId('current-path')).toHaveTextContent(/^\/booking$/);
 

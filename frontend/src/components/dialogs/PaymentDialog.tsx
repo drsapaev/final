@@ -11,6 +11,7 @@ import { Input } from '../ui/macos';
 import { useTranslation } from '../../i18n/useTranslation';
 import type { Appointment } from '../../types/domain/clinic';
 import { getRegistrarPaymentSummary } from '../../api/registrarPayments';
+import { formatPreviewList, getRegistrarSelectionKey } from '../../pages/registrar/registrarHelpers';
 import type { RegistrarPaymentInput, RegistrarPaymentSummary } from '../../api/registrarPayments';
 
 interface PaymentDialogProps {
@@ -21,13 +22,29 @@ interface PaymentDialogProps {
   onPrintTicket?: (appointment?: unknown) => void;
 }
 
-const PaymentDialog = ({
-  isOpen,
+const PaymentDialog = (props: PaymentDialogProps) => {
+  const { paymentMethods } = usePaymentMethods({ enableBackendFetch: true });
+  const { appointment, isOpen } = props;
+  if (!isOpen || !appointment) return null;
+
+  // Scope the entire form to one opening and selection, before any effects run.
+  const selection = getRegistrarSelectionKey(appointment as Record<string, unknown>);
+  const sessionKey = JSON.stringify([selection, appointment.patient_id ?? null]);
+  return <PaymentSession key={sessionKey} {...props} appointment={appointment} paymentMethods={paymentMethods} />;
+};
+
+interface PaymentSessionProps extends PaymentDialogProps {
+  appointment: Appointment;
+  paymentMethods: ReturnType<typeof usePaymentMethods>['paymentMethods'];
+}
+
+const PaymentSession = ({
+  paymentMethods,
   onClose,
   appointment,
   onPaymentSuccess,
   onPrintTicket,
-}: PaymentDialogProps) => {
+}: PaymentSessionProps) => {
   const { t: rawT } = useTranslation(); const t = rawT;
   const [paymentAmount, setPaymentAmount] = useState('');
   const [paymentMethod, setPaymentMethod] = useState('cash');
@@ -35,37 +52,38 @@ const PaymentDialog = ({
   const [isPaid, setIsPaid] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [summary, setSummary] = useState<RegistrarPaymentSummary | null>(null);
-  const [isLoading, setIsLoading] = useState(false);
+  const [isLoading, setIsLoading] = useState(true);
   const [reload, setReload] = useState(0);
   const processingRef = useRef(false);
   const sessionRef = useRef(0);
 
-  // Инициализация данных при открытии
+  // Replacing a worklist row with the same selection must not unlock an in-flight payment.
+  // A different selection remounts this session. Only explicit retries reload its summary.
+  const [selectedRecord] = useState(appointment);
   useEffect(() => {
     const session = ++sessionRef.current;
-    if (isOpen && appointment) {
-      setSummary(null);
-      setIsLoading(true);
-      setPaymentMethod('cash');
-      setIsPaid(false);
-      setErrors({});
-      setIsProcessing(false);
-      processingRef.current = false;
-      getRegistrarPaymentSummary(appointment as Record<string, unknown>)
-        .then((data) => {
-          if (session !== sessionRef.current) return;
-          setSummary(data);
-          setPaymentAmount(String(data.remaining_amount));
-        })
-        .catch(() => {
-          if (session === sessionRef.current) setErrors({ request: 'admin2.bill_load_error' });
-        })
-        .finally(() => {
-          if (session === sessionRef.current) setIsLoading(false);
-        });
-    }
+    setSummary(null);
+    setPaymentAmount('');
+    setIsLoading(true);
+    setPaymentMethod('cash');
+    setIsPaid(false);
+    setErrors({});
+    setIsProcessing(false);
+    processingRef.current = false;
+    getRegistrarPaymentSummary(selectedRecord as Record<string, unknown>)
+      .then((data) => {
+        if (session !== sessionRef.current) return;
+        setSummary(data);
+        setPaymentAmount(String(data.remaining_amount));
+      })
+      .catch(() => {
+        if (session === sessionRef.current) setErrors({ request: 'admin2.bill_load_error' });
+      })
+      .finally(() => {
+        if (session === sessionRef.current) setIsLoading(false);
+      });
     return () => { sessionRef.current += 1; };
-  }, [isOpen, appointment, reload]);
+  }, [selectedRecord, reload]);
 
   const validateForm = () => {
     const newErrors: Record<string, string> = {};
@@ -85,7 +103,6 @@ const PaymentDialog = ({
   const handlePayment = async () => {
     if (processingRef.current || !summary?.can_pay || !onPaymentSuccess) return;
     if (!validateForm()) return;
-    if (!appointment) return;
 
     processingRef.current = true;
     setIsProcessing(true);
@@ -105,6 +122,7 @@ const PaymentDialog = ({
       if (session !== sessionRef.current) return;
       logger.error('Registrar payment was not confirmed');
       setSummary(null);
+      setPaymentAmount('');
       setErrors({ request: 'admin2.bill_pay_record_error' });
       toast.error(t('admin2.bill_pay_record_error'));
     } finally {
@@ -122,12 +140,9 @@ const PaymentDialog = ({
     onClose();
   };
 
-  // UX Audit R-4.3 (Phase 3): payment methods через usePaymentMethods hook.
-  // enableBackendFetch=true — fetches from GET /api/v1/payments/payment-methods.
-  // Fallback на DEFAULT_PAYMENT_METHODS при ошибке API.
-  const { paymentMethods } = usePaymentMethods({ enableBackendFetch: true });
-
-  if (!appointment) return null;
+  const records = appointment.grouped_records ?? [];
+  const visits = summary?.visits.filter(visit => Number(visit.remaining_amount) > 0) ?? [];
+  const services = formatPreviewList(appointment.services);
 
   const actions = isPaid
     ? [
@@ -149,6 +164,8 @@ const PaymentDialog = ({
           variant: 'secondary',
           onClick: onClose,
           disabled: isProcessing,
+          // Move focus off the table before its key handler can swallow the first Escape.
+          props: { autoFocus: true },
         },
         {
           label: isProcessing ? t('misc.pd_obrabotka') : t('misc.pd_oplatit'),
@@ -162,11 +179,14 @@ const PaymentDialog = ({
   // UX Audit Registrar #5: emoji в заголовке (✅/💳) заменены на text-only.
   // Иконки есть в actions (Printer/Check) и в success state (CheckCircle2).
   const dialogTitle = isPaid ? t('admin2.bill_pay_recorded') : t('misc.pd_oplata_uslug');
+  const currency = appointment.currency && appointment.currency !== 'UZS'
+    ? appointment.currency
+    : t('admin2.bill_currency');
   const money = (value: string | number) => new Intl.NumberFormat('ru-RU').format(Number(value));
 
   return (
     <ModernDialog
-      isOpen={isOpen}
+      isOpen
       onClose={onClose}
       title={dialogTitle}
       actions={actions}
@@ -181,9 +201,9 @@ const PaymentDialog = ({
         <button type="button" onClick={() => setReload((value) => value + 1)}>{t('common.refresh')}</button>
       </div>}
       {summary && <dl className="payment-patient-card" aria-live="polite">
-        <dt>{t('admin2.bill_stat_total_amount')}</dt><dd>{money(summary.total_amount)} {t('admin2.bill_currency')}</dd>
-        <dt>{t('admin2.bill_stat_paid')}</dt><dd>{money(summary.paid_amount)} {t('admin2.bill_currency')}</dd>
-        <dt>{t('admin2.bill_balance_due')}</dt><dd>{money(summary.remaining_amount)} {t('admin2.bill_currency')}</dd>
+        <dt>{t('admin2.bill_stat_total_amount')}</dt><dd>{money(summary.total_amount)} {currency}</dd>
+        <dt>{t('admin2.bill_stat_paid')}</dt><dd>{money(summary.paid_amount)} {currency}</dd>
+        <dt>{t('admin2.bill_balance_due')}</dt><dd>{money(summary.remaining_amount)} {currency}</dd>
       </dl>}
       {isPaid ? (
         <div className="payment-success">
@@ -195,7 +215,7 @@ const PaymentDialog = ({
           </h4>
           <p className="payment-success-details">
             Сумма:{' '}
-            <strong>{new Intl.NumberFormat('ru-RU').format(parseFloat(paymentAmount))} сум</strong>
+            <strong>{money(paymentAmount)} {currency}</strong>
             <br />
             Способ: <strong>{paymentMethods.find((method) => method.value === paymentMethod)?.label || paymentMethod}</strong>
           </p>
@@ -215,12 +235,27 @@ const PaymentDialog = ({
             <p className="payment-patient-name">
               {String(appointment.patient_fio ?? '')}
             </p>
-            {!!appointment.services && (
+            {records.length > 0 ? (
+              <ul className="payment-patient-services">
+                {visits.map(visit => {
+                  const names = records.flatMap(record => {
+                    const row = record as { visit_id?: number | string; services?: unknown[] };
+                    return Number(row?.visit_id) === visit.visit_id && Array.isArray(row.services)
+                      ? row.services : [];
+                  });
+                  const label = formatPreviewList(names);
+                  return (
+                    <li key={visit.visit_id}>
+                      {t('emr_workspace.visit_number', { id: visit.visit_id })}
+                      {typeof label === 'string' && label && ` · ${label}`}
+                      {' · '}{t('admin2.bill_balance_due')} {money(visit.remaining_amount)} {currency}
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : typeof services === 'string' && services && (
               <p className="payment-patient-services">
-                Услуги:{' '}
-                {Array.isArray(appointment.services)
-                  ? (appointment.services as unknown[]).map((s) => String(s)).join(', ')
-                  : String(appointment.services ?? '')}
+                {t('nav.services')}: {services}
               </p>
             )}
           </div>
