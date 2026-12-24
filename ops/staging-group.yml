@@ -1,0 +1,178 @@
+# Disposable forum-only stack for GitHub runners. No frontend, workers or host data mounts.
+x-clinic-labels: &clinic-labels
+  clinic.lifecycle: ${CLINIC_LIFECYCLE:-ephemeral}
+  clinic.purpose: ${CLINIC_PURPOSE:-staging}
+  clinic.owner: ${CLINIC_OWNER:-unknown}
+  clinic.expires_at: ${CLINIC_EXPIRES_AT:-}
+
+services:
+  postgres:
+    labels: *clinic-labels
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    volumes:
+      - staging_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  backend:
+    labels: *clinic-labels
+    build:
+      context: ../candidate/backend
+      dockerfile: Dockerfile.staging
+    environment:
+      ENV: staging
+      # Opt in for acceptance against the real middleware; default unchanged.
+      CSRF_ENABLED: ${CSRF_ENABLED:-0}
+      APP_NAME: ${APP_NAME:-Clinic Manager Staging}
+      APP_VERSION: ${APP_VERSION:-1.1.0-staging}
+      API_V1_STR: /api/v1
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      SECRET_KEY: ${SECRET_KEY}
+      # Backend-only optional key for the canonical encrypted token store.
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-}
+      AUTH_SECRET: ${AUTH_SECRET:-}
+      ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-10080}
+      CORS_ALLOW_ALL: 0
+      CORS_ORIGINS: ${CORS_ORIGINS}
+      CORS_DISABLE: 0
+      # PR 3390 review round (P1): canonical public frontend origin for
+      # user-facing deep links (password reset, PWA invitations). Without
+      # this the Settings default (http://192.168.1.9:5173) leaks into links
+      # sent to patients on staging.
+      FRONTEND_URL: ${STAGING_PUBLIC_BASE_URL}
+      # Use only a dedicated staging bot. A DB-configured bot token takes
+      # precedence in the notification service.
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      # TextBee is an optional, isolated patient-OTP transport. Keep the
+      # general SMS provider unchanged; never pass this key to frontend/worker.
+      PATIENT_OTP_SMS_PROVIDER: ${PATIENT_OTP_SMS_PROVIDER:-}
+      TEXTBEE_API_KEY: ${TEXTBEE_API_KEY:-}
+      TEXTBEE_DEVICE_ID: ${TEXTBEE_DEVICE_ID:-}
+      TEXTBEE_ALLOWED_RECIPIENT: ${TEXTBEE_ALLOWED_RECIPIENT:-}
+      TIMEZONE: ${TIMEZONE:-Asia/Tashkent}
+      HOST: 0.0.0.0
+      PORT: 18000
+      WORKERS: ${WORKERS:-2}
+      RELOAD: 0
+      RUN_ALEMBIC_ON_START: 1
+      ENSURE_ADMIN: 1
+      ADMIN_USERNAME: ${ADMIN_USERNAME}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD}
+      ADMIN_EMAIL: ${ADMIN_EMAIL}
+      ADMIN_FULL_NAME: ${ADMIN_FULL_NAME}
+      ADMIN_RESET_PASSWORD: 0
+      REQUIRE_LICENSE: 0
+      LICENSE_ALLOW_HEALTH: 1
+      EMR_LEGACY_WRITE_FREEZE: ${EMR_LEGACY_WRITE_FREEZE:-1}
+      AUTO_BACKUP_ENABLED: 0
+      BACKUP_HOUR: 2
+      BACKUP_MINUTE: 0
+      PUBLIC_SITE_MEDIA_ROOT: /data/public-site-media
+      PUBLIC_SITE_MEDIA_BACKUP_ROOT: /data/backups/public-site-media
+      PUBLIC_SITE_MEDIA_BACKUP_RETENTION_DAYS: 30
+      WS_DEV_ALLOW: 0
+      ENABLE_DEV_AUTH: false
+      LOG_LEVEL: INFO
+      LOG_STRUCTURED: 1
+      SENTRY_DSN: ""
+      SENTRY_ENV: staging
+      # Codex R2 #3092 (P1): the backend itself must reach Redis for the
+      # distributed idempotency claim. Without these vars the backend falls
+      # back to redis://localhost:6379/0 inside its own container, the ping
+      # fails, and a lost-response retry landing on the other Uvicorn worker
+      # can create duplicate visits/invoices/queue entries.
+      IDEMPOTENCY_REDIS_URL: ${IDEMPOTENCY_REDIS_URL:-redis://redis:6379/0}
+      ARQ_REDIS_URL: ${ARQ_REDIS_URL:-redis://redis:6379/0}
+      # The API WebSocket listeners and ARQ worker publishers share this
+      # Redis Pub/Sub transport for cross-process notification delivery.
+      WS_REDIS_URL: ${WS_REDIS_URL:-redis://redis:6379/0}
+    volumes:
+      - staging_backend_data:/data
+    working_dir: /app
+    command: ["/bin/bash", "/entrypoint.sh"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:18000/api/v1/health', timeout=5)"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 25s
+    image: group-backend:local
+    dns: [127.0.0.1]
+    networks: [default, relay]
+  # Redis (for WebSocket pubsub + arq broker) — staging
+  redis:
+    labels: *clinic-labels
+    image: redis:7-alpine
+    # Codex R7 #3092 (P1): idempotency claims and completed-response
+    # snapshots live here — allkeys-lru may EVICT either under memory
+    # pressure, a same-key retry on the other worker then re-executes the
+    # cart and duplicates billing/queue records. noeviction + AOF keeps
+    # the idempotency state durable; if the store fills up, writes fail
+    # and the backend fails CLOSED (503 idempotency_unavailable) instead
+    # of executing uncoordinated keyed writes.
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - staging_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+  telegram-egress:
+    image: group-backend:local
+    command: ["python", "/control.py", "relay"]
+    read_only: true
+    environment:
+      ENV: staging
+      BOT_UPSTREAM:
+    volumes:
+      - ${GITHUB_WORKSPACE}/ops/scripts/staging_group_control.py:/control.py:ro
+    networks:
+      relay:
+        aliases: [api.telegram.org]
+      outbound: {}
+  gateway:
+    image: group-backend:local
+    restart: "no"
+    command: ["python", "/gateway.py"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      ENV: staging
+      GROUP_FORUM_ID:
+      GROUP_ACTOR_ID:
+      GROUP_TOPIC_ID:
+      GROUP_WEBHOOK_SECRET:
+      GROUP_PROOF:
+      GROUP_ROUTE:
+    volumes:
+      - ${GITHUB_WORKSPACE}/ops/scripts/staging_group_ingress.py:/gateway.py:ro
+    ports:
+      - "127.0.0.1:18086:8080"
+    networks: [relay, ingress]
+networks:
+  default:
+    internal: true
+    driver_opts: {com.docker.network.bridge.gateway_mode_ipv4: isolated}
+  relay:
+    internal: true
+    driver_opts: {com.docker.network.bridge.gateway_mode_ipv4: isolated}
+  outbound: {}
+  ingress: {}
+volumes:
+  staging_postgres_data: {}
+  staging_backend_data: {}
+  staging_redis_data: {}
