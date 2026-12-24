@@ -96,6 +96,7 @@ services:
       WS_REDIS_URL: ${WS_REDIS_URL:-redis://redis:6379/0}
     volumes:
       - staging_backend_data:/data
+      - forum_window:/run/forum-window
     working_dir: /app
     command: ["/bin/bash", "/entrypoint.sh"]
     depends_on:
@@ -160,6 +161,7 @@ services:
       GROUP_ROUTE:
     volumes:
       - ${GITHUB_WORKSPACE}/ops/scripts/staging_group_ingress.py:/gateway.py:ro
+      - forum_window:/run/forum-window:ro
     ports:
       - "127.0.0.1:18086:8080"
     networks: [relay, ingress]
@@ -173,6 +175,7 @@ networks:
   outbound: {}
   ingress: {}
 volumes:
+  forum_window: {}
   staging_postgres_data: {}
   staging_backend_data: {}
   staging_redis_data: {}

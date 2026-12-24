@@ -13,6 +13,7 @@ import json
 import os
 import re
 import secrets
+from pathlib import Path
 from time import monotonic, time
 
 import httpx
@@ -24,7 +25,7 @@ from starlette.routing import Route
 PATH = "/api/v1/telegram/webhook"
 HEADER = "x-telegram-bot-api-secret-token"
 COMMAND = "/start@kosmed_staging_bot"
-WINDOW = 25 * 60
+WINDOW_FILE = Path("/run/forum-window/ready.json")
 
 
 def _integer(value):
@@ -98,7 +99,6 @@ def create_app():
     proof = os.environ["GROUP_PROOF"]
     if not all(re.fullmatch(r"[0-9a-f]{32}", value) for value in (route, proof)):
         raise RuntimeError("invalid run scope")
-    started, deadline = int(time()), monotonic() + WINDOW
     lock = asyncio.Lock()
     selected, done, blocked = None, False, False
 
@@ -121,6 +121,17 @@ def create_app():
                 return Response(status_code=413)
             body.extend(chunk)
         try:
+            run, started, deadline = json.loads(WINDOW_FILE.read_text(encoding="ascii"))
+        except (OSError, ValueError, TypeError):
+            return Response(status_code=503)
+        if (
+            run != route
+            or not _integer(started)
+            or type(deadline) is not float
+            or not monotonic() < deadline < float("inf")
+        ):
+            return Response(status_code=503)
+        try:
             clean = _project(json.loads(body), group, topic, actor, started)
         except (ValueError, RecursionError):
             clean = None
@@ -130,6 +141,7 @@ def create_app():
         async with lock:
             if (
                 blocked
+                or not WINDOW_FILE.is_file()
                 or monotonic() >= deadline
                 or (selected is not None and selected != clean)
             ):

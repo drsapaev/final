@@ -7,10 +7,12 @@ import signal
 import sys
 import time
 import urllib.request
+from pathlib import Path
 
 HOST = "miniapp-staging.finalclinic.fyi"
 PATH = "/api/v1/telegram/webhook/"
 WINDOW = 25 * 60
+WINDOW_FILE = Path("/run/forum-window/ready.json")
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -116,7 +118,7 @@ def accept(url):
     probe = url.replace(f"https://{HOST}", "http://gateway:8080")
     require(read(probe) == proof + b":waiting")
     preflight()
-    deadline = time.monotonic() + WINDOW
+    require(not WINDOW_FILE.exists())
     try:
         require(
             api(
@@ -129,6 +131,11 @@ def accept(url):
             is True
         )
         require(api("getWebhookInfo")["url"] == url)
+        # Both containers use the same Linux runner's monotonic clock.
+        # Publish once, only after registration. Probes cannot extend the window.
+        deadline = time.monotonic() + WINDOW
+        with WINDOW_FILE.open("x", encoding="ascii") as stream:
+            json.dump([os.environ["GROUP_ROUTE"], int(time.time()), deadline], stream)
         print("READY: one scoped forum command, maximum 25 minutes.", flush=True)
         while time.monotonic() < deadline:
             state = read(probe)
@@ -142,7 +149,10 @@ def accept(url):
             time.sleep(min(4, max(0, deadline - time.monotonic())))
         raise TimeoutError
     finally:
-        cleanup(url)
+        try:
+            WINDOW_FILE.unlink(missing_ok=True)
+        finally:
+            cleanup(url)
 
 
 def stop(*_):

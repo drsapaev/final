@@ -46,8 +46,11 @@ or delivery. No automatic retry on an uncertain send.
 
 Only the unique URL for the current run may be removed. The controller
 starts cleanup on acceptance, interruption, error or 25 minutes from
-registration attempt, whichever comes first. The ingress also expires
-independently. The connector exits with the shell. Always-run steps
+READY, whichever comes first. After verifying registration the controller
+writes one deadline to a disposable volume. The gateway reads it using
+the same runner clock and refuses delivery before readiness or at expiry.
+HTTPS setup and registration do not consume the operator's window.
+The connector exits with the shell. Always-run steps
 recheck cleanup and tear down disposable volumes. An independent recovery
 job tries the same ownership check after failure. Never clear pending
 updates. A nonempty queue or changed webhook fails the run.

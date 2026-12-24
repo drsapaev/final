@@ -1,7 +1,10 @@
 """Offline controller and public gateway tests. Never use actual credentials."""
 
+import json
 import os
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import staging_group_control as ctl
@@ -21,10 +24,18 @@ class StagingTests(unittest.TestCase):
             "GROUP_WEBHOOK_SECRET": "c" * 64,
         }
         self.enterContext(patch.dict(os.environ, env, clear=True))
+        self.window = (
+            Path(self.enterContext(tempfile.TemporaryDirectory())) / "ready.json"
+        )
+        for module in (ctl, gateway):
+            self.enterContext(patch.object(module, "WINDOW_FILE", self.window))
+        self.enterContext(
+            patch.object(gateway, "monotonic", side_effect=lambda: self.now)
+        )
         self.endpoint = ctl.PATH + env["GROUP_ROUTE"]
         self.url = "https://" + ctl.HOST + self.endpoint
         self.info = {"url": "", "pending_update_count": 0}
-        self.now = 0
+        self.now = 0.0
         self.operations = []
         self.username = "kosmed_staging_bot"
         self.enterContext(patch.object(ctl.signal, "signal"))
@@ -70,6 +81,7 @@ class StagingTests(unittest.TestCase):
         with self.assertRaises(TimeoutError):
             self.run_mode()
         self.assertEqual(self.now, 1500)
+        self.assertFalse(self.window.exists())
         self.assertEqual(self.operations, ["setWebhook", "deleteWebhook"])
         self.run_mode("cleanup")
         self.assertEqual(len(self.operations), 2)
@@ -85,6 +97,7 @@ class StagingTests(unittest.TestCase):
         with self.assertRaises(InterruptedError):
             self.run_mode()
         self.assertEqual(self.info["url"], "")
+        self.assertFalse(self.window.exists())
         self.assertEqual(len(self.operations), 2)
 
     def test_lost_install_response(self):
@@ -154,7 +167,6 @@ class StagingTests(unittest.TestCase):
         self.assertEqual(self.operations, ["setWebhook", "deleteWebhook"])
 
     def test_route_delivery(self):
-        import json
         from time import time
 
         import httpx
@@ -180,13 +192,40 @@ class StagingTests(unittest.TestCase):
             patch.object(httpx.AsyncHTTPTransport, "handle_async_request", capture),
             TestClient(gateway.create_app()) as client,
         ):
-            for _ in range(2):
-                result = client.post(
+
+            def deliver():
+                return client.post(
                     self.endpoint,
                     json={"update_id": 123, "message": message},
                     headers={gateway.HEADER: os.environ["GROUP_WEBHOOK_SECRET"]},
-                )
-                self.assertEqual(result.status_code, 200)
+                ).status_code
+
+            self.assertEqual(deliver(), 503)
+            self.tick(180)  # delayed HTTPS preflight
+
+            def install(method, **params):
+                if method == "setWebhook":
+                    self.tick(5)
+                    self.assertFalse(self.window.exists())
+                return self.api(method, **params)
+
+            def observe(_):
+                if not self.window.exists():
+                    return b"b" * 32 + b":waiting"
+                self.assertEqual(json.loads(self.window.read_text())[2], 1685)
+                self.tick(1499)
+                message["date"] = int(time())
+                self.assertEqual(deliver(), 200)
+                self.assertEqual(deliver(), 200)
+                self.tick(1)
+                self.assertEqual(deliver(), 503)
+                return client.get(self.endpoint).content
+
+            ctl.api.side_effect = install
+            self.read.side_effect = observe
+            self.run_mode()
+            self.assertFalse(self.window.exists())
+            self.assertEqual(deliver(), 503)
             self.assertEqual(
                 client.get(self.endpoint).content, b"b" * 32 + b":accepted"
             )
