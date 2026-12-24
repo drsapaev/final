@@ -2728,10 +2728,14 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
       service_details: [],
     }));
     let secondPageRequests = 0;
-    await page.route(WORKLIST_ROUTE, (route) => {
+    let holdRefresh = false;
+    let releaseRefresh = () => {};
+    const refreshGate = new Promise<void>((resolve) => { releaseRefresh = resolve; });
+    await page.route(WORKLIST_ROUTE, async (route) => {
       const { limit = 50, cursor } = route.request().postDataJSON();
       const offset = cursor === NEXT_WORKLIST_CURSOR ? 50 : 0;
       if (offset > 0) secondPageRequests += 1;
+      if (offset === 0 && holdRefresh) await refreshGate;
       return apiJson(route, worklistPage(PAGINATED_QUEUE.slice(offset, offset + limit), PAGINATED_QUEUE.length,
         offset + limit < PAGINATED_QUEUE.length ? NEXT_WORKLIST_CURSOR : null));
     });
@@ -2752,15 +2756,32 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
 
     // Вкладка очереди: дождаться refresh повторного входа (замещает список)
     // — только затем load-more, без гонки двух ответов.
+    holdRefresh = true;
+    const queueRefreshRequested = page.waitForRequest((request) => (
+      request.url().endsWith(WORKLIST_PATH) && request.postDataJSON().cursor == null
+    ));
     const queueRefreshed = page.waitForResponse((response) => (
       response.url().endsWith(WORKLIST_PATH) && response.request().postDataJSON().cursor == null
     ));
-    await page.getByRole('tab', { name: /^Рабочий список/ }).click();
-    await queueRefreshed;
     const queuePanel = page.locator('#lab-panel-tabpanel-queue');
-    await expect(queuePanel.getByRole('button', { name: 'Обновить' })).toBeEnabled();
+    const refreshButton = queuePanel.getByRole('button', { name: 'Обновить' });
     const loadMoreButton = queuePanel.getByRole('button', { name: /Загрузить ещё записи/ });
-    await expect(loadMoreButton).toBeVisible();
+    try {
+      await page.getByRole('tab', { name: /^Рабочий список/ }).click();
+      await queueRefreshRequested;
+      await expect(refreshButton).toBeDisabled();
+      await expect(loadMoreButton).toBeVisible();
+      // The old page remains visible while a new generation is outstanding.
+      // Pagination must not advertise an action its handler will refuse.
+      await expect(loadMoreButton).toBeDisabled();
+      expect(secondPageRequests).toBe(0);
+    } finally {
+      releaseRefresh();
+    }
+    const refreshResponse = await queueRefreshed;
+    await refreshResponse.finished();
+    await expect(refreshButton).toBeEnabled();
+    await expect(loadMoreButton).toBeEnabled();
 
     // Gate: запрос второй страницы; программный клик без scroll-событий —
     // infinite-scroll-обработчик не срабатывает, запрос ровно один.
