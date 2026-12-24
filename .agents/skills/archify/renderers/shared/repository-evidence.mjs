@@ -20,6 +20,33 @@ function evidenceFailure(code, message, { subject = {}, evidence = {}, supported
   }]);
 }
 
+// Local CodeGraph integration. A Windows restricted token can open a worktree
+// while realpath of a parent directory is denied. Only in that case, require
+// direct proof of both existing roots instead of re-opening their ancestors.
+function confirmWindowsRoot(realRoot, gitRoot, reason) {
+  if (process.platform !== 'win32' || reason?.code !== 'path-resolution-failed'
+    || !['EPERM', 'EACCES'].includes(reason.systemCode)) return false;
+
+  const gitPath = gitRoot.replaceAll('/', '\\');
+  if (!/^[A-Za-z]:\\/.test(realRoot) || gitPath !== realRoot) return false;
+  const depth = realRoot.slice(3).split('\\').length;
+  if (!Number.isInteger(reason.segmentIndex) || reason.segmentIndex < 0
+    || reason.segmentIndex >= depth - 1) return false;
+
+  try {
+    if (fs.realpathSync.native(realRoot) !== realRoot
+      || fs.realpathSync.native(gitRoot) !== realRoot) return false;
+    const left = fs.lstatSync(realRoot, { bigint: true });
+    const right = fs.lstatSync(gitRoot, { bigint: true });
+    return left.isDirectory() && right.isDirectory()
+      && !left.isSymbolicLink() && !right.isSymbolicLink()
+      && typeof left.dev === 'bigint' && left.dev !== 0n && left.dev === right.dev
+      && typeof left.ino === 'bigint' && left.ino !== 0n && left.ino === right.ino;
+  } catch {
+    return false;
+  }
+}
+
 function runGit(repoRoot, args) {
   // 固定 SHA 的来源必须读取原始对象，不能使用本地 replacement refs 的替换内容。
   const result = spawnSync('git', ['--no-replace-objects', '-C', repoRoot, ...args], {
@@ -204,7 +231,7 @@ export function verifyRepositoryEvidence(diagramType, diagram, repoRootInput) {
   }
   const gitRoot = gitValue(realRoot, ['rev-parse', '--show-toplevel'], `Evidence root "${realRoot}" is not a Git repository.`);
   const rootIdentity = sameEntry(realRoot, gitRoot);
-  if (rootIdentity.status === 'unknown') {
+  if (rootIdentity.status === 'unknown' && !confirmWindowsRoot(realRoot, gitRoot, rootIdentity.reason)) {
     evidenceFailure('repository-evidence/root-identity-indeterminate', 'Could not determine whether the evidence root is the Git top-level directory.', {
       subject: { repoRoot: realRoot },
       evidence: { gitTopLevel: gitRoot, relation: rootIdentity.reason },

@@ -9,6 +9,12 @@ Clinic EMR and operations. Backend uses FastAPI, Python 3.11+, PostgreSQL, Alemb
 - Carry existing user authorization forward. Do safe independent work while blocked. Ask only for a missing consequential decision, explicit approval, expansion beyond a user limit or new material effect. A plan, checkpoint, worktree or gate does not require separate approval. Stop the affected action on unclear ownership or targets, unsafe data, unresolved contracts or new protected boundaries. Record necessary changes to an agent-defined scope and repeat the required gate before editing.
 - One purpose per PR. Finish, merge and clean up or explicitly retain the current task's branch before its next PR cycle. Independent authorized tasks may proceed in parallel on separate branches with separate IDs. Coordinate shared files and dependencies before editing. Never start a second PR to escape a failed check. Follow the [cyclic workflow](docs/runbooks/AGENT_CYCLIC_WORKFLOW.md) and [session rules](docs/runbooks/AGENT_SESSION_WORKTREES.md).
 
+## CodeGraph and DevBrain
+
+For ownership searches, cross-module dependencies, API tracing and change impact, use [CodeGraph and DevBrain](docs/devbrain/CODEGRAPH_ADAPTER.md) together. Skip extra calls for simple local tasks. Run `Status` first for the exact target, then `Lookup`, `Route` or `Client` in readOnly with the current exact task ID when available. Use graph results only for a clean registered worktree whose own `.scratch/devbrain-codegraph/index.db` is ready at its HEAD. Never reuse a sibling index.
+
+If unavailable, dirty or stale, continue with current source, tests, DevBrain and OpenAPI. Archify verifies source locations only. Preserve mandatory gate and memory rules. Build or refresh only on explicit request for that worktree, once in the foreground. No automatic or background indexing, hooks, watchers or persistent services.
+
 ## Task execution
 
 When the task calls for the [Codex workflow guard](docs/runbooks/CODEX_SUPERPOWERS_GUARD.md), use it with the risk table below.
