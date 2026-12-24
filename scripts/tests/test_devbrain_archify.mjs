@@ -42,6 +42,12 @@ test('current root is normally verified', () => {
   assert.equal(verify().referenceCount, 1);
 });
 
+test('local citations reject an unrelated origin, missing blob and invalid line', () => {
+  expectRejection({ url: 'https://github.com/example/synthetic.git' }, 'origin-mismatch');
+  expectRejection({ file: 'missing-archify-sample.fake' }, 'file-missing');
+  expectRejection({ line: 99999999 }, 'line-out-of-range');
+});
+
 if (process.platform === 'win32' && parent !== path.parse(root).root) {
   for (const code of ['EPERM', 'EACCES']) {
     test('the actual directory remains verifiable with a restricted parent: ' + code, (t) => {

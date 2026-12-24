@@ -285,7 +285,10 @@ export function verifyRepositoryEvidence(diagramType, diagram, repoRootInput) {
       citedObjects.set(object, citedObjects.get(object) || Boolean(authored.line));
     }
   }
-  const prefetchedBlobs = prefetchBlobs(realRoot, citedObjects);
+  // In Linux readOnly sandboxes Git batch mode can wait indefinitely for
+  // denied pipe input. Local citations use the same per-blob checks below.
+  const prefetchedBlobs = process.platform === 'linux' && repository.link_mode === 'local-only'
+    ? null : prefetchBlobs(realRoot, citedObjects);
 
   const nodes = Object.create(null);
   let referenceCount = 0;
