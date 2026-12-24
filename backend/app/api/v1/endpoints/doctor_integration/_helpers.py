@@ -9,6 +9,7 @@ import logging  # noqa: F401
 import re  # noqa: F401
 import uuid  # noqa: F401
 from datetime import UTC, date, datetime, timedelta  # noqa: F401
+from decimal import Decimal
 from typing import Any  # noqa: F401
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status  # noqa: F401
@@ -178,38 +179,77 @@ def _ensure_visit_doctor_access(visit: Visit, current_user: User) -> None:
     )
 
 
-def _ensure_legacy_complete_doctor_access(
+def _resolve_complete_doctor_access(
     db: Session,
     *,
     record_doctor_id: int | None,
     current_user: User,
-) -> None:
+    forbidden_detail: str = "No access to complete this record",
+) -> bool:
+    """Authorize completion and report whether the caller is covering.
+
+    DOCWORKFLOW-BE-001: call/start already admit an active doctor of the same
+    specialty for a colleague's queue. Completion follows the same policy:
+    Admin-like callers (``users:manage``) and the assigned owner complete
+    non-covering, while an active same-specialty doctor completes as covering.
+    Returns ``True`` when the caller completes as a covering doctor.
+    """
     if staff_authorization_service.has_permission(current_user, "users:manage"):
-        return
+        return False
 
     if record_doctor_id is None:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="No access to complete this record",
+            detail=forbidden_detail,
         )
 
     assigned_doctor = db.query(Doctor).filter(Doctor.id == record_doctor_id).first()
     if assigned_doctor:
         if assigned_doctor.user_id == current_user.id:
-            return
+            return False
+        caller_doctor = (
+            db.query(Doctor)
+            .filter(
+                Doctor.user_id == current_user.id,
+                Doctor.active == True,  # noqa: E712
+            )
+            .first()
+        )
+        if caller_doctor is not None:
+            caller_specialty = (caller_doctor.specialty or "").strip().lower()
+            assigned_specialty = (assigned_doctor.specialty or "").strip().lower()
+            if (
+                caller_specialty
+                and assigned_specialty
+                and caller_specialty == assigned_specialty
+            ):
+                return True
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="No access to complete this record",
+            detail=forbidden_detail,
         )
 
     # Legacy writers sometimes stored User.id in doctor_id. Preserve that only
     # when the value does not point at another real Doctor row.
     if record_doctor_id == current_user.id:
-        return
+        return False
 
     raise HTTPException(
         status_code=status.HTTP_403_FORBIDDEN,
-        detail="No access to complete this record",
+        detail=forbidden_detail,
+    )
+
+
+def _ensure_legacy_complete_doctor_access(
+    db: Session,
+    *,
+    record_doctor_id: int | None,
+    current_user: User,
+) -> bool:
+    return _resolve_complete_doctor_access(
+        db,
+        record_doctor_id=record_doctor_id,
+        current_user=current_user,
     )
 
 
@@ -282,10 +322,62 @@ def _ensure_schedule_next_patient_access(
         )
 
 
+def _probe_schedule_next_patient_evidence(
+    db: Session, *, patient_id: int, doctor: Doctor
+) -> tuple[str, int]:
+    """Find an ownership candidate; it has NO authority until locked/rechecked.
+
+    Historical rows whose doctor_id merely equals users.id are intentionally
+    excluded: an absent Doctor row at that id is not a lockable identity.
+    """
+    visit_id = (
+        db.query(Visit.id)
+        .filter(Visit.patient_id == patient_id, Visit.doctor_id == doctor.id)
+        .order_by(Visit.id).first()
+    )
+    if visit_id is not None:
+        return ("visit", visit_id[0])
+    appointment_id = (
+        db.query(Appointment.id)
+        .filter(Appointment.patient_id == patient_id, Appointment.doctor_id == doctor.id)
+        .order_by(Appointment.id).first()
+    )
+    if appointment_id is not None:
+        return ("appointment", appointment_id[0])
+    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+
+
+def _lock_schedule_next_patient_evidence(
+    db: Session, *, patient_id: int, doctor: Doctor, candidate: tuple[str, int]
+) -> None:
+    """Hold and recheck the exact current assignment through the root commit.
+
+    A Visit candidate must have been included in sorted repeat Visit locks
+    before this call. Appointment uses NOWAIT to avoid reverse wait against
+    writers that acquire Appointment before Visit. Caller rolls back 55P03.
+    """
+    kind, row_id = candidate
+    if kind == "visit":
+        row = (db.query(Visit).filter(Visit.id == row_id)
+               .with_for_update(nowait=True).populate_existing().first())
+    elif kind == "appointment":
+        query = db.query(Appointment).filter(Appointment.id == row_id).populate_existing()
+        if db.get_bind().dialect.name == "postgresql":
+            query = query.with_for_update(nowait=True)
+        row = query.first()
+    else:
+        row = None
+    if row is None or row.patient_id != patient_id or row.doctor_id != doctor.id:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Назначение пациента изменилось; повторите запрос")
+
+
 class ScheduleNextVisitService(BaseModel):
     service_id: int
     quantity: int = 1
-    custom_price: float | None = None
+    # Non-finite values are rejected by the endpoint's money validator.
+    # Let them reach it so the 422 response does not try to serialize a
+    # non-JSON NaN/Infinity in a Pydantic validation-error payload.
+    custom_price: Decimal | None = Field(default=None, allow_inf_nan=True)
 
 
 class ScheduleNextVisitRequest(BaseModel):
@@ -348,12 +440,9 @@ class ScheduleNextVisitResponse(BaseModel):
     # из СОХРАНЁННОГО визита (второй визит/токен не создавались).
     idempotent_replay: bool = Field(
         default=False,
-        description=(
-            "True, когда идентичный intent уже был зафиксирован в окне "
-            "дедупликации и ответ перестроен из СОХРАНЁННОГО визита "
-            "(второй визит/токен не создавались)."
-        ),
+        description="True при авторизованном повторе ранее сохранённого намерения.",
     )
+    price_override_requests: list[dict[str, Any]] = Field(default_factory=list)
 
 
 # ===================== ОЧЕРЕДЬ ВРАЧА =====================

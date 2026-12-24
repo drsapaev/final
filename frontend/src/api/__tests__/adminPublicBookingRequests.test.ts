@@ -17,6 +17,7 @@ const requestDto = {
   appointment_id: null,
   timezone: 'Asia/Tashkent',
   status: 'pending',
+  source_channel: 'patient_portal',
   settings_version: 2,
   version: 7,
   created_at: '2026-10-28T08:15:00+05:00',
@@ -51,6 +52,7 @@ describe('Admin/Registrar public booking request API adapter', () => {
       appointmentDate: requestDto.appointment_date,
       appointmentTime: requestDto.appointment_time,
       status: requestDto.status,
+      sourceChannel: requestDto.source_channel,
       version: requestDto.version,
       createdAt: requestDto.created_at,
     }]);
@@ -59,10 +61,29 @@ describe('Admin/Registrar public booking request API adapter', () => {
     });
   });
 
+  it('preserves Telegram and leaves missing or null origins unattributed', async () => {
+    const { source_channel, ...legacy } = requestDto;
+    get.mockResolvedValueOnce({
+      data: { items: [
+        { ...legacy, id: 'telegram', source_channel: 'telegram_mini_app' },
+        { ...legacy, id: 'unknown', source_channel: null },
+        { ...legacy, id: 'missing' },
+        { ...legacy, id: 'portal', source_channel },
+      ] },
+    });
+
+    const rows = await listStaffPublicBookingRequests({ status: 'pending' });
+    expect(rows.map(row => row.sourceChannel)).toEqual([
+      'telegram_mini_app', null, undefined, 'patient_portal',
+    ]);
+  });
+
   it('uses the returned version for every state-changing operation', async () => {
     post.mockResolvedValue({ data: { ...requestDto, status: 'confirmed' } });
 
-    await confirmStaffPublicBookingRequest('request-1', 4);
+    await expect(confirmStaffPublicBookingRequest('request-1', 4)).resolves.toMatchObject({
+      sourceChannel: 'patient_portal',
+    });
     await requestNewTimeForPublicBookingRequest('request-1', 5);
     await rejectPublicBookingRequest('request-1', 6);
 

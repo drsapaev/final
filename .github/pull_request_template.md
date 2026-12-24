@@ -1,4 +1,7 @@
 <!--
+For any ChatGPT-authored change, add the following exact line OUTSIDE this comment.
+AI-authored by ChatGPT: yes
+Keep proposals without confirmed launcher evidence Draft with "gate not run; do not merge or deploy".
 Before requesting review:
 - Run the local gate when you can: `python scripts/run_pr_review_gate_checks.py --body-file <path-to-this-pr-body.md>`.
 - Use examples from `docs/runbooks/PR_REVIEW_SAMPLE_BODIES.md`.

@@ -41,9 +41,8 @@
    ```
    Строковые ссылки вида `secondary="user_roles"` не используются.
 
-6. **Форма входа.** Основная форма — `frontend/src/components/auth/LoginFormStyled.jsx`
-   (роут `/login`). `Login.jsx` оставлен только как legacy для сравнения
-   (роут `/old-login`).
+6. **Форма входа.** Маршрут `/login` использует `frontend/src/components/auth/LoginFormStyled.tsx`.
+   Проверяйте назначение формы и доступ в [реестре маршрутов](../frontend/src/routing/routeRegistry.ts).
 
 7. **Критические пользователи.** Учётные записи `cardio`, `derma`, `dentist`
    не удаляются.
@@ -127,9 +126,9 @@ powershell -ExecutionPolicy Bypass -File scripts/run_backend_pytest.ps1
 **Frontend:**
 | Файл | Назначение |
 |------|-----------|
-| `src/components/auth/LoginFormStyled.jsx` | Основная форма входа |
-| `src/components/TwoFactorVerify.jsx` | 2FA-верификация |
-| `src/App.jsx` | Маршруты и роли |
+| `src/components/auth/LoginFormStyled.tsx` | Основная форма входа |
+| `src/components/TwoFactorVerify.tsx` | 2FA-верификация |
+| `src/routing/routeRegistry.ts` | Маршруты и роли |
 
 **Документация:**
 - `docs/AUTHENTICATION_SYSTEM_FINAL_GUIDE.md` — полное руководство

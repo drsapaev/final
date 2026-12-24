@@ -4,8 +4,9 @@ import os
 import sys
 from logging.config import fileConfig
 
-from alembic import context
 from sqlalchemy import create_engine, event, pool, text  # create_engine добавлен
+
+from alembic import context
 
 # --- ensure backend root on sys.path (so `import app` works) ---
 BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -16,6 +17,12 @@ if BASE_DIR not in sys.path:
 # Импорты после настройки sys.path
 from app.core.config import settings  # noqa: E402
 from app.db.base import Base  # noqa: F401, E402
+from app.db.windows_roles import (  # noqa: E402
+    guard_engine,
+    migration_url,
+    migrator_for,
+    split_enabled,
+)
 
 # this is the Alembic Config object, which provides access to the values
 # within the .ini file in use.
@@ -39,7 +46,22 @@ def get_url() -> str:
         raise RuntimeError(
             "DATABASE_URL is not set and sqlalchemy.url is missing in alembic.ini"
         )
+    if split_enabled(settings, url):
+        return migration_url(settings.TRUSTED_DB_RUNTIME_ROLE)
     return url
+
+
+def migration_opts() -> dict[str, object]:
+    """Supply the reviewed capability owner-member allowlist to migrations.
+
+    Guarded capability migrations read ``trusted_capability_owner_members``
+    from the Alembic context options. Passing it here keeps a JSON array out of
+    shell quoting (``-x capability_owner_members=...`` remains a supported
+    fallback when the setting is empty) so the sanctioned deploy path can run
+    them. Migrations still validate every name and membership and fail closed.
+    """
+    members = settings.TRUSTED_CAPABILITY_OWNER_MEMBERS
+    return {"trusted_capability_owner_members": members or None}
 
 
 def run_migrations_offline() -> None:
@@ -52,6 +74,7 @@ def run_migrations_offline() -> None:
         dialect_opts={"paramstyle": "named"},
         compare_type=True,
         compare_server_default=True,
+        opts=migration_opts(),
     )
 
     with context.begin_transaction():
@@ -62,12 +85,21 @@ def run_migrations_online() -> None:
     """Run migrations in 'online' mode'."""
     # FIX: создаём engine напрямую, чтобы не споткнуться о ключ 'url'
     url = get_url()
-    connectable = create_engine(url, poolclass=pool.NullPool)
-    
+    if settings.WINDOWS_POSTGRES_ROLE_SPLIT:
+        connectable = create_engine(
+            url,
+            poolclass=pool.NullPool,
+            connect_args={"hostaddr": "127.0.0.1", "connect_timeout": 5},
+        )
+        guard_engine(connectable, migrator_for(settings.TRUSTED_DB_RUNTIME_ROLE))
+    else:
+        connectable = create_engine(url, poolclass=pool.NullPool)
+
     # ✅ SECURITY: Enable foreign key enforcement for SQLite in Alembic migrations
     # ✅ FIX: Передаем url как параметр через замыкание, чтобы избежать проблем с областью видимости
     def _make_fk_enabler(database_url: str):
         """Factory function to create FK enabler with captured URL"""
+
         def _enable_sqlite_fk_for_alembic(dbapi_conn, connection_record):
             """Enable foreign key enforcement for SQLite connections in Alembic"""
             if database_url.startswith("sqlite"):
@@ -78,15 +110,25 @@ def run_migrations_online() -> None:
                     cursor.execute("PRAGMA foreign_keys")
                     fk_status = cursor.fetchone()
                     if fk_status and fk_status[0] == 1:
-                        print("[alembic.env] ✅ Foreign keys enabled for migration connection", file=sys.stderr)
+                        print(
+                            "[alembic.env] ✅ Foreign keys enabled for migration connection",
+                            file=sys.stderr,
+                        )
                     else:
-                        print(f"[alembic.env] ⚠️  WARNING: Foreign keys NOT enabled (status: {fk_status})", file=sys.stderr)
+                        print(
+                            f"[alembic.env] ⚠️  WARNING: Foreign keys NOT enabled (status: {fk_status})",
+                            file=sys.stderr,
+                        )
                     cursor.close()
                 except Exception as e:
-                    print(f"[alembic.env] ❌ ERROR enabling foreign keys: {e}", file=sys.stderr)
+                    print(
+                        f"[alembic.env] ❌ ERROR enabling foreign keys: {e}",
+                        file=sys.stderr,
+                    )
                     raise
+
         return _enable_sqlite_fk_for_alembic
-    
+
     # Register event listener for FK enforcement
     if url.startswith("sqlite"):
         event.listen(connectable, "connect", _make_fk_enabler(url))
@@ -103,12 +145,13 @@ def run_migrations_online() -> None:
                     f"PRAGMA foreign_keys returned {fk_status} instead of 1. "
                     f"Aborting migration to prevent data corruption."
                 )
-        
+
         context.configure(
             connection=connection,
             target_metadata=target_metadata,
             compare_type=True,
             compare_server_default=True,
+            opts=migration_opts(),
         )
 
         with context.begin_transaction():

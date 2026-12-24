@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
-from datetime import UTC, date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -61,7 +61,7 @@ def _signed_mini_app_init_data(
     bot_token: str = MINI_APP_BOT_TOKEN,
     auth_date: datetime | None = None,
 ) -> str:
-    checked_at = auth_date or datetime.now(timezone.utc)
+    checked_at = auth_date or datetime.now(UTC)
     params = {
         "auth_date": str(int(checked_at.timestamp())),
         "query_id": "AAEAAAE",
@@ -250,6 +250,19 @@ def _reply_keyboard_texts(reply_markup):
     ]
 
 
+def _expected_onboarding_menu(language: str) -> dict:
+    contact, clinic = (
+        ("📱 Telefon raqamni ulashish", "☎️ Klinika")
+        if language == "uz-Latn"
+        else ("📱 Поделиться номером", "☎️ Клиника")
+    )
+    return {
+        "keyboard": [[{"text": contact, "request_contact": True}], [{"text": clinic}]],
+        "resize_keyboard": True,
+        "one_time_keyboard": False,
+    }
+
+
 def _create_lab_report_instance(
     db_session,
     *,
@@ -412,7 +425,10 @@ class TestTelegramWebhookSecurity:
             AsyncMock(return_value=fake_service),
         )
 
-        update_payload = {"update_id": 2, "message": {"message_id": 11}}
+        update_payload = {
+            "update_id": 2,
+            "callback_query": {"id": "synthetic-callback"},
+        }
 
         response = client.post(
             "/api/v1/telegram/webhook",
@@ -1016,104 +1032,18 @@ class TestTelegramWebhookSecurity:
             "reason": "report_not_ready_or_not_found"
         }
 
-    def test_mini_app_booking_create_endpoint_creates_safe_appointment(
-        self,
-        client,
-        db_session,
-        test_patient,
-        test_doctor,
+    def test_mini_app_legacy_appointment_create_is_disabled_without_writing(
+        self, client, db_session
     ):
-        _add_mini_app_telegram_config(db_session)
-        chat_id = 880206
-        _link_patient_to_chat(db_session, chat_id=chat_id, patient_id=test_patient.id)
-        # Round-11: the doctor's canonical department is bound and the
-        # submitted key MATCHES it — the routing context persists.
-        cardio = _seed_department(db_session)
-        _bind_doctor_department(db_session, test_doctor, cardio)
-        initial_appointments = db_session.query(Appointment).count()
-        appointment_date = _future_mini_app_appointment_date()
-
-        response = client.post(
-            "/api/v1/telegram/mini-app/appointments",
-            json={
-                "initData": _signed_mini_app_init_data(chat_id),
-                "patientId": test_patient.id,
-                "doctorId": test_doctor.id,
-                "appointmentDate": appointment_date.isoformat(),
-                "appointmentTime": "09:30",
-                "department": cardio.key,
-                "notes": "Mini App create request",
-            },
-        )
-
-        assert response.status_code == 201
-        payload = response.json()
-        created = db_session.get(Appointment, payload["appointment_id"])
-        assert payload["created"] is True
-        assert payload["preview"]["preview_only"] is True
-        assert payload["preview"]["mutation_allowed"] is False
-        assert payload["preview"]["appointment"]["payment_provider"] is None
-        # Round-11 parity: the persisted row and the echoed preview carry
-        # the SAME canonical routing context.
-        assert payload["preview"]["appointment"]["department_id"] == cardio.id
-        assert created is not None
-        assert created.patient_id == test_patient.id
-        assert created.doctor_id == test_doctor.id
-        assert created.department_id == cardio.id
-        assert created.appointment_date == appointment_date
-        assert created.appointment_time == "09:30"
-        assert created.status == "scheduled"
-        assert created.visit_type == "paid"
-        assert created.payment_type == "cash"
-        assert created.payment_currency == "UZS"
-        assert created.payment_provider is None
-        assert created.payment_transaction_id is None
-        assert created.payment_webhook_id is None
-        assert db_session.query(Appointment).count() == initial_appointments + 1
-
-    def test_mini_app_booking_create_endpoint_rejects_occupied_slot(
-        self,
-        client,
-        db_session,
-        test_patient,
-        test_doctor,
-    ):
-        _add_mini_app_telegram_config(db_session)
-        chat_id = 880207
-        _link_patient_to_chat(db_session, chat_id=chat_id, patient_id=test_patient.id)
-        # Round-11: a routing-valid doctor (canonical department bound) so
-        # the request reaches the slot check instead of a routing 400.
-        cardio = _seed_department(db_session)
-        _bind_doctor_department(db_session, test_doctor, cardio)
-        appointment_date = _future_mini_app_appointment_date()
-        db_session.add(
-            Appointment(
-                patient_id=test_patient.id,
-                doctor_id=test_doctor.id,
-                appointment_date=appointment_date,
-                appointment_time="09:30",
-                status="scheduled",
-                visit_type="paid",
-                payment_type="cash",
-                payment_currency="UZS",
-            )
-        )
-        db_session.commit()
         initial_appointments = db_session.query(Appointment).count()
 
         response = client.post(
             "/api/v1/telegram/mini-app/appointments",
-            json={
-                "initData": _signed_mini_app_init_data(chat_id),
-                "patientId": test_patient.id,
-                "doctorId": test_doctor.id,
-                "appointmentDate": appointment_date.isoformat(),
-                "appointmentTime": "09:30",
-            },
+            json={"appointmentDate": "2099-01-01", "patientId": 1},
         )
 
-        assert response.status_code == 409
-        assert response.json()["detail"] == {"reason": "appointment_time_slot_occupied"}
+        assert response.status_code == 410, response.json()
+        assert response.json()["detail"]["reason"] == "registrar_review_required"
         assert db_session.query(Appointment).count() == initial_appointments
 
     def test_send_message_requires_admin_auth(self, client):
@@ -1125,16 +1055,12 @@ class TestTelegramWebhookSecurity:
         assert response.status_code in {401, 403}
 
 
-class TestMiniAppBookingRoutingParity:
-    """Round-11 (PR #3340 parity): the Mini App booking endpoints enforce the
-    SAME canonical doctor-department routing contract the JWT portal got in
-    rounds 9-10 — the persisted routing department is the doctor's CANONICAL
-    department, contradictions are controlled 400s BEFORE any mutation, and
-    preview/create always agree on the routing context."""
+class TestMiniAppBookingPreviewReadOnly:
+    """Preview remains non-mutating; patient booking requests use the Registrar flow."""
 
     future_date = str(date.today() + timedelta(days=3))
 
-    def test_doctor_only_booking_persists_canonical_department(
+    def test_preview_resolves_canonical_department_without_creating_appointment(
         self, client, db_session, test_patient, test_doctor
     ):
         _add_mini_app_telegram_config(db_session)
@@ -1142,6 +1068,7 @@ class TestMiniAppBookingRoutingParity:
         _link_patient_to_chat(db_session, chat_id=chat_id, patient_id=test_patient.id)
         cardio = _seed_department(db_session)
         _bind_doctor_department(db_session, test_doctor, cardio)
+        initial_appointments = db_session.query(Appointment).count()
 
         preview = client.post(
             "/api/v1/telegram/mini-app/appointments/preview",
@@ -1152,25 +1079,12 @@ class TestMiniAppBookingRoutingParity:
                 "appointmentDate": self.future_date,
             },
         )
+
         assert preview.status_code == 200, preview.json()
         assert preview.json()["appointment"]["department_id"] == cardio.id
+        assert db_session.query(Appointment).count() == initial_appointments
 
-        created = client.post(
-            "/api/v1/telegram/mini-app/appointments",
-            json={
-                "initData": _signed_mini_app_init_data(chat_id),
-                "patientId": test_patient.id,
-                "doctorId": test_doctor.id,
-                "appointmentDate": self.future_date,
-            },
-        )
-        assert created.status_code == 201, created.json()
-        row = db_session.get(Appointment, created.json()["appointment_id"])
-        assert (
-            row.department_id == cardio.id
-        ), "a doctor-booking never persists a NULL routing context"
-
-    def test_mini_app_create_uses_exact_service_id_for_name_and_duration(
+    def test_preview_uses_only_allowlisted_catalog_service_ids_without_creating(
         self, client, db_session, test_patient, test_doctor
     ):
         from app.models.service import Service
@@ -1198,347 +1112,26 @@ class TestMiniAppBookingRoutingParity:
         _store_booking_service_allowlist(db_session, [service.id])
         db_session.commit()
 
-        body = {
-            "initData": _signed_mini_app_init_data(chat_id),
-            "patientId": test_patient.id,
-            "doctorId": test_doctor.id,
-            "appointmentDate": self.future_date,
-            "department": cardio.key,
-            "services": ["подменённое клиентом название"],
-            "serviceIds": [service.id],
-        }
         preview = client.post(
-            "/api/v1/telegram/mini-app/appointments/preview", json=body
-        )
-        assert preview.status_code == 200, preview.text
-        assert preview.json()["appointment"]["service_ids"] == [service.id]
-
-        created = client.post("/api/v1/telegram/mini-app/appointments", json=body)
-        assert created.status_code == 201, created.text
-        row = db_session.get(Appointment, created.json()["appointment_id"])
-        assert row is not None
-        assert row.services == ["Каталожная услуга Mini App"]
-        assert row.duration_minutes_snapshot == 25
-
-    def _assert_preview_and_create_reject_incompatible_service(
-        self, client, db_session, body, expected_code
-    ):
-        initial_count = db_session.query(Appointment).count()
-        preview = client.post(
-            "/api/v1/telegram/mini-app/appointments/preview", json=body
-        )
-        created = client.post("/api/v1/telegram/mini-app/appointments", json=body)
-
-        assert preview.status_code == created.status_code == 422, (
-            f"preview={preview.status_code} {preview.json()} "
-            f"create={created.status_code} {created.json()}"
-        )
-        assert preview.json() == created.json()
-        assert preview.json()["detail"] == {
-            "code": expected_code,
-            "field": "service_ids",
-        }
-        assert db_session.query(Appointment).count() == initial_count
-
-    def test_preview_and_create_reject_service_pinned_to_another_doctor(
-        self, client, db_session, test_patient, test_doctor, test_doctor_user
-    ):
-        from app.models.clinic import Doctor
-
-        _add_mini_app_telegram_config(db_session)
-        chat_id = 880241
-        _link_patient_to_chat(db_session, chat_id=chat_id, patient_id=test_patient.id)
-        cardio = _seed_department(db_session)
-        _bind_doctor_department(db_session, test_doctor, cardio)
-        other_doctor = Doctor(
-            user_id=test_doctor_user.id,
-            specialty="Кардиология",
-            active=True,
-            show_on_website=True,
-            bio_ru="Синтетическая публичная биография.",
-            bio_uz="Sintetik ommaviy tarjimai hol.",
-            slug="synthetic-pinned-doctor-telegram",
-        )
-        db_session.add(other_doctor)
-        db_session.flush()
-        service = _published_booking_service(
-            db_session,
-            name="Закреплённая услуга Mini App",
-            slug="pinned-mini-app-service",
-        )
-        service.doctor_id = other_doctor.id
-        _store_booking_service_allowlist(db_session, [service.id])
-
-        body = {
-            "initData": _signed_mini_app_init_data(chat_id),
-            "patientId": test_patient.id,
-            "doctorId": test_doctor.id,
-            "appointmentDate": self.future_date,
-            "department": cardio.key,
-            "serviceIds": [service.id],
-        }
-        self._assert_preview_and_create_reject_incompatible_service(
-            client, db_session, body, "service_incompatible_with_doctor"
-        )
-
-    def test_preview_and_create_reject_service_bound_to_another_department(
-        self, client, db_session, test_patient, test_doctor
-    ):
-        from uuid import uuid4
-
-        other_department = Department(
-            key=f"other-mini-app-{uuid4().hex[:8]}",
-            name_ru="Другое отделение",
-        )
-        db_session.add(other_department)
-        db_session.flush()
-        _add_mini_app_telegram_config(db_session)
-        chat_id = 880242
-        _link_patient_to_chat(db_session, chat_id=chat_id, patient_id=test_patient.id)
-        cardio = _seed_department(db_session)
-        _bind_doctor_department(db_session, test_doctor, cardio)
-        service = _published_booking_service(
-            db_session,
-            name="Услуга другого отделения Mini App",
-            slug="other-department-mini-app-service",
-        )
-        service.department_id = other_department.id
-        service.department_key = None
-        _store_booking_service_allowlist(db_session, [service.id])
-
-        body = {
-            "initData": _signed_mini_app_init_data(chat_id),
-            "patientId": test_patient.id,
-            "doctorId": test_doctor.id,
-            "appointmentDate": self.future_date,
-            "department": cardio.key,
-            "serviceIds": [service.id],
-        }
-        self._assert_preview_and_create_reject_incompatible_service(
-            client, db_session, body, "service_incompatible_with_department"
-        )
-
-    def test_booking_service_reference_returns_only_admin_allowlisted_services(
-        self, client, db_session, test_patient
-    ):
-        _add_mini_app_telegram_config(db_session)
-        chat_id = 880239
-        _link_patient_to_chat(db_session, chat_id=chat_id, patient_id=test_patient.id)
-        approved = _published_booking_service(
-            db_session,
-            name="Разрешённая консультация",
-            slug="approved-telegram-service",
-        )
-        unapproved = _published_booking_service(
-            db_session, name="Другая консультация", slug="unapproved-telegram-service"
-        )
-        inactive = _published_booking_service(
-            db_session, name="Снятая услуга", slug="inactive-telegram-service"
-        )
-        inactive.active = False
-        _store_booking_service_allowlist(db_session, [approved.id, inactive.id])
-
-        response = client.post(
-            "/api/v1/telegram/mini-app/booking/services",
-            json={"initData": _signed_mini_app_init_data(chat_id)},
-        )
-
-        assert response.status_code == 200, response.text
-        assert response.json() == {"service_ids": [approved.id]}
-        assert unapproved.id not in response.json()["service_ids"]
-        assert inactive.id not in response.json()["service_ids"]
-
-    def test_booking_service_reference_requires_patient_authentication(self, client):
-        response = client.post(
-            "/api/v1/telegram/mini-app/booking/services",
-            json={},
-        )
-
-        assert response.status_code == 403, response.text
-
-    @pytest.mark.parametrize(
-        ("services", "service_ids", "reason"),
-        [
-            (["Не разрешённая услуга"], [999999], "booking_service_not_approved"),
-            (["Старая заявка только с названием"], [], "booking_service_id_required"),
-            ([" "], [], "booking_service_id_required"),
-        ],
-    )
-    def test_mini_app_booking_rejects_service_selection_without_allowlist_proof(
-        self,
-        client,
-        db_session,
-        test_patient,
-        services,
-        service_ids,
-        reason,
-    ):
-        _add_mini_app_telegram_config(db_session)
-        chat_id = 880240
-        _link_patient_to_chat(db_session, chat_id=chat_id, patient_id=test_patient.id)
-        before = db_session.query(Appointment).count()
-
-        response = client.post(
-            "/api/v1/telegram/mini-app/appointments",
+            "/api/v1/telegram/mini-app/appointments/preview",
             json={
                 "initData": _signed_mini_app_init_data(chat_id),
                 "patientId": test_patient.id,
+                "doctorId": test_doctor.id,
                 "appointmentDate": self.future_date,
-                "services": services,
-                "serviceIds": service_ids,
+                "department": cardio.key,
+                "services": ["подменённое клиентом название"],
+                "serviceIds": [service.id],
             },
         )
 
-        assert response.status_code == 400, response.text
-        assert response.json()["detail"]["reason"] == reason
-        assert db_session.query(Appointment).count() == before
-        from app.models.patient_access_audit import PatientAccessAuditLog
-
-        denial_audit = (
-            db_session.query(PatientAccessAuditLog)
-            .filter_by(
-                subject_patient_id=test_patient.id,
-                resource_type="appointment",
-                action="create",
-                outcome="denied",
-            )
-            .order_by(PatientAccessAuditLog.id.desc())
-            .first()
-        )
-        assert denial_audit is not None
-
-    def test_foreign_submitted_department_rejected_400(
-        self, client, db_session, test_patient, test_doctor
-    ):
-        _add_mini_app_telegram_config(db_session)
-        chat_id = 880222
-        _link_patient_to_chat(db_session, chat_id=chat_id, patient_id=test_patient.id)
-        cardio = _seed_department(db_session)
-        _bind_doctor_department(db_session, test_doctor, cardio)
-        dentistry = _seed_department(db_session, key="dentistry")
-        assert dentistry.id != cardio.id
-
-        body = {
-            "patientId": test_patient.id,
-            "doctorId": test_doctor.id,
-            "appointmentDate": self.future_date,
-            "department": dentistry.key,
-        }
-        preview = client.post(
-            "/api/v1/telegram/mini-app/appointments/preview",
-            json={"initData": _signed_mini_app_init_data(chat_id), **body},
-        )
-        assert preview.status_code == 400, preview.json()
-        assert preview.json()["detail"]["reason"] == "doctor_department_mismatch"
-
-        created = client.post(
-            "/api/v1/telegram/mini-app/appointments",
-            json={"initData": _signed_mini_app_init_data(chat_id), **body},
-        )
-        assert created.status_code == 400, created.json()
-        assert created.json()["detail"]["reason"] == "doctor_department_mismatch"
-        assert (
-            db_session.query(Appointment).count() == 0
-        ), "a routing contradiction never materializes an appointment"
-
-    def test_departmentless_doctor_explicitly_refused(
-        self, client, db_session, test_patient, test_doctor
-    ):
-        # The harness doctor has NO canonical department: an explicit 400,
-        # never a silent NULL routing context (create + preview).
-        _add_mini_app_telegram_config(db_session)
-        chat_id = 880223
-        _link_patient_to_chat(db_session, chat_id=chat_id, patient_id=test_patient.id)
-
-        body = {
-            "patientId": test_patient.id,
-            "doctorId": test_doctor.id,
-            "appointmentDate": self.future_date,
-        }
-        created = client.post(
-            "/api/v1/telegram/mini-app/appointments",
-            json={"initData": _signed_mini_app_init_data(chat_id), **body},
-        )
-        assert created.status_code == 400, created.json()
-        assert created.json()["detail"]["reason"] == "doctor_department_missing"
-
-        preview = client.post(
-            "/api/v1/telegram/mini-app/appointments/preview",
-            json={"initData": _signed_mini_app_init_data(chat_id), **body},
-        )
-        assert preview.status_code == 400, preview.json()
-        assert preview.json()["detail"]["reason"] == "doctor_department_missing"
-        assert db_session.query(Appointment).count() == 0
-
-    def test_unknown_submitted_department_rejected_400(
-        self, client, db_session, test_patient
-    ):
-        _add_mini_app_telegram_config(db_session)
-        chat_id = 880224
-        _link_patient_to_chat(db_session, chat_id=chat_id, patient_id=test_patient.id)
-        # NO department rows exist for this key.
-        body = {
-            "patientId": test_patient.id,
-            "appointmentDate": self.future_date,
-            "department": "nonexistent-department",
-        }
-        preview = client.post(
-            "/api/v1/telegram/mini-app/appointments/preview",
-            json={"initData": _signed_mini_app_init_data(chat_id), **body},
-        )
-        assert preview.status_code == 400, preview.json()
-        assert preview.json()["detail"]["reason"] == "department_unknown"
-
-        created = client.post(
-            "/api/v1/telegram/mini-app/appointments",
-            json={"initData": _signed_mini_app_init_data(chat_id), **body},
-        )
-        assert created.status_code == 400, created.json()
-        assert created.json()["detail"]["reason"] == "department_unknown"
-        assert db_session.query(Appointment).count() == 0
-
-    def test_inactive_canonical_department_refused_400(
-        self, client, db_session, test_patient, test_doctor
-    ):
-        # Round-10 owner P1 parity: an active doctor bound to a DEACTIVATED
-        # department is refused with the SAME `department_inactive` reason
-        # every other department path uses — on BOTH surfaces.
-        _add_mini_app_telegram_config(db_session)
-        chat_id = 880225
-        _link_patient_to_chat(db_session, chat_id=chat_id, patient_id=test_patient.id)
-        stale = _seed_department(db_session, key="stale-dept", active=False)
-        _bind_doctor_department(db_session, test_doctor, stale)
-
-        body = {
-            "patientId": test_patient.id,
-            "doctorId": test_doctor.id,
-            "appointmentDate": self.future_date,
-        }
-        preview = client.post(
-            "/api/v1/telegram/mini-app/appointments/preview",
-            json={"initData": _signed_mini_app_init_data(chat_id), **body},
-        )
-        assert preview.status_code == 400, preview.json()
-        assert preview.json()["detail"]["reason"] == "department_inactive"
-
-        created = client.post(
-            "/api/v1/telegram/mini-app/appointments",
-            json={"initData": _signed_mini_app_init_data(chat_id), **body},
-        )
-        assert created.status_code == 400, created.json()
-        assert created.json()["detail"]["reason"] == "department_inactive"
+        assert preview.status_code == 200, preview.json()
+        assert preview.json()["appointment"]["service_ids"] == [service.id]
         assert db_session.query(Appointment).count() == 0
 
 
 class TestMiniAppBookingRound12:
-    """Round-12 (PR #3386 review): canonical keys END-TO-END and atomic
-    routing. The booking form's department comes from an authenticated
-    reference endpoint (the selector submits the canonical `Department.key`,
-    never a free-text localized label); the create endpoints re-validate the
-    FINAL department row under FOR UPDATE next to the INSERT; the routing
-    resolution follows the established doctor_not_eligible contract."""
-
-    future_date = str(date.today() + timedelta(days=3))
+    """Canonical department references remain available for onboarding."""
 
     def test_departments_endpoint_requires_identity(self, client, db_session):
         _add_mini_app_telegram_config(db_session)
@@ -1559,21 +1152,16 @@ class TestMiniAppBookingRound12:
             "/api/v1/telegram/mini-app/booking/departments",
             json={"initData": _signed_mini_app_init_data(chat_id)},
         )
+
         assert response.status_code == 200, response.json()
         rows = response.json()["departments"]
         by_key = {row["key"]: row["name"] for row in rows}
-        # ACTIVE rows only, canonical key + clinic display name — the exact
-        # value the selector submits back to the booking endpoints.
         assert by_key.get("cardio") == cardio.name_ru
         assert "retired-dept" not in by_key
 
     def test_departments_endpoint_includes_uzbek_names(
         self, client, db_session, test_patient
     ):
-        # Round-15 owner P2: the uz-Latn Mini App renders the whole booking
-        # form in Uzbek, but this payload carried only `name_ru` — the
-        # department list stayed Russian. The clinic's own `name_uz` must
-        # ride along so the selector localizes per display language.
         _add_mini_app_telegram_config(db_session)
         chat_id = 880243
         _link_patient_to_chat(db_session, chat_id=chat_id, patient_id=test_patient.id)
@@ -1583,128 +1171,15 @@ class TestMiniAppBookingRound12:
             "/api/v1/telegram/mini-app/booking/departments",
             json={"initData": _signed_mini_app_init_data(chat_id)},
         )
+
         assert response.status_code == 200, response.json()
         rows = {row["key"]: row for row in response.json()["departments"]}
         assert rows["cardio"]["name"] == cardio.name_ru
         assert rows["cardio"]["name_uz"] == "Kardiologiya"
 
-    def test_create_revalidates_department_under_lock(
-        self, client, db_session, test_patient, test_doctor, monkeypatch
-    ):
-        # P1: an admin deactivation commits AFTER the plain routing read but
-        # BEFORE the INSERT — the FOR UPDATE re-validation refuses with the
-        # SAME department_inactive contract instead of persisting a routing
-        # context that points at a deactivated department.
-        _add_mini_app_telegram_config(db_session)
-        chat_id = 880242
-        _link_patient_to_chat(db_session, chat_id=chat_id, patient_id=test_patient.id)
-        cardio = _seed_department(db_session)
-        _bind_doctor_department(db_session, test_doctor, cardio)
-
-        from app.api.v1.endpoints.telegram_webhook import _routes as mini_app_routes
-
-        real_routing = mini_app_routes.resolve_doctor_routing_department
-
-        def racing_admin_deactivation(doctor_row, submitted_row):
-            resolved = real_routing(doctor_row, submitted_row)
-            cardio.active = False
-            db_session.commit()
-            return resolved
-
-        monkeypatch.setattr(
-            mini_app_routes,
-            "resolve_doctor_routing_department",
-            racing_admin_deactivation,
-        )
-
-        response = client.post(
-            "/api/v1/telegram/mini-app/appointments",
-            json={
-                "initData": _signed_mini_app_init_data(chat_id),
-                "patientId": test_patient.id,
-                "doctorId": test_doctor.id,
-                "appointmentDate": self.future_date,
-            },
-        )
-        assert response.status_code == 400, response.json()
-        assert response.json()["detail"]["reason"] == "department_inactive"
-        assert db_session.query(Appointment).count() == 0, (
-            "a raced deactivation never materializes an appointment with a "
-            "stale routing context"
-        )
-
-    def test_create_locks_canonical_department_before_insert(
-        self, client, db_session, test_patient, test_doctor, monkeypatch
-    ):
-        # Wiring: the doctor-booking create path calls the FOR UPDATE
-        # re-validation with the CANONICAL row right before persisting.
-        _add_mini_app_telegram_config(db_session)
-        chat_id = 880243
-        _link_patient_to_chat(db_session, chat_id=chat_id, patient_id=test_patient.id)
-        cardio = _seed_department(db_session)
-        _bind_doctor_department(db_session, test_doctor, cardio)
-
-        from app.api.v1.endpoints.telegram_webhook import _routes as mini_app_routes
-
-        real_lock = mini_app_routes.lock_department_for_booking
-        locked_ids: list[int] = []
-
-        def spying_lock(db, department_row):
-            if department_row is not None:
-                locked_ids.append(int(department_row.id))
-            return real_lock(db, department_row)
-
-        monkeypatch.setattr(mini_app_routes, "lock_department_for_booking", spying_lock)
-
-        response = client.post(
-            "/api/v1/telegram/mini-app/appointments",
-            json={
-                "initData": _signed_mini_app_init_data(chat_id),
-                "patientId": test_patient.id,
-                "doctorId": test_doctor.id,
-                "appointmentDate": self.future_date,
-            },
-        )
-        assert response.status_code == 201, response.json()
-        row = db_session.get(Appointment, response.json()["appointment_id"])
-        assert locked_ids == [
-            cardio.id
-        ], "the FINAL (canonical) department row is re-validated under lock"
-        assert row.department_id == cardio.id
-
-    def test_routing_follows_doctor_not_eligible(
-        self, client, db_session, test_patient, test_doctor
-    ):
-        # P2 ordering: a request that is both ineligible-doctor AND
-        # bad-department answers the established doctor_not_eligible
-        # contract — the routing 400 never preempts it.
-        _add_mini_app_telegram_config(db_session)
-        chat_id = 880244
-        _link_patient_to_chat(db_session, chat_id=chat_id, patient_id=test_patient.id)
-        test_doctor.active = False
-        db_session.commit()
-
-        response = client.post(
-            "/api/v1/telegram/mini-app/appointments",
-            json={
-                "initData": _signed_mini_app_init_data(chat_id),
-                "patientId": test_patient.id,
-                "doctorId": test_doctor.id,
-                "appointmentDate": self.future_date,
-                "department": "nonexistent-department",
-            },
-        )
-        assert response.status_code == 409, response.json()
-        assert response.json()["detail"]["reason"] == "doctor_not_eligible"
-        assert db_session.query(Appointment).count() == 0
-
 
 class TestMiniAppClinicCalendarDateValidation:
-    """Round-11 (owner P2 parity, PR #3340): the Mini App booking past-day
-    check follows the CLINIC's calendar (`clinic_today`, Asia/Tashkent
-    queue-settings SSOT), not the UTC host's `date.today()` — the portal
-    surface got this in round-9; BOTH Mini App booking endpoints share the
-    helper that now validates against the same clinic-local day."""
+    """Read-only booking preview uses the clinic calendar."""
 
     def _shift_clinic_today(self, monkeypatch):
         from app.api.v1.endpoints.telegram_webhook import _clinic_bot
@@ -1715,39 +1190,29 @@ class TestMiniAppClinicCalendarDateValidation:
             lambda db: date.today() + timedelta(days=1),
         )
 
-    def test_previous_clinic_day_refused_on_both_surfaces(
+    def test_previous_clinic_day_is_refused_without_mutation(
         self, client, db_session, test_patient, monkeypatch
     ):
         _add_mini_app_telegram_config(db_session)
         chat_id = 880231
         _link_patient_to_chat(db_session, chat_id=chat_id, patient_id=test_patient.id)
         self._shift_clinic_today(monkeypatch)
-        # host-today is already YESTERDAY for the clinic (the UTC-host
-        # window the finding describes).
-        body = {
-            "patientId": test_patient.id,
-            "appointmentDate": str(date.today()),
-        }
-
-        created = client.post(
-            "/api/v1/telegram/mini-app/appointments",
-            json={"initData": _signed_mini_app_init_data(chat_id), **body},
-        )
-        assert created.status_code == 400, created.json()
-        assert created.json()["detail"]["reason"] == "appointment_date_in_past"
+        initial_appointments = db_session.query(Appointment).count()
 
         preview = client.post(
             "/api/v1/telegram/mini-app/appointments/preview",
-            json={"initData": _signed_mini_app_init_data(chat_id), **body},
+            json={
+                "initData": _signed_mini_app_init_data(chat_id),
+                "patientId": test_patient.id,
+                "appointmentDate": str(date.today()),
+            },
         )
+
         assert preview.status_code == 400, preview.json()
         assert preview.json()["detail"]["reason"] == "appointment_date_in_past"
+        assert db_session.query(Appointment).count() == initial_appointments
 
-        assert (
-            db_session.query(Appointment).count() == 0
-        ), "an already-past (by the clinic calendar) day never books"
-
-    def test_clinic_today_is_still_accepted(
+    def test_clinic_today_can_be_previewed_without_creating_appointment(
         self, client, db_session, test_patient, monkeypatch
     ):
         _add_mini_app_telegram_config(db_session)
@@ -1755,9 +1220,9 @@ class TestMiniAppClinicCalendarDateValidation:
         _link_patient_to_chat(db_session, chat_id=chat_id, patient_id=test_patient.id)
         cardio = _seed_department(db_session)
         self._shift_clinic_today(monkeypatch)
-        # host-tomorrow == clinic-TODAY: valid on the clinic calendar.
-        created = client.post(
-            "/api/v1/telegram/mini-app/appointments",
+
+        preview = client.post(
+            "/api/v1/telegram/mini-app/appointments/preview",
             json={
                 "initData": _signed_mini_app_init_data(chat_id),
                 "patientId": test_patient.id,
@@ -1765,7 +1230,9 @@ class TestMiniAppClinicCalendarDateValidation:
                 "department": cardio.key,
             },
         )
-        assert created.status_code == 201, created.json()
+
+        assert preview.status_code == 200, preview.json()
+        assert db_session.query(Appointment).count() == 0
 
     @pytest.mark.asyncio
     async def test_send_message_response_hides_chat_id(self, monkeypatch):
@@ -1862,12 +1329,11 @@ class TestMiniAppClinicCalendarDateValidation:
             (
                 "ru",
                 [
-                    "📲 Онлайн-сервисы",
-                    "📋 Анкеты пациента",
-                    "🧾 Документы и чеки",
-                    "🧑‍⚕️ Врачи и расписание",
-                    "📲 Кабинет пациента",
-                    "👥 Режим сотрудника",
+                    "🏥 Записаться",
+                    "📲 Мой кабинет",
+                    "📄 Результаты",
+                    "☎️ Клиника",
+                    "⚙️ Настройки",
                 ],
                 [
                     "📋 Анкеты пациента",
@@ -1881,12 +1347,11 @@ class TestMiniAppClinicCalendarDateValidation:
             (
                 "uz-Latn",
                 [
-                    "📲 Onlayn xizmatlar",
-                    "📋 Bemor anketalari",
-                    "🧾 Hujjatlar va cheklar",
-                    "🧑‍⚕️ Shifokorlar jadvali",
-                    "📲 Bemor kabineti",
-                    "👥 Xodim rejimi",
+                    "🏥 Qabulga yozilish",
+                    "📲 Mening kabinetim",
+                    "📄 Natijalar",
+                    "☎️ Klinika",
+                    "⚙️ Sozlamalar",
                 ],
                 [
                     "📋 Bemor anketalari",
@@ -1899,7 +1364,7 @@ class TestMiniAppClinicCalendarDateValidation:
             ),
         ],
     )
-    def test_patient_visible_reply_menus_expose_service_buttons(
+    def test_patient_menus_offer_primary_actions_and_legacy_services(
         self, language_code, main_expected, services_expected
     ):
         main_texts = _reply_keyboard_texts(
@@ -1909,8 +1374,7 @@ class TestMiniAppClinicCalendarDateValidation:
             telegram_webhook._localized_services_menu(language_code)
         )
 
-        for expected in main_expected:
-            assert expected in main_texts
+        assert main_texts == main_expected
         for expected in services_expected:
             assert expected in service_texts
 
@@ -1921,8 +1385,8 @@ class TestMiniAppClinicCalendarDateValidation:
             "update_id": 102,
             "message": {
                 "message_id": 1,
-                "chat": {"id": 7006},
-                "from": {"id": 111, "language_code": "uz"},
+                "chat": {"id": 7006, "type": "private"},
+                "from": {"id": 7006, "language_code": "uz"},
                 "text": "🇺🇿 O'zbekcha",
             },
         }
@@ -1941,9 +1405,7 @@ class TestMiniAppClinicCalendarDateValidation:
         assert telegram_user.lab_notifications is False
         assert "O'zbekchaga" in fake_service._send_message.await_args.args[1]
         reply_markup = fake_service._send_message.await_args.args[2]
-        assert reply_markup["keyboard"][0][0]["text"].startswith("📱")
-        assert reply_markup["keyboard"][1][0]["text"].startswith("🏥")
-        assert reply_markup["keyboard"][2][0]["text"].startswith("🎫")
+        assert reply_markup == _expected_onboarding_menu("uz-Latn")
         log = (
             db_session.query(TelegramMessage)
             .filter(TelegramMessage.chat_id == 7006)
@@ -1963,7 +1425,7 @@ class TestMiniAppClinicCalendarDateValidation:
             "update_id": 119,
             "message": {
                 "message_id": 1,
-                "chat": {"id": 7018},
+                "chat": {"id": 7018, "type": "private"},
                 "from": {"id": 7018, "username": "first_start"},
                 "text": "/start",
             },
@@ -2004,8 +1466,8 @@ class TestMiniAppClinicCalendarDateValidation:
             "update_id": 120,
             "message": {
                 "message_id": 1,
-                "chat": {"id": 7020},
-                "from": {"id": 111, "language_code": "ru"},
+                "chat": {"id": 7020, "type": "private"},
+                "from": {"id": 7020, "language_code": "ru"},
                 "text": "O'zbekcha",
             },
         }
@@ -2027,17 +1489,17 @@ class TestMiniAppClinicCalendarDateValidation:
         assert (
             telegram_webhook._localized_text("share_contact", "uz-Latn") in reply_text
         )
-        assert fake_service._send_message.await_args.args[2] == (
-            telegram_webhook._localized_main_menu("uz-Latn")
-        )
+        assert fake_service._send_message.await_args.args[
+            2
+        ] == _expected_onboarding_menu("uz-Latn")
 
         fake_service._send_message.reset_mock()
         help_update = {
             "update_id": 121,
             "message": {
                 "message_id": 2,
-                "chat": {"id": 7020},
-                "from": {"id": 111, "language_code": "ru"},
+                "chat": {"id": 7020, "type": "private"},
+                "from": {"id": 7020, "language_code": "ru"},
                 "text": "Yordam",
             },
         }
@@ -2050,11 +1512,11 @@ class TestMiniAppClinicCalendarDateValidation:
         fake_service._send_message.assert_awaited_once_with(
             7020,
             telegram_webhook._localized_text("help", "uz-Latn"),
-            telegram_webhook._localized_main_menu("uz-Latn"),
+            _expected_onboarding_menu("uz-Latn"),
         )
 
     @pytest.mark.asyncio
-    async def test_menu_command_refreshes_patient_main_menu_without_staff_intercept(
+    async def test_menu_command_refreshes_unlinked_patient_menu_without_staff_intercept(
         self, db_session
     ):
         telegram_user = TelegramUser(
@@ -2075,8 +1537,8 @@ class TestMiniAppClinicCalendarDateValidation:
             "update_id": 126,
             "message": {
                 "message_id": 1,
-                "chat": {"id": 7026},
-                "from": {"id": 111, "language_code": "uz"},
+                "chat": {"id": 7026, "type": "private"},
+                "from": {"id": 7026, "language_code": "uz"},
                 "text": "/menu",
             },
         }
@@ -2089,7 +1551,7 @@ class TestMiniAppClinicCalendarDateValidation:
         fake_service._send_message.assert_awaited_once_with(
             7026,
             telegram_webhook._localized_text("main_menu_refreshed", "uz-Latn"),
-            telegram_webhook._localized_main_menu("uz-Latn"),
+            _expected_onboarding_menu("uz-Latn"),
         )
         latest_log = (
             db_session.query(TelegramMessage)
@@ -2131,8 +1593,8 @@ class TestMiniAppClinicCalendarDateValidation:
             "update_id": 122,
             "message": {
                 "message_id": 3,
-                "chat": {"id": 7021},
-                "from": {"id": 111, "language_code": "ru"},
+                "chat": {"id": 7021, "type": "private"},
+                "from": {"id": 7021, "language_code": "ru"},
                 "text": "O'zbekcha",
             },
         }
@@ -2151,7 +1613,9 @@ class TestMiniAppClinicCalendarDateValidation:
         )
         assert "Joriy til: O'zbekcha" in reply_text
         assert fake_service._send_message.await_args.args[2] == (
-            telegram_webhook._localized_settings_menu("uz-Latn")
+            telegram_webhook._localized_settings_menu(
+                "uz-Latn", navigation_menu=_expected_onboarding_menu("uz-Latn")
+            )
         )
         latest_log = (
             db_session.query(TelegramMessage)
@@ -2183,8 +1647,8 @@ class TestMiniAppClinicCalendarDateValidation:
             "update_id": 109,
             "message": {
                 "message_id": 1,
-                "chat": {"id": 7015},
-                "from": {"id": 111, "language_code": "uz"},
+                "chat": {"id": 7015, "type": "private"},
+                "from": {"id": 7015, "language_code": "uz"},
                 "text": "🇷🇺 Русский",
             },
         }
@@ -2223,8 +1687,8 @@ class TestMiniAppClinicCalendarDateValidation:
             "update_id": 103,
             "message": {
                 "message_id": 1,
-                "chat": {"id": 7007},
-                "from": {"id": 111},
+                "chat": {"id": 7007, "type": "private"},
+                "from": {"id": 7007},
                 "text": "🔔 Xabarnomalarga roziman",
             },
         }
@@ -2262,8 +1726,8 @@ class TestMiniAppClinicCalendarDateValidation:
             "update_id": 104,
             "message": {
                 "message_id": 1,
-                "chat": {"id": 7008},
-                "from": {"id": 111},
+                "chat": {"id": 7008, "type": "private"},
+                "from": {"id": 7008},
                 "text": "Без уведомлений",
             },
         }
@@ -2310,8 +1774,8 @@ class TestMiniAppClinicCalendarDateValidation:
             "update_id": 123,
             "message": {
                 "message_id": 4,
-                "chat": {"id": 7022},
-                "from": {"id": 111},
+                "chat": {"id": 7022, "type": "private"},
+                "from": {"id": 7022},
                 "text": "Без уведомлений",
             },
         }
@@ -2334,7 +1798,9 @@ class TestMiniAppClinicCalendarDateValidation:
             telegram_webhook._telegram_settings_message(db_session, 7022) in reply_text
         )
         assert fake_service._send_message.await_args.args[2] == (
-            telegram_webhook._localized_settings_menu("ru")
+            telegram_webhook._localized_settings_menu(
+                "ru", navigation_menu=_expected_onboarding_menu("ru")
+            )
         )
         latest_log = (
             db_session.query(TelegramMessage)
@@ -2367,8 +1833,8 @@ class TestMiniAppClinicCalendarDateValidation:
             "update_id": 105,
             "message": {
                 "message_id": 1,
-                "chat": {"id": 7009},
-                "from": {"id": 111},
+                "chat": {"id": 7009, "type": "private"},
+                "from": {"id": 7009},
                 "text": "/settings",
             },
         }
@@ -2381,7 +1847,9 @@ class TestMiniAppClinicCalendarDateValidation:
         fake_service._send_message.assert_awaited_once_with(
             7009,
             telegram_webhook._telegram_settings_message(db_session, 7009),
-            telegram_webhook._localized_settings_menu("uz-Latn"),
+            telegram_webhook._localized_settings_menu(
+                "uz-Latn", navigation_menu=_expected_onboarding_menu("uz-Latn")
+            ),
         )
         settings_message = fake_service._send_message.await_args.args[1]
         assert "Joriy til: O'zbekcha" in settings_message
@@ -2409,8 +1877,8 @@ class TestMiniAppClinicCalendarDateValidation:
             "update_id": 125,
             "message": {
                 "message_id": 1,
-                "chat": {"id": 7019},
-                "from": {"id": 111},
+                "chat": {"id": 7019, "type": "private"},
+                "from": {"id": 7019},
                 "text": "/support",
             },
         }
@@ -2420,11 +1888,14 @@ class TestMiniAppClinicCalendarDateValidation:
         )
 
         assert handled is True
-        fake_service._send_message.assert_awaited_once_with(
-            7019,
-            telegram_webhook._localized_text("support", "uz-Latn"),
-            telegram_webhook._localized_main_menu("uz-Latn"),
+        fake_service._send_message.assert_awaited_once()
+        chat_id, message, reply_markup = fake_service._send_message.await_args.args
+        assert chat_id == 7019
+        assert message.startswith(
+            telegram_webhook._localized_text("clinic_title", "uz-Latn")
         )
+        assert _reply_keyboard_texts(reply_markup) == ["⬅️ Asosiy menyu"]
+        assert "inline_keyboard" not in reply_markup
         log = (
             db_session.query(TelegramMessage)
             .filter(TelegramMessage.chat_id == 7019)
@@ -2453,8 +1924,8 @@ class TestMiniAppClinicCalendarDateValidation:
             "update_id": 126,
             "message": {
                 "message_id": 1,
-                "chat": {"id": 7022},
-                "from": {"id": 111},
+                "chat": {"id": 7022, "type": "private"},
+                "from": {"id": 7022},
                 "text": "/book",
             },
         }
@@ -2467,7 +1938,9 @@ class TestMiniAppClinicCalendarDateValidation:
         fake_service._send_message.assert_awaited_once()
         chat_id, message, reply_markup = fake_service._send_message.await_args.args
         assert chat_id == 7022
-        assert message == telegram_webhook._localized_text("book", "uz-Latn")
+        assert message == telegram_webhook._localized_text(
+            "patient_open_booking", "uz-Latn"
+        )
         assert reply_markup == {
             "inline_keyboard": [
                 [
@@ -2498,34 +1971,34 @@ class TestMiniAppClinicCalendarDateValidation:
                 "/forms",
                 "patient_forms",
                 "patient_forms_entry_button",
-                "telegram_patient_forms_placeholder",
+                "telegram_patient_forms",
                 "forms",
                 7050,
                 1270,
             ),
             (
                 "/documents",
-                "patient_documents",
-                "patient_documents_entry_button",
-                "telegram_patient_documents_placeholder",
-                "documents",
+                "patient_open_results",
+                "results_entry_button",
+                "telegram_patient_results",
+                "results",
                 7051,
                 1271,
             ),
             (
                 "/doctors",
-                "doctor_schedule",
-                "patient_doctors_entry_button",
-                "telegram_patient_doctor_schedule_placeholder",
-                "doctors",
+                "patient_open_booking",
+                "booking_entry_button",
+                "telegram_patient_book",
+                "appointments",
                 7052,
                 1272,
             ),
             (
                 "/cabinet",
-                "patient_cabinet",
+                "patient_open_cabinet",
                 "patient_cabinet_entry_button",
-                "telegram_patient_cabinet_placeholder",
+                "telegram_patient_cabinet",
                 "cabinet",
                 7053,
                 1273,
@@ -2563,8 +2036,8 @@ class TestMiniAppClinicCalendarDateValidation:
             "update_id": update_id,
             "message": {
                 "message_id": 1,
-                "chat": {"id": chat_id},
-                "from": {"id": 111},
+                "chat": {"id": chat_id, "type": "private"},
+                "from": {"id": chat_id},
                 "text": command,
             },
         }
@@ -2604,46 +2077,21 @@ class TestMiniAppClinicCalendarDateValidation:
         assert log.template_key == template_key
 
     @pytest.mark.parametrize(
-        "command,text_key,template_key,chat_id,update_id",
+        "command,template_key,chat_id,update_id",
         [
-            (
-                "/forms",
-                "patient_forms",
-                "telegram_patient_forms_placeholder",
-                7054,
-                1274,
-            ),
-            (
-                "/documents",
-                "patient_documents",
-                "telegram_patient_documents_placeholder",
-                7055,
-                1275,
-            ),
-            (
-                "/doctors",
-                "doctor_schedule",
-                "telegram_patient_doctor_schedule_placeholder",
-                7056,
-                1276,
-            ),
-            (
-                "/cabinet",
-                "patient_cabinet",
-                "telegram_patient_cabinet_placeholder",
-                7057,
-                1277,
-            ),
+            ("/forms", "telegram_patient_forms", 7054, 1274),
+            ("/documents", "telegram_patient_results", 7055, 1275),
+            ("/doctors", "telegram_patient_book", 7056, 1276),
+            ("/cabinet", "telegram_patient_cabinet", 7057, 1277),
         ],
     )
     @pytest.mark.asyncio
-    async def test_patient_service_commands_without_frontend_falls_back_to_services_menu(
+    async def test_patient_service_commands_without_frontend_return_to_linked_menu(
         self,
         db_session,
         test_patient,
         monkeypatch,
         command,
-        text_key,
         template_key,
         chat_id,
         update_id,
@@ -2665,8 +2113,8 @@ class TestMiniAppClinicCalendarDateValidation:
             "update_id": update_id,
             "message": {
                 "message_id": 1,
-                "chat": {"id": chat_id},
-                "from": {"id": 111},
+                "chat": {"id": chat_id, "type": "private"},
+                "from": {"id": chat_id},
                 "text": command,
             },
         }
@@ -2678,8 +2126,8 @@ class TestMiniAppClinicCalendarDateValidation:
         assert handled is True
         fake_service._send_message.assert_awaited_once_with(
             chat_id,
-            telegram_webhook._localized_text(text_key, "uz-Latn"),
-            telegram_webhook._localized_services_menu("uz-Latn"),
+            telegram_webhook._localized_text("patient_app_unavailable", "uz-Latn"),
+            telegram_webhook._localized_main_menu("uz-Latn"),
         )
         log = (
             db_session.query(TelegramMessage)
@@ -2690,8 +2138,12 @@ class TestMiniAppClinicCalendarDateValidation:
 
     @pytest.mark.asyncio
     async def test_book_command_without_link_uses_request_review_onboarding_cta(
-        self, db_session
+        self, db_session, monkeypatch
     ):
+        monkeypatch.setattr(telegram_webhook.settings, "ENV", "dev")
+        monkeypatch.setattr(
+            telegram_webhook.settings, "FRONTEND_URL", "http://127.0.0.1:5173"
+        )
         telegram_user = TelegramUser(
             chat_id=7030,
             username="unlinked_patient",
@@ -2710,8 +2162,8 @@ class TestMiniAppClinicCalendarDateValidation:
             "update_id": 127,
             "message": {
                 "message_id": 1,
-                "chat": {"id": 7030},
-                "from": {"id": 111},
+                "chat": {"id": 7030, "type": "private"},
+                "from": {"id": 7030},
                 "text": "/book",
             },
         }
@@ -2724,14 +2176,19 @@ class TestMiniAppClinicCalendarDateValidation:
         fake_service._send_message.assert_awaited_once()
         chat_id, message, reply_markup = fake_service._send_message.await_args.args
         assert chat_id == 7030
-        assert message == telegram_webhook._localized_text("book", "uz-Latn")
+        assert message == telegram_webhook._localized_text(
+            "patient_open_onboarding", "uz-Latn"
+        )
         button = reply_markup["inline_keyboard"][0][0]
         assert button["text"] == telegram_webhook._localized_text(
             "onboarding_entry_button",
             "uz-Latn",
         )
-        entry_url = button.get("url") or button.get("web_app", {}).get("url")
-        assert entry_url
+        entry_url = button["url"]
+        assert entry_url.startswith(
+            "http://127.0.0.1:5173" + admin_telegram.PATIENT_BOOKING_ENTRY_ROUTE
+        )
+        assert "web_app" not in button
         assert "entryToken=pmo_" in entry_url
         assert "pma_" not in entry_url
         entry_token = parse_qs(urlsplit(entry_url).query)["entryToken"][0]
@@ -2740,6 +2197,13 @@ class TestMiniAppClinicCalendarDateValidation:
             expected_section="appointments",
         )
         assert parsed_onboarding["chat_id"] == 7030
+        assert (
+            telegram_webhook._parse_patient_onboarding_entry_token(
+                entry_token,
+                expected_section="results",
+            )
+            is None
+        )
         assert (
             telegram_webhook._parse_patient_mini_app_entry_token(
                 entry_token,
@@ -2761,12 +2225,7 @@ class TestMiniAppClinicCalendarDateValidation:
         [
             ("/queue", "telegram_patient_queue", 7031, 1281),
             ("/payments", "telegram_patient_payments", 7032, 1282),
-            (
-                "/documents",
-                "telegram_patient_documents_placeholder",
-                7033,
-                1283,
-            ),
+            ("/documents", "telegram_patient_results", 7033, 1283),
         ],
     )
     @pytest.mark.asyncio
@@ -2792,6 +2251,7 @@ class TestMiniAppClinicCalendarDateValidation:
         )
         db_session.add(telegram_user)
         db_session.commit()
+        monkeypatch.setattr(telegram_webhook.settings, "ENV", "dev")
         monkeypatch.setattr(
             telegram_webhook.settings,
             "FRONTEND_URL",
@@ -2803,8 +2263,8 @@ class TestMiniAppClinicCalendarDateValidation:
             "update_id": update_id,
             "message": {
                 "message_id": 1,
-                "chat": {"id": chat_id},
-                "from": {"id": 111},
+                "chat": {"id": chat_id, "type": "private"},
+                "from": {"id": chat_id},
                 "text": command,
             },
         }
@@ -2820,7 +2280,7 @@ class TestMiniAppClinicCalendarDateValidation:
         )
         assert reply_chat_id == chat_id
         assert message == telegram_webhook._localized_text(
-            "unlinked_protected_action",
+            "patient_link_prompt",
             "uz-Latn",
         )
         assert "payment_id" not in message
@@ -2832,8 +2292,11 @@ class TestMiniAppClinicCalendarDateValidation:
             "onboarding_entry_button",
             "uz-Latn",
         )
-        entry_url = button.get("url") or button.get("web_app", {}).get("url")
-        assert entry_url
+        entry_url = button["url"]
+        assert entry_url.startswith(
+            "http://localhost:5173" + admin_telegram.PATIENT_BOOKING_ENTRY_ROUTE
+        )
+        assert "web_app" not in button
         assert "entryToken=pmo_" in entry_url
         assert "pma_" not in entry_url
         entry_token = parse_qs(urlsplit(entry_url).query)["entryToken"][0]
@@ -2866,7 +2329,7 @@ class TestMiniAppClinicCalendarDateValidation:
             db_session,
             user_id=admin_user.id,
             chat_id=7010,
-            expires_at=datetime.now(timezone.utc) + timedelta(minutes=10),
+            expires_at=datetime.now(UTC) + timedelta(minutes=10),
             issued_by_user_id=admin_user.id,
             request_id="staff-link-webhook-test",
             nonce="staffwebhook",
@@ -2876,7 +2339,7 @@ class TestMiniAppClinicCalendarDateValidation:
             "update_id": 106,
             "message": {
                 "message_id": 1,
-                "chat": {"id": 7010},
+                "chat": {"id": 7010, "type": "private"},
                 "from": {
                     "id": 7010,
                     "username": "staff_chat",
@@ -2942,7 +2405,7 @@ class TestMiniAppClinicCalendarDateValidation:
             db_session,
             user_id=admin_user.id,
             chat_id=7011,
-            expires_at=datetime.now(timezone.utc) + timedelta(minutes=10),
+            expires_at=datetime.now(UTC) + timedelta(minutes=10),
             issued_by_user_id=admin_user.id,
             nonce="staffreplay",
         )
@@ -2950,7 +2413,7 @@ class TestMiniAppClinicCalendarDateValidation:
             "update_id": 107,
             "message": {
                 "message_id": 1,
-                "chat": {"id": 7011},
+                "chat": {"id": 7011, "type": "private"},
                 "from": {"id": 7011, "first_name": "Staff"},
                 "text": f"/start {token}",
             },
@@ -2994,7 +2457,7 @@ class TestMiniAppClinicCalendarDateValidation:
             "update_id": 109,
             "message": {
                 "message_id": 1,
-                "chat": {"id": 7013},
+                "chat": {"id": 7013, "type": "private"},
                 "from": {"id": 7013, "first_name": "Staff"},
                 "text": "/start stl_invalid",
             },
@@ -3034,7 +2497,7 @@ class TestMiniAppClinicCalendarDateValidation:
             "update_id": 110,
             "message": {
                 "message_id": 1,
-                "chat": {"id": 7012},
+                "chat": {"id": 7012, "type": "private"},
                 "from": {"id": 7012},
                 "text": "/start stl_test",
             },
@@ -3319,7 +2782,7 @@ class TestMiniAppClinicCalendarDateValidation:
             "update_id": 129,
             "message": {
                 "message_id": 1,
-                "chat": {"id": chat_id},
+                "chat": {"id": chat_id, "type": "private"},
                 "from": {"id": chat_id, "language_code": "ru"},
                 "text": "/start",
             },
@@ -3341,7 +2804,7 @@ class TestMiniAppClinicCalendarDateValidation:
             "update_id": 130,
             "message": {
                 "message_id": 2,
-                "chat": {"id": chat_id},
+                "chat": {"id": chat_id, "type": "private"},
                 "from": {"id": chat_id, "language_code": "ru"},
                 "text": "O'zbekcha",
             },
@@ -3364,7 +2827,7 @@ class TestMiniAppClinicCalendarDateValidation:
             telegram_webhook._localized_text("language_selected", "uz-Latn") in text_arg
         )
         assert telegram_webhook._localized_text("share_contact", "uz-Latn") in text_arg
-        assert reply_markup == telegram_webhook._localized_main_menu("uz-Latn")
+        assert reply_markup == _expected_onboarding_menu("uz-Latn")
         fake_service._send_message.reset_mock()
 
         contact_update = {
@@ -3432,7 +2895,7 @@ class TestMiniAppClinicCalendarDateValidation:
             "update_id": 133,
             "message": {
                 "message_id": 5,
-                "chat": {"id": chat_id},
+                "chat": {"id": chat_id, "type": "private"},
                 "from": {"id": chat_id, "language_code": "uz"},
                 "text": "Xabarnomalarga roziman",
             },
@@ -3579,9 +3042,12 @@ class TestMiniAppClinicCalendarDateValidation:
             assert test_patient.phone not in message
 
     @pytest.mark.asyncio
-    async def test_profile_command_returns_linked_patient_status_without_medical_details(
-        self, db_session, test_patient, test_visit
+    async def test_profile_command_opens_cabinet_without_patient_data(
+        self, db_session, test_patient, test_visit, monkeypatch
     ):
+        monkeypatch.setattr(
+            telegram_webhook.settings, "FRONTEND_URL", "https://clinic.example"
+        )
         _link_patient_to_chat(db_session, chat_id=7022, patient_id=test_patient.id)
         test_visit.status = "open"
         test_visit.notes = "diagnosis: private clinical note"
@@ -3591,8 +3057,8 @@ class TestMiniAppClinicCalendarDateValidation:
             "update_id": 122,
             "message": {
                 "message_id": 1,
-                "chat": {"id": 7022},
-                "from": {"id": 111},
+                "chat": {"id": 7022, "type": "private"},
+                "from": {"id": 7022},
                 "text": "/profile",
             },
         }
@@ -3605,10 +3071,26 @@ class TestMiniAppClinicCalendarDateValidation:
         fake_service._send_message.assert_awaited_once()
         chat_id, message, reply_markup = fake_service._send_message.await_args.args
         assert chat_id == 7022
-        assert test_patient.first_name in message
-        assert f"#{test_visit.id}" in message
-        assert "open" in message
-        assert reply_markup == telegram_webhook._localized_main_menu("ru")
+        assert message == telegram_webhook._localized_text("patient_open_cabinet", "ru")
+        assert reply_markup == {
+            "inline_keyboard": [
+                [
+                    {
+                        "text": telegram_webhook._localized_text(
+                            "patient_cabinet_entry_button", "ru"
+                        ),
+                        "web_app": {
+                            "url": "https://clinic.example"
+                            + admin_telegram.PATIENT_MINI_APP_ENTRY_ROUTE
+                            + "?section=cabinet"
+                        },
+                    }
+                ]
+            ]
+        }
+        assert test_patient.first_name not in message
+        assert f"#{test_visit.id}" not in message
+        assert "open" not in message
         assert "diagnosis" not in message
         assert "private clinical note" not in message
         if test_patient.phone:
@@ -3702,8 +3184,8 @@ class TestMiniAppClinicCalendarDateValidation:
             "update_id": 124,
             "message": {
                 "message_id": 1,
-                "chat": {"id": 7024},
-                "from": {"id": 111},
+                "chat": {"id": 7024, "type": "private"},
+                "from": {"id": 7024},
                 "text": "/payments",
             },
         }
@@ -3714,8 +3196,13 @@ class TestMiniAppClinicCalendarDateValidation:
 
         assert handled is True
         fake_service._send_message.assert_awaited_once()
-        chat_id, _message, reply_markup = fake_service._send_message.await_args.args
+        chat_id, message, reply_markup = fake_service._send_message.await_args.args
         assert chat_id == 7024
+        assert message == telegram_webhook._localized_text(
+            "patient_open_payments", "ru"
+        )
+        assert "120 000" not in message
+        assert "10 000" not in message
         assert reply_markup == {
             "inline_keyboard": [
                 [
@@ -3734,7 +3221,7 @@ class TestMiniAppClinicCalendarDateValidation:
         assert str(test_patient.id) not in str(reply_markup)
         assert str(test_visit.id) not in str(reply_markup)
         assert str(payment.id) not in str(reply_markup)
-        telegram_payload = f"{_message} {reply_markup}"
+        telegram_payload = f"{message} {reply_markup}"
         assert f"#{test_visit.id}" not in telegram_payload
         assert "patient_id" not in telegram_payload
         assert "visit_id" not in telegram_payload
@@ -3812,9 +3299,12 @@ class TestMiniAppClinicCalendarDateValidation:
         ]
 
     @pytest.mark.asyncio
-    async def test_lab_results_flow_sends_pdf_through_bot_service(
+    async def test_lab_results_flow_opens_protected_section_without_sending_pdf(
         self, db_session, test_patient, monkeypatch
     ):
+        monkeypatch.setattr(
+            telegram_webhook.settings, "FRONTEND_URL", "https://clinic.example"
+        )
         _link_patient_to_chat(db_session, chat_id=7004, patient_id=test_patient.id)
         fake_service = FakeTelegramBotService(active=True)
         fake_instance = SimpleNamespace(id=456)
@@ -3833,23 +3323,50 @@ class TestMiniAppClinicCalendarDateValidation:
             ),
         )
 
-        await telegram_webhook._send_clinic_lab_results(db_session, fake_service, 7004)
-
-        fake_service._send_document.assert_awaited_once_with(
-            7004,
-            "result.pdf",
-            b"%PDF-1.4",
-            "Ready result",
+        assert await telegram_webhook._handle_clinic_bot_update(
+            {
+                "message": {
+                    "chat": {"id": 7004, "type": "private"},
+                    "from": {"id": 7004},
+                    "text": "/results",
+                },
+            },
+            db_session,
+            fake_service,
         )
+        fake_service._send_document.assert_not_awaited()
+        fake_service._send_message.assert_awaited_once()
+        chat_id, message, reply_markup = fake_service._send_message.await_args.args
+        assert chat_id == 7004
+        assert message == telegram_webhook._localized_text("patient_open_results", "ru")
+        assert "Ready result" not in message
+        assert reply_markup == {
+            "inline_keyboard": [
+                [
+                    {
+                        "text": telegram_webhook._localized_text(
+                            "results_entry_button", "ru"
+                        ),
+                        "web_app": {
+                            "url": "https://clinic.example"
+                            + admin_telegram.PATIENT_MINI_APP_ENTRY_ROUTE
+                            + "?section=results"
+                        },
+                    }
+                ]
+            ]
+        }
         log = (
             db_session.query(TelegramMessage)
-            .filter(TelegramMessage.related_entity_id == 456)
+            .filter(TelegramMessage.chat_id == 7004)
             .one()
         )
-        assert log.message_type == "lab_result_pdf"
-        assert log.related_entity_type == "lab_report_instance"
+        assert log.related_entity_id is None
+        assert log.related_entity_type is None
+        assert log.message_type == "patient_bot_reply"
+        assert log.template_key == "telegram_patient_results"
         assert log.status == "sent"
-        assert log.message_id == 77
+        assert log.message_id is None
 
     @pytest.mark.asyncio
     async def test_telegram_bot_service_send_document_posts_pdf_bytes(

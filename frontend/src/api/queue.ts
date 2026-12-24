@@ -1,4 +1,5 @@
 import { api } from './client';
+import type { components } from '../types/api';
 import type {
   QueueSpecialist,
   QueueData,
@@ -35,13 +36,29 @@ export async function fetchPublicQueueProfiles(): Promise<QueueProfilesResponse>
   return (response.data as QueueProfilesResponse) ?? { profiles: [] };
 }
 
+export type MorningPoster = components['schemas']['MorningPosterResponse'];
+
+export async function createMorningPoster(
+  request: components['schemas']['MorningPosterRequest']
+): Promise<MorningPoster> {
+  const { data } = await api.post<MorningPoster>('/queue/admin/morning-qr', request);
+  if (data.target_date !== request.target_date || data.scope !== request.scope ||
+      (data.specialist_id ?? null) !== (request.specialist_id ?? null) ||
+      !data.qr_code_base64?.startsWith('data:image/png;base64,')) {
+    throw new Error('Invalid poster response');
+  }
+  return data;
+}
+
 export async function fetchQrTokenInfo(token: string): Promise<QrTokenInfo> {
   const response = await api.get(`/queue/qr-tokens/${token}/info`);
   return response.data as QrTokenInfo;
 }
 
 export async function startQueueJoinSession(token: string): Promise<QueueJoinSessionData> {
-  const response = await api.post('/queue/join/start', { token });
+  const response = token.startsWith('morning1.')
+    ? await api.post('/queue/morning-qr/start', { token })
+    : await api.post('/queue/join/start', { token });
   return response.data as QueueJoinSessionData;
 }
 
@@ -82,6 +99,39 @@ export async function fetchQueuesToday(targetDate: string): Promise<QueuePayload
     params: withParams({ target_date: targetDate }),
   });
   return mapQueuePayloadDto(response.data as Record<string, unknown>);
+}
+
+export type QueueTransferTargets = components['schemas']['QueueTransferTargetsResponse'];
+export type QueueTransferReason = components['schemas']['QueueTransferRequest']['reason_code'];
+type QueueTransferResult = components['schemas']['QueueTransferResponse'];
+
+export async function fetchQueueEntryTransferTargets(entryId: number): Promise<QueueTransferTargets> {
+  const { data } = await api.get<QueueTransferTargets>(
+    `/registrar/queue/entries/${entryId}/transfer-targets`
+  );
+  if (data.entry_id !== entryId || !Array.isArray(data.targets)) throw new Error('Invalid transfer targets');
+  return data;
+}
+
+export async function transferQueueEntry(
+  entryId: number, targetQueueId: number, source: QueueTransferTargets, reason: QueueTransferReason,
+): Promise<QueueTransferResult> {
+  if (entryId !== source.entry_id || !source.targets.some(t => t.queue_id === targetQueueId)) {
+    throw new Error('Invalid transfer selection');
+  }
+  const request: components['schemas']['QueueTransferRequest'] = {
+    target_queue_id: targetQueueId, source_queue_id: source.queue_id,
+    source_number: source.number, reason_code: reason,
+  };
+  const { data } = await api.post<QueueTransferResult>(
+    `/registrar/queue/entries/${entryId}/transfer`, request
+  );
+  if (data.entry_id !== entryId || data.source_queue_id !== source.queue_id ||
+      data.source_number !== source.number || data.target_queue_id !== targetQueueId ||
+      !Number.isSafeInteger(data.target_number) || data.target_number <= 0) {
+    throw new Error('Invalid transfer result');
+  }
+  return data;
 }
 
 export async function generateDoctorQrToken({

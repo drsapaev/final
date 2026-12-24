@@ -12,6 +12,9 @@
  */
 import { describe, expect, it } from 'vitest';
 
+import { canAddServiceTodayForRow, getAddServiceTodayPatientId } from '../registrarHelpers';
+import { adaptQueueEntry } from '../registrarQueueAdapter';
+import { getEnhancedAppointmentRowKey } from '../../../components/tables/appointmentsTableContracts';
 import type { Appointment } from '../../../types/domain/clinic';
 import {
   computeDepartmentStats,
@@ -100,16 +103,14 @@ describe('computeDepartmentStats (PR-UI-13-2)', () => {
     expect(stats.cardio.todayCount).toBe(2);
   });
 
-  it('todayCount gates on date === todayStr; hasActiveQueue checks ALL profile entries (not date-gated) for active status + queue_numbers', () => {
-    // hasActiveQueue is intentionally NOT date-gated in the original logic:
-    // it scans every profile appointment (any day) for an active-queue state.
+  it('ignores active tickets from a different day and placeholders without a ticket', () => {
     const stats = computeDepartmentStats(asAppointments([
       appt({ queue_tag: 'lab', date: '2026-08-28', status: 'waiting', queue_numbers: [{ number: 1 }] }), // other day, active
       appt({ queue_tag: 'lab', date: TODAY, status: 'done', queue_numbers: [{ number: 2 }] }), // today, inactive status
-      appt({ queue_tag: 'lab', date: TODAY, status: 'waiting' }), // today, no queue_numbers
+      appt({ queue_tag: 'lab', date: TODAY, status: 'waiting', queue_numbers: [{ number: null }] }),
     ]), TODAY, [{ key: 'lab' }]);
     expect(stats.lab.todayCount).toBe(2);
-    expect(stats.lab.hasActiveQueue).toBe(true); // other-day waiting entry qualifies
+    expect(stats.lab.hasActiveQueue).toBe(false);
   });
 
   it('hasActiveQueue false when no entry has active status with queue_numbers', () => {
@@ -231,6 +232,23 @@ describe('computeRegistrarWorklistRows (PR-UI-13-2)', () => {
       status: 'waiting',
       queue_time: '2026-08-29T08:00:00+05:00',
     }]);
+  });
+
+  it('keeps rows without an issued ticket unnumbered', () => {
+    const rows = computeRegistrarWorklistRows({
+      appointments: asAppointments([
+        appt({ id: 'no-ticket', queue_tag: 'cardiology', queue_time: '2026-08-29T08:00:00+05:00', number: 0, status: 'scheduled' }),
+      ]),
+      activeTab: 'cardio',
+      statusFilter: null,
+      searchQuery: '',
+      queueProfiles: profiles,
+      services: {},
+      fallbackPatientLabel: FALLBACK,
+    });
+
+    expect(rows[0].queue_number).toBeNull();
+    expect(rows[0].queue_numbers).toEqual([expect.objectContaining({ number: null })]);
   });
 
   it('status filter excludes non-matching statuses on the tab path', () => {
@@ -565,5 +583,46 @@ describe('formatRegistrarWorklistCounter (RQ-21.b, D-07)', () => {
     expect(formatRegistrarWorklistCounter(ruT, {
       unit: 'records', count: 3, scopeCount: 9, narrowed: true, loadedPage: true,
     })).toBe('загружено: показано 3 из 9 записей');
+  });
+});
+
+describe('daily QR identity from the actual registrar response', () => {
+  const ticket = (id: number, patient: number | null, visit: number | null = null) => {
+    const entry = {
+      id, record_kind: 'online_queue', canonical_record_id: id, queue_entry_id: id,
+      source_kind: 'online', source: 'online', visit_id: visit, patient_id: patient,
+      patient_fio: 'SYNTHETIC-QR', daily_queue_id: 100, number: id, record_date: TODAY,
+      status: 'waiting', queue_tag: 'cardio', available_actions: ['transfer_queue'],
+    };
+    return adaptQueueEntry({ patient_id: 777, data: entry }, { queue_tag: 'cardio' }, { date: TODAY }, TODAY, FALLBACK)!;
+  };
+  const dailyRows = (entries: Record<string, unknown>[], activeTab: string | null) =>
+    computeRegistrarWorklistRows({
+      appointments: asAppointments(entries), activeTab, statusFilter: null, searchQuery: '',
+      queueProfiles: [], services: {}, fallbackPatientLabel: FALLBACK,
+    });
+
+  it.each([null, 'cardio'])('preserves the card choice for one unlinked QR in scope %s', tab => {
+    const [row] = dailyRows([ticket(3, null)], tab);
+    expect(row.patient_id).toBeNull();
+    expect(canAddServiceTodayForRow(row)).toBe(true);
+    expect(getAddServiceTodayPatientId(row)).toBeNull();
+  });
+
+  it('selects only a verified single card and never picks an implicit ticket for a group', () => {
+    const [one] = dailyRows([ticket(7, 12)], null);
+    expect(getAddServiceTodayPatientId(one)).toBe(12);
+    const [group] = dailyRows([ticket(7, 12), ticket(8, 12)], null);
+    expect(group.grouped_records).toHaveLength(2);
+    expect(group.queue_numbers).toHaveLength(2);
+    expect(canAddServiceTodayForRow(group)).toBe(false);
+  });
+
+  it('keeps 40 tickets on two distinct pages when visit IDs overlap other QR IDs', () => {
+    const rows = dailyRows(Array.from({ length: 40 }, (_, i) => i < 20
+      ? ticket(i + 1, null) : ticket(i + 1, i + 100, i - 19)), null);
+    expect(rows).toHaveLength(40);
+    const keys = rows.map((row, index) => getEnhancedAppointmentRowKey(row as Appointment, index % 20));
+    expect(new Set(keys).size).toBe(40);
   });
 });

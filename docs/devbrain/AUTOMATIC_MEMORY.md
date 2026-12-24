@@ -32,4 +32,24 @@ Claude uses the literal `CLAUDE.md` import; Cursor's always-applied project rule
 
 ## Portable curated knowledge
 
-`docs/devbrain/memory/curated.json` is the reviewed, tracked memory shared by clones through Git. It contains only repo-scoped facts or lessons, relative source anchors, and author-pinned SHA-256 values; it has no worktree paths or task/session metadata. Recall merges it with local records. A dirty curated file or dirty anchor is labeled `worktree_only`; a changed or missing clean anchor suppresses the full claim and marks the record stale. `status` and `export` report malformed curated data as `DEGRADED`. Promoting local knowledge into this file is a normal reviewed repository change, not an automatic helper write.
+[curated.json](memory/curated.json) contains reviewed, repository-scoped facts and lessons. Keep only relative anchors with author-pinned SHA-256 values. Never include user, machine, task or session details. Local capture never writes this file.
+
+### Check freshness
+
+Run `.\scripts\run_devbrain_memory.ps1 -Action Status`. The top-level status reports read or schema errors. `curated_freshness` counts records before local overrides, conflicts and output limits. Each record counts once, using the first applicable state in this table.
+
+| State | Meaning | Action |
+| --- | --- | --- |
+| `source_changed` | A clean source no longer matches its pin | Re-read the source and test, then revise or retire the claim. |
+| `source_missing` | A source cannot be resolved | Verify the owner and any replacement before moving the anchor. |
+| `worktree_only` | The catalog or a source has uncommitted changes | Treat as a local hint. Recheck on a clean commit. |
+| `sources_match` | All source pins match | Confirm relevance and conflicts before use. |
+
+Recall suppresses changed or missing summaries. Export excludes unverified claims. A missing catalog can be valid in a fresh local fixture. The project expects a populated catalog. A malformed catalog yields `DEGRADED`.
+
+### Review a change
+
+1. Read the actual change to each source and its focused tests. Reject unrelated evidence. Never refresh hashes blindly.
+2. For a retained claim, pin the SHA-256 of each reviewed Git blob. A clean Git CRLF checkout of LF text also matches the LF pin. Local captures retain byte-exact hashes. Dirty files remain local.
+3. From a clean checkout of the proposed commit, compare `sources_match` with `curated_count`. Use `-Action Recall -Query "<key>"` and `-Action Export` to check the changed items. Check conflicts and `omitted_count` before interpreting a short response.
+4. For a new anchor, include its path in the [development guidance workflow](../../.github/workflows/development-guidance.yml). Review catalog changes like source changes. No retrieval refresh is required.

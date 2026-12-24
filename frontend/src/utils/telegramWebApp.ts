@@ -3,7 +3,7 @@ const TELEGRAM_WEB_APP_SDK_TIMEOUT_MS = 10_000;
 
 let pendingLoad: Promise<boolean> | null = null;
 
-/** Bootstrap the Mini App SDK. Identity is still verified by the server. */
+/** Bootstrap the SDK only when the Mini App needs it; identity is verified by the server. */
 export function loadTelegramWebApp(): Promise<boolean> {
   if (typeof window === 'undefined' || typeof document === 'undefined') {
     return Promise.resolve(false);
@@ -20,7 +20,7 @@ export function loadTelegramWebApp(): Promise<boolean> {
     script.crossOrigin = 'anonymous';
     script.async = true;
     script.referrerPolicy = 'no-referrer';
-
+    script.dataset.telegramWebAppSdk = 'true';
     let settled = false;
     const finish = (available: boolean) => {
       if (settled) return;
@@ -43,6 +43,7 @@ export function loadTelegramWebApp(): Promise<boolean> {
       finish(false);
     }
   }).then((available) => {
+    // A failed load can be retried by the route's explicit retry action.
     pendingLoad = null;
     return available;
   });

@@ -2,8 +2,10 @@
 
 Split from authentication_service.py.
 """
+
 from __future__ import annotations
 
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import joinedload
 
 from app.core.pii_masker import mask_identifier  # PR-31: mask usernames in logs
@@ -15,6 +17,7 @@ from app.core.user_token_claims import (
     parse_user_auth_epoch,
     user_auth_epoch_matches,
 )
+from app.db.windows_roles import RoleBoundaryError
 from app.models.authentication import TokenBlacklist
 from app.services.auth_svc._base import *  # noqa: F401, F403
 from app.services.auth_svc._base import AuthenticationServiceMixinBase
@@ -77,7 +80,6 @@ class TokensMixin(AuthenticationServiceMixinBase):
             return settings.REFRESH_TOKEN_SECRET or settings.SECRET_KEY
         return settings.SECRET_KEY
 
-
     def create_access_token(
         self, data: dict[str, Any], expires_delta: timedelta | None = None
     ) -> str:
@@ -96,16 +98,31 @@ class TokensMixin(AuthenticationServiceMixinBase):
         )
         return encoded_jwt
 
-
-    def create_refresh_token(self, user_id: int, jti: str, auth_epoch: int = 0) -> str:
+    def create_refresh_token(
+        self,
+        user_id: int,
+        jti: str,
+        auth_epoch: int = 0,
+        two_factor_verified: bool = False,
+    ) -> str:
         """Создает JWT refresh токен"""
         if type(auth_epoch) is not int or not 0 <= auth_epoch <= 2**63 - 1:
             raise ValueError("Invalid authentication epoch")
-        data = {"user_id": user_id, "jti": jti, "type": "refresh", "auth_epoch": auth_epoch}
+        data = {
+            "user_id": user_id,
+            "jti": jti,
+            "type": "refresh",
+            "auth_epoch": auth_epoch,
+            # AUTH-BE-004: the session-level second-factor state is signed into
+            # the refresh token so rotation can carry it into the next pair.
+            "two_factor_verified": bool(two_factor_verified),
+        }
         expire = datetime.now(UTC) + timedelta(days=self.refresh_token_expire_days)
         data.update({"exp": expire})
 
-        encoded_jwt = jwt.encode(data, self._secret_for("refresh"), algorithm=self.algorithm)
+        encoded_jwt = jwt.encode(
+            data, self._secret_for("refresh"), algorithm=self.algorithm
+        )
         return encoded_jwt
 
     @staticmethod
@@ -120,14 +137,20 @@ class TokensMixin(AuthenticationServiceMixinBase):
         )
 
     def _revoke_account_sessions_locked(
-        self, db: Session, user: User, *, exclude_session_id: int | None = None,
+        self,
+        db: Session,
+        user: User,
+        *,
+        exclude_session_id: int | None = None,
         revoke_password_resets: bool = False,
     ) -> None:
         """Revoke the account under its existing User lock without committing."""
         from app.services.token_blacklist_service import revoke_account_sessions_locked
 
         revoke_account_sessions_locked(
-            db, user, exclude_session_id=exclude_session_id,
+            db,
+            user,
+            exclude_session_id=exclude_session_id,
             revoke_password_resets=revoke_password_resets,
         )
 
@@ -143,7 +166,6 @@ class TokensMixin(AuthenticationServiceMixinBase):
             self._revoke_account_sessions_locked(
                 db, user, exclude_session_id=exclude_session_id
             )
-
 
     def verify_token(
         self, token: str, token_type: str = "access"
@@ -171,7 +193,6 @@ class TokensMixin(AuthenticationServiceMixinBase):
             logger.warning("Invalid token")
             return None
 
-
     def verify_token_with_blacklist(
         self, db: Session, token: str, token_type: str = "access"
     ) -> dict[str, Any] | None:
@@ -188,18 +209,37 @@ class TokensMixin(AuthenticationServiceMixinBase):
             return None
 
         try:
-            user_id = payload.get("user_id") if token_type == "refresh" else payload.get("sub")
+            user_id = (
+                payload.get("user_id")
+                if token_type == "refresh"
+                else payload.get("sub")
+            )
             if type(user_id) is int and user_id > 0:
                 query = db.query(User).filter(User.id == user_id)
-            elif isinstance(user_id, str) and user_id.isascii() and user_id.isdigit() and int(user_id) > 0:
+            elif (
+                isinstance(user_id, str)
+                and user_id.isascii()
+                and user_id.isdigit()
+                and int(user_id) > 0
+            ):
                 query = db.query(User).filter(User.id == int(user_id))
             else:
                 return None
             user = query.populate_existing().first()
-            if not user or not user.is_active or is_login_blocked_role(user.role) or not user_auth_epoch_matches(payload, user.auth_epoch):
+            if (
+                not user
+                or not user.is_active
+                or is_login_blocked_role(user.role)
+                or not user_auth_epoch_matches(payload, user.auth_epoch)
+            ):
                 return None
             if token_type == "access" and (
-                not is_user_allowed_for_claims(payload, role=user.role, is_active=user.is_active, is_superuser=user.is_superuser)
+                not is_user_allowed_for_claims(
+                    payload,
+                    role=user.role,
+                    is_active=user.is_active,
+                    is_superuser=user.is_superuser,
+                )
                 or not has_patient_binding(db, payload, user.id)
             ):
                 return None
@@ -207,6 +247,7 @@ class TokensMixin(AuthenticationServiceMixinBase):
             if jti is not None and not isinstance(jti, str):
                 return None
             from app.services.token_blacklist_service import TokenBlacklistService
+
             if TokenBlacklistService.is_token_blacklisted(
                 db, jti or "", user_id=user.id, auth_epoch=user.auth_epoch
             ):
@@ -215,7 +256,6 @@ class TokensMixin(AuthenticationServiceMixinBase):
         except Exception as exc:
             logger.error("Token validation failed: %s", type(exc).__name__)
             return None
-
 
     def authenticate_user(
         self,
@@ -228,7 +268,9 @@ class TokensMixin(AuthenticationServiceMixinBase):
         """Аутентифицирует пользователя"""
         timer = LoginPhaseTimer()
         try:
-            logger.debug("authenticate_user called with username=%s", mask_identifier(username))
+            logger.debug(
+                "authenticate_user called with username=%s", mask_identifier(username)
+            )
 
             # Ищем пользователя по username или email
             # Eager-load two_factor_auth: login_user checks it on every login,
@@ -243,7 +285,9 @@ class TokensMixin(AuthenticationServiceMixinBase):
             timer.mark("user_lookup_done")
 
             if not user:
-                logger.debug("User not found for username=%s", mask_identifier(username))
+                logger.debug(
+                    "User not found for username=%s", mask_identifier(username)
+                )
                 self._log_login_attempt(
                     db, None, username, ip_address, user_agent, False, "user_not_found"
                 )
@@ -339,11 +383,14 @@ class TokensMixin(AuthenticationServiceMixinBase):
             user._password_auth_snapshot = (authenticated_epoch, authenticated_hash)
             return user, "Успешная аутентификация"
 
+        except (SQLAlchemyError, RoleBoundaryError):
+            # No authentication verdict is possible when storage failed.
+            # The HTTP boundary distinguishes outages from internal errors.
+            raise
         except Exception as e:
             timer.report(mask_identifier(username))
             logger.error("Error authenticating user: %s", type(e).__name__)
             return None, "Ошибка аутентификации"
-
 
     def login_user(
         self,
@@ -391,7 +438,12 @@ class TokensMixin(AuthenticationServiceMixinBase):
             or not verify_password(password, user.hashed_password)
         ):
             db.rollback()
-            return {"success": False, "message": "Ошибка аутентификации", "user": None, "tokens": None}
+            return {
+                "success": False,
+                "message": "Ошибка аутентификации",
+                "user": None,
+                "tokens": None,
+            }
         db.expire(user, ["two_factor_auth"])
 
         # ✅ SECURITY: Проверяем, требуется ли 2FA до выдачи токенов
@@ -491,9 +543,13 @@ class TokensMixin(AuthenticationServiceMixinBase):
                 "is_active": user.is_active,
                 "is_superuser": user.is_superuser,
                 "auth_epoch": user.auth_epoch,
+                # AUTH-BE-004: no second factor was presented in this session.
+                "two_factor_verified": False,
             }
         )
-        refresh_token = self.create_refresh_token(user.id, jti, auth_epoch=user.auth_epoch)
+        refresh_token = self.create_refresh_token(
+            user.id, jti, auth_epoch=user.auth_epoch, two_factor_verified=False
+        )
         refresh_token_obj = RefreshToken(
             user_id=user.id,
             token=refresh_token,
@@ -521,9 +577,8 @@ class TokensMixin(AuthenticationServiceMixinBase):
             },
             "requires_2fa": requires_2fa,
             "two_factor_method": two_factor_method,
-            "must_change_password": getattr(user, 'must_change_password', False),
+            "must_change_password": getattr(user, "must_change_password", False),
         }
-
 
     def refresh_access_token(self, db: Session, refresh_token: str) -> dict[str, Any]:
         """Обновляет access токен.
@@ -535,18 +590,35 @@ class TokensMixin(AuthenticationServiceMixinBase):
         try:
             # Verify the signed claims before trusting their owner or JTI.
             payload = self.verify_token(refresh_token, "refresh")
-            if not payload or type(payload.get("user_id")) is not int or payload["user_id"] <= 0 or not isinstance(payload.get("jti"), str) or not payload["jti"] or parse_user_auth_epoch(payload) is None:
+            if (
+                not payload
+                or type(payload.get("user_id")) is not int
+                or payload["user_id"] <= 0
+                or not isinstance(payload.get("jti"), str)
+                or not payload["jti"]
+                or parse_user_auth_epoch(payload) is None
+            ):
                 return {"success": False, "message": "Недействительный refresh токен"}
+
+            # AUTH-BE-004: rotation preserves the session's second-factor state.
+            # Legacy refresh tokens without the claim stay conservatively false.
+            two_factor_verified = payload.get("two_factor_verified") is True
 
             # All account-wide revocation and minting takes this lock first.
             user = self._lock_auth_user(db, payload["user_id"])
-            if not user or not user.is_active or is_login_blocked_role(user.role) or not user_auth_epoch_matches(payload, user.auth_epoch):
+            if (
+                not user
+                or not user.is_active
+                or is_login_blocked_role(user.role)
+                or not user_auth_epoch_matches(payload, user.auth_epoch)
+            ):
                 db.rollback()
                 return {"success": False, "message": "Недействительный refresh токен"}
 
             # This helper returns True on a storage failure; refresh fails
             # closed and checks both the JTI and any applicable legacy marker.
             from app.services.token_blacklist_service import TokenBlacklistService
+
             if TokenBlacklistService.is_token_blacklisted(
                 db, payload["jti"], user_id=user.id, auth_epoch=user.auth_epoch
             ):
@@ -604,7 +676,13 @@ class TokensMixin(AuthenticationServiceMixinBase):
             if expires_at.tzinfo is None:
                 expires_at = expires_at.replace(tzinfo=UTC)
             if now >= expires_at or any(
-                s.revoked or now >= (s.expires_at if s.expires_at.tzinfo else s.expires_at.replace(tzinfo=UTC))
+                s.revoked
+                or now
+                >= (
+                    s.expires_at
+                    if s.expires_at.tzinfo
+                    else s.expires_at.replace(tzinfo=UTC)
+                )
                 for s in linked_sessions
             ):
                 db.rollback()
@@ -623,9 +701,15 @@ class TokensMixin(AuthenticationServiceMixinBase):
                     "is_active": user.is_active,
                     "is_superuser": user.is_superuser,
                     "auth_epoch": user.auth_epoch,
+                    "two_factor_verified": two_factor_verified,
                 }
             )
-            new_refresh_token = self.create_refresh_token(user.id, new_jti, auth_epoch=user.auth_epoch)
+            new_refresh_token = self.create_refresh_token(
+                user.id,
+                new_jti,
+                auth_epoch=user.auth_epoch,
+                two_factor_verified=two_factor_verified,
+            )
 
             # 6) Отзываем старый refresh-токен и записываем новый в БД.
             token_obj.revoked = True
@@ -667,7 +751,6 @@ class TokensMixin(AuthenticationServiceMixinBase):
             db.rollback()
             return {"success": False, "message": "Ошибка обновления токена"}
 
-
     def logout_user(
         self,
         db: Session,
@@ -690,11 +773,17 @@ class TokensMixin(AuthenticationServiceMixinBase):
                 if not user:
                     db.rollback()
                     return {"success": False, "message": "Ошибка выхода"}
-                if access_token is not None and not self._logout_bearer_claims(db, user, access_token):
+                if access_token is not None and not self._logout_bearer_claims(
+                    db, user, access_token
+                ):
                     db.rollback()
                     return {"success": False, "message": "Ошибка выхода"}
-                self._revoke_account_sessions_locked(db, user, revoke_password_resets=True)
-                if access_token is not None and not self.verify_token(access_token, "access"):
+                self._revoke_account_sessions_locked(
+                    db, user, revoke_password_resets=True
+                )
+                if access_token is not None and not self.verify_token(
+                    access_token, "access"
+                ):
                     db.rollback()
                     return {"success": False, "message": "Ошибка выхода"}
                 db.commit()
@@ -702,15 +791,19 @@ class TokensMixin(AuthenticationServiceMixinBase):
                     db, user_id, "logout_all", "Выход со всех устройств"
                 )
 
-            elif refresh_token or (user_id and (access_token_jti or access_token is not None)):
+            elif refresh_token or (
+                user_id and (access_token_jti or access_token is not None)
+            ):
                 # When no user is supplied (legacy internal callers), an
                 # initial lookup only selects the lock owner; the actual row
                 # is re-read under that user's lock before mutation.
                 owner_id = user_id
                 if owner_id is None and refresh_token:
-                    owner_id = db.query(RefreshToken.user_id).filter(
-                        RefreshToken.token == refresh_token
-                    ).scalar()
+                    owner_id = (
+                        db.query(RefreshToken.user_id)
+                        .filter(RefreshToken.token == refresh_token)
+                        .scalar()
+                    )
                 user = self._lock_auth_user(db, owner_id) if owner_id else None
                 if not user:
                     db.rollback()
@@ -728,7 +821,10 @@ class TokensMixin(AuthenticationServiceMixinBase):
                 if refresh_token:
                     linked_sessions = (
                         db.query(UserSession)
-                        .filter(UserSession.user_id == user.id, UserSession.refresh_token == refresh_token)
+                        .filter(
+                            UserSession.user_id == user.id,
+                            UserSession.refresh_token == refresh_token,
+                        )
                         .order_by(UserSession.id)
                         .with_for_update()
                         .populate_existing()
@@ -736,12 +832,17 @@ class TokensMixin(AuthenticationServiceMixinBase):
                     )
                     token_obj = (
                         db.query(RefreshToken)
-                        .filter(RefreshToken.user_id == user.id, RefreshToken.token == refresh_token)
+                        .filter(
+                            RefreshToken.user_id == user.id,
+                            RefreshToken.token == refresh_token,
+                        )
                         .with_for_update()
                         .populate_existing()
                         .first()
                     )
-                if access_token is not None and not self.verify_token(access_token, "access"):
+                if access_token is not None and not self.verify_token(
+                    access_token, "access"
+                ):
                     db.rollback()
                     return {"success": False, "message": "Ошибка выхода"}
                 if token_obj:
@@ -756,14 +857,23 @@ class TokensMixin(AuthenticationServiceMixinBase):
                     expiry = access_token_exp
                     if expiry.tzinfo is None:
                         expiry = expiry.replace(tzinfo=UTC)
-                    if expiry > datetime.now(UTC) and not db.query(TokenBlacklist.id).filter(
-                        TokenBlacklist.jti == access_token_jti
-                    ).first():
-                        db.add(TokenBlacklist(
-                            jti=access_token_jti, user_id=user.id,
-                            expires_at=expiry, reason="logout",
-                        ))
-                if access_token is not None and not self.verify_token(access_token, "access"):
+                    if (
+                        expiry > datetime.now(UTC)
+                        and not db.query(TokenBlacklist.id)
+                        .filter(TokenBlacklist.jti == access_token_jti)
+                        .first()
+                    ):
+                        db.add(
+                            TokenBlacklist(
+                                jti=access_token_jti,
+                                user_id=user.id,
+                                expires_at=expiry,
+                                reason="logout",
+                            )
+                        )
+                if access_token is not None and not self.verify_token(
+                    access_token, "access"
+                ):
                     db.rollback()
                     return {"success": False, "message": "Ошибка выхода"}
                 db.commit()
@@ -779,7 +889,9 @@ class TokensMixin(AuthenticationServiceMixinBase):
             db.rollback()
             return {"success": False, "message": "Ошибка выхода"}
 
-    def _logout_bearer_claims(self, db: Session, user: User, token: str) -> dict[str, Any] | None:
+    def _logout_bearer_claims(
+        self, db: Session, user: User, token: str
+    ) -> dict[str, Any] | None:
         """Revalidate public logout credentials under the account row lock."""
         payload = self.verify_token_with_blacklist(db, token, "access")
         if (
@@ -810,9 +922,11 @@ class TokensMixin(AuthenticationServiceMixinBase):
             if not user:
                 db.rollback()
                 return 0
-            session_count = db.query(UserSession).filter(
-                UserSession.user_id == user_id, UserSession.revoked.is_(False)
-            ).count()
+            session_count = (
+                db.query(UserSession)
+                .filter(UserSession.user_id == user_id, UserSession.revoked.is_(False))
+                .count()
+            )
             self._revoke_account_sessions_locked(db, user)
             db.commit()
 
@@ -829,5 +943,3 @@ class TokensMixin(AuthenticationServiceMixinBase):
             logger.error("Error revoking user sessions: %s", type(e).__name__)
             db.rollback()
             return 0
-
-

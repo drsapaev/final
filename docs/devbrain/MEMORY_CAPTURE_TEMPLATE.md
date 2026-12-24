@@ -19,19 +19,17 @@ Do not paste raw chat history. Distill it first.
 - Knowledge type:
 - Memory target:
 - Why this target:
-- Reindex needed: yes / no
+- Legacy retrieval maintenance explicitly requested (default no):
 - Validation command:
 
 ## Routing Checklist
 
-- [ ] One-off observation -> `.ai-factory/logs` or `.ai-factory/dossiers`.
-- [ ] Repeated ownership fact -> `docs/devbrain/PROJECT_MEMORY.md`.
-- [ ] Retrieval/index status -> `docs/devbrain/DEVBRAIN_STATUS.md`.
-- [ ] Repeated gate misroute -> `ai/langgraph/scripts/agent_gate.py` plus an acceptance scenario.
-- [ ] Durable agent behavior rule -> `AGENTS.md`.
-- [ ] Graph-heavy source lookup need -> `ai/llamaindex/data/manifest.json` if the source is not indexed.
-- [ ] Relationship/ownership retrieval need -> `ai/lightrag/data/manifest.json` or `priority_focus_sources`.
-- [ ] Enforceable review behavior -> PR template, review gate script, or CI workflow.
+Use the [routing table](MEMORY_ROUTING.md#routing-table) for the destination.
+
+- [ ] Record task progress through the local helper with the exact task ID and expected revision.
+- [ ] For a portable fact, review sources, tests and Git blob pins for `memory/curated.json`. Check freshness on the clean commit.
+- [ ] For repeated ownership decisions use `PROJECT_MEMORY.md`. Promote mandatory rules or gate changes only with reviewed scope and acceptance evidence.
+- [ ] Leave legacy retrieval dormant unless explicitly requested.
 
 ## Promotion Questions
 
@@ -70,7 +68,7 @@ Write one short paragraph.
 ### Memory Update
 
 - Target file:
-- Reindex command:
+- Optional legacy diagnostic, if requested:
 - Follow-up:
 
 ## Do Not Store

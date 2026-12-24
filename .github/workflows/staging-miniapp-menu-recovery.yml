@@ -1,0 +1,324 @@
+name: Restore an interrupted Lab staging menu
+
+on:
+  workflow_dispatch:
+    inputs:
+      source-run:
+        description: Interrupted protected Lab acceptance run ID
+        required: true
+        type: string
+      source-attempt:
+        description: Exact interrupted Lab acceptance attempt number
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: miniapp-named-staging-tls
+  cancel-in-progress: false
+
+jobs:
+  owner-approval:
+    if: >-
+      github.repository == 'drsapaev/final' &&
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main' &&
+      github.workflow_ref == 'drsapaev/final/.github/workflows/staging-miniapp-menu-recovery.yml@refs/heads/main' &&
+      github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    environment: staging-menu-recovery
+    permissions: {}
+    steps:
+      - name: Record that the approval-only job reached its runner
+        shell: bash
+        run: printf '%s\n' 'Recovery receipt verification is next; no bot credentials have been used.'
+
+  restore-owned-menu:
+    needs: owner-approval
+    if: >-
+      github.repository == 'drsapaev/final' &&
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main' &&
+      github.workflow_ref == 'drsapaev/final/.github/workflows/staging-miniapp-menu-recovery.yml@refs/heads/main' &&
+      github.run_attempt == '1' &&
+      needs.owner-approval.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    environment: staging-integrations
+    permissions:
+      actions: read
+    steps:
+      - name: Verify explicit owner approval and receive one immutable receipt
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OWNER_ID: ${{ github.repository_owner_id }}
+          SOURCE_RUN: ${{ inputs.source-run }}
+          SOURCE_ATTEMPT: ${{ inputs.source-attempt }}
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 - <<'PY'
+          import datetime as dt
+          import hashlib
+          import hmac
+          import http.client
+          import io
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import stat
+          from urllib.parse import urlsplit
+          import zipfile
+
+          REPO = "drsapaev/final"
+          NATIVE = ".github/workflows/staging-miniapp-native-live.yml"
+          LIMIT = 64 * 1024
+
+          def require(ok):
+              if not ok:
+                  raise ValueError("invalid protected recovery evidence")
+
+          def exact_dict(pairs):
+              result = dict(pairs)
+              require(len(result) == len(pairs))
+              return result
+
+          def gh(path, want=200, limit=512 * 1024):
+              conn = http.client.HTTPSConnection("api.github.com", timeout=10)
+              try:
+                  conn.request("GET", "/repos/" + REPO + path, headers={
+                      "Authorization": "Bearer " + os.environ["GH_TOKEN"],
+                      "Accept": "application/vnd.github+json",
+                      "X-GitHub-Api-Version": "2022-11-28",
+                      "User-Agent": "kosmed-staging-menu-recovery",
+                  })
+                  r = conn.getresponse()
+                  require(r.status == want)
+                  if want == 302:
+                      return r.getheader("Location")
+                  data = r.read(limit + 1)
+                  require(len(data) <= limit)
+                  return json.loads(data)
+              finally:
+                  conn.close()
+
+          def blob(location):
+              require(isinstance(location, str) and 0 < len(location) < 8192)
+              u = urlsplit(location)
+              require(u.scheme == "https" and not u.username and not u.password and not u.fragment
+                      and u.port in (None, 443) and bool(u.hostname)
+                      and u.hostname.endswith((".blob.core.windows.net", ".actions.githubusercontent.com")))
+              conn = http.client.HTTPSConnection(u.hostname, timeout=10)
+              try:
+                  # Do not forward GitHub authorization to the signed blob URL.
+                  conn.request("GET", u.path + ("?" + u.query if u.query else ""))
+                  res = conn.getresponse()
+                  require(res.status == 200)
+                  data = res.read(LIMIT + 1)
+                  require(0 < len(data) <= LIMIT)
+                  return data
+              finally:
+                  conn.close()
+
+          def validate_receipt(data, run, attempt):
+              require(0 < len(data) <= 512)
+              receipt = json.loads(data, object_pairs_hook=exact_dict)
+              require(type(receipt) is dict and set(receipt) == {
+                  "v", "run", "attempt", "prior_default", "prior_chat", "identity_binding",
+              })
+              require(type(receipt["v"]) is int and receipt["v"] == 2
+                      and isinstance(receipt["identity_binding"], str)
+                      and re.fullmatch(r"[a-f0-9]{64}", receipt["identity_binding"]) is not None
+                      and receipt["run"] == run and receipt["attempt"] == attempt
+                      and receipt["prior_default"] in ("default", "commands")
+                      and receipt["prior_chat"] in ("default", receipt["prior_default"]))
+              return receipt
+
+          def unpack_receipt(archive, digest, run, attempt):
+              require(hmac.compare_digest("sha256:" + hashlib.sha256(archive).hexdigest(), digest))
+              with zipfile.ZipFile(io.BytesIO(archive)) as z:
+                  files = z.infolist()
+                  require(len(files) == 1)
+                  member = files[0]
+                  require(member.filename == "menu-button-restore.json" and not member.is_dir()
+                          and stat.S_IFMT(member.external_attr >> 16) in (0, stat.S_IFREG)
+                          and not member.flag_bits & 1 and 0 < member.file_size <= 512
+                          and member.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED))
+                  with z.open(member) as entry:
+                      data = entry.read(513)
+                  require(len(data) == member.file_size)
+                  return validate_receipt(data, run, attempt)
+
+          def matching_owner_approval(log, owner):
+              require(type(log) is list and len(log) <= 50)
+              matches = [row for row in log if any(
+                  env.get("name") == "staging-menu-recovery"
+                  for env in row.get("environments", [])
+              )]
+              return (len(matches) == 1 and matches[0].get("state") == "approved"
+                      and matches[0].get("user", {}).get("id") == owner)
+
+          def load():
+              run, attempt = os.environ["SOURCE_RUN"], os.environ["SOURCE_ATTEMPT"]
+              current = os.environ["GITHUB_RUN_ID"]
+              require(re.fullmatch(r"[1-9][0-9]{0,18}", run) is not None
+                      and re.fullmatch(r"[1-9][0-9]{0,5}", attempt) is not None
+                      and re.fullmatch(r"[1-9][0-9]{0,18}", current) is not None
+                      and os.environ["GITHUB_RUN_ATTEMPT"] == "1" and run != current)
+              # Check the explicit event, not merely that the environment job ran.
+              require(matching_owner_approval(gh(f"/actions/runs/{current}/approvals"), int(os.environ["OWNER_ID"])))
+              native_meta = gh("/actions/workflows/staging-miniapp-native-live.yml")
+              require(native_meta.get("path") == NATIVE and type(native_meta.get("id")) is int)
+              latest = gh(f"/actions/runs/{run}")
+              require(latest.get("status") == "completed"
+                      and type(latest.get("run_attempt")) is int and latest["run_attempt"] >= int(attempt))
+              origin = gh(f"/actions/runs/{run}/attempts/{attempt}")
+              require(origin.get("id") == int(run) and origin.get("run_attempt") == int(attempt)
+                      and origin.get("workflow_id") == native_meta["id"] and origin.get("path") == NATIVE
+                      and origin.get("event") == "workflow_dispatch" and origin.get("head_branch") == "main"
+                      and origin.get("head_repository", {}).get("full_name") == REPO
+                      and re.fullmatch(r"[a-f0-9]{40}", origin.get("head_sha", "")) is not None
+                      and origin.get("status") == "completed"
+                      and origin.get("conclusion") in ("failure", "cancelled", "timed_out", "stale"))
+              reusable = f"{REPO}/.github/workflows/staging-miniapp-pr.yml"
+              require(origin.get("referenced_workflows") == [{
+                  "path": f"{reusable}@{origin['head_sha']}",
+                  "ref": "refs/heads/main",
+                  "sha": origin["head_sha"],
+              }])
+              tag = f"lab-menu-receipt-{run}-{attempt}"
+              got = gh(f"/actions/runs/{run}/artifacts?name={tag}&per_page=2")
+              require(got.get("total_count") == 1 and len(got.get("artifacts", [])) == 1)
+              a = got["artifacts"][0]
+              digest = a.get("digest", "")
+              created = dt.datetime.fromisoformat(a["created_at"].replace("Z", "+00:00"))
+              age = dt.datetime.now(dt.timezone.utc) - created
+              require(a.get("name") == tag and a.get("expired") is False
+                      and type(a.get("id")) is int and a["id"] > 0
+                      and type(a.get("size_in_bytes")) is int and 0 < a["size_in_bytes"] <= LIMIT
+                      and re.fullmatch(r"sha256:[a-f0-9]{64}", digest) is not None
+                      and dt.timedelta(0) <= age <= dt.timedelta(hours=72))
+              association = a.get("workflow_run")
+              if association is not None:
+                  require(association.get("id") == int(run)
+                          and association.get("head_sha") == origin["head_sha"])
+              receipt = unpack_receipt(blob(gh(f"/actions/artifacts/{a['id']}/zip", want=302)), digest, run, attempt)
+              dest = Path(os.environ["RUNNER_TEMP"]) / "verified-lab-menu-receipt.json"
+              with dest.open("x", encoding="utf-8") as saved:
+                  json.dump(receipt, saved, separators=(",", ":"))
+              print("Owner approval and bounded immutable Lab receipt verified.")
+
+          if __name__ == "__main__":
+              try:
+                  load()
+              except Exception:
+                  raise SystemExit("Protected recovery receipt or approval could not be verified; no menu operation.") from None
+          PY
+
+      - name: Restore only the exact run-owned button on the approved staging chat
+        shell: bash
+        env:
+          STAGING_TELEGRAM_BOT_TOKEN: ${{ secrets.STAGING_TELEGRAM_BOT_TOKEN }}
+          STAGING_TELEGRAM_CHAT_ID: ${{ secrets.STAGING_TELEGRAM_CHAT_ID }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hmac
+          import http.client
+          import json
+          import os
+          from pathlib import Path
+          import re
+          from urllib.parse import urlencode
+
+          APP_URL = "https://miniapp-staging.finalclinic.fyi/telegram/mini-app/patient?section=appointments"
+          METHODS = frozenset(("getMe", "getChat", "getChatMenuButton", "setChatMenuButton"))
+
+          def require(ok):
+              if not ok:
+                  raise ValueError("invalid staging menu state")
+
+          def identity_binding(token, bot_id, chat_id, run, attempt):
+              if (type(bot_id) is not int or not 0 < bot_id < 2**52
+                      or type(chat_id) is not int or not 0 < chat_id < 2**52
+                      or not isinstance(token, str)
+                      or not re.fullmatch(r"[0-9]{3,20}:[A-Za-z0-9_-]{20,100}", token)
+                      or not isinstance(run, str) or not re.fullmatch(r"[1-9][0-9]{0,18}", run)
+                      or not isinstance(attempt, str) or not re.fullmatch(r"[1-9][0-9]{0,5}", attempt)):
+                  raise ValueError("invalid canonical staging identity")
+              message = f"kosmed/lab-menu-receipt/identity/v2\n{bot_id}\n{chat_id}\n{run}\n{attempt}\n"
+              return hmac.new(token.encode("ascii"), message.encode("ascii"), "sha256").hexdigest()
+
+          def recover(call, chat_id, receipt, token):
+              default = {"type": receipt["prior_default"]}
+              prior = {"type": receipt["prior_chat"]}
+              installed = {
+                  "type": "web_app",
+                  "text": f"Mini App [{receipt['run']}.{receipt['attempt']}]",
+                  "web_app": {"url": APP_URL},
+              }
+              me, chat = call("getMe", {}), call("getChat", {"chat_id": chat_id})
+              require(me.get("is_bot") is True and me.get("username", "").lower() == "kosmed_staging_bot"
+                      and chat.get("id") == chat_id and chat.get("type") == "private")
+              require(hmac.compare_digest(
+                  identity_binding(token, me.get("id"), chat_id, receipt["run"], receipt["attempt"]),
+                  receipt["identity_binding"],
+              ))
+              require(call("getChatMenuButton", {}) == default)
+              args = {"chat_id": chat_id}
+              current = call("getChatMenuButton", args)
+              if current == prior:
+                  return "Lab menu already at the verified prior state; no mutation."
+              require(current == installed)
+              require(call("setChatMenuButton", {**args, "menu_button": json.dumps(prior)}) is True)
+              require(call("getChatMenuButton", {}) == default and call("getChatMenuButton", args) == prior)
+              return "Owned Lab menu button restored and readback verified."
+
+          def main():
+              path = Path(os.environ["RUNNER_TEMP"]) / "verified-lab-menu-receipt.json"
+              with path.open("rb") as f:
+                  data = f.read(513)
+              require(0 < len(data) <= 512)
+              receipt = json.loads(data)
+              require(type(receipt) is dict and set(receipt) == {
+                  "v", "run", "attempt", "prior_default", "prior_chat", "identity_binding",
+              })
+              require(type(receipt["v"]) is int and receipt["v"] == 2
+                      and isinstance(receipt["identity_binding"], str)
+                      and re.fullmatch(r"[a-f0-9]{64}", receipt["identity_binding"]) is not None
+                      and re.fullmatch(r"[1-9][0-9]{0,18}", receipt["run"]) is not None
+                      and re.fullmatch(r"[1-9][0-9]{0,5}", receipt["attempt"]) is not None
+                      and receipt["prior_default"] in ("default", "commands")
+                      and receipt["prior_chat"] in ("default", receipt["prior_default"]))
+              token, identity = os.environ["STAGING_TELEGRAM_BOT_TOKEN"], os.environ["STAGING_TELEGRAM_CHAT_ID"]
+              require(re.fullmatch(r"[0-9]{3,20}:[A-Za-z0-9_-]{20,100}", token) is not None
+                      and re.fullmatch(r"[1-9][0-9]{0,15}", identity) is not None and int(identity) < 2**52)
+
+              def call(method, data):
+                  require(method in METHODS)
+                  conn = http.client.HTTPSConnection("api.telegram.org", timeout=8)
+                  try:
+                      conn.request("POST", f"/bot{token}/{method}", urlencode(data),
+                                   {"Content-Type": "application/x-www-form-urlencoded"})
+                      response = conn.getresponse()
+                      require(response.status == 200)
+                      raw = response.read(65537)
+                      require(len(raw) <= 65536)
+                      result = json.loads(raw)
+                      require(result.get("ok") is True)
+                      return result["result"]
+                  finally:
+                      conn.close()
+
+              print(recover(call, int(identity), receipt, token))
+
+          if __name__ == "__main__":
+              try:
+                  main()
+              except Exception:
+                  raise SystemExit("Protected Lab menu recovery stopped; inspect only sanitized evidence.") from None
+          PY

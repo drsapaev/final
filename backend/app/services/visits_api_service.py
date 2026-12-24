@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from app.core.audit import extract_model_changes
 from app.models.visit import Visit
 from app.repositories.visits_api_repository import VisitsApiRepository
+from app.services.encounter_creation import EncounterCreationError
 from app.services.service_mapping import normalize_service_code
 from app.services.visit_state_checks import visit_reschedule_conflict
 
@@ -80,12 +81,14 @@ class VisitsApiService:
             return
 
         self.repository.execute(
-            text("""
+            text(
+                """
                 UPDATE queue_entries
                 SET status = :status_value
                 WHERE visit_id = :visit_id
                   AND patient_id = :patient_id
-                """),
+                """
+            ),
             {
                 "status_value": status_value,
                 "visit_id": visit_id,
@@ -123,6 +126,28 @@ class VisitsApiService:
         return [dict(row) for row in rows]
 
     def create_visit(
+        self,
+        *,
+        request,
+        payload,
+        current_user,
+    ) -> dict[str, Any]:
+        try:
+            return self._create_visit(
+                request=request, payload=payload, current_user=current_user
+            )
+        except EncounterCreationError as exc:
+            self.repository.rollback()
+            raise HTTPException(
+                status_code=422, detail="Пациент недоступен для оформления визита"
+            ) from exc
+        except Exception:
+            # Encounter, Visit and audit are one unit, even if an insert or
+            # the audit write fails after encounter allocation.
+            self.repository.rollback()
+            raise
+
+    def _create_visit(
         self,
         *,
         request,
@@ -167,8 +192,12 @@ class VisitsApiService:
             }
 
         table = self._visits()
+        encounter_id = self.repository.create_standalone_encounter_id(
+            payload.patient_id
+        )
         ins_values = {
             "patient_id": payload.patient_id,
+            "encounter_id": encounter_id,
             "doctor_id": payload.doctor_id,
             "status": "open",
             "notes": payload.notes,
