@@ -10934,6 +10934,8 @@ const en = {
     pd_otmena_2: 'Отмена',
     pd_obrabotka: 'Обработка...',
     pd_oplatit: 'Оплатить',
+    pd_payment_unconfirmed: 'Payment not confirmed. Refresh the balance and check the payment before retrying.',
+    pd_balance_changed: 'The balance changed. Check the payment. Reopen this window to make another payment.',
     pd_oplata_zavershena: 'Оплата завершена',
     pd_oplata_uslug: 'Оплата услуг',
     pd_summa_k_oplate: 'Сумма к оплате',

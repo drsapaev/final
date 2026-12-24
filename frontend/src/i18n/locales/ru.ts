@@ -11064,6 +11064,8 @@ const ru = {
     pd_otmena_2: 'Отмена',
     pd_obrabotka: 'Обработка...',
     pd_oplatit: 'Оплатить',
+    pd_payment_unconfirmed: 'Платёж не подтверждён. Обновите баланс и проверьте оплату перед повтором.',
+    pd_balance_changed: 'Баланс изменился. Сверьте оплату. Для доплаты откройте окно заново.',
     pd_oplata_zavershena: 'Оплата завершена',
     pd_oplata_uslug: 'Оплата услуг',
     pd_summa_k_oplate: 'Сумма к оплате',

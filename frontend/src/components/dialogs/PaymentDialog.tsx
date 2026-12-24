@@ -55,6 +55,8 @@ const PaymentSession = ({
   const [isLoading, setIsLoading] = useState(true);
   const [reload, setReload] = useState(0);
   const processingRef = useRef(false);
+  const unconfirmed = useRef<RegistrarPaymentInput | null>(null);
+  const [balanceChanged, setBalanceChanged] = useState(false);
   const sessionRef = useRef(0);
 
   // Replacing a worklist row with the same selection must not unlock an in-flight payment.
@@ -73,8 +75,15 @@ const PaymentSession = ({
     getRegistrarPaymentSummary(selectedRecord as Record<string, unknown>)
       .then((data) => {
         if (session !== sessionRef.current) return;
+        if (!data.snapshot?.trim()) throw new Error('Missing payment snapshot');
+        const attempt = unconfirmed.current;
+        const changed = attempt !== null && attempt.payment_snapshot !== data.snapshot;
         setSummary(data);
-        setPaymentAmount(String(data.remaining_amount));
+        setBalanceChanged(changed);
+        // A new balance does not tell us whose payment changed it. Require a
+        // fresh opening for a top-up instead of pre-filling a second charge.
+        setPaymentAmount(changed ? '' : String(attempt?.amount ?? data.remaining_amount));
+        if (attempt && !changed) setPaymentMethod(attempt.method);
       })
       .catch(() => {
         if (session === sessionRef.current) setErrors({ request: 'admin2.bill_load_error' });
@@ -101,18 +110,19 @@ const PaymentSession = ({
   };
 
   const handlePayment = async () => {
-    if (processingRef.current || !summary?.can_pay || !onPaymentSuccess) return;
+    if (processingRef.current || balanceChanged || !summary?.can_pay || !onPaymentSuccess) return;
     if (!validateForm()) return;
 
     processingRef.current = true;
     setIsProcessing(true);
     const session = sessionRef.current;
 
+    const attempt = {
+      amount: Number(paymentAmount), method: paymentMethod,
+      payment_snapshot: summary.snapshot,
+    };
     try {
-      const result = await onPaymentSuccess({
-        amount: Number(paymentAmount), method: paymentMethod,
-        payment_snapshot: summary.snapshot,
-      });
+      const result = await onPaymentSuccess(attempt);
       if (!result?.snapshot) throw new Error('Payment receipt is missing');
       if (session !== sessionRef.current) return;
       setSummary(result);
@@ -121,10 +131,11 @@ const PaymentSession = ({
     } catch {
       if (session !== sessionRef.current) return;
       logger.error('Registrar payment was not confirmed');
+      unconfirmed.current = attempt;
       setSummary(null);
       setPaymentAmount('');
-      setErrors({ request: 'admin2.bill_pay_record_error' });
-      toast.error(t('admin2.bill_pay_record_error'));
+      setErrors({ request: 'misc.pd_payment_unconfirmed' });
+      toast.error(t('misc.pd_payment_unconfirmed'));
     } finally {
       if (session === sessionRef.current) {
         processingRef.current = false;
@@ -172,7 +183,7 @@ const PaymentSession = ({
           variant: 'success',
           icon: isProcessing ? null : <Check size={16} />,
           onClick: handlePayment,
-          disabled: isProcessing || isLoading || !summary?.can_pay || !onPaymentSuccess,
+          disabled: isProcessing || isLoading || balanceChanged || !summary?.can_pay || !onPaymentSuccess,
         },
       ];
 
@@ -196,6 +207,7 @@ const PaymentSession = ({
       showCloseButton={!isProcessing}
     >
       {isLoading && <p role="status">{t('common.loading')}</p>}
+      {balanceChanged && <p role="alert">{t('misc.pd_balance_changed')}</p>}
       {errors.request && <div role="alert">
         <p>{t(errors.request)}</p>
         <button type="button" onClick={() => setReload((value) => value + 1)}>{t('common.refresh')}</button>
@@ -274,7 +286,7 @@ const PaymentSession = ({
                 aria-invalid={!!errors.amount}
                 aria-describedby={errors.amount ? 'payment-amount-error' : undefined}
                 value={paymentAmount}
-                disabled={isProcessing || isLoading || !summary?.can_pay}
+                disabled={isProcessing || isLoading || balanceChanged || !summary?.can_pay}
                 min="0.01"
                 step="0.01"
                 max={summary ? String(summary.remaining_amount) : undefined}
@@ -308,7 +320,7 @@ const PaymentSession = ({
                   <button
                     key={method.value}
                     type="button"
-                    disabled={isProcessing || isLoading || !summary?.can_pay}
+                    disabled={isProcessing || isLoading || balanceChanged || !summary?.can_pay}
                     onClick={() => {
                       setPaymentMethod(method.value);
                       if (errors.method) {

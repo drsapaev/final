@@ -10930,6 +10930,8 @@ const uzLatn = {
     pd_otmena_2: 'Отмена',
     pd_obrabotka: 'Обработка...',
     pd_oplatit: 'Оплатить',
+    pd_payment_unconfirmed: 'To‘lov tasdiqlanmadi. Takrorlashdan oldin qoldiqni yangilang va to‘lovni tekshiring.',
+    pd_balance_changed: 'Qoldiq o‘zgardi. To‘lovni tekshiring. Qo‘shimcha to‘lov uchun oynani qayta oching.',
     pd_oplata_zavershena: 'Оплата завершена',
     pd_oplata_uslug: 'Оплата услуг',
     pd_summa_k_oplate: 'Сумма к оплате',

@@ -10941,6 +10941,8 @@ const uzCyrl = {
     pd_otmena_2: 'Отмена',
     pd_obrabotka: 'Обработка...',
     pd_oplatit: 'Оплатить',
+    pd_payment_unconfirmed: 'Тўлов тасдиқланмади. Такрорлашдан олдин қолдиқни янгиланг ва тўловни текширинг.',
+    pd_balance_changed: 'Қолдиқ ўзгарди. Тўловни текширинг. Қўшимча тўлов учун ойнани қайта очинг.',
     pd_oplata_zavershena: 'Оплата завершена',
     pd_oplata_uslug: 'Оплата услуг',
     pd_summa_k_oplate: 'Сумма к оплате',

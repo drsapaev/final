@@ -1,5 +1,6 @@
 import { act, renderHook } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { webcrypto } from 'node:crypto';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useRegistrarActions } from '../useRegistrarActions';
 import { aggregatePatientsForAllDepartments } from '../../../utils/registrarAggregation';
 import { api } from '../../../api/client';
@@ -18,7 +19,47 @@ const record = { id: 1, patient_id: 1, record_kind: 'visit', record_id: 1, avail
 const payment = { amount: 30000, method: 'cash', payment_snapshot: 'snapshot' };
 
 describe('registrar payment acknowledgement', () => {
-  beforeEach(() => vi.clearAllMocks());
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.stubGlobal('crypto', webcrypto);
+  });
+  afterEach(() => { vi.unstubAllGlobals(); });
+  const keyed = { headers: { 'Idempotency-Key': expect.stringMatching(/^registrar-pay-v1-[a-f0-9]{64}$/) } };
+
+  it('reuses the same key after a lost response and remount, but separates other payments', async () => {
+    vi.mocked(api.post).mockRejectedValue(new Error('network'));
+    const mount = () => renderHook(() => useRegistrarActions({ appointments: [], loadAppointments: vi.fn() }));
+    const first = mount();
+    await expect(first.result.current.handlePayment(record, payment)).rejects.toThrow('network');
+    expect(api.post).toHaveBeenCalledTimes(1);
+    first.unmount();
+    const { result } = mount();
+    for (const [target, input] of [
+      [record, { method: 'cash', payment_snapshot: 'snapshot', amount: 30000 }],
+      [record, { ...payment, payment_snapshot: 'next' }],
+      [record, { ...payment, amount: 40000 }],
+      [record, { ...payment, method: 'card' }],
+      [{ ...record, record_id: 2, id: 2 }, payment],
+    ] as const) {
+      await expect(result.current.handlePayment(target, input)).rejects.toThrow('network');
+    }
+    const calls = vi.mocked(api.post).mock.calls;
+    expect(calls).toHaveLength(6);
+    expect(calls[0]).toEqual(['/registrar/records/actions', {
+      ...payment, action: 'mark_paid', records: [{ record_kind: 'visit', record_id: 1 }],
+    }, keyed]);
+    expect(calls[1]).toEqual(calls[0]);
+    const keys = calls.slice(1).map(([, , config]) => config?.headers?.['Idempotency-Key']);
+    expect(new Set(keys).size).toBe(5);
+  });
+
+  it('never sends a payment with a missing snapshot or failed key generation', async () => {
+    const { result } = renderHook(() => useRegistrarActions({ appointments: [], loadAppointments: vi.fn() }));
+    await expect(result.current.handlePayment(record, { ...payment, payment_snapshot: '' })).rejects.toThrow();
+    vi.stubGlobal('crypto', {});
+    await expect(result.current.handlePayment(record, payment)).rejects.toThrow();
+    expect(api.post).not.toHaveBeenCalled();
+  });
 
   it.each([
     { success: false, failed_count: 1, results: [{ success: false }] },
@@ -46,7 +87,7 @@ describe('registrar payment acknowledgement', () => {
     await act(async () => {
       await expect(result.current.handlePayment(record, payment)).resolves.toEqual(summary);
     });
-    expect(api.post).toHaveBeenCalledWith('/registrar/records/actions', expect.objectContaining(payment));
+    expect(api.post).toHaveBeenCalledWith('/registrar/records/actions', expect.objectContaining(payment), keyed);
     expect(loadAppointments).toHaveBeenCalledOnce();
   });
 
@@ -72,7 +113,7 @@ describe('registrar payment acknowledgement', () => {
         { record_kind: 'visit', record_id: 1 },
         { record_kind: 'visit', record_id: 2 },
       ]),
-    }));
+    }), keyed);
     expect(hasBackendAction(group, 'start_visit')).toBe(false);
   });
 
