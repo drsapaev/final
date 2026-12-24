@@ -582,6 +582,7 @@ async def send_visit_reminder(
         raise
     finally:
         db.close()
+        engine.dispose()
 
 
 # Reminder horizon shared by the sweep producer and the worker's service
@@ -685,8 +686,16 @@ async def run_visit_reminder_sweep(ctx) -> None:
         # lost forever, and Codex round 15, P2: NO candidate LIMIT before
         # the exact due check — a limit would permanently starve due
         # visits behind a full page of not-yet-due rows.
+        # The producer needs only the schedule and lease. Do not materialize
+        # patient identifiers, notes or confirmation credentials for a scan.
         candidates = (
-            db.query(Visit)
+            db.query(
+                Visit.id,
+                Visit.visit_date,
+                Visit.visit_time,
+                Visit.reminder_claimed_at,
+                Visit.reminder_generation,
+            )
             .filter(
                 Visit.status == "pending_confirmation",
                 Visit.reminder_sent_at.is_(None),
@@ -772,6 +781,7 @@ async def run_visit_reminder_sweep(ctx) -> None:
         logger.exception("job.run_visit_reminder_sweep failed")
     finally:
         db.close()
+        engine.dispose()
 
 
 async def run_data_retention(ctx) -> None:

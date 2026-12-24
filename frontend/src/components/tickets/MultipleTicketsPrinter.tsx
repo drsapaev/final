@@ -3,7 +3,6 @@ import { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { Printer, CheckCircle, Clock, X } from 'lucide-react';
 import './MultipleTicketsPrinter.css';
 import {
-  buildPanelTicketPayload,
   printPanelTicketInBrowserAsync,
   openPanelTicketBatchWindow,
   printPanelTicketsBatchInExistingWindow
@@ -23,6 +22,13 @@ const ticketIdentity = (ticket: Ticket): string => {
   const num = ticket.queue_number;
   const queueNumber = num === undefined || num === null || num === '' ? null : String(num);
   return JSON.stringify([String(ticket.queue_id), queueNumber]);
+};
+
+// visit_date is a clinic calendar label. A UTC-midnight Date would move
+// the card to the previous day on devices west of Greenwich.
+const formatTicketCalendarDate = (value?: string): string | null => {
+  const match = typeof value === 'string' ? value.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/) : null;
+  return match ? `${match[3]}.${match[2]}.${match[1]}` : null;
 };
 
 interface Ticket {
@@ -73,7 +79,8 @@ const MultipleTicketsPrinter = ({ tickets, onClose, onAllPrinted }: {
     setCurrentPrinting(identity);
 
     try {
-      const result = await printPanelTicketInBrowserAsync(buildPanelTicketPayload(ticket));
+      // panelPrint normalizes the original row once, retaining its source timestamps.
+      const result = await printPanelTicketInBrowserAsync(ticket);
       if (!result?.opened) {
         logger.warn('Browser popup blocked for ticket print', ticket);
       } else if (!result?.success) {
@@ -108,7 +115,7 @@ const MultipleTicketsPrinter = ({ tickets, onClose, onAllPrinted }: {
       } else {
         const result = await printPanelTicketsBatchInExistingWindow(
           batchWindow,
-          pendingTickets.map((ticket) => buildPanelTicketPayload(ticket))
+          pendingTickets
         );
 
         if (!result.opened || !result.success) {
@@ -193,7 +200,7 @@ const MultipleTicketsPrinter = ({ tickets, onClose, onAllPrinted }: {
                 <div className="doctor-name">{ticket.doctor_name}</div>
                 }
                 <div className="visit-info">
-                  {ticket.visit_date ? new Date(ticket.visit_date).toLocaleDateString('ru-RU') : ''} • {ticket.visit_time}
+                  {[formatTicketCalendarDate(ticket.visit_date), ticket.visit_time].filter(Boolean).join(' • ')}
                 </div>
               </div>
 

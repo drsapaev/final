@@ -89,6 +89,8 @@ def _prime_registrar_queue_read_cache(
     visits: list,
     appointments: list,
     online_entries: list,
+    *,
+    include_balances: bool = False,
 ) -> dict[str, Any]:
     """Batch reference reads used while building the registrar queue response.
 
@@ -314,8 +316,9 @@ def _prime_registrar_queue_read_cache(
                 appointment_queue_metadata[key] = candidates[0]
 
     payment_checked_visit_ids = set(all_visits)
+    balances = {} if include_balances else None
     payment_truth_by_visit = PaymentInvariantService(db).recorded_payment_states(
-        list(all_visits.values())
+        list(all_visits.values()), balances=balances
     )
 
     return {
@@ -341,6 +344,7 @@ def _prime_registrar_queue_read_cache(
         "legacy_visit_keys_ready": True,
         "appointment_queue_metadata": appointment_queue_metadata,
         "appointment_queue_metadata_ready": True,
+        "balances": balances or {},
         "payment_truth_by_visit": payment_truth_by_visit,
         "payment_checked_visit_ids": payment_checked_visit_ids,
         "default_services_by_specialty": {},

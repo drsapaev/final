@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import os
 import re
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Response
+from pydantic import BaseModel
 from sqlalchemy import text
 
 from app.db.session import engine
@@ -18,20 +19,29 @@ if not re.fullmatch(r"[0-9a-f]{40}", _startup_revision):
     _startup_revision = ""
 
 
+class HealthUnavailable(BaseModel):
+    ok: Literal[False]
+    db: Literal["unavailable"]
+    revision: str | None = None
+
+
 @router.get(
     "/health",
     summary="Простой healthcheck + проверка БД",
     response_model=dict[str, Any],
+    responses={
+        503: {"model": HealthUnavailable, "description": "Database unavailable"}
+    },
 )
 def get_health(response: Response):
     response.headers["Cache-Control"] = "no-store"
-    db_status = "ok"
+    health: dict[str, Any] = {"ok": True, "db": "ok"}
     try:
         with engine.connect() as conn:
             conn.execute(text("SELECT 1"))
-    except Exception as e:
-        db_status = f"error: {e.__class__.__name__}"
-    health = {"ok": True, "db": db_status}
+    except Exception:
+        response.status_code = 503
+        health = {"ok": False, "db": "unavailable"}
     if _startup_revision:
         health["revision"] = _startup_revision
     return health
