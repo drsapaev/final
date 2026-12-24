@@ -3,6 +3,7 @@ import logger from '../utils/logger';
 import {
   fetchAvailableSpecialists,
   fetchQueuesToday,
+  fetchReceptionOptions,
   generateDoctorQrToken,
   generateClinicQrToken,
   openReceptionSlot,
@@ -20,6 +21,9 @@ import type {
   GenerateDoctorQRCodeArgs,
   GenerateClinicQRCodeArgs,
   ReceptionSlotArgs,
+  ReceptionOptions,
+  OpenReceptionArgs,
+  CloseReceptionArgs,
   QueueActionResponse,
 } from '../types/domain/queue';
 
@@ -37,6 +41,9 @@ export type {
   GenerateDoctorQRCodeArgs,
   GenerateClinicQRCodeArgs,
   ReceptionSlotArgs,
+  ReceptionOptions,
+  OpenReceptionArgs,
+  CloseReceptionArgs,
   QueueActionResponse,
 } from '../types/domain/queue';
 
@@ -51,8 +58,9 @@ export interface UseQueueManagerReturn {
   loadQueueSnapshot: (args: LoadQueueSnapshotArgs) => Promise<QueueData | null>;
   generateDoctorQRCode: (args: GenerateDoctorQRCodeArgs) => Promise<QrData>;
   generateClinicQRCode: (args: GenerateClinicQRCodeArgs) => Promise<QrData>;
-  openReceptionForDoctor: (args: ReceptionSlotArgs) => Promise<QueueActionResponse>;
-  closeReceptionForDoctor: (args: ReceptionSlotArgs) => Promise<QueueActionResponse>;
+  loadReceptionOptions: (args: ReceptionSlotArgs) => Promise<ReceptionOptions>;
+  openReceptionForDoctor: (args: OpenReceptionArgs) => Promise<QueueActionResponse>;
+  closeReceptionForDoctor: (args: CloseReceptionArgs) => Promise<QueueActionResponse>;
   callNextPatientInQueue: (args: ReceptionSlotArgs) => Promise<QueueActionResponse>;
   setQrData: (data: QrData | null) => void;
 }
@@ -365,8 +373,13 @@ export const useQueueManager = (): UseQueueManagerReturn => {
     []
   );
 
+  const loadReceptionOptions = useCallback(
+    ({ specialistId, targetDate }: ReceptionSlotArgs) => fetchReceptionOptions({ day: targetDate, specialistId }),
+    [],
+  );
+
   const openReceptionForDoctor = useCallback(
-    async ({ specialistId, targetDate }: ReceptionSlotArgs): Promise<QueueActionResponse> => {
+    async ({ specialistId, targetDate, dailyQueueId }: OpenReceptionArgs): Promise<QueueActionResponse> => {
       if (!specialistId) {
         throw new Error('Выберите врача');
       }
@@ -376,6 +389,7 @@ export const useQueueManager = (): UseQueueManagerReturn => {
         const result = (await openReceptionSlot({
           day: targetDate,
           specialistId,
+          dailyQueueId,
         })) as QueueActionResponse;
         return result;
       } catch (err: unknown) {
@@ -389,7 +403,7 @@ export const useQueueManager = (): UseQueueManagerReturn => {
 
   // UX Audit Registrar #7: closeReceptionForDoctor — закрытие приёма.
   const closeReceptionForDoctor = useCallback(
-    async ({ specialistId, targetDate }: ReceptionSlotArgs): Promise<QueueActionResponse> => {
+    async ({ specialistId, targetDate, dailyQueueId, expectedOpenedAt }: CloseReceptionArgs): Promise<QueueActionResponse> => {
       if (!specialistId) {
         throw new Error('Выберите врача');
       }
@@ -399,6 +413,8 @@ export const useQueueManager = (): UseQueueManagerReturn => {
         const result = (await closeReceptionSlot({
           day: targetDate,
           specialistId,
+          dailyQueueId,
+          expectedOpenedAt,
         })) as QueueActionResponse;
         return result;
       } catch (err: unknown) {
@@ -446,6 +462,7 @@ export const useQueueManager = (): UseQueueManagerReturn => {
     loadQueueSnapshot,
     generateDoctorQRCode,
     generateClinicQRCode,
+    loadReceptionOptions,
     openReceptionForDoctor,
     closeReceptionForDoctor,
     callNextPatientInQueue,

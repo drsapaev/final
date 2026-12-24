@@ -54,11 +54,7 @@ const accessToken = createJwt({
 });
 
 function localDateString(): string {
-  const now = new Date();
-  const yyyy = now.getFullYear();
-  const mm = String(now.getMonth() + 1).padStart(2, '0');
-  const dd = String(now.getDate()).padStart(2, '0');
-  return `${yyyy}-${mm}-${dd}`;
+  return new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Tashkent' }).format(new Date());
 }
 
 function jsonResponse(body: unknown): { status: number; contentType: string; body: string } {
@@ -69,8 +65,8 @@ function jsonResponse(body: unknown): { status: number; contentType: string; bod
   };
 }
 
-const DOCTOR_OWNED_PATIENT = 'Пациент Докторов';
-const RESOURCE_OWNED_PATIENT = 'Пациент Ресурсов';
+const DOCTOR_OWNED_PATIENT = 'SYNTHETIC-DOCTOR-ROW';
+const RESOURCE_OWNED_PATIENT = 'SYNTHETIC-RESOURCE-ROW';
 
 test.describe('Registrar force majeure (#3808 REG-FE-025)', () => {
   const targetDate = localDateString();
@@ -90,6 +86,7 @@ test.describe('Registrar force majeure (#3808 REG-FE-025)', () => {
       sessionStorage.setItem('user', JSON.stringify(profile));
     }, { token: accessToken, profile: registrarProfile });
 
+    await page.routeWebSocket('**/*', ws => ws.close());
     await page.route('**/api/v1/**', async (route) => {
       const url = new URL(route.request().url());
       const { pathname } = url;
@@ -104,6 +101,15 @@ test.describe('Registrar force majeure (#3808 REG-FE-025)', () => {
         return;
       }
 
+      if (pathname === '/api/v1/registrar/tabs') {
+        const profile = { key: 'cardiology', title: 'Cardiology', title_ru: 'Кардиология', queue_tags: ['cardiology'] };
+        await route.fulfill(jsonResponse({
+          mode: 'configured', layout: 'one_level', version: 1, profile_filters: [profile],
+          tabs: [{ ...profile, target_kind: 'profile', target_id: 1, profile_key: profile.key,
+            visible: true, available: true, reason_code: null, custom_title: null, icon: null, color: null }],
+        }));
+        return;
+      }
       if (pathname === '/api/v1/queues/profiles') {
         await route.fulfill(jsonResponse({
           success: true,
@@ -162,8 +168,7 @@ test.describe('Registrar force majeure (#3808 REG-FE-025)', () => {
               {
                 id: 101,
                 patient_id: 51,
-                patient_name: DOCTOR_OWNED_PATIENT,
-                phone: '+998901234567',
+                patient_fio: DOCTOR_OWNED_PATIENT,
                 status: 'waiting',
                 canonical_status: 'waiting',
                 queue_owner_kind: 'doctor',
@@ -176,8 +181,7 @@ test.describe('Registrar force majeure (#3808 REG-FE-025)', () => {
               {
                 id: 102,
                 patient_id: 52,
-                patient_name: RESOURCE_OWNED_PATIENT,
-                phone: '+998901234568',
+                patient_fio: RESOURCE_OWNED_PATIENT,
                 status: 'waiting',
                 canonical_status: 'waiting',
                 queue_owner_kind: 'resource',
@@ -221,88 +225,90 @@ test.describe('Registrar force majeure (#3808 REG-FE-025)', () => {
     });
   });
 
-  test('doctor-owned row: preview binds specialist + date, confirmation sends the same target', async ({ page }) => {
-    await page.goto('/registrar');
+  for (const classic of [false, true]) {
+    test(`doctor-owned row: preview binds specialist + date, confirmation sends the same target (classic=${classic})`, async ({ page }) => {
+      await page.goto('/registrar');
+      if (classic) await page.getByRole('button', { name: 'Прежняя таблица' }).click();
 
-    // The per-entry (non-aggregated) rows live on the specialty tab; the
-    // default "все отделения" tab shows patient aggregates without owner
-    // facts, where the action is deliberately unavailable (see below).
-    const cardioTab = page.getByRole('tab', { name: 'Кардиология' });
-    await expect(cardioTab).toBeVisible({ timeout: 20000 });
-    await cardioTab.click();
+      // Check the canonical per-entry owner on the specialty tab.
+      const cardioTab = page.getByRole('tab', { name: 'Кардиология' });
+      await expect(cardioTab).toBeVisible({ timeout: 20000 });
+      await cardioTab.click();
 
-    // The doctor-owned read-model row renders (no legacy doctor fields).
-    const doctorRow = page.locator('tr', { hasText: DOCTOR_OWNED_PATIENT }).first();
-    await expect(doctorRow).toBeVisible({ timeout: 20000 });
+      // The doctor-owned read-model row renders (no legacy doctor fields).
+      const doctorRow = page.locator('tr', { hasText: DOCTOR_OWNED_PATIENT }).first();
+      await expect(doctorRow).toBeVisible({ timeout: 20000 });
 
-    // Open the row context menu and pick force majeure.
-    await doctorRow.locator('[aria-label="Еще"]').click();
-    const menuItem = page.locator('.context-menu button', { hasText: 'Форс-мажор' });
-    await expect(menuItem).toBeVisible();
-    await menuItem.click();
+      // Open the row context menu and pick force majeure.
+      await doctorRow.locator('[aria-label="Еще"]').click();
+      const actions = classic ? page.locator('.context-menu') : doctorRow;
+      const menuItem = actions.getByRole('button', { name: 'Форс-мажор' });
+      await expect(menuItem).toBeVisible();
+      await menuItem.click();
 
-    // The modal opens.
-    const dialog = page.locator('[role="dialog"]');
-    await expect(dialog).toBeVisible();
+      // The modal opens.
+      const dialog = page.locator('[role="dialog"]');
+      await expect(dialog).toBeVisible();
 
-    // The preview (dry run) is bound to the canonical owner + row day + queue.
-    await expect
-      .poll(() => previewUrls.length, { timeout: 10000 })
-      .toBeGreaterThanOrEqual(1);
-    expect(previewUrls[0]).toContain('specialist_id=3');
-    expect(previewUrls[0]).toContain(`target_date=${targetDate}`);
-    expect(previewUrls[0]).toContain('daily_queue_id=41');
+      // The preview (dry run) is bound to the canonical owner + row day + queue.
+      await expect
+        .poll(() => previewUrls.length, { timeout: 10000 })
+        .toBeGreaterThanOrEqual(1);
+      expect(previewUrls[0]).toContain('specialist_id=3');
+      expect(previewUrls[0]).toContain(`target_date=${targetDate}`);
+      expect(previewUrls[0]).toContain('daily_queue_id=41');
 
-    // The dry-run card shows the previewed entries.
-    await expect(page.getByText('2 записей')).toBeVisible({ timeout: 10000 });
+      // The dry-run card shows the previewed entries.
+      await expect(page.getByText('2 записей')).toBeVisible({ timeout: 10000 });
 
-    // Fill reason + confirmation phrase.
-    await page.locator('[aria-label="Force majeure reason"]').fill('Затопление кабинета');
-    await page.locator('[placeholder="ПОДТВЕРЖДАЮ"]').fill('ПОДТВЕРЖДАЮ');
+      // Fill reason + confirmation phrase.
+      await dialog.getByLabel('Причина *', { exact: true }).fill('Затопление кабинета');
+      await dialog.getByLabel('Фраза подтверждения').fill('ПОДТВЕРЖДАЮ');
 
-    // The destructive action is enabled after the successful preview.
-    const transferButton = page.getByRole('button', { name: 'Перенести', exact: true });
-    await expect(transferButton).toBeEnabled();
-    await transferButton.click();
+      // The destructive action is enabled after the successful preview.
+      const transferButton = page.getByRole('button', { name: 'Перенести', exact: true });
+      await expect(transferButton).toBeEnabled();
+      await transferButton.click();
 
-    // The mutation carries the SAME specialist + date + queue + the
-    // previewed entry SNAPSHOT as the preview (round 3: expected_entry_ids).
-    await expect
-      .poll(() => transferBodies.length, { timeout: 10000 })
-      .toBeGreaterThanOrEqual(1);
-    expect(transferBodies[0]).toMatchObject({
-      specialist_id: 3,
-      target_date: targetDate,
-      daily_queue_id: 41,
-      expected_entry_ids: [1, 2],
-      reason: 'Затопление кабинета',
-      send_notifications: true,
+      // The mutation carries the SAME specialist + date + queue + the
+      // previewed entry SNAPSHOT as the preview (round 3: expected_entry_ids).
+      await expect
+        .poll(() => transferBodies.length, { timeout: 10000 })
+        .toBeGreaterThanOrEqual(1);
+      expect(transferBodies[0]).toMatchObject({
+        specialist_id: 3,
+        target_date: targetDate,
+        daily_queue_id: 41,
+        expected_entry_ids: [1, 2],
+        reason: 'Затопление кабинета',
+        send_notifications: true,
+      });
     });
-  });
 
-  test('resource-owned row: force majeure is visibly unavailable, never retargeted to the incidental doctor', async ({ page }) => {
-    await page.goto('/registrar');
+    test(`resource-owned row: force majeure is visibly unavailable, never retargeted to the incidental doctor (classic=${classic})`, async ({ page }) => {
+      await page.goto('/registrar');
+      if (classic) await page.getByRole('button', { name: 'Прежняя таблица' }).click();
 
-    const cardioTab = page.getByRole('tab', { name: 'Кардиология' });
-    await expect(cardioTab).toBeVisible({ timeout: 20000 });
-    await cardioTab.click();
+      const cardioTab = page.getByRole('tab', { name: 'Кардиология' });
+      await expect(cardioTab).toBeVisible({ timeout: 20000 });
+      await cardioTab.click();
 
-    const resourceRow = page.locator('tr', { hasText: RESOURCE_OWNED_PATIENT }).first();
-    await expect(resourceRow).toBeVisible({ timeout: 20000 });
+      const resourceRow = page.locator('tr', { hasText: RESOURCE_OWNED_PATIENT }).first();
+      await expect(resourceRow).toBeVisible({ timeout: 20000 });
 
-    await resourceRow.locator('[aria-label="Еще"]').click();
-    const menuItem = page.locator('.context-menu button', { hasText: 'Форс-мажор' });
-    await expect(menuItem).toBeVisible();
-    await menuItem.click();
+      await resourceRow.locator('[aria-label="Еще"]').click();
+      const actions = classic ? page.locator('.context-menu') : resourceRow;
+      const menuItem = actions.getByRole('button', { name: 'Форс-мажор' });
+      await expect(menuItem).toBeVisible();
+      await menuItem.click();
 
-    // No modal opens: the unambiguous-doctor contract is not satisfied.
-    await page.waitForTimeout(500);
-    await expect(page.locator('[role="dialog"]')).toHaveCount(0);
+      // No modal opens: the unambiguous-doctor contract is not satisfied.
+      await expect(page.getByText('Форс-мажор доступен только', { exact: false })).toBeVisible({ timeout: 10000 });
+      await expect(page.locator('[role="dialog"]')).toHaveCount(0);
 
-    // No preview was requested either (no silent retargeting).
-    expect(previewUrls).toHaveLength(0);
+      // No preview was requested either (no silent retargeting).
+      expect(previewUrls).toHaveLength(0);
 
-    // The registrar sees WHY the action is unavailable.
-    await expect(page.getByText('Форс-мажор доступен только', { exact: false })).toBeVisible({ timeout: 10000 });
-  });
+    });
+  }
 });

@@ -18,6 +18,9 @@ class PublicBookingRequestStatus(StrEnum):
     WITHDRAWN = "withdrawn"
 
 
+PublicBookingRequestSourceChannel = Literal["patient_portal", "telegram_mini_app"]
+
+
 class PublicBookingRequestCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -114,6 +117,7 @@ class PublicBookingRequestPatientOut(BaseModel):
     appointment_id: int | None = None
     timezone: Literal["Asia/Tashkent"] = "Asia/Tashkent"
     status: PublicBookingRequestStatus
+    source_channel: PublicBookingRequestSourceChannel | None = None
     settings_version: int
     version: int
     created_at: datetime
@@ -127,10 +131,50 @@ class PublicBookingRequestListOut(BaseModel):
     items: list[PublicBookingRequestOut]
 
 
+class PublicBookingRequestMiniAppOut(BaseModel):
+    """Patient-safe Mini App projection without internal request/appointment IDs."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    service_name_ru: str | None = None
+    service_name_uz: str | None = None
+    doctor_display_name: str | None = None
+    appointment_date: date
+    appointment_time: time
+    timezone: Literal["Asia/Tashkent"] = "Asia/Tashkent"
+    status: PublicBookingRequestStatus
+    created_at: datetime
+    updated_at: datetime
+
+
+class PublicBookingRequestMiniAppListOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    items: list[PublicBookingRequestMiniAppOut]
+
+
 class PublicBookingRequestStaffListOut(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     items: list[PublicBookingRequestPatientOut]
+
+
+class PublicBookingOutboxDeadLetterOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: int
+    request_id: UUID
+    request_version: int
+    event_type: str
+    attempt_count: int
+    last_error_code: str | None = None
+    dead_lettered_at: datetime | None = None
+
+
+class PublicBookingOutboxDeadLetterListOut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    items: list[PublicBookingOutboxDeadLetterOut]
 
 
 class PublicBookingRequestErrorDetail(BaseModel):

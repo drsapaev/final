@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 from sqlalchemy import (
     JSON,
     Boolean,
+    Date,
     DateTime,
     ForeignKey,
     Index,
@@ -30,7 +31,9 @@ class NotificationEvent(Base):
     __tablename__ = "notification_events"
     __table_args__ = (
         UniqueConstraint("dedup_key", name="uq_notification_events_dedup_key"),
-        Index("ix_notification_events_event_type_created_at", "event_type", "created_at"),
+        Index(
+            "ix_notification_events_event_type_created_at", "event_type", "created_at"
+        ),
         Index("ix_notification_events_severity_created_at", "severity", "created_at"),
     )
 
@@ -46,11 +49,15 @@ class NotificationEvent(Base):
     dedup_key: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     source_module: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
     actor_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
-    actor_role: Mapped[str | None] = mapped_column(String(50), nullable=True, index=True)
+    actor_role: Mapped[str | None] = mapped_column(
+        String(50), nullable=True, index=True
+    )
     entity_type: Mapped[str | None] = mapped_column(
         String(100), nullable=True, index=True
     )
-    entity_id: Mapped[str | None] = mapped_column(String(100), nullable=True, index=True)
+    entity_id: Mapped[str | None] = mapped_column(
+        String(100), nullable=True, index=True
+    )
     severity: Mapped[str] = mapped_column(String(20), default="info", nullable=False)
     priority: Mapped[str] = mapped_column(String(20), default="normal", nullable=False)
     title: Mapped[str] = mapped_column(String(200), nullable=False)
@@ -62,7 +69,10 @@ class NotificationEvent(Base):
         DateTime, default=lambda: datetime.now(UTC), nullable=False
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime, default=lambda: datetime.now(UTC), onupdate=lambda: datetime.now(UTC), nullable=False
+        DateTime,
+        default=lambda: datetime.now(UTC),
+        onupdate=lambda: datetime.now(UTC),
+        nullable=False,
     )
 
     deliveries: Mapped[list[NotificationDelivery]] = relationship(
@@ -135,7 +145,10 @@ class NotificationDelivery(Base):
         DateTime, default=lambda: datetime.now(UTC), nullable=False
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime, default=lambda: datetime.now(UTC), onupdate=lambda: datetime.now(UTC), nullable=False
+        DateTime,
+        default=lambda: datetime.now(UTC),
+        onupdate=lambda: datetime.now(UTC),
+        nullable=False,
     )
 
     event: Mapped[NotificationEvent] = relationship(
@@ -150,7 +163,9 @@ class NotificationTemplate(Base):
     __table_args__ = (
         Index(
             "uq_notification_templates_active_type_channel",
-            "type", "channel", unique=True,
+            "type",
+            "channel",
+            unique=True,
             postgresql_where=text("is_active IS TRUE"),
             sqlite_where=text("is_active IS TRUE"),
         ),
@@ -170,9 +185,7 @@ class NotificationTemplate(Base):
     )  # email, sms, telegram
 
     # Шаблон
-    subject: Mapped[str | None] = mapped_column(
-        String(200), nullable=True
-    )  # Для email
+    subject: Mapped[str | None] = mapped_column(String(200), nullable=True)  # Для email
     template: Mapped[str] = mapped_column(Text, nullable=False)
 
     # Статус
@@ -183,7 +196,44 @@ class NotificationTemplate(Base):
         DateTime, default=lambda: datetime.now(UTC), nullable=False
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime, default=lambda: datetime.now(UTC), onupdate=lambda: datetime.now(UTC), nullable=False
+        DateTime,
+        default=lambda: datetime.now(UTC),
+        onupdate=lambda: datetime.now(UTC),
+        nullable=False,
+    )
+
+
+class NotificationDeliveryStat(Base):
+    """Persisted per-day Email/SMS delivery counters.
+
+    Counters live in the database instead of a per-process singleton so that
+    every worker aggregates the same numbers and a restart no longer erases
+    delivery history.
+    """
+
+    __tablename__ = "notification_delivery_stats"
+    __table_args__ = (
+        UniqueConstraint(
+            "stat_date",
+            "channel",
+            name="uq_notification_delivery_stats_date_channel",
+        ),
+        Index("ix_notification_delivery_stats_date", "stat_date"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    stat_date: Mapped[date] = mapped_column(Date, nullable=False)
+    channel: Mapped[str] = mapped_column(String(20), nullable=False)
+    sent_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    failed_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=lambda: datetime.now(UTC), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        default=lambda: datetime.now(UTC),
+        onupdate=lambda: datetime.now(UTC),
+        nullable=False,
     )
 
 
@@ -198,9 +248,7 @@ class NotificationHistory(Base):
     recipient_type: Mapped[str] = mapped_column(
         String(20), nullable=False
     )  # patient, doctor, admin
-    recipient_id: Mapped[int | None] = mapped_column(
-        Integer, nullable=True, index=True
-    )
+    recipient_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
     recipient_contact: Mapped[str] = mapped_column(
         String(255), nullable=False
     )  # email/phone
@@ -255,12 +303,18 @@ class NotificationSettings(Base):
     # Каналы
     email_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     sms_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
-    telegram_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    telegram_enabled: Mapped[bool] = mapped_column(
+        Boolean, default=False, nullable=False
+    )
     push_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
     # Типы уведомлений
-    appointment_reminders: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
-    payment_notifications: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    appointment_reminders: Mapped[bool] = mapped_column(
+        Boolean, default=True, nullable=False
+    )
+    payment_notifications: Mapped[bool] = mapped_column(
+        Boolean, default=True, nullable=False
+    )
     queue_updates: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     system_alerts: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
@@ -269,5 +323,8 @@ class NotificationSettings(Base):
         DateTime, default=lambda: datetime.now(UTC), nullable=False
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime, default=lambda: datetime.now(UTC), onupdate=lambda: datetime.now(UTC), nullable=False
+        DateTime,
+        default=lambda: datetime.now(UTC),
+        onupdate=lambda: datetime.now(UTC),
+        nullable=False,
     )

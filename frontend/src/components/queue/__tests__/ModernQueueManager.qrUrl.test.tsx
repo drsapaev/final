@@ -26,6 +26,7 @@ const state = vi.hoisted(() => ({
 
 const queueMocks = vi.hoisted(() => ({
   loadQueueSnapshot: vi.fn(async () => ({ entries: [], is_open: true })),
+  loadReceptionOptions: vi.fn(async () => ({ clinic_date: '2026-11-03', queues: [] })),
   generateClinicQRCode: vi.fn(async () => ({})),
   generateDoctorQRCode: vi.fn(async () => ({})),
   setQrData: vi.fn(),
@@ -39,6 +40,7 @@ vi.mock('../../../hooks/useQueueManager', () => ({
     qrData: state.qrData,
     specialists: [{ id: '7', full_name: 'Registrar test doctor', specialty: 'cardiology' }],
     loadQueueSnapshot: queueMocks.loadQueueSnapshot,
+    loadReceptionOptions: queueMocks.loadReceptionOptions,
     generateDoctorQRCode: queueMocks.generateDoctorQRCode,
     generateClinicQRCode: queueMocks.generateClinicQRCode,
     openReceptionForDoctor: vi.fn(),

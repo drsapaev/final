@@ -165,6 +165,7 @@ artifacts/non_shim_endpoints.txt
 # Root-only ignores preserve visibility of similarly named application paths.
 /.scratch/
 /.gate_artifacts/
+/.opencode/
 *.draft.md
 *.scratch.py
 

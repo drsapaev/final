@@ -20,7 +20,7 @@
  * @param fallbackPatientLabel localized "unknown patient" label
  */
 import { adaptTimeFields } from '../../utils/registrarAggregation';
-import { normalizePatientGender } from './registrarHelpers';
+import { normalizeIssuedQueueTicket, normalizePatientGender } from './registrarHelpers';
 
 export const adaptQueueEntry = (
   entry: Record<string, unknown>,
@@ -33,10 +33,49 @@ export const adaptQueueEntry = (
   const entryId = fullEntry?.id;
   if (!entryId) return null; // Skip entries without ID
 
-  const queueNum = fullEntry.queue_position ?? fullEntry.number ?? 0;
-  const queueCabinet = fullEntry.queue_cabinet ?? entry.queue_cabinet ?? null;
+  // Only the backend-issued `number` is a ticket fact. `queue_position` can
+  // describe a row's position in a response page and must never become a
+  // ticket number. Missing, zero, or malformed values stay unassigned.
+  const issuedQueueNumber = fullEntry.number;
+  const queueNum = normalizeIssuedQueueTicket(issuedQueueNumber) ? issuedQueueNumber : null;
+  const ownerKind = fullEntry.queue_owner_kind ?? entry.queue_owner_kind ?? null;
+  const ownerId = fullEntry.queue_owner_id ?? entry.queue_owner_id ?? null;
+  const specialists = Array.isArray(queue.specialists)
+    ? queue.specialists as Array<Record<string, unknown>>
+    : [];
+  const ownerSpecialist = ownerKind === 'doctor' && ownerId != null
+    ? specialists.find((specialist) => String(specialist.id) === String(ownerId))
+    : undefined;
+  const hasOneUnambiguousSpecialist = specialists.length === 1;
+  const queueDoctorName = fullEntry.queue_doctor_name
+    ?? fullEntry.doctor_name
+    ?? fullEntry.specialist_name
+    ?? ownerSpecialist?.name
+    ?? (ownerKind === 'doctor'
+      && String(queue.specialist_id ?? '') === String(ownerId ?? '')
+      ? queue.specialist_name
+      : null);
+  const queueCabinet = fullEntry.queue_cabinet
+    ?? entry.queue_cabinet
+    ?? (ownerKind === 'doctor' ? ownerSpecialist?.cabinet : null)
+    ?? (ownerKind === 'resource' ? queue.resource_cabinet ?? queue.cabinet : null)
+    // A legacy payload may omit per-entry ownership. A cabinet is still safe
+    // only when the payload identifies exactly one doctor with that cabinet.
+    ?? (ownerKind == null && hasOneUnambiguousSpecialist
+      ? specialists[0]?.cabinet
+      : null)
+    ?? null;
   const queueTag = fullEntry.queue_tag ?? queue.queue_tag ?? queue.specialty ?? null;
-  const queueName = fullEntry.queue_name ?? queue.specialist_name ?? queue.specialty ?? null;
+  const queueName = fullEntry.queue_name
+    ?? (ownerKind === 'resource' ? queue.resource_display_name ?? queue.specialist_name : null)
+    ?? queueDoctorName
+    ?? (ownerKind == null && hasOneUnambiguousSpecialist
+      ? queue.specialist_name
+      : ownerKind == null && specialists.length === 0 && queue.specialist_id == null
+        ? queue.specialist_name
+        : null)
+    ?? queue.specialty
+    ?? null;
   // REG-FE-063 (registrar audit #3803, P1): real queue-entry identity for
   // this row's ticket. An online_queue row IS the queue entry, so its id
   // is the entry id; appointment/visit rows carry a ticket only through the
@@ -79,10 +118,10 @@ export const adaptQueueEntry = (
     queue_entry_id: queueEntryIdentity,
     // Per-entry queue ownership from the read model. The surrounding
     // specialty bucket can contain several doctors and is not an owner.
-    queue_owner_kind: fullEntry.queue_owner_kind ?? entry.queue_owner_kind ?? null,
-    queue_owner_id: fullEntry.queue_owner_id ?? entry.queue_owner_id ?? null,
+    queue_owner_kind: ownerKind,
+    queue_owner_id: ownerId,
     daily_queue_id: dailyQueueId,
-    patient_id: fullEntry.patient_id || entry.patient_id,
+    patient_id: 'patient_id' in fullEntry ? fullEntry.patient_id : entry.patient_id,
     patient_fio: fullEntry.patient_fio ?? fullEntry.patient_name ?? entry.patient_fio ?? entry.patient_name ?? fallbackPatientLabel,
     patient_birth_year: fullEntry.patient_birth_year ?? fullEntry.birth_year ?? entry.patient_birth_year ?? entry.birth_year ?? null,
     patient_phone: fullEntry.patient_phone ?? fullEntry.phone ?? entry.patient_phone ?? entry.phone ?? '',
@@ -94,12 +133,19 @@ export const adaptQueueEntry = (
     services: Array.isArray(fullEntry.services) ? fullEntry.services : [],
     service_codes: Array.isArray(fullEntry.service_codes) ? fullEntry.service_codes : [],
     service_details: Array.isArray(fullEntry.service_details) ? fullEntry.service_details : [],
-    cost: fullEntry.cost || 0,
+    cost: fullEntry.total_amount ?? fullEntry.cost ?? 0,
+    balance_visit_id: fullEntry.balance_visit_id,
+    currency: fullEntry.currency,
+    total_amount: fullEntry.total_amount,
+    paid_amount: fullEntry.paid_amount,
+    remaining_amount: fullEntry.remaining_amount,
     payment_status: fullEntry.payment_status ?? null,
     source: fullEntry.source || entry.source || 'desk',
     status: canonicalStatus,
     canonical_status: fullEntry.canonical_status ?? canonicalStatus,
-    queue_status: fullEntry.queue_status ?? canonicalStatus,
+    appointment_status: fullEntry.appointment_status ?? null,
+    visit_status: fullEntry.visit_status ?? null,
+    queue_status: 'queue_status' in fullEntry ? fullEntry.queue_status : canonicalStatus,
     record_type: fullEntry.record_type ?? fullEntry.type ?? entry.record_type ?? entry.type ?? null,
     ...timeFields,
     // Keep queueTime (computed above) as queue_time fallback for backward compat
@@ -107,6 +153,7 @@ export const adaptQueueEntry = (
     discount_mode: fullEntry.discount_mode ?? null,
     approval_status: fullEntry.approval_status || null,
     available_actions: Array.isArray(fullEntry.available_actions) ? fullEntry.available_actions : undefined,
+    can_transfer_queue: Boolean(fullEntry.can_transfer_queue),
     can_mark_paid: Boolean(fullEntry.can_mark_paid),
     blocks_group_payment: (fullEntry.blocks_group_payment ?? entry.blocks_group_payment) === true,
     can_start_visit: Boolean(fullEntry.can_start_visit),
@@ -118,6 +165,7 @@ export const adaptQueueEntry = (
     // Queue info
     queue_number: queueNum,
     queue_cabinet: queueCabinet,
+    queue_doctor_name: queueDoctorName,
     queue_numbers: [{
       // REG-FE-063 (#3803 follow-up): carry the ticket's queue-entry
       // identity and the owning daily queue inside the element, so the
@@ -127,6 +175,9 @@ export const adaptQueueEntry = (
       daily_queue_id: dailyQueueId,
       visit_id: fullEntry.visit_id ?? entry.visit_id ?? null,
       number: queueNum,
+      queue_doctor_name: queueDoctorName,
+      queue_owner_kind: ownerKind,
+      queue_owner_id: ownerId,
       queue_cabinet: queueCabinet,
       queue_tag: queueTag,
       queue_name: queueName,
@@ -135,6 +186,7 @@ export const adaptQueueEntry = (
         ? fullEntry.online_direction_code.trim() || null
         : null,
       status: canonicalStatus,
+      available_actions: Array.isArray(fullEntry.available_actions) ? [...fullEntry.available_actions] : undefined,
       created_at: timeFields.created_at,
       queue_time: queueTime,
       updated_at: timeFields.updated_at,

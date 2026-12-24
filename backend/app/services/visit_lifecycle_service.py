@@ -159,6 +159,8 @@ class VisitLifecycleService:
         set_finished_at: bool = True,
         commit: bool = True,
         completion_specialty: str | None = None,
+        completed_by_user_id: int | None = None,
+        completed_as_covering: bool = False,
     ) -> Visit:
         """Transition a visit to a new status via the state machine.
 
@@ -176,6 +178,10 @@ class VisitLifecycleService:
                 transitioning to ``closed``, ``canceled``, or ``expired``.
             completion_specialty: Optional queue-owned specialty context used
                 when a queue visit has incomplete specialty metadata.
+            completed_by_user_id: Optional actual performer recorded on a
+                fresh non-force completion (``visits.completed_by_user_id``).
+            completed_as_covering: Whether the fresh completion was performed
+                by an active same-specialty covering doctor.
             commit: If True (default), commit the transaction before
                 returning. If False, the caller is responsible for
                 committing — the mutation is staged but NOT persisted.
@@ -388,6 +394,9 @@ class VisitLifecycleService:
                 )
 
                 capture_completion_evidence(self.db, visit)
+                if completed_by_user_id is not None:
+                    visit.completed_by_user_id = completed_by_user_id
+                    visit.completed_as_covering = bool(completed_as_covering)
 
         visit.status = target_status
 
@@ -449,6 +458,8 @@ class VisitLifecycleService:
         from_status: tuple[str, ...] | None = None,
         commit: bool = True,
         completion_specialty: str | None = None,
+        completed_by_user_id: int | None = None,
+        completed_as_covering: bool = False,
     ) -> Visit:
         """Mark a visit as completed (doctor finished clinical work).
 
@@ -463,6 +474,10 @@ class VisitLifecycleService:
             commit: See ``transition_status()`` docstring. Default True.
             completion_specialty: Optional queue-owned specialty context used
                 when a queue visit has incomplete specialty metadata.
+            completed_by_user_id: Optional actual performer recorded on a
+                fresh non-force completion.
+            completed_as_covering: Whether the fresh completion was performed
+                by an active same-specialty covering doctor.
         """
         visit = self._load_visit_for_update(visit_id)
 
@@ -485,6 +500,8 @@ class VisitLifecycleService:
             current_user=current_user,
             commit=commit,
             completion_specialty=completion_specialty,
+            completed_by_user_id=completed_by_user_id,
+            completed_as_covering=completed_as_covering,
         )
 
     def cancel_visit(

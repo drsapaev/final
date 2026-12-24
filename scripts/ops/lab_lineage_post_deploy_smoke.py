@@ -55,14 +55,14 @@ Usage (from anywhere with the backend venv):
 """
 from __future__ import annotations
 
+import ast
 import os
-import re
 import sys
 from datetime import date
 from pathlib import Path
+from typing import NoReturn
 from uuid import uuid4
 
-import psycopg
 from sqlalchemy import create_engine, text
 
 # The synthetic-data path drives the real service; make `app` importable
@@ -79,7 +79,7 @@ LINEAGE_IN_CHAIN_MESSAGE = (
 )
 
 
-def fail(message: str) -> None:
+def fail(message: str) -> NoReturn:
     """Fail-closed check helper: survives `python -O` (no asserts)."""
     raise RuntimeError("LINEAGE SMOKE FAILED: " + message)
 
@@ -105,6 +105,41 @@ def _print_deployed_sha_reminder() -> None:
     )
 
 
+def _revision_metadata(path: Path) -> tuple[str, tuple[str, ...]] | None:
+    """Read literal module attributes without executing deployed revision files."""
+    fields: dict[str, object] = {}
+    tree = ast.parse(path.read_text(encoding="utf-8-sig"), filename=str(path))
+    for node in tree.body:
+        if not isinstance(node, (ast.Assign, ast.AnnAssign)):
+            continue
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+        for target in targets:
+            if not isinstance(target, ast.Name) or target.id not in ("revision", "down_revision"):
+                continue
+            if target.id in fields:
+                fail(f"duplicate {target.id} in {path.name}")
+            if node.value is None:
+                fail(f"missing value for {target.id} in {path.name}")
+            try:
+                fields[target.id] = ast.literal_eval(node.value)
+            except (ValueError, TypeError):
+                fail(f"non-literal {target.id} in {path.name}")
+    if not fields:
+        return None
+    revision = fields.get("revision")
+    if not isinstance(revision, str) or not revision or "down_revision" not in fields:
+        fail(f"incomplete revision metadata in {path.name}")
+    down = fields["down_revision"]
+    if down is None:
+        return revision, ()
+    parents = (down,) if isinstance(down, str) else down
+    if not isinstance(parents, (tuple, list)) or not parents or not all(
+        isinstance(parent, str) and parent for parent in parents
+    ):
+        fail(f"invalid down_revision in {path.name}")
+    return revision, tuple(parents)
+
+
 def _lineage_in_deployed_chain(version_num: str) -> bool:
     """True when 0070 is the deployed version or one of its ancestors.
 
@@ -118,19 +153,13 @@ def _lineage_in_deployed_chain(version_num: str) -> bool:
         fail(f"deployed alembic versions directory not found: {versions_dir}")
     graph: dict[str, tuple[str, ...]] = {}
     for path in versions_dir.glob("*.py"):
-        source = path.read_text(encoding="utf-8")
-        revision_match = re.search(
-            r"^revision\s*=\s*['\"]([^'\"]+)['\"]", source, re.M
-        )
-        if not revision_match:
+        metadata = _revision_metadata(path)
+        if metadata is None:
             continue
-        down_match = re.search(r"^down_revision\s*=\s*(.+)$", source, re.M)
-        parents = (
-            tuple(re.findall(r"['\"]([^'\"]+)['\"]", down_match.group(1)))
-            if down_match
-            else ()
-        )
-        graph[revision_match.group(1)] = parents
+        revision, parents = metadata
+        if revision in graph:
+            fail(f"duplicate revision {revision!r}")
+        graph[revision] = parents
     if version_num not in graph:
         fail(
             f"the deployed alembic code does not know version {version_num!r} — "
@@ -148,11 +177,13 @@ def _lineage_in_deployed_chain(version_num: str) -> bool:
             return
         if node in on_path:
             fail(f"corrupt revision chain: cycle at {node!r}")
-        visited.add(node)
+        if node not in graph:
+            fail(f"missing parent revision {node!r}")
         on_path.add(node)
-        for parent in graph.get(node, ()):
+        for parent in graph[node]:
             _walk(parent)
-        on_path.discard(node)
+        on_path.remove(node)
+        visited.add(node)
 
     _walk(version_num)
     return EXPECTED_LINEAGE_REVISION in visited
@@ -161,9 +192,12 @@ def _lineage_in_deployed_chain(version_num: str) -> bool:
 def check_migration_state(engine) -> None:
     print("== [2] migration state ==")
     with engine.connect() as conn:
-        version = conn.execute(
+        versions = conn.execute(
             text("select version_num from alembic_version")
-        ).scalar()
+        ).scalars().all()
+    if len(versions) != 1:
+        fail(f"expected exactly one deployed revision, found {len(versions)}")
+    version = versions[0]
     if not _lineage_in_deployed_chain(str(version)):
         fail(
             f"{LINEAGE_IN_CHAIN_MESSAGE}: version_num={version!r}; "

@@ -35,11 +35,13 @@ Synthetic fixtures only: no real patient data, no network, no Redis, no
 PostgreSQL. The RED-first state of each finding was captured on the pre-fix
 source (see the fix PR's RED→GREEN transcript comment).
 """
+
 from __future__ import annotations
 
 import asyncio
+import json
 from collections import defaultdict
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -49,6 +51,10 @@ from fastapi import WebSocketDisconnect
 
 import app.api.v1.endpoints.websocket_auth as ws_auth_module
 import app.ws.queue_ws as queue_ws
+from app.models.clinic import Doctor
+from app.models.online_queue import DailyQueue, OnlineQueueEntry
+from app.models.patient import Patient
+from app.models.user import User
 from app.services.token_blacklist_service import TokenBlacklistService
 
 _OFFERED = "bearer.SYNTHETIC-QUEUE-WS-JWT"
@@ -82,6 +88,9 @@ class _FakeWebSocket:
             raise RuntimeError("synthetic dead socket")
         self.sent.append(message)
 
+    async def send_text(self, message: str) -> None:
+        self.sent.append(json.loads(message))
+
     async def close(self, code=None, reason=None) -> None:
         self.closed.append({"code": code, "reason": reason})
 
@@ -114,7 +123,7 @@ def _stub_manager(monkeypatch: pytest.MonkeyPatch):
 def _mint_jwt(*, sub, jti: str | None = "synthetic-jti") -> str:
     from app.core.config import settings
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     claims = {"sub": sub, "iat": now, "exp": now + timedelta(hours=1)}
     if jti is not None:
         claims["jti"] = jti
@@ -217,6 +226,96 @@ def test_broadcast_queue_update_without_event_loop_is_skipped(
     )
 
     assert calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("role", ["Admin", "Registrar"])
+async def test_admin_and_registrar_websocket_call_is_rejected_before_broadcast(
+    monkeypatch: pytest.MonkeyPatch, role: str
+) -> None:
+    websocket = _FakeWebSocket()
+    broadcast = AsyncMock()
+    monkeypatch.setattr(ws_auth_module, "_broadcast_patient_call", broadcast)
+    actor = SimpleNamespace(id=9, username="synthetic-staff", role=role)
+
+    await ws_auth_module._handle_authenticated_message(
+        websocket,
+        {"type": "call_patient", "patient_id": 77},
+        actor,
+        "specialist_4",
+        "2026-11-11",
+        db=None,
+    )
+
+    assert websocket.sent
+    assert websocket.sent[-1] == {
+        "type": "error",
+        "message": "Недостаточно прав для вызова пациента",
+    }
+    broadcast.assert_not_awaited()
+
+
+@pytest.mark.unit
+def test_websocket_call_validation_requires_exact_doctor_queue_owner(
+    db_session,
+) -> None:
+    from app.api.v1.endpoints.websocket_auth import _validate_patient_call
+
+    owner = User(
+        username="ws_queue_owner",
+        email="ws_queue_owner@example.test",
+        full_name="WS Queue Owner",
+        hashed_password="x",
+        role="Doctor",
+        is_active=True,
+    )
+    caller = User(
+        username="ws_queue_sibling",
+        email="ws_queue_sibling@example.test",
+        full_name="WS Queue Sibling",
+        hashed_password="x",
+        role="Doctor",
+        is_active=True,
+    )
+    db_session.add_all([owner, caller])
+    db_session.flush()
+    owner_doctor = Doctor(user_id=owner.id, specialty="cardiology", active=True)
+    caller_doctor = Doctor(user_id=caller.id, specialty="cardiology", active=True)
+    db_session.add_all([owner_doctor, caller_doctor])
+    patient = Patient(first_name="WS", last_name="Patient", phone="+998900000077")
+    db_session.add(patient)
+    db_session.flush()
+    queue = DailyQueue(
+        day=date(2026, 11, 11),
+        specialist_id=owner_doctor.id,
+        queue_tag="cardiology",
+        active=True,
+    )
+    db_session.add(queue)
+    db_session.flush()
+    entry = OnlineQueueEntry(
+        queue_id=queue.id,
+        patient_id=patient.id,
+        number=7,
+        patient_name="Synthetic WS Patient",
+        status="waiting",
+        source="desk",
+    )
+    db_session.add(entry)
+    db_session.flush()
+
+    allowed, reason = _validate_patient_call(
+        db_session,
+        f"specialist_{owner_doctor.id}",
+        "2026-11-11",
+        patient.id,
+        current_user=caller,
+    )
+
+    assert allowed is False
+    assert reason
+    db_session.refresh(entry)
+    assert entry.status == "waiting"
 
 
 # ---------------------------------------------------------------------------
@@ -465,9 +564,7 @@ async def test_staff_role_can_subscribe(monkeypatch: pytest.MonkeyPatch) -> None
 # ---------------------------------------------------------------------------
 
 
-def _stub_doctor_resolver(
-    monkeypatch: pytest.MonkeyPatch, doctor
-) -> None:
+def _stub_doctor_resolver(monkeypatch: pytest.MonkeyPatch, doctor) -> None:
     monkeypatch.setattr(
         ws_auth_module, "_resolve_doctor_for_user", lambda db, user: doctor
     )
@@ -559,9 +656,7 @@ async def test_doctor_denied_foreign_department_name_room(
         headers={"origin": "http://localhost:5173", "authorization": f"Bearer {token}"}
     )
 
-    await asyncio.wait_for(
-        queue_ws.ws_queue(ws, "cardiology", "2026-11-11"), timeout=2
-    )
+    await asyncio.wait_for(queue_ws.ws_queue(ws, "cardiology", "2026-11-11"), timeout=2)
 
     manager.connect.assert_not_awaited()
     assert ws.closed and ws.closed[0]["code"] == 1008
@@ -575,7 +670,8 @@ async def test_established_queue_socket_closes_when_authorization_is_revoked(
     monkeypatch.delenv("TESTING", raising=False)
     monkeypatch.setenv("ENV", "dev")
     monkeypatch.setenv("CORS_DISABLE", "1")
-    monkeypatch.setattr(ws_auth_module, "QUEUE_WS_AUTH_RECHECK_SECONDS", 0.001)
+    # A receive timeout must trigger revalidation even on coarse monotonic clocks.
+    monkeypatch.setattr(ws_auth_module, "QUEUE_WS_AUTH_RECHECK_SECONDS", 0.0)
     calls = 0
     principal = SimpleNamespace(id=11, role="Registrar", username="syn-registrar")
 
@@ -590,7 +686,9 @@ async def test_established_queue_socket_closes_when_authorization_is_revoked(
         headers={"origin": "http://localhost:5173"}, slow_first_receive=True
     )
 
-    await asyncio.wait_for(queue_ws.ws_queue(ws, "specialist_7", "2026-11-11"), timeout=2)
+    await asyncio.wait_for(
+        queue_ws.ws_queue(ws, "specialist_7", "2026-11-11"), timeout=2
+    )
 
     manager.connect.assert_awaited_once_with(ws, _ROOM)
     manager.disconnect.assert_called_once_with(ws, _ROOM)

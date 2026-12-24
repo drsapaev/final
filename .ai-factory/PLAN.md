@@ -1,5 +1,7 @@
 # Implementation Plan: Full Recovery + UX-First Stabilization
 
+> **Recovery project only.** This dated plan applies when explicitly resuming the recovery work. For other tasks, start with [AGENTS.md](../AGENTS.md). Historical file lists and completion notes must be checked against current source.
+
 Branch: none
 Created: 2026-05-09
 
@@ -16,7 +18,7 @@ Rationale: Before VPS promotion, the local product must be mechanically verified
 
 ## AIF Workflow Contract
 
-This plan is the active fast-mode AIF plan at `.ai-factory/PLAN.md`.
+The following sequence applies only to work on this recovery plan.
 
 Required sequence:
 
@@ -38,34 +40,21 @@ Required sequence:
 
 Hard implementation rule:
 
-- Implementation must proceed through `/aif-implement @.ai-factory/PLAN.md`; do not perform ad hoc coding outside the active plan.
+- Implementation must proceed through `/aif-implement @.ai-factory/PLAN.md`; do not perform ad hoc coding outside this recovery plan when resuming it.
 - If a reviewer, gate, or verification pass raises a higher-severity finding, refine this plan first, then resume `/aif-implement @.ai-factory/PLAN.md`.
 
 ## Resume And Progress Tracking
 
 During `/aif-implement`, keep progress resume-friendly:
 
-- active plan: `.ai-factory/PLAN.md`
+- recovery plan: `.ai-factory/PLAN.md`
 - progress log: `.ai-factory/logs/RECOVERY_IMPLEMENTATION_STATUS.md`
 - after every task: update the task checkbox and record current task, completed checks, blockers, next action, and validation evidence
 - do not rely on chat memory between sessions
 
 ## Execution Gate Rules
 
-Before any runtime/code task, print the `AGENTS.md` execution pre-work block.
-
-- Use `direct_execute` only for narrow single-file fixes with known ownership and a clear validation target.
-- For GPT-6, use `advisory_gate` for UI/API work, including queue/EMR presentation and additive contract fields, when it does not change DB schema/migrations, authentication/RBAC/security, production configuration/deployment, queue ownership/fairness, or clinical lifecycle/signature rules. The gate is optional context; source, tests, user scope, and explicit boundaries control.
-- Keep `gate` mandatory for DB schema/migrations, authentication/RBAC/security, production configuration/deployment, and changes to queue ownership/fairness or clinical lifecycle/signature rules. Other agent models follow the existing gate process.
-- Use `gate_known_root_cause` only when the root-cause file is already confirmed.
-- Gate command for risky tasks:
-  `cd C:\final\ai\langgraph && .\scripts\run_agent_gate.ps1 "<task>"`
-- Gate command with known root cause:
-  `cd C:\final\ai\langgraph && .\scripts\run_agent_gate.ps1 "<task>" --known-root-cause "<relative/path>"`
-- Use the launcher instead of bare `python` or `py`; it validates Python 3.11+ and skips broken local launcher state.
-- For other local Python commands in this Windows checkout, prefer `C:\final\scripts\run_python.ps1`.
-- For a mandatory gate, read and obey the generated `Ready-to-send execution prompt` before editing when handoff is required.
-- If a mandatory gate fails, stop and report instead of editing. In GPT-6 advisory mode, a gate failure or misroute alone does not block a well-grounded task.
+Use the [root execution rules](../AGENTS.md#task-execution) before each slice. Apply all strict triggers, including cross-layer contracts and EMR. A task list or selected model cannot relax a required check. Use the project launcher and reviewed scope, inspect the resulting handoff and stop on a mandatory failure.
 
 ## Recovery Principles
 
@@ -73,7 +62,6 @@ Before any runtime/code task, print the `AGENTS.md` execution pre-work block.
 - Do not trust "100% complete" reports unless executable source, tests, migrations, CI, or browser evidence proves them.
 - Preserve the dirty worktree and do not revert unrelated user or agent changes.
 - Use `AGENTS.md` execution mode rules before every implementation slice.
-- Use the mandatory gate for DB/schema migrations, authentication/RBAC/security, production configuration/deployment, and changes to queue ownership/fairness or clinical lifecycle/signature rules. For eligible GPT-6 UI/API work, gate use is optional and advisory as described in `AGENTS.md`.
 - Do not expose secrets, credentials, tokens, production URLs, or patient data.
 - AI features must remain draft/suggestion/support only; final clinical decisions require doctor/admin approval.
 

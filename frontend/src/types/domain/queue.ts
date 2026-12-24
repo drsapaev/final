@@ -176,6 +176,30 @@ export interface ReceptionSlotArgs {
   targetDate: string;
 }
 
+/** Authoritative physical reception queues; never infer these from ticket IDs. */
+export interface ReceptionQueueOption {
+  id: number;
+  tag: string | null;
+  cabinet: string | number | null;
+  opened_at: string | null;
+  active: boolean;
+}
+
+export interface ReceptionOptions {
+  clinic_date: string;
+  queues: ReceptionQueueOption[];
+}
+
+export interface OpenReceptionArgs extends ReceptionSlotArgs {
+  /** Zero means create only when there is no physical queue. */
+  dailyQueueId: number;
+}
+
+export interface CloseReceptionArgs extends ReceptionSlotArgs {
+  dailyQueueId: number;
+  expectedOpenedAt: string;
+}
+
 export interface QueueActionResponse {
   success?: boolean;
   message?: string;
