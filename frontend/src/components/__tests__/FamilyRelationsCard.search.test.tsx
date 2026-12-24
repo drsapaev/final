@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import FamilyRelationsCard from '../patient/FamilyRelationsCard';
 import apiClient from '../../api/client';
@@ -35,16 +35,20 @@ describe('family patient search uses the backend query contract', () => {
   });
 
   it('searches by trimmed q beyond the first page, excludes current patient, and never links automatically', async () => {
-    render(<FamilyRelationsCard patientId={1} patientName="SYNTHETIC-Own" canEdit />);
-    fireEvent.click(await screen.findByRole('button', { name: 'patient.pat_fam_add' }));
+    await act(async () => {
+      render(<FamilyRelationsCard patientId={1} patientName="SYNTHETIC-Own" canEdit />);
+    });
+    fireEvent.click(screen.getByText('patient.pat_fam_add'));
     fireEvent.change(screen.getByLabelText('Search patient by name or phone'), {
       target: { value: ' DEV-DEMO-Search ' },
     });
-    fireEvent.click(screen.getByRole('button', { name: 'patient.pat_fam_search_button' }));
-    await waitFor(() => expect(get).toHaveBeenCalledWith('/patients/', {
+    await act(async () => {
+      fireEvent.click(screen.getByText('patient.pat_fam_search_button'));
+    });
+    expect(get).toHaveBeenCalledWith('/patients/', {
       params: { q: 'DEV-DEMO-Search', limit: 10 },
-    }));
-    expect(await screen.findByText(/SYNTHETIC-Relative/)).toBeInTheDocument();
+    });
+    expect(screen.getByText(/SYNTHETIC-Relative/)).toBeInTheDocument();
     expect(screen.queryByText(/SYNTHETIC-Unrelated/)).not.toBeInTheDocument();
     expect(screen.queryByText(/DEV-DEMO-Search SYNTHETIC-Own/)).not.toBeInTheDocument();
     expect(post).not.toHaveBeenCalled();
