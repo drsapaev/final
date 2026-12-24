@@ -18,9 +18,9 @@ if BASE_DIR not in sys.path:
 from app.core.config import settings  # noqa: E402
 from app.db.base import Base  # noqa: F401, E402
 from app.db.windows_roles import (  # noqa: E402
-    MIGRATOR,
     guard_engine,
     migration_url,
+    migrator_for,
     split_enabled,
 )
 
@@ -47,7 +47,7 @@ def get_url() -> str:
             "DATABASE_URL is not set and sqlalchemy.url is missing in alembic.ini"
         )
     if split_enabled(settings, url):
-        return migration_url()
+        return migration_url(settings.TRUSTED_DB_RUNTIME_ROLE)
     return url
 
 
@@ -91,7 +91,7 @@ def run_migrations_online() -> None:
             poolclass=pool.NullPool,
             connect_args={"hostaddr": "127.0.0.1", "connect_timeout": 5},
         )
-        guard_engine(connectable, MIGRATOR)
+        guard_engine(connectable, migrator_for(settings.TRUSTED_DB_RUNTIME_ROLE))
     else:
         connectable = create_engine(url, poolclass=pool.NullPool)
 
