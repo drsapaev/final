@@ -1175,7 +1175,11 @@ def test_recovery_migration_requires_visible_existing_revision(scratch_pg):
     from sqlalchemy.engine import URL
     from sqlalchemy.pool import NullPool
 
-    from app.db import windows_roles as roles
+    # Load the role contract without importing application DB settings: this
+    # regression also runs in the standalone recovery CI image.
+    roles = runpy.run_path(
+        str(Path(__file__).resolve().parents[2] / "app/db/windows_roles.py")
+    )
 
     sql, invoke, _ = scratch_pg
     target = "synthetic_source"
@@ -1207,10 +1211,10 @@ def test_recovery_migration_requires_visible_existing_revision(scratch_pg):
 
     def require_revision():
         with engine.connect() as connection:
-            roles.verify_recovery_migration_revision(connection)
+            roles["verify_recovery_migration_revision"](connection)
 
     def expect_rejected():
-        with pytest.raises(roles.RoleBoundaryError, match="migration revision"):
+        with pytest.raises(roles["RoleBoundaryError"], match="migration revision"):
             require_revision()
 
     try:
