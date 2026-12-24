@@ -49,7 +49,7 @@ import os
 import sys
 import threading
 import uuid
-from datetime import datetime, time, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -166,7 +166,9 @@ def pg_engine():
 
         engine = create_engine(sa_url, future=True)
         with engine.connect() as conn:
-            version = conn.execute(text("select version_num from alembic_version")).scalar()
+            version = conn.execute(
+                text("select version_num from alembic_version")
+            ).scalar()
             dialect = conn.execute(text("select version()")).scalar()
         assert version, "alembic_version must be present after upgrade"
         assert "PostgreSQL" in (dialect or ""), "RQ-14 proof requires real PostgreSQL"
@@ -218,6 +220,7 @@ def _seed_join_world(
     (mirroring the stomatology profile carrying ["dental", "stomatology",
     "dentist"]). Default ``None`` keeps the pre-RQ-14.b aligned shape."""
     from app.core.security import get_password_hash
+    from app.crud.clinic import update_queue_settings
     from app.models.clinic import Doctor
     from app.models.online_queue import QueueToken
     from app.models.patient import Patient
@@ -241,6 +244,11 @@ def _seed_join_world(
         session.commit()
         session.refresh(user)
 
+    # Use the actual admission settings rather than the legacy class default.
+    update_queue_settings(
+        session, {"queue_start_hour": 0, "auto_close_time": "23:59"}, user.id
+    )
+
     # RQ-09.b note: the live QR join matches specialist_id_override against
     # QueueProfile.id FIRST — a small Doctor.id colliding with a seeded
     # profile (baseline seeds profiles ids 1..7) silently reroutes the join.
@@ -249,9 +257,7 @@ def _seed_join_world(
     # specialty keep the collision out of the scenario).
     from sqlalchemy import func as sa_func
 
-    max_profile_id = (
-        session.query(sa_func.max(QueueProfile.id)).scalar() or 0
-    )
+    max_profile_id = session.query(sa_func.max(QueueProfile.id)).scalar() or 0
 
     profile_key = f"cardiology_{suffix}"
     profile = QueueProfile(
@@ -259,9 +265,7 @@ def _seed_join_world(
         title=f"Cardiology {suffix}",
         title_ru=f"Кардиология {suffix}",
         queue_tags=(
-            profile_queue_tags
-            if profile_queue_tags is not None
-            else [profile_key]
+            profile_queue_tags if profile_queue_tags is not None else [profile_key]
         ),
         is_active=True,
         show_on_qr_page=True,
@@ -305,9 +309,7 @@ def _seed_join_world(
         session.refresh(filler_doctor)
         if filler_doctor.id > max_profile_id:
             doctor = filler_doctor
-    doctor.specialty = (
-        doctor_specialty if doctor_specialty is not None else profile_key
-    )
+    doctor.specialty = doctor_specialty if doctor_specialty is not None else profile_key
     session.add(doctor)
     session.commit()
     session.refresh(doctor)
@@ -390,13 +392,6 @@ def _seed_join_world(
     }
 
 
-def _patch_online_window() -> None:
-    """Open the online window for the whole test day (00:00)."""
-    from app.services.queue_service import QueueBusinessService
-
-    QueueBusinessService.ONLINE_QUEUE_START_TIME = time(0, 0)
-
-
 def _desk_assignment(pg_engine, visit_id: int, day) -> dict:
     """Desk seam: RegistrarWizardQueueAssignmentService on its own session."""
     from app.models.visit import Visit
@@ -423,7 +418,15 @@ def _desk_assignment(pg_engine, visit_id: int, day) -> dict:
         session.close()
 
 
-def _qr_join(pg_engine, token_str: str, doctor_id: int, patient_name: str, phone: str) -> dict:
+def _qr_join(
+    pg_engine,
+    token_str: str,
+    specialist_id: int,
+    patient_name: str,
+    phone: str,
+    *,
+    specialist_type: str | None = None,
+) -> dict:
     """QR seam: queue_service.join_queue_with_token on its own session."""
     from app.services.queue_service import queue_service
 
@@ -435,7 +438,8 @@ def _qr_join(pg_engine, token_str: str, doctor_id: int, patient_name: str, phone
             token_str=token_str,
             patient_name=patient_name,
             phone=phone,
-            specialist_id_override=doctor_id,
+            specialist_id_override=specialist_id,
+            specialist_type=specialist_type,
             source="online",
         )
         return {
@@ -504,10 +508,7 @@ def _queues_for_doctor(pg_engine, day) -> list[dict]:
 @pytest.mark.queue
 def test_desk_then_qr_aligned_tags_share_queue_row(pg_engine, pg_session):
     """S-12 positive control: aligned tags → one queue row, numbering continues."""
-    _patch_online_window()
-    world = _seed_join_world(
-        pg_session, suffix="align", service_tag="cardiology_align"
-    )
+    world = _seed_join_world(pg_session, suffix="align", service_tag="cardiology_align")
 
     desk = _desk_assignment(pg_engine, world["visit"].id, world["day"])
     assert desk["error"] is None, desk
@@ -548,6 +549,74 @@ def test_desk_then_qr_aligned_tags_share_queue_row(pg_engine, pg_session):
 
 @pytest.mark.integration
 @pytest.mark.queue
+@pytest.mark.parametrize(("online_start", "desk_number"), [(6, 2), (2, 3)])
+def test_qr_then_desk_use_live_numbers_without_replacing_online_reservation(
+    pg_engine, pg_session, online_start, desk_number
+):
+    from app.services.queue_service import queue_service
+
+    suffix = f"live{online_start}"
+    world = _seed_join_world(
+        pg_session, suffix=suffix, service_tag=f"cardiology_{suffix}"
+    )
+    doctor_id = world["doctor"].id
+    world["doctor"].start_number_online = online_start
+    pg_session.commit()
+    queue = queue_service.get_or_create_daily_queue(
+        pg_session,
+        day=world["day"],
+        specialist_id=doctor_id,
+        queue_tag=world["doctor"].specialty,
+    )
+    assert queue.start_number == online_start
+    queue_id = queue.id
+    number = queue_service.get_next_queue_number(pg_session, daily_queue=queue)
+    reservation = queue_service.create_queue_entry(
+        pg_session,
+        daily_queue=queue,
+        number=number,
+        source="confirmation",
+        patient_name="SYNTHETIC Online Reservation",
+        commit=False,
+    )
+    reservation_id = reservation.id
+    pg_session.commit()
+    assert number == online_start
+
+    qr_args = (
+        pg_engine,
+        world["token"].token,
+        doctor_id,
+        "RQ-14 QR Patient",
+        "+998901000002",
+    )
+    qr = _qr_join(*qr_args)
+    assert qr["error"] is None, qr
+    assert qr["queue_id"] == queue_id
+    assert qr["number"] == 1
+
+    visit_id = world["visit"].id
+    desk = _desk_assignment(pg_engine, visit_id, world["day"])
+    assert desk["error"] is None, desk
+    assert desk["assignments"][visit_id][0]["number"] == desk_number
+
+    replay = _qr_join(*qr_args)
+    assert replay["error"] is None, replay
+    assert replay["duplicate"] is True
+    assert (replay["entry_id"], replay["number"]) == (qr["entry_id"], 1)
+
+    entries = _entries(pg_engine, queue_id)
+    assert len(entries) == 3
+    assert {row["source"]: row["number"] for row in entries} == {
+        "online": 1,
+        "desk": desk_number,
+        "confirmation": online_start,
+    }
+    assert pg_session.get(type(reservation), reservation_id).number == online_start
+
+
+@pytest.mark.integration
+@pytest.mark.queue
 def test_concurrent_desk_and_qr_numbering_stay_unique_within_one_queue(
     pg_engine, pg_session
 ):
@@ -564,7 +633,6 @@ def test_concurrent_desk_and_qr_numbering_stay_unique_within_one_queue(
     is asserted here; numbers repeating ACROSS queues is a different
     (preserved) contract."""
 
-    _patch_online_window()
     world = _seed_join_world(pg_session, suffix="race", service_tag="cardiology_race")
 
     from app.models.online_queue import DailyQueue
@@ -616,16 +684,12 @@ def test_concurrent_desk_and_qr_numbering_stay_unique_within_one_queue(
     assert len(entries) == 2, f"both writers must land on the shared row: {entries}"
     numbers = sorted(e["number"] for e in entries)
     # THE CONTRACT (RQ-14.a): per-queue numbers must not duplicate.
-    assert len(set(numbers)) == 2, (
-        f"per-queue uniqueness violated: {numbers}"
-    )
+    assert len(set(numbers)) == 2, f"per-queue uniqueness violated: {numbers}"
 
 
 @pytest.mark.integration
 @pytest.mark.queue
-def test_qr_override_and_desk_share_row_for_registered_direction(
-    pg_engine, pg_session
-):
+def test_qr_override_and_desk_share_row_for_registered_direction(pg_engine, pg_session):
     """RQ-14.b FIXED (was the E-033 owner-fork pin, flipped per D-01):
     desk and the QR doctor-override join resolve ONE row for the same
     registered direction.
@@ -646,7 +710,6 @@ def test_qr_override_and_desk_share_row_for_registered_direction(
     (``service.queue_tag``); when the service is registered under the
     direction's canonical key, both surfaces share the row and
     numbering continues (1, 2) with sources desk/online preserved."""
-    _patch_online_window()
     drifted = "cardio_legacy_flip"
     world = _seed_join_world(
         pg_session,
@@ -695,8 +758,9 @@ def test_qr_override_and_desk_share_row_for_registered_direction(
 
 @pytest.mark.integration
 @pytest.mark.queue
+@pytest.mark.parametrize("select_profile", [False, True], ids=["doctor", "profile"])
 def test_distinct_direction_tags_keep_separate_rows_without_raw_specialty(
-    pg_engine, pg_session
+    pg_engine, pg_session, select_profile
 ):
     """RQ-14.b no-collapse half (D-01): separate tags stay separate rows;
     no queue row carries the RAW specialty spelling anymore.
@@ -709,15 +773,16 @@ def test_distinct_direction_tags_keep_separate_rows_without_raw_specialty(
     rows is the correct outcome here; the flipped part is the tag
     SOURCE: the QR row must be the registry key, not the raw
     ``doctor.specialty`` string the legacy branch used before."""
-    _patch_online_window()
-    drifted = "cardio_legacy_noc"
-    outside_tag = "cardiology_outside_noc"
+    suffix = "nocp" if select_profile else "nocd"
+    drifted = f"cardio_legacy_{suffix}"
+    outside_tag = f"cardiology_outside_{suffix}"
+    profile_key = f"cardiology_{suffix}"
     world = _seed_join_world(
         pg_session,
-        suffix="noc",
+        suffix=suffix,
         service_tag=outside_tag,
         doctor_specialty=drifted,
-        profile_queue_tags=["cardiology_noc", drifted],
+        profile_queue_tags=[profile_key, drifted],
     )
 
     desk = _desk_assignment(pg_engine, world["visit"].id, world["day"])
@@ -727,9 +792,10 @@ def test_distinct_direction_tags_keep_separate_rows_without_raw_specialty(
     qr = _qr_join(
         pg_engine,
         world["token"].token,
-        world["doctor"].id,
+        world["profile"].id if select_profile else world["doctor"].id,
         "RQ-14 QR Patient NoCollapse",
         "+998901000002",
+        specialist_type="profile" if select_profile else None,
     )
     assert qr["error"] is None, qr
     assert qr["duplicate"] is False
@@ -744,10 +810,11 @@ def test_distinct_direction_tags_keep_separate_rows_without_raw_specialty(
     assert len(queues) == 2, f"expected separate direction rows, got {queues}"
     # …both tags are CANONICAL sources: the service tag verbatim (desk)
     # and the direction registry key (QR).
-    assert tags == {outside_tag, "cardiology_noc"}, (
-        f"expected canonical tags only, got {tags}"
-    )
+    assert tags == {
+        outside_tag,
+        profile_key,
+    }, f"expected canonical tags only, got {tags}"
     # The per-surface raw-specialty fallback is gone.
-    assert drifted not in tags, (
-        f"raw specialty spelling must not own a queue row: {tags}"
-    )
+    assert (
+        drifted not in tags
+    ), f"raw specialty spelling must not own a queue row: {tags}"

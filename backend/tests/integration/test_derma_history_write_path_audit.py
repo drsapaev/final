@@ -792,6 +792,10 @@ class TestDermaHistoryWritePathAudit:
             "created_at",
             "updated_at",
             "is_active",
+            # DERMAHIST-BE-002: provenance columns are part of the frozen
+            # source read; history distinguishes draft from signed rows.
+            "status",
+            "signed_at",
         ]
         assert [column.name for column in _VISIT_SOURCE_COLUMNS] == [
             "id",

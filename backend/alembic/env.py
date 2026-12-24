@@ -17,6 +17,12 @@ if BASE_DIR not in sys.path:
 # Импорты после настройки sys.path
 from app.core.config import settings  # noqa: E402
 from app.db.base import Base  # noqa: F401, E402
+from app.db.windows_roles import (  # noqa: E402
+    guard_engine,
+    migration_url,
+    migrator_for,
+    split_enabled,
+)
 
 # this is the Alembic Config object, which provides access to the values
 # within the .ini file in use.
@@ -40,6 +46,8 @@ def get_url() -> str:
         raise RuntimeError(
             "DATABASE_URL is not set and sqlalchemy.url is missing in alembic.ini"
         )
+    if split_enabled(settings, url):
+        return migration_url(settings.TRUSTED_DB_RUNTIME_ROLE)
     return url
 
 
@@ -77,7 +85,15 @@ def run_migrations_online() -> None:
     """Run migrations in 'online' mode'."""
     # FIX: создаём engine напрямую, чтобы не споткнуться о ключ 'url'
     url = get_url()
-    connectable = create_engine(url, poolclass=pool.NullPool)
+    if settings.WINDOWS_POSTGRES_ROLE_SPLIT:
+        connectable = create_engine(
+            url,
+            poolclass=pool.NullPool,
+            connect_args={"hostaddr": "127.0.0.1", "connect_timeout": 5},
+        )
+        guard_engine(connectable, migrator_for(settings.TRUSTED_DB_RUNTIME_ROLE))
+    else:
+        connectable = create_engine(url, poolclass=pool.NullPool)
 
     # ✅ SECURITY: Enable foreign key enforcement for SQLite in Alembic migrations
     # ✅ FIX: Передаем url как параметр через замыкание, чтобы избежать проблем с областью видимости

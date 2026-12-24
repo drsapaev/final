@@ -339,7 +339,8 @@ def _queue_api_legacy_creator(engine, day, doctor_id, barrier, errors, queue_ids
 @pytest.mark.integration
 @pytest.mark.parametrize("has_archived_null_tag", [False, True])
 def test_batch_reuses_an_active_queue_with_a_legacy_empty_tag(
-    lock_parity_engine, has_archived_null_tag,
+    lock_parity_engine,
+    has_archived_null_tag,
 ):
     from datetime import date
 
@@ -347,7 +348,11 @@ def test_batch_reuses_an_active_queue_with_a_legacy_empty_tag(
     doctor_id = _seed_doctor(lock_parity_engine)
     with Session(lock_parity_engine) as seed:
         if has_archived_null_tag:
-            seed.add(DailyQueue(day=day, specialist_id=doctor_id, queue_tag=None, active=False))
+            seed.add(
+                DailyQueue(
+                    day=day, specialist_id=doctor_id, queue_tag=None, active=False
+                )
+            )
         queue = DailyQueue(day=day, specialist_id=doctor_id, queue_tag="", active=True)
         seed.add(queue)
         seed.flush()
@@ -355,7 +360,9 @@ def test_batch_reuses_an_active_queue_with_a_legacy_empty_tag(
         seed.commit()
 
     with Session(lock_parity_engine) as batch:
-        queue = crud_online_queue.get_or_create_daily_queue(batch, day, doctor_id, queue_tag=None)
+        queue = crud_online_queue.get_or_create_daily_queue(
+            batch, day, doctor_id, queue_tag=None
+        )
         assert queue.id == queue_id
         assert queue.active and queue.queue_tag == ""
 
@@ -411,12 +418,9 @@ def test_batch_never_reuses_an_archived_untagged_queue(
         assert archived.start_number == 41
         assert archived.policy_version == policy
         assert archived.online_issued_count == issued_count
-        assert (
-            check.query(DailyQueue)
-            .filter(DailyQueue.day == day, DailyQueue.specialist_id == doctor_id)
-            .count()
-            == (1 if use_v1 else 2)
-        )
+        assert check.query(DailyQueue).filter(
+            DailyQueue.day == day, DailyQueue.specialist_id == doctor_id
+        ).count() == (1 if use_v1 else 2)
 
 
 @pytest.mark.integration
@@ -883,29 +887,29 @@ def test_direct_call_sends_once_after_commit(lock_parity_engine, monkeypatch):
     doctor_id = _seed_doctor(engine)
     suffix = uuid.uuid4().hex
     with Session(engine) as setup:
-        callers = [
-            User(
-                username=f"synthetic-call-{suffix}-{index}",
-                full_name="Synthetic operator", role="Admin", hashed_password="!",
-                is_active=True,
-            )
-            for index in range(2)
-        ]
+        # Independent sessions race on behalf of the same authorized
+        # physician. A non-owner would fail before testing the claim.
+        caller_id = setup.get(Doctor, doctor_id).user_id
         patient = Patient(first_name="Synthetic", last_name="Queue Call")
         queue = DailyQueue(
-            day=clinic_today(setup), specialist_id=doctor_id,
-            queue_tag="cardiology_common", active=True,
+            day=clinic_today(setup),
+            specialist_id=doctor_id,
+            queue_tag="cardiology_common",
+            active=True,
         )
-        setup.add_all([*callers, patient, queue])
+        setup.add_all([patient, queue])
         setup.flush()
         entry = OnlineQueueEntry(
-            queue_id=queue.id, patient_id=patient.id, number=1,
-            patient_name="Synthetic Queue Call", status="waiting", source="desk",
+            queue_id=queue.id,
+            patient_id=patient.id,
+            number=1,
+            patient_name="Synthetic Queue Call",
+            status="waiting",
+            source="desk",
         )
         setup.add(entry)
         setup.flush()
         entry_id = entry.id
-        caller_ids = [user.id for user in callers]
         setup.commit()
 
     prepare = Mock(return_value=({"type": "synthetic"}, ["synthetic-display"]))
@@ -916,7 +920,7 @@ def test_direct_call_sends_once_after_commit(lock_parity_engine, monkeypatch):
         with Session(engine) as observer:
             committed = observer.get(OnlineQueueEntry, entry_id)
             assert committed.status == "called"
-            assert committed.called_by_user_id == caller_ids[0]
+            assert committed.called_by_user_id == caller_id
         return {board_ids[0]: "published_only"}
 
     send = AsyncMock(side_effect=verify_committed_before_send)
@@ -936,12 +940,14 @@ def test_direct_call_sends_once_after_commit(lock_parity_engine, monkeypatch):
             )
             assert db.get(OnlineQueueEntry, entry_id).status == "waiting"
             with pytest.raises(HTTPException) as denied:
-                anyio.run(call_on_worker, db, db.get(User, caller_ids[1]))
+                anyio.run(call_on_worker, db, db.get(User, caller_id))
             return denied.value.status_code
 
     with ThreadPoolExecutor(max_workers=1) as pool, Session(engine) as first:
         first.scalar(
-            select(OnlineQueueEntry).where(OnlineQueueEntry.id == entry_id).with_for_update()
+            select(OnlineQueueEntry)
+            .where(OnlineQueueEntry.id == entry_id)
+            .with_for_update()
         )
         pending = pool.submit(call_again)
         deadline = time.monotonic() + 5
@@ -961,14 +967,16 @@ def test_direct_call_sends_once_after_commit(lock_parity_engine, monkeypatch):
             else:
                 pytest.fail("The second call did not reach the entry lock")
 
-        result = anyio.run(call_on_worker, first, first.get(User, caller_ids[0]))
+        result = anyio.run(call_on_worker, first, first.get(User, caller_id))
         assert result["success"]
         assert result["display_delivery"] == "published_only"
         assert pending.result(timeout=8) == 400
 
     assert prepare.call_count == 1
-    send.assert_awaited_once_with({"type": "synthetic"}, board_ids=["synthetic-display"])
+    send.assert_awaited_once_with(
+        {"type": "synthetic"}, board_ids=["synthetic-display"]
+    )
     with Session(engine) as check:
         entry = check.get(OnlineQueueEntry, entry_id)
         assert entry.status == "called"
-        assert entry.called_by_user_id == caller_ids[0]
+        assert entry.called_by_user_id == caller_id

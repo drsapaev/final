@@ -51,6 +51,8 @@ export const useRegistrarNavigation = ({
   // Раньше был useState(null) — F5 сбрасывал выбранное отделение.
   const [activeTab, setActiveTabRaw] = useState(() => doctorIdFromParams(searchParams) ? null : searchParams.get('dept') || null);
   const [activeDoctorId, setActiveDoctorIdRaw] = useState(() => doctorIdFromParams(searchParams));
+  const [patientPrefillError, setPatientPrefillError] = useState(false);
+  const [patientPrefillAttempt, setPatientPrefillAttempt] = useState(0);
   // RQ-20 (срез RQ-20.a): браузерные back/forward (и любой внешний переход,
   // меняющий ?dept=, пока панель смонтирована) обязаны возвращать UI к вкладке
   // из URL. useState-инициализатор выполняется только при маунте, поэтому без
@@ -142,50 +144,109 @@ export const useRegistrarNavigation = ({
   const searchQuery = useMemo(() => (searchParams.get('q') || '').toLowerCase(), [searchParams]);
   const statusFilter = useMemo(() => searchParams.get('status'), [searchParams]);
 
-  // ✅ Получаем patientId из URL для автоматического поиска
+  // ✅ Получаем patientId из URL без частичного parseInt вроде "12x" → 12.
   const patientIdFromUrl = useMemo(() => {
-    const id = searchParams.get('patientId');
-    return id ? parseInt(id, 10) : null;
+    const raw = searchParams.get('patientId');
+    if (!raw || !/^[1-9]\d*$/.test(raw)) return null;
+    const id = Number(raw);
+    return Number.isSafeInteger(id) ? id : null;
   }, [searchParams]);
+  const isNewAppointmentPatientHandoff = searchParams.get('action') === 'new' && searchParams.has('patientId');
 
-  // ✅ Эффект для автоматической загрузки пациента из URL
+  const retryPatientPrefill = useCallback(() => {
+    setPatientPrefillError(false);
+    setPatientPrefillAttempt((attempt) => attempt + 1);
+  }, []);
+
+  // Remove legacy patientName query parameters at once; patient FIO must not
+  // stay in the browser URL or history when upgrading old links.
   useEffect(() => {
+    if (!searchParams.has('patientName')) return;
+    const next = new URLSearchParams(searchParams);
+    next.delete('patientName');
+    setSearchParams(next, { replace: true });
+  }, [searchParams, setSearchParams]);
+
+  // Existing-patient handoff carries the record ID into the wizard. Ordinary
+  // visit links keep their patient-ID filter, without putting FIO in the URL.
+  useEffect(() => {
+    let cancelled = false;
     const loadPatientFromUrl = async () => {
-      if (!patientIdFromUrl) return;
+      if (!patientIdFromUrl) {
+        setPatientPrefillError(isNewAppointmentPatientHandoff);
+        return;
+      }
+      const isNewAppointment = isNewAppointmentPatientHandoff;
+      setPatientPrefillError(false);
 
       try {
-        // UX Audit Registrar #1: raw fetch() с ручным Authorization-хедером
-        // заменён на getPatient() из api/patients.
-        // Auth-token добавляется автоматически axios-interceptor'ом в api/client.js.
-        // 401/403 обрабатываются интерсептором (redirect to login или refresh).
         const patientData = await getPatient(patientIdFromUrl);
-        const patientName = `${patientData.last_name || ''} ${patientData.first_name || ''}`.trim();
-
-        // Устанавливаем поисковый запрос с именем пациента
-        setSearchParams((prev) => {
-          const newParams = new URLSearchParams(prev);
-          newParams.set('q', patientName);
-          return newParams;
-        });
-
-        // UX Audit R-3.6: убрано логирование patientName (PII leak).
-        logger.info('[Registrar] Загружен пациент из URL (patientId matched)');
+        if (cancelled) return;
+        if (String(patientData.id) !== String(patientIdFromUrl)) throw new Error('Unexpected patient record');
+        if (isNewAppointment) {
+          const patientName = [patientData.last_name, patientData.first_name, patientData.middle_name]
+            .filter((part) => typeof part === 'string' && part.trim())
+            .join(' ');
+          const phone = patientData.phone || '';
+          const address = patientData.address || '';
+          setWizardEditMode(false);
+          setWizardInitialData({
+            patient_id: patientData.id,
+            patient_fio: patientName || patientData.full_name || patientData.name || '',
+            patient_phone: phone,
+            patient_birth_date: patientData.birth_date || patientData.birthDate || '',
+            patient_sex: patientData.sex || patientData.gender || '',
+            patient_address: address,
+            patient: {
+              id: patientData.id,
+              fio: patientName || patientData.full_name || patientData.name || '',
+              phone,
+              address,
+              sex: patientData.sex || patientData.gender || '',
+            },
+          });
+          setShowWizard(true);
+          setSearchParams((prev) => {
+            const next = new URLSearchParams(prev);
+            next.delete('patientId');
+            next.delete('patientName');
+            next.delete('action');
+            return next;
+          }, { replace: true });
+        } else {
+          setSearchParams((prev) => {
+            const next = new URLSearchParams(prev);
+            next.set('q', String(patientData.id));
+            next.delete('patientName');
+            return next;
+          }, { replace: true });
+        }
+        logger.info('[Registrar] Patient link resolved by record ID');
       } catch (error: unknown) {
-        // 404 — пациент не найден, не логируем как error.
+        if (cancelled) return;
         const status = (error as HttpApiError)?.response?.status;
-        if (status !== 404) {
-          logger.error('[Registrar] Не удалось загрузить пациента:', error);
+        if (isNewAppointment) {
+          setPatientPrefillError(true);
+        } else if (status !== 404) {
+          logger.error('[Registrar] Patient link unavailable');
         }
       }
     };
 
-    loadPatientFromUrl();
-  }, [patientIdFromUrl, setSearchParams]);
+    void loadPatientFromUrl();
+    return () => {
+      cancelled = true;
+    };
+  }, [patientIdFromUrl, isNewAppointmentPatientHandoff, patientPrefillAttempt,
+    setSearchParams, setShowWizard, setWizardEditMode, setWizardInitialData]);
 
   // ── Wizard launch triggers (entry points) ─────────────────────────────────
   // Обработчик события из хедера для открытия мастера записи
   useEffect(() => {
     const handleOpenWizard = () => {
+      if (showWizard || isNewAppointmentPatientHandoff) return;
+      setWizardEditMode(false);
+      setWizardInitialData(null);
       setShowWizard(true);
     };
 
@@ -193,7 +254,7 @@ export const useRegistrarNavigation = ({
     return () => {
       window.removeEventListener('openAppointmentWizard', handleOpenWizard);
     };
-  }, [setShowWizard]);
+  }, [isNewAppointmentPatientHandoff, showWizard, setShowWizard, setWizardEditMode, setWizardInitialData]);
 
   // P-008 companion: when the user clicks "Новая запись" from another page,
   // HeaderNew navigates to /registrar?action=new. Detect that query param on
@@ -202,15 +263,18 @@ export const useRegistrarNavigation = ({
   useEffect(() => {
     const action = searchParams.get('action');
     if (action === 'new' && !showWizard) {
+      // Wait for a selected patient to load; opening the blank form first
+      // creates the duplicate-search flow this handoff is meant to remove.
+      if (isNewAppointmentPatientHandoff) return;
+      setWizardEditMode(false);
+      setWizardInitialData(null);
       setShowWizard(true);
       // Clean the URL so a refresh or back-navigation does not re-open the wizard
       const next = new URLSearchParams(searchParams);
       next.delete('action');
       setSearchParams(next, { replace: true });
     }
-    // setSearchParams is a stable identity from useSearchParams — React Router 6.3+
-    // guarantees referential stability, so it is safe to omit from deps.
-  }, [searchParams, showWizard, setShowWizard]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [searchParams, setSearchParams, showWizard, setShowWizard, isNewAppointmentPatientHandoff, setWizardEditMode, setWizardInitialData]);
 
   // UX Audit Registrar #17: Keyboard shortcuts для продуктивности регистратора.
   // Ctrl+N — новая запись (открыть wizard)
@@ -249,6 +313,8 @@ export const useRegistrarNavigation = ({
     searchQuery,
     statusFilter,
     patientIdFromUrl,
+    patientPrefillError,
+    retryPatientPrefill,
   };
 };
 

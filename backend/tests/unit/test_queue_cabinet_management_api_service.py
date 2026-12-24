@@ -275,7 +275,7 @@ class TestQueueCabinetManagementApiService:
 
         manager = SimpleNamespace(connections=[], broadcast_patient_call=AsyncMock())
         display_service = DisplayWebSocketApiService(
-            db=None,
+            db=db_session,
             repository=SimpleNamespace(
                 get_queue_entry=lambda _entry_id: SimpleNamespace(
                     id=entry.id,
@@ -293,7 +293,7 @@ class TestQueueCabinetManagementApiService:
         result = await display_service.call_patient(
             entry_id=entry.id,
             board_ids=[],
-            current_user=SimpleNamespace(id=admin_user.id, role="Admin"),
+            current_user=db_session.get(User, doctor.user_id),
         )
 
         assert result["call_data"]["cabinet"] == "305"

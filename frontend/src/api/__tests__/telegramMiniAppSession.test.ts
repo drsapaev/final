@@ -196,12 +196,12 @@ describe('isolated Telegram patient session client', () => {
     mocks.get.mockResolvedValueOnce({ data: { csrf_token: 'synthetic-csrf' } }).mockReturnValueOnce(recovery.promise);
     mocks.post.mockImplementation((url: string, body?: { init_data?: string }) => {
       if (url.endsWith('/auth/exchange')) return Promise.resolve({ data: pair(body?.init_data === 'launch-b' ? 'b' : 'a') });
-      if (url.endsWith('/appointments')) return Promise.reject(failure(403, '', { 'x-csrf-status': 'rejected' }));
+      if (url.endsWith('/booking-requests')) return Promise.reject(failure(403, '', { 'x-csrf-status': 'rejected' }));
       return Promise.resolve({ data: {} });
     });
     const { telegramMiniAppApi, telegramMiniAppSessions, store } = await client();
     await telegramMiniAppSessions.list('launch-a');
-    const oldRequest = telegramMiniAppApi.post('/telegram/mini-app/appointments', { initData: 'launch-a' })
+    const oldRequest = telegramMiniAppApi.post('/telegram/mini-app/booking-requests', { initData: 'launch-a' })
       .then(() => 'unexpected-success', (error: { code?: string }) => error.code);
     await vi.waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(2));
     const newRequest = telegramMiniAppApi.post('/telegram/mini-app/patient/manifest', { initData: 'launch-b' });
@@ -209,7 +209,7 @@ describe('isolated Telegram patient session client', () => {
     recovery.resolve({ data: { csrf_token: 'synthetic-csrf-next' } });
     await newRequest;
     expect(await oldRequest).toBe('ERR_CANCELED');
-    expect(mocks.post.mock.calls.filter(([url]) => url.endsWith('/appointments'))).toHaveLength(1);
+    expect(mocks.post.mock.calls.filter(([url]) => url.endsWith('/booking-requests'))).toHaveLength(1);
     expect(store.get()?.access_token).toBe('access-b');
   });
 
@@ -292,7 +292,7 @@ describe('isolated Telegram patient session client', () => {
       const sent = mocks.post.mock.calls.length;
 
       const stale = operation === 'list' ? telegramMiniAppSessions.list('launch-a')
-        : telegramMiniAppApi.post('/telegram/mini-app/appointments/preview', { initData: 'launch-a' });
+        : telegramMiniAppApi.post('/telegram/mini-app/booking-requests/list', { initData: 'launch-a' });
 
       await expect(stale).rejects.toMatchObject({ code: 'ERR_CANCELED' });
       expect(mocks.post).toHaveBeenCalledTimes(sent);

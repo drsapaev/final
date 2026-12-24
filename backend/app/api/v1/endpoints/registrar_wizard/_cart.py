@@ -298,6 +298,21 @@ def create_cart_appointments(
         # Capture the clinic calendar day once for validation, locking and
         # assignment, even if the clinic and host cross midnight separately.
         today = clinic_today(db)
+        if cart_data.today_only:
+            if (
+                http_request is None
+                or not http_request.headers.get("Idempotency-Key", "").strip()
+            ):
+                raise HTTPException(
+                    status_code=400, detail="Для добавления услуги нужен ключ запроса"
+                )
+            if not cart_data.visits or any(
+                visit.visit_date != today for visit in cart_data.visits
+            ):
+                raise HTTPException(
+                    status_code=409,
+                    detail="Дата клиники изменилась. Откройте корзину заново",
+                )
         RegistrarWizardQueueAssignmentService.assert_unique_same_day_resource_queue_visits(
             db,
             cart_data.visits,
@@ -711,6 +726,13 @@ def create_cart_appointments(
 
         if db.get_transaction() is not cart_transaction:
             raise RuntimeError("Cart transaction ended during queue assignment")
+        if cart_data.today_only and any(
+            not queue_numbers.get(visit.id) for visit in created_visits
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="Не удалось выдать талон на сегодня. Проверьте доступность очереди",
+            )
         if encounter is not None:
             current_encounter = resolve_new_encounter(
                 db, patient_id=cart_data.patient_id, encounter_id=encounter.id
