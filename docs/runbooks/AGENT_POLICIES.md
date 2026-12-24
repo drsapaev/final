@@ -110,7 +110,7 @@ Use matching skills only; prefer `.agents/skills`. They cannot override ownershi
 
 For ownership searches, cross-module dependencies, API tracing and change impact, use [CodeGraph and DevBrain](../devbrain/CODEGRAPH_ADAPTER.md) together. Skip extra calls for simple local tasks. Run `Status` first for the exact target, then `Lookup`, `Route` or `Client` in readOnly with the current exact task ID when available. Use graph results only for a clean registered worktree whose own `.scratch/devbrain-codegraph/index.db` is ready at its HEAD. Never reuse a sibling index.
 
-If unavailable, dirty or stale, continue with current source, tests, DevBrain and OpenAPI. Archify verifies source locations only. Preserve mandatory gate and memory rules. Build or refresh only on explicit request for that worktree, once in the foreground. No automatic or background indexing, hooks, watchers or persistent services.
+If unavailable, dirty or stale, continue with current source, tests, DevBrain and OpenAPI. If protected CodeGraph queries cannot start in Codex Cloud, use that source-based fallback instead; never retry outside readOnly or change sandbox permissions. See the adapter guide for the confirmed Cloud limitation. Archify verifies source locations only. Preserve mandatory gate and memory rules. Build or refresh only on explicit request for that worktree, once in the foreground. No automatic or background indexing, hooks, watchers or persistent services.
 
 ## DevBrain and legacy retrieval
 
