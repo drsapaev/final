@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import NamedTuple
 
 from dotenv import dotenv_values
 from sqlalchemy.engine import URL, make_url
@@ -16,21 +17,52 @@ READER = "clinic_prod_backup"
 MIGRATION_FILE = Path(r"C:\ProgramData\KosMedPostgres\migration.env")
 
 
+RECOVERY_PORT = 25432
+RECOVERY_DATABASE = "kosmed_recovery"
+RECOVERY_RUNTIME = "km17_app"
+RECOVERY_MIGRATOR = "km17_migrator"
+RECOVERY_READER = "km17_reader"
+RECOVERY_OWNER = "km17_owner"
+RECOVERY_MIGRATION_FILE = Path(r"C:\ProgramData\KosMedPostgres\pg1712\migration.env")
+_RECOVERY_ROLES = (RECOVERY_RUNTIME, RECOVERY_MIGRATOR, RECOVERY_READER)
+
+
 class RoleBoundaryError(RuntimeError):
     """Always use a fixed message, never a URL or a server error."""
 
 
+class _Target(NamedTuple):
+    port: int
+    database: str
+
+
+def _target(role: str) -> _Target:
+    if role in (RUNTIME, MIGRATOR, READER):
+        return _Target(PORT, DATABASE)
+    if role in _RECOVERY_ROLES:
+        return _Target(RECOVERY_PORT, RECOVERY_DATABASE)
+    raise RoleBoundaryError("Unknown PostgreSQL role")
+
+
+def migrator_for(runtime: str) -> str:
+    if runtime == RUNTIME:
+        return MIGRATOR
+    if runtime == RECOVERY_RUNTIME:
+        return RECOVERY_MIGRATOR
+    raise RoleBoundaryError("Invalid PostgreSQL runtime role")
+
+
 def local_url(raw: str, role: str) -> URL:
+    target = _target(role)
     try:
         url = make_url(raw)
         if (
-            role in (RUNTIME, MIGRATOR, READER)
-            and url.drivername == "postgresql+psycopg"
+            url.drivername == "postgresql+psycopg"
             and url.username == role
             and url.password
             and url.host == "127.0.0.1"
-            and url.port == PORT
-            and url.database == DATABASE
+            and url.port == target.port
+            and url.database == target.database
             and not url.query
         ):
             return url
@@ -43,15 +75,33 @@ def split_enabled(settings, raw: str) -> bool:
     enabled = getattr(settings, "WINDOWS_POSTGRES_ROLE_SPLIT", False)
     if not enabled:
         try:
-            login = make_url(raw).username
+            url = make_url(raw)
+            login = url.username
+            recovery = url.get_backend_name() == "postgresql" and (
+                url.database == RECOVERY_DATABASE or url.port == RECOVERY_PORT
+            )
         except (ArgumentError, ValueError, TypeError):
             raise RoleBoundaryError("Invalid database configuration") from None
-        if login in (RUNTIME, MIGRATOR, READER):
+        if recovery or login in (
+            RUNTIME,
+            MIGRATOR,
+            READER,
+            *_RECOVERY_ROLES,
+            RECOVERY_OWNER,
+            "km17_admin",
+            "km17_backup",
+        ):
             raise RoleBoundaryError("Dedicated PostgreSQL role requires split mode")
         return False
-    local_url(raw, RUNTIME)
+    runtime = settings.TRUSTED_DB_RUNTIME_ROLE
+    if runtime not in (RUNTIME, RECOVERY_RUNTIME):
+        raise RoleBoundaryError("Invalid PostgreSQL runtime role")
+    local_url(raw, runtime)
     if (
-        settings.TRUSTED_DB_RUNTIME_ROLE != RUNTIME
+        (
+            runtime == RECOVERY_RUNTIME
+            and settings.TRUSTED_DB_SCHEMA_OWNER != RECOVERY_OWNER
+        )
         or settings.TRUSTED_DB_SCHEMA != "public"
         or not settings.TRUSTED_DB_SCHEMA_OWNER
         or settings.TRUSTED_DB_OWNER_MEMBERS
@@ -61,15 +111,17 @@ def split_enabled(settings, raw: str) -> bool:
     return True
 
 
-def migration_url() -> str:
+def migration_url(runtime: str = RUNTIME) -> str:
+    role = migrator_for(runtime)
+    path = RECOVERY_MIGRATION_FILE if role == RECOVERY_MIGRATOR else MIGRATION_FILE
     try:
-        profile = dotenv_values(MIGRATION_FILE, interpolate=False)
+        profile = dotenv_values(path, interpolate=False)
     except (OSError, UnicodeError):
         raise RoleBoundaryError("Migration profile unavailable") from None
     if set(profile) != {"MIGRATION_DATABASE_URL"}:
         raise RoleBoundaryError("A separate migration profile is required")
     raw = profile["MIGRATION_DATABASE_URL"] or ""
-    local_url(raw, MIGRATOR)
+    local_url(raw, role)
     return raw
 
 
@@ -86,11 +138,29 @@ SELECT current_user = session_user AND r.rolname = %s AND current_database() = %
       AND pg_catalog.pg_has_role(r.oid, elevated.oid, 'MEMBER'))
   AND NOT EXISTS (
     SELECT FROM pg_catalog.pg_roles other
-    WHERE other.rolname IN ('clinic_prod_runtime','clinic_prod_migrator','clinic_prod_backup')
+    WHERE other.rolname IN ('clinic_prod_runtime','clinic_prod_migrator','clinic_prod_backup',
+                           'km17_app','km17_migrator','km17_reader','km17_owner','km17_backup','km17_admin')
       AND other.oid <> r.oid
       AND (pg_catalog.pg_has_role(r.oid, other.oid, 'MEMBER')
-           OR pg_catalog.pg_has_role(other.oid, r.oid, 'MEMBER')))
+           OR ((other.rolname <> 'km17_admin' OR NOT other.rolsuper)
+               AND pg_catalog.pg_has_role(other.oid, r.oid, 'MEMBER'))))
 FROM pg_catalog.pg_roles r WHERE r.rolname = current_user
+"""
+
+_RECOVERY_INSTANCE = """
+SELECT pg_catalog.inet_server_addr() = '127.0.0.1'::inet
+  AND pg_catalog.inet_server_port() = %s
+  AND pg_catalog.current_setting('cluster_name') = 'kosmed_recovery_1712'
+  AND pg_catalog.current_setting('server_version_num') = '170012'
+  AND NOT pg_catalog.pg_is_in_recovery()
+  AND EXISTS (
+    SELECT FROM pg_catalog.pg_namespace n
+    JOIN pg_catalog.pg_roles o ON o.oid = n.nspowner
+    WHERE n.nspname = 'public' AND o.rolname = 'km17_owner'
+      AND NOT o.rolcanlogin AND NOT o.rolsuper
+      AND NOT EXISTS (SELECT FROM pg_catalog.pg_roles m
+        WHERE m.oid <> o.oid AND NOT m.rolsuper
+          AND pg_catalog.pg_has_role(m.oid, o.oid, 'MEMBER')))
 """
 
 _LIMITED = """
@@ -134,14 +204,18 @@ SELECT NOT EXISTS (
 
 
 def verify_connection(connection, role: str, *, owner: str | None = None) -> None:
-    if role not in (RUNTIME, MIGRATOR, READER):
-        raise RoleBoundaryError("Unknown PostgreSQL role")
-    checks: list[tuple[str, tuple[str | None, ...] | None]] = [
-        (_IDENTITY, (role, DATABASE))
+    target = _target(role)
+    checks: list[tuple[str, tuple[object, ...] | None]] = [
+        (_IDENTITY, (role, target.database))
     ]
-    if role != MIGRATOR:
+    if role in _RECOVERY_ROLES:
+        checks.append((_RECOVERY_INSTANCE, (target.port,)))
+    if role not in (MIGRATOR, RECOVERY_MIGRATOR):
         checks.append((_LIMITED, None))
-        checks.append((_RUNTIME, (owner,)) if role == RUNTIME else (_READER, None))
+        if role in (RUNTIME, RECOVERY_RUNTIME):
+            checks.append((_RUNTIME, (owner,)))
+        else:
+            checks.append((_READER, None))
     with connection.cursor() as cursor:
         for query, params in checks:
             cursor.execute(query, params)
