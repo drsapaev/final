@@ -184,6 +184,8 @@ export default function LabQueueWorkbench({
   onQueryChange,
 }: LabQueueWorkbenchProps) {
   const { t: rawT } = useTranslation(); const t = rawT;
+  // A refreshing queue owns its new generation; pagination cannot start yet.
+  const paginationBusy = loading || loadingMore;
   // QW-8 fix: локальный state поиска и фильтра статусов.
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
@@ -407,8 +409,8 @@ export default function LabQueueWorkbench({
               )}
               {hasMore && onLoadMore && (
                 <div className="lqw-load-more">
-                  <Button type="button" variant="outline" onClick={onLoadMore} disabled={loadingMore}>
-                    {loadingMore ? t('queue.loading') : t('queue.show_more')}
+                  <Button type="button" variant="outline" onClick={onLoadMore} disabled={paginationBusy}>
+                    {paginationBusy ? t('queue.loading') : t('queue.show_more')}
                   </Button>
                 </div>
               )}
@@ -423,7 +425,7 @@ export default function LabQueueWorkbench({
               onOpenAppointment={onOpenAppointment}
               onLoadMore={onLoadMore}
               hasMore={hasMore}
-              loadingMore={loadingMore}
+              loadingMore={paginationBusy}
               queueTotal={queueTotal}
               worklist={Boolean(worklist)}
             />

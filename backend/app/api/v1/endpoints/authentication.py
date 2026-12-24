@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from typing import Any, NoReturn
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from sqlalchemy import exc as db_errors
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
@@ -18,6 +19,7 @@ from app.crud.authentication import (
     user_session,
 )
 from app.db.session import get_db
+from app.db.windows_roles import RoleBoundaryError
 from app.models.user import User
 from app.schemas.authentication import (
     AuthStatusResponse,
@@ -76,8 +78,7 @@ from app.services.user_management_service import get_user_management_service
 router = APIRouter()
 logger = logging.getLogger(__name__)
 _SESSION_BINDING_UNAVAILABLE = (
-    "Невозможно определить отдельную сессию для отзыва. "
-    "Выйдите со всех устройств."
+    "Невозможно определить отдельную сессию для отзыва. " "Выйдите со всех устройств."
 )
 
 
@@ -115,10 +116,19 @@ def _as_utc_aware(value: datetime) -> datetime:
     return value
 
 
-@router.post("/login", response_model=LoginResponse)
+@router.post(
+    "/login",
+    response_model=LoginResponse,
+    responses={
+        503: {
+            "model": ServiceUnavailableDetail,
+            "description": "Login temporarily unavailable",
+        }
+    },
+)
 @limiter.limit("5/minute")
-async def login(request: Request,
-    request_data: LoginRequest, db: Session = Depends(get_db)
+async def login(
+    request: Request, request_data: LoginRequest, db: Session = Depends(get_db)
 ):
     """Вход в систему"""
     try:
@@ -177,6 +187,20 @@ async def login(request: Request,
     except HTTPException:
         raise
     except Exception as e:
+        if isinstance(
+            e,
+            db_errors.OperationalError
+            | db_errors.InterfaceError
+            | db_errors.DisconnectionError
+            | db_errors.TimeoutError
+            | RoleBoundaryError,
+        ) or (isinstance(e, db_errors.DBAPIError) and e.connection_invalidated):
+            logger.warning("Login storage unavailable error_type=%s", type(e).__name__)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Login temporarily unavailable",
+                headers={"Cache-Control": "no-store"},
+            ) from None
         raise_authentication_internal_error("login", e)
 
 
@@ -226,6 +250,7 @@ def _extract_access_token_meta(
         import jwt as _jwt
 
         from app.core.config import settings as _settings
+
         payload = _jwt.decode(
             auth_header.split(" ", 1)[1],
             _settings.SECRET_KEY,
@@ -286,8 +311,17 @@ async def logout(
         raise_authentication_internal_error("logout", e)
 
 
-@router.post("/password-reset", response_model=AuthSuccessResponse,
-    responses={503: {"model": ServiceUnavailableDetail, "description": "Password reset temporarily unavailable", "headers": {"Retry-After": {"schema": {"type": "string"}}}}})
+@router.post(
+    "/password-reset",
+    response_model=AuthSuccessResponse,
+    responses={
+        503: {
+            "model": ServiceUnavailableDetail,
+            "description": "Password reset temporarily unavailable",
+            "headers": {"Retry-After": {"schema": {"type": "string"}}},
+        }
+    },
+)
 @limiter.shared_limit("3/minute", scope="password_reset_initiate")
 async def request_password_reset(
     request_data: PasswordResetRequest, request: Request, db: Session = Depends(get_db)
@@ -308,7 +342,11 @@ async def request_password_reset(
         )
 
     except EmailResetUnavailable as exc:
-        raise HTTPException(status_code=503, detail="Password reset temporarily unavailable", headers={"Retry-After": "60"}) from exc
+        raise HTTPException(
+            status_code=503,
+            detail="Password reset temporarily unavailable",
+            headers={"Retry-After": "60"},
+        ) from exc
     except HTTPException:
         raise
     except Exception as e:
@@ -334,7 +372,9 @@ async def confirm_password_reset(
         if not result["success"]:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail=result.get("message") or result.get("error") or "Недействительный или истекший токен",
+                detail=result.get("message")
+                or result.get("error")
+                or "Недействительный или истекший токен",
             )
 
         return AuthSuccessResponse(success=True, message=result["message"])
@@ -373,7 +413,9 @@ async def change_password(
 
     except ProfileBearerInvalid as exc:
         db.rollback()
-        raise HTTPException(status_code=401, detail="Bearer session unavailable") from exc
+        raise HTTPException(
+            status_code=401, detail="Bearer session unavailable"
+        ) from exc
     except HTTPException:
         raise
     except Exception as e:
@@ -384,10 +426,22 @@ async def change_password(
     "/email-verification",
     response_model=AuthSuccessResponse,
     responses={
-        401: {"model": ServiceUnavailableDetail, "description": "Bearer session unavailable"},
-        429: {"model": ServiceUnavailableDetail, "description": "Verification request limit reached"},
-        502: {"model": ServiceUnavailableDetail, "description": "Email delivery failed"},
-        503: {"model": ServiceUnavailableDetail, "description": "Verification unavailable"},
+        401: {
+            "model": ServiceUnavailableDetail,
+            "description": "Bearer session unavailable",
+        },
+        429: {
+            "model": ServiceUnavailableDetail,
+            "description": "Verification request limit reached",
+        },
+        502: {
+            "model": ServiceUnavailableDetail,
+            "description": "Email delivery failed",
+        },
+        503: {
+            "model": ServiceUnavailableDetail,
+            "description": "Verification unavailable",
+        },
     },
 )
 @limiter.limit("30/hour")
@@ -418,9 +472,13 @@ async def request_email_verification(
             )
         except Exception as exc:
             logger.error("Email delivery failed error_type=%s", type(exc).__name__)
-            raise HTTPException(status_code=502, detail="Не удалось отправить письмо подтверждения") from exc
+            raise HTTPException(
+                status_code=502, detail="Не удалось отправить письмо подтверждения"
+            ) from exc
         if not sent:
-            raise HTTPException(status_code=502, detail="Не удалось отправить письмо подтверждения")
+            raise HTTPException(
+                status_code=502, detail="Не удалось отправить письмо подтверждения"
+            )
         await run_in_threadpool(activate_verification, db, context, reservation)
 
         return AuthSuccessResponse(
@@ -431,13 +489,19 @@ async def request_email_verification(
 
     except ProfileBearerInvalid as exc:
         db.rollback()
-        raise HTTPException(status_code=401, detail="Bearer session unavailable") from exc
+        raise HTTPException(
+            status_code=401, detail="Bearer session unavailable"
+        ) from exc
     except VerificationRateLimited as exc:
         db.rollback()
-        raise HTTPException(status_code=429, detail="Слишком много запросов подтверждения") from exc
+        raise HTTPException(
+            status_code=429, detail="Слишком много запросов подтверждения"
+        ) from exc
     except (VerificationConfigurationError, VerificationExpired) as exc:
         db.rollback()
-        raise HTTPException(status_code=503, detail="Подтверждение email временно недоступно") from exc
+        raise HTTPException(
+            status_code=503, detail="Подтверждение email временно недоступно"
+        ) from exc
     except HTTPException:
         raise
     except Exception as e:
@@ -448,7 +512,10 @@ async def request_email_verification(
     "/email-verification/confirm",
     response_model=AuthSuccessResponse,
     responses={
-        400: {"model": ServiceUnavailableDetail, "description": "Invalid or expired verification token"},
+        400: {
+            "model": ServiceUnavailableDetail,
+            "description": "Invalid or expired verification token",
+        },
         500: {"model": ServiceUnavailableDetail, "description": "Internal error"},
     },
 )
@@ -522,7 +589,9 @@ def update_user_profile(
 
     except ProfileBearerInvalid as exc:
         api_service.rollback()
-        raise HTTPException(status_code=401, detail="Bearer session unavailable") from exc
+        raise HTTPException(
+            status_code=401, detail="Bearer session unavailable"
+        ) from exc
     except PatientPhoneScopeConflict as exc:
         api_service.rollback()
         raise HTTPException(status_code=409, detail=exc.detail) from exc
@@ -586,7 +655,8 @@ async def get_paginated_user_sessions(
 
 
 @router.delete(
-    "/sessions/{session_id}", response_model=dict[str, Any],
+    "/sessions/{session_id}",
+    response_model=dict[str, Any],
     responses={409: {"description": "Отзыв отдельной сессии пока недоступен"}},
 )
 async def delete_user_session(
@@ -596,7 +666,9 @@ async def delete_user_session(
     current_user: User = Depends(get_current_user),
 ):
     """Отозвать сессию"""
-    raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_SESSION_BINDING_UNAVAILABLE)
+    raise HTTPException(
+        status_code=status.HTTP_409_CONFLICT, detail=_SESSION_BINDING_UNAVAILABLE
+    )
 
 
 @router.get("/activity", response_model=list[UserActivityResponse])
@@ -722,7 +794,8 @@ async def auth_health_check():
 
 
 @router.get(
-    "/sessions/current", response_model=dict[str, Any],
+    "/sessions/current",
+    response_model=dict[str, Any],
     responses={409: {"description": "Текущая сессия не может быть определена"}},
 )
 async def get_current_session(
@@ -731,7 +804,9 @@ async def get_current_session(
     db: Session = Depends(get_db),
 ):
     """Получить текущую сессию пользователя"""
-    raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_SESSION_BINDING_UNAVAILABLE)
+    raise HTTPException(
+        status_code=status.HTTP_409_CONFLICT, detail=_SESSION_BINDING_UNAVAILABLE
+    )
 
 
 # AUTH-REAUDIT-28: удалён дублирующий GET /sessions (include_in_schema=False),
@@ -740,7 +815,8 @@ async def get_current_session(
 
 
 @router.post(
-    "/sessions/{session_id}/revoke", response_model=dict[str, Any],
+    "/sessions/{session_id}/revoke",
+    response_model=dict[str, Any],
     responses={409: {"description": "Отзыв отдельной сессии пока недоступен"}},
 )
 async def revoke_user_session(
@@ -750,11 +826,14 @@ async def revoke_user_session(
     db: Session = Depends(get_db),
 ):
     """Отозвать сессию"""
-    raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_SESSION_BINDING_UNAVAILABLE)
+    raise HTTPException(
+        status_code=status.HTTP_409_CONFLICT, detail=_SESSION_BINDING_UNAVAILABLE
+    )
 
 
 @router.post(
-    "/sessions/revoke-all", response_model=dict[str, Any],
+    "/sessions/revoke-all",
+    response_model=dict[str, Any],
     responses={409: {"description": "Сохранение текущей сессии пока недоступно"}},
 )
 async def revoke_all_sessions(
@@ -767,13 +846,19 @@ async def revoke_all_sessions(
     """Отозвать все сессии пользователя"""
     try:
         if except_current:
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_SESSION_BINDING_UNAVAILABLE)
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=_SESSION_BINDING_UNAVAILABLE,
+            )
         authorization = request.headers.get("authorization", "")
         scheme, separator, access_token = authorization.partition(" ")
         if not separator or scheme.lower() != "bearer" or not access_token.strip():
             raise HTTPException(status_code=401, detail="Требуется аутентификация")
         result = get_authentication_service().logout_user(
-            db=db, user_id=current_user.id, logout_all=True, access_token=access_token.strip()
+            db=db,
+            user_id=current_user.id,
+            logout_all=True,
+            access_token=access_token.strip(),
         )
         if not result["success"]:
             raise HTTPException(status_code=401, detail="Требуется аутентификация")
