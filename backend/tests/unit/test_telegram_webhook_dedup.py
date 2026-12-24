@@ -6,6 +6,7 @@ sweep. The failure-path invariant asserted throughout: dedup suppresses
 duplicates, never blocks redelivery of a failed update, and never
 reduces delivery availability (fail-open).
 """
+
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
@@ -251,9 +252,7 @@ def _patch_service_session(monkeypatch, db_session):
     )
 
 
-def test_persisted_identity_roundtrip_is_credential_bound(
-    db_session, monkeypatch
-):
+def test_persisted_identity_roundtrip_is_credential_bound(db_session, monkeypatch):
     """Codex round 25: the persisted identity lives in clinic_settings
     (covers env-backed credentials too) and is bound to the credential
     fingerprint it was resolved for — a different credential does not
@@ -287,9 +286,7 @@ def test_persisted_identity_roundtrip_is_credential_bound(
     assert telegram_webhook_dedup._read_persisted_identity("other-token") is None
 
 
-def test_persisted_identity_upserts_for_env_backed_credentials(
-    db_session, monkeypatch
-):
+def test_persisted_identity_upserts_for_env_backed_credentials(db_session, monkeypatch):
     """Codex round 25 (P1): the persist path must not depend on
     telegram_configs at all — an env-backed credential (no config row)
     still shares its identity across workers."""
@@ -312,9 +309,10 @@ def test_persisted_identity_upserts_for_env_backed_credentials(
         "cred": telegram_webhook_dedup.ledger_bot_identity("123456789:env-token"),
         "identity": "tgbot:42",
     }
-    assert telegram_webhook_dedup._read_persisted_identity(
-        "123456789:env-token"
-    ) == "tgbot:42"
+    assert (
+        telegram_webhook_dedup._read_persisted_identity("123456789:env-token")
+        == "tgbot:42"
+    )
 
 
 def test_claims_of_different_bots_do_not_collide(db_session):
@@ -374,9 +372,7 @@ def test_unique_index_enforces_claim_at_db_level(db_session):
     telegram_webhook_dedup.claim_update(db_session, 103)
 
     inspector = sa_inspect(db_session.bind)
-    indexes = {
-        ix["name"]: ix for ix in inspector.get_indexes("telegram_webhook_dedup")
-    }
+    indexes = {ix["name"]: ix for ix in inspector.get_indexes("telegram_webhook_dedup")}
     # sqlite introspection yields 1/0, PostgreSQL True/False.
     uq = indexes["uq_telegram_webhook_dedup_bot_update_id"]
     assert bool(uq["unique"]) is True
@@ -647,9 +643,7 @@ def test_webhook_first_delivery_processed_and_marked(client, db_session, monkeyp
         telegram_webhook, "get_telegram_bot_service", AsyncMock(return_value=fake)
     )
 
-    response = client.post(
-        WEBHOOK_URL, json={"update_id": 501}, headers=SECRET_HEADER
-    )
+    response = client.post(WEBHOOK_URL, json={"update_id": 501}, headers=SECRET_HEADER)
 
     assert response.status_code == 200
     assert response.json() == {"status": "ok"}
@@ -727,9 +721,7 @@ def test_webhook_without_update_id_skips_ledger(client, db_session, monkeypatch)
     assert db_session.query(TelegramWebhookDedup).count() == 0
 
 
-def test_webhook_secret_rejection_writes_no_ledger_row(
-    client, db_session, monkeypatch
-):
+def test_webhook_secret_rejection_writes_no_ledger_row(client, db_session, monkeypatch):
     _add_secret_config(db_session)
     fake = FakeTelegramBotService()
     monkeypatch.setattr(
@@ -757,20 +749,14 @@ def test_webhook_claims_are_bound_to_credential_identity(
         telegram_webhook, "get_telegram_bot_service", AsyncMock(return_value=fake)
     )
 
-    response = client.post(
-        WEBHOOK_URL, json={"update_id": 506}, headers=SECRET_HEADER
-    )
+    response = client.post(WEBHOOK_URL, json={"update_id": 506}, headers=SECRET_HEADER)
 
     assert response.status_code == 200
     (row,) = _dedup_rows(db_session, 506)
-    assert row.bot_identity == telegram_webhook_dedup.ledger_bot_identity(
-        "bot-token"
-    )
+    assert row.bot_identity == telegram_webhook_dedup.ledger_bot_identity("bot-token")
 
 
-def test_webhook_old_bot_row_never_suppresses_new_bot(
-    client, db_session, monkeypatch
-):
+def test_webhook_old_bot_row_never_suppresses_new_bot(client, db_session, monkeypatch):
     """Codex round 20: a row retained by a PREVIOUS bot (different
     identity, same numeric update_id) must not suppress the current
     bot's delivery."""
@@ -789,9 +775,7 @@ def test_webhook_old_bot_row_never_suppresses_new_bot(
     )
     db_session.commit()
 
-    response = client.post(
-        WEBHOOK_URL, json={"update_id": 507}, headers=SECRET_HEADER
-    )
+    response = client.post(WEBHOOK_URL, json={"update_id": 507}, headers=SECRET_HEADER)
 
     assert response.status_code == 200
     assert response.json() == {"status": "ok"}
@@ -819,9 +803,7 @@ def test_webhook_in_flight_delivery_is_not_acknowledged(
     )
     db_session.commit()
 
-    response = client.post(
-        WEBHOOK_URL, json={"update_id": 508}, headers=SECRET_HEADER
-    )
+    response = client.post(WEBHOOK_URL, json={"update_id": 508}, headers=SECRET_HEADER)
 
     # Retryable 503 (not a success ACK) so Telegram redelivers later.
     assert response.status_code == 503
@@ -853,9 +835,7 @@ def test_webhook_identity_unavailable_delivery_is_deferred(
         no_identity,
     )
 
-    response = client.post(
-        WEBHOOK_URL, json={"update_id": 509}, headers=SECRET_HEADER
-    )
+    response = client.post(WEBHOOK_URL, json={"update_id": 509}, headers=SECRET_HEADER)
 
     assert response.status_code == 503
     assert response.json() == {"status": "identity_unavailable"}
@@ -878,17 +858,13 @@ def test_webhook_claim_identity_binds_to_the_validated_credential(
         telegram_webhook, "get_telegram_bot_service", AsyncMock(return_value=fake)
     )
 
-    response = client.post(
-        WEBHOOK_URL, json={"update_id": 510}, headers=SECRET_HEADER
-    )
+    response = client.post(WEBHOOK_URL, json={"update_id": 510}, headers=SECRET_HEADER)
 
     assert response.status_code == 200
     (row,) = _dedup_rows(db_session, 510)
     # Bound to the SECRET-validated config credential, not to the
     # replacement token the (stale) bot service exposes.
-    assert row.bot_identity == telegram_webhook_dedup.ledger_bot_identity(
-        "bot-token"
-    )
+    assert row.bot_identity == telegram_webhook_dedup.ledger_bot_identity("bot-token")
     assert row.bot_identity != telegram_webhook_dedup.ledger_bot_identity(
         "123456789:replacement-bot-token"
     )
@@ -916,9 +892,7 @@ def test_webhook_undecryptable_validated_credential_is_deferred(
         telegram_webhook, "get_telegram_bot_service", AsyncMock(return_value=fake)
     )
 
-    response = client.post(
-        WEBHOOK_URL, json={"update_id": 511}, headers=SECRET_HEADER
-    )
+    response = client.post(WEBHOOK_URL, json={"update_id": 511}, headers=SECRET_HEADER)
 
     assert response.status_code == 503
     assert response.json() == {"status": "identity_unavailable"}
@@ -1171,6 +1145,91 @@ async def test_worker_failure_releases_claim(worker, db_session, monkeypatch):
     assert _dedup_rows(db_session, 603) == []
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("max_updates", [None, 3])
+async def test_worker_retries_failed_batch_before_confirming_later_updates(
+    worker, db_session, monkeypatch, max_updates
+):
+    """Model Telegram dropping only the prefix below the next requested offset."""
+    from app.scripts import telegram_polling_worker as polling
+
+    worker.once = False
+    worker.max_updates = max_updates
+    worker.retry_delay = 3
+    sleep = AsyncMock()
+    monkeypatch.setattr(polling.asyncio, "sleep", sleep)
+    monkeypatch.setattr(
+        worker, "_load_bot_token", AsyncMock(return_value="SYNTHETIC-bot")
+    )
+    offsets = []
+    attempts = []
+
+    def get_updates(session, token, offset):
+        offsets.append(offset)
+        if len(offsets) == 3:
+            worker.request_stop()
+            return []
+        return [
+            {"update_id": uid}
+            for uid in (80, 81, 82)
+            if offset is None or uid >= offset
+        ]
+
+    async def process(update, db):
+        uid = update["update_id"]
+        attempts.append(uid)
+        if uid == 81 and attempts.count(uid) == 1:
+            raise RuntimeError("SYNTHETIC-transient")
+
+    fake = _FakeWorkerBotService()
+    fake.process_webhook_update.side_effect = process
+    monkeypatch.setattr(
+        polling, "get_telegram_bot_service", AsyncMock(return_value=fake)
+    )
+    monkeypatch.setattr(worker, "_get_updates", get_updates)
+
+    assert await worker.run() == 0
+    assert offsets == ([None, 81, 83] if max_updates is None else [None, 81])
+    assert attempts == [80, 81, 81, 82]
+    sleep.assert_awaited_once_with(3)
+    for uid in (80, 81, 82):
+        (row,) = _dedup_rows(db_session, uid)
+        assert row.status == "processed"
+
+
+@pytest.mark.asyncio
+async def test_worker_once_reports_failure_and_replays_on_restart(
+    worker, db_session, monkeypatch
+):
+    """A new run starts at offset None. Suppress the completed prefix only."""
+    from app.scripts import telegram_polling_worker as polling
+
+    fake = _FakeWorkerBotService()
+    fake.process_webhook_update.side_effect = [
+        None,
+        RuntimeError("SYNTHETIC-failure"),
+        None,
+        None,
+    ]
+    monkeypatch.setattr(
+        polling, "get_telegram_bot_service", AsyncMock(return_value=fake)
+    )
+    monkeypatch.setattr(
+        worker, "_load_bot_token", AsyncMock(return_value="SYNTHETIC-bot")
+    )
+    batch = [{"update_id": uid} for uid in (90, 91, 92)]
+    monkeypatch.setattr(worker, "_get_updates", lambda session, token, offset: batch)
+
+    assert await worker.run() == 1
+    assert _dedup_rows(db_session, 91) == []
+    assert _dedup_rows(db_session, 92) == []
+    assert await worker.run() == 0
+    assert [
+        call.args[0]["update_id"]
+        for call in fake.process_webhook_update.await_args_list
+    ] == [90, 91, 91, 92]
+
+
 # ================ worker: credential-change ledger reset ================
 
 
@@ -1298,9 +1357,7 @@ async def test_worker_post_poll_identity_change_resets_offset(
     )
     telegram_webhook_dedup.claim_update(db_session, 802, identity_a)
     telegram_webhook_dedup.mark_processed(db_session, 802, identity_a)
-    tokens = iter(
-        ["123456789:token-a", "123456789:token-a", "123456789:token-b"]
-    )
+    tokens = iter(["123456789:token-a", "123456789:token-a", "123456789:token-b"])
     handled = []
 
     async def fake_load():
