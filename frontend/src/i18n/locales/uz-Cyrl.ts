@@ -1124,8 +1124,9 @@ const uzCyrl = {
     payment_cancelled: 'Платёж отменён',
     refund_fields_required: 'Укажите сумму возврата и причину (минимум 3 символа)',
     no_payment_for_receipt: 'Не удалось определить платеж для печати чека.',
-    print_dialog_opened: 'Открыт диалог печати этого компьютера.',
-    print_dialog_failed: 'Диалог печати не открылся, поэтому был загружен PDF-чек.',
+    print_dialog_opened: 'PDF-чек чоп этиш учун очилди.',
+    print_dialog_failed: 'PDF-чекни юклаш бошланди. Чоп этиш учун файлни очинг.',
+    receipt_select_payment: 'Муайян тўлов чекини танланг.',
     session_extending: 'Продлеваем сессию...',
     // Sprint 1: date range labels
     range_today: 'Сегодня',
