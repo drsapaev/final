@@ -589,6 +589,8 @@ describe('useRegistrarWorklistData — refresh lifecycle (REG-FE-007/020/021)', 
 
   beforeEach(() => {
     vi.useFakeTimers();
+    // Keep interval tests independent of the machine's wall clock and clinic midnight.
+    vi.setSystemTime(new Date('2026-12-23T12:00:00Z'));
   });
 
   afterEach(() => {
@@ -750,6 +752,24 @@ describe('useRegistrarWorklistData — refresh lifecycle (REG-FE-007/020/021)', 
       await vi.advanceTimersByTimeAsync(61_000);
     });
     expect(vi.mocked(api.get).mock.calls.length).toBeGreaterThan(baselineCalls); // resumed
+  });
+
+  it('refreshes the verified clinic day at midnight independently of the 30-second interval', async () => {
+    vi.setSystemTime(new Date('2026-12-23T18:59:55Z'));
+    const deps = hookDeps();
+    vi.mocked(api.get).mockImplementation(() => Promise.resolve({ data: { queues: [], date: getLocalDateString() } }) as never);
+    const { result } = renderHook(() => useRegistrarWorklistData(deps));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(result.current.loadedDate).toBe('2026-12-23');
+    const baselineCalls = vi.mocked(api.get).mock.calls.length;
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15_000);
+    });
+    expect(vi.mocked(api.get).mock.calls.length).toBe(baselineCalls + 1);
+    expect(result.current.loadedDate).toBe('2026-12-24');
   });
 
   it('REG-FE-021: an interval created while a dialog was open still refreshes after it closes', async () => {
