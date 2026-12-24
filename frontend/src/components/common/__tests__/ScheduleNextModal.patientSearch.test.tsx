@@ -69,7 +69,7 @@ beforeEach(() => {
     const params = (config as { params?: { q?: string; limit?: number } } | undefined)?.params;
     const path = String(url);
     if (path === '/services') return jsonResponse(SERVICES);
-    if (path === '/patients') {
+    if (path === '/patients/') {
       const q = params?.q;
       if (q !== undefined) {
         if (String(q).includes('150')) return jsonResponse([PATIENT_150]);
@@ -94,7 +94,7 @@ describe('DERMSCHED-FE-003 — the patient picker reaches beyond the first defau
     render(<ScheduleNextModal isOpen />);
 
     await waitFor(() => expect(mockedGet).toHaveBeenCalledWith(
-      '/patients',
+      '/patients/',
       expect.objectContaining({ params: expect.objectContaining({ limit: 100 }) }),
     ));
   });
@@ -115,7 +115,7 @@ describe('DERMSCHED-FE-003 — the patient picker reaches beyond the first defau
     await waitFor(() => expect(patientSelect().options.length).toBeGreaterThan(50));
     fireEvent.change(screen.getByLabelText('Schedule next visit patient search'), { target: { value: '150' } });
     await waitFor(() => expect(mockedGet).toHaveBeenCalledWith(
-      '/patients',
+      '/patients/',
       expect.objectContaining({ params: expect.objectContaining({ q: '150', limit: 50 }) }),
     ));
     await waitFor(() => expect(optionValues()).toContain('150'));
@@ -132,7 +132,7 @@ describe('DERMSCHED-FE-003 — the patient picker reaches beyond the first defau
     // the chosen identity must survive as a canonical option.
     fireEvent.change(screen.getByLabelText('Schedule next visit patient search'), { target: { value: '' } });
     await waitFor(() => expect(mockedGet).toHaveBeenCalledWith(
-      '/patients',
+      '/patients/',
       expect.objectContaining({ params: expect.objectContaining({ limit: 100 }) }),
     ));
     expect(optionValues()).toContain('150');
@@ -146,7 +146,7 @@ describe('DERMSCHED-FE-003 — the patient picker reaches beyond the first defau
     await waitFor(() => expect(patientSelect().options.length).toBeGreaterThan(50));
     fireEvent.change(screen.getByLabelText('Schedule next visit patient search'), { target: { value: 'zzz' } });
     await waitFor(() => expect(mockedGet).toHaveBeenCalledWith(
-      '/patients',
+      '/patients/',
       expect.objectContaining({ params: expect.objectContaining({ q: 'zzz' }) }),
     ));
     await waitFor(() => expect(optionValues()).toEqual(['']));
