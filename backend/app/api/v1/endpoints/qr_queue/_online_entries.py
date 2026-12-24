@@ -19,6 +19,7 @@ from app.api.v1.endpoints.qr_queue._helpers import (
     router,
 )
 from app.core.audit import log_critical_change
+from app.crud.clinic import clinic_today
 from app.models.online_queue import OnlineQueueEntry
 from app.models.visit import Visit
 from app.services.all_free_request_service import (
@@ -151,7 +152,9 @@ def update_online_entry(
 class FullUpdateOnlineEntryRequest(BaseModel):
     """Запрос на полное обновление онлайн записи через мастер регистрации"""
 
-    patient_data: dict  # {patient_name, phone, birth_year, optional full birth_date, address}
+    patient_data: (
+        dict  # {patient_name, phone, birth_year, optional full birth_date, address}
+    )
     visit_type: str  # paid/repeat/benefit
     discount_mode: str  # none/repeat/benefit
     services: list[dict]  # [{service_id, quantity}]
@@ -174,7 +177,9 @@ def _full_update_find_and_validate_entry(
     """Find queue entry by ID and validate doctor access."""
     query = db.query(OnlineQueueEntry).filter(OnlineQueueEntry.id == entry_id)
     if for_update:
-        query = query.with_for_update(of=OnlineQueueEntry, nowait=True).populate_existing()
+        query = query.with_for_update(
+            of=OnlineQueueEntry, nowait=True
+        ).populate_existing()
     entry = query.first()
 
     if not entry:
@@ -194,7 +199,10 @@ def _full_update_find_and_validate_entry(
 
 
 def _lock_all_free_qr_entry(
-    db: Session, entry: OnlineQueueEntry, current_user: User, request: FullUpdateOnlineEntryRequest,
+    db: Session,
+    entry: OnlineQueueEntry,
+    current_user: User,
+    request: FullUpdateOnlineEntryRequest,
 ) -> OnlineQueueEntry:
     entry_id, patient_id, visit_id = entry.id, entry.patient_id, entry.visit_id
     expected_link = (patient_id, visit_id, entry.encounter_id, entry.queue_id)
@@ -204,20 +212,37 @@ def _lock_all_free_qr_entry(
         if visit_id is not None:
             visit_owner = db.query(Visit.patient_id).filter(Visit.id == visit_id)
             if patient_id is None or visit_owner.scalar() != patient_id:
-                raise HTTPException(status_code=409, detail="Queue entry visit does not belong to the queue patient")
+                raise HTTPException(
+                    status_code=409,
+                    detail="Queue entry visit does not belong to the queue patient",
+                )
             PaymentInvariantService(db).preflight_payment_groups([visit_id])
             if visit_owner.scalar() != patient_id:
-                raise HTTPException(status_code=409, detail="Queue entry visit does not belong to the queue patient")
+                raise HTTPException(
+                    status_code=409,
+                    detail="Queue entry visit does not belong to the queue patient",
+                )
             require_unbilled_visit_group(db, visit_id)
 
         # Match the edit command's patient, visit, catalog and ticket order.
         _full_update_check_quote(db, request)
         # A competing ticket writer may already hold the queue row.
-        locked = _full_update_find_and_validate_entry(db, entry_id, current_user, for_update=True)
-        if (locked.patient_id, locked.visit_id, locked.encounter_id, locked.queue_id) != expected_link:
-            raise HTTPException(status_code=409, detail="Связь талона изменилась. Обновите список")
+        locked = _full_update_find_and_validate_entry(
+            db, entry_id, current_user, for_update=True
+        )
+        if (
+            locked.patient_id,
+            locked.visit_id,
+            locked.encounter_id,
+            locked.queue_id,
+        ) != expected_link:
+            raise HTTPException(
+                status_code=409, detail="Связь талона изменилась. Обновите список"
+            )
         if locked.status not in {"waiting", "called"}:
-            raise HTTPException(status_code=409, detail="Талон недоступен для согласования")
+            raise HTTPException(
+                status_code=409, detail="Талон недоступен для согласования"
+            )
         return locked
     except PatientSubjectLockError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from None
@@ -226,18 +251,31 @@ def _lock_all_free_qr_entry(
     except DBAPIError as exc:
         code = getattr(exc.orig, "sqlstate", None) or getattr(exc.orig, "pgcode", None)
         if code in {"40P01", "55P03"}:
-            raise HTTPException(status_code=409, detail="Обращение занято. Повторите запрос") from None
+            raise HTTPException(
+                status_code=409, detail="Обращение занято. Повторите запрос"
+            ) from None
         if code == "42501":
-            raise HTTPException(status_code=503, detail="Финансовая проверка временно недоступна") from None
+            raise HTTPException(
+                status_code=503, detail="Финансовая проверка временно недоступна"
+            ) from None
         raise
 
 
 def _lock_regular_qr_entry(
-    db: Session, entry: OnlineQueueEntry, current_user: User, request: FullUpdateOnlineEntryRequest,
+    db: Session,
+    entry: OnlineQueueEntry,
+    current_user: User,
+    request: FullUpdateOnlineEntryRequest,
 ) -> OnlineQueueEntry:
     """Keep the canonical visit and the QR link stable across the legacy write."""
     entry_id, patient_id, visit_id = entry.id, entry.patient_id, entry.visit_id
-    expected_link = (patient_id, visit_id, entry.encounter_id, entry.queue_id, entry.session_id)
+    expected_link = (
+        patient_id,
+        visit_id,
+        entry.encounter_id,
+        entry.queue_id,
+        entry.session_id,
+    )
     if visit_id is not None:
         if patient_id is not None and not lock_patient_subject(db, patient_id):
             raise HTTPException(status_code=409, detail="Карточка пациента недоступна")
@@ -256,9 +294,19 @@ def _lock_regular_qr_entry(
             )
 
     _full_update_check_quote(db, request)
-    locked = _full_update_find_and_validate_entry(db, entry_id, current_user, for_update=True)
-    if (locked.patient_id, locked.visit_id, locked.encounter_id, locked.queue_id, locked.session_id) != expected_link:
-        raise HTTPException(status_code=409, detail="Связь талона изменилась. Обновите список")
+    locked = _full_update_find_and_validate_entry(
+        db, entry_id, current_user, for_update=True
+    )
+    if (
+        locked.patient_id,
+        locked.visit_id,
+        locked.encounter_id,
+        locked.queue_id,
+        locked.session_id,
+    ) != expected_link:
+        raise HTTPException(
+            status_code=409, detail="Связь талона изменилась. Обновите список"
+        )
     return locked
 
 
@@ -434,7 +482,10 @@ def _full_update_sync_patient_and_entries(
                         visit_services = (
                             db.query(VisitService)
                             .join(Visit, Visit.id == VisitService.visit_id)
-                            .filter(VisitService.visit_id == other_entry.visit_id, Visit.patient_id == entry.patient_id)
+                            .filter(
+                                VisitService.visit_id == other_entry.visit_id,
+                                Visit.patient_id == entry.patient_id,
+                            )
                             .all()
                         )
 
@@ -498,7 +549,10 @@ def _full_update_finalize_and_respond(
 ):
     """Save all mutations before releasing the visit and ticket locks."""
     _full_update_sync_patient_and_entries(
-        db=db, entry=entry, patient_data=patient_data, sync_services=not request.all_free,
+        db=db,
+        entry=entry,
+        patient_data=patient_data,
+        sync_services=not request.all_free,
     )
     try:
         db.flush()
@@ -509,8 +563,10 @@ def _full_update_finalize_and_respond(
                 raise RuntimeError("All Free staging prerequisites are missing")
             db.refresh(visit, attribute_names=["confirmation_context_epoch"])
             approval = approval_service.stage_request(
-                visit_id=visit.id, expected_epoch=visit.confirmation_context_epoch,
-                bearer=approval_bearer, require_financial_group=True,
+                visit_id=visit.id,
+                expected_epoch=visit.confirmation_context_epoch,
+                bearer=approval_bearer,
+                require_financial_group=True,
             )
             response_total = approval.baseline_total
         response = {
@@ -538,7 +594,9 @@ def _full_update_finalize_and_respond(
     except (AllFreeRequestError, FinancialFenceError, ProfileBearerInvalid, DBAPIError):
         raise
     except Exception as exc:
-        logger.error("[full_update_online_entry] Ошибка сохранения: %s", type(exc).__name__)
+        logger.error(
+            "[full_update_online_entry] Ошибка сохранения: %s", type(exc).__name__
+        )
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Ошибка сохранения изменений",
@@ -669,18 +727,22 @@ def _full_update_add_services_to_visit(
 
     for service_item in request.services:
         service = db.get(Service, service_item["service_id"])
-        db.add(VisitService(
-            visit_id=visit.id,
-            service_id=service.id,
-            duration_minutes_snapshot=duration_snapshot_for_service_id(
-                db, service.id, doctor_id=visit.doctor_id,
-            ),
-            code=service.service_code or get_service_code(service.id, db),
-            name=service.name,
-            qty=service_item["quantity"],
-            price=service.price,
-            currency=service.currency,
-        ))
+        db.add(
+            VisitService(
+                visit_id=visit.id,
+                service_id=service.id,
+                duration_minutes_snapshot=duration_snapshot_for_service_id(
+                    db,
+                    service.id,
+                    doctor_id=visit.doctor_id,
+                ),
+                code=service.service_code or get_service_code(service.id, db),
+                name=service.name,
+                qty=service_item["quantity"],
+                price=service.price,
+                currency=service.currency,
+            )
+        )
     db.flush()
 
 
@@ -694,7 +756,9 @@ def _full_update_handle_all_free_visit(
     from app.models.emr_v2 import EMRRecord
     from app.models.visit import VisitService
 
-    visit_date, doctor_id, department = _full_update_resolve_visit_metadata(db, entry, request)
+    visit_date, doctor_id, department = _full_update_resolve_visit_metadata(
+        db, entry, request
+    )
     visit = db.get(Visit, entry.visit_id) if entry.visit_id is not None else None
     if visit is not None:
         if (
@@ -702,13 +766,23 @@ def _full_update_handle_all_free_visit(
             or visit.confirmed_at is not None
             or visit.confirmed_by is not None
             or visit.confirmation_token is not None
-            or db.query(EMRRecord.id).filter(EMRRecord.visit_id == visit.id).first() is not None
+            or db.query(EMRRecord.id).filter(EMRRecord.visit_id == visit.id).first()
+            is not None
         ):
-            raise HTTPException(status_code=409, detail="Визит недоступен для новой заявки")
-        if visit.discount_mode == "all_free" and visit.approval_status in {"approved", "rejected"}:
-            raise HTTPException(status_code=409, detail="Для визита уже принято решение")
+            raise HTTPException(
+                status_code=409, detail="Визит недоступен для новой заявки"
+            )
+        if visit.discount_mode == "all_free" and visit.approval_status in {
+            "approved",
+            "rejected",
+        }:
+            raise HTTPException(
+                status_code=409, detail="Для визита уже принято решение"
+            )
         if visit.doctor_id is not None and visit.doctor_id != doctor_id:
-            raise HTTPException(status_code=409, detail="Врач визита не совпадает с выбранной очередью")
+            raise HTTPException(
+                status_code=409, detail="Врач визита не совпадает с выбранной очередью"
+            )
 
     encounter_id = visit.encounter_id if visit is not None else None
     if entry.encounter_id is not None and entry.encounter_id != encounter_id:
@@ -719,7 +793,9 @@ def _full_update_handle_all_free_visit(
 
     if visit is None:
         visit = Visit(
-            patient_id=patient_id, visit_date=visit_date, source="online",
+            patient_id=patient_id,
+            visit_date=visit_date,
+            source="online",
             notes=f"All Free заявка из онлайн записи #{entry.id}",
         )
         db.add(visit)
@@ -1114,7 +1190,9 @@ def _full_update_resolve_target_queue_id(
     If the service has a queue_tag, find or auto-create the matching DailyQueue.
     Otherwise, fall back to the entry's original queue_id.
     """
+    from app.core.specialties import expand_queue_tags
     from app.models.online_queue import DailyQueue
+    from app.models.queue_profile import QueueProfile
     from app.services.registrar_doctor_eligibility import (
         assert_doctor_eligible_for_service,
         service_requires_doctor_selection,
@@ -1165,11 +1243,36 @@ def _full_update_resolve_target_queue_id(
                     detail=f"Услуге «{service.name}» нужна очередь врача",
                 )
             return default_queue_id
+        # Only a positively identified live QR direction opts out of
+        # ordinary doctor/day reuse. Unregistered and resource queues keep
+        # their existing behavior. Registered aliases stay with this ticket.
+        registered_direction = None
+        if (
+            source_doctor_id is not None
+            and source_queue.active
+            and source_queue.queue_resource_id is None
+            and source_queue.queue_tag
+        ):
+            registered_direction = (
+                db.query(QueueProfile)
+                .filter(
+                    QueueProfile.key == source_queue.queue_tag,
+                    QueueProfile.is_active.is_(True),
+                    QueueProfile.show_on_qr_page.is_(True),
+                )
+                .first()
+            )
+        target_tag = service.queue_tag
+        if registered_direction and target_tag in expand_queue_tags(
+            [registered_direction.key, *registered_direction.queue_tags]
+        ):
+            target_tag = registered_direction.key
         doctor_queue = queue_service.get_or_create_daily_queue(
             db,
             day=source_queue.day,
             specialist_id=doctor_id,
-            queue_tag=service.queue_tag,
+            queue_tag=target_tag,
+            reuse_other_doctor_tags=registered_direction is None,
         )
         if service.is_consultation and doctor_queue.specialist_id != source_doctor_id:
             raise HTTPException(
@@ -1233,6 +1336,8 @@ def _full_update_create_single_independent_entry(
     service,
     service_item_data: dict | None,
     current_queue_time,
+    *,
+    live_numbering: bool = False,
 ):
     """Create a single IndependentQueueEntry for one service.
 
@@ -1246,19 +1351,19 @@ def _full_update_create_single_independent_entry(
 
     target_queue_id = _full_update_resolve_target_queue_id(db, entry, service)
 
-    # QD-2C (Codex round-16 P2): SSOT нумерации — ресурсная очередь
-    # стартует с floor реестра (get_next_queue_number →
-    # max(per-queue MAX+1, QueueResource.start_number_online)), а не с
-    # сырого MAX+1: пустая очередь выдавала билет 1 вместо
-    # сконфигурированных 40. Врач-очереди — байт-идентично
-    # (per-queue MAX+1, floor=1).
     target_queue = db.get(DailyQueue, target_queue_id)
-    next_number = queue_service.get_next_queue_number(db, daily_queue=target_queue)
+    next_number = queue_service.get_next_queue_number(
+        db, daily_queue=target_queue, live_numbering=live_numbering
+    )
 
     quantity = service_item_data.get("quantity", 1) if service_item_data else 1
     item_price = service.price * quantity
 
-    if not request.all_free and service.is_consultation and request.discount_mode in ["repeat", "benefit"]:
+    if (
+        not request.all_free
+        and service.is_consultation
+        and request.discount_mode in ["repeat", "benefit"]
+    ):
         item_price = 0
 
     session_id = get_or_create_session_id(
@@ -1278,7 +1383,11 @@ def _full_update_create_single_independent_entry(
         address=entry.address,
         status="waiting",
         source=entry.source or "online",
-        discount_mode=entry.discount_mode if request.all_free else request.discount_mode or entry.discount_mode,
+        discount_mode=(
+            entry.discount_mode
+            if request.all_free
+            else request.discount_mode or entry.discount_mode
+        ),
         visit_id=entry.visit_id if request.all_free else None,
         encounter_id=entry.encounter_id if request.all_free else None,
         session_id=session_id,
@@ -1369,7 +1478,11 @@ def _full_update_create_independent_entries(
         additional_service_ids = []
         services_for_visit = []
         currencies = {}
-        should_create_visit = not request.all_free and entry.patient_id is not None and entry.visit_id is None
+        should_create_visit = (
+            not request.all_free
+            and entry.patient_id is not None
+            and entry.visit_id is None
+        )
 
         for service_item in request.services:
             svc_id = service_item["service_id"]
@@ -1378,15 +1491,19 @@ def _full_update_create_independent_entries(
             if service and should_create_visit:
                 currency = recorded_payment_currency(service.currency)
                 if currency is None:
-                    raise HTTPException(status_code=409, detail="Валюта услуги недоступна")
+                    raise HTTPException(
+                        status_code=409, detail="Валюта услуги недоступна"
+                    )
                 currencies[service.id] = currency
-                services_for_visit.append({
-                    "service_id": service.id,
-                    "name": service.name,
-                    "code": service.code,
-                    "price": service.price if service.price is not None else 0,
-                    "quantity": service_item.get("quantity", 1),
-                })
+                services_for_visit.append(
+                    {
+                        "service_id": service.id,
+                        "name": service.name,
+                        "code": service.code,
+                        "price": service.price if service.price is not None else 0,
+                        "quantity": service_item.get("quantity", 1),
+                    }
+                )
 
             # ⭐ Консультация определяется ТОЛЬКО явным флагом is_consultation
             if service and service.is_consultation and consultation_service_id is None:
@@ -1413,7 +1530,9 @@ def _full_update_create_independent_entries(
                 )
 
         if len(set(currencies.values())) > 1:
-            raise HTTPException(status_code=409, detail="Услуги визита имеют разные валюты")
+            raise HTTPException(
+                status_code=409, detail="Услуги визита имеют разные валюты"
+            )
 
         # ⭐ new_service_ids содержит ТОЛЬКО дополнительные услуги (НЕ консультации)
         # Они будут созданы как Independent Queue Entries с текущим временем
@@ -1459,6 +1578,7 @@ def _full_update_create_independent_entries(
                     service=new_service,
                     service_item_data=service_item_data,
                     current_queue_time=current_queue_time,
+                    live_numbering=True,
                 )
 
         # ⭐ FIX 2: Создаём Visit для QR-записи при первом заполнении
@@ -1594,10 +1714,15 @@ def _full_update_update_current_entry_services(
             )
 
             # Применяем скидки
-            if not request.all_free and service.is_consultation and request.discount_mode in [
-                "repeat",
-                "benefit",
-            ]:
+            if (
+                not request.all_free
+                and service.is_consultation
+                and request.discount_mode
+                in [
+                    "repeat",
+                    "benefit",
+                ]
+            ):
                 logger.info(
                     "[full_update_online_entry] Применена скидка на консультацию (%s)",
                     request.discount_mode,
@@ -1711,6 +1836,8 @@ def _full_update_process_services(
     db: Session,
     entry,
     request,
+    *,
+    historical_existing_services=None,
 ):
     """Section 4: Collect existing services, create new entries, calculate totals."""
     import json
@@ -1722,16 +1849,27 @@ def _full_update_process_services(
     visit = None
     if request.all_free:
         recorded = _full_update_parse_entry_services(entry.services)
-        existing_service_ids = {row["service_id"] for row in recorded if row.get("service_id")}
-        entry_time = entry.queue_time.isoformat() if entry.queue_time is not None else None
+        existing_service_ids = {
+            row["service_id"] for row in recorded if row.get("service_id")
+        }
+        entry_time = (
+            entry.queue_time.isoformat() if entry.queue_time is not None else None
+        )
         existing_service_queue_times = {
             row["service_id"]: row.get("queue_time") or entry_time
-            for row in recorded if row.get("service_id")
+            for row in recorded
+            if row.get("service_id")
         }
-        visit = _full_update_handle_all_free_visit(db, entry, request, request.patient_data)
+        visit = _full_update_handle_all_free_visit(
+            db, entry, request, request.patient_data
+        )
     else:
         existing_service_ids, existing_service_queue_times, _ = (
-            _full_update_collect_existing_services(db=db, entry=entry, request=request)
+            historical_existing_services
+            if historical_existing_services is not None
+            else _full_update_collect_existing_services(
+                db=db, entry=entry, request=request
+            )
         )
 
     # Определяем новые услуги (которые не были в entry.services)
@@ -1924,10 +2062,14 @@ def _full_update_assert_doctor_services(
         )
 
 
-_require_full_update_role = require_roles("Admin", "Registrar", "Doctor", "cardio", "derma", "dentist")
+_require_full_update_role = require_roles(
+    "Admin", "Registrar", "Doctor", "cardio", "derma", "dentist"
+)
 
 
-def _full_update_check_quote(db: Session, request: FullUpdateOnlineEntryRequest) -> None:
+def _full_update_check_quote(
+    db: Session, request: FullUpdateOnlineEntryRequest
+) -> None:
     if not request.quote_token and not request.all_free:
         return
 
@@ -1937,7 +2079,9 @@ def _full_update_check_quote(db: Session, request: FullUpdateOnlineEntryRequest)
     _assert_quote_token_matches(
         db,
         items=[
-            CartQuoteItemRequest(service_id=int(service["service_id"]), quantity=service["quantity"])
+            CartQuoteItemRequest(
+                service_id=int(service["service_id"]), quantity=service["quantity"]
+            )
             for service in request.services
         ],
         discount_mode=request.discount_mode,
@@ -1966,7 +2110,9 @@ def full_update_online_entry(
         str(request.discount_mode or "").strip().casefold() == "benefit"
         or str(request.visit_type or "").strip().casefold() == "benefit"
     ):
-        raise HTTPException(status_code=409, detail="Для льготы требуется подтверждение администратора")
+        raise HTTPException(
+            status_code=409, detail="Для льготы требуется подтверждение администратора"
+        )
     # Codex R7 #3095 (P1): нормализуем режим All Free ОДИН РАЗ до всех
     # секций — квота резолвит эффективный режим из ПАРЫ
     # (all_free, discount_mode), а команды ценили только по булеву флагу.
@@ -2050,7 +2196,9 @@ def full_update_online_entry(
                 _sid_key = int(_svc_item["service_id"])
             except (TypeError, ValueError):
                 if request.all_free:
-                    raise HTTPException(status_code=400, detail="Некорректный идентификатор услуги") from None
+                    raise HTTPException(
+                        status_code=400, detail="Некорректный идентификатор услуги"
+                    ) from None
                 _sid_key = _svc_item["service_id"]
             else:
                 _svc_item["service_id"] = _sid_key
@@ -2084,6 +2232,35 @@ def full_update_online_entry(
         if not request.all_free:
             entry = _lock_regular_qr_entry(db, entry, current_user, request)
 
+        # Keep unchanged historical services editable, but reserve new
+        # services for the explicitly idempotent today-only registrar cart.
+        # Resolve existing services before changing the contact data that a
+        # legacy group may use; reuse that snapshot during the write.
+        historical_existing_services = None
+        if (
+            entry.source == "online"
+            and entry.queue is not None
+            and entry.queue.day < clinic_today(db)
+        ):
+            if request.all_free:
+                existing_ids = {
+                    item["service_id"]
+                    for item in _full_update_parse_entry_services(entry.services)
+                    if item.get("service_id")
+                }
+            else:
+                historical_existing_services = _full_update_collect_existing_services(
+                    db=db,
+                    entry=entry,
+                    request=request,
+                )
+                existing_ids = historical_existing_services[0]
+            if any(item["service_id"] not in existing_ids for item in request.services):
+                raise HTTPException(
+                    status_code=409,
+                    detail="Для новой услуги выберите «Добавить услугу на сегодня»",
+                )
+
         _full_update_validate_birth_date(request.patient_data)
         _full_update_patient_data(entry, request.patient_data)
         _full_update_visit_type(entry, request)
@@ -2094,6 +2271,7 @@ def full_update_online_entry(
                 db=db,
                 entry=entry,
                 request=request,
+                historical_existing_services=historical_existing_services,
             )
         )
 
@@ -2127,11 +2305,19 @@ def full_update_online_entry(
         db.rollback()
         code = getattr(exc.orig, "sqlstate", None) or getattr(exc.orig, "pgcode", None)
         if code in {"40P01", "55P03"}:
-            raise HTTPException(status_code=409, detail="Обращение занято. Повторите запрос") from None
+            raise HTTPException(
+                status_code=409, detail="Обращение занято. Повторите запрос"
+            ) from None
         if code == "42501":
-            raise HTTPException(status_code=503, detail="Финансовая проверка временно недоступна") from None
-        logger.error("[full_update_online_entry] Ошибка СУБД: %s", type(exc.orig).__name__)
-        raise HTTPException(status_code=500, detail="Ошибка сохранения изменений") from None
+            raise HTTPException(
+                status_code=503, detail="Финансовая проверка временно недоступна"
+            ) from None
+        logger.error(
+            "[full_update_online_entry] Ошибка СУБД: %s", type(exc.orig).__name__
+        )
+        raise HTTPException(
+            status_code=500, detail="Ошибка сохранения изменений"
+        ) from None
     except Exception as e:
         db.rollback()
         logger.error("[full_update_online_entry] Ошибка: %s", type(e).__name__)
@@ -2142,7 +2328,9 @@ def full_update_online_entry(
 
 
 def _legacy_cancel_remaining_total(
-    services: list[dict[str, Any]], total: int, service_id: int,
+    services: list[dict[str, Any]],
+    total: int,
+    service_id: int,
 ) -> int | None:
     """Reconcile the stored integer total with legacy unit or line amounts."""
     line_before = line_after = unit_before = unit_after = Decimal(0)
@@ -2151,8 +2339,10 @@ def _legacy_cancel_remaining_total(
             price = Decimal(str(service.get("price", 0)))
             quantity = service.get("quantity", 1)
             if (
-                not price.is_finite() or price < 0
-                or type(quantity) is not int or quantity < 1
+                not price.is_finite()
+                or price < 0
+                or type(quantity) is not int
+                or quantity < 1
             ):
                 return None
             unit_charge = price * quantity
@@ -2175,14 +2365,20 @@ def _legacy_cancel_remaining_total(
 @router.post(
     "/online-entry/{entry_id}/cancel-service",
     response_model=CancelServiceResponse,
-    responses={409: {
-        "description": "Талон связан с визитом или сумма услуг требует сверки",
-        "content": {"application/json": {"schema": {
-            "type": "object",
-            "properties": {"detail": {"type": "string"}},
-            "required": ["detail"],
-        }}},
-    }},
+    responses={
+        409: {
+            "description": "Талон связан с визитом или сумма услуг требует сверки",
+            "content": {
+                "application/json": {
+                    "schema": {
+                        "type": "object",
+                        "properties": {"detail": {"type": "string"}},
+                        "required": ["detail"],
+                    }
+                }
+            },
+        }
+    },
 )
 def cancel_service_in_entry(
     entry_id: int,
@@ -2224,9 +2420,13 @@ def cancel_service_in_entry(
                 detail="Услуги в старом формате. Необходимо выполнить миграцию данных.",
             )
 
-        active_services = [service for service in services_list if not service.get("cancelled")]
+        active_services = [
+            service for service in services_list if not service.get("cancelled")
+        ]
         cancelled_services = [
-            service for service in active_services if service.get("service_id") == request.service_id
+            service
+            for service in active_services
+            if service.get("service_id") == request.service_id
         ]
         if not cancelled_services:
             raise HTTPException(
@@ -2236,10 +2436,14 @@ def cancel_service_in_entry(
 
         previous_total = entry.total_amount
         new_total = _legacy_cancel_remaining_total(
-            active_services, previous_total, request.service_id,
+            active_services,
+            previous_total,
+            request.service_id,
         )
         if new_total is None:
-            raise HTTPException(status_code=409, detail="Сумма услуг талона требует сверки")
+            raise HTTPException(
+                status_code=409, detail="Сумма услуг талона требует сверки"
+            )
         for service in cancelled_services:
             service.update(
                 cancelled=True,

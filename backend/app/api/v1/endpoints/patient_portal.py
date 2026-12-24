@@ -1275,6 +1275,7 @@ def get_patient_public_booking_attempt_recovery(
             )
         },
         409: {"model": PublicBookingAttemptRecoveryErrorOut},
+        503: {"model": PublicBookingAttemptRecoveryErrorOut},
     },
     operation_id="patient_create_public_booking_attempt_recovery",
     summary="Store one exact public booking attempt for safe retry",
@@ -1489,6 +1490,7 @@ async def create_patient_public_booking_request(
             expected_settings_version=body.expected_settings_version,
             idempotency_key=idempotency_key,
             operation_scope=_patient_request_idempotency_scope(request),
+            source_channel="patient_portal",
         ),
     )
     return result

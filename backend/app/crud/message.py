@@ -5,7 +5,7 @@ CRUD операции для сообщений
 from datetime import UTC, datetime
 
 from sqlalchemy import and_, desc, or_
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Bundle, Session
 
 from app.models.message import Message
 from app.models.user import User
@@ -27,13 +27,7 @@ def _make_preview(msg) -> str:
 class CRUDMessage:
     """CRUD операции для сообщений"""
 
-    def create(
-        self,
-        db: Session,
-        *,
-        sender_id: int,
-        obj_in: MessageCreate
-    ) -> Message:
+    def create(self, db: Session, *, sender_id: int, obj_in: MessageCreate) -> Message:
         """Создать новое сообщение"""
         db_obj = Message(
             sender_id=sender_id,
@@ -57,20 +51,34 @@ class CRUDMessage:
         user1_id: int,
         user2_id: int,
         skip: int = 0,
-        limit: int = 50
+        limit: int = 50,
     ) -> tuple[list[Message], int]:
         """Получить переписку между двумя пользователями"""
-        query = db.query(Message).filter(
-            or_(
-                and_(Message.sender_id == user1_id, Message.recipient_id == user2_id),
-                and_(Message.sender_id == user2_id, Message.recipient_id == user1_id)
-            ),
-            # Не показывать удалённые для текущего пользователя
-            or_(
-                and_(Message.sender_id == user1_id, Message.is_deleted_by_sender == False),
-                and_(Message.recipient_id == user1_id, Message.is_deleted_by_recipient == False)
+        query = (
+            db.query(Message)
+            .filter(
+                or_(
+                    and_(
+                        Message.sender_id == user1_id, Message.recipient_id == user2_id
+                    ),
+                    and_(
+                        Message.sender_id == user2_id, Message.recipient_id == user1_id
+                    ),
+                ),
+                # Не показывать удалённые для текущего пользователя
+                or_(
+                    and_(
+                        Message.sender_id == user1_id,
+                        Message.is_deleted_by_sender == False,
+                    ),
+                    and_(
+                        Message.recipient_id == user1_id,
+                        Message.is_deleted_by_recipient == False,
+                    ),
+                ),
             )
-        ).order_by(desc(Message.created_at))
+            .order_by(desc(Message.created_at))
+        )
 
         total = query.count()
         messages = query.offset(skip).limit(limit).all()
@@ -78,12 +86,7 @@ class CRUDMessage:
         return messages, total
 
     def get_conversations_list(
-        self,
-        db: Session,
-        *,
-        user_id: int,
-        skip: int = 0,
-        limit: int = 50
+        self, db: Session, *, user_id: int, skip: int = 0, limit: int = 50
     ) -> list[dict]:
         """F-013: SQL-based conversations list — no N+1, with pagination."""
         from sqlalchemy import case, func
@@ -103,10 +106,12 @@ class CRUDMessage:
                 Message.message_type,
                 Message.created_at,
                 partner_expr,
-                func.row_number().over(
+                func.row_number()
+                .over(
                     partition_by=partner_expr,
                     order_by=sa_desc(Message.created_at),
-                ).label("rn"),
+                )
+                .label("rn"),
             )
             .filter(
                 or_(Message.sender_id == user_id, Message.recipient_id == user_id),
@@ -114,8 +119,17 @@ class CRUDMessage:
             .subquery()
         )
 
+        # A bare subquery expands into individual columns. Group the preview
+        # fields so each result is a (latest_message, partner) pair.
+        latest_message = Bundle(
+            "latest_message",
+            subq.c.partner_id,
+            subq.c.message_type,
+            subq.c.content,
+            subq.c.created_at,
+        )
         rows = (
-            db.query(subq, User)
+            db.query(latest_message, User)
             .join(User, User.id == subq.c.partner_id)
             .filter(subq.c.rn == 1)
             .order_by(sa_desc(subq.c.created_at))
@@ -127,7 +141,7 @@ class CRUDMessage:
         if not rows:
             return []
 
-        partner_ids = [row[0].partner_id for row in rows]
+        partner_ids = [message_row.partner_id for message_row, _ in rows]
         unread_map = dict(
             db.query(Message.sender_id, func.count(Message.id))
             .filter(
@@ -141,7 +155,12 @@ class CRUDMessage:
 
         result = []
         for row_data, partner in rows:
-            display_name = partner.full_name or partner.username or partner.email or f"User {partner.id}"
+            display_name = (
+                partner.full_name
+                or partner.username
+                or partner.email
+                or f"User {partner.id}"
+            )
             msg_type = row_data.message_type or "text"
             if msg_type == "voice":
                 preview = "🎙 Голосовое сообщение"
@@ -152,38 +171,41 @@ class CRUDMessage:
             else:
                 preview = f"Сообщение ({len(row_data.content or '')} символов)"
 
-            result.append({
-                'user_id': partner.id,
-                'user_name': display_name,
-                'user_role': partner.role or "User",
-                'last_message': preview,
-                'last_message_time': row_data.created_at,
-                'unread_count': unread_map.get(partner.id, 0),
-                'is_online': False,
-            })
+            result.append(
+                {
+                    "user_id": partner.id,
+                    "user_name": display_name,
+                    "user_role": partner.role or "User",
+                    "last_message": preview,
+                    "last_message_time": row_data.created_at,
+                    "unread_count": unread_map.get(partner.id, 0),
+                    "is_online": False,
+                }
+            )
 
         return result
 
     def get_unread_count(self, db: Session, *, user_id: int) -> int:
         """Получить количество непрочитанных сообщений"""
-        return db.query(Message).filter(
-            Message.recipient_id == user_id,
-            Message.is_read == False,
-            Message.is_deleted_by_recipient == False
-        ).count()
+        return (
+            db.query(Message)
+            .filter(
+                Message.recipient_id == user_id,
+                Message.is_read == False,
+                Message.is_deleted_by_recipient == False,
+            )
+            .count()
+        )
 
     def mark_as_read(
-        self,
-        db: Session,
-        *,
-        message_id: int,
-        user_id: int
+        self, db: Session, *, message_id: int, user_id: int
     ) -> Message | None:
         """Пометить сообщение как прочитанное"""
-        message = db.query(Message).filter(
-            Message.id == message_id,
-            Message.recipient_id == user_id
-        ).first()
+        message = (
+            db.query(Message)
+            .filter(Message.id == message_id, Message.recipient_id == user_id)
+            .first()
+        )
 
         if message and not message.is_read:
             message.is_read = True
@@ -194,32 +216,25 @@ class CRUDMessage:
         return message
 
     def mark_conversation_as_read(
-        self,
-        db: Session,
-        *,
-        user_id: int,
-        other_user_id: int
+        self, db: Session, *, user_id: int, other_user_id: int
     ) -> int:
         """Пометить все сообщения в беседе как прочитанные"""
         now = datetime.now(UTC)
-        count = db.query(Message).filter(
-            Message.sender_id == other_user_id,
-            Message.recipient_id == user_id,
-            Message.is_read == False
-        ).update({
-            Message.is_read: True,
-            Message.read_at: now
-        }, synchronize_session=False)
+        count = (
+            db.query(Message)
+            .filter(
+                Message.sender_id == other_user_id,
+                Message.recipient_id == user_id,
+                Message.is_read == False,
+            )
+            .update(
+                {Message.is_read: True, Message.read_at: now}, synchronize_session=False
+            )
+        )
         db.commit()
         return count
 
-    def delete_for_user(
-        self,
-        db: Session,
-        *,
-        message_id: int,
-        user_id: int
-    ) -> bool:
+    def delete_for_user(self, db: Session, *, message_id: int, user_id: int) -> bool:
         """Мягкое удаление сообщения для пользователя"""
         message = db.query(Message).filter(Message.id == message_id).first()
 
@@ -255,7 +270,6 @@ class CRUDMessage:
             db.add(new_reaction)
             db.commit()
             return True  # added
-
 
         if not message:
             return False

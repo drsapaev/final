@@ -26,6 +26,11 @@ from app.schemas.derma import (
     DermaProcedureOut,
 )
 from app.services.derma_api_service import DermaApiDomainError, DermaApiService
+from app.services.derma_history_projection import (
+    apply_emr_provenance,
+    emr_provenance_map,
+    emr_record_id_from_history_id,
+)
 from app.services.money_input import parse_exact_json, parse_money
 from app.services.profile_contact_security import (
     ProfileBearerInvalid,
@@ -199,6 +204,27 @@ def _history_page(
     return rows, total, pages
 
 
+def _history_items_with_provenance(
+    db: Session,
+    rows: list[DermaHistoryEntry],
+    model: type[DermaExaminationHistoryOut] | type[DermaProcedureHistoryOut],
+) -> list[DermaExaminationHistoryOut] | list[DermaProcedureHistoryOut]:
+    """Parse stored payloads and overlay live EMR lifecycle provenance.
+
+    DERMAHIST-BE-002: payloads projected before the provenance contract
+    carry no ``emr_status``/``is_signed``/``signed_at``. The live EMR is the
+    source of truth for those fields, so every history page re-reads them
+    for the EMR ids it is about to return; a stored draft can never present
+    itself as signed (or the other way round) after the source changed.
+    Legacy rows keep their own payload untouched.
+    """
+    items = [model.model_validate(row.payload) for row in rows]
+    provenance = emr_provenance_map(
+        db, (emr_record_id_from_history_id(item.id) for item in items)
+    )
+    return apply_emr_provenance(items, provenance)
+
+
 @router.get(
     "/examinations",
     summary="Осмотры кожи (история: ЭМК + legacy)",
@@ -226,9 +252,9 @@ async def get_skin_examinations(
         rows, total, pages = _history_page(
             db, user, "examination", patient_id, page, size
         )
-        page_items = [
-            DermaExaminationHistoryOut.model_validate(row.payload) for row in rows
-        ]
+        page_items = _history_items_with_provenance(
+            db, rows, DermaExaminationHistoryOut
+        )
         patient_filter_applied = patient_id is not None
         logger.info(
             "[derma.examinations] listed examinations user_id=%s patient_filter_applied=%s"
@@ -320,9 +346,9 @@ async def get_cosmetic_procedures(
         rows, total, pages = _history_page(
             db, user, "procedure", patient_id, page, size
         )
-        page_items = [
-            DermaProcedureHistoryOut.model_validate(row.payload) for row in rows
-        ]
+        page_items = _history_items_with_provenance(
+            db, rows, DermaProcedureHistoryOut
+        )
         logger.info(
             "[derma.procedures] listed procedures user_id=%s count=%s total=%s",
             getattr(user, "id", None),

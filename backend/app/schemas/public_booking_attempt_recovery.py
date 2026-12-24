@@ -78,6 +78,7 @@ class PublicBookingAttemptRecoveryErrorDetail(BaseModel):
         "booking_attempt_recovery_pending",
         "booking_attempt_recovery_conflict",
         "booking_attempt_recovery_not_found",
+        "public_booking_unavailable",
     ]
 
 

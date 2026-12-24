@@ -41,9 +41,21 @@ specialty lists prevented adding new specialties without code changes.
   `(day, specialist_id, active=True)` FIRST. `queue_tag` is stored for
   routing/display but does NOT override per-doctor ownership.
 - Each doctor has their own independent queue number sequence.
-- Any doctor of the **same specialty** can call/start/cancel patients
-  from any same-specialty queue (not just the owner).
-- Admin can always operate any queue.
+- **Call policy, amended 2026-12-19.** Only the active doctor linked to
+  the authenticated physician and the selected queue's `specialist_id`
+  may call a patient. This applies to direct calls, next-patient commands,
+  batch updates and display announcements. Admin, Registrar and a
+  same-specialty colleague cannot substitute for that doctor.
+- Pure resource queues retain their route-specific permissions. Start,
+  cancellation and completion keep their existing independent access
+  checks, including permitted covering-doctor work.
+- Admin or Registrar may explicitly transfer a waiting ticket today to
+  another eligible doctor with the same specialty and queue tag. Recheck
+  the source queue and ticket number under lock. Preserve priority and
+  use the transfer instant as the entry time in the destination queue.
+  Record both owners, both numbers, actor, role and reason atomically
+  with the move and any linked visit and appointment. Neither number
+  becomes available for reissue after a move.
 
 **Rationale:** Patients choose a specific doctor (e.g., "I want Dr. Ivanov"),
 not just a specialty. Each doctor needs their own queue to manage their
@@ -114,7 +126,8 @@ They must derive specialty information from `QueueProfile` or `Doctor.specialty`
 | Component | Source of Truth | Was Hardcoded? | Fixed in |
 |---|---|---|---|
 | `get_or_create_daily_queue` | `specialist_id` (per-doctor) | Yes (queue_tag dedupe) | PR-26 |
-| `call_patient` / `start_visit` / `cancel` | `Doctor.specialty` comparison | Yes (user_id match) | PR-26 |
+| `call_patient` | Active doctor owning the selected queue | No | 2026-12-19 amendment |
+| `start_visit` / `cancel` | `Doctor.specialty` comparison | Yes (user_id match) | PR-26 |
 | `GET /auth/me` | `Doctor.specialty` lookup | Yes (no specialty field) | PR-27 |
 | `getRoleHomeRoute` | `profile.specialty` | Yes (homeForUsernames) | PR-27/28 |
 | `DoctorPanel` queue load | `profile.specialty` via `getProfile()` | Yes ('general') | PR-27 |
@@ -138,8 +151,8 @@ They must derive specialty information from `QueueProfile` or `Doctor.specialty`
   ultrasound, etc. can be added via admin UI.
 - **Clear ownership model:** `DailyQueue.specialist_id` is the single source
   of truth for queue ownership.
-- **Same-specialty collaboration:** any cardiologist can call patients from
-  any cardiology queue (not just their own).
+- **Same-specialty collaboration:** a patient can move explicitly to a
+  colleague's queue with a traceable ticket change before the call.
 - **Extensible routing:** unknown specialties fall through to generic
   `DoctorPanel`; dedicated panels can be added incrementally.
 
@@ -192,7 +205,7 @@ debt this design retires).
 (FK → `queue_resources`), where `queue_resources` is a **reference registry,
 not an account**: no User, no role, no login. The terminal state is an XOR —
 **exactly one owner** per queue: a doctor (`specialist_id`, ADR-001 semantics
-unchanged, including same-specialty collaboration) or a resource
+unchanged except for the call policy above) or a resource
 (`queue_resource_id`).
 
 The rollout is staged, one PR per stage:

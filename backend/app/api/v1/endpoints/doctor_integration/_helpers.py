@@ -179,38 +179,77 @@ def _ensure_visit_doctor_access(visit: Visit, current_user: User) -> None:
     )
 
 
-def _ensure_legacy_complete_doctor_access(
+def _resolve_complete_doctor_access(
     db: Session,
     *,
     record_doctor_id: int | None,
     current_user: User,
-) -> None:
+    forbidden_detail: str = "No access to complete this record",
+) -> bool:
+    """Authorize completion and report whether the caller is covering.
+
+    DOCWORKFLOW-BE-001: call/start already admit an active doctor of the same
+    specialty for a colleague's queue. Completion follows the same policy:
+    Admin-like callers (``users:manage``) and the assigned owner complete
+    non-covering, while an active same-specialty doctor completes as covering.
+    Returns ``True`` when the caller completes as a covering doctor.
+    """
     if staff_authorization_service.has_permission(current_user, "users:manage"):
-        return
+        return False
 
     if record_doctor_id is None:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="No access to complete this record",
+            detail=forbidden_detail,
         )
 
     assigned_doctor = db.query(Doctor).filter(Doctor.id == record_doctor_id).first()
     if assigned_doctor:
         if assigned_doctor.user_id == current_user.id:
-            return
+            return False
+        caller_doctor = (
+            db.query(Doctor)
+            .filter(
+                Doctor.user_id == current_user.id,
+                Doctor.active == True,  # noqa: E712
+            )
+            .first()
+        )
+        if caller_doctor is not None:
+            caller_specialty = (caller_doctor.specialty or "").strip().lower()
+            assigned_specialty = (assigned_doctor.specialty or "").strip().lower()
+            if (
+                caller_specialty
+                and assigned_specialty
+                and caller_specialty == assigned_specialty
+            ):
+                return True
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="No access to complete this record",
+            detail=forbidden_detail,
         )
 
     # Legacy writers sometimes stored User.id in doctor_id. Preserve that only
     # when the value does not point at another real Doctor row.
     if record_doctor_id == current_user.id:
-        return
+        return False
 
     raise HTTPException(
         status_code=status.HTTP_403_FORBIDDEN,
-        detail="No access to complete this record",
+        detail=forbidden_detail,
+    )
+
+
+def _ensure_legacy_complete_doctor_access(
+    db: Session,
+    *,
+    record_doctor_id: int | None,
+    current_user: User,
+) -> bool:
+    return _resolve_complete_doctor_access(
+        db,
+        record_doctor_id=record_doctor_id,
+        current_user=current_user,
     )
 
 

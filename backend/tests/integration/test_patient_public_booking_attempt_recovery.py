@@ -5,12 +5,15 @@ from __future__ import annotations
 from datetime import date
 from uuid import uuid4
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from app.models.patient import Patient
 from app.models.patient_access_audit import PatientAccessAuditLog
 from app.models.user import User
+from app.services import public_booking_attempt_recovery_service as recovery_service
+from app.services.patient_subject_lock import PatientSubjectLockError
 from tests.conftest import mint_access_token
 
 RECOVERY_PATH = "/api/v1/patients/public-booking/attempt-recovery"
@@ -104,3 +107,62 @@ def test_recovery_is_patient_owned_exact_and_access_audited(
         .all()
     )
     assert {row.action for row in audit_rows} >= {"create", "recover", "resolve"}
+
+
+@pytest.mark.parametrize("status_code", [409, 503])
+def test_recovery_lock_failure_is_safe_and_audited(
+    client: TestClient,
+    db_session: Session,
+    test_patient: Patient,
+    monkeypatch: pytest.MonkeyPatch,
+    status_code: int,
+):
+    owner = _patient_user(db_session, test_patient, f"lock-{uuid4().hex[:12]}")
+    headers = {"Authorization": f"Bearer {mint_access_token(owner)}"}
+
+    def unavailable(db, patient_id, *, for_booking):
+        assert for_booking is True
+        assert patient_id == test_patient.id
+        db.rollback()
+        raise PatientSubjectLockError(
+            status_code=status_code, detail="SYNTHETIC-INTERNAL-LOCK-DETAIL"
+        )
+
+    monkeypatch.setattr(recovery_service, "lock_patient_subject", unavailable)
+    result = client.post(
+        RECOVERY_PATH,
+        headers=headers,
+        json={
+            "operation": "create_request",
+            "idempotency_key": f"synthetic-recovery-{uuid4().hex}",
+            "request_body": BODY,
+        },
+    )
+    assert result.status_code == status_code
+    assert result.headers["cache-control"] == "no-store"
+    assert result.json() == {"detail": {"code": "public_booking_unavailable"}}
+    assert client.get(RECOVERY_PATH, headers=headers).json() is None
+    denial = (
+        db_session.query(PatientAccessAuditLog)
+        .filter_by(
+            subject_patient_id=test_patient.id,
+            resource_type="public_booking_attempt_recovery",
+            action="create",
+            outcome="denied",
+        )
+        .one()
+    )
+    assert denial.extra_data["reason"] == "public_booking_unavailable"
+    assert "SYNTHETIC-INTERNAL-LOCK-DETAIL" not in str(denial.extra_data)
+
+
+def test_recovery_lock_failures_are_documented(client: TestClient):
+    schema = client.get("/openapi.json").json()
+    responses = schema["paths"][RECOVERY_PATH]["post"]["responses"]
+    for status in ("409", "503"):
+        error = responses[status]["content"]["application/json"]["schema"]
+        assert (
+            error["$ref"] == "#/components/schemas/PublicBookingAttemptRecoveryErrorOut"
+        )
+    detail = schema["components"]["schemas"]["PublicBookingAttemptRecoveryErrorDetail"]
+    assert "public_booking_unavailable" in detail["properties"]["code"]["enum"]

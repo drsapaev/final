@@ -5,12 +5,21 @@ Split from notifications.py.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 from app.services.notifications_pkg._base import (
     Any,
     NotificationSenderMixinBase,
     Session,
     logger,
 )
+
+
+def _claim_instant(value: datetime) -> datetime:
+    # The worker writes UTC. Some test stores return it without an offset.
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
 
 
 class RemindersMixin(NotificationSenderMixinBase):
@@ -57,9 +66,8 @@ class RemindersMixin(NotificationSenderMixinBase):
                         and actual is not None
                         and expected is not None
                     ):
-                        actual, expected = actual.replace(
-                            tzinfo=None
-                        ), expected.replace(tzinfo=None)
+                        actual = _claim_instant(actual)
+                        expected = _claim_instant(expected)
                     if actual != expected:
                         return False
                 return True

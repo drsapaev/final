@@ -141,30 +141,12 @@ def _doctor_row(doctor_id: int = 7) -> SimpleNamespace:
 # ---------------------------------------------------------------------------
 
 
-def _patch_validation_db(monkeypatch: pytest.MonkeyPatch, engine) -> None:
-    """Bind ws_auth.SessionLocal to the per-test engine.
-
-    The queue-entry validation runs REAL queries (queue SSOT), so the
-    module's session factory is bound to the per-test sqlite engine.
-    """
-    from sqlalchemy.orm import sessionmaker
-
-    monkeypatch.setattr(
-        ws_auth,
-        "SessionLocal",
-        sessionmaker(autocommit=False, autoflush=False, bind=engine),
-    )
-
-
 @pytest.fixture()
-def seed_queue(test_db):
-    """Seed queue rows and FULLY remove them at teardown.
+def call_room(monkeypatch, db_session, test_doctor, test_patient):
+    """Run the handler's short-lived sessions inside the test transaction.
 
-    ``test_db`` is SESSION-scoped: rows committed directly to the engine
-    persist for the whole run and pollute later queue-count tests (queue
-    lag metrics, QR-join censuses, migration backups). This fixture seeds
-    get-or-create queues + entries and deletes exactly the rows it
-    created when the test finishes.
+    Handshake stubs alone do not establish call ownership. The validation
+    query must see the active doctor linked to the authenticated user.
     """
     from datetime import date as date_type
 
@@ -172,62 +154,39 @@ def seed_queue(test_db):
 
     from app.models.online_queue import DailyQueue, OnlineQueueEntry
 
-    created_queue_ids: list[int] = []
-    created_entry_ids: list[int] = []
-    factory = sessionmaker(autocommit=False, autoflush=False, bind=test_db)
+    monkeypatch.setattr(
+        ws_auth,
+        "SessionLocal",
+        sessionmaker(
+            bind=db_session.get_bind(), join_transaction_mode="create_savepoint"
+        ),
+    )
+    user = _doctor_user(test_doctor.user_id)
+    _stub_auth(monkeypatch, user, _doctor_row(test_doctor.id))
+    department = f"specialist_{test_doctor.id}"
 
-    def _seed(*, specialist_id: int, patient_id: int, status: str) -> int:
-        session = factory()
-        try:
-            queue_day = date_type.fromisoformat(_DATE)
-            queue = (
-                session.query(DailyQueue)
-                .filter(
-                    DailyQueue.day == queue_day,
-                    DailyQueue.specialist_id == specialist_id,
-                )
-                .first()
+    def seed(*, status="waiting", owner_id=None):
+        queue = DailyQueue(
+            day=date_type.fromisoformat(_DATE),
+            specialist_id=test_doctor.id if owner_id is None else owner_id,
+            active=True,
+        )
+        db_session.add(queue)
+        db_session.flush()
+        db_session.add(
+            OnlineQueueEntry(
+                queue_id=queue.id, number=1, patient_id=test_patient.id, status=status
             )
-            if queue is None:
-                queue = DailyQueue(day=queue_day, specialist_id=specialist_id)
-                session.add(queue)
-                session.flush()
-                created_queue_ids.append(queue.id)
-            next_number = (
-                session.query(OnlineQueueEntry)
-                .filter(OnlineQueueEntry.queue_id == queue.id)
-                .count()
-                + 1
-            )
-            entry = OnlineQueueEntry(
-                queue_id=queue.id,
-                number=next_number,
-                patient_id=patient_id,
-                status=status,
-            )
-            session.add(entry)
-            session.commit()
-            created_entry_ids.append(entry.id)
-            return queue.id
-        finally:
-            session.close()
+        )
+        db_session.flush()
 
-    yield _seed
-
-    session = factory()
-    try:
-        if created_entry_ids:
-            session.query(OnlineQueueEntry).filter(
-                OnlineQueueEntry.id.in_(created_entry_ids)
-            ).delete(synchronize_session=False)
-        if created_queue_ids:
-            # Only the queues THIS fixture created — never shared rows.
-            session.query(DailyQueue).filter(
-                DailyQueue.id.in_(created_queue_ids)
-            ).delete(synchronize_session=False)
-        session.commit()
-    finally:
-        session.close()
+    return SimpleNamespace(
+        seed=seed,
+        room=f"{department}::{_DATE}",
+        url=f"/api/v1/ws-auth/ws/queue/auth?department={department}&date={_DATE}",
+        user_id=user.id,
+        patient_id=str(test_patient.id),
+    )
 
 
 def test_legacy_session_released_before_receive_loop(
@@ -349,52 +308,26 @@ def test_authenticated_legacy_endpoint_wrong_room_never_joined(
 
 
 def test_call_patient_seeded_waiting_entry_broadcasts(
-    client: TestClient,
-    isolated_plane,
-    test_db,
-    seed_queue,
-    monkeypatch: pytest.MonkeyPatch,
+    client: TestClient, isolated_plane, call_room
 ):
-    """LEGACYWSCALL-BE-001 positive path: a REAL waiting entry broadcasts.
-
-    The queue scope is resolved through the SSOT (DailyQueue of the room's
-    specialist for the room's date) and the entry must exist with status
-    ``waiting`` inside that scope.
-    """
-    _stub_auth(monkeypatch, _doctor_user(), _doctor_row(doctor_id=7))
-    _patch_validation_db(monkeypatch, test_db)
-    seed_queue(specialist_id=7, patient_id=501, status="waiting")
-
-    token = _mint_jwt(sub="100")
-    room = f"specialist_7::{_DATE}"
-
-    with (
-        client.websocket_connect(
-            f"/api/v1/ws-auth/ws/queue/auth?department=specialist_7&date={_DATE}&token={token}"
-        ) as ws_a,
-        client.websocket_connect(
-            f"/api/v1/ws-auth/ws/queue/auth?department=specialist_7&date={_DATE}&token={token}"
-        ) as ws_b,
-    ):
-        assert _wait_for_room(room)
-        ws_a.send_json({"type": "call_patient", "patient_id": "501"})
-
-        # Both room members must receive the patient_called event; the old
-        # code died with TypeError (await on a sync broadcast) instead.
-        msg_a = ws_a.receive_json()
-        msg_b = ws_b.receive_json()
-        for msg in (msg_a, msg_b):
+    """A real waiting entry in the caller's own queue reaches both members."""
+    call_room.seed()
+    token = _mint_jwt(sub=str(call_room.user_id))
+    url = f"{call_room.url}&token={token}"
+    with client.websocket_connect(url) as ws_a, client.websocket_connect(url) as ws_b:
+        assert _wait_for_room(call_room.room)
+        ws_a.send_json({"type": "call_patient", "patient_id": call_room.patient_id})
+        for ws in (ws_a, ws_b):
+            msg = ws.receive_json()
             assert msg.get("type") == "patient_called"
-            assert msg.get("patient_id") == "501"
+            assert msg.get("patient_id") == call_room.patient_id
             assert msg.get("caller") == "synthetic-doctor"
 
 
 def test_call_patient_rejects_unseeded_synthetic_patient(
     client: TestClient,
     isolated_plane,
-    test_db,
-    seed_queue,
-    monkeypatch: pytest.MonkeyPatch,
+    call_room,
 ):
     """LEGACYWSCALL-BE-001: an unseeded/non-numeric id must NOT broadcast.
 
@@ -402,18 +335,12 @@ def test_call_patient_rejects_unseeded_synthetic_patient(
     id 'p-1' — that asserted the flaw. The frame now gets an error reply
     and room members receive nothing.
     """
-    _stub_auth(monkeypatch, _doctor_user(), _doctor_row(doctor_id=7))
-    _patch_validation_db(monkeypatch, test_db)
-    token = _mint_jwt(sub="100")
-    room = f"specialist_7::{_DATE}"
+    token = _mint_jwt(sub=str(call_room.user_id))
+    room = call_room.room
 
     with (
-        client.websocket_connect(
-            f"/api/v1/ws-auth/ws/queue/auth?department=specialist_7&date={_DATE}&token={token}"
-        ) as ws_a,
-        client.websocket_connect(
-            f"/api/v1/ws-auth/ws/queue/auth?department=specialist_7&date={_DATE}&token={token}"
-        ) as ws_b,
+        client.websocket_connect(f"{call_room.url}&token={token}") as ws_a,
+        client.websocket_connect(f"{call_room.url}&token={token}") as ws_b,
     ):
         assert _wait_for_room(room)
         ws_a.send_json({"type": "call_patient", "patient_id": "p-1"})
@@ -422,68 +349,66 @@ def test_call_patient_rejects_unseeded_synthetic_patient(
         assert reply.get("type") == "error"
         assert "numeric" in (reply.get("message") or "")
 
-        time.sleep(0.2)
-        # The other member received nothing (the queue SSOT never saw the
-        # patient): drain-check via a short socket receive would block, so
-        # assert no queued send happened by checking the room is intact and
-        # the sender's next synthetic frame still flows.
-        ws_a.send_json({"type": "ping"})
-        assert ws_a.receive_json().get("type") == "pong"
+        # Any queued patient_called frame would arrive before the pong.
+        for ws in (ws_a, ws_b):
+            ws.send_json({"type": "ping"})
+            assert ws.receive_json().get("type") == "pong"
+
+
+def _assert_call_rejected(client, call_room, monkeypatch, reason, *, user_id=None):
+    relay = AsyncMock()
+    monkeypatch.setattr(ws_auth, "_broadcast_patient_call", relay)
+    token = _mint_jwt(sub=str(user_id if user_id is not None else call_room.user_id))
+    with client.websocket_connect(f"{call_room.url}&token={token}") as ws:
+        assert _wait_for_room(call_room.room)
+        ws.send_json({"type": "call_patient", "patient_id": call_room.patient_id})
+        reply = ws.receive_json()
+        assert reply.get("type") == "error"
+        assert reason in reply.get("message", "")
+        relay.assert_not_called()
 
 
 def test_call_patient_rejects_numeric_patient_without_waiting_entry(
-    client: TestClient,
-    isolated_plane,
-    test_db,
-    seed_queue,
-    monkeypatch: pytest.MonkeyPatch,
+    client, isolated_plane, call_room, monkeypatch
 ):
-    _stub_auth(monkeypatch, _doctor_user(), _doctor_row(doctor_id=7))
-    _patch_validation_db(monkeypatch, test_db)
-    # A seeded but already-served entry is NOT callable.
-    seed_queue(specialist_id=7, patient_id=502, status="served")
+    call_room.seed(status="served")
+    _assert_call_rejected(client, call_room, monkeypatch, "waiting queue entry")
 
-    token = _mint_jwt(sub="100")
-    room = f"specialist_7::{_DATE}"
 
-    with client.websocket_connect(
-        f"/api/v1/ws-auth/ws/queue/auth?department=specialist_7&date={_DATE}&token={token}"
-    ) as ws:
-        assert _wait_for_room(room)
-        ws.send_json({"type": "call_patient", "patient_id": "502"})
-        reply = ws.receive_json()
-        assert reply.get("type") == "error"
-        assert "waiting queue entry" in (reply.get("message") or "")
+def test_call_patient_rechecks_active_profile(
+    client, isolated_plane, call_room, monkeypatch, db_session, test_doctor
+):
+    """A successful handshake does not replace the active profile check."""
+    call_room.seed()
+    test_doctor.active = False
+    db_session.flush()
+    _assert_call_rejected(client, call_room, monkeypatch, "active doctor profile")
 
 
 def test_call_patient_rejects_entry_outside_room_scope(
-    client: TestClient,
-    isolated_plane,
-    test_db,
-    seed_queue,
-    monkeypatch: pytest.MonkeyPatch,
+    client, isolated_plane, call_room, monkeypatch, db_session
 ):
-    """The entry lives in specialist_7's queue; an Admin joined to
-    specialist_8 (RBAC-unrestricted) still cannot broadcast it."""
-    _stub_auth(
-        monkeypatch,
-        SimpleNamespace(id=102, username="syn-registrar", role="Registrar"),
-        None,
+    """An authorized doctor cannot call a patient waiting for a different doctor."""
+    from app.models.clinic import Doctor
+
+    other = Doctor(specialty="Кардиология", active=True)
+    db_session.add(other)
+    db_session.flush()
+    call_room.seed(owner_id=other.id)
+    _assert_call_rejected(client, call_room, monkeypatch, "waiting queue entry")
+
+
+@pytest.mark.parametrize("role", ["Admin", "Registrar"])
+def test_queue_observer_cannot_call_patient(
+    client, isolated_plane, call_room, monkeypatch, role
+):
+    """Observers can join the room but cannot call even a matching waiting entry."""
+    call_room.seed()
+    observer = SimpleNamespace(id=102, username="synthetic-observer", role=role)
+    _stub_auth(monkeypatch, observer, None)
+    _assert_call_rejected(
+        client, call_room, monkeypatch, "Недостаточно прав", user_id=observer.id
     )
-    _patch_validation_db(monkeypatch, test_db)
-    seed_queue(specialist_id=7, patient_id=503, status="waiting")
-
-    token = _mint_jwt(sub="102")
-    room = f"specialist_8::{_DATE}"
-
-    with client.websocket_connect(
-        f"/api/v1/ws-auth/ws/queue/auth?department=specialist_8&date={_DATE}&token={token}"
-    ) as ws:
-        assert _wait_for_room(room)
-        ws.send_json({"type": "call_patient", "patient_id": "503"})
-        reply = ws.receive_json()
-        assert reply.get("type") == "error"
-        assert "waiting queue entry" in (reply.get("message") or "")
 
 
 def test_authenticated_legacy_endpoint_disconnect_cleans_room(

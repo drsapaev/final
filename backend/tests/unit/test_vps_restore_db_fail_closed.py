@@ -126,23 +126,37 @@ def test_psql_restore_command_pins_on_error_stop(restore_env, monkeypatch):
     assert cmd[cmd.index("-f") + 1] == str(backup)
 
 
-def test_psql_flags_reach_the_real_subprocess(restore_env, monkeypatch):
-    """End-to-end wiring: a recorded fake psql sees the BR-001 flags.
+def _install_psql_stub(module, root, monkeypatch):
+    """Use a real child process on both Windows and POSIX, without a shell."""
+    script = root / "synthetic_psql.py"
+    script.write_text(
+        """import sys
+from pathlib import Path
 
-    postgres_tool() honours PSQL_EXE, so the fake binary proves the
-    flags survive the real subprocess boundary, not just a mocked
-    run_command.
-    """
-
-    module = _load_script("restore_db")
-    recorded_args = restore_env / "psql_args.txt"
-    fake_psql = restore_env / "fake_psql.sh"
-    fake_psql.write_text(
-        "#!/bin/sh\n" f'printf "%s\\n" "$@" > {recorded_args}\n' "exit 0\n",
+args = sys.argv[1:]
+Path(__file__).with_suffix(".args").write_text("\\n".join(args), encoding="utf-8")
+if "ON_ERROR_STOP=1" in args and "-f" in args:
+    sql = Path(args[args.index("-f") + 1]).read_text(encoding="utf-8")
+    if "missing_table" in sql:
+        sys.exit(3)
+""",
         encoding="utf-8",
     )
-    fake_psql.chmod(0o755)
-    monkeypatch.setenv("PSQL_EXE", str(fake_psql))
+    monkeypatch.setenv("PSQL_EXE", sys.executable)
+    run_command = module.run_command
+
+    def run_psql(cmd, **kwargs):
+        assert cmd[0] == sys.executable
+        return run_command([cmd[0], "-I", str(script), *cmd[1:]], **kwargs)
+
+    monkeypatch.setattr(module, "run_command", run_psql)
+    return script.with_suffix(".args")
+
+
+def test_psql_flags_reach_the_real_subprocess(restore_env, monkeypatch):
+    """The actual psql argv must survive the subprocess boundary."""
+    module = _load_script("restore_db")
+    recorded_args = _install_psql_stub(module, restore_env, monkeypatch)
     backup = _sql_backup(restore_env)
     target = "postgresql://user:pw@127.0.0.1:5544/restore_target"
 
@@ -206,24 +220,7 @@ def test_archive_with_invalid_statement_cannot_emit_success(
     """
 
     module = _load_script("restore_db")
-    fake_psql = restore_env / "fake_psql_semantics.sh"
-    fake_psql.write_text(
-        "#!/bin/sh\n"
-        'for arg in "$@"; do\n'
-        '  if [ "$arg" = "ON_ERROR_STOP=1" ]; then\n'
-        "    # flag present: emulate psql failing on the invalid statement\n"
-        '    for a in "$@"; do\n'
-        '      case "$prev" in -f) exit 3 ;; esac\n'
-        '      prev="$a"\n'
-        "    done\n"
-        "    exit 0\n"
-        "  fi\n"
-        "done\n"
-        "exit 0  # the dangerous default: errors do not fail the process\n",
-        encoding="utf-8",
-    )
-    fake_psql.chmod(0o755)
-    monkeypatch.setenv("PSQL_EXE", str(fake_psql))
+    recorded_args = _install_psql_stub(module, restore_env, monkeypatch)
 
     backup = restore_env / "clinic_backup.sql"
     backup.write_text(
@@ -244,7 +241,8 @@ def test_archive_with_invalid_statement_cannot_emit_success(
             target_url=target,
         )
 
-    assert not isinstance(excinfo.value, SystemExit) or excinfo.value.code != 0
+    assert "ON_ERROR_STOP=1" in recorded_args.read_text(encoding="utf-8").splitlines()
+    assert "exit code 3" in str(excinfo.value)
     captured = capsys.readouterr()
     assert "RESTORED_BACKUP_FILE=" not in captured.out, (
         "BR-001: a restore with a failed SQL statement must not print "

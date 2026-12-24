@@ -21,6 +21,7 @@ import {
   getPaymentStatusMeta,
   getPaymentStatusLabel,
   hasBackendPaymentAction,
+  resolveReceiptPaymentIds,
   type CashierPaymentRow,
   type CashierTranslationFn,
 } from '../cashierPaymentContracts';
@@ -43,7 +44,7 @@ interface CashierHistoryTableProps {
   confirmPayment: (paymentId: string | number | undefined) => void;
   openCancelDialog: (payment: CashierPaymentRow) => void;
   openRefundDialog: (payment: CashierPaymentRow) => void;
-  handlePrintReceipt: (payment: CashierPaymentRow) => void;
+  handlePrintReceipt: (paymentId: string | number) => void;
   processingAction: { type?: string; id?: string | number } | null;
   currentPage: number;
   onCurrentPageChange: (updater: (p: number) => number) => void;
@@ -114,7 +115,7 @@ function OverflowMenuPortal({
   // (visibility:hidden), после — fixed-координаты. Без мигания.
   const menuStyle: CSSProperties = placement === null
     ? { position: 'fixed', top: 0, left: 0, visibility: 'hidden' }
-    : { position: 'fixed', top: `${placement.top}px`, left: `${placement.left}px` };
+    : { position: 'fixed', top: `${placement.top}px`, left: `${placement.left}px`, maxHeight: 'calc(100vh - 16px)', overflowY: 'auto' };
 
   return createPortal(
     <div
@@ -253,6 +254,7 @@ const CashierHistoryTable = ({
             filteredPayments.map((row, index) => {
             // CSH-FE-046/047: ключ строки — единый для tr, меню-состояния и портала.
             const rowKey = row.id || row.payment_id || index;
+            const receiptIds = resolveReceiptPaymentIds(row);
             return (
             <tr key={`payment-${rowKey}`} className="cashier-table-row">
 
@@ -348,14 +350,14 @@ const CashierHistoryTable = ({
                               label: tI18n('cashier.refund_confirm'),
                               icon: <Undo2 size={14} aria-hidden="true" />
                             },
-                            {
+                            ...(receiptIds.length > 0 ? receiptIds : [null]).map((receiptId) => ({
                               itemClassName: 'cashier-overflow-item',
-                              onClick: () => handlePrintReceipt(row),
-                              disabled: !hasBackendPaymentAction(row, 'print_receipt') || processingAction?.id === row.id,
-                              ariaLabel: tI18n('cashier.print_receipt_aria'),
-                              label: tI18n('cashier.print_receipt_btn'),
+                              onClick: () => { if (receiptId !== null) handlePrintReceipt(receiptId); },
+                              disabled: receiptId === null || !hasBackendPaymentAction(row, 'print_receipt') || processingAction?.type === 'print_receipt' || processingAction?.id === row.id,
+                              ariaLabel: `${tI18n('cashier.print_receipt_aria')}${receiptIds.length > 1 ? ` #${receiptId}` : ''}`,
+                              label: `${tI18n('cashier.print_receipt_btn')}${receiptIds.length > 1 ? ` #${receiptId}` : ''}`,
                               icon: <Receipt size={14} aria-hidden="true" />
-                            }
+                            }))
                           ]}
                         />
                       )}

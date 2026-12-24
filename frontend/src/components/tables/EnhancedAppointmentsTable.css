@@ -1,33 +1,33 @@
 /* Анимации для улучшенной таблицы записей */
 
 @keyframes spin {
-  0% { 
-    transform: rotate(0deg); 
+  0% {
+    transform: rotate(0deg);
   }
-  100% { 
-    transform: rotate(360deg); 
+  100% {
+    transform: rotate(360deg);
   }
 }
 
 @keyframes fadeIn {
-  0% { 
-    opacity: 0; 
-    transform: translateY(10px); 
+  0% {
+    opacity: 0;
+    transform: translateY(10px);
   }
-  100% { 
-    opacity: 1; 
-    transform: translateY(0); 
+  100% {
+    opacity: 1;
+    transform: translateY(0);
   }
 }
 
 @keyframes slideIn {
-  0% { 
-    opacity: 0; 
-    transform: translateX(-10px); 
+  0% {
+    opacity: 0;
+    transform: translateX(-10px);
   }
-  100% { 
-    opacity: 1; 
-    transform: translateX(0); 
+  100% {
+    opacity: 1;
+    transform: translateX(0);
   }
 }
 
@@ -117,15 +117,15 @@
   .enhanced-table {
     font-size: 14px;
   }
-  
+
   .enhanced-table-cell {
     padding: 8px 4px;
   }
-  
+
   .enhanced-table-header {
     padding: 8px 4px;
   }
-  
+
   /* Скрываем адрес на мобильных */
   .hide-on-mobile {
     display: none !important;
@@ -144,11 +144,11 @@
   .enhanced-table {
     font-size: 12px;
   }
-  
+
   .enhanced-table-cell {
     padding: 6px 2px;
   }
-  
+
   .enhanced-table-header {
     padding: 6px 2px;
   }
@@ -984,4 +984,191 @@
   flex-wrap: wrap;
   position: relative;
   z-index: 100;
+}
+
+/* Registrar's daily worklist keeps its six primary columns on screen at
+   desktop widths. Secondary patient and multi-visit facts expand in place. */
+.eat-table-container--registrar-worklist {
+  width: 100%;
+  min-width: 100%;
+  max-width: 100%;
+  table-layout: fixed;
+}
+
+.eat-table-container--registrar-worklist th,
+.eat-table-container--registrar-worklist td {
+  padding: 7px 6px;
+  overflow: hidden;
+  vertical-align: top;
+}
+
+.eat-table-container--registrar-worklist th:nth-child(1),
+.eat-table-container--registrar-worklist td:nth-child(1) { width: 8%; }
+.eat-table-container--registrar-worklist th:nth-child(2),
+.eat-table-container--registrar-worklist td:nth-child(2) { width: 26%; }
+.eat-table-container--registrar-worklist th:nth-child(3),
+.eat-table-container--registrar-worklist td:nth-child(3) { width: 18%; }
+.eat-table-container--registrar-worklist th:nth-child(4),
+.eat-table-container--registrar-worklist td:nth-child(4) { width: 13%; }
+.eat-table-container--registrar-worklist th:nth-child(5),
+.eat-table-container--registrar-worklist td:nth-child(5) { width: 15%; }
+.eat-table-container--registrar-worklist th:nth-child(6),
+.eat-table-container--registrar-worklist td:nth-child(6) { width: 20%; }
+
+.enhanced-table--registrar-worklist .eat-cell--patient {
+  min-width: 0;
+  white-space: normal;
+  overflow: visible;
+}
+
+.enhanced-table--registrar-worklist .eat-worklist-doctor-room,
+.enhanced-table--registrar-worklist .eat-worklist-payment-cost {
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--mac-font-size-xs, 12px);
+}
+
+.eat-worklist-doctor-room {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  overflow-wrap: anywhere;
+}
+
+.eat-worklist-doctor-room small {
+  color: var(--mac-text-secondary, GrayText);
+  font-size: 11px;
+}
+
+.eat-worklist-payment-cost {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  text-align: center;
+}
+
+.eat-worklist-payment-status,
+.eat-worklist-payment-balance {
+  color: var(--mac-text-secondary, GrayText);
+  font-size: 11px;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.eat-worklist-payment-cost .eat-cell,
+.eat-worklist-payment-cost .eat-cell--end {
+  min-width: 0;
+  width: auto;
+  text-align: center;
+}
+
+.eat-worklist-payment-cost .eat-cell--center {
+  min-width: 0;
+}
+
+.enhanced-table--registrar-worklist .eat-actions-cell {
+  width: auto;
+  min-width: 0;
+  max-width: none;
+  justify-content: flex-start;
+  gap: 2px;
+}
+
+.enhanced-table--registrar-worklist .eat-actions-cell .action-button {
+  padding: 5px;
+}
+
+.eat-worklist-disclosure {
+  margin-top: 3px;
+  font-size: 11px;
+  font-weight: 400;
+}
+
+.eat-worklist-disclosure summary {
+  width: fit-content;
+  color: var(--mac-accent-blue, LinkText);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.eat-worklist-disclosure summary:focus-visible {
+  outline: 2px solid var(--mac-accent-blue, LinkText);
+  outline-offset: 2px;
+  border-radius: var(--mac-radius-sm, 4px);
+}
+
+.eat-worklist-disclosure-body {
+  display: grid;
+  gap: 8px;
+  min-width: min(440px, 70vw);
+  max-width: 560px;
+  padding: 10px;
+  margin-top: 6px;
+  border: 1px solid var(--mac-border, ButtonBorder);
+  border-radius: var(--mac-radius-md, 8px);
+  background: var(--mac-card-bg, var(--mac-bg-primary, Canvas));
+  box-shadow: var(--mac-shadow-md, none);
+  white-space: normal;
+}
+
+.eat-worklist-patient-details,
+.eat-worklist-record-list {
+  display: grid;
+  gap: 5px;
+}
+
+.eat-worklist-patient-details {
+  padding-bottom: 7px;
+  border-bottom: 1px solid var(--mac-border, ButtonBorder);
+  color: var(--mac-text-secondary, GrayText);
+}
+
+.eat-worklist-record {
+  display: grid;
+  gap: 4px;
+  padding-bottom: 7px;
+  border-bottom: 1px solid var(--mac-border, ButtonBorder);
+}
+
+.eat-worklist-record:last-child { border-bottom: 0; padding-bottom: 0; }
+.eat-worklist-record-status { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.eat-worklist-record-status .status-badge { margin: 0; }
+
+.eat-identity { display: block; color: var(--mac-text-secondary, GrayText); }
+.eat-daily-actions { display: flex; align-items: start; flex-wrap: wrap; gap: 4px; }
+.eat-daily-actions .action-button {
+  width: auto; min-height: 34px; height: auto; padding: 6px 10px;
+  white-space: normal; text-align: start; overflow-wrap: anywhere;
+}
+.eat-daily-actions > button { color: var(--mac-accent-blue, LinkText); }
+.eat-daily-actions summary { cursor: pointer; padding: 4px 12px; font-size: 20px; list-style: none; }
+.eat-daily-actions details[open] { flex-basis: 100%; }
+.eat-daily-actions details > div { display: grid; gap: 4px; }
+.enhanced-table--registrar-worklist td:has(details[open]) {
+  overflow: visible; white-space: normal; height: auto;
+}
+.eat-worklist-disclosure-body { position: relative; z-index: 2; }
+
+@media (max-width: 768px) {
+  .eat-table-container--registrar-worklist,
+  .eat-table-container--registrar-worklist :is(table, tbody) {
+    display: block; width: 100%; min-width: 0;
+  }
+  .eat-table-container--registrar-worklist thead {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
+  }
+  .eat-table-container--registrar-worklist tbody tr {
+    display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+    height: auto; padding: 8px; margin-bottom: 10px;
+    border: 1px solid var(--mac-border, ButtonBorder); border-radius: 12px;
+  }
+  .eat-table-container--registrar-worklist tbody tr td:nth-child(n) {
+    display: block; min-width: 0; width: auto; height: auto; white-space: normal;
+    padding: 6px; overflow-wrap: anywhere; border: none;
+  }
+  .eat-table-container--registrar-worklist tbody tr td:nth-child(n+3),
+  .eat-table-container--registrar-worklist tbody td:has(details[open]) { grid-column: 1 / -1; }
+  .enhanced-table--registrar-worklist .eat-worklist-disclosure-body { min-width: 0; width: auto; }
+  .eat-daily-actions .action-button { min-height: 44px; }
 }
