@@ -27,10 +27,10 @@ if (-not $IsWindows) {
     exit $LASTEXITCODE
 }
 $npmCli = Join-Path (& npm.cmd root -g) '@openai/codex/bin/codex.js'
-$node = (Get-Command node.exe -CommandType Application).Source
+$node = (Get-Command node.exe -CommandType Application | Select-Object -First 1).Source
 if (-not (Test-Path -LiteralPath $npmCli -PathType Leaf)) { throw 'Install npm Codex CLI.' }
 $python = $env:REPO_PYTHON
-if (-not $python) { $python = (Get-Command python.exe -CommandType Application).Source }
+if (-not $python) { $python = (Get-Command python.exe -CommandType Application | Select-Object -First 1).Source }
 
 $start = [Diagnostics.ProcessStartInfo]::new($node)
 $start.WorkingDirectory = $root

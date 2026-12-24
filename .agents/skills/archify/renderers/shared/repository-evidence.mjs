@@ -50,6 +50,8 @@ function confirmWindowsRoot(realRoot, gitRoot, reason) {
 function runGit(repoRoot, args) {
   // 固定 SHA 的来源必须读取原始对象，不能使用本地 replacement refs 的替换内容。
   const result = spawnSync('git', ['--no-replace-objects', '-C', repoRoot, ...args], {
+    // Read-only Linux sandboxes can deny Node's unused child stdin pipe.
+    stdio: ['ignore', 'pipe', 'pipe'],
     encoding: 'utf8',
     maxBuffer: MAX_SOURCE_BYTES,
   });

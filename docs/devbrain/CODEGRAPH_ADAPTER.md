@@ -4,7 +4,7 @@ Run from the repository root. This is optional development tooling. It has no ap
 
 ## Install
 
-Use Windows x64 or Linux x64 (Ubuntu with glibc), Git, Python 3.11+, Node.js 22+ and npm. PowerShell 7.2+ provides the Windows launcher. For Codex Cloud run the Linux install during setup with npm registry access. The queries need no network. Install per checkout hosting the adapter.
+Use Windows x64 or Linux x64 (Ubuntu with glibc), Git, Python 3.11+, Node.js 18.19+ (prefer a maintained LTS) and npm. PowerShell 7.2+ provides the Windows launcher. For Codex Cloud run the Linux install during setup with npm registry access. The queries need no network. Install per checkout hosting the adapter.
 
 ```sh
 npm ci --prefix tools/codegraph --include=optional --ignore-scripts --no-audit --no-fund
@@ -21,7 +21,7 @@ Require `builder=ready` (pinned CodeGraph 1.6.7 with embedded Node) and TypeScri
 
 ## Read-only use
 
-In a readOnly session run the Python queries directly. Outside it, use the standalone npm Codex CLI (tested Windows version 0.180.0, install with `npm install -g @openai/codex@0.180.0` if needed). On Windows set REPO_PYTHON to a trusted sandbox-readable Python executable if python.exe on PATH is unsuitable. The launcher uses the built-in read-only profile and fails closed. Do not retry sandbox failures with broader permissions.
+In a readOnly session run the Python queries directly. Outside it, use the standalone npm Codex CLI (tested Windows and Linux version 0.180.0, install with `npm install -g @openai/codex@0.180.0` if needed). On Windows set REPO_PYTHON to a trusted sandbox-readable Python executable if python.exe on PATH is unsuitable. The launcher uses the built-in read-only profile and fails closed. Do not retry sandbox failures with broader permissions.
 
 ```powershell
 & $cg -Worktree . -Action Status -CodexReadOnly
