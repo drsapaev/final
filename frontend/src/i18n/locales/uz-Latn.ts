@@ -7297,6 +7297,8 @@ const uzLatn = {
     pay_dlg_check_now: 'Hozir tekshirish',
     pay_dlg_close: 'Yopish',
     pay_dlg_print_tickets: 'Talonlarni chop etish',
+    pay_dlg_print_popup_blocked: 'Brauzer chop etish oynasini blokladi. Bu sayt uchun qalqib chiquvchi oynalarga ruxsat bering va qayta chop eting.',
+    pay_dlg_print_prepare_failed: 'Talonlarni chop etishga tayyorlab bo‘lmadi. Qayta chop etib ko‘ring.',
     pay_dlg_try_again: 'Qayta urinib koʻring',
     pay_dlg_check_status: 'Holatni tekshirish',
     pay_dlg_title_pay_via: '{provider} orqali toʻlov',
