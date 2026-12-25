@@ -141,10 +141,10 @@ html {
     justify-content: center;
     width: 36px;
     height: 36px;
-    background: var(--mac-bg-secondary);
-    color: var(--mac-text-primary);
-    border-radius: var(--mac-radius-md);
-    border: 1px solid var(--mac-border);
+    background: var(--mac-bg-secondary, transparent);
+    color: var(--mac-text-primary, currentColor);
+    border-radius: var(--mac-radius-md, 8px);
+    border: 1px solid var(--mac-border, currentColor);
     cursor: pointer;
   }
   .hdr-tools { display: none; }
@@ -157,10 +157,10 @@ html {
     right: 0;
     top: calc(100% + 6px);
     z-index: 10;
-    background: var(--mac-bg-primary);
-    border-radius: var(--mac-radius-md);
-    border: 1px solid var(--mac-border);
-    box-shadow: var(--mac-shadow-md);
+    background: var(--mac-bg-primary, transparent);
+    border-radius: var(--mac-radius-md, 8px);
+    border: 1px solid var(--mac-border, currentColor);
+    box-shadow: var(--mac-shadow-md, none);
   }
 }
 
