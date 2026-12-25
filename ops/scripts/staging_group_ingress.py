@@ -147,7 +147,11 @@ def create_app():
             ):
                 return Response(status_code=503)
             if not done:
-                retry = selected is not None
+                # One external reply is authorized. An uncertain backend result
+                # must never permit a second forward of the same update.
+                if selected is not None:
+                    blocked = True
+                    return Response(status_code=503)
                 selected = clean
                 try:
                     async with httpx.AsyncClient(
@@ -158,14 +162,17 @@ def create_app():
                             headers={HEADER: secret},
                             json=clean,
                         )
-                    accepted = [{"status": "ok", "handled": "clinic_bot_update"}]
-                    if retry:
-                        accepted.append({"status": "ok", "handled": "duplicate_update"})
-                    if reply.status_code != 200 or reply.json() not in accepted:
+                    if reply.status_code != 200 or reply.json() != {
+                        "status": "ok",
+                        "handled": "clinic_bot_update",
+                    }:
                         return Response(status_code=503)
+                    done = True
                 except (httpx.HTTPError, ValueError, RecursionError):
                     return Response(status_code=503)
-                done = True
+                finally:
+                    if not done:
+                        blocked = True
             return Response(status_code=200)
 
     async def probe(request: Request):
