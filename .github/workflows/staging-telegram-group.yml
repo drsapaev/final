@@ -28,8 +28,6 @@ jobs:
     environment: staging-integrations
     permissions:
       pull-requests: read
-    outputs:
-      route: ${{ steps.bound.outputs.route }}
     steps:
       - name: Require separate authorized forum scope
         env:
@@ -41,7 +39,7 @@ jobs:
           [[ "$GROUP_FORUM_ID" =~ ^-[1-9][0-9]{0,15}$ ]]
           [[ "$GROUP_TOPIC_ID" =~ ^[1-9][0-9]{0,15}$ ]]
           [[ "$GROUP_ACTOR_ID" =~ ^[1-9][0-9]{0,15}$ ]]
-      - id: bound
+      - name: Verify reviewed head
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -49,9 +47,6 @@ jobs:
           gh api repos/drsapaev/final/pulls/4356 | jq -e '
             .state == "open" and .base.ref == "main" and .head.repo.full_name == "drsapaev/final"
             and .head.sha == "e7ab04206a327f77a4ce8cbfe4838c8cd089206c"' >/dev/null
-          # Reconstructable after runner loss. Authentication uses a separate random secret.
-          route=$(printf '%s' "$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_SHA" | sha256sum | cut -c1-32)
-          echo "route=$route" >> "$GITHUB_OUTPUT"
 
   forum:
     needs: scope
@@ -62,7 +57,6 @@ jobs:
       contents: read
       pull-requests: read
     env:
-      GROUP_ROUTE: ${{ needs.scope.outputs.route }}
       ENV: staging
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -73,6 +67,15 @@ jobs:
           ref: e7ab04206a327f77a4ce8cbfe4838c8cd089206c
           path: candidate
           persist-credentials: false
+      - name: Derive route from this run
+        run: |
+          set -euo pipefail
+          # Job outputs may be suppressed by secret redaction. Use the same
+          # immutable run metadata here and on the independent recovery runner.
+          route=$(printf '%s' "$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_SHA" | sha256sum | cut -c1-32)
+          [[ "$route" =~ ^[0-9a-f]{32}$ ]]
+          echo "::add-mask::$route"
+          printf 'GROUP_ROUTE=%s\n' "$route" >> "$GITHUB_ENV"
       - name: Prepare disposable backend without credentials
         timeout-minutes: 18
         run: |
@@ -200,7 +203,13 @@ jobs:
           persist-credentials: false
       - name: Independent cleanup on runner failure
         env:
-          GROUP_ROUTE: ${{ needs.scope.outputs.route }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.STAGING_TELEGRAM_BOT_TOKEN }}
           ENV: staging
-        run: python3 -I ops/scripts/staging_group_control.py cleanup
+        run: |
+          set -euo pipefail
+          # Reconstruct the identical route even if the forum runner was lost.
+          GROUP_ROUTE=$(printf '%s' "$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_SHA" | sha256sum | cut -c1-32)
+          [[ "$GROUP_ROUTE" =~ ^[0-9a-f]{32}$ ]]
+          echo "::add-mask::$GROUP_ROUTE"
+          export GROUP_ROUTE
+          python3 -I ops/scripts/staging_group_control.py cleanup
