@@ -235,6 +235,67 @@ class StagingTests(unittest.TestCase):
         )
         self.assertNotIn("first_name", json.loads(sent[0].content)["message"]["from"])
 
+    def test_uncertain_backend_result_blocks_repeat(self):
+        from time import time
+
+        import httpx
+
+        for failure in ("timeout", "503", "invalid-json", "unexpected", "duplicate"):
+            with self.subTest(failure=failure):
+                self.window.write_text(json.dumps(["a" * 32, int(time()), 1500.0]))
+                message = {
+                    "message_id": 77,
+                    "date": int(time()),
+                    "text": gateway.COMMAND,
+                    "from": {"id": 990002, "is_bot": False},
+                    "chat": {"id": -990001, "type": "supergroup", "is_forum": True},
+                    "is_topic_message": True,
+                    "message_thread_id": 11,
+                }
+                sent = []
+
+                async def capture(_, request):
+                    sent.append(request)
+                    if len(sent) > 1:
+                        return httpx.Response(
+                            200, json={"status": "ok", "handled": "clinic_bot_update"}
+                        )
+                    if failure == "timeout":
+                        raise httpx.ReadTimeout("synthetic timeout")
+                    if failure == "503":
+                        return httpx.Response(503)
+                    if failure == "invalid-json":
+                        return httpx.Response(200, content=b"not json")
+                    handled = (
+                        "duplicate_update" if failure == "duplicate" else "unexpected"
+                    )
+                    return httpx.Response(
+                        200, json={"status": "ok", "handled": handled}
+                    )
+
+                with (
+                    patch.object(
+                        httpx.AsyncHTTPTransport, "handle_async_request", capture
+                    ),
+                    TestClient(gateway.create_app()) as client,
+                ):
+
+                    def deliver():
+                        return client.post(
+                            self.endpoint,
+                            json={"update_id": 123, "message": message},
+                            headers={
+                                gateway.HEADER: os.environ["GROUP_WEBHOOK_SECRET"]
+                            },
+                        ).status_code
+
+                    self.assertEqual(deliver(), 503)
+                    self.assertEqual(
+                        client.get(self.endpoint).content, b"b" * 32 + b":blocked"
+                    )
+                    self.assertEqual(deliver(), 503)
+                    self.assertEqual(len(sent), 1)
+
     def test_public_endpoint(self):
         with TestClient(gateway.create_app()) as client:
             self.assertEqual(client.get(self.endpoint).content, b"b" * 32 + b":waiting")
