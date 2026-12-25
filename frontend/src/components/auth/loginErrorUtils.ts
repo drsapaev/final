@@ -1,7 +1,7 @@
 import { formatNetworkErrorMessage, isNetworkFetchError } from '../../utils/networkErrorMessages';
 
 const NETWORK_LOGIN_ERROR_MESSAGE =
-  'Не удалось подключиться к серверу входа. Проверьте, что backend запущен на 18000, и попробуйте снова.';
+  'Не удалось подключиться к серверу входа. Проверьте соединение и попробуйте снова через несколько секунд.';
 
 const DEFAULT_LOGIN_ERROR_MESSAGE =
   'Не удалось войти в систему. Проверьте логин, пароль и доступность backend.';
