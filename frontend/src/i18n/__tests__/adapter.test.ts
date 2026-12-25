@@ -116,6 +116,27 @@ describe('i18n adapter (STRAT#29 + STRAT#49)', () => {
   });
 
   describe('startup locale loading', () => {
+    it('updates the document language after startup and each supported change', async () => {
+      const previousLanguage = document.documentElement.lang;
+      localStorage.clear();
+      localStorage.setItem('app_language', 'uz');
+      try {
+        const { default: freshI18n, loadPersistedLanguage } = await importIsolatedI18n();
+        await loadPersistedLanguage();
+        expect(document.documentElement.lang).toBe('uz-Latn');
+
+        for (const language of SUPPORTED_LANGUAGES) {
+          await freshI18n.changeLanguage(language);
+          expect(document.documentElement.lang).toBe(language);
+        }
+      } finally {
+        document.documentElement.lang = previousLanguage;
+        localStorage.clear();
+        vi.doUnmock('i18next');
+        vi.resetModules();
+      }
+    });
+
     it('loads a saved legacy Uzbek selection before rendering and keeps both storage keys', async () => {
       localStorage.clear();
       localStorage.setItem('app_language', 'uz');
@@ -137,6 +158,8 @@ describe('i18n adapter (STRAT#29 + STRAT#49)', () => {
     });
 
     it('uses Russian before first render when the saved locale chunk fails', async () => {
+      const previousLanguage = document.documentElement.lang;
+      document.documentElement.lang = 'en';
       localStorage.clear();
       localStorage.setItem('language', 'kk');
       vi.doMock('../locales/kk', () => { throw new Error('Locale chunk unavailable'); });
@@ -148,6 +171,7 @@ describe('i18n adapter (STRAT#29 + STRAT#49)', () => {
         await loadPersistedLanguage();
 
         expect(freshI18n.language).toBe('ru');
+        expect(document.documentElement.lang).toBe('ru');
         expect(freshI18n.t('common.save')).toBe('Сохранить');
         expect(localStorage.getItem('language')).toBe('ru');
         expect(localStorage.getItem('app_language')).toBe('ru');
@@ -156,6 +180,8 @@ describe('i18n adapter (STRAT#29 + STRAT#49)', () => {
         expect(freshI18n.language).toBe('ru');
         expect(localStorage.getItem('language')).toBe('ru');
       } finally {
+        document.documentElement.lang = previousLanguage;
+        localStorage.clear();
         vi.doUnmock('../locales/kk');
         vi.doUnmock('i18next');
         vi.resetModules();
