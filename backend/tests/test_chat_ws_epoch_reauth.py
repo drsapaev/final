@@ -165,9 +165,28 @@ class _ChatSocket:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("action", ["epoch", "inactive", "blacklist"])
-async def test_idle_chat_socket_is_closed_on_revocation(ws_identity, monkeypatch, action):
+@pytest.mark.parametrize(
+    ("action", "init_delay"),
+    [
+        pytest.param("epoch", 0, id="epoch"),
+        pytest.param("inactive", 0, id="inactive"),
+        pytest.param("blacklist", 0, id="blacklist"),
+        pytest.param("epoch", 2.2, id="epoch-slow-init"),
+    ],
+)
+async def test_idle_chat_socket_is_closed_on_revocation(ws_identity, monkeypatch, action, init_delay):
     user_id, token, sessions = ws_identity
+    if init_delay:
+        import time
+
+        partners = chat_ws._chat_partners_fresh
+
+        def slow_partners(user_id):
+            # Keep the real lookup and authorization checks; only simulate slow startup.
+            time.sleep(init_delay)
+            return partners(user_id)
+
+        monkeypatch.setattr(chat_ws, "_chat_partners_fresh", slow_partners)
     monkeypatch.setattr(chat_ws, "SessionLocal", sessions)
     monkeypatch.setattr(chat_ws, "WS_AUTH_RECHECK_SECONDS", 0.03)
     monkeypatch.setattr(chat_ws.chat_manager, "active_connections", {})
@@ -179,12 +198,21 @@ async def test_idle_chat_socket_is_closed_on_revocation(ws_identity, monkeypatch
     ))
     ws = _ChatSocket(token)
     task = asyncio.create_task(chat_ws.chat_websocket_handler(ws))
-    await asyncio.wait_for(ws.started.wait(), timeout=2)
-    _revoke(sessions, user_id, token, action)
-    await asyncio.wait_for(task, timeout=2)
-    assert ws.closed == [{"code": 4001, "reason": "Authorization expired"}]
-    assert user_id not in chat_ws.chat_manager.active_connections
-    assert remove == ["127.0.0.1"]
+    try:
+        # Startup includes authentication and a separate DB lookup. Give it
+        # its own budget; the two-second revocation assertion below is unchanged.
+        await asyncio.wait_for(ws.started.wait(), timeout=5)
+        assert ws.sent[0]["type"] == "init"
+        assert not ws.closed
+        _revoke(sessions, user_id, token, action)
+        await asyncio.wait_for(task, timeout=2)
+        assert ws.closed == [{"code": 4001, "reason": "Authorization expired"}]
+        assert user_id not in chat_ws.chat_manager.active_connections
+        assert remove == ["127.0.0.1"]
+    finally:
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
 
 
 @pytest.mark.asyncio

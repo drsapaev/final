@@ -174,7 +174,8 @@ describe('HeaderNew chrome (HDR-FX-1)', () => {
     expect(screen.getByRole('banner')).toHaveAttribute('data-role', 'admin');
     expect(screen.getByTestId('global-search')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Выбрать тему' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Профиль пользователя' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'QA User — Профиль пользователя' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '⌘K — Открыть командную палитру' })).toHaveTextContent('⌘K');
   });
 
   it('theme menu: ArrowDown opens, items are menuitemradio with aria-checked, Escape closes and restores focus (P1-3)', async () => {
@@ -218,7 +219,7 @@ describe('HeaderNew chrome (HDR-FX-1)', () => {
 
   it('profile menu: opens with focus on the first item, arrows navigate, Escape closes and restores focus (P1-2)', async () => {
     renderHeader({ role: 'Admin', path: '/admin' });
-    const trigger = screen.getByRole('button', { name: 'Профиль пользователя' });
+    const trigger = screen.getByRole('button', { name: 'QA User — Профиль пользователя' });
 
     fireEvent.click(trigger);
     const firstItem = await screen.findByRole('menuitem', { name: 'Профиль' });
@@ -244,7 +245,7 @@ describe('HeaderNew chrome (HDR-FX-1)', () => {
 
   it('profile menu: logout clears the auth token (P1-2 surface)', () => {
     renderHeader({ role: 'Admin', path: '/admin' });
-    fireEvent.click(screen.getByRole('button', { name: 'Профиль пользователя' }));
+    fireEvent.click(screen.getByRole('button', { name: 'QA User — Профиль пользователя' }));
     fireEvent.click(screen.getByRole('menuitem', { name: 'Выйти' }));
     expect(vi.mocked(auth.clearToken)).toHaveBeenCalled();
     expect(screen.queryByRole('menu', { name: 'Меню профиля' })).not.toBeInTheDocument();

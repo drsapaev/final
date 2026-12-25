@@ -92,6 +92,7 @@ const Sidebar = React.forwardRef<HTMLElement, SidebarProps>(({
 }, ref) => {
   useTheme();
   const { t } = useTranslation();
+  const sidebarId = React.useId();
   void variant;
   // PR-49: persist collapse state in localStorage (was reset on every refresh)
   const STORAGE_KEY = 'mac-sidebar-collapsed';
@@ -264,6 +265,11 @@ const Sidebar = React.forwardRef<HTMLElement, SidebarProps>(({
               ? t(item.ariaLabelKey, { defaultValue: item.ariaLabel })
               : item.ariaLabel;
             const itemAriaLabel = (displayAriaLabel || displayTooltip || displayLabel) as string;
+            // Keep the visible AI navigation label and safety badge in the
+            // accessible name; the full safety warning is its description.
+            const aiDisclaimerName = item.ariaLabelKey === 'nav.ai_disclaimer_aria' &&
+              typeof displayLabel === 'string' && typeof displayAriaLabel === 'string';
+            const aiDisclaimerId = aiDisclaimerName ? `${sidebarId}-${item.id}-ai-description` : undefined;
             const itemTitle = (displayTooltip || item.title || (isCollapsed ? (displayLabel as string) : undefined)) as string | undefined;
             const itemStyles: CSSProperties = {
               display: 'flex',
@@ -305,7 +311,8 @@ const Sidebar = React.forwardRef<HTMLElement, SidebarProps>(({
             return (
               <button
                 key={item.id}
-                aria-label={itemAriaLabel}
+                aria-label={aiDisclaimerName ? (isCollapsed ? displayLabel as string : undefined) : itemAriaLabel}
+                aria-describedby={aiDisclaimerId}
                 className={`mac-sidebar-item ${isActive ? 'mac-sidebar-item--active' : ''}`}
                 style={itemStyles}
                 onClick={handleItemClick}
@@ -338,6 +345,7 @@ const Sidebar = React.forwardRef<HTMLElement, SidebarProps>(({
                   </span>
                 }
 
+                {aiDisclaimerName && !isCollapsed && displayBadge && ' '}
                 {!isCollapsed && displayBadge &&
                 <span style={{
                   backgroundColor: isActive ? 'transparent' : 'var(--mac-bg-tertiary)',
@@ -355,6 +363,7 @@ const Sidebar = React.forwardRef<HTMLElement, SidebarProps>(({
                     {displayBadge}
                   </span>
                 }
+                {aiDisclaimerId && <span id={aiDisclaimerId} hidden>{displayAriaLabel}</span>}
               </button>);
           };
 
