@@ -966,7 +966,18 @@ export default function DisplayBoardUnified({
     if (!text || !profile.voiceEnabled) return signal;
     const synth = window.speechSynthesis;
     if (!synth || !window.SpeechSynthesisUtterance) return 'unavailable';
-    const voice = synth.getVoices().find((candidate) => candidate.lang.split(/[-_]/)[0].toLowerCase() === profile.voiceLanguage);
+    const findVoice = () => synth.getVoices().find((candidate) => candidate.lang.split(/[-_]/)[0].toLowerCase() === profile.voiceLanguage);
+    let voice = findVoice();
+    const waitingForVoice = !voice;
+    if (waitingForVoice) {
+      // Browsers may populate getVoices asynchronously after a page reload.
+      // Retry once within the existing 1.5s display-test acknowledgement budget.
+      // Do not queue an old invitation or select a different language.
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      if (sequence !== audioSequenceRef.current || audioProfileRef.current?.voiceLanguage !== profile.voiceLanguage) return 'unavailable';
+      voice = findVoice();
+      if (!voice) return 'unavailable';
+    }
     if (!voice) return 'unavailable';
     // Uzbek voice copy is bundled: a pending UI locale retry must not
     // delay a live call until its display window expires.
@@ -977,7 +988,8 @@ export default function DisplayBoardUnified({
         if (!i18n.hasResourceBundle(locale, 'translation')) return 'unavailable';
       }
     }
-    if (signal === 'started') await new Promise((resolve) => setTimeout(resolve, 250));
+    // The bounded voice retry already outlasted the 230ms chime.
+    if (signal === 'started' && !waitingForVoice) await new Promise((resolve) => setTimeout(resolve, 250));
     if (sequence !== audioSequenceRef.current || (canSpeak && !canSpeak())) return 'unavailable';
 
     return new Promise((resolve) => {

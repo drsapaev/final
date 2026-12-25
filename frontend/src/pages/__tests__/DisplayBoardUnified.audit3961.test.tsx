@@ -544,6 +544,59 @@ describe('DisplayBoardUnified audit-3961 frontend plane', () => {
     }
   });
 
+  it('announces a live Uzbek call when the browser voice list populates shortly after reload', async () => {
+    const voices: Array<{ lang: string }> = [];
+    const speak = vi.fn((utterance: { onstart?: () => void }) => utterance.onstart?.());
+    vi.stubGlobal('speechSynthesis', { getVoices: () => voices, speak, cancel: vi.fn() });
+    vi.stubGlobal('SpeechSynthesisUtterance', class { constructor(public text: string) {} });
+    const { push } = await renderBoard({}, {
+      sound_enabled: true, voice_announcements: true, voice_language: 'uz', volume_level: 50,
+    });
+    const call = { event_id: 'voice-list-delayed', queue_id: 1, queue_entry_id: 9,
+      queue_number: 9, cabinet: '601', expires_at: new Date(Date.now() + 5000).toISOString() };
+    push({ type: 'patient_call', data: call });
+    expect(speak).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    voices.push({ lang: 'uz-UZ' });
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(speak).toHaveBeenCalledTimes(1);
+    expect(speak).toHaveBeenCalledWith(expect.objectContaining({
+      text: expect.stringMatching(/9-raqamli talon.*601/), lang: 'uz-UZ', volume: 0.5,
+    }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(speak).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not speak a completed call while waiting for the configured voice', async () => {
+    const voices: Array<{ lang: string }> = [];
+    const speak = vi.fn((utterance: { onstart?: () => void }) => utterance.onstart?.());
+    vi.stubGlobal('speechSynthesis', { getVoices: () => voices, speak, cancel: vi.fn() });
+    vi.stubGlobal('SpeechSynthesisUtterance', class { constructor(public text: string) {} });
+    const { push } = await renderBoard({}, {
+      sound_enabled: true, voice_announcements: true, voice_language: 'uz', volume_level: 50,
+    });
+    push({ type: 'patient_call', data: { event_id: 'voice-list-completed', queue_id: 1,
+      queue_entry_id: 9, queue_number: 9, cabinet: '601' } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    push({ type: 'call_completed', data: { queue_id: 1, queue_entry_id: 9 } });
+    voices.push({ lang: 'uz-UZ' });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(speak).not.toHaveBeenCalled();
+  });
+
+  it('does not substitute a different language if the configured browser voice is unavailable', async () => {
+    const speak = vi.fn((utterance: { onstart?: () => void }) => utterance.onstart?.());
+    vi.stubGlobal('speechSynthesis', { getVoices: () => [{ lang: 'ru-RU' }], speak, cancel: vi.fn() });
+    vi.stubGlobal('SpeechSynthesisUtterance', class { constructor(public text: string) {} });
+    const { push } = await renderBoard({}, {
+      sound_enabled: true, voice_announcements: true, voice_language: 'uz', volume_level: 50,
+    });
+    push({ type: 'patient_call', data: { event_id: 'voice-list-unavailable', queue_id: 1,
+      queue_entry_id: 9, queue_number: 9, cabinet: '601' } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(speak).not.toHaveBeenCalled();
+  });
+
   it('speaks bundled Uzbek before the locale reload settles, without replay', async () => {
     const locale = 'uz-Latn';
     const connector = i18n.services.backendConnector as unknown as {
