@@ -94,6 +94,7 @@ const PaymentProviderDialog = ({
   const [pollingAttempts, setPollingAttempts] = useState(0);
   const [printTickets, setPrintTickets] = useState<PaymentTicket[]>([]);
   const [showTicketPrinter, setShowTicketPrinter] = useState(false);
+  const [batchPrintFeedback, setBatchPrintFeedback] = useState<'payment.pay_dlg_print_popup_blocked' | 'payment.pay_dlg_print_prepare_failed' | null>(null);
 
   const maxPollingAttempts = 60; // 5 минут при интервале 5 сек
   const pollingIntervalMs = 5000; // 5 секунд
@@ -116,6 +117,7 @@ const PaymentProviderDialog = ({
     setError(null);
     setPollingAttempts(0);
     setPrintTickets([]);
+    setBatchPrintFeedback(null);
     attemptsRef.current = 0;
   };
 
@@ -274,9 +276,11 @@ const PaymentProviderDialog = ({
   // (по .ticket-page на талон). Прежде каждый popup открывался на 500мс
   // ПОСЛЕ клика — вне окна доверенной активации.
   const printAllTickets = async () => {
+    setBatchPrintFeedback(null);
     const batchWindow = openPanelTicketBatchWindow();
     if (!batchWindow) {
       logger.warn('Browser popup blocked for batch ticket print');
+      setBatchPrintFeedback('payment.pay_dlg_print_popup_blocked');
       return;
     }
     const rows = printTickets.map((ticket: PaymentTicket) => ({
@@ -287,6 +291,7 @@ const PaymentProviderDialog = ({
     const result = await printPanelTicketsBatchInExistingWindow(batchWindow, rows);
     if (!result.success) {
       logger.warn('Browser batch ticket print failed');
+      setBatchPrintFeedback('payment.pay_dlg_print_prepare_failed');
     }
   };
 
@@ -524,6 +529,9 @@ const PaymentProviderDialog = ({
               <p>{t('payment.pay_dlg_success_info_1')}</p>
               <p>{t('payment.pay_dlg_success_info_2')}</p>
             </div>
+
+            {batchPrintFeedback &&
+              <div className="error-info" role="alert">{t(batchPrintFeedback)}</div>}
 
             {printTickets.length > 0 &&
             <div className="print-tickets">
