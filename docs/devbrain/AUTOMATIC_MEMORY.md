@@ -53,3 +53,5 @@ Recall suppresses changed or missing summaries. Export excludes unverified claim
 2. For a retained claim, pin the SHA-256 of each reviewed Git blob. A clean Git CRLF checkout of LF text also matches the LF pin. Local captures retain byte-exact hashes. Dirty files remain local.
 3. From a clean checkout of the proposed commit, compare `sources_match` with `curated_count`. Use `-Action Recall -Query "<key>"` and `-Action Export` to check the changed items. Check conflicts and `omitted_count` before interpreting a short response.
 4. For a new anchor, include its path in the [development guidance workflow](../../.github/workflows/development-guidance.yml). Review catalog changes like source changes. No retrieval refresh is required.
+
+The [curation review](MEMORY_CURATION.md) describes the source checks and the limits of historical task evidence.
