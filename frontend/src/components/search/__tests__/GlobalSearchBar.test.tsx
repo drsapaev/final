@@ -1,5 +1,5 @@
 import React from 'react';
-import { screen } from '@testing-library/react';
+import { screen, fireEvent, act, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderWithProviders } from '@/test/renderWithProviders';
 import GlobalSearchBar from '../GlobalSearchBar';
@@ -147,5 +147,71 @@ describe('GlobalSearchBar role gate (NURSE-V2 N2-2)', () => {
   it('renders for a superuser regardless of the stored role (codex pin)', () => {
     renderSearchBar({ id: 11, username: 'root', role: 'Patient', is_superuser: true });
     expect(screen.getByRole('combobox')).toBeTruthy();
+  });
+});
+
+describe('search result identity', () => {
+  it('ignores late results and clears selection immediately', async () => {
+    let resolveOld!: (value: { data: unknown }) => void;
+    const old = new Promise<{data: unknown}>(resolve => { resolveOld = resolve; });
+    apiGet.mockImplementationOnce(() => old as ReturnType<typeof api.get>)
+      .mockResolvedValueOnce({ data: { patients: [{ id: 98212, last_name: 'SYNTHETIC-NEW' }] } });
+    renderSearchBar({ role: 'Doctor' });
+    const input = screen.getByRole('combobox');
+    fireEvent.change(input, { target: { value: 'OLD' } });
+    await waitFor(() => expect(apiGet).toHaveBeenCalled());
+    fireEvent.change(input, { target: { value: 'NEW' } });
+    await screen.findByText(/SYNTHETIC-NEW/);
+    await act(async () => resolveOld({ data: { patients: [{ id: 98211, last_name: 'SYNTHETIC-OLD' }] } }));
+    expect(screen.queryByText(/SYNTHETIC-OLD/)).toBeNull();
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    expect(input.getAttribute('aria-activedescendant')).toBe('global-search-option-0');
+    fireEvent.change(input, { target: { value: '' } });
+    expect(input.hasAttribute('aria-activedescendant')).toBe(false);
+    expect(screen.queryByRole('option')).toBeNull();
+  });
+
+  it('skips unlinked orders for both clicks and keyboard selection', async () => {
+    const post = vi.spyOn(api, 'post').mockResolvedValue({ data: {} });
+    apiGet.mockResolvedValueOnce({ data: { labResults: [
+      { id: 98455, patient_id: null }, { id: 98456, patient_id: 98461 }
+    ] } });
+    renderSearchBar({ role: 'Lab' });
+    const input = screen.getByRole('combobox');
+    fireEvent.change(input, { target: { value: '98' } });
+    const [blocked, linked] = await screen.findAllByRole('option');
+    expect(blocked.getAttribute('aria-disabled')).toBe('true');
+    fireEvent.click(blocked);
+    expect(post).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    expect(input.getAttribute('aria-activedescendant')).toBe(linked.id);
+    post.mockRestore();
+  });
+
+  it('offers retry after an outage and clears the error on success', async () => {
+    apiGet.mockRejectedValueOnce(new Error('503')).mockResolvedValueOnce({ data: { patients: [] } });
+    renderSearchBar({ role: 'Cashier' });
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'QA' } });
+    fireEvent.click(within(await screen.findByRole('alert')).getByRole('button'));
+    await waitFor(() => expect(apiGet).toHaveBeenCalledTimes(2));
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+});
+
+describe('visit targets', () => {
+  it.each(['Lab', 'Cashier', 'Registrar', 'Doctor'])('keeps visits readable without a false link for %s', async role => {
+    apiGet.mockResolvedValueOnce({ data: { visits: [{ id: 98480, patient_id: 98462, visit_date: '2025-01-23' }] } });
+    renderSearchBar({ role });
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: '98' } });
+    const option = await screen.findByRole('option');
+    expect(option.getAttribute('aria-disabled')).toBe('true');
+    expect(option.textContent).toContain('2025-01-23');
+    expect(option.textContent).toContain('98480');
+  });
+  it.each(['cardiology', 'dermatology', 'dentistry'])('enables visit deep links for %s', async specialty => {
+    apiGet.mockResolvedValueOnce({ data: { visits: [{ id: 98480, patient_id: 98462 }] } });
+    renderSearchBar({ role: 'Doctor', specialty });
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: '98' } });
+    expect((await screen.findByRole('option')).getAttribute('aria-disabled')).toBe('false');
   });
 });
