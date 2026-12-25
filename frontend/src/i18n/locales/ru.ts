@@ -7440,6 +7440,8 @@ const ru = {
     pay_dlg_check_now: 'Проверить сейчас',
     pay_dlg_close: 'Закрыть',
     pay_dlg_print_tickets: 'Печать талонов',
+    pay_dlg_print_popup_blocked: 'Браузер заблокировал окно печати. Разрешите всплывающие окна для этого сайта и повторите печать.',
+    pay_dlg_print_prepare_failed: 'Не удалось подготовить талоны к печати. Повторите печать.',
     pay_dlg_try_again: 'Попробовать снова',
     pay_dlg_check_status: 'Проверить статус',
     pay_dlg_title_pay_via: 'Оплата через {provider}',

@@ -7311,6 +7311,8 @@ const en = {
     pay_dlg_check_now: 'Проверить сейчас',
     pay_dlg_close: 'Закрыть',
     pay_dlg_print_tickets: 'Печать талонов',
+    pay_dlg_print_popup_blocked: 'The browser blocked the print window. Allow pop-ups for this site and try printing again.',
+    pay_dlg_print_prepare_failed: 'Could not prepare the tickets for printing. Try printing again.',
     pay_dlg_try_again: 'Попробовать снова',
     pay_dlg_check_status: 'Проверить статус',
     pay_dlg_title_pay_via: 'Оплата через {provider}',
