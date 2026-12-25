@@ -10,6 +10,7 @@ describe('formatLoginErrorMessage', () => {
     });
 
     expect(message).toBe(LOGIN_ERROR_MESSAGES.NETWORK);
+    expect(message).not.toMatch(/backend|18000/i);
   });
 
   it('maps 401 to a clear credential error', () => {
