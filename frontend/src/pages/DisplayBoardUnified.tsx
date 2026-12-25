@@ -139,7 +139,7 @@ interface WindowItem {
 
 interface BoardSettingsState {
   theme: string;
-  showPatientNames: string;
+  showPatientNames: 'full' | 'initials' | 'none';
   soundEnabled: boolean;
   displayCount: number;
   // DISPLAYOPTIONS-FE-001 (audit PR #3961): show_announcements табло
@@ -211,6 +211,19 @@ const boardPresentation = (state: Record<string, unknown>): BoardState => ({
     ? state.sound_enabled === true
     : state.sound_default !== false,
 });
+
+// The backend is the authority for transmitted name format. Enforce the
+// currently selected stricter setting again at the render boundary: a
+// previously authorized full string (or delayed WS data) may outlive a
+// settings refresh. Match the existing server surname + initial format.
+function visiblePatientName(name: string | undefined, mode: BoardSettingsState['showPatientNames']) {
+  if (!name || mode === 'none') return undefined;
+  if (mode === 'full') return name;
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return undefined;
+  if (parts.length === 1) return `${Array.from(parts[0])[0]}.`;
+  return `${parts[0]} ${Array.from(parts[1])[0]}.`;
+}
 
 function eventDeadline(value: unknown, fallbackSeconds?: number) {
   if (typeof value === 'string') return Date.parse(value);
@@ -495,7 +508,7 @@ export default function DisplayBoardUnified({
         ...prev,
         soundEnabled,
         showPatientNames: nameFormat === 'none' || nameFormat === 'initials' || nameFormat === 'full'
-          ? nameFormat : prev.showPatientNames,
+          ? nameFormat : prev.showPatientNames === 'none' ? 'none' : 'initials',
         displayCount: typeof state.queue_display_count === 'number' && state.queue_display_count >= 1
           ? Math.min(Math.floor(state.queue_display_count), 20) : prev.displayCount,
         showAnnouncements: showAnnouncementsRef.current,
@@ -1494,7 +1507,7 @@ export default function DisplayBoardUnified({
             {/* RQ-24.a.1: тот же PHI-гейт, что и у строк очереди */}
             {boardSettings.showPatientNames !== 'none' &&
             <div className="displayboard-call-patient">
-              {liveCall.patient_name}
+              {visiblePatientName(liveCall.patient_name, boardSettings.showPatientNames)}
             </div>}
             <div className="displayboard-call-doctor">
               👨‍⚕️ {liveCall.doctor_name}
@@ -1567,7 +1580,7 @@ export default function DisplayBoardUnified({
 
             {boardSettings.showPatientNames !== 'none' &&
           <div className="displayboard-queue-patient">
-                {entry.patient_name}
+                {visiblePatientName(entry.patient_name, boardSettings.showPatientNames)}
               </div>
           }
 

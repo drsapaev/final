@@ -318,6 +318,52 @@ describe('DisplayBoardUnified audit-3961 frontend plane', () => {
     expect(speak).toHaveBeenCalledWith(expect.objectContaining({ text: 'Synthetic emergency' }));
   });
 
+  it('immediately masks already-rendered full names when settings become stricter and rejects stale full names', async () => {
+    const { push } = await renderBoard({}, { show_patient_names: 'full' });
+    const call = { event_id: 'synthetic-privacy', issued_at: new Date(Date.now() - 1000).toISOString(),
+      queue_id: 1, queue_entry_id: 11, queue_number: 11, patient_name: 'SYNTHETIC-A Call Name',
+      expires_at: new Date(Date.now() + 180000).toISOString() };
+    const row = { id: 12, queue_id: 1, number: 12, status: 'waiting', patient_name: 'SYNTHETIC-B Waiting Name' };
+    push({ type: 'initial_state', data: { current_call: call, queue_entries: [row] } });
+    expect(await screen.findByText(call.patient_name)).toBeInTheDocument();
+    expect(screen.getByText(row.patient_name)).toBeInTheDocument();
+
+    // Admin updates the privacy setting; WebSocket is otherwise idle.
+    apiMock.api.get.mockResolvedValue({ data: { department: 'Reg', is_open: true, show_patient_names: 'initials' } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(60000); });
+    expect(screen.queryByText(call.patient_name)).not.toBeInTheDocument();
+    expect(screen.queryByText(row.patient_name)).not.toBeInTheDocument();
+    expect(screen.getByText('SYNTHETIC-A C.')).toBeInTheDocument();
+    expect(screen.getByText('SYNTHETIC-B W.')).toBeInTheDocument();
+
+    push({ type: 'initial_state', data: { current_call: { ...call, patient_name: 'SYNTHETIC-A C.' },
+      queue_entries: [{ ...row, patient_name: 'SYNTHETIC-B W.' }] } });
+    expect(screen.getByText('SYNTHETIC-A C.')).toBeInTheDocument();
+    expect(screen.getByText('SYNTHETIC-B W.')).toBeInTheDocument();
+
+    // A late payload from before the setting change must not reveal names.
+    push({ type: 'queue_update', data: { queue_id: 1, queue_entries: [row] } });
+    await refreshSnapshot(push, call, [row, { ...row, id: 13, number: 13, patient_name: 'SYNTHETIC-ONE' }]);
+    expect(screen.queryByText(call.patient_name)).not.toBeInTheDocument();
+    expect(screen.queryByText(row.patient_name)).not.toBeInTheDocument();
+    expect(screen.queryByText('SYNTHETIC-ONE')).not.toBeInTheDocument();
+    expect(screen.getByText('S.')).toBeInTheDocument();
+    expect(screen.getByText('SYNTHETIC-A C.')).toBeInTheDocument();
+    expect(screen.getByText('SYNTHETIC-B W.')).toBeInTheDocument();
+
+    apiMock.api.get.mockResolvedValue({ data: { department: 'Reg', is_open: true, show_patient_names: 'none' } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(60000); });
+    expect(screen.queryByText('SYNTHETIC-A C.')).not.toBeInTheDocument();
+    expect(screen.queryByText('SYNTHETIC-B W.')).not.toBeInTheDocument();
+    expect(screen.queryByText('S.')).not.toBeInTheDocument();
+
+    // An absent/read-degraded setting is not permission to loosen none mode.
+    apiMock.api.get.mockResolvedValue({ data: { department: 'Reg', is_open: true } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(60000); });
+    expect(screen.queryByText('SYNTHETIC-B W.')).not.toBeInTheDocument();
+    expect(screen.queryByText('S.')).not.toBeInTheDocument();
+  });
+
   it('backs off repeated ambiguous snapshots and shows no rows before the first confirmed snapshot', async () => {
     const { push, requestSnapshot, view } = await renderBoard({}, {}, false);
     const update = { type: 'queue_update', data: { queue_id: 1, queue_entries: [

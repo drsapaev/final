@@ -163,6 +163,7 @@ describe('DisplayBoardUnified contract', () => {
         department: 'Reg',
         date_str: '2026-05-23',
         is_open: true,
+        show_patient_names: 'full',
         start_number: 1,
         last_ticket: 17,
         waiting: 4,
@@ -240,6 +241,7 @@ describe('DisplayBoardUnified row distinctness (RQ-24.a.2)', () => {
         department: 'Reg',
         date_str: '2026-05-23',
         is_open: true,
+        show_patient_names: 'full',
         last_ticket: 0,
       },
     });
@@ -362,6 +364,7 @@ describe('DisplayBoardUnified queue-scoped reconciliation (QR-FE-008)', () => {
         department: 'Reg',
         date_str: '2026-05-23',
         is_open: true,
+        show_patient_names: 'full',
         last_ticket: 0,
       },
     });
