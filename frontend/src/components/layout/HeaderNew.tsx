@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useState, useRef, useCallback } from 'react';
-import type { CSSProperties } from 'react';
 import ReactDOM from 'react-dom';
 import { ArrowRight, ChevronLeft, CreditCard, Plus, Stethoscope, User, Sun as LSun, Moon as LMoon, Monitor as LMonitor, Rainbow as LRainbow, Layers as LLayers, Sparkles as LSparkles, Bell as BellIcon, type LucideIcon } from 'lucide-react';
 import { useNotificationCenter } from '../../contexts/NotificationCenterContext';

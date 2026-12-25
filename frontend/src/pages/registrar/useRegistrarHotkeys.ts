@@ -25,7 +25,6 @@
  * @param {Array} handlers.appointments - current appointments list (dep only)
  */
 import { useEffect } from 'react';
-import logger from '../../utils/logger';
 
 export const useRegistrarHotkeys = ({
   setShowWizard,
