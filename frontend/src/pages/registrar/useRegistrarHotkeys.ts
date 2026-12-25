@@ -5,7 +5,7 @@
  *
  * Supported shortcuts (only when not focused in input/textarea):
  * - Ctrl+P: native browser print (R-14 fix: removed no-op preventDefault)
- * - Ctrl+K: open new-appointment wizard
+ * - Ctrl+K is owned by the global command palette
  * - Ctrl+1: switch to welcome view (canonical route /registrar/welcome)
  * - Ctrl+2: switch to 'appointments' tab
  * - Ctrl+3: switch to 'cardio' tab
@@ -75,10 +75,7 @@ export const useRegistrarHotkeys = ({
         // R-14 fix: убран preventDefault для Ctrl+P — он блокировал
         // browser print без замены. Если нужен print талона — будет
         // реализован отдельно. Пока разрешаем нативный print.
-        if (e.key === 'k') {
-          e.preventDefault();
-          setShowWizard(true);
-        } else if (e.key === '1') {
+        if (e.key === '1') {
           e.preventDefault();
           navigate('/registrar/welcome');
         } else if (e.key === '2') {
