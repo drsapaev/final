@@ -16,9 +16,21 @@ from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[3]
+
+def _checker_path(test_file: Path) -> Path:
+    # mutmut executes copies below backend/mutants/. A fixed parent index
+    # would fail collection there. Find the same checkout's declared Ops
+    # source, not a copied app module or an unrelated working directory.
+    for root in test_file.resolve().parents:
+        marker = root / ".github/workflows/mutation.yml"
+        checker = root / "ops/scripts/check_registrar_cart_acl.py"
+        if marker.is_file() and checker.is_file():
+            return checker
+    raise RuntimeError("registrar ACL checker source unavailable")
+
+
 SPEC = importlib.util.spec_from_file_location(
-    "registrar_acl_preflight", ROOT / "ops/scripts/check_registrar_cart_acl.py"
+    "registrar_acl_preflight", _checker_path(Path(__file__))
 )
 assert SPEC and SPEC.loader
 CHECK = importlib.util.module_from_spec(SPEC)
@@ -121,6 +133,16 @@ def op(report, op_id):
 
 
 LOCK = {"kind": "row_lock", "table": "daily_queues", "columns": ["id"]}
+
+
+def test_finds_same_ops_source_from_mutmut_copy(tmp_path):
+    source = tmp_path / "ops/scripts/check_registrar_cart_acl.py"
+    marker = tmp_path / ".github/workflows/mutation.yml"
+    test_file = tmp_path / "backend/mutants/tests/integration/test_preflight.py"
+    for path in (source, marker, test_file):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    assert _checker_path(test_file) == source
 
 
 def test_case_01_identity_and_matrix():
