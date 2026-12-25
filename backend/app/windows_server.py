@@ -7,10 +7,22 @@ import logging
 import socket
 import sys
 
+import psutil
 import uvicorn
 
 _ACCEPT_ATTEMPTS = 5
 _LOG = logging.getLogger("uvicorn.error")
+
+
+def _normalize_boot_priority() -> None:
+    # Task Scheduler can pass BelowNormal down through PowerShell and cmd.
+    # Only the serving process needs normal priority for interactive requests.
+    try:
+        process = psutil.Process()
+        if process.nice() == psutil.BELOW_NORMAL_PRIORITY_CLASS:
+            process.nice(psutil.NORMAL_PRIORITY_CLASS)
+    except (psutil.Error, OSError):
+        _LOG.warning("Could not normalize Windows API priority. Continuing startup.")
 
 
 def create_loop() -> asyncio.AbstractEventLoop:
@@ -61,6 +73,7 @@ def main() -> int:
         from app.windows_native import configure
 
         configure()
+        _normalize_boot_priority()
 
     config = uvicorn.Config(
         "app.main:app",
