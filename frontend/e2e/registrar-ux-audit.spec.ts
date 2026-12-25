@@ -242,8 +242,9 @@ test.describe('UX Audit Registrar — new interactions', () => {
     await page.goto('/registrar');
     await expect(page.locator('.registrar-workflow-header')).toBeVisible();
 
-    // Open wizard via "Новая запись" button
-    await page.locator('text=Новая запись').first().click();
+    // The responsive header hides this text at narrow widths while keeping
+    // the header action available by its accessible name.
+    await page.locator('.app-header').getByRole('button', { name: 'Новая запись' }).click();
     await expect(page.locator('.patient-step-v2').first()).toBeVisible();
 
     // Radiogroup should be present
@@ -263,7 +264,7 @@ test.describe('UX Audit Registrar — new interactions', () => {
     await page.goto('/registrar');
     await expect(page.locator('.registrar-workflow-header')).toBeVisible();
 
-    await page.locator('text=Новая запись').first().click();
+    await page.locator('.app-header').getByRole('button', { name: 'Новая запись' }).click();
     await expect(page.locator('.patient-step-v2').first()).toBeVisible();
 
     const radiogroup = page.locator('[role="radiogroup"][aria-label="Пол пациента"]').first();
@@ -337,7 +338,7 @@ test.describe('UX Audit Registrar — new interactions', () => {
 
     // Open wizard — breadcrumb separator (chevron icon) appears when
     // activeTab, searchQuery, or showWizard is set.
-    await page.locator('text=Новая запись').first().click();
+    await page.locator('.app-header').getByRole('button', { name: 'Новая запись' }).click();
     await expect(page.locator('.patient-step-v2').first()).toBeVisible();
 
     // Chevron icon (svg) should be present as separator (not unicode ›).
@@ -353,7 +354,7 @@ test.describe('UX Audit Registrar — new interactions', () => {
     await page.goto('/registrar');
     await expect(page.locator('.registrar-workflow-header')).toBeVisible();
 
-    await page.locator('text=Новая запись').first().click();
+    await page.locator('.app-header').getByRole('button', { name: 'Новая запись' }).click();
     await expect(page.locator('.patient-step-v2').first()).toBeVisible();
 
     // Step progress indicator should be visible
@@ -399,7 +400,7 @@ test.describe('UX Audit Registrar — new interactions', () => {
     await page.goto('/registrar');
     await expect(page.locator('.registrar-workflow-header')).toBeVisible();
 
-    await page.locator('text=Новая запись').first().click();
+    await page.locator('.app-header').getByRole('button', { name: 'Новая запись' }).click();
     await expect(page.locator('.patient-step-v2').first()).toBeVisible();
 
     const progress = page.locator('.wizard-progress[aria-label="Шаги мастера записи"]').first();
