@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import os
-from datetime import date
+from datetime import date, timedelta
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -167,13 +167,16 @@ def test_missing_patient_returns_validation_error_without_encounter(db_session, 
 def test_http_standalone_visit_has_linked_encounter(client, db_session, auth_headers):
     patient = _patient(db_session, "HTTP")
     db_session.commit()
+    planned = date.today() + timedelta(days=1)
     response = client.post(
         "/api/v1/visits/visits",
-        json={"patient_id": patient.id, "planned_date": date.today().isoformat()},
+        json={"patient_id": patient.id, "planned_date": planned.isoformat()},
         headers=auth_headers,
     )
     assert response.status_code == 201, response.text
     visit = db_session.get(Visit, response.json()["id"])
+    assert visit.visit_date == planned
+    assert response.json()["planned_date"] == planned.isoformat()
     encounter = db_session.get(Encounter, visit.encounter_id)
     assert encounter.patient_id == patient.id and encounter.provenance == "new"
 
