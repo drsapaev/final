@@ -7297,6 +7297,8 @@ const kk = {
     pay_dlg_check_now: 'Проверить сейчас',
     pay_dlg_close: 'Закрыть',
     pay_dlg_print_tickets: 'Печать талонов',
+    pay_dlg_print_popup_blocked: 'Браузер басып шығару терезесін бұғаттады. Осы сайт үшін қалқымалы терезелерге рұқсат беріп, қайта басып шығарыңыз.',
+    pay_dlg_print_prepare_failed: 'Талондарды басып шығаруға дайындау мүмкін болмады. Қайта басып шығарып көріңіз.',
     pay_dlg_try_again: 'Попробовать снова',
     pay_dlg_check_status: 'Проверить статус',
     pay_dlg_title_pay_via: 'Оплата через {provider}',
