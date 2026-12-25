@@ -62,6 +62,17 @@ afterEach(() => {
   else Reflect.deleteProperty(URL, 'revokeObjectURL');
 });
 
+function openUploadDialog() {
+  // Resolve the visible label to its native button without computing every
+  // accessible name in the large FileManager tree.
+  const button = screen.getByText('misc.fm_btn_upload', { exact: true }).closest('button');
+  if (!button) throw new Error('Upload control is not a native button');
+  expect(button).toBeVisible();
+  expect(button).toBeEnabled();
+  expect(button).toHaveAccessibleName('misc.fm_btn_upload');
+  fireEvent.click(button);
+}
+
 async function renderManager() {
   render(<FileManager />);
   await screen.findByText('SYNTHETIC.txt');
@@ -77,7 +88,7 @@ describe('FileManager canonical API routes', () => {
 
   it('uses multipart for upload, retaining the private permission', async () => {
     await renderManager();
-    fireEvent.click(screen.getByRole('button', { name: 'misc.fm_btn_upload' }));
+    openUploadDialog();
     const file = new File(['SYNTHETIC'], 'SYNTHETIC.txt', { type: 'text/plain' });
     fireEvent.change(screen.getByLabelText('misc.fm_aria_files_input'), { target: { files: [file] } });
     await waitFor(() => expect(state.post).toHaveBeenCalledTimes(1));
@@ -126,7 +137,7 @@ describe('FileManager canonical API routes', () => {
   it('stops a multi-file upload when the API cancels an old authenticated session', async () => {
     state.post.mockRejectedValueOnce(new CanceledError('synthetic replaced session'));
     await renderManager();
-    fireEvent.click(screen.getByRole('button', { name: 'misc.fm_btn_upload' }));
+    openUploadDialog();
     const first = new File(['SYNTHETIC'], 'SYNTHETIC-A.txt', { type: 'text/plain' });
     const second = new File(['SYNTHETIC'], 'SYNTHETIC-B.txt', { type: 'text/plain' });
     fireEvent.change(screen.getByLabelText('misc.fm_aria_files_input'), { target: { files: [first, second] } });
