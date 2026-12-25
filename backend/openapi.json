@@ -82145,6 +82145,15 @@
             "type": "integer",
             "title": "Version"
           },
+          "layout": {
+            "type": "string",
+            "enum": [
+              "one_level",
+              "two_level"
+            ],
+            "title": "Layout",
+            "default": "one_level"
+          },
           "tabs": {
             "items": {
               "$ref": "#/components/schemas/ResolvedRegistrarTab"
@@ -126961,6 +126970,18 @@
             "exclusiveMinimum": 0.0,
             "title": "Target Id"
           },
+          "parent_profile_id": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Profile Id"
+          },
           "title": {
             "anyOf": [
               {
@@ -127026,6 +127047,15 @@
             "type": "integer",
             "title": "Version"
           },
+          "layout": {
+            "type": "string",
+            "enum": [
+              "one_level",
+              "two_level"
+            ],
+            "title": "Layout",
+            "default": "one_level"
+          },
           "tabs": {
             "items": {
               "$ref": "#/components/schemas/ResolvedRegistrarTab"
@@ -127056,6 +127086,21 @@
             "type": "integer",
             "minimum": 0.0,
             "title": "Expected Version"
+          },
+          "layout": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "one_level",
+                  "two_level"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Layout"
           },
           "tabs": {
             "items": {
@@ -127557,6 +127602,17 @@
           "target_id": {
             "type": "integer",
             "title": "Target Id"
+          },
+          "parent_profile_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Profile Id"
           },
           "custom_title": {
             "anyOf": [

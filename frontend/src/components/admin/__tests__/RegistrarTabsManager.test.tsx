@@ -47,8 +47,9 @@ const newProfile: ResolvedRegistrarTab = {
   ...direction, target_id: 8, profile_key: 'synthetic-new', title: 'SYNTHETIC New Profile',
 };
 
-const configuration = (tabs = [direction, doctor], mode: 'legacy' | 'configured' = 'legacy'): AdminRegistrarTabsResponse => ({
+const configuration = (tabs = [direction, doctor], mode: 'legacy' | 'configured' = 'legacy', layout: 'one_level' | 'two_level' = 'one_level'): AdminRegistrarTabsResponse => ({
   mode, version: mode === 'legacy' ? 0 : 2, tabs: tabs.map((tab) => ({ ...tab })),
+  layout,
   profile_filters: [{ key: 'synthetic', queue_tags: ['synthetic'], title: 'SYNTHETIC Direction', title_ru: null }],
   options: [direction, doctor, otherDoctor].map((tab) => ({ ...tab })),
 });
@@ -56,14 +57,15 @@ const configuration = (tabs = [direction, doctor], mode: 'legacy' | 'configured'
 beforeEach(() => {
   ownerState.profile = { id: ++ownerState.sequence, clinic_id: 1 };
   apiMocks.load.mockReset().mockResolvedValue(configuration());
-  apiMocks.save.mockReset().mockImplementation(async (request: { tabs: Array<{ target_kind: string; target_id: number; title: string | null; visible: boolean }> }) => {
+  apiMocks.save.mockReset().mockImplementation(async (request: { layout?: 'one_level' | 'two_level'; tabs: Array<{ target_kind: string; target_id: number; parent_profile_id?: number | null; title: string | null; visible: boolean }> }) => {
     const options = [direction, doctor, otherDoctor];
     return {
       ...configuration([], 'configured'),
+      layout: request.layout ?? 'one_level',
       tabs: request.tabs.map((tab) => {
         const target = options.find((option) => option.target_kind === tab.target_kind && option.target_id === tab.target_id);
         if (!target) throw new Error('Unknown synthetic tab');
-        return { ...target, visible: tab.visible, custom_title: tab.title, title: tab.title || target.title };
+        return { ...target, parent_profile_id: tab.parent_profile_id ?? null, visible: tab.visible, custom_title: tab.title, title: tab.title || target.title };
       }),
     };
   });
@@ -83,9 +85,10 @@ describe('RegistrarTabsManager', () => {
     await user.click(screen.getByRole('button', { name: 'registrarPanel.rt_save' }));
     await waitFor(() => expect(apiMocks.save).toHaveBeenCalledWith({
       expected_version: 0,
+      layout: 'one_level',
       reason: 'configure_registrar_tabs',
       tabs: [
-        { target_kind: 'doctor', target_id: 7, title: null, visible: false },
+        { target_kind: 'doctor', target_id: 7, parent_profile_id: null, title: null, visible: false },
         { target_kind: 'profile', target_id: 7, title: 'SYNTHETIC Front Desk', visible: true },
       ],
     }));
@@ -100,7 +103,7 @@ describe('RegistrarTabsManager', () => {
     await user.click(screen.getByRole('button', { name: 'registrarPanel.rt_remove_label SYNTHETIC Doctor — registrarPanel.rt_doctor · #7' }));
     expect(screen.getByText('registrarPanel.rt_empty')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'registrarPanel.rt_save' }));
-    await waitFor(() => expect(apiMocks.save).toHaveBeenCalledWith({ expected_version: 0, tabs: [], reason: 'configure_registrar_tabs' }));
+    await waitFor(() => expect(apiMocks.save).toHaveBeenCalledWith({ expected_version: 0, layout: 'one_level', tabs: [], reason: 'configure_registrar_tabs' }));
     expect(await screen.findByText('registrarPanel.rt_saved')).toBeInTheDocument();
     expect(screen.queryByRole('table')).not.toBeInTheDocument();
   });
@@ -116,7 +119,7 @@ describe('RegistrarTabsManager', () => {
     expect(screen.getAllByRole('textbox')).toHaveLength(3);
     await user.click(screen.getByRole('button', { name: 'registrarPanel.rt_save' }));
     await waitFor(() => expect(apiMocks.save).toHaveBeenCalledWith(expect.objectContaining({
-      tabs: expect.arrayContaining([{ target_kind: 'doctor', target_id: 9, title: null, visible: true }]),
+      tabs: expect.arrayContaining([{ target_kind: 'doctor', target_id: 9, parent_profile_id: null, title: null, visible: true }]),
     })));
   });
 
@@ -160,13 +163,37 @@ describe('RegistrarTabsManager', () => {
 
     expect(apiMocks.save).toHaveBeenCalledWith({
       expected_version: 2,
+      layout: 'one_level',
       tabs: [
         { target_kind: 'profile', target_id: 7, title: 'SYNTHETIC Draft', visible: true },
-        { target_kind: 'doctor', target_id: 7, title: null, visible: true },
+        { target_kind: 'doctor', target_id: 7, parent_profile_id: null, title: null, visible: true },
         { target_kind: 'profile', target_id: 8, title: null, visible: true },
       ],
       reason: 'configure_registrar_tabs',
     });
+  });
+
+  it('saves a two-level layout with an explicit doctor-to-direction parent', async () => {
+    const user = userEvent.setup();
+    apiMocks.load.mockResolvedValue(configuration([direction, doctor], 'configured', 'one_level'));
+    render(<RegistrarTabsManager />);
+    await screen.findByDisplayValue('SYNTHETIC Direction');
+
+    await user.click(screen.getByRole('button', { name: 'registrarPanel.rt_layout' }));
+    await user.click(screen.getByRole('option', { name: 'registrarPanel.rt_layout_two_level' }));
+    await user.click(screen.getByRole('button', { name: 'registrarPanel.rt_parent_profile_label SYNTHETIC Doctor — registrarPanel.rt_doctor · #7' }));
+    await user.click(screen.getByRole('option', { name: 'SYNTHETIC Direction' }));
+    await user.click(screen.getByRole('button', { name: 'registrarPanel.rt_save' }));
+
+    await waitFor(() => expect(apiMocks.save).toHaveBeenCalledWith({
+      expected_version: 2,
+      layout: 'two_level',
+      reason: 'configure_registrar_tabs',
+      tabs: [
+        { target_kind: 'profile', target_id: 7, title: null, visible: true },
+        { target_kind: 'doctor', target_id: 7, parent_profile_id: 7, title: null, visible: true },
+      ],
+    }));
   });
 
   it('waits for a save in flight before reloading profile targets', async () => {

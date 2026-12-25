@@ -137,14 +137,15 @@ def world(pg_engine):
         session.close()
 
 
-def _update(version, rows):
-    return RegistrarTabsUpdate.model_validate(
-        {
-            "expected_version": version,
-            "tabs": rows,
-            "reason": "configure_registrar_tabs",
-        }
-    )
+def _update(version, rows, layout=None):
+    value = {
+        "expected_version": version,
+        "tabs": rows,
+        "reason": "configure_registrar_tabs",
+    }
+    if layout is not None:
+        value["layout"] = layout
+    return RegistrarTabsUpdate.model_validate(value)
 
 
 def _row(kind, target_id, **values):
@@ -251,6 +252,43 @@ def test_mixed_order_visibility_and_custom_name_do_not_change_targets(world):
         session.query(DailyQueue).count(),
         session.query(OnlineQueueEntry).count(),
     )
+
+
+@pytest.mark.integration
+def test_two_level_layout_and_doctor_parent_mapping_are_persisted(world):
+    session, actor, profile, doctor = world
+    service = RegistrarTabsService(session)
+    saved = _save(
+        service,
+        _update(
+            0,
+            [
+                _row("profile", profile.id),
+                _row("doctor", doctor.id, parent_profile_id=profile.id),
+            ],
+            layout="two_level",
+        ),
+        actor,
+    )
+
+    assert saved.layout == "two_level"
+    assert saved.tabs[1].parent_profile_id == profile.id
+    assert service.read().layout == "two_level"
+    assert service.read().tabs[1].parent_profile_id == profile.id
+
+    # Older clients omitting layout preserve the configured choice.
+    updated = _save(
+        service,
+        _update(
+            1,
+            [
+                _row("profile", profile.id),
+                _row("doctor", doctor.id, parent_profile_id=profile.id, visible=False),
+            ],
+        ),
+        actor,
+    )
+    assert updated.layout == "two_level"
 
 
 @pytest.mark.integration
@@ -379,10 +417,13 @@ def test_audit_records_safe_ordered_projection_and_actor(world):
     assert audit.payload["request_id"] == "synthetic-registrar-tabs-request"
     assert audit.payload["old_version"] == 0
     assert audit.payload["new_version"] == 1
+    assert audit.payload["old_layout"] == "one_level"
+    assert audit.payload["new_layout"] == "one_level"
     assert audit.payload["new"] == [
         {
             "target_kind": "profile",
             "target_id": profile.id,
+            "parent_profile_id": None,
             "visible": False,
             "title_sha256": hashlib.sha256(custom_title.encode()).hexdigest(),
         }
@@ -458,20 +499,28 @@ def api_client(world, pg_engine, monkeypatch):
     quote = pg_engine.dialect.identifier_preparer.quote_identifier
     runtime_name = quote(role)
     with pg_engine.begin() as connection:
-        create_role = connection.execute(text(
-            "SELECT pg_catalog.format('CREATE ROLE %I LOGIN PASSWORD %L', CAST(:role AS text), CAST(:pw AS text))"
-        ), {"role": role, "pw": password}).scalar_one()
+        create_role = connection.execute(
+            text(
+                "SELECT pg_catalog.format('CREATE ROLE %I LOGIN PASSWORD %L', CAST(:role AS text), CAST(:pw AS text))"
+            ),
+            {"role": role, "pw": password},
+        ).scalar_one()
         connection.exec_driver_sql(create_role)
         schema_owner = connection.exec_driver_sql(
             "SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname='public'"
         ).scalar_one()
         auth_owners = {}
         for name in ("users", "token_blacklist"):
-            owner, rls = connection.execute(text(
-                "SELECT pg_get_userbyid(relowner), relrowsecurity FROM pg_class WHERE oid=to_regclass(:table)"
-            ), {"table": f"public.{name}"}).one()
+            owner, rls = connection.execute(
+                text(
+                    "SELECT pg_get_userbyid(relowner), relrowsecurity FROM pg_class WHERE oid=to_regclass(:table)"
+                ),
+                {"table": f"public.{name}"},
+            ).one()
             auth_owners[name] = owner
-            connection.exec_driver_sql(f"GRANT SELECT ON public.{name} TO {runtime_name}")
+            connection.exec_driver_sql(
+                f"GRANT SELECT ON public.{name} TO {runtime_name}"
+            )
             if rls:
                 connection.exec_driver_sql(
                     f"CREATE POLICY synthetic_tabs_read ON public.{name} FOR SELECT TO {runtime_name} USING (true)"
@@ -482,9 +531,13 @@ def api_client(world, pg_engine, monkeypatch):
                         "USING (true) WITH CHECK (false)"
                     )
         connection.exec_driver_sql(f"GRANT USAGE ON SCHEMA public TO {runtime_name}")
-        connection.exec_driver_sql(f"GRANT UPDATE (auth_epoch) ON public.users TO {runtime_name}")
+        connection.exec_driver_sql(
+            f"GRANT UPDATE (auth_epoch) ON public.users TO {runtime_name}"
+        )
 
-    runtime = create_engine(pg_engine.url.set(username=role, password=password), hide_parameters=True)
+    runtime = create_engine(
+        pg_engine.url.set(username=role, password=password), hide_parameters=True
+    )
     runtime_session = sessionmaker(bind=runtime, autoflush=False)
     for key, value in {
         "TRUSTED_DB_SCHEMA": "public",
@@ -502,7 +555,9 @@ def api_client(world, pg_engine, monkeypatch):
         monkeypatch.setattr(settings, key, value)
 
     def test_db(request: Request):
-        if request.method in {"POST", "PUT"} and request.url.path.startswith("/api/v1/admin/clinic/settings"):
+        if request.method in {"POST", "PUT"} and request.url.path.startswith(
+            "/api/v1/admin/clinic/settings"
+        ):
             with runtime_session() as db:
                 yield db
         else:
