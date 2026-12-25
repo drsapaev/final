@@ -2,7 +2,7 @@
  * PatientPickupView - Read-only view for registrar/cashier to issue lab results
  * Shows patient info and lab results without clinical data
  */
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import type { CSSProperties } from 'react';
 import { useParams, useSearchParams, useNavigate } from 'react-router-dom';
 import { api } from '../api';
@@ -10,7 +10,6 @@ import { labReportingApi } from '../api/labReporting';
 import { getPatient as getPatientById } from '../api/patients';
 import type { Patient } from '../types/domain/clinic';
 import auth from '../stores/auth';
-import logger from '../utils/logger';
 import { openPrintableWindow } from '../utils/printWindow';
 import FamilyRelationsCard from '../components/patient/FamilyRelationsCard';
 import {
@@ -89,45 +88,52 @@ export default function PatientPickupView() {
   const [labResults, setLabResults] = useState<PickupLabResult[]>([]);
   const [visits, setVisits] = useState<PickupVisit[]>([]);
   const [isLoading, setIsLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState(false);
 
   // Load patient, lab data, and visit history
+  const version = useRef(0);
   const loadData = useCallback(async () => {
     if (!patientId) return;
 
+    const ticket = ++version.current;
     setIsLoading(true);
-    setError(null);
+    setError(false);
 
     try {
       // Load patient info — Wave G5: use api/patients.ts which returns domain Patient
       const patientData = await getPatientById(patientId);
+      if (ticket !== version.current) return;
       setPatient(patientData);
 
       // Load lab results
       try {
         const labReportInstances = (await labReportingApi.listInstances({ patient_id: patientId, limit: 100 })) as unknown[];
+        if (ticket !== version.current) return;
         setLabResults((labReportInstances || []) as PickupLabResult[]);
       } catch {
+        if (ticket !== version.current) return;
         setLabResults([]);
       }
 
       // Load visit history
       try {
         const visitsRes = (await api.get('/registrar/visits', { params: { patient_id: patientId } })) as import('axios').AxiosResponse<Record<string, unknown>>;
+        if (ticket !== version.current) return;
         setVisits(((visitsRes.data as unknown as unknown[]) || []) as PickupVisit[]);
       } catch {
+        if (ticket !== version.current) return;
         setVisits([]);
       }
-    } catch (err: unknown) {
-      logger.error('Error loading patient:', err);
-      setError(t('misc.ppu_load_error'));
+    } catch {
+      if (ticket === version.current) setError(true);
     } finally {
-      setIsLoading(false);
+      if (ticket === version.current) setIsLoading(false);
     }
-  }, [patientId, t]);
+  }, [patientId]);
 
   useEffect(() => {
-    loadData();
+    void loadData();
+    return () => { version.current = version.current + 1; };
   }, [loadData]);
 
   // Format date
@@ -443,7 +449,7 @@ export default function PatientPickupView() {
       <div style={styles.container}>
         <AppError
           title={t('misc.ppu_load_error')}
-          description={error}
+          description={t('misc.ppu_load_error')}
           action={
             <Button
               type="button"
