@@ -7308,6 +7308,8 @@ const uzCyrl = {
     pay_dlg_check_now: 'Проверить сейчас',
     pay_dlg_close: 'Закрыть',
     pay_dlg_print_tickets: 'Печать талонов',
+    pay_dlg_print_popup_blocked: 'Браузер чоп этиш ойнасини блоклади. Бу сайт учун қалқиб чиқувчи ойналарга рухсат беринг ва қайта чоп этинг.',
+    pay_dlg_print_prepare_failed: 'Талонларни чоп этишга тайёрлаб бўлмади. Қайта чоп этиб кўринг.',
     pay_dlg_try_again: 'Попробовать снова',
     pay_dlg_check_status: 'Проверить статус',
     pay_dlg_title_pay_via: 'Оплата через {provider}',
