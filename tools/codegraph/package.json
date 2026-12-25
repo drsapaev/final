@@ -1,0 +1,9 @@
+{
+  "name": "final-codegraph-tools",
+  "private": true,
+  "dependencies": { "typescript": "6.0.3" },
+  "optionalDependencies": {
+    "@colbymchenry/codegraph-win32-x64": "1.6.7",
+    "@colbymchenry/codegraph-linux-x64": "1.6.7"
+  }
+}

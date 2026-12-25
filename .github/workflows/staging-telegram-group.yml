@@ -1,0 +1,206 @@
+name: Isolated Telegram forum acceptance 4356
+on:
+  workflow_dispatch:
+    inputs:
+      source:
+        description: "Reviewed full SHA of #4356 (must match pin)"
+        type: string
+        required: true
+      authorize:
+        description: "Authorize one staging forum reply and temporary staging webhook"
+        type: boolean
+        default: false
+
+permissions: {}
+concurrency:
+  group: miniapp-named-staging-tls
+  cancel-in-progress: false
+
+jobs:
+  scope:
+    if: >-
+      github.repository == 'drsapaev/final' && github.ref == 'refs/heads/main' &&
+      github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
+      github.run_attempt == '1' && inputs.authorize &&
+      inputs.source == 'e7ab04206a327f77a4ce8cbfe4838c8cd089206c'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    environment: staging-integrations
+    permissions:
+      pull-requests: read
+    outputs:
+      route: ${{ steps.bound.outputs.route }}
+    steps:
+      - name: Require separate authorized forum scope
+        env:
+          GROUP_FORUM_ID: ${{ secrets.STAGING_TELEGRAM_FORUM_ID }}
+          GROUP_TOPIC_ID: ${{ secrets.STAGING_TELEGRAM_TOPIC_ID }}
+          GROUP_ACTOR_ID: ${{ secrets.STAGING_TELEGRAM_ACTOR_ID }}
+        run: |
+          set -euo pipefail
+          [[ "$GROUP_FORUM_ID" =~ ^-[1-9][0-9]{0,15}$ ]]
+          [[ "$GROUP_TOPIC_ID" =~ ^[1-9][0-9]{0,15}$ ]]
+          [[ "$GROUP_ACTOR_ID" =~ ^[1-9][0-9]{0,15}$ ]]
+      - id: bound
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/drsapaev/final/pulls/4356 | jq -e '
+            .state == "open" and .base.ref == "main" and .head.repo.full_name == "drsapaev/final"
+            and .head.sha == "e7ab04206a327f77a4ce8cbfe4838c8cd089206c"' >/dev/null
+          # Reconstructable after runner loss. Authentication uses a separate random secret.
+          route=$(printf '%s' "$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_SHA" | sha256sum | cut -c1-32)
+          echo "route=$route" >> "$GITHUB_OUTPUT"
+
+  forum:
+    needs: scope
+    environment: staging-integrations
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      pull-requests: read
+    env:
+      GROUP_ROUTE: ${{ needs.scope.outputs.route }}
+      ENV: staging
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: e7ab04206a327f77a4ce8cbfe4838c8cd089206c
+          path: candidate
+          persist-credentials: false
+      - name: Prepare disposable backend without credentials
+        timeout-minutes: 18
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(git -C candidate rev-parse HEAD)" = e7ab04206a327f77a4ce8cbfe4838c8cd089206c
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          d="$RUNNER_TEMP/group"
+          mkdir "$d"
+          cat > "$d/env" <<EOF
+          POSTGRES_USER=miniapp_synthetic
+          POSTGRES_DB=miniapp_synthetic
+          POSTGRES_PASSWORD=$(openssl rand -hex 32)
+          SECRET_KEY=$(openssl rand -hex 32)
+          ADMIN_USERNAME=miniapp_synthetic
+          ADMIN_PASSWORD=Aa1_$(openssl rand -hex 24)
+          ADMIN_EMAIL=synthetic@example.invalid
+          ADMIN_FULL_NAME=SYNTHETIC-Group
+          STAGING_PUBLIC_BASE_URL=https://miniapp-staging.finalclinic.fyi
+          STAGING_PUBLIC_WS_URL=wss://miniapp-staging.finalclinic.fyi
+          STAGING_PUBLIC_WS_HOST=miniapp-staging.finalclinic.fyi
+          CORS_ORIGINS=https://miniapp-staging.finalclinic.fyi
+          CSRF_ENABLED=1
+          WORKERS=1
+          EOF
+          cat > "$d/compose" <<'SH'
+          #!/bin/bash
+          exec docker compose -p "group-$GITHUB_RUN_ID" --env-file "$RUNNER_TEMP/group/env" \
+            -f ops/staging-group.yml "$@"
+          SH
+          chmod 700 "$d/compose"
+          curl -fsSL --proto '=https' --proto-redir '=https' --max-time 90 \
+            https://github.com/cloudflare/cloudflared/releases/download/2026.10.7/cloudflared-linux-amd64 -o "$d/cloudflared"
+          (cd "$d"; echo "1f99fb518b83dec2ba8d870a7cc991d82a77e6196295a3d2754ba17ab9f91872  cloudflared" | sha256sum -c -)
+          chmod 700 "$d/cloudflared"
+          "$d/compose" build backend
+          export BOT_UPSTREAM
+          BOT_UPSTREAM=$(getent ahostsv4 api.telegram.org | awk '$2=="STREAM" && !seen++ {print $1}')
+          test -n "$BOT_UPSTREAM"
+          "$d/compose" up -d --wait postgres redis telegram-egress
+      - name: Recheck reviewed head before staging
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/drsapaev/final/pulls/4356 | jq -e '
+            .state == "open" and .head.sha == "e7ab04206a327f77a4ce8cbfe4838c8cd089206c"' >/dev/null
+      - name: One isolated forum command
+        timeout-minutes: 34
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.STAGING_TELEGRAM_BOT_TOKEN }}
+          TUNNEL_TOKEN: ${{ secrets.STAGING_MINIAPP_TUNNEL_TOKEN }}
+          GROUP_FORUM_ID: ${{ secrets.STAGING_TELEGRAM_FORUM_ID }}
+          GROUP_TOPIC_ID: ${{ secrets.STAGING_TELEGRAM_TOPIC_ID }}
+          GROUP_ACTOR_ID: ${{ secrets.STAGING_TELEGRAM_ACTOR_ID }}
+        run: |
+          set -euo pipefail
+          umask 077
+          d="$RUNNER_TEMP/group"
+          if [[ -z "$TELEGRAM_BOT_TOKEN" || -z "$TUNNEL_TOKEN" ||
+                ! "$GROUP_FORUM_ID" =~ ^-[1-9][0-9]{0,15}$ ||
+                ! "$GROUP_TOPIC_ID" =~ ^[1-9][0-9]{0,15}$ ||
+                ! "$GROUP_ACTOR_ID" =~ ^[1-9][0-9]{0,15}$ ]]; then
+            echo "::error::Missing or invalid protected staging forum settings."
+            exit 1
+          fi
+          token=$TUNNEL_TOKEN
+          unset TUNNEL_TOKEN
+          control=ops/scripts/staging_group_control.py
+          docker run --rm -i -e ENV -e TELEGRAM_BOT_TOKEN -e GROUP_ROUTE -e GROUP_FORUM_ID \
+            -e GROUP_TOPIC_ID -e GROUP_ACTOR_ID group-backend:local python - preflight < "$control"
+          "$d/compose" up -d --no-deps --wait --wait-timeout 300 backend
+          unset TELEGRAM_BOT_TOKEN
+          export GROUP_PROOF GROUP_WEBHOOK_SECRET
+          GROUP_PROOF=$(openssl rand -hex 16)
+          GROUP_WEBHOOK_SECRET=$(openssl rand -hex 32)
+          "$d/compose" up -d --no-deps gateway
+          origin=https://miniapp-staging.finalclinic.fyi
+          url="$origin/api/v1/telegram/webhook/$GROUP_ROUTE"
+          if curl -fsS --max-time 6 "$url" >/dev/null 2>&1; then exit 1; fi
+          TUNNEL_TOKEN="$token" "$d/cloudflared" tunnel --no-autoupdate --protocol http2 \
+            --metrics 127.0.0.1:20246 run >/dev/null 2>&1 &
+          connector=$!
+          unset token
+          trap 'kill "$connector" 2>/dev/null || true' EXIT
+          for _ in {1..30}; do
+            kill -0 "$connector"
+            if [[ "$(curl -fsS --max-time 4 "$url" 2>/dev/null)" == "$GROUP_PROOF:waiting" ]]; then break; fi
+            sleep 1
+          done
+          test "$(curl -fsS --max-time 4 "$url")" = "$GROUP_PROOF:waiting"
+          touch "$d/armed"
+          "$d/compose" exec -T -e GROUP_ROUTE -e GROUP_PROOF -e GROUP_WEBHOOK_SECRET \
+            -e GROUP_FORUM_ID -e GROUP_TOPIC_ID -e GROUP_ACTOR_ID backend python -u - accept < "$control"
+      - name: Verify ownership and remove webhook before teardown
+        if: always()
+        timeout-minutes: 2
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.STAGING_TELEGRAM_BOT_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -f "$RUNNER_TEMP/group/armed" || exit 0
+          docker run --rm -i -e ENV -e TELEGRAM_BOT_TOKEN -e GROUP_ROUTE group-backend:local \
+            python - cleanup < ops/scripts/staging_group_control.py
+      - name: Remove disposable services and volumes
+        if: always()
+        timeout-minutes: 2
+        run: |
+          d="$RUNNER_TEMP/group"
+          if test -x "$d/compose"; then "$d/compose" down -v --remove-orphans; fi
+
+  recovery:
+    needs: [scope, forum]
+    if: >-
+      always() && needs.scope.result == 'success' && needs.forum.result != 'success' &&
+      needs.forum.result != 'skipped' && github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    environment: staging-integrations
+    timeout-minutes: 4
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Independent cleanup on runner failure
+        env:
+          GROUP_ROUTE: ${{ needs.scope.outputs.route }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.STAGING_TELEGRAM_BOT_TOKEN }}
+          ENV: staging
+        run: python3 -I ops/scripts/staging_group_control.py cleanup
