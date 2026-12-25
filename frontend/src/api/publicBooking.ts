@@ -269,11 +269,32 @@ export async function getPublicBookingOptions(
   locale: PublicBookingLocale,
   signal?: AbortSignal,
 ): Promise<PublicBookingOptions> {
-  const response = await api.get<PublicBookingOptions>(optionsPath, {
+  const read = (timeout?: number) => api.get<PublicBookingOptions>(optionsPath, {
     params: { locale },
     signal,
+    ...(timeout !== undefined && { timeout }),
   });
-  return response.data;
+  const retryDeadline = Date.now() + 8_000;
+  const retryDelay = 200;
+  try {
+    return (await read()).data;
+  } catch (error) {
+    if (!isAxiosError(error) || signal?.aborted) throw error;
+    const { response } = error;
+    const headers = response?.headers;
+    const retryAfter = typeof headers?.get === 'function'
+      ? headers.get('Retry-After')
+      : Object.entries(headers ?? {}).find(([name]) => name.toLowerCase() === 'retry-after')?.[1];
+    // A structured 503 can indicate invalid clinic settings. Leave it closed.
+    const transient = response
+      ? [502, 504].includes(response.status) && retryAfter == null
+      : error.code === 'ERR_NETWORK';
+    if (!transient || Date.now() + retryDelay >= retryDeadline) throw error;
+    await new Promise(resolve => setTimeout(resolve, retryDelay));
+    const remaining = retryDeadline - Date.now();
+    if (signal?.aborted || remaining <= 0) throw error;
+    return (await read(remaining)).data;
+  }
 }
 
 export async function getPublicBookingAvailability(input: {
