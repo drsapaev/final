@@ -110,12 +110,12 @@ describe('HeaderNew theme menu', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Выбрать тему' }));
     // HDR-FX-1 (P1-3): scheme items are menuitemradio now, not bare buttons.
-    fireEvent.click(await screen.findByRole('menuitemradio', { name: 'Темная' }));
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: 'Тёмная' }));
 
     await waitFor(() => {
       expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
       expect(document.body.classList.contains('dark-theme')).toBe(true);
-      expect(screen.queryByRole('menuitemradio', { name: 'Темная' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('menuitemradio', { name: 'Тёмная' })).not.toBeInTheDocument();
     });
     // Codex round 4 (P2): selection unmounts the focused item - the trigger
     // must regain focus instead of dropping it to <body>.
@@ -128,7 +128,7 @@ describe('HeaderNew theme menu', () => {
     menuContainer.dataset.themeMenu = 'true';
 
     const label = document.createElement('span');
-    const textNode = document.createTextNode('Темная');
+    const textNode = document.createTextNode('Тёмная');
     label.appendChild(textNode);
     menuContainer.appendChild(label);
 
@@ -202,7 +202,7 @@ describe('HeaderNew chrome (HDR-FX-1)', () => {
     const trigger = screen.getByRole('button', { name: 'Выбрать тему' });
     fireEvent.click(trigger);
 
-    const names = ['Светлая', 'Темная', 'Авто'];
+    const names = ['Светлая', 'Тёмная', 'Авто'];
     const items = names.map((n) => screen.getByRole('menuitemradio', { name: n }));
     await waitFor(() => expect(items[0]).toHaveFocus());
 
@@ -368,5 +368,17 @@ describe('HeaderNew brand navigation (HDR-POLISH-2, audit P3-3)', () => {
     // matching on every width where the brand text is visible.
     const brand = screen.getByRole('button', { name: 'Управление клиникой — На главную' });
     expect(brand).toContainElement(visibleText);
+  });
+});
+
+describe('cashier access from registrar', () => {
+  it('hides the shortcut for a registrar without cashier access', () => {
+    renderHeader({ role: 'Registrar', path: '/registrar' });
+    expect(screen.queryByTitle('Кассир')).toBeNull();
+  });
+  it('checks all roles before exposing the cashier shortcut', () => {
+    renderHeader({ profile: { role: 'Registrar', roles: ['Cashier'] }, path: '/registrar' });
+    fireEvent.click(screen.getByTitle('Кассир'));
+    expect(screen.getByTestId('location-probe')).toHaveTextContent('/cashier');
   });
 });

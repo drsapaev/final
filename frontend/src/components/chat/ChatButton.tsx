@@ -49,8 +49,8 @@ const ChatButton = () => {
                     setHasOpened(true);
                     setIsOpen(true);
                 }}
-                title={isConnected ? t('chatMessages') : t('chatMessagesOffline')}
-                aria-label={isConnected ? t('chatOpen') : t('chatOpenOffline')}
+                title={isConnected ? t('legacy.chatMessages') : t('legacy.chatMessagesOffline')}
+                aria-label={isConnected ? t('legacy.chatOpen') : t('legacy.chatOpenOffline')}
                 style={{
                     position: 'relative',
                     width: '36px',
