@@ -18,10 +18,12 @@ if BASE_DIR not in sys.path:
 from app.core.config import settings  # noqa: E402
 from app.db.base import Base  # noqa: F401, E402
 from app.db.windows_roles import (  # noqa: E402
+    RECOVERY_RUNTIME,
     guard_engine,
     migration_url,
     migrator_for,
     split_enabled,
+    verify_recovery_migration_revision,
 )
 
 # this is the Alembic Config object, which provides access to the values
@@ -155,6 +157,11 @@ def run_migrations_online() -> None:
         )
 
         with context.begin_transaction():
+            if (
+                settings.WINDOWS_POSTGRES_ROLE_SPLIT
+                and settings.TRUSTED_DB_RUNTIME_ROLE == RECOVERY_RUNTIME
+            ):
+                verify_recovery_migration_revision(connection)
             context.run_migrations()
 
 
