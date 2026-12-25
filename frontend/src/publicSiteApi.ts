@@ -52,16 +52,30 @@ export function createPublicSiteApi(
       signal?: AbortSignal;
     } = {},
   ): Promise<T | null> {
+    // Both attempts share the original deadline, including the shorter logo budget.
+    const read = () => fetchImpl(new URL(`/api/v1/public-site/${path}`, origin), {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      cache: 'no-store',
+      credentials: 'omit',
+      redirect: 'error',
+      signal,
+    });
     let response: Response;
     try {
-      response = await fetchImpl(new URL(`/api/v1/public-site/${path}`, origin), {
-        method: 'GET',
-        headers: { Accept: 'application/json' },
-        cache: 'no-store',
-        credentials: 'omit',
-        redirect: 'error',
-        signal,
+      const first = await read().catch((error: unknown) => {
+        if (error instanceof TypeError && !signal.aborted) return null;
+        throw error;
       });
+      if (!first || ([502, 503, 504].includes(first.status) && !first.headers.has('Retry-After'))) {
+        void first?.body?.cancel().catch(() => undefined);
+        if (signal.aborted) throw new PublicSiteApiError();
+        await new Promise(resolve => setTimeout(resolve, 200));
+        signal.throwIfAborted();
+        response = await read();
+      } else {
+        response = first;
+      }
     } catch {
       throw new PublicSiteApiError();
     }
