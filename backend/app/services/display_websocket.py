@@ -912,6 +912,7 @@ class DisplayWebSocketManager:
                 queues = (
                     db.query(DailyQueue)
                     .filter(DailyQueue.day == today, DailyQueue.active == True)
+                    .order_by(DailyQueue.id)
                     .all()
                 )
 
@@ -971,6 +972,7 @@ class DisplayWebSocketManager:
                                     entry.patient_name or "Пациент", name_format
                                 ),
                                 "status": entry.status,
+                                "source": entry.source,
                                 "specialist_id": queue.specialist_id,
                                 "specialist_name": owner_label,
                                 "doctor_name": owner_label,

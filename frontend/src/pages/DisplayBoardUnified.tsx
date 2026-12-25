@@ -287,6 +287,7 @@ export default function DisplayBoardUnified({
   // соединения после успешной сессии (строки могут устареть).
   const [hasSnapshot, setHasSnapshot] = useState(false);
   const [snapshotReady, setSnapshotReady] = useState(false);
+  const [queueReconciling, setQueueReconcilingState] = useState(false);
   const [callStateAvailable, setCallStateAvailable] = useState(true);
   const [queueData, setQueueData] = useState<QueueEntryDto[]>([]);
   const [currentCall, setCurrentCall] = useState<CurrentCall | null>(null);
@@ -370,6 +371,11 @@ export default function DisplayBoardUnified({
   const stateRequestRef = useRef(0);
   const invalidateBoardStateRequests = useCallback(() => { stateRequestRef.current++; }, []);
   const snapshotReadyRef = useRef(false);
+  const queueReconcilingRef = useRef(false);
+  const setQueueReconciling = useCallback((value: boolean) => {
+    queueReconcilingRef.current = value;
+    setQueueReconcilingState(value);
+  }, []);
   const snapshotDirtyRef = useRef(false);
   const snapshotResyncRef = useRef(false);
   const snapshotRetryCountRef = useRef(0);
@@ -383,7 +389,8 @@ export default function DisplayBoardUnified({
     snapshotDirtyRef.current = false;
     snapshotResyncRef.current = false;
     snapshotRetryCountRef.current = 0;
-  }, [clearSnapshotRetryTimer]);
+    setQueueReconciling(false);
+  }, [clearSnapshotRetryTimer, setQueueReconciling]);
   const currentCallRef = useRef<CurrentCall | null>(null);
   const liveAudioCallRef = useRef<CurrentCall | null>(null);
   const pendingLiveAudioRef = useRef<CurrentCall | null>(null);
@@ -655,6 +662,7 @@ export default function DisplayBoardUnified({
       if (!requestSnapshot?.()) {
         snapshotResyncRef.current = false;
         snapshotDirtyRef.current = true;
+        setQueueReconciling(false);
         setSnapshotError(t('misc.dbu_err_load'));
         scheduleSnapshotResync(requestSnapshot);
         return;
@@ -681,6 +689,12 @@ export default function DisplayBoardUnified({
     void playBoardAudio((voiceLanguage) => {
       const current = currentCallRef.current;
       return callText(current && sameCall(current, pending) ? current : pending, voiceLanguage);
+    }, () => {
+      if (snapshotReadyRef.current) return true;
+      // A locale/tone delay can cross an invalidation. Defer a still-live
+      // invitation until an authoritative snapshot confirms its destination.
+      if (sameCall(currentCallRef.current, pending)) pendingLiveAudioRef.current = pending;
+      return false;
     });
   }
 
@@ -703,6 +717,7 @@ export default function DisplayBoardUnified({
         if (snapshotError || !Array.isArray(data.queue_entries)) {
           snapshotReadyRef.current = false;
           setSnapshotReady(false);
+          setQueueReconciling(false);
           setSnapshotError(snapshotError || t('misc.dbu_err_load'));
           dismissTest();
           stopBoardAudio();
@@ -722,7 +737,22 @@ export default function DisplayBoardUnified({
         const displayed = currentCallRef.current;
         // A live invitation may arrive while the server is making the snapshot.
         if (wasResync || !displayed?.issued_at || typeof data.last_update !== 'string' || displayed.issued_at <= data.last_update) {
-          showCall(call && deadline > Date.now() ? call : null, deadline);
+          const confirmed = call && deadline > Date.now() ? call : null;
+          if (confirmed && displayTestRef.current) {
+            displayTestRef.current.reply({ test_id: displayTestRef.current.id, status: 'busy' });
+            dismissTest();
+            stopBoardAudio();
+          }
+          const correctLiveRoom = confirmed && displayed && sameCall(displayed, confirmed) &&
+            sameCall(liveAudioCallRef.current, displayed) &&
+            (confirmed.cabinet ?? '') !== (displayed.cabinet ?? '');
+          showCall(confirmed, deadline);
+          if (displayed && (!confirmed || !sameCall(displayed, confirmed))) stopBoardAudio();
+          if (correctLiveRoom) {
+            liveAudioCallRef.current = confirmed;
+            stopBoardAudio();
+            pendingLiveAudioRef.current = confirmed;
+          }
         }
         if (call?.issued_at && call.event_id) {
           const order = call.issued_at + '|' + call.event_id;
@@ -733,10 +763,16 @@ export default function DisplayBoardUnified({
         setHasSnapshot(true);
         snapshotReadyRef.current = true;
         setSnapshotReady(true);
+        setQueueReconciling(false);
         playPendingLiveCall();
         setQueueData(data.queue_entries);
-        clearAnnounceTimers();
-        setAnnouncements(Array.isArray(data.announcements) ? data.announcements : []);
+        // Queue reconciliation does not acknowledge or replace live
+        // announcements: their independent expiry/removal events still own
+        // their lifetime. The server snapshot may not retain those events.
+        if (!wasResync) {
+          clearAnnounceTimers();
+          setAnnouncements(Array.isArray(data.announcements) ? data.announcements : []);
+        }
         break;
       }
 
@@ -791,102 +827,15 @@ export default function DisplayBoardUnified({
       }
 
       case 'queue_update': {
-        // Обновляем очередь при добавлении/изменении записей
-        if (message.event_type === 'queue.created') {
-          // Добавляем новую запись в очередь
-          const newEntry: QueueEntryDto = {
-            id: typeof data.queue_entry_id === 'number' || typeof data.queue_entry_id === 'string'
-              ? data.queue_entry_id
-              : undefined,
-            queue_id: typeof data.queue_id === 'number' || typeof data.queue_id === 'string'
-              ? data.queue_id
-              : undefined,
-            number: Number(data.number ?? 0),
-            patient_name: typeof data.patient_name === 'string' ? data.patient_name : undefined,
-            status: typeof data.status === 'string' ? data.status : '',
-            called_at: typeof data.called_at === 'string' ? data.called_at : undefined,
-            created_at: typeof data.created_at === 'string' ? data.created_at : undefined,
-            source: typeof data.source === 'string' ? data.source : undefined,
-            doctor_name: data.doctor_name,
-            specialty: typeof data.specialty === 'string' ? data.specialty : undefined,
-            cabinet: data.cabinet ?? undefined,
-          };
-          setQueueData((prev) => prev.some((entry) => sameId(entry.id, newEntry.id))
-            ? prev : [...prev, newEntry]);
-        } else {
-          // Обновляем очередь; RQ-24.a.2: владелец/кабинет приходят
-          // на уровне сообщения очереди — прикрепляем к строкам, чтобы
-          // одинаковые номера разных очередей были различимы на борде.
-          const queueDoctor = typeof data.doctor_name === 'string' ? data.doctor_name : undefined;
-          const queueSpecialty = typeof data.specialty === 'string' ? data.specialty : undefined;
-          const queueCabinet = typeof data.cabinet === 'string' ? data.cabinet : undefined;
-          // QR-FE-008: событие несёт backend-owned scope (queue_id) — payload
-          // описывает ровно ОДНУ дневную очередь. Вливаем по queue_id:
-          // заменяем только строки этой очереди, строки других очередей того
-          // же борда сохраняются. Владельца не угадываем по номеру/специальности.
-          const eventQueueId = typeof data.queue_id === 'number' || typeof data.queue_id === 'string'
-            ? data.queue_id
-            : undefined;
-          // Read-model доски зеркалит контракт initial_state: видимы только
-          // waiting/called (бэкенд _send_current_state фильтрует так же),
-          // поэтому completed/cancelled/no-show строки из per-queue сабсета
-          // на борд не возвращаются.
-          const rawEntries = Array.isArray(data.queue_entries) ? data.queue_entries : [];
-          const scopedEntries = rawEntries
-            .filter((entry) => entry.status === 'waiting' || entry.status === 'called')
-            .map((entry) => ({
-              ...entry,
-              queue_id: entry.queue_id ?? eventQueueId,
-              doctor_name: entry.doctor_name ?? queueDoctor,
-              specialty: entry.specialty ?? queueSpecialty,
-              cabinet: entry.cabinet === null ? undefined : entry.cabinet ?? queueCabinet,
-            }));
-          const call = currentCallRef.current;
-          const matchingEntry = call && rawEntries.find((entry) =>
-            sameId(entry.queue_id ?? eventQueueId, call.queue_id) &&
-            sameId(entry.id, call.queue_entry_id));
-          if (call && matchingEntry) {
-            if (matchingEntry.status !== 'called') {
-              showCall(null);
-              stopBoardAudio();
-            } else {
-              // A null resource-room means the update cannot determine the
-              // station. Keep the room from this exact live invitation.
-              const cabinet = matchingEntry.cabinet === null
-                ? call.cabinet
-                : matchingEntry.cabinet ?? queueCabinet ?? call.cabinet;
-              const updatedCall = { ...call, cabinet };
-              currentCallRef.current = updatedCall;
-              setCurrentCall(updatedCall);
-              // Correct a live invitation if its destination changes, but do
-              // not replay an invitation restored silently on reconnect.
-              if ((cabinet ?? '') !== (call.cabinet ?? '') && sameCall(liveAudioCallRef.current, call)) {
-                liveAudioCallRef.current = updatedCall;
-                stopBoardAudio();
-                pendingLiveAudioRef.current = updatedCall;
-                playPendingLiveCall();
-              }
-            }
-          }
-          setQueueData((prev) => {
-            if (eventQueueId === undefined) {
-              // Защита от дрифта контракта (старый бэкенд без queue_id):
-              // прежнее поведение — полная замена. Владение очередью по
-              // номеру/метке специализации не восстанавливаем.
-              return scopedEntries;
-            }
-            const kept = prev.filter((entry) => !sameId(entry.queue_id, eventQueueId));
-            // Стабильный порядок ТВ-раскладки: группировка по очереди,
-            // внутри — по номеру (стабильный sort сохраняет порядок остальных).
-            const merged = [...kept, ...scopedEntries];
-            merged.sort((a, b) => {
-              const qa = a.queue_id === undefined || a.queue_id === null ? '' : String(a.queue_id);
-              const qb = b.queue_id === undefined || b.queue_id === null ? '' : String(b.queue_id);
-              if (qa !== qb) return qa.localeCompare(qb);
-              return Number(a.number ?? 0) - Number(b.number ?? 0);
-            });
-            return merged;
-          });
+        // No monotonic revision orders this broadcast against an initial_state.
+        // Treat it as an invalidation, never as an authoritative replacement
+        // of rows or a call destination. Reconcile with one bounded WS request.
+        if (snapshotReadyRef.current) {
+          snapshotReadyRef.current = false;
+          setSnapshotReady(false);
+          snapshotDirtyRef.current = true;
+          setQueueReconciling(true);
+          scheduleSnapshotResync(requestSnapshot);
         }
         break;
       }
@@ -914,7 +863,7 @@ export default function DisplayBoardUnified({
           }, deadline - Date.now());
           announceTimersRef.current.set(announcementKey, timer);
         }
-        if (snapshotReadyRef.current && showAnnouncementsRef.current && !currentCallRef.current &&
+        if ((snapshotReadyRef.current || queueReconcilingRef.current) && showAnnouncementsRef.current && !currentCallRef.current &&
             !displayTestRef.current && message.sound_enabled !== false) {
           stopBoardAudio();
           const voice = message.voice_text;
@@ -960,7 +909,7 @@ export default function DisplayBoardUnified({
     });
   }
 
-  async function playBoardAudio(text?: (language: VoiceLanguage) => string): Promise<DisplayTestAudioStatus> {
+  async function playBoardAudio(text?: (language: VoiceLanguage) => string, canSpeak?: () => boolean): Promise<DisplayTestAudioStatus> {
     const profile = audioProfileRef.current;
     if (!profile) return 'unavailable';
     if (!profile.enabled || soundOverrideRef.current === false || profile.volume === 0) return 'disabled';
@@ -1016,7 +965,7 @@ export default function DisplayBoardUnified({
       }
     }
     if (signal === 'started') await new Promise((resolve) => setTimeout(resolve, 250));
-    if (sequence !== audioSequenceRef.current) return 'unavailable';
+    if (sequence !== audioSequenceRef.current || (canSpeak && !canSpeak())) return 'unavailable';
 
     return new Promise((resolve) => {
       const utterance = new SpeechSynthesisUtterance(text(profile.voiceLanguage));
@@ -1060,6 +1009,7 @@ export default function DisplayBoardUnified({
 
   const liveData = online && connected && snapshotReady;
   const liveCall = liveData ? currentCall : null;
+  const liveIndependentEvents = online && connected && (snapshotReady || queueReconciling);
   const playTestAudioRef = useRef<(test: DisplayTest) => Promise<DisplayTestAudioStatus>>(async () => 'unavailable');
   playTestAudioRef.current = (test) => {
     stopBoardAudio();
@@ -1072,7 +1022,7 @@ export default function DisplayBoardUnified({
   };
 
   useEffect(() => {
-    if (!displayTest || !liveData) return;
+    if (!displayTest || !liveIndependentEvents) return;
     let audioDeadline: ReturnType<typeof setTimeout> | undefined;
     const frame = requestAnimationFrame(() => {
       if (document.hidden || displayTest.expiresAt <= Date.now()) return;
@@ -1102,7 +1052,7 @@ export default function DisplayBoardUnified({
       clearTimeout(expiration);
       clearTimeout(audioDeadline);
     };
-  }, [displayTest, liveData]);
+  }, [displayTest, liveIndependentEvents]);
 
   // Инициализация
   useEffect(() => {
@@ -1208,6 +1158,7 @@ export default function DisplayBoardUnified({
       setOnline(false);
       snapshotReadyRef.current = false;
       setSnapshotReady(false);
+      setQueueReconciling(false);
       stopBoardAudio();
     };
     window.addEventListener('online', on);
@@ -1217,7 +1168,7 @@ export default function DisplayBoardUnified({
       window.removeEventListener('online', on);
       window.removeEventListener('offline', off);
     };
-  }, []);
+  }, [setQueueReconciling]);
 
   // Полноэкранный режим (старое)
   const toggleFullscreen = () => {
@@ -1565,7 +1516,7 @@ export default function DisplayBoardUnified({
         }
       </div>
 
-      {liveData && displayTest && !liveCall &&
+      {liveIndependentEvents && displayTest && !currentCall &&
         <div className="displayboard-banner displayboard-banner--info" role="status" data-testid="display-board-test">
           <strong>{t('misc.dbu_test_label')}</strong>{' '}
           {displayTest.call
@@ -1576,7 +1527,7 @@ export default function DisplayBoardUnified({
 
       {/* Объявления: DISPLAYOPTIONS-FE-001 — show_announcements табло
           управляет показом; DISPLAYANNOUNCE-FE-001 — истёкшие уходят. */}
-      {liveData && boardSettings.showAnnouncements && announcements.length > 0 &&
+      {liveIndependentEvents && boardSettings.showAnnouncements && announcements.length > 0 &&
       <div className="displayboard-announcements-wrap">
           {announcements.map((announcement) =>
         <div

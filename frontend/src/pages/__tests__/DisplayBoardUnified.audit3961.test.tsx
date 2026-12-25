@@ -94,6 +94,11 @@ describe('DisplayBoardUnified audit-3961 frontend plane', () => {
     };
   };
 
+  const refreshSnapshot = async (push: (msg: unknown) => void, current_call: unknown, queue_entries: unknown[] = []) => {
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    push({ type: 'initial_state', data: { current_call, queue_entries, last_update: new Date(Date.now()).toISOString() } });
+  };
+
   // DISPLAYCALL-FE-001: the highlighted last call expires per the
   // backend-owned display_duration and clears on a real lifecycle update.
   it('clears the highlighted call after display_duration expires', async () => {
@@ -118,11 +123,8 @@ describe('DisplayBoardUnified audit-3961 frontend plane', () => {
   it('clears the highlighted call when the entry reaches a terminal status', async () => {
     const { push } = await renderBoard();
 
-    push({
-      type: 'patient_call',
-      display_duration: 300,
-      data: { queue_number: 11, queue_id: 1, queue_entry_id: 11 },
-    });
+    const call = { queue_number: 11, queue_id: 1, queue_entry_id: 11, expires_at: new Date(Date.now() + 300000).toISOString() };
+    push({ type: 'patient_call', data: call });
     expect(screen.getByText(/№\s*11/)).toBeInTheDocument();
 
     push({
@@ -130,6 +132,7 @@ describe('DisplayBoardUnified audit-3961 frontend plane', () => {
       event_type: 'queue.completed',
       data: { queue_id: 2, queue_entries: [{ id: 22, queue_id: 2, number: 11, status: 'served' }] },
     });
+    await refreshSnapshot(push, call);
     expect(screen.getByText(/№\s*11/)).toBeInTheDocument();
 
     // Backend-formatted scoped update: entry 11 is now served.
@@ -144,21 +147,21 @@ describe('DisplayBoardUnified audit-3961 frontend plane', () => {
       },
     });
 
+    await refreshSnapshot(push, null);
     expect(screen.queryByText(/№\s*11/)).not.toBeInTheDocument();
   });
 
   it('keeps the expiration timer when a different queue completes the same ticket number', async () => {
     const { push } = await renderBoard();
-    push({
-      type: 'patient_call',
-      data: { queue_id: 1, queue_entry_id: 11, queue_number: 5, expires_at: new Date(Date.now() + 5000).toISOString() },
-    });
+    const call = { queue_id: 1, queue_entry_id: 11, queue_number: 5, expires_at: new Date(Date.now() + 5000).toISOString() };
+    push({ type: 'patient_call', data: call });
     push({
       type: 'queue_update',
       data: { queue_id: 2, queue_entries: [{ id: 22, queue_id: 2, number: 5, status: 'completed' }] },
     });
+    await refreshSnapshot(push, call);
     expect(screen.getByText(/№\s*5/)).toBeInTheDocument();
-    act(() => { vi.advanceTimersByTime(5000); });
+    act(() => { vi.advanceTimersByTime(4500); });
     expect(screen.queryByText(/№\s*5/)).not.toBeInTheDocument();
   });
 
@@ -169,6 +172,7 @@ describe('DisplayBoardUnified audit-3961 frontend plane', () => {
       push({ type: 'queue_update', data: { queue_id: 1, queue_entries: [
         { id: 11, queue_id: 1, number: 5, status },
       ] } });
+      await refreshSnapshot(push, null);
       expect(screen.queryByText(/№\s*5/)).not.toBeInTheDocument();
     },
   );
@@ -238,6 +242,80 @@ describe('DisplayBoardUnified audit-3961 frontend plane', () => {
       expect(screen.queryByText(/№\s*8/)).not.toBeInTheDocument();
       expect(speak).not.toHaveBeenCalled();
     }
+  });
+
+  it('does not regress a confirmed room or voice an older unordered queue update', async () => {
+    const speak = vi.fn((utterance: { onstart?: () => void }) => utterance.onstart?.());
+    vi.stubGlobal('speechSynthesis', { getVoices: () => [{ lang: 'ru-RU' }], speak, cancel: vi.fn() });
+    vi.stubGlobal('SpeechSynthesisUtterance', class { constructor(public text: string) {} });
+    const { push, requestSnapshot } = await renderBoard({}, {
+      sound_enabled: true, voice_announcements: true, voice_language: 'ru', volume_level: 50,
+    });
+    const now = Date.now();
+    const call = { event_id: 'confirmed-room', issued_at: new Date(now - 2000).toISOString(),
+      queue_id: 1, queue_entry_id: 8, queue_number: 8, cabinet: '507', expires_at: new Date(now + 10000).toISOString() };
+    push({ type: 'initial_state', data: { last_update: new Date(now).toISOString(),
+      current_call: call, queue_entries: [{ id: 8, queue_id: 1, number: 8, status: 'called', cabinet: '507' }] } });
+    expect(screen.getAllByText('🚪 507')).not.toHaveLength(0);
+    expect(speak).not.toHaveBeenCalled();
+    // The delayed payload was created before the snapshot, but has no comparable revision.
+    push({ type: 'queue_update', data: { queue_id: 1, cabinet: '506', queue_entries: [
+      { id: 8, queue_id: 1, number: 8, status: 'called', cabinet: '506' },
+    ] } });
+    expect(screen.queryAllByText('🚪 506')).toHaveLength(0);
+    expect(speak).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(requestSnapshot).toHaveBeenCalledTimes(1);
+    push({ type: 'initial_state', data: { last_update: new Date(Date.now()).toISOString(),
+      current_call: call, queue_entries: [{ id: 8, queue_id: 1, number: 8, status: 'called', cabinet: '507' }] } });
+    expect(screen.getAllByText('🚪 507')).not.toHaveLength(0);
+    expect(speak).not.toHaveBeenCalled();
+  });
+
+  it('coalesces a burst after a confirmed snapshot, rejects an in-flight stale result, and keeps live notices', async () => {
+    const { push, requestSnapshot } = await renderBoard();
+    push({ type: 'initial_state', data: { current_call: null,
+      queue_entries: [{ id: 8, queue_id: 1, number: 8, status: 'waiting', cabinet: '507' }] } });
+    push({ type: 'announcement', data: { text: 'Synthetic notice', created_at: 'notice', display_duration: 5 } });
+    const stale = { type: 'queue_update', data: { queue_id: 1, queue_entries: [
+      { id: 8, queue_id: 1, number: 8, status: 'called', cabinet: '506' },
+    ] } };
+    push(stale);
+    push(stale);
+    expect(screen.getByTestId('dbu-stale-banner')).toBeInTheDocument();
+    expect(screen.queryByText('🚪 506')).not.toBeInTheDocument();
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(requestSnapshot).toHaveBeenCalledTimes(1);
+    push(stale);
+    push({ type: 'initial_state', data: { current_call: null,
+      queue_entries: [{ id: 8, queue_id: 1, number: 8, status: 'called', cabinet: '506' }] } });
+    expect(screen.queryByText('🚪 506')).not.toBeInTheDocument();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(requestSnapshot).toHaveBeenCalledTimes(2);
+    push({ type: 'initial_state', data: { current_call: null,
+      queue_entries: [{ id: 8, queue_id: 1, number: 8, status: 'waiting', cabinet: '507' }], announcements: [] } });
+    expect(screen.queryByTestId('dbu-stale-banner')).not.toBeInTheDocument();
+    expect(screen.getByText('🚪 507')).toBeInTheDocument();
+    expect(screen.getByText(/Synthetic notice/)).toBeInTheDocument();
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(screen.queryByText(/Synthetic notice/)).not.toBeInTheDocument();
+    expect(requestSnapshot).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not lose an emergency announcement during a routine queue reconciliation', async () => {
+    const speak = vi.fn((utterance: { onstart?: () => void }) => utterance.onstart?.());
+    vi.stubGlobal('speechSynthesis', { getVoices: () => [{ lang: 'ru-RU' }], speak, cancel: vi.fn() });
+    vi.stubGlobal('SpeechSynthesisUtterance', class { constructor(public text: string) {} });
+    const { push } = await renderBoard({}, {
+      sound_enabled: true, voice_announcements: true, voice_language: 'ru', volume_level: 50,
+    });
+    push({ type: 'queue_update', data: { queue_id: 1, queue_entries: [] } });
+    push({ type: 'announcement', data: { created_at: 'synthetic-emergency', text: 'Synthetic emergency',
+      announcement_type: 'emergency', display_duration: 10 }, voice_text: 'Synthetic emergency', sound_enabled: true });
+    await refreshSnapshot(push, null);
+    expect(screen.getByText(/Synthetic emergency/)).toBeInTheDocument();
+    await waitFor(() => expect(speak).toHaveBeenCalledTimes(1));
+    expect(speak).toHaveBeenCalledWith(expect.objectContaining({ text: 'Synthetic emergency' }));
   });
 
   it('backs off repeated ambiguous snapshots and shows no rows before the first confirmed snapshot', async () => {
@@ -346,8 +424,9 @@ describe('DisplayBoardUnified audit-3961 frontend plane', () => {
     let finishSettings!: (response: unknown) => void;
     apiMock.api.get.mockImplementation(() => new Promise((resolve) => { finishSettings = resolve; }));
     let onMessage!: (message: unknown) => void;
+    const requestSnapshot = vi.fn(() => true);
     wsMock.openDisplayBoardWS.mockImplementation((_id, handler, onConnect) => {
-      onMessage = handler;
+      onMessage = (message) => handler(message, undefined, requestSnapshot);
       onConnect();
       return vi.fn();
     });
@@ -363,6 +442,9 @@ describe('DisplayBoardUnified audit-3961 frontend plane', () => {
         { id: 8, queue_id: 1, number: 8, status: 'called', cabinet: '507' },
       ] } });
     });
+    await refreshSnapshot((message) => act(() => onMessage(message)), {
+      ...(hasEventId ? { event_id: 'room-change-before-audio' } : {}), queue_id: 1, queue_entry_id: 8, queue_number: 8, cabinet: '507',
+    }, [{ id: 8, queue_id: 1, number: 8, status: 'called', cabinet: '507' }]);
     expect(screen.getAllByText('🚪 507')).not.toHaveLength(0);
     expect(speak).not.toHaveBeenCalled();
     await act(async () => finishSettings({ data: {
@@ -403,6 +485,7 @@ describe('DisplayBoardUnified audit-3961 frontend plane', () => {
         { id: 9, queue_id: 1, number: 9, status: 'called', cabinet: '602' },
       ] } });
       expect(speak).not.toHaveBeenCalled();
+      await refreshSnapshot(push, { event_id: 'room-change-before-locale', queue_id: 1, queue_entry_id: 9, queue_number: 9, cabinet: '602' });
       await act(async () => finishLocale(null, { misc: { dbu_voice_patient_call: 'Ticket {number}, room {cabinet}' } }));
       await waitFor(() => expect(speak).toHaveBeenCalledTimes(1));
       expect(speak).toHaveBeenCalledWith(expect.objectContaining({ text: expect.stringMatching(/Ticket 9, room 602/) }));
@@ -482,12 +565,15 @@ describe('DisplayBoardUnified audit-3961 frontend plane', () => {
     const updated = { type: 'queue_update', data: { queue_id: 1, cabinet: '507', queue_entries: [
       { id: 8, queue_id: 1, number: 8, status: 'called', cabinet: '507' },
     ] } };
+    const confirmed = { event_id: 'live-room-correction', queue_id: 1, queue_entry_id: 8, queue_number: 8, cabinet: '507', expires_at: new Date(Date.now() + 9000).toISOString() };
     push(updated);
+    await refreshSnapshot(push, confirmed, [{ id: 8, queue_id: 1, number: 8, status: 'called', cabinet: '507' }]);
     await waitFor(() => expect(speak).toHaveBeenCalledTimes(2));
     if (!speechEnded) expect(cancel).toHaveBeenCalled();
     expect(screen.getAllByText('🚪 507')).not.toHaveLength(0);
     expect(speak).toHaveBeenNthCalledWith(2, expect.objectContaining({ text: expect.stringMatching(/8.*507/) }));
     push(updated);
+    await refreshSnapshot(push, confirmed);
     expect(speak).toHaveBeenCalledTimes(2);
   });
 
@@ -506,6 +592,7 @@ describe('DisplayBoardUnified audit-3961 frontend plane', () => {
     push({ type: 'queue_update', data: { queue_id: 1, queue_entries: [
       { id: 8, queue_id: 1, number: 8, status: 'called' },
     ] } });
+    await refreshSnapshot(push, { event_id: 'live-room-omitted', queue_id: 1, queue_entry_id: 8, queue_number: 8, cabinet: '506' });
     expect(screen.getByText('🚪 506')).toBeInTheDocument();
     expect(speak).toHaveBeenCalledTimes(1);
   });
@@ -524,6 +611,7 @@ describe('DisplayBoardUnified audit-3961 frontend plane', () => {
     push({ type: 'queue_update', data: { queue_id: 1, cabinet: '507', queue_entries: [
       { id: 8, queue_id: 1, number: 8, status: 'called', cabinet: '507' },
     ] } });
+    await refreshSnapshot(push, { event_id: 'restored-call', queue_id: 1, queue_entry_id: 8, queue_number: 8, cabinet: '507' });
     expect(screen.getAllByText('🚪 507')).not.toHaveLength(0);
     expect(speak).not.toHaveBeenCalled();
   });
@@ -535,6 +623,10 @@ describe('DisplayBoardUnified audit-3961 frontend plane', () => {
       { id: 11, queue_id: 1, number: 5, status: 'called', cabinet: '505' },
       { id: 12, queue_id: 1, number: 6, status: 'called', cabinet: null },
     ] } });
+    await refreshSnapshot(push, { queue_id: 1, queue_entry_id: 11, queue_number: 5, cabinet: '505' }, [
+      { id: 11, queue_id: 1, number: 5, status: 'called', cabinet: '505' },
+      { id: 12, queue_id: 1, number: 6, status: 'called', cabinet: null },
+    ]);
     expect(screen.getAllByText('🚪 505')).toHaveLength(2);
     expect(screen.queryByText('🚪 102')).not.toBeInTheDocument();
   });
@@ -545,6 +637,9 @@ describe('DisplayBoardUnified audit-3961 frontend plane', () => {
     push({ type: 'queue_update', data: { queue_id: 1, cabinet: '102', queue_entries: [
       { id: 11, queue_id: 1, number: 5, status: 'called', cabinet: null },
     ] } });
+    await refreshSnapshot(push, { queue_id: 1, queue_entry_id: 11, queue_number: 5, cabinet: '505' }, [
+      { id: 11, queue_id: 1, number: 5, status: 'called', cabinet: null },
+    ]);
     expect(screen.getByText('🚪 505')).toBeInTheDocument();
     expect(screen.queryByText('🚪 102')).not.toBeInTheDocument();
   });
@@ -598,6 +693,10 @@ describe('DisplayBoardUnified audit-3961 frontend plane', () => {
       backend: { read: (language: string, namespace: string, callback: (error: Error | null, data: object | null) => void) => void };
     };
     const stateKey = `${locale}|translation`;
+    // Drain any real lazy locale import started by the previous voice tests
+    // before installing the synthetic outage, otherwise its late callback
+    // can repopulate the bundle after removal.
+    await act(async () => { await i18n.reloadResources([locale], ['translation']); });
     const previousState = connector.state[stateKey];
     const previousBundle = i18n.getResourceBundle(locale, 'translation');
     const previousPreload = i18n.options.preload;
@@ -677,6 +776,26 @@ describe('DisplayBoardUnified audit-3961 frontend plane', () => {
     push(makeTest('test-two'), reply);
     expect(reply).toHaveBeenCalledWith({ test_id: 'test-two', status: 'busy' });
     expect(screen.getByText(/№\s*9/)).toBeInTheDocument();
+  });
+
+  it('does not replay a display test or duplicate its acknowledgement after a queue refresh', async () => {
+    const { push } = await renderBoard({}, { sound_enabled: false });
+    const reply = vi.fn();
+    push({ type: 'display_test', data: { test_id: 'synthetic-refresh-test', test_type: 'call',
+      queue_number: 'T009', cabinet: '506', expires_at: new Date(Date.now() + 5000).toISOString() } }, reply);
+    await act(async () => { await vi.advanceTimersByTimeAsync(40); });
+    expect(reply).toHaveBeenCalledTimes(1);
+    push({ type: 'queue_update', data: { queue_id: 1, queue_entries: [] } });
+    await refreshSnapshot(push, null);
+    await act(async () => { await vi.advanceTimersByTimeAsync(40); });
+    expect(screen.getByTestId('display-board-test')).toHaveTextContent('T009');
+    expect(reply).toHaveBeenCalledTimes(1);
+    push({ type: 'queue_update', data: { queue_id: 1, queue_entries: [] } });
+    await refreshSnapshot(push, { event_id: 'synthetic-clinical-call', queue_id: 1, queue_entry_id: 11,
+      queue_number: 11, cabinet: '507', expires_at: new Date(Date.now() + 5000).toISOString() });
+    expect(screen.queryByTestId('display-board-test')).not.toBeInTheDocument();
+    expect(screen.getByText(/№\s*11/)).toBeInTheDocument();
+    expect(reply).toHaveBeenLastCalledWith({ test_id: 'synthetic-refresh-test', status: 'busy' });
   });
 
   // DISPLAYANNOUNCE-FE-001: each announcement lives its requested

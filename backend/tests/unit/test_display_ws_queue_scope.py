@@ -233,13 +233,15 @@ async def test_broadcast_daily_queue_state_carries_queue_scope(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_send_current_state_entries_carry_queue_scope(monkeypatch):
-    """initial_state entries must carry queue_id so later scoped merges match."""
+    """Authoritative snapshots preserve queue scope and registration source."""
     queue = _synthetic_queue(202)
     entries = [
         _synthetic_entry(9101, 1, "waiting"),
         _synthetic_entry(9102, 2, "called"),
         _synthetic_entry(9103, 3, "completed"),  # must stay off the board
     ]
+    entries[0].source = "online"
+    entries[1].source = "desk"
     session = _FakeSession(
         {
             DailyQueue: _FakeQuery(result_all=[queue]),
@@ -261,6 +263,7 @@ async def test_send_current_state_entries_carry_queue_scope(monkeypatch):
     rows = data["queue_entries"]
     # Display read-model: waiting/called only (completed filtered by backend).
     assert [r["id"] for r in rows] == [9101, 9102]
+    assert [r["source"] for r in rows] == ["online", "desk"]
     for row in rows:
         assert row["queue_id"] == 202
         assert row["specialist_name"]
