@@ -5,8 +5,10 @@ from __future__ import annotations
 import asyncio
 import ctypes
 import importlib.util
+import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -76,7 +78,9 @@ def test_accept_recovery(runtime, monkeypatch, error, failures, expected):
                         )
                         await writer.drain()
                         data = await reader.read()
-                        assert data.startswith(b"HTTP/1.1 200") and b"synthetic-ok" in data
+                        assert (
+                            data.startswith(b"HTTP/1.1 200") and b"synthetic-ok" in data
+                        )
                     finally:
                         writer.close()
                         await writer.wait_closed()
@@ -110,12 +114,17 @@ def test_pending_accept_cancels(runtime):
         runner.run(asyncio.wait_for(exercise(), timeout=3))
 
 
-@pytest.mark.parametrize("started,lost,code", [(False, False, 1), (True, True, 1), (True, False, 0)])
+@pytest.mark.parametrize(
+    "started,lost,code", [(False, False, 1), (True, True, 1), (True, False, 0)]
+)
 def test_launcher_config_and_exit_status(runtime, monkeypatch, started, lost, code):
     from app import windows_native
 
     configured = []
     monkeypatch.setattr(windows_native, "configure", lambda: configured.append(True))
+    process = Mock()
+    process.nice.return_value = runtime.psutil.NORMAL_PRIORITY_CLASS
+    monkeypatch.setattr(runtime.psutil, "Process", lambda: process)
 
     async def serve(self):
         assert configured == [True]
@@ -128,6 +137,7 @@ def test_launcher_config_and_exit_status(runtime, monkeypatch, started, lost, co
 
     monkeypatch.setattr(runtime.WindowsServer, "serve", serve)
     assert runtime.main() == code
+    process.nice.assert_called_once_with()
 
 
 def test_invalid_native_profile_stops_before_uvicorn(runtime, monkeypatch):
@@ -136,7 +146,78 @@ def test_invalid_native_profile_stops_before_uvicorn(runtime, monkeypatch):
     def fail():
         raise RuntimeError("Invalid native profile")
 
+    process = Mock()
+    monkeypatch.setattr(runtime.psutil, "Process", process)
     monkeypatch.setattr(windows_native, "configure", fail)
     monkeypatch.setattr(runtime.uvicorn, "Config", lambda *a, **kw: pytest.fail("started"))
     with pytest.raises(RuntimeError, match="Invalid native profile"):
         runtime.main()
+    process.assert_not_called()
+
+
+def test_boot_priority_in_disposable_process(runtime):
+    # Exercise the Windows priority API without changing pytest or serving on 18000.
+    probe = """
+import runpy
+import sys
+from pathlib import Path
+import psutil
+
+# -I omits the repository path. Use the exact test checkout and stub the
+# native profile loader, not the real Windows process priority API.
+sys.path.insert(0, str(Path(sys.argv[1]).parents[1]))
+from app import windows_native
+
+configured = []
+windows_native.configure = lambda: configured.append(True)
+server = runpy.run_path(sys.argv[1])
+assert psutil.Process().nice() == psutil.BELOW_NORMAL_PRIORITY_CLASS
+
+async def serve(self):
+    assert configured == [True]
+    assert psutil.Process().nice() == psutil.NORMAL_PRIORITY_CLASS
+    self.started = True
+
+server["WindowsServer"].serve = serve
+assert server["main"]() == 0
+"""
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", probe, runtime.__file__],
+        creationflags=subprocess.BELOW_NORMAL_PRIORITY_CLASS
+        | subprocess.CREATE_NO_WINDOW,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize(
+    "priority", ["IDLE_PRIORITY_CLASS", "ABOVE_NORMAL_PRIORITY_CLASS"]
+)
+def test_preserves_other_priority_classes(runtime, monkeypatch, priority):
+    process = Mock()
+    process.nice.return_value = getattr(runtime.psutil, priority)
+    monkeypatch.setattr(runtime.psutil, "Process", lambda: process)
+    runtime._normalize_boot_priority()
+    process.nice.assert_called_once_with()
+
+
+def test_priority_denied_does_not_prevent_startup(runtime, monkeypatch):
+    from app import windows_native
+
+    monkeypatch.setattr(windows_native, "configure", lambda: None)
+    process = Mock()
+    process.nice.side_effect = [
+        runtime.psutil.BELOW_NORMAL_PRIORITY_CLASS,
+        runtime.psutil.AccessDenied(),
+    ]
+    monkeypatch.setattr(runtime.psutil, "Process", lambda: process)
+
+    async def serve(self):
+        self.started = True
+
+    monkeypatch.setattr(runtime.WindowsServer, "serve", serve)
+    assert runtime.main() == 0
+    process.nice.assert_called_with(runtime.psutil.NORMAL_PRIORITY_CLASS)
