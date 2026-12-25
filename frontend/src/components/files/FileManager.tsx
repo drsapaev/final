@@ -1,5 +1,6 @@
 import { useTranslation } from '../../i18n/useTranslation';
 import { api } from '../../api/client';
+import { isCancel } from 'axios';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import {
@@ -24,7 +25,6 @@ import {
 
 import { useTheme } from '../../contexts/ThemeContext';
 import logger from '../../utils/logger';
-import { tokenManager } from '../../utils/tokenManager';
 // P-013 fix: shared ConfirmDialog hook replacing native confirm() calls.
 import { useConfirm } from '../common/ConfirmDialog';
 import {
@@ -175,6 +175,21 @@ const fileTypeColors: Record<FileTypeKey, string> = {
   other: 'var(--mac-text-tertiary)'
 };
 
+// The backend uses integer IDs. Keep external path fragments out of the
+// authenticated request client, even if a malformed list response is received.
+const fileActionPath = (id: string | number, suffix = ''): string => {
+  const value = String(id);
+  if (!/^[1-9]\d*$/.test(value)) throw new Error('Invalid file identifier');
+  return `/files/${value}${suffix}`;
+};
+
+// A preview creates a same-origin blob document. Never navigate to active
+// HTML/SVG/XML (including legacy uploads with a spoofed Content-Type).
+const safePreviewTypes = new Set([
+  'image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/bmp',
+  'image/avif', 'image/tiff', 'application/pdf', 'text/plain', 'text/csv',
+]);
+
 const FileManager = () => {
   useTheme();
   const { t: rawT } = useTranslation();
@@ -204,6 +219,18 @@ const FileManager = () => {
   const [uploading, setUploading] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const previewUrlsRef = useRef(new Set<string>());
+  const mountedRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    const previewUrls = previewUrlsRef.current;
+    return () => {
+      mountedRef.current = false;
+      previewUrls.forEach((url) => URL.revokeObjectURL(url));
+      previewUrls.clear();
+    };
+  }, []);
 
   const loadFolders = useCallback(async () => {
     try {
@@ -215,13 +242,14 @@ const FileManager = () => {
 
   const loadStats = useCallback(async () => {
     try {
-      const response = await fetch('/files/statistics', {
-        headers: { Authorization: `Bearer ${tokenManager.getAccessToken()}` }
-      });
-      const data = await response.json();
-      setStats(data);
-    } catch (error) {
-      logger.error('Ошибка загрузки статистики:', error);
+      const { data } = await api.get<FileManagerStats>('/files/statistics');
+      if (!data || typeof data !== 'object' || Array.isArray(data)) {
+        throw new Error('Invalid file statistics response');
+      }
+      if (mountedRef.current) setStats(data);
+    } catch {
+      // The client error may contain file metadata or authorization headers.
+      logger.error('Ошибка загрузки статистики');
     }
   }, []);
 
@@ -238,16 +266,13 @@ const FileManager = () => {
       if (filters.sizeMax) params.append('size_max', filters.sizeMax);
       if (searchQuery) params.append('search', searchQuery);
 
-      const query = params.toString();
-      const response = await fetch(`/files/${query ? `?${query}` : ''}`, {
-        headers: { Authorization: `Bearer ${tokenManager.getAccessToken()}` }
-      });
-      const data = await response.json() as { files?: FileItem[] } | undefined;
-      setFiles(data?.files || []);
-    } catch (error) {
-      logger.error('Ошибка загрузки файлов:', error);
+      const { data } = await api.get<{ files: FileItem[] }>('/files/', { params });
+      if (!Array.isArray(data?.files)) throw new Error('Invalid file list response');
+      if (mountedRef.current) setFiles(data.files);
+    } catch {
+      logger.error('Ошибка загрузки файлов');
     } finally {
-      setLoading(false);
+      if (mountedRef.current) setLoading(false);
     }
   }, [currentFolder, filters, searchQuery]);
 
@@ -325,7 +350,9 @@ const FileManager = () => {
     setUploading(true);
     setUploadProgress(0);
 
+    let cancelled = false;
     for (let index = 0; index < uploadFiles.length; index += 1) {
+      if (!mountedRef.current) break;
       const file = uploadFiles[index];
       const formData = new FormData();
       formData.append('file', file);
@@ -337,64 +364,65 @@ const FileManager = () => {
       }
 
       try {
-        const response = await fetch('/files/upload', {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${tokenManager.getAccessToken()}` },
-          body: formData
+        await api.post('/files/upload', formData, {
+          headers: { 'Content-Type': 'multipart/form-data' },
         });
-
-        if (response.ok) {
-          setUploadProgress(((index + 1) / uploadFiles.length) * 100);
-        } else {
-          logger.error(`Ошибка загрузки файла ${file.name}`);
-        }
+        if (!mountedRef.current) break;
+        setUploadProgress(((index + 1) / uploadFiles.length) * 100);
       } catch (error) {
-        logger.error(`Ошибка загрузки файла ${file.name}:`, error);
+        // The shared client cancels requests belonging to a replaced session.
+        // Do not send the remaining selected files under the next account.
+        if (isCancel(error)) {
+          cancelled = true;
+          break;
+        }
+        logger.error('Ошибка загрузки файла');
       }
     }
 
     event.target.value = '';
+    if (!mountedRef.current) return;
     setUploading(false);
     setUploadProgress(0);
+    if (cancelled) return;
     await loadFiles();
     await loadStats();
   };
 
   const handleDownload = async (fileId: string | number, filename?: string) => {
     try {
-      const response = await fetch(`/files/${fileId}/download`, {
-        headers: { Authorization: `Bearer ${tokenManager.getAccessToken()}` }
-      });
-
-      if (response.ok) {
-        const blob = await response.blob();
-        const url = window.URL.createObjectURL(blob);
-        const link = document.createElement('a');
+      const { data } = await api.get<Blob>(fileActionPath(fileId, '/download'), { responseType: 'blob' });
+      if (!mountedRef.current) return;
+      const url = URL.createObjectURL(data);
+      const link = document.createElement('a');
+      try {
         link.href = url;
         link.download = filename || 'file';
         document.body.appendChild(link);
         link.click();
-        window.URL.revokeObjectURL(url);
-        document.body.removeChild(link);
+      } finally {
+        link.remove();
+        URL.revokeObjectURL(url);
       }
-    } catch (error) {
-      logger.error('Ошибка скачивания файла:', error);
+    } catch {
+      logger.error('Ошибка скачивания файла');
     }
   };
 
   const handlePreview = async (fileId: string | number) => {
     try {
-      const response = await fetch(`/files/${fileId}/preview`, {
-        headers: { Authorization: `Bearer ${tokenManager.getAccessToken()}` }
-      });
-
-      if (response.ok) {
-        const blob = await response.blob();
-        const url = window.URL.createObjectURL(blob);
-        window.open(url, '_blank');
+      const { data } = await api.get<Blob>(fileActionPath(fileId, '/preview'), { responseType: 'blob' });
+      if (!mountedRef.current) return;
+      const type = data.type.split(';', 1)[0].trim().toLowerCase();
+      if (!safePreviewTypes.has(type)) {
+        logger.warn('Неподдерживаемый тип предварительного просмотра');
+        return;
       }
-    } catch (error) {
-      logger.error('Ошибка предварительного просмотра:', error);
+      const url = URL.createObjectURL(data);
+      previewUrlsRef.current.add(url);
+      window.open(url, '_blank', 'noopener,noreferrer');
+    } catch {
+      logger.error('Ошибка предварительного просмотра');
     }
   };
 
@@ -408,21 +436,16 @@ const FileManager = () => {
       cancelLabel: t('misc.cancel'),
       intent: 'danger',
     });
-    if (!ok) return;
+    if (!ok || !mountedRef.current) return;
 
     try {
-      const response = await fetch(`/files/${fileId}`, {
-        method: 'DELETE',
-        headers: { Authorization: `Bearer ${tokenManager.getAccessToken()}` }
-      });
-
-      if (response.ok) {
-        setSelectedFiles((prev) => prev.filter((id) => id !== fileId));
-        await loadFiles();
-        await loadStats();
-      }
-    } catch (error) {
-      logger.error('Ошибка удаления файла:', error);
+      await api.delete(fileActionPath(fileId));
+      if (!mountedRef.current) return;
+      setSelectedFiles((prev) => prev.filter((id) => id !== fileId));
+      await loadFiles();
+      await loadStats();
+    } catch {
+      logger.error('Ошибка удаления файла');
     }
   };
 
