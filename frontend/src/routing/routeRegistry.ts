@@ -1333,7 +1333,7 @@ export const ROUTE_REGISTRY = [
     owner: 'clinical.lab',
     component: 'LabPanel',
     legacyRedirectFrom: ['/lab-panel'],
-    layout: layout({ sidebarPreset: 'lab', pageTitle: 'Lab Panel' }),
+    layout: layout({ sidebarPreset: 'lab', hideSidebar: true, pageTitle: 'Lab Panel' }),
   },
   {
     id: 'nurse-serving',

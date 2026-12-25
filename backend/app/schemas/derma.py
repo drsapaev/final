@@ -86,11 +86,21 @@ class DermaProcedureOut(ORMModel):
 class DermaExaminationHistoryOut(DermaExaminationOut):
     id: int | str
     source: Literal["emr", "legacy"] = "legacy"
+    # DERMAHIST-BE-002: provenance of the source EMR. Legacy rows carry no
+    # EMR lifecycle, so they stay None/False; EMR rows expose the record's
+    # current lifecycle state and signature timestamp.
+    emr_status: str | None = None
+    is_signed: bool = False
+    signed_at: datetime | None = None
 
 
 class DermaProcedureHistoryOut(DermaProcedureOut):
     id: int | str
     source: Literal["emr", "legacy"] = "legacy"
+    # DERMAHIST-BE-002: same provenance contract as examination history.
+    emr_status: str | None = None
+    is_signed: bool = False
+    signed_at: datetime | None = None
 
 
 # Page envelope mirrors the canonical FileList pagination contract

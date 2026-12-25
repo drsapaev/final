@@ -270,6 +270,85 @@ class TestDoctorStartVisitPatientBinding:
         assert observed == [(entry.id, "in_progress")]
 
 
+    def test_display_refresh_failure_preserves_linked_visit_through_diagnostics(
+        self, client, db_session, monkeypatch
+    ):
+        """Best-effort display delivery cannot undo clinical start or restart a visit."""
+        from datetime import datetime, time
+
+        from app.crud.clinic import clinic_today
+        from app.models.appointment import Appointment
+        from app.services import display_websocket
+
+        db = db_session
+        user = _mk_user(db)
+        doctor = _mk_doctor(db, user, "general")
+        patient = _mk_patient(db)
+        day = clinic_today(db)
+        visit = _mk_visit(db, patient, doctor)
+        visit.visit_date = day
+        visit.visit_time = "09:15"
+        visit.department = "general"
+        visit.notes = "SYNTHETIC unchanged note"
+        queue = _mk_queue(db, doctor)
+        queue.day = day
+        queue.queue_tag = "general"
+        entry = _mk_entry(db, queue, patient, visit=visit, number=1)
+        original = Appointment(
+            patient_id=patient.id, doctor_id=doctor.id,
+            appointment_date=day, appointment_time="09:15",
+            status="paid", visit_type="paid", payment_type="cash",
+            services=["consultation"],
+        )
+        db.add(original)
+        db.commit()
+        entry_id, visit_id, original_id = entry.id, visit.id, original.id
+        count_before = db.query(Visit).count()
+        failures = []
+
+        def unavailable_display_session():
+            failures.append(True)
+            raise RuntimeError("synthetic display connection unavailable")
+
+        monkeypatch.setattr(display_websocket, "SessionLocal", unavailable_display_session)
+        monkeypatch.setattr(
+            "app.api.v1.endpoints.doctor_integration._queue_ops._clinic_now",
+            lambda _db: datetime.combine(day, time(13)),
+        )
+        headers = _login(client, user)
+        start_url = f"/api/v1/doctor/queue/{entry_id}/start-visit"
+        started = client.post(start_url, headers=headers)
+        assert started.status_code == 200, started.text
+        assert started.json()["visit_id"] == visit_id
+        assert failures == [True]
+        db.expire_all()
+        saved = db.get(Visit, visit_id)
+        assert saved.status == "in_progress"
+        assert saved.started_appointment_checked is True
+        assert saved.started_appointment_id == original_id
+        assert saved.visit_time == "13:00"
+        stamped_note, started_at = saved.notes, saved.updated_at
+
+        pause = client.post(f"/api/v1/queue/entry/{entry_id}/diagnostics", headers=headers)
+        assert pause.status_code == 200, pause.text
+        assert pause.json()["new_status"] == "diagnostics"
+        resumed = client.post(start_url, headers=headers)
+        assert resumed.status_code == 200, resumed.text
+        assert resumed.json()["visit_id"] == visit_id
+        assert failures == [True]
+        db.expire_all()
+        saved = db.get(Visit, visit_id)
+        assert db.get(OnlineQueueEntry, entry_id).status == "in_progress"
+        assert db.get(OnlineQueueEntry, entry_id).visit_id == visit_id
+        assert saved.status == "in_progress"
+        assert saved.visit_time == "13:00"
+        assert saved.notes == stamped_note
+        assert saved.updated_at == started_at
+        assert saved.started_appointment_id == original_id
+        assert db.get(Appointment, original_id).status == "paid"
+        assert db.query(Visit).count() == count_before
+
+
 @pytest.mark.integration
 class TestRegistrarStartVisitResourceQueue:
     """REGSTART-BE-001 residual (group95 correction): resource-owned

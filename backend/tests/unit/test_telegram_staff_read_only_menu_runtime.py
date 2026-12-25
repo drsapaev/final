@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta
+from datetime import datetime, timedelta
 from unittest.mock import AsyncMock
 
 import pytest
@@ -10,7 +10,7 @@ from app.api.v1.endpoints import admin_telegram, telegram_webhook
 from app.models.audit import AuditLog
 from app.models.lab import LabReportInstance
 from app.models.notification import NotificationDelivery, NotificationEvent
-from app.models.online_queue import DailyQueue, OnlineQueueEntry
+from app.models.online_queue import DailyQueue, OnlineQueueEntry, QueueResource
 from app.models.payment_invoice import PaymentInvoice
 from app.models.payment_webhook import PaymentWebhook
 from app.models.telegram_config import TelegramStaffConfirmationToken, TelegramUser
@@ -38,6 +38,23 @@ def _clinic_today(db_session):
 class FakeTelegramBotService:
     def __init__(self):
         self._send_message = AsyncMock(return_value=True)
+
+
+def _registrar_call_queue(db_session):
+    resource = QueueResource(
+        code="synthetic_call",
+        queue_tag="synthetic_call",
+        display_name="SYNTHETIC-Call",
+        active=True,
+    )
+    db_session.add(resource)
+    db_session.flush()
+    return DailyQueue(
+        day=_clinic_today(db_session),
+        queue_resource_id=resource.id,
+        queue_tag=resource.queue_tag,
+        active=True,
+    )
 
 
 def _link_staff_chat(db_session, *, chat_id: int, user_id: int) -> TelegramUser:
@@ -1326,8 +1343,15 @@ class TestTelegramStaffReadOnlyMenuRuntime:
         )
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("physician_owned", [False, True])
     async def test_staff_call_confirmation_executes_once_in_protected_app(
-        self, db_session, registrar_user, test_doctor, test_patient, monkeypatch
+        self,
+        db_session,
+        registrar_user,
+        test_doctor,
+        test_patient,
+        physician_owned,
+        monkeypatch,
     ):
         from app.services import telegram_staff_action_adapter_service
 
@@ -1340,11 +1364,15 @@ class TestTelegramStaffReadOnlyMenuRuntime:
             telegram_staff_action_adapter_service, "datetime", AuditClock
         )
         _link_staff_chat(db_session, chat_id=7222, user_id=registrar_user.id)
-        queue = DailyQueue(
-            day=_clinic_today(db_session),
-            specialist_id=test_doctor.id,
-            queue_tag="cardiology_common",
-            active=True,
+        queue = (
+            DailyQueue(
+                day=_clinic_today(db_session),
+                specialist_id=test_doctor.id,
+                queue_tag="cardiology_common",
+                active=True,
+            )
+            if physician_owned
+            else _registrar_call_queue(db_session)
         )
         db_session.add(queue)
         db_session.flush()
@@ -1386,6 +1414,18 @@ class TestTelegramStaffReadOnlyMenuRuntime:
             )
             .one()
         )
+
+        if physician_owned:
+            with pytest.raises(HTTPException) as denied:
+                admin_telegram.confirm_staff_action(
+                    confirmation_record.id, db_session, registrar_user
+                )
+            assert denied.value.status_code == 403
+            db_session.refresh(entry)
+            db_session.refresh(confirmation_record)
+            assert entry.status == "waiting"
+            assert confirmation_record.consumed_at is None
+            return
 
         result = admin_telegram.confirm_staff_action(
             confirmation_record.id,
@@ -1439,6 +1479,17 @@ class TestTelegramStaffReadOnlyMenuRuntime:
                 assert parsed.isoformat() == raw_timestamp
             assert "7222" not in str(payload)
 
+        # Leave another eligible target so replay reaches the single-use check.
+        next_entry = OnlineQueueEntry(
+            queue_id=queue.id,
+            number=17,
+            source="desk",
+            status="waiting",
+            patient_name="SYNTHETIC-Replay",
+            queue_time=original_queue_time,
+        )
+        db_session.add(next_entry)
+        db_session.commit()
         with pytest.raises(HTTPException) as repeated:
             admin_telegram.confirm_staff_action(
                 confirmation_record.id,
@@ -1446,6 +1497,8 @@ class TestTelegramStaffReadOnlyMenuRuntime:
                 registrar_user,
             )
         assert repeated.value.status_code == 409
+        db_session.refresh(next_entry)
+        assert next_entry.status == "waiting"
         db_session.refresh(entry)
         assert entry.status == "called"
         assert (
@@ -1463,15 +1516,10 @@ class TestTelegramStaffReadOnlyMenuRuntime:
 
     @pytest.mark.asyncio
     async def test_staff_call_confirmation_rejects_expired_token_without_mutation(
-        self, db_session, registrar_user, test_doctor, test_patient
+        self, db_session, registrar_user, test_patient
     ):
         _link_staff_chat(db_session, chat_id=7223, user_id=registrar_user.id)
-        queue = DailyQueue(
-            day=_clinic_today(db_session),
-            specialist_id=test_doctor.id,
-            queue_tag="cardiology_common",
-            active=True,
-        )
+        queue = _registrar_call_queue(db_session)
         db_session.add(queue)
         db_session.flush()
         entry = OnlineQueueEntry(

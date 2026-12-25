@@ -154,7 +154,7 @@ describe('Fix D: trusted pricing contract', () => {
     expect(source).toContain('}, [isOpen, editMode, wizardData.cart, servicesData, editOriginalServiceIdentity, editRecordDate, fullUpdateQuoteRoute, quoteRefreshNonce, wizardData.patient?.id]);');
     expect(source).toContain('patientId: wizardData.patient?.id ?? null');
     // W2-PR2: день редактируемой записи, не «сегодня»
-    expect(source).toContain('targetDate: editRecordDate ?? getLocalISODate()');
+    expect(source).toContain('targetDate: editRecordDate ?? getLocalDateString()');
     expect(source).toContain('preferredEntryIds: Array.from(editOriginalServiceIdentity.queueIds)');
   });
 

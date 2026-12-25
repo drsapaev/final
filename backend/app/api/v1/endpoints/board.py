@@ -1,21 +1,44 @@
 from __future__ import annotations
 
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_db
+from app.crud.clinic import clinic_today, get_queue_settings, get_setting_by_key
 from app.models.display_config import DisplayBoard
 from app.services.online_queue import load_stats
 
 router = APIRouter(prefix="/board", tags=["board"])
 
 
-@router.get("/state", summary="Состояние очереди для табло", response_model=dict[str, Any])
+def _board_clinic_timezone(db: Session) -> str | None:
+    # Prefer Admin → Clinic Settings. Older installations without that row
+    # already define their clinic day through the queue settings.
+    setting = get_setting_by_key(db, "clinic_timezone")
+    value = (
+        setting.value
+        if setting is not None and setting.category == "clinic"
+        else get_queue_settings(db).get("timezone")
+    )
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        return ZoneInfo(value).key
+    except (ValueError, ZoneInfoNotFoundError):
+        return None
+
+
+@router.get(
+    "/state", summary="Состояние очереди для табло", response_model=dict[str, Any]
+)
 def board_state(
     department: str | None = Query(None, min_length=1, max_length=64),
-    date: str = Query(..., description="YYYY-MM-DD"),
+    date: str | None = Query(
+        None, description="YYYY-MM-DD; defaults to the clinic queue day"
+    ),
     board: str | None = Query(None, max_length=100),
     db: Session = Depends(get_db),
 ):
@@ -64,26 +87,42 @@ def board_state(
         # gate patient names (rows + current call) exactly like the WS
         # channel. DisplayBoard keyed by `name` (no board_id column).
         selected_board = (
-            db.query(DisplayBoard)
-            .filter(DisplayBoard.name == "main_board")
-            .first()
+            db.query(DisplayBoard).filter(DisplayBoard.name == "main_board").first()
         )
 
+    clinic_timezone = _board_clinic_timezone(db)
+    snapshot_date = date
+    if snapshot_date is None:
+        try:
+            snapshot_date = clinic_today(db).isoformat()
+        except (ValueError, TypeError, ZoneInfoNotFoundError):
+            # An invalid queue setting must not guess a day or load counters.
+            pass
+
     options = {
-        "show_patient_names": selected_board.show_patient_names if selected_board else "initials",
-        "queue_display_count": selected_board.queue_display_count if selected_board else 5,
-        "show_announcements": selected_board.show_announcements if selected_board else True,
-        "voice_announcements": selected_board.voice_announcements if selected_board else False,
+        "show_patient_names": (
+            selected_board.show_patient_names if selected_board else "initials"
+        ),
+        "queue_display_count": (
+            selected_board.queue_display_count if selected_board else 5
+        ),
+        "show_announcements": (
+            selected_board.show_announcements if selected_board else True
+        ),
+        "voice_announcements": (
+            selected_board.voice_announcements if selected_board else False
+        ),
         "sound_enabled": selected_board.sound_enabled if selected_board else True,
         "voice_language": selected_board.voice_language if selected_board else "ru",
         "volume_level": selected_board.volume_level if selected_board else 70,
     }
-    if department is None:
+    if department is None or snapshot_date is None:
         # Multi-department board: honest suppression of the legacy
         # counters (they would be inferred from arbitrary URL text).
         return {
             "department": None,
-            "date_str": date,
+            "clinic_timezone": clinic_timezone,
+            "date_str": snapshot_date,
             "is_open": False,
             "start_number": 1,
             "last_ticket": 0,
@@ -94,9 +133,10 @@ def board_state(
             **options,
         }
 
-    s = load_stats(db, department=department, date_str=date)
+    s = load_stats(db, department=department, date_str=snapshot_date)
     return {
         "department": s.department,
+        "clinic_timezone": clinic_timezone,
         "date_str": s.date_str,
         "is_open": s.is_open,
         "start_number": s.start_number,

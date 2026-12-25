@@ -170,14 +170,14 @@ ALL boxes in Phases 1–9 checked
          ↓
 STAGING_VALIDATION.md checklist passed
          ↓
-scripts/smoke_test_staging.sh passed
+bash scripts/smoke_test_staging.sh --strict passed
          ↓
 DEPLOYMENT VERIFIED ✅
 ```
 
 **Any unchecked box = deployment NOT complete.**
 
-> **STAGING_VALIDATION.md** covers: AI safety contract, arq worker, PII scrubbing, DR drill, unit/build tests, Sentry smoke, pre-commit hooks, Telegram bot. The automated smoke test (`scripts/smoke_test_staging.sh`) covers the critical path. Neither may be skipped.
+> Complete the [release checklist](STAGING_VALIDATION.md#release-checklist) and the [strict smoke subset](STAGING_VALIDATION.md#automated-smoke-test-script) on the isolated synthetic candidate. Both are required. A smoke pass alone provides partial evidence. A failure or a skipped mandatory check blocks admission.
 
 ---
 

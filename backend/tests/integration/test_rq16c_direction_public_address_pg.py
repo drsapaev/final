@@ -6,11 +6,8 @@ address of a direction is ``/q/<public_code>`` with an OPAQUE RANDOM
 server-generated code. This module pins the registry CONTRACT on a real
 PostgreSQL schema (E-055 §12 PG acceptance matrix):
 
-1. clean upgrade: one actual Alembic head — the chain head
-   (``0069_sentinel_pair_retirement``, chained above the
-   ``0068_direction_public_address`` registry revision by the RQ-15.d
-   repair, owner directive trace 1a0aef280204950d)
-   and the registry table exists;
+1. clean upgrade: the database matches the sole head in the Alembic
+   script directory and the registry table exists;
 2. an address row can be created for a QueueProfile; generated codes
    satisfy the approved shape (12 chars, canonical lowercase, approved
    alphabet);
@@ -38,9 +35,9 @@ flip (that is RQ-16.d). Deliberately NO backfill: provisioning existing
 profiles is a later, separately authorized step; the Alembic-seeded
 profile catalog must NOT receive addresses here.
 
-Disposable PostgreSQL: the module provisions its own scratch database
-(``rq16c_check``), runs ``alembic upgrade head`` against it and drops it
-at the end. Skips (NOT_RUN) when no disposable PostgreSQL server is
+Disposable PostgreSQL: clean upgrade and historical rollback use separate
+run-unique databases. Both must reach the current head before teardown.
+Skips (NOT_RUN) when no disposable PostgreSQL server is
 reachable. SQLite is never a substitute here. SYNTHETIC data only; no
 PII/secret values anywhere (the registry holds only codes/timestamps/FK).
 """
@@ -55,25 +52,15 @@ from pathlib import Path
 
 import psycopg
 import pytest
+from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 SCRATCH_DB_PREFIX = "rq16c_check"
-SCRATCH_DB = f"{SCRATCH_DB_PREFIX}_{uuid.uuid4().hex[:12]}"
-# The head pin advances with the chain (established pattern: #3306
-# advanced the 0067-era pins; the RQ-15.d repair chains 0069 above the
-# 0068 registry revision — owner directive trace 1a0aef280204950d).
-# NURSE-V2 N2-2 (owner design-GO 2026-09-19): the chain head moved
-# to 0072 (nurse workplace assignments 0071 + service executions 0072).
-# Corrective follow-up: chain head moved to 0073 (routing snapshot).
-# RQ-18 follow-up (#3362, 2026-09-25): the chain head moved to 0074
-# (join attempt payload binding) — the pin advances with the chain
-# (same established pattern; the advance was missed in that cycle and
-# is carried by the RQ-26.b verification slice).
-# #3506 (P2 retro-review of #3494): derma history read model — 0075,
-# read-order index swap — 0076; T06.1 queue policy persistence — 0077.
-EXPECTED_HEAD = "0077_daily_queue_policy"
+# Keep the original rollback range fixed. Later revisions such as 0176
+# require a separately audited rollback and must only be applied forwards.
+ROLLBACK_START = "0077_daily_queue_policy"
 
 sys.path.insert(0, str(BACKEND_DIR))
 
@@ -98,8 +85,28 @@ def _candidate_admin_urls() -> list[str]:
         # ?host= / ?hostaddr= failover lists) is local — a remote DSN must
         # never receive CREATE/DROP DATABASE.
         if is_local_admin_dsn(env_url):
+            # CI supplies SQLAlchemy's driver-qualified URL. The provisioning
+            # connection uses psycopg directly and requires a libpq URI.
+            if env_url.startswith("postgresql+psycopg://"):
+                env_url = env_url.replace("postgresql+psycopg://", "postgresql://", 1)
             urls.append(env_url)
     return urls
+
+
+def test_sqlalchemy_admin_url_keeps_the_local_only_guard(monkeypatch):
+    for name in (
+        "RQ16C_PG_ADMIN_URL",
+        "LOCAL_PG_SUPERUSER_PASSWORD",
+        "PGHOSTADDR",
+        "PGSERVICE",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    url = "postgresql+psycopg://localhost:5432/clinic_test"
+    monkeypatch.setenv("DATABASE_URL", url)
+    assert _candidate_admin_urls() == ["postgresql://localhost:5432/clinic_test"]
+
+    monkeypatch.setenv("DATABASE_URL", url + "?host=localhost,remote.invalid")
+    assert _candidate_admin_urls() == []
 
 
 def _dsn_parts(admin_url: str) -> dict:
@@ -117,20 +124,20 @@ def _dsn_parts(admin_url: str) -> dict:
     }
 
 
-def _scratch_urls(admin_url: str) -> tuple[str, str]:
+def _scratch_urls(admin_url: str, database: str) -> tuple[str, str]:
     """(psycopg DSN, SQLAlchemy URL) for the scratch database."""
     parts = _dsn_parts(admin_url)
     if parts["sockdir"]:
         base_p = f"postgresql://{parts['user']}:{parts['password']}@/"
         base_s = f"postgresql+psycopg://{parts['user']}:{parts['password']}@/"
         return (
-            f"{base_p}{SCRATCH_DB}?host={parts['sockdir']}",
-            f"{base_s}{SCRATCH_DB}?host={parts['sockdir']}",
+            f"{base_p}{database}?host={parts['sockdir']}",
+            f"{base_s}{database}?host={parts['sockdir']}",
         )
     base = f"postgresql://{parts['user']}:{parts['password']}@{parts['host']}:{parts['port']}"
     return (
-        f"{base}/{SCRATCH_DB}",
-        f"postgresql+psycopg://{parts['user']}:{parts['password']}@{parts['host']}:{parts['port']}/{SCRATCH_DB}",
+        f"{base}/{database}",
+        f"postgresql+psycopg://{parts['user']}:{parts['password']}@{parts['host']}:{parts['port']}/{database}",
     )
 
 
@@ -147,8 +154,14 @@ def _run_alembic(sa_url: str, *args: str) -> subprocess.CompletedProcess:
 
 
 @pytest.fixture(scope="module")
-def pg_env():
-    last_error: Exception | None = None
+def alembic_head() -> str:
+    heads = ScriptDirectory(str(BACKEND_DIR / "alembic")).get_heads()
+    assert len(heads) == 1, f"expected one Alembic script head, got {heads}"
+    return heads[0]
+
+
+def _provision_pg_env(target: str):
+    last_error: str | None = None
     admin_url = None
     for candidate in _candidate_admin_urls():
         try:
@@ -157,26 +170,28 @@ def pg_env():
             admin_url = candidate
             break
         except Exception as exc:  # noqa: BLE001
-            last_error = exc
+            # A libpq parse error can echo the full connection string.
+            last_error = type(exc).__name__
     if admin_url is None:
         pytest.skip(
             f"disposable PostgreSQL unavailable — RQ-16.c PG acceptance NOT_RUN "
             f"(last error: {last_error})"
         )
 
-    psycopg_dsn, sa_url = _scratch_urls(admin_url)
+    database = f"{SCRATCH_DB_PREFIX}_{uuid.uuid4().hex[:12]}"
+    psycopg_dsn, sa_url = _scratch_urls(admin_url, database)
     with psycopg.connect(admin_url, autocommit=True) as c:
         # No pre-drop: the run-unique name cannot pre-exist (a collision would
         # take 2**48 parallel runs), and dropping a fixed name unconditionally
         # is exactly the cross-run hazard this fixture used to carry.
-        c.execute(f'CREATE DATABASE "{SCRATCH_DB}"')
+        c.execute(f'CREATE DATABASE "{database}"')
 
     # PR #3468 audit P2: a scratch database now EXISTS on the admin server;
     # teardown must run on every exit path — a pre-yield alembic failure
     # included — because the run-unique name can no longer be swept by the
     # next run (the old fixed-name pre-drop used to).
     try:
-        r = _run_alembic(sa_url, "upgrade", "head")
+        r = _run_alembic(sa_url, "upgrade", target)
         assert r.returncode == 0, r.stderr[-1500:]
 
         yield sa_url, psycopg_dsn
@@ -186,9 +201,19 @@ def pg_env():
             # WITH (FORCE) clears lingering connections (PG 13+), falling back
             # to the plain form on older servers.
             try:
-                c.execute(f'DROP DATABASE IF EXISTS "{SCRATCH_DB}" WITH (FORCE)')
+                c.execute(f'DROP DATABASE IF EXISTS "{database}" WITH (FORCE)')
             except psycopg.errors.SyntaxError:
-                c.execute(f'DROP DATABASE IF EXISTS "{SCRATCH_DB}"')
+                c.execute(f'DROP DATABASE IF EXISTS "{database}"')
+
+
+@pytest.fixture(scope="module")
+def pg_env():
+    yield from _provision_pg_env("head")
+
+
+@pytest.fixture
+def rollback_pg_env():
+    yield from _provision_pg_env(ROLLBACK_START)
 
 
 @pytest.fixture(scope="module")
@@ -245,12 +270,12 @@ def _make_address(session, profile_id, code: str):
 # -----------------------------------------------------------------
 
 
-def test_clean_upgrade_single_head_and_table(pg_env):
+def test_clean_upgrade_single_head_and_table(alembic_head, pg_env):
     sa_url, psycopg_dsn = pg_env
     with psycopg.connect(psycopg_dsn) as conn:
         rows = conn.execute("select version_num from alembic_version").fetchall()
         assert len(rows) == 1, f"exactly one alembic head expected, got {rows}"
-        assert rows[0][0] == EXPECTED_HEAD
+        assert rows[0][0] == alembic_head
         present = conn.execute(
             "select to_regclass('public.queue_direction_public_addresses')"
         ).fetchone()[0]
@@ -473,15 +498,13 @@ def test_non_lowercase_code_rejected(pg_session):
 # -----------------------------------------------------------------
 
 
-def test_downgrade_reupgrade_leaves_no_partial_registry(pg_env):
-    sa_url, psycopg_dsn = pg_env
+def test_downgrade_reupgrade_leaves_no_partial_registry(alembic_head, rollback_pg_env):
+    sa_url, psycopg_dsn = rollback_pg_env
+    with psycopg.connect(psycopg_dsn) as conn:
+        rows = conn.execute("select version_num from alembic_version").fetchall()
+        assert rows == [(ROLLBACK_START,)], "unexpected rollback start"
 
-    # NURSE-V2 N2-2 (owner design-GO 2026-09-19): the head moved to 0072
-    # (nurse workplace assignments 0071 + service executions 0072), so the
-    # first step is an ABSOLUTE downgrade to the retirement 0069 — this
-    # exercises the 0072/0071/0070 downgrades on the way and keeps the
-    # original assertion shape: the retirement state must retain the
-    # registry with NO partial rows.
+    # Exercise 0077 through 0070 before checking the registry at 0069.
     r_down = _run_alembic(sa_url, "downgrade", "0069_sentinel_pair_retirement")
     assert r_down.returncode == 0, r_down.stderr[-1500:]
     with psycopg.connect(psycopg_dsn) as conn:
@@ -529,8 +552,8 @@ def test_downgrade_reupgrade_leaves_no_partial_registry(pg_env):
     r_up = _run_alembic(sa_url, "upgrade", "head")
     assert r_up.returncode == 0, r_up.stderr[-1500:]
     with psycopg.connect(psycopg_dsn) as conn:
-        version = conn.execute("select version_num from alembic_version").fetchone()[0]
-        assert version == EXPECTED_HEAD
+        rows = conn.execute("select version_num from alembic_version").fetchall()
+        assert rows == [(alembic_head,)]
         count = conn.execute(
             "select count(*) from queue_direction_public_addresses"
         ).fetchone()[0]

@@ -13,7 +13,9 @@ jobs:
   # === Backend (Python) — mutmut ===
   backend-mutation:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # Both full-suite passes precede the mutation loop. Run 49841047478
+    # reached only 596/1151 at 60 minutes, with the loop still advancing.
+    timeout-minutes: 100
     # Backend suite requires PostgreSQL (same setup as backend-tests job
     # in ci-cd-unified.yml): mutmut runs the full suite for stats collection.
     services:
@@ -127,6 +129,23 @@ jobs:
           #/*.ts via parents-traversal resolving to backend/frontend/src.
           mkdir -p frontend/src
           cp -r ../frontend/src/. frontend/src/
+          # From mutants/tests/unit the repository root resolves to backend/.
+          # Keep the registrar checkout-contract tests in mutation collection.
+          mkdir -p .github/workflows
+          cp ../.github/workflows/staging-miniapp-{native-live,pr}.yml .github/workflows/
+          # Preserve backend/scripts before adding the repository provisioners.
+          # Some of these readers import app via <root>/backend. Never put a
+          # second, unmutated app ahead of the sandbox on sys.path.
+          cp -r scripts backend/scripts
+          # Lab lineage graph tests resolve the root smoke script from backend/.
+          # Mirror only that offline fixture; do not execute the smoke script.
+          install -D -m 0644 ../scripts/ops/lab_lineage_post_deploy_smoke.py scripts/ops/lab_lineage_post_deploy_smoke.py
+          cp openapi.json backend/openapi.json
+          ln -s ../mutants/app backend/app
+          for helper in ../scripts/provision_*; do
+            test ! -e "scripts/${helper##*/}"
+            cp "$helper" scripts/
+          done
 
       - name: Run mutmut on critical modules
         working-directory: backend

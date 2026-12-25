@@ -84,6 +84,19 @@ test.describe('Registrar full workflow', () => {
         return;
       }
 
+      if (pathname === '/api/v1/registrar/tabs') {
+        const profile = { key: 'cardiology', title: 'Cardiology', title_ru: 'Кардиология', queue_tags: ['cardiology'] };
+        await route.fulfill(jsonResponse({
+          mode: 'configured', layout: 'one_level', version: 1, profile_filters: [profile],
+          tabs: [{ ...profile, target_kind: 'profile', target_id: 1, profile_key: profile.key,
+            visible: true, available: true, reason_code: null, custom_title: null, icon: null, color: null }],
+        }));
+        return;
+      }
+      if (pathname === '/api/v1/registrar/queues/today') {
+        await route.fulfill(jsonResponse({ queues: [], total_queues: 0 }));
+        return;
+      }
       if (pathname === '/api/v1/queues/profiles') {
         await route.fulfill(jsonResponse({
           success: true,
@@ -151,66 +164,89 @@ test.describe('Registrar full workflow', () => {
     await page.goto('/registrar');
 
     // Verify the registrar page loaded
-    await expect(page.locator('[role="main"]')).toBeVisible({ timeout: 10000 });
+    await expect(page.getByRole('main', { name: 'Панель регистратора' })).toBeVisible();
     await expect(page.locator('[aria-label="Панель регистратора"]')).toBeVisible();
   });
 
-  test('new appointment button is visible', async ({ page }) => {
-    await page.goto('/registrar');
-
-    // Look for "Новая запись" button
-    const newButton = page.locator('text=Новая запись').first();
-    await expect(newButton).toBeVisible({ timeout: 10000 });
-  });
+  for (const width of [1280, 768, 375]) {
+    test(`one new appointment button is visible at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 850 });
+      await page.goto('/registrar');
+      await expect(page.locator('.registrar-workflow-header')).toBeVisible();
+      const create = page.getByRole('button', { name: /нов(ая|ую) запись/i });
+      await expect(create).toHaveCount(1);
+      await expect(create).toBeInViewport();
+      await create.click();
+      await expect(page.locator('.patient-step-v2').first()).toBeVisible();
+    });
+  }
 
   test('registrar table renders without errors', async ({ page }) => {
     await page.goto('/registrar');
 
-    // Wait for table or empty state
-    await page.waitForTimeout(2000);
-
-    // Either table or empty state should be visible
-    const tableVisible = await page.locator('table').count();
-    const emptyStateVisible = await page.locator('text=Очередь пуста').count();
-    const emptyTableVisible = await page.locator('text=Нет записей').count();
-
-    expect(tableVisible > 0 || emptyStateVisible > 0 || emptyTableVisible > 0).toBeTruthy();
+    await expect(page.getByText('Очередь пуста', { exact: true })).toBeVisible();
   });
 
   test('Ctrl+N opens new appointment wizard', async ({ page }) => {
     await page.goto('/registrar');
-    await page.waitForTimeout(2000);
-
-    // Press Ctrl+N
+    await expect(page.getByText('Очередь пуста', { exact: true })).toBeVisible();
     await page.keyboard.press('Control+n');
-
-    // Wizard dialog should appear
-    await page.waitForTimeout(1000);
-    const wizardVisible = await page.locator('text=Регистрация пациента').count();
-    const dialogVisible = await page.locator('[role="dialog"]').count();
-
-    // At least one should be visible (wizard or dialog)
-    expect(wizardVisible > 0 || dialogVisible > 0).toBeTruthy();
+    await expect(page.locator('.patient-step-v2').first()).toBeVisible();
   });
 
   test('breadcrumb navigation works', async ({ page }) => {
     await page.goto('/registrar');
-    await page.waitForTimeout(2000);
 
     // Breadcrumb should be visible
-    const breadcrumb = page.locator('text=Регистратура').first();
-    await expect(breadcrumb).toBeVisible({ timeout: 5000 });
+    const breadcrumb = page.getByRole('navigation', { name: 'Навигация' }).getByRole('button', { name: 'Регистратура' });
+    await expect(breadcrumb).toBeVisible();
   });
 
   test('department tabs render', async ({ page }) => {
     await page.goto('/registrar');
-    await page.waitForTimeout(3000);
-
-    // Tabs should be rendered (ModernTabs component)
-    const tabs = page.locator('[role="tab"], button').filter({ hasText: /Кардио|Лабор|Стомат|Дерма/i });
-    const tabCount = await tabs.count();
-
-    // Should have at least one department tab
-    expect(tabCount).toBeGreaterThan(0);
+    await expect(page.getByRole('tab', { name: /Кардио|Cardio/ }).first()).toBeVisible();
   });
+
+  for (const classic of [false, true]) {
+    test(`no lost or duplicate QR tickets after pagination (classic=${classic})`, async ({ page }) => {
+      const day = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Tashkent' }).format(new Date());
+      const entries = Array.from({ length: 40 }, (_, index) => {
+        const id = index + 1;
+        return {
+          id, canonical_record_id: id, queue_entry_id: id, daily_queue_id: 91, number: id,
+          record_kind: 'online_queue', source: 'online', source_kind: 'online',
+          patient_id: id > 20 ? id + 900 : null, visit_id: id > 20 ? id - 20 : null,
+          patient_fio: `SYNTHETIC-T${String(id).padStart(3, '0')}`,
+          status: 'waiting', record_date: day, queue_tag: 'cardiology',
+          queue_time: `${day}T08:${String(id).padStart(2, '0')}:00+05:00`,
+        };
+      });
+      await page.route('**/api/v1/registrar/queues/today*', route => route.fulfill(jsonResponse({
+        date: day, timezone: 'Asia/Tashkent', queues: [{ specialty: 'cardiology', entries }],
+      })));
+      await page.goto('/registrar');
+      if (classic) await page.getByRole('button', { name: 'Прежняя таблица' }).click();
+      const rows = page.locator('.eat-table-container tbody tr');
+      const pager = page.locator('.eat-pagination-select');
+      const names = async () => {
+        await expect(rows).toHaveCount(20);
+        return (await rows.allTextContents()).map(text => text.match(/SYNTHETIC-T[0-9]+/)?.[0]);
+      };
+      const first = await names();
+      await pager.selectOption('2');
+      const second = await names();
+      expect([...first, ...second].sort()).toEqual(entries.map(row => row.patient_fio));
+      await pager.selectOption('1');
+      expect(await names()).toEqual(first);
+      const ticket = rows.filter({ hasText: 'SYNTHETIC-T001' });
+      await ticket.getByLabel('Еще', { exact: true }).click();
+      const actions = classic ? page.locator('.context-menu') : ticket;
+      await actions.getByText('Добавить услугу на сегодня', { exact: true }).click();
+      const chooser = page.getByRole('dialog').last();
+      await expect(chooser.getByRole('searchbox')).toHaveValue('');
+      await chooser.getByRole('button', { name: /Отмен/ }).click();
+      await expect(page.getByRole('dialog')).toHaveCount(0);
+      expect(await names()).toEqual(first);
+    });
+  }
 });

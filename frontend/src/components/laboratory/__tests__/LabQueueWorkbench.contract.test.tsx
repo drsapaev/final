@@ -77,7 +77,9 @@ describe('LabQueueWorkbench UX-AUDIT-FIX11 — MaskedPhone affordance', () => {
     // LabQueueWorkbench passes props through.
     expect(source).toContain('onLoadMore={onLoadMore}');
     expect(source).toContain('hasMore={hasMore}');
-    expect(source).toContain('loadingMore={loadingMore}');
+    expect(source).toContain('const paginationBusy = loading || loadingMore;');
+    expect(source).toContain('loadingMore={paginationBusy}');
+    expect(source).toContain('onClick={onLoadMore} disabled={paginationBusy}');
     expect(source).toContain('queueTotal={queueTotal}');
     // VirtualizedQueueList handles the actual load-more rendering
     const virtualListSource = fs.readFileSync(

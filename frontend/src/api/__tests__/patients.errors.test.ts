@@ -22,7 +22,7 @@ vi.mock('../client', () => ({
 }));
 
 import { api } from '../client';
-import { createPatient, parsePatientErrorDetail, updatePatient } from '../patients';
+import { checkAuthProbe, createPatient, parsePatientErrorDetail, updatePatient } from '../patients';
 
 const apiMock = api as unknown as {
   post: ReturnType<typeof vi.fn>;
@@ -100,5 +100,27 @@ describe('updatePatient — structured duplicate error', () => {
       code: 'patient_phone_exists',
       message: 'Пациент с таким номером телефона уже существует',
     });
+  });
+});
+
+describe('checkAuthProbe - least necessary patient list read', () => {
+  const mockedGet = vi.mocked(api.get);
+
+  beforeEach(() => vi.resetAllMocks());
+
+  it('uses the canonical limit parameter for exactly one requested record', async () => {
+    mockedGet.mockResolvedValue({ data: [] });
+    await expect(checkAuthProbe()).resolves.toBe(true);
+    expect(mockedGet).toHaveBeenCalledExactlyOnceWith('/patients/', { params: { limit: 1 } });
+  });
+
+  it.each([401, 403])('preserves denial for HTTP %i', async (status) => {
+    mockedGet.mockRejectedValue(apiError(status, 'denied'));
+    await expect(checkAuthProbe()).resolves.toBe(false);
+  });
+
+  it('preserves existing non-auth network error behavior', async () => {
+    mockedGet.mockRejectedValue(new Error('synthetic network failure'));
+    await expect(checkAuthProbe()).resolves.toBe(true);
   });
 });

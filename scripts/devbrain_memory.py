@@ -220,15 +220,40 @@ def checkpoint_data(x,old=None):
     if not isinstance(cp["validation_reported"],(bool,str,dict,list)): raise MemError("invalid checkpoint field")
     if len(compact(cp).encode("utf-8"))>2600: raise MemError("checkpoint exceeds size limit")
     return cp
-def source_state(root,a):
+def clean_catalog_paths(root, curated):
+    """Batch the clean case. On any change, identify affected anchors individually."""
+    paths = sorted({a["path"] for item in curated for a in item["anchors"]})
+    if paths:
+        try:
+            changes = git("--literal-pathspecs", "status", "--porcelain", "--untracked-files=all",
+                          "--ignored=matching", "--", *paths, cwd=root)
+            if not changes:
+                return set(paths)
+        except MemError:
+            pass  # Fall back to individual path checks, including long lists on Windows.
+    return set()
+
+
+def source_state(root,a,*,catalog_paths=None):
     try:
         p,rel=no_anchor(root,a["path"])
         if a.get("state")=="worktree_only": return "worktree_only"
         if a.get("worktree") and Path(a["worktree"]).resolve()!=root: return "worktree_only"
-        current=hashlib.sha256(p.read_bytes()).hexdigest()
-        dirty=bool(git("status","--porcelain","--untracked-files=all","--ignored=matching","--",rel,cwd=root))
-        if dirty: return "worktree_only"
-        return "sources_match" if current==a.get("sha256") else "source_changed"
+        if catalog_paths is None or rel not in catalog_paths:
+            if git("--literal-pathspecs", "status", "--porcelain", "--untracked-files=all",
+                   "--ignored=matching", "--", rel, cwd=root):
+                return "worktree_only"
+        raw = p.read_bytes()
+        if hashlib.sha256(raw).hexdigest() == a.get("sha256"):
+            return "sources_match"
+        # Only portable records may pin the LF Git blob behind a clean CRLF
+        # checkout. Keep local captures byte-exact and reject mixed endings.
+        if catalog_paths is not None and b"\r\n" in raw:
+            eol = git("--literal-pathspecs", "ls-files", "--eol", "--", rel, cwd=root).split()
+            if eol[:2] == ["i/lf", "w/crlf"]:
+                if hashlib.sha256(raw.replace(b"\r\n", b"\n")).hexdigest() == a.get("sha256"):
+                    return "sources_match"
+        return "source_changed"
     except Exception: return "source_missing"
 
 def curated_records(root):
@@ -283,9 +308,26 @@ def curated_records(root):
 def ranking(item,terms):
     words=norm(" ".join([item.get("key",""),item.get("topic",""),item.get("summary","")," ".join(item.get("tags",[]))," ".join(a.get("path","") for a in item.get("anchors",[]))]))
     return len(words&terms)
+def provenance(states):
+    for state in ("source_changed", "source_missing", "worktree_only"):
+        if state in states:
+            return state
+    return "sources_match"
+
+
 def status(root,base):
     rows,err=records(base); curated,curated_err=curated_records(root); errors=err+curated_err
-    return {"status":"DEGRADED" if errors else "OK","event_count":len(rows),"corrupt_count":len(err),"curated_count":len(curated),"errors":errors[:20]}
+    counts = dict.fromkeys(("sources_match", "source_changed", "source_missing", "worktree_only"), 0)
+    clean = clean_catalog_paths(root, curated)
+    for record in curated:
+        states = [source_state(root, anchor, catalog_paths=clean) for anchor in record["anchors"]]
+        counts[provenance(states)] += 1
+    return {
+        "status": "DEGRADED" if errors else "OK",
+        "event_count": len(rows), "corrupt_count": len(err),
+        "curated_count": len(curated), "curated_freshness": counts, "errors": errors[:20],
+    }
+
 def main():
     if hasattr(sys.stdout,"reconfigure"): sys.stdout.reconfigure(encoding="utf-8")
     ap=argparse.ArgumentParser(); ap.add_argument("action",choices=["begin","recall","capture","status","export"]); ap.add_argument("--task-id"); ap.add_argument("--query",default=""); ap.add_argument("--topics",default=""); ap.add_argument("--input-file"); ap.add_argument("--json",action="store_true"); args=ap.parse_args()
@@ -362,47 +404,75 @@ def capture(root,base,x):
                 if previous[0].get("key")!=item.get("key"): raise MemError("supersedes key mismatch")
         cp=checkpoint_data(x.get("checkpoint",{}),current.get("checkpoint") if current else None)
         ev=new_event(root,task,rev+1,cp,clean,idem,current.get("event_id") if current else None,digest); append_event(base,ev); return {"result":"OK","revision":rev+1,"event_id":ev["event_id"]}
+
+
+def _symbol_pattern(query):
+    """Only a complete identifier can add a new symbol or file match."""
+    if not re.fullmatch(r"(?:[^\W\d]|\$)[\w$]{0,127}",query):
+        return None
+    return re.compile(r"(?<![\w$])"+re.escape(query)+r"(?![\w$])")
+
+
+def _recall_rank(item,terms,explicit,symbol,source_paths):
+    """Prefer current source evidence over words inherited from the task goal."""
+    overlap=ranking(item,terms)
+    if symbol is None or not item["current_assertion"] or not (explicit or source_paths):
+        return (False,False,0,overlap)
+    # Compare paths only. A hint never opens a file or supplies a new anchor.
+    in_source=any(a["path"] in source_paths for a in item["anchors"])
+    exact=any(symbol.search(item.get(field,"")) for field in ("summary","evidence_summary","key","topic"))
+    return (in_source,exact,ranking(item,explicit),overlap)
+
+
 def recall(root,base,q,include_active_tasks=True):
     rows,errs=records(base); curated,curated_err=curated_records(root); errs.extend(curated_err); task=q.get("task_id")
     if task is not None: ident(task,"task_id")
     task_event,task_valid=task_chain(rows,task) if task is not None else (None,True)
     invalid=bool(task is not None and not task_valid)
-    query_text=str(q.get("query",""))+" "+str(q.get("topics",""))
+    query=str(q.get("query","")).strip()
+    symbol=_symbol_pattern(query)
+    explicit=search_terms(query) if symbol else set()
+    source_paths=frozenset(q.get("source_paths",())) if symbol else frozenset()
+    query_text=query+" "+str(q.get("topics",""))
     if task_event:
         checkpoint=task_event.get("checkpoint",{})
         goal=checkpoint.get("goal","") if isinstance(checkpoint,dict) else ""
         query_text+=" "+str(goal)
     terms=search_terms(query_text)
     selected=[e for e in rows if task is None or e.get("task_id")==task or any(k.get("scope")=="repo" for k in e.get("knowledge",[]))]
-    candidates=[]; latest_by_key={}
+    clean = clean_catalog_paths(root, curated)
+    candidates=[]
     sources=[(e,k,"local") for e in selected for k in e.get("knowledge",[])] + [(None,k,"curated") for k in curated]
     for e,k,origin in sources:
         if task is not None and e and e.get("task_id")!=task and k.get("scope")!="repo": continue
         if not task and k.get("scope")=="task": continue
-        state=[source_state(root,a) for a in k.get("anchors",[])]
+        paths = clean if origin == "curated" else None
+        state = [source_state(root, a, catalog_paths=paths) for a in k.get("anchors", [])]
         if k.get("scope")=="worktree" and e and e.get("worktree"):
             try:
                 if Path(e["worktree"]).resolve()!=root: state.append("worktree_only")
             except OSError: state.append("worktree_only")
-        k=dict(k); k["provenance_state"]="source_changed" if "source_changed" in state else ("source_missing" if "source_missing" in state else ("worktree_only" if "worktree_only" in state else "sources_match"))
+        k=dict(k); k["provenance_state"]=provenance(state)
         k["origin"]=origin; k["_task_id"]=e.get("task_id") if e else None
         k["current_assertion"]=k["provenance_state"]=="sources_match" and k.get("scope")=="repo" and k.get("kind") in {"fact","lesson"} and bool(k.get("anchors"))
         if k["provenance_state"] in ("source_changed","source_missing"):
             k.pop("summary",None); k["summary_omitted"]=True
         if k["provenance_state"]=="worktree_only": k["scope"]="worktree"
-        k["_rank_words"]=" ".join([k.get("key",""),k.get("topic",""),k.get("summary","")," ".join(k.get("tags",[]))," ".join(a.get("path","") for a in k.get("anchors",[]))])
-        latest_by_key.setdefault(k.get("key"),[]).append(k); candidates.append(k)
+        k["_rank"]=_recall_rank(k,terms,explicit,symbol,source_paths)
+        candidates.append(k)
+
     superseded={ref for item in candidates for ref in item.get("supersedes",[])}
     candidates=[item for item in candidates if item.get("id") not in superseded]
     if task is not None:
-        candidates=[k for k in candidates if k.get("_task_id")==task or (terms and ranking({**k,"summary":k.get("_rank_words","")},terms)>0)]
+        candidates=[k for k in candidates if k["_task_id"]==task or any(k["_rank"])]
     remaining={}
     for item in candidates: remaining.setdefault(item.get("key"),[]).append(item)
     conflicts=[key for key,items in remaining.items() if len({i.get("summary") for i in items})>1]
     if terms and task is None:
-        candidates=[k for k in candidates if ranking({**k,"summary":k.get("_rank_words","")},terms)>0]
-    for k in candidates: k.pop("_rank_words",None); k.pop("_task_id",None)
-    candidates.sort(key=lambda k:(ranking(k,terms),k.get("id","")),reverse=True)
+        candidates=[k for k in candidates if any(k["_rank"])]
+    candidates.sort(key=lambda k:(k["_rank"],k.get("id","")),reverse=True)
+    for k in candidates:
+        del k["_rank"],k["_task_id"]
     active=[]
     if not task and include_active_tasks:
         active_candidates=[]
@@ -421,9 +491,11 @@ def recall(root,base,q,include_active_tasks=True):
     return result
 def export(root,base):
     rows,errs=records(base); curated,curated_err=curated_records(root); errs.extend(curated_err); chosen={}
-    source_items=[k for e in rows for k in e.get("knowledge",[])] + curated
-    for k in source_items:
-        states=[source_state(root,a) for a in k.get("anchors",[])]
+    clean = clean_catalog_paths(root, curated)
+    source_items = [(k, None) for e in rows for k in e.get("knowledge", [])]
+    source_items.extend((k, clean) for k in curated)
+    for k, paths in source_items:
+        states = [source_state(root, a, catalog_paths=paths) for a in k.get("anchors", [])]
         if k.get("scope")!="repo" or any(s in ("source_changed","source_missing","worktree_only") for s in states): continue
         portable={a:v for a,v in k.items() if a not in {"provenance_state","current_assertion"}}
         portable["anchors"]=[{a:v for a,v in anc.items() if a in ("path","sha256","state")} for anc in portable.get("anchors",[])]

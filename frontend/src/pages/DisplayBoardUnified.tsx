@@ -27,18 +27,15 @@ import {
 import { useTheme } from '../contexts/ThemeContext';
 
 import logger from '../utils/logger';
-import { formatRegistrarTime } from '../utils/dateUtils';
 import './displayboard.css';
 import { useTranslation } from '../i18n/useTranslation';
 import { uzLatnBoardVoice } from '../i18n/locales/uz-Latn-board-voice';
 import { safeJsonParse } from '../utils/safeJsonParse';
 import { tokenManager } from '../utils/tokenManager';
 
-interface BoardStats {
-  waiting: number;
-  serving: number;
-  done: number;
-}
+const DEFAULT_BOARD_STATS = { last_ticket: 0, waiting: 0, serving: 0, done: 0, snapshotDate: null as string | null };
+
+type BoardStats = typeof DEFAULT_BOARD_STATS;
 
 interface BoardState {
   brand: string;
@@ -187,10 +184,13 @@ interface DisplayBoardUnifiedProps {
   boardId?: string;
 }
 
-const extractBoardStats = (source: Record<string, unknown>): BoardStats => ({
-  waiting: Number(source.waiting || 0),
-  serving: Number(source.serving || 0),
-  done: Number(source.done || 0)
+const extractBoardStats = (source: Record<string, unknown> | null | undefined): BoardStats => ({
+  last_ticket: Number(source?.last_ticket || 0),
+  waiting: Number(source?.waiting || 0),
+  serving: Number(source?.serving || 0),
+  done: Number(source?.done || 0),
+  snapshotDate: typeof source?.date_str === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(source.date_str)
+    ? source.date_str : null
 });
 
 const boardPresentation = (state: Record<string, unknown>): BoardState => ({
@@ -247,7 +247,7 @@ function sameCall(a: CurrentCall | null, b: CurrentCall) {
  */
 export default function DisplayBoardUnified({
   department: departmentProp,
-  dateStr = todayStr(),
+  dateStr: explicitDateStr,
   refreshMs = 15000,
   announcement = '',
   lang = 'ru',
@@ -276,8 +276,8 @@ export default function DisplayBoardUnified({
     return raw;
   })();
   const qs = useMemo(
-    () => ({ department, d: String(dateStr).trim() }),
-    [department, dateStr]
+    () => ({ department, d: explicitDateStr?.trim() || undefined }),
+    [department, explicitDateStr]
   );
 
   // Состояние очереди (новое)
@@ -296,7 +296,33 @@ export default function DisplayBoardUnified({
   // Состояние статистики (старое)
   const [stats, setStats] = useState<BoardStats | null>(null);
   const [err, setErr] = useState('');
-  const [nowStr, setNowStr] = useState(timeNow());
+  const [now, setNow] = useState(() => new Date());
+  const [clinicTimezone, setClinicTimezone] = useState<string | null>(null);
+  const clockFormatters = useMemo(() => {
+    if (!clinicTimezone) return null;
+    try {
+      const base = {
+        timeZone: clinicTimezone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+      } as const;
+      return {
+        minute: new Intl.DateTimeFormat('en-GB', base),
+        second: new Intl.DateTimeFormat('en-GB', { ...base, second: '2-digit' }),
+        date: new Intl.DateTimeFormat('en-GB', {
+          timeZone: clinicTimezone, year: 'numeric', month: '2-digit', day: '2-digit',
+        }),
+      };
+    } catch {
+      // An unsupported zone must not silently fall back to the TV's zone.
+      return null;
+    }
+  }, [clinicTimezone]);
+
+  const boardDateParts = clockFormatters?.date.formatToParts(now);
+  const boardDate = boardDateParts
+    ? ['year', 'month', 'day'].map((type) => boardDateParts.find((part) => part.type === type)?.value).join('-')
+    : '—';
+  const titleDate = explicitDateStr?.trim() || boardDate;
+  const aggregateDate = stats?.snapshotDate && stats.snapshotDate !== titleDate ? stats.snapshotDate : null;
 
   // Состояние табло (старое)
   const [board, setBoard] = useState<BoardState>({
@@ -419,7 +445,7 @@ export default function DisplayBoardUnified({
     const cacheKey = 'board.state:' + JSON.stringify([currentBoardId, qs.department, qs.d]);
     try {
       const { data } = await api.get('/board/state', {
-        params: { date: qs.d, ...(qs.department ? { department: qs.department } : {}), board: currentBoardId },
+        params: { ...(qs.d ? { date: qs.d } : {}), ...(qs.department ? { department: qs.department } : {}), board: currentBoardId },
       });
       if (requestId !== stateRequestRef.current) return;
       const state = data as Record<string, unknown> | null;
@@ -468,6 +494,7 @@ export default function DisplayBoardUnified({
         showAnnouncements: showAnnouncementsRef.current,
       }));
       setBoard(presentation);
+      setClinicTimezone(typeof state.clinic_timezone === 'string' ? state.clinic_timezone : null);
       setStats(state.stats_available === true ? extractBoardStats(state) : null);
       setErr('');
       try {
@@ -1118,7 +1145,7 @@ export default function DisplayBoardUnified({
     loadWindowsRef.current();
     if (!forgetDeviceRequested || hasStaffToken) connectWebSocketRef.current();
 
-    const clock = setInterval(() => setNowStr(timeNow()), 1000);
+    const clock = setInterval(() => setNow(new Date()), 1000);
 
     // QR-FE-009: polling здесь обновляет ТОЛЬКО снапшот статистики/настроек
     // (/board/state) — по бэкенд-контракту (backend/app/api/v1/endpoints/
@@ -1272,8 +1299,14 @@ export default function DisplayBoardUnified({
 
   // Форматирование времени (новое)
   const formatTime = (dateString?: string) => {
-    if (!dateString) return '';
-    return formatRegistrarTime(dateString);
+    if (!dateString || !clockFormatters) return '—';
+    // Older rows can contain a clinic-local wall time without an offset.
+    // Preserve the stored time instead of guessing an offset from the TV.
+    const storedLocal = /^\d{4}-\d{2}-\d{2}[T ]([01]\d|2[0-3]):([0-5]\d)(?::[0-5]\d(?:\.\d+)?)?$/.exec(dateString);
+    if (storedLocal) return storedLocal.slice(1).join(':');
+    if (!/(?:Z|[+-]\d{2}:\d{2})$/i.test(dateString)) return '—';
+    const date = new Date(dateString);
+    return Number.isNaN(date.getTime()) ? '—' : clockFormatters.minute.format(date);
   };
 
   // Темы оформления (новое)
@@ -1390,7 +1423,7 @@ export default function DisplayBoardUnified({
               {board.brand}
             </h1>
             <p className="displayboard-brand-subtitle">
-              {department} • {dateStr}
+              {department} • {titleDate}
             </p>
           </div>
         </div>
@@ -1409,7 +1442,7 @@ export default function DisplayBoardUnified({
           <div className="displayboard-flex-center-8">
             <Clock size={20} color={currentTheme.textSecondary} />
             <span className="displayboard-clock">
-              {nowStr}
+              {clockFormatters?.second.format(now) ?? '—'}
             </span>
           </div>
 
@@ -1637,15 +1670,15 @@ export default function DisplayBoardUnified({
         <div className="displayboard-stats-grid">
           <div className="displayboard-stat-card">
             <div className="displayboard-stat-value-md">{stats.waiting}</div>
-            <div className="displayboard-stat-label">{t('misc.dbu_stat_waiting')}</div>
+            <div className="displayboard-stat-label">{t('misc.dbu_stat_waiting')}{aggregateDate ? ` · ${aggregateDate}` : ''}</div>
           </div>
           <div className="displayboard-stat-card">
             <div className="displayboard-stat-value-md">{stats.serving}</div>
-            <div className="displayboard-stat-label">{t('misc.dbu_stat_serving')}</div>
+            <div className="displayboard-stat-label">{t('misc.dbu_stat_serving')}{aggregateDate ? ` · ${aggregateDate}` : ''}</div>
           </div>
           <div className="displayboard-stat-card">
             <div className="displayboard-stat-value-md">{stats.done}</div>
-            <div className="displayboard-stat-label">{t('misc.dbu_stat_done')}</div>
+            <div className="displayboard-stat-label">{t('misc.dbu_stat_done')}{aggregateDate ? ` · ${aggregateDate}` : ''}</div>
           </div>
         </div>
       }
@@ -1673,20 +1706,6 @@ export default function DisplayBoardUnified({
 // audit/strict: removed self-referencing propTypes spread
 
 // Вспомогательные функции (старые)
-function todayStr() {
-  const d = new Date();
-  return d.getFullYear() + '-' +
-  String(d.getMonth() + 1).padStart(2, '0') + '-' +
-  String(d.getDate()).padStart(2, '0');
-}
-
-function timeNow() {
-  const d = new Date();
-  return String(d.getHours()).padStart(2, '0') + ':' +
-  String(d.getMinutes()).padStart(2, '0') + ':' +
-  String(d.getSeconds()).padStart(2, '0');
-}
-
 function tBoard(key: string, lang: string = 'ru') {
   const translations = {
     ru: {

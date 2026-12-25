@@ -361,10 +361,9 @@ def test_department_queue_socket_closes_after_doctor_profile_deactivation(
     doctor_user = _make_user(
         handshake_env.factory, role="cardiology", username="board_doctor"
     )
-    doctor_id = _make_doctor(
-        handshake_env.factory, doctor_user, specialty="cardiology"
-    )
-    monkeypatch.setattr(dw, "DISPLAY_WS_AUTH_RECHECK_SECONDS", 0.001)
+    doctor_id = _make_doctor(handshake_env.factory, doctor_user, specialty="cardiology")
+    # A receive timeout must trigger revalidation even on coarse monotonic clocks.
+    monkeypatch.setattr(dw, "DISPLAY_WS_AUTH_RECHECK_SECONDS", 0.0)
 
     def deactivate_doctor():
         session = handshake_env.factory()
@@ -476,7 +475,8 @@ def test_established_display_socket_closes_after_user_deactivation(
     handshake_env, monkeypatch
 ):
     user = _make_user(handshake_env.factory, role="Registrar", username="live_reg")
-    monkeypatch.setattr(dw, "DISPLAY_WS_AUTH_RECHECK_SECONDS", 0.001)
+    # A receive timeout must trigger revalidation even on coarse monotonic clocks.
+    monkeypatch.setattr(dw, "DISPLAY_WS_AUTH_RECHECK_SECONDS", 0.0)
 
     def deactivate_user():
         session = handshake_env.factory()
@@ -523,7 +523,8 @@ def test_device_board_socket_closes_after_device_revocation(handshake_env, monke
     finally:
         session.close()
 
-    monkeypatch.setattr(dw, "DISPLAY_WS_AUTH_RECHECK_SECONDS", 0.001)
+    # A receive timeout must trigger revalidation even on coarse monotonic clocks.
+    monkeypatch.setattr(dw, "DISPLAY_WS_AUTH_RECHECK_SECONDS", 0.0)
 
     def revoke_device():
         session = handshake_env.factory()
