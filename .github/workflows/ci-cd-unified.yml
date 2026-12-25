@@ -1090,7 +1090,7 @@ jobs:
     runs-on: ubuntu-24.04
     # The hosted runner took 28m30s for pytest alone in run 44721383309.
     # Leave time for dependency setup, migrations and the remaining checks.
-    timeout-minutes: 40
+    timeout-minutes: 55
     needs: [ci-scope]
     if: |
       always() &&
