@@ -31417,13 +31417,20 @@
           {
             "name": "date",
             "in": "query",
-            "required": true,
+            "required": false,
             "schema": {
-              "type": "string",
-              "description": "YYYY-MM-DD",
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "YYYY-MM-DD; defaults to the clinic queue day",
               "title": "Date"
             },
-            "description": "YYYY-MM-DD"
+            "description": "YYYY-MM-DD; defaults to the clinic queue day"
           },
           {
             "name": "board",
@@ -66847,6 +66854,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Database unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthUnavailable"
+                }
+              }
+            }
           }
         }
       }
@@ -67556,6 +67573,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/LoginResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Login temporarily unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceUnavailableDetail"
                 }
               }
             }
@@ -101402,6 +101429,37 @@
         },
         "type": "object",
         "title": "HTTPValidationError"
+      },
+      "HealthUnavailable": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": false,
+            "title": "Ok"
+          },
+          "db": {
+            "type": "string",
+            "const": "unavailable",
+            "title": "Db"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ok",
+          "db"
+        ],
+        "title": "HealthUnavailable"
       },
       "HourlyCurrencyStatItem": {
         "properties": {

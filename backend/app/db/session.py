@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.orm import sessionmaker as orm_sessionmaker
 
 from app.core.config import settings
-from app.db.windows_roles import RUNTIME, guard_engine, split_enabled
+from app.db.windows_roles import guard_engine, split_enabled
 
 logger = logging.getLogger(__name__)
 
@@ -206,7 +206,9 @@ if _is_sqlite:
     logger.info("SQLite foreign key enforcement registered via event listener")
 
 if _split_roles:
-    guard_engine(engine, RUNTIME, owner=settings.TRUSTED_DB_SCHEMA_OWNER)
+    guard_engine(
+        engine, settings.TRUSTED_DB_RUNTIME_ROLE, owner=settings.TRUSTED_DB_SCHEMA_OWNER
+    )
 
 # sync session factory
 SessionLocal = orm_sessionmaker(

@@ -10,7 +10,7 @@ on:
           - pr-4118-sessions
           - pr-4118-merged-sessions
           - registrar-6032573-arq
-          - lab-d0e4001b-arq
+          - lab-35417577-arq
           - pr-4195-arq-reminder
           - pr-4251-arq-reminder
           - pr-4271-patient-menu
@@ -40,10 +40,10 @@ jobs:
        (github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
         github.run_attempt == '1' && !inputs.clear-staging-menu-queue &&
         inputs.source-sha == '6032573b5324ea9229d9ebf6c145b04570976dd3')) &&
-      (inputs.acceptance != 'lab-d0e4001b-arq' ||
+      (inputs.acceptance != 'lab-35417577-arq' ||
        (github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
         github.run_attempt == '1' && !inputs.clear-staging-menu-queue && github.ref == 'refs/heads/main' &&
-        inputs.source-sha == 'd0e4001bf49b79046b7a5c5d7c0ce2ab7a801d02')) &&
+        inputs.source-sha == '354175777cccda4563ee3e46965e720911e2290f')) &&
       (inputs.acceptance != 'main-booking-request' ||
        (github.ref == 'refs/heads/main' && inputs.source-sha == github.sha &&
         github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
@@ -61,9 +61,9 @@ jobs:
       source-sha: ${{ inputs.source-sha }}
       native-live: ${{ inputs.acceptance == 'pr-4118-sessions' || inputs.acceptance == 'pr-4118-merged-sessions' }}
       native-live-merged: ${{ inputs.acceptance == 'pr-4118-merged-sessions' }}
-      native-lab-release: ${{ inputs.acceptance == 'lab-d0e4001b-arq' }}
-      native-registrar-arq: ${{ inputs.acceptance == 'registrar-6032573-arq' || inputs.acceptance == 'lab-d0e4001b-arq' }}
-      native-arq: ${{ inputs.acceptance == 'registrar-6032573-arq' || inputs.acceptance == 'lab-d0e4001b-arq' || inputs.acceptance == 'pr-4195-arq-reminder' || inputs.acceptance == 'pr-4251-arq-reminder' }}
+      native-lab-release: ${{ inputs.acceptance == 'lab-35417577-arq' }}
+      native-registrar-arq: ${{ inputs.acceptance == 'registrar-6032573-arq' || inputs.acceptance == 'lab-35417577-arq' }}
+      native-arq: ${{ inputs.acceptance == 'registrar-6032573-arq' || inputs.acceptance == 'lab-35417577-arq' || inputs.acceptance == 'pr-4195-arq-reminder' || inputs.acceptance == 'pr-4251-arq-reminder' }}
       native-lab-arq: ${{ inputs.acceptance == 'pr-4251-arq-reminder' }}
       native-menu: ${{ inputs.acceptance == 'pr-4271-patient-menu' }}
       native-booking: ${{ inputs.acceptance == 'pr-4408-booking-request' || inputs.acceptance == 'main-booking-request' }}

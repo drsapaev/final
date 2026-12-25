@@ -106,6 +106,12 @@ Use matching skills only; prefer `.agents/skills`. They cannot override ownershi
 - Use `github-actions-docs` for workflow syntax/security and `gh-fix-ci` for failing Actions. Use `code-security` for secure coding and `semgrep` only for a concrete scan/detection need. Do not use generic frontend-design for clinic screens.
 - Discover/install skills only for explicit discovery/setup requests; do not vendor the external Superpowers plugin. See [Codex/Superpowers guard](CODEX_SUPERPOWERS_GUARD.md).
 
+## CodeGraph and DevBrain
+
+For ownership searches, cross-module dependencies, API tracing and change impact, use [CodeGraph and DevBrain](../devbrain/CODEGRAPH_ADAPTER.md) together. Skip extra calls for simple local tasks. Run `Status` first for the exact target, then `Lookup`, `Route` or `Client` in readOnly with the current exact task ID when available. Use graph results only for a clean registered worktree whose own `.scratch/devbrain-codegraph/index.db` is ready at its HEAD. Never reuse a sibling index.
+
+If unavailable, dirty or stale, continue with current source, tests, DevBrain and OpenAPI. If protected CodeGraph queries cannot start in Codex Cloud, use that source-based fallback instead; never retry outside readOnly or change sandbox permissions. See the adapter guide for the confirmed Cloud limitation. Archify verifies source locations only. Preserve mandatory gate and memory rules. Build or refresh only on explicit request for that worktree, once in the foreground. No automatic or background indexing, hooks, watchers or persistent services.
+
 ## DevBrain and legacy retrieval
 
 Consult [project memory](../devbrain/PROJECT_MEMORY.md), [status](../devbrain/DEVBRAIN_STATUS.md), [memory routing](../devbrain/MEMORY_ROUTING.md), and [role map](../devbrain/DEV_BRAIN_ROLE_MAP.md) for graph-heavy or ownership-sensitive work, then verify filesystem and current source. Do not assume LlamaIndex or LightRAG exists or is active. Do not call the stack a “unified brain” until keyed ingest passes its recorded acceptance gate. Acceptance order: simple locate → Telegram mixed-contract → Registrar payment/status persistence. Update the historical `ai/langgraph/EVIDENCE_LIGHTRAG_READINESS.md` only for an actual gate/retrieval regression or explicit DevBrain evaluation, not routine gate runs.
