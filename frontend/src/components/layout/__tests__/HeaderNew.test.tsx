@@ -177,6 +177,22 @@ describe('HeaderNew chrome (HDR-FX-1)', () => {
     expect(screen.getByRole('button', { name: 'Профиль пользователя' })).toBeInTheDocument();
   });
 
+  it('overflow menu: Escape from a focused child closes it and restores trigger focus', () => {
+    renderHeader({ role: 'Admin', path: '/admin' });
+    const trigger = screen.getByRole('button', { name: 'Ещё' });
+
+    fireEvent.click(trigger);
+    expect(trigger).toHaveAttribute('aria-expanded', 'true');
+
+    const child = screen.getByRole('button', { name: 'Выбрать тему' });
+    child.focus();
+    expect(child).toHaveFocus();
+
+    fireEvent.keyDown(child, { key: 'Escape' });
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    expect(trigger).toHaveFocus();
+  });
+
   it('theme menu: ArrowDown opens, items are menuitemradio with aria-checked, Escape closes and restores focus (P1-3)', async () => {
     renderHeader({ role: 'Admin', path: '/admin' });
     const trigger = screen.getByRole('button', { name: 'Выбрать тему' });

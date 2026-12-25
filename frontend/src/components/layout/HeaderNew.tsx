@@ -541,7 +541,7 @@ export default function HeaderNew() {
       }
 
       <div className="hdr-more" ref={moreRef}>
-        <button type="button" className="hdr-more-trigger" aria-label={t('misc.hn_more')}
+        <button ref={moreTrigger} type="button" className="hdr-more-trigger" aria-label={t('misc.hn_more')}
           aria-expanded={moreOpen} onClick={() => setMoreOpen(value => !value)}>•••</button>
         <div className="hdr-tools" data-expanded={moreOpen}>
       {/* 1) Язык — PR-UI-03b: replaced inline <select> with canonical LanguageSwitcher
