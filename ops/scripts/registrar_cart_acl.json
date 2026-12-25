@@ -1,0 +1,1353 @@
+{
+  "version": 1,
+  "contract_state": "PROPOSED_METADATA_PREREQUISITES",
+  "application_schema": "public",
+  "private_schema": "clinic_internal_5fb2309029087ddd402703a4392c9faa",
+  "source_base": "d31671a9c0e4da87137be102d131121465465ed4",
+  "operations": [
+    {
+      "id": "I01",
+      "area": "Вход",
+      "source": "backend/app/db/trusted_schema.py",
+      "catalog_intent": "session_user=current_user, ожидаемый LOGIN и БД, нет superuser/BYPASSRLS/create/replication",
+      "behavior_intent": "недопустимая роль не получает результат",
+      "metadata_complete": true,
+      "checks": [
+        {
+          "kind": "identity"
+        }
+      ]
+    },
+    {
+      "id": "I02",
+      "area": "Членства",
+      "source": "docs/runbooks/WINDOWS_POSTGRES_ROLE_SEPARATION.md",
+      "catalog_intent": "pg_auth_members рекурсивно, INHERIT/SET/ADMIN, PUBLIC, pg_has_role, pg_database_owner",
+      "behavior_intent": "исключить переход к мигратору и владельцам",
+      "metadata_complete": false,
+      "checks": [
+        {
+          "kind": "membership"
+        }
+      ]
+    },
+    {
+      "id": "I03",
+      "area": "Владение",
+      "source": "backend/app/db/trusted_schema.py",
+      "catalog_intent": "владелец БД/схем/таблиц/последовательностей/функций, CONNECT/TEMP/CREATE/USAGE, search_path",
+      "behavior_intent": "проверить фактическую сессию и защиту от подмены объектов",
+      "metadata_complete": false,
+      "checks": [
+        {
+          "kind": "schema",
+          "schema": "public"
+        },
+        {
+          "kind": "schema",
+          "schema": "private"
+        },
+        {
+          "kind": "unproven",
+          "reason": "RUNTIME_SEARCH_PATH_UNPROVEN"
+        }
+      ]
+    },
+    {
+      "id": "I04",
+      "area": "Политики",
+      "source": "ops/scripts/check_public_rls.py",
+      "catalog_intent": "relkind, relrowsecurity, relforcerowsecurity, pg_policy по роли и PUBLIC, тип команды, restrictive, USING/CHECK, наследование и секции",
+      "behavior_intent": "скрытые конкуренты и чужие строки, поведение с FORCE и без",
+      "metadata_complete": false,
+      "checks": [
+        {
+          "kind": "rls_active",
+          "table": "patients"
+        },
+        {
+          "kind": "rls",
+          "table": "patients",
+          "force": null
+        },
+        {
+          "kind": "rls_active",
+          "table": "visits"
+        },
+        {
+          "kind": "rls",
+          "table": "visits",
+          "force": null
+        },
+        {
+          "kind": "rls_active",
+          "table": "encounters"
+        },
+        {
+          "kind": "rls",
+          "table": "encounters",
+          "force": null
+        },
+        {
+          "kind": "rls_active",
+          "table": "visit_services"
+        },
+        {
+          "kind": "rls",
+          "table": "visit_services",
+          "force": null
+        },
+        {
+          "kind": "rls_active",
+          "table": "payment_invoices"
+        },
+        {
+          "kind": "rls",
+          "table": "payment_invoices",
+          "force": null
+        },
+        {
+          "kind": "rls_active",
+          "table": "payment_invoice_visits"
+        },
+        {
+          "kind": "rls",
+          "table": "payment_invoice_visits",
+          "force": null
+        },
+        {
+          "kind": "rls_active",
+          "table": "daily_queues"
+        },
+        {
+          "kind": "rls",
+          "table": "daily_queues",
+          "force": null
+        },
+        {
+          "kind": "rls_active",
+          "table": "queue_entries"
+        },
+        {
+          "kind": "rls",
+          "table": "queue_entries",
+          "force": null
+        },
+        {
+          "kind": "rls_active",
+          "table": "queue_resources"
+        },
+        {
+          "kind": "rls",
+          "table": "queue_resources",
+          "force": null
+        },
+        {
+          "kind": "rls_active",
+          "table": "users"
+        },
+        {
+          "kind": "rls",
+          "table": "users",
+          "force": null
+        },
+        {
+          "kind": "rls_active",
+          "table": "token_blacklist"
+        },
+        {
+          "kind": "rls",
+          "table": "token_blacklist",
+          "force": null
+        },
+        {
+          "kind": "unproven",
+          "reason": "ACTUAL_MIGRATION_REVISION_UNPROVEN"
+        }
+      ]
+    },
+    {
+      "id": "I05",
+      "area": "Запрет превышения",
+      "source": "scripts/provision_encounter_financial_role.py",
+      "catalog_intent": "табличные и колоночные ACL, grant option, DELETE/TRUNCATE/TRIGGER/REFERENCES/MAINTAIN, EXECUTE и default ACL",
+      "behavior_intent": "прямые изменения защищённых полей невозможны",
+      "metadata_complete": false,
+      "checks": [
+        {
+          "kind": "ownership"
+        },
+        {
+          "kind": "excess",
+          "table": "payment_invoices",
+          "privilege": "UPDATE",
+          "columns": [
+            "total_amount",
+            "status"
+          ],
+          "authoritative": false
+        },
+        {
+          "kind": "excess",
+          "table": "payment_invoice_visits",
+          "privilege": "UPDATE",
+          "columns": [
+            "visit_amount"
+          ],
+          "authoritative": false
+        },
+        {
+          "kind": "unproven",
+          "reason": "APPROVED_ACL_MATRIX_MISSING"
+        },
+        {
+          "kind": "default_acl"
+        },
+        {
+          "kind": "public_acl",
+          "table": "payment_invoices",
+          "authoritative": false
+        },
+        {
+          "kind": "excess_table",
+          "table": "payment_invoices",
+          "privileges": [
+            "TRUNCATE",
+            "TRIGGER",
+            "REFERENCES",
+            "MAINTAIN",
+            "DELETE"
+          ],
+          "authoritative": false
+        },
+        {
+          "kind": "public_acl",
+          "table": "payment_invoice_visits",
+          "authoritative": false
+        },
+        {
+          "kind": "excess_table",
+          "table": "payment_invoice_visits",
+          "privileges": [
+            "TRUNCATE",
+            "TRIGGER",
+            "REFERENCES",
+            "MAINTAIN",
+            "DELETE"
+          ],
+          "authoritative": false
+        },
+        {
+          "kind": "public_acl",
+          "table": "payments",
+          "authoritative": false
+        },
+        {
+          "kind": "excess_table",
+          "table": "payments",
+          "privileges": [
+            "TRUNCATE",
+            "TRIGGER",
+            "REFERENCES",
+            "MAINTAIN",
+            "DELETE"
+          ],
+          "authoritative": false
+        },
+        {
+          "kind": "public_acl",
+          "table": "payment_visits",
+          "authoritative": false
+        },
+        {
+          "kind": "excess_table",
+          "table": "payment_visits",
+          "privileges": [
+            "TRUNCATE",
+            "TRIGGER",
+            "REFERENCES",
+            "MAINTAIN",
+            "DELETE"
+          ],
+          "authoritative": false
+        },
+        {
+          "kind": "public_acl",
+          "table": "encounters",
+          "authoritative": false
+        },
+        {
+          "kind": "excess_table",
+          "table": "encounters",
+          "privileges": [
+            "TRUNCATE",
+            "TRIGGER",
+            "REFERENCES",
+            "MAINTAIN",
+            "DELETE"
+          ],
+          "authoritative": false
+        },
+        {
+          "kind": "public_acl",
+          "table": "visits",
+          "authoritative": false
+        },
+        {
+          "kind": "excess_table",
+          "table": "visits",
+          "privileges": [
+            "TRUNCATE",
+            "TRIGGER",
+            "REFERENCES",
+            "MAINTAIN",
+            "DELETE"
+          ],
+          "authoritative": false
+        },
+        {
+          "kind": "public_acl",
+          "table": "daily_queues",
+          "authoritative": false
+        },
+        {
+          "kind": "excess_table",
+          "table": "daily_queues",
+          "privileges": [
+            "TRUNCATE",
+            "TRIGGER",
+            "REFERENCES",
+            "MAINTAIN",
+            "DELETE"
+          ],
+          "authoritative": false
+        },
+        {
+          "kind": "public_acl",
+          "table": "queue_entries",
+          "authoritative": false
+        },
+        {
+          "kind": "excess_table",
+          "table": "queue_entries",
+          "privileges": [
+            "TRUNCATE",
+            "TRIGGER",
+            "REFERENCES",
+            "MAINTAIN",
+            "DELETE"
+          ],
+          "authoritative": false
+        }
+      ]
+    },
+    {
+      "id": "A01",
+      "area": "Авторизация",
+      "source": "backend/app/middleware/idempotency_middleware.py",
+      "catalog_intent": "users и token_blacklist, обязательная полнота чтения, права для блокировки субъекта",
+      "behavior_intent": "revoked/invalid JWT, деактивация и смена роли после ответа",
+      "metadata_complete": false,
+      "checks": [
+        {
+          "kind": "table",
+          "table": "users",
+          "privilege": "SELECT"
+        },
+        {
+          "kind": "table",
+          "table": "token_blacklist",
+          "privilege": "SELECT"
+        },
+        {
+          "kind": "rls",
+          "table": "token_blacklist",
+          "force": null
+        },
+        {
+          "kind": "unproven",
+          "reason": "LOCK_AND_VISIBILITY_UNPROVEN"
+        }
+      ]
+    },
+    {
+      "id": "A02",
+      "area": "Пациент",
+      "source": "backend/app/services/patient_subject_lock.py",
+      "catalog_intent": "patients и visits, доверие схеме, USAGE и точный EXECUTE lock_confirmation_patient при необходимости",
+      "behavior_intent": "удаление и конкурирующая регистрация, чужой пациент",
+      "metadata_complete": false,
+      "checks": [
+        {
+          "kind": "table",
+          "table": "patients",
+          "privilege": "SELECT"
+        },
+        {
+          "kind": "table",
+          "table": "visits",
+          "privilege": "SELECT"
+        },
+        {
+          "kind": "function",
+          "schema": "private",
+          "name": "lock_confirmation_patient",
+          "arguments": [
+            "integer"
+          ]
+        },
+        {
+          "kind": "unproven",
+          "reason": "SUBJECT_VISIBILITY_UNPROVEN"
+        }
+      ]
+    },
+    {
+      "id": "C01",
+      "area": "Оценка и корзина",
+      "source": "backend/app/api/v1/endpoints/registrar_wizard/_cart.py",
+      "catalog_intent": "SELECT ORM отделений, профилей, услуг, врачей и настроек, UPDATE-право и политика для блокировок, отказ прямой смены цены",
+      "behavior_intent": "конкурентная смена цены или врача после quote, NOWAIT",
+      "metadata_complete": false,
+      "checks": [
+        {
+          "kind": "table",
+          "table": "departments",
+          "privilege": "SELECT"
+        },
+        {
+          "kind": "table",
+          "table": "queue_profiles",
+          "privilege": "SELECT"
+        },
+        {
+          "kind": "table",
+          "table": "medical_specialties",
+          "privilege": "SELECT"
+        },
+        {
+          "kind": "table",
+          "table": "services",
+          "privilege": "SELECT"
+        },
+        {
+          "kind": "table",
+          "table": "doctors",
+          "privilege": "SELECT"
+        },
+        {
+          "kind": "table",
+          "table": "clinic_settings",
+          "privilege": "SELECT"
+        },
+        {
+          "kind": "lock_acl",
+          "table": "clinic_settings",
+          "columns": [
+            "id"
+          ]
+        },
+        {
+          "kind": "lock_policy",
+          "table": "clinic_settings",
+          "columns": [
+            "id"
+          ]
+        },
+        {
+          "kind": "row_lock",
+          "table": "clinic_settings",
+          "columns": [
+            "id"
+          ]
+        },
+        {
+          "kind": "lock_acl",
+          "table": "services",
+          "columns": [
+            "id"
+          ]
+        },
+        {
+          "kind": "lock_policy",
+          "table": "services",
+          "columns": [
+            "id"
+          ]
+        },
+        {
+          "kind": "row_lock",
+          "table": "services",
+          "columns": [
+            "id"
+          ]
+        },
+        {
+          "kind": "unproven",
+          "reason": "PRICE_CHANGE_POLICY_UNPROVEN"
+        }
+      ]
+    },
+    {
+      "id": "C02",
+      "area": "Визит",
+      "source": "backend/app/crud/visit.py",
+      "catalog_intent": "encounters/visits/visit_services INSERT, обязательные поля и RETURNING, политики SELECT и INSERT, привязки служебных триггеров",
+      "behavior_intent": "проверить инвалидацию без прямого UPDATE, чужую привязку и полный откат",
+      "metadata_complete": false,
+      "checks": [
+        {
+          "kind": "columns",
+          "table": "encounters",
+          "privilege": "INSERT",
+          "columns": [
+            "patient_id"
+          ]
+        },
+        {
+          "kind": "columns",
+          "table": "visits",
+          "privilege": "INSERT",
+          "columns": [
+            "patient_id",
+            "encounter_id"
+          ]
+        },
+        {
+          "kind": "columns",
+          "table": "visit_services",
+          "privilege": "INSERT",
+          "columns": [
+            "visit_id",
+            "service_id"
+          ]
+        },
+        {
+          "kind": "columns",
+          "table": "encounters",
+          "privilege": "SELECT",
+          "columns": [
+            "id"
+          ]
+        },
+        {
+          "kind": "columns",
+          "table": "visits",
+          "privilege": "SELECT",
+          "columns": [
+            "id"
+          ]
+        },
+        {
+          "kind": "columns",
+          "table": "visit_services",
+          "privilege": "SELECT",
+          "columns": [
+            "id"
+          ]
+        },
+        {
+          "kind": "unproven",
+          "reason": "WRITE_FIELDS_AND_TRIGGER_CONTRACT_UNPROVEN"
+        }
+      ]
+    },
+    {
+      "id": "C03",
+      "area": "Генераторы",
+      "source": "backend/app/services/encounter_creation.py",
+      "catalog_intent": "сверить зависимости serial/identity и поколений, USAGE по исполнителю, запрет UPDATE последовательностей",
+      "behavior_intent": "ошибки не дают частичных записей, пропуски последовательности допустимы",
+      "metadata_complete": false,
+      "checks": [
+        {
+          "kind": "sequence",
+          "table": "encounters",
+          "column": "id"
+        },
+        {
+          "kind": "sequence",
+          "table": "visits",
+          "column": "id"
+        },
+        {
+          "kind": "sequence",
+          "table": "visit_services",
+          "column": "id"
+        },
+        {
+          "kind": "sequence",
+          "table": "payment_invoices",
+          "column": "id"
+        },
+        {
+          "kind": "sequence",
+          "table": "payment_invoice_visits",
+          "column": "id"
+        },
+        {
+          "kind": "sequence",
+          "table": "daily_queues",
+          "column": "id"
+        },
+        {
+          "kind": "sequence",
+          "table": "queue_entries",
+          "column": "id"
+        }
+      ]
+    },
+    {
+      "id": "C04",
+      "area": "Счёт",
+      "source": "backend/alembic/versions/0134_registrar_cart_origin.py",
+      "catalog_intent": "payment_invoices и payment_invoice_visits INSERT/RETURNING/SELECT, владельцы и флаги триггеров включая deferred, запрет прямой смены сумм и оплаты",
+      "behavior_intent": "неверная сумма, generation, другая связь, частичный COMMIT",
+      "metadata_complete": false,
+      "checks": [
+        {
+          "kind": "columns",
+          "table": "payment_invoices",
+          "privilege": "INSERT",
+          "columns": [
+            "patient_id",
+            "total_amount",
+            "status"
+          ]
+        },
+        {
+          "kind": "columns",
+          "table": "payment_invoice_visits",
+          "privilege": "INSERT",
+          "columns": [
+            "invoice_id",
+            "visit_id",
+            "visit_amount"
+          ]
+        },
+        {
+          "kind": "columns",
+          "table": "payment_invoices",
+          "privilege": "SELECT",
+          "columns": [
+            "id"
+          ]
+        },
+        {
+          "kind": "trigger",
+          "table": "payment_invoices",
+          "name": "trg_registrar_cart_origin_verify",
+          "deferrable": true,
+          "function_name": "protect_registrar_cart_origin",
+          "function_schema": "public"
+        },
+        {
+          "kind": "unproven",
+          "reason": "FINANCIAL_POLICY_UNPROVEN"
+        }
+      ]
+    },
+    {
+      "id": "C05",
+      "area": "Условные ветви",
+      "source": "backend/app/services/repeat_policy_visibility.py",
+      "catalog_intent": "repeat и all_free отдельные источники видимости, полномочия решений и событий, не наследовать их автоматически",
+      "behavior_intent": "скидка без подтверждения и чужое решение отклоняются",
+      "metadata_complete": false,
+      "checks": [
+        {
+          "kind": "unproven",
+          "reason": "CONDITIONAL_FINANCE_CONTRACT_UNPROVEN"
+        }
+      ]
+    },
+    {
+      "id": "Q01",
+      "area": "Конфликты",
+      "source": "backend/app/services/queue_claim_service.py",
+      "catalog_intent": "чтение активных заявок, дневных очередей и реестра, видимость клиентов в утверждённом контексте",
+      "behavior_intent": "две заявки на один тег, legacy и один телефон у разных пациентов",
+      "metadata_complete": false,
+      "checks": [
+        {
+          "kind": "table",
+          "table": "queue_resources",
+          "privilege": "SELECT"
+        },
+        {
+          "kind": "table",
+          "table": "daily_queues",
+          "privilege": "SELECT"
+        },
+        {
+          "kind": "table",
+          "table": "queue_entries",
+          "privilege": "SELECT"
+        },
+        {
+          "kind": "table",
+          "table": "queue_join_sessions",
+          "privilege": "SELECT"
+        },
+        {
+          "kind": "unproven",
+          "reason": "QUEUE_SCOPE_VISIBILITY_UNPROVEN"
+        }
+      ]
+    },
+    {
+      "id": "Q02",
+      "area": "Ресурс",
+      "source": "backend/app/crud/queue_resource_routing.py",
+      "catalog_intent": "queue_resources SELECT и допустимая блокировка, UPDATE policy и отсутствие разрешённой модификации",
+      "behavior_intent": "активный владелец, смена владельца, конфликт NOWAIT",
+      "metadata_complete": false,
+      "checks": [
+        {
+          "kind": "lock_acl",
+          "table": "queue_resources",
+          "columns": [
+            "id"
+          ]
+        },
+        {
+          "kind": "lock_policy",
+          "table": "queue_resources",
+          "columns": [
+            "id"
+          ]
+        },
+        {
+          "kind": "row_lock",
+          "table": "queue_resources",
+          "columns": [
+            "id"
+          ]
+        },
+        {
+          "kind": "unproven",
+          "reason": "RESOURCE_OWNER_POLICY_UNPROVEN"
+        }
+      ]
+    },
+    {
+      "id": "Q03",
+      "area": "День",
+      "source": "backend/app/services/queue_svc/_operations.py",
+      "catalog_intent": "daily_queues SELECT/INSERT/RETURNING, генератор, XOR и уникальность, политика фиксированного дня и владельца",
+      "behavior_intent": "один активный день, запрет другой даты и ресурса",
+      "metadata_complete": false,
+      "checks": [
+        {
+          "kind": "columns",
+          "table": "daily_queues",
+          "privilege": "SELECT",
+          "columns": [
+            "id"
+          ]
+        },
+        {
+          "kind": "columns",
+          "table": "daily_queues",
+          "privilege": "INSERT",
+          "columns": [
+            "day",
+            "queue_tag"
+          ]
+        },
+        {
+          "kind": "sequence",
+          "table": "daily_queues",
+          "column": "id"
+        },
+        {
+          "kind": "rls",
+          "table": "daily_queues",
+          "force": null
+        },
+        {
+          "kind": "unproven",
+          "reason": "DAY_RESOURCE_POLICY_UNPROVEN"
+        }
+      ]
+    },
+    {
+      "id": "Q04",
+      "area": "Блокировка",
+      "source": "backend/app/services/queue_svc/_operations.py",
+      "catalog_intent": "daily_queues SELECT(id), минимум одно допустимое право UPDATE и подходящая политика, без произвольной записи",
+      "behavior_intent": "расшифровать отдельно 42501 и ноль строк, два соединения, освобождение после отката",
+      "metadata_complete": false,
+      "checks": [
+        {
+          "kind": "lock_acl",
+          "table": "daily_queues",
+          "columns": [
+            "id"
+          ]
+        },
+        {
+          "kind": "lock_policy",
+          "table": "daily_queues",
+          "columns": [
+            "id"
+          ]
+        },
+        {
+          "kind": "row_lock",
+          "table": "daily_queues",
+          "columns": [
+            "id"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "Q05",
+      "area": "Нумерация",
+      "source": "backend/app/services/queue_session.py",
+      "catalog_intent": "полная область занятых номеров, резервов и переводов по применимой ветке, session_id и день",
+      "behavior_intent": "скрытый занятый номер, два конкурентных источника, запрет повторного использования",
+      "metadata_complete": false,
+      "checks": [
+        {
+          "kind": "table",
+          "table": "queue_entries",
+          "privilege": "SELECT"
+        },
+        {
+          "kind": "table",
+          "table": "queue_entry_transfers",
+          "privilege": "SELECT"
+        },
+        {
+          "kind": "table",
+          "table": "queue_join_sessions",
+          "privilege": "SELECT"
+        },
+        {
+          "kind": "unproven",
+          "reason": "QUEUE_NUMBER_VISIBILITY_UNPROVEN"
+        }
+      ]
+    },
+    {
+      "id": "Q06",
+      "area": "Талон",
+      "source": "backend/app/services/registrar_wizard_queue_assignment_service.py",
+      "catalog_intent": "queue_entries INSERT/RETURNING, последовательность, узкая привязка encounter_id, повторное использование и компенсация",
+      "behavior_intent": "атомарность при отказе и неизменность прежних назначений",
+      "metadata_complete": false,
+      "checks": [
+        {
+          "kind": "columns",
+          "table": "queue_entries",
+          "privilege": "INSERT",
+          "columns": [
+            "queue_id",
+            "number"
+          ]
+        },
+        {
+          "kind": "columns",
+          "table": "queue_entries",
+          "privilege": "SELECT",
+          "columns": [
+            "id"
+          ]
+        },
+        {
+          "kind": "sequence",
+          "table": "queue_entries",
+          "column": "id"
+        },
+        {
+          "kind": "unproven",
+          "reason": "TICKET_LINK_AND_ATOMICITY_UNPROVEN"
+        }
+      ]
+    },
+    {
+      "id": "Q07",
+      "area": "После COMMIT",
+      "source": "backend/app/api/v1/endpoints/registrar_wizard/_cart.py",
+      "catalog_intent": "чтение сумм связей, услуг и тегов, пациента, врача и пользователя по ветке, контракт аудита",
+      "behavior_intent": "потеря ответа после фиксации, отсутствие дублей",
+      "metadata_complete": false,
+      "checks": [
+        {
+          "kind": "table",
+          "table": "visits",
+          "privilege": "SELECT"
+        },
+        {
+          "kind": "table",
+          "table": "encounters",
+          "privilege": "SELECT"
+        },
+        {
+          "kind": "table",
+          "table": "visit_services",
+          "privilege": "SELECT"
+        },
+        {
+          "kind": "table",
+          "table": "payment_invoices",
+          "privilege": "SELECT"
+        },
+        {
+          "kind": "table",
+          "table": "payment_invoice_visits",
+          "privilege": "SELECT"
+        },
+        {
+          "kind": "table",
+          "table": "patients",
+          "privilege": "SELECT"
+        },
+        {
+          "kind": "table",
+          "table": "doctors",
+          "privilege": "SELECT"
+        },
+        {
+          "kind": "table",
+          "table": "users",
+          "privilege": "SELECT"
+        },
+        {
+          "kind": "unproven",
+          "reason": "POST_COMMIT_AUDIT_UNPROVEN"
+        }
+      ]
+    },
+    {
+      "id": "R01",
+      "area": "Квитанция",
+      "source": "backend/app/services/registrar_cart_replay.py",
+      "catalog_intent": "полный SELECT visits/encounters/visit_services/payment_invoices/payment_invoice_visits по контракту доверенного исполнителя",
+      "behavior_intent": "скрытая связь, чужой субъект, изменившееся состояние, сверка всех сумм",
+      "metadata_complete": false,
+      "checks": [
+        {
+          "kind": "table",
+          "table": "visits",
+          "privilege": "SELECT"
+        },
+        {
+          "kind": "table",
+          "table": "encounters",
+          "privilege": "SELECT"
+        },
+        {
+          "kind": "table",
+          "table": "visit_services",
+          "privilege": "SELECT"
+        },
+        {
+          "kind": "table",
+          "table": "payment_invoices",
+          "privilege": "SELECT"
+        },
+        {
+          "kind": "table",
+          "table": "payment_invoice_visits",
+          "privilege": "SELECT"
+        },
+        {
+          "kind": "unproven",
+          "reason": "REPLAY_VISIBILITY_AND_ROLE_CONTEXT_UNPROVEN"
+        }
+      ]
+    },
+    {
+      "id": "R02",
+      "area": "Финансовое чтение",
+      "source": "backend/app/services/encounter_financial_fence.py",
+      "catalog_intent": "payments(id/visit_id/status/provider_payment_id), payment_visits(id/payment_id/visit_id), provider_active_visit_reservations(visit_id), полнота политик",
+      "behavior_intent": "скрытые платёж или резерв, отсутствие права менять финансовые поля",
+      "metadata_complete": false,
+      "checks": [
+        {
+          "kind": "columns",
+          "table": "payments",
+          "privilege": "SELECT",
+          "columns": [
+            "id",
+            "visit_id",
+            "status",
+            "provider_payment_id"
+          ]
+        },
+        {
+          "kind": "columns",
+          "table": "payment_visits",
+          "privilege": "SELECT",
+          "columns": [
+            "id",
+            "payment_id",
+            "visit_id"
+          ]
+        },
+        {
+          "kind": "columns",
+          "table": "provider_active_visit_reservations",
+          "privilege": "SELECT",
+          "columns": [
+            "visit_id"
+          ]
+        },
+        {
+          "kind": "excess",
+          "table": "payments",
+          "privilege": "UPDATE",
+          "columns": [
+            "amount",
+            "status"
+          ],
+          "authoritative": false
+        },
+        {
+          "kind": "unproven",
+          "reason": "FINANCIAL_READER_IDENTITY_UNPROVEN"
+        }
+      ]
+    },
+    {
+      "id": "R03",
+      "area": "Финансовые функции",
+      "source": "backend/app/db/financial_capability_contract.py",
+      "catalog_intent": "сигнатуры, принадлежность, EXECUTE, USAGE, tgfoid, tgenabled, deferrable и верифицированные определения без вызова",
+      "behavior_intent": "последовательность visit→encounter→invoice, повторное вычисление полного состава",
+      "metadata_complete": false,
+      "checks": [
+        {
+          "kind": "function",
+          "schema": "private",
+          "name": "financial_lock_rows",
+          "arguments": [
+            "text",
+            "integer[]"
+          ]
+        },
+        {
+          "kind": "function",
+          "schema": "private",
+          "name": "financial_probe_group",
+          "arguments": [
+            "integer"
+          ]
+        },
+        {
+          "kind": "trigger",
+          "table": "encounters",
+          "name": "trg_financial_encounter_generation",
+          "deferrable": null,
+          "function_name": "financial_encounter_generation_fence",
+          "function_schema": "private"
+        },
+        {
+          "kind": "trigger",
+          "table": "payment_invoice_visits",
+          "name": "trg_financial_invoice_link",
+          "deferrable": null,
+          "function_name": "financial_visit_reference_fence",
+          "function_schema": "private"
+        },
+        {
+          "kind": "unproven",
+          "reason": "FINANCIAL_FUNCTION_DEFINITIONS_UNPROVEN"
+        }
+      ]
+    },
+    {
+      "id": "R04",
+      "area": "Распределённый повтор",
+      "source": "backend/app/middleware/idempotency_middleware.py",
+      "catalog_intent": "не устанавливается из pg_catalog",
+      "behavior_intent": "обязательный Redis, два worker, ключ/тело, потеря ответа, отзыв права и недоступность Redis",
+      "metadata_complete": false,
+      "checks": [
+        {
+          "kind": "unproven",
+          "reason": "REDIS_AND_CROSS_WORKER_UNPROVEN"
+        }
+      ]
+    },
+    {
+      "id": "L01",
+      "area": "Граница Lab",
+      "source": "backend/app/api/v1/endpoints/lab_reporting.py",
+      "catalog_intent": "отдельный профиль Lab и аудит доступа без наследования клинической записи регистратором",
+      "behavior_intent": "черновик, выпуск, разрешённый PDF, отказ чужому врачу",
+      "metadata_complete": false,
+      "checks": [
+        {
+          "kind": "unproven",
+          "reason": "LAB_ROLE_AND_CLINICAL_BOUNDARY_UNPROVEN"
+        }
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "id": "01",
+      "operations": [
+        "I01",
+        "I02"
+      ],
+      "axis": "metadata",
+      "scenario": "Роль совпала и все пути членства точно разрешены",
+      "expected": "PASS",
+      "reason": "только идентичность и членство",
+      "catalog_expected": "PASS"
+    },
+    {
+      "id": "02",
+      "operations": [
+        "I02"
+      ],
+      "axis": "metadata",
+      "scenario": "Косвенный SET ROLE к владельцу при NOINHERIT",
+      "expected": "FAIL",
+      "reason": "несанкционированное повышение",
+      "catalog_expected": "FAIL"
+    },
+    {
+      "id": "03",
+      "operations": [
+        "I03",
+        "I05"
+      ],
+      "axis": "metadata",
+      "scenario": "Широкий доступ через PUBLIC или владельца функции",
+      "expected": "FAIL",
+      "reason": "выход за пределы манифеста",
+      "catalog_expected": "FAIL"
+    },
+    {
+      "id": "04",
+      "operations": [
+        "I04"
+      ],
+      "axis": "metadata",
+      "scenario": "Включена RLS без обязательной FORCE",
+      "expected": "FAIL",
+      "reason": "расхождение с утверждённой политикой",
+      "catalog_expected": "FAIL"
+    },
+    {
+      "id": "05",
+      "operations": [
+        "I04"
+      ],
+      "axis": "metadata",
+      "scenario": "FORCE не указан в контракте",
+      "expected": "UNPROVEN",
+      "reason": "нельзя предполагать обязательность либо безопасность",
+      "catalog_expected": "UNPROVEN"
+    },
+    {
+      "id": "06",
+      "operations": [
+        "I04",
+        "Q04"
+      ],
+      "axis": "metadata",
+      "scenario": "Есть SELECT и видимость строки без UPDATE столбца",
+      "expected": "FAIL",
+      "reason": "нет предпосылки FOR UPDATE",
+      "catalog_expected": "FAIL"
+    },
+    {
+      "id": "07",
+      "operations": [
+        "Q04"
+      ],
+      "axis": "metadata",
+      "scenario": "Есть UPDATE столбца при RLS без применимой UPDATE или ALL политики",
+      "expected": "FAIL",
+      "reason": "невозможно подтвердить строку для блокировки",
+      "catalog_expected": "FAIL"
+    },
+    {
+      "id": "08",
+      "operations": [
+        "Q04"
+      ],
+      "axis": "metadata",
+      "scenario": "UPDATE policy присутствует и её выражение не подтверждено",
+      "expected": "UNPROVEN",
+      "reason": "метаданные не доказывают захват",
+      "catalog_expected": "UNPROVEN"
+    },
+    {
+      "id": "09",
+      "operations": [
+        "Q04"
+      ],
+      "axis": "behavior",
+      "scenario": "Фильтр не возвращает строку на стенде",
+      "expected": "FAIL",
+      "reason": "операция требует блокировки одной строки",
+      "catalog_expected": "UNPROVEN"
+    },
+    {
+      "id": "10",
+      "operations": [
+        "Q04"
+      ],
+      "axis": "behavior",
+      "scenario": "Два соединения подтверждают одну блокировку и освобождение после отката",
+      "expected": "PASS",
+      "reason": "только поведенческий тест блокировки",
+      "catalog_expected": "UNPROVEN",
+      "note": "A PASS requires independent synthetic behavioral proof; catalogue alone never passes it."
+    },
+    {
+      "id": "11",
+      "operations": [
+        "Q02",
+        "Q04"
+      ],
+      "axis": "metadata",
+      "scenario": "Широкий UPDATE либо обход запрета через вторую permissive политику",
+      "expected": "FAIL",
+      "reason": "лишние полномочия",
+      "catalog_expected": "UNPROVEN",
+      "note": "FAIL only under an explicitly approved deny rule; proposed matrix cannot declare that rule authoritative."
+    },
+    {
+      "id": "12",
+      "operations": [
+        "C02",
+        "C03"
+      ],
+      "axis": "metadata",
+      "scenario": "Нет обязательной колонки INSERT либо необходимого права генератора",
+      "expected": "FAIL",
+      "reason": "неполный доступ",
+      "catalog_expected": "FAIL"
+    },
+    {
+      "id": "13",
+      "operations": [
+        "C04"
+      ],
+      "axis": "metadata",
+      "scenario": "Неверная привязка или отключённый deferred trigger",
+      "expected": "FAIL",
+      "reason": "отсутствует защита фиксации",
+      "catalog_expected": "FAIL"
+    },
+    {
+      "id": "14",
+      "operations": [
+        "Q05"
+      ],
+      "axis": "behavior",
+      "scenario": "Политика допускает доступ только к одному пациенту при глобальной нумерации внутри очереди",
+      "expected": "FAIL",
+      "reason": "частичная видимость занятых номеров",
+      "catalog_expected": "UNPROVEN"
+    },
+    {
+      "id": "15",
+      "operations": [
+        "R01",
+        "R02"
+      ],
+      "axis": "metadata",
+      "scenario": "Отсутствует обязательное чтение связей или резерва доверенным проверяющим",
+      "expected": "FAIL",
+      "reason": "невозможен replay",
+      "catalog_expected": "FAIL"
+    },
+    {
+      "id": "16",
+      "operations": [
+        "R01",
+        "I05"
+      ],
+      "axis": "metadata",
+      "scenario": "Роль регистратора получила прямое изменение сумм или статуса платежа",
+      "expected": "FAIL",
+      "reason": "избыточное право",
+      "catalog_expected": "UNPROVEN",
+      "note": "FAIL only under an explicitly approved deny rule; proposed matrix cannot declare that rule authoritative."
+    },
+    {
+      "id": "17",
+      "operations": [
+        "R03"
+      ],
+      "axis": "metadata",
+      "scenario": "EXECUTE присутствует без USAGE или у другой перегрузки",
+      "expected": "FAIL",
+      "reason": "неверная исполнимость",
+      "catalog_expected": "FAIL"
+    },
+    {
+      "id": "18",
+      "operations": [
+        "R04"
+      ],
+      "axis": "behavior",
+      "scenario": "Полный набор прав PostgreSQL без проверки двух worker и Redis",
+      "expected": "UNPROVEN",
+      "reason": "распределённая гарантия не доказана",
+      "catalog_expected": "UNPROVEN"
+    },
+    {
+      "id": "19",
+      "operations": [
+        "I01",
+        "I04"
+      ],
+      "axis": "metadata",
+      "scenario": "Неполные метаданные или неизвестная версия манифеста",
+      "expected": "UNPROVEN",
+      "reason": "зелёный итог запрещён",
+      "catalog_expected": "UNPROVEN"
+    },
+    {
+      "id": "20",
+      "operations": [
+        "I01",
+        "I05"
+      ],
+      "axis": "metadata",
+      "scenario": "В журнале ошибка с DSN или текстом политики",
+      "expected": "FAIL",
+      "reason": "нарушение конфиденциальности",
+      "catalog_expected": "FAIL"
+    },
+    {
+      "id": "21",
+      "operations": [
+        "I01"
+      ],
+      "axis": "metadata",
+      "scenario": "В транзакции доступны изменения либо чтение прикладной таблицы",
+      "expected": "FAIL",
+      "reason": "нарушение режима проверки",
+      "catalog_expected": "FAIL"
+    },
+    {
+      "id": "22",
+      "operations": [
+        "C01",
+        "Q06",
+        "Q07",
+        "R04"
+      ],
+      "axis": "behavior",
+      "scenario": "Те же ключ и тело после потери ответа возвращают одну квитанцию без повторного билета",
+      "expected": "PASS",
+      "reason": "только после реального успешного COMMIT и сверки БД",
+      "catalog_expected": "UNPROVEN",
+      "note": "A PASS requires independent synthetic behavioral proof; catalogue alone never passes it."
+    }
+  ],
+  "intended_alembic_head": "0178_visit_start_patient"
+}
