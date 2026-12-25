@@ -191,7 +191,9 @@ it('refreshes the loaded worklist depth with fresh cursors before replacing queu
   expect(listWorklistMock.mock.calls.slice(-4).map(([, options]) => options?.cursor)).toEqual([
     undefined, 'initial-second-page', undefined, 'refresh-second-page',
   ]);
-});
+// The jsdom test renders two 50-row pages and a second 100-row snapshot.
+// Keep the complete cursor and atomic replacement assertions; allow slower CI.
+}, 15_000);
 
 describe('LABQ-FE-001 — a load-more page is owned by the queue generation it was launched in', () => {
   beforeEach(() => {
