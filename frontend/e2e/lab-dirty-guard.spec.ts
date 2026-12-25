@@ -1,6 +1,6 @@
 // @ts-check
 import { test, expect } from '@playwright/test';
-import type { Page, Response, Route } from '@playwright/test';
+import type { Page, Request, Response, Route } from '@playwright/test';
 
 /**
  * PR5 (lab workflow hardening plan): mocked workflow spec.
@@ -2728,10 +2728,18 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
       service_details: [],
     }));
     let secondPageRequests = 0;
-    await page.route(WORKLIST_ROUTE, (route) => {
+    const heldRefreshes = new Set<Request>();
+    let holdRefresh = false;
+    let releaseRefresh = () => {};
+    const refreshGate = new Promise<void>((resolve) => { releaseRefresh = resolve; });
+    await page.route(WORKLIST_ROUTE, async (route) => {
       const { limit = 50, cursor } = route.request().postDataJSON();
       const offset = cursor === NEXT_WORKLIST_CURSOR ? 50 : 0;
       if (offset > 0) secondPageRequests += 1;
+      if (cursor == null && holdRefresh) {
+        heldRefreshes.add(route.request());
+        await refreshGate;
+      }
       return apiJson(route, worklistPage(PAGINATED_QUEUE.slice(offset, offset + limit), PAGINATED_QUEUE.length,
         offset + limit < PAGINATED_QUEUE.length ? NEXT_WORKLIST_CURSOR : null));
     });
@@ -2752,15 +2760,32 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
 
     // Вкладка очереди: дождаться refresh повторного входа (замещает список)
     // — только затем load-more, без гонки двух ответов.
-    const queueRefreshed = page.waitForResponse((response) => (
-      response.url().endsWith(WORKLIST_PATH) && response.request().postDataJSON().cursor == null
+    holdRefresh = true;
+    const queueRefreshRequested = page.waitForRequest((request) => (
+      request.url().endsWith(WORKLIST_PATH) && request.postDataJSON().cursor == null
     ));
-    await page.getByRole('tab', { name: /^Рабочий список/ }).click();
-    await queueRefreshed;
+    // A newer refresh can abort the first response after its headers arrive.
+    // Wait for a held request that actually finished, then check the UI.
+    const queueRefreshed = page.waitForEvent('requestfinished', (request) => heldRefreshes.has(request));
     const queuePanel = page.locator('#lab-panel-tabpanel-queue');
-    await expect(queuePanel.getByRole('button', { name: 'Обновить' })).toBeEnabled();
+    const refreshButton = queuePanel.getByRole('button', { name: 'Обновить' });
     const loadMoreButton = queuePanel.getByRole('button', { name: /Загрузить ещё записи/ });
-    await expect(loadMoreButton).toBeVisible();
+    try {
+      await page.getByRole('tab', { name: /^Рабочий список/ }).click();
+      await queueRefreshRequested;
+      await expect(refreshButton).toBeDisabled();
+      await expect(loadMoreButton).toBeVisible();
+      // The old page remains visible while a new generation is outstanding.
+      // Pagination must not advertise an action its handler will refuse.
+      await expect(loadMoreButton).toBeDisabled();
+      expect(secondPageRequests).toBe(0);
+    } finally {
+      releaseRefresh();
+    }
+    await queueRefreshed;
+    await expect(refreshButton).toBeEnabled();
+    await expect(loadMoreButton).toBeEnabled();
+    expect(secondPageRequests).toBe(0);
 
     // Gate: запрос второй страницы; программный клик без scroll-событий —
     // infinite-scroll-обработчик не срабатывает, запрос ровно один.
@@ -2784,6 +2809,7 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     const targetCard = page.locator('#lab-panel-tabpanel-queue .lqw-queue-card', { hasText: 'Пациент Два' }).first();
     await expect(targetCard).toBeVisible();
     await expect(targetCard).toHaveClass(/lqw-queue-card-selected/);
+    expect(secondPageRequests).toBe(1);
   });
 
   test('a deferred stale recent-reports response cannot overwrite the fresh list (request epoch latest-wins)', async ({ page }) => {

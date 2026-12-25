@@ -54,16 +54,19 @@ def test_health_omits_unverified_revision(monkeypatch, revision):
     assert response.json() == {"ok": True, "db": "ok"}
 
 
-def test_health_preserves_liveness_when_database_fails(monkeypatch):
+def test_database_failure_changes_readiness_only(monkeypatch):
     engine = MagicMock()
     engine.connect.side_effect = RuntimeError("synthetic connection details")
     with _health_client(monkeypatch, REVISION, engine) as client:
         response = client.get(HEALTH_PATH)
+        live = client.get("/api/v1/status")
 
-    assert response.status_code == 200
+    assert live.status_code == 200
+    assert live.json() == {"status": "ok"}
+    assert response.status_code == 503
     assert response.headers["Cache-Control"] == "no-store"
     assert response.json() == {
-        "ok": True,
-        "db": "error: RuntimeError",
+        "ok": False,
+        "db": "unavailable",
         "revision": REVISION,
     }
