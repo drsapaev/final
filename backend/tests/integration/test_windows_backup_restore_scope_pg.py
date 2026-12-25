@@ -1167,3 +1167,75 @@ def test_pg1712_guarded_sessions_and_logical_backup(scratch_pg, monkeypatch, tmp
         assert not list(tmp_path.glob("local_prod*.dump.enc"))
         sql(target, "GRANT INSERT ON public.synthetic_probe TO km17_reader")
         assert main(explicit) == 1
+
+
+def test_recovery_migration_requires_visible_existing_revision(scratch_pg):
+    """RLS-hidden or missing version rows must not authorize baseline DDL."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.engine import URL
+    from sqlalchemy.pool import NullPool
+
+    # Load the role contract without importing application DB settings: this
+    # regression also runs in the standalone recovery CI image.
+    roles = runpy.run_path(
+        str(Path(__file__).resolve().parents[2] / "app/db/windows_roles.py")
+    )
+
+    sql, invoke, _ = scratch_pg
+    target = "synthetic_source"
+    password = secrets.token_hex(24)
+    invoke(
+        "psql",
+        target,
+        "-X",
+        "-v",
+        "ON_ERROR_STOP=1",
+        "-f",
+        "-",
+        archive=(
+            "CREATE ROLE km17_migrator LOGIN NOINHERIT " f"PASSWORD '{password}';"
+        ).encode(),
+    )
+    engine = create_engine(
+        URL.create(
+            "postgresql+psycopg",
+            "km17_migrator",
+            password,
+            "127.0.0.1",
+            invoke.port,
+            target,
+        ),
+        poolclass=NullPool,
+        hide_parameters=True,
+    )
+
+    def require_revision():
+        with engine.connect() as connection:
+            roles["verify_recovery_migration_revision"](connection)
+
+    def expect_rejected():
+        with pytest.raises(roles["RoleBoundaryError"], match="migration revision"):
+            require_revision()
+
+    try:
+        expect_rejected()  # Missing version table.
+        sql(
+            target,
+            "CREATE TABLE public.alembic_version(version_num text PRIMARY KEY); "
+            "INSERT INTO public.alembic_version VALUES ('0176_synthetic'); "
+            "ALTER TABLE public.alembic_version ENABLE ROW LEVEL SECURITY; "
+            "GRANT SELECT ON public.alembic_version TO km17_migrator",
+        )
+        expect_rejected()  # SQL SELECT permitted, but RLS hides the version.
+        sql(
+            target,
+            "CREATE POLICY revision_read ON public.alembic_version FOR SELECT "
+            "TO km17_migrator USING (true)",
+        )
+        require_revision()
+        sql(target, "INSERT INTO public.alembic_version VALUES ('0177_synthetic')")
+        expect_rejected()  # Recovery profile expects exactly one head.
+        sql(target, "DELETE FROM public.alembic_version")
+        expect_rejected()  # Empty visible table must not authorize bootstrap.
+    finally:
+        engine.dispose()
