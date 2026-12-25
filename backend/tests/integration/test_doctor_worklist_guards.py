@@ -89,7 +89,8 @@ class TestDoctorWorklistGuards:
         the host clock: a UTC backend behind the clinic read the wrong day
         and answered queue_exists=false while patients were waiting."""
         doctor = _make_general_doctor(db_session, test_doctor_user)
-        clinic_day = clinic_today(db_session)
+        # Seed and read the same synthetic day even if login crosses midnight.
+        clinic_day = date(2026, 12, 25)
         _queue, entry = _make_queue_with_entry(
             db_session, doctor, test_patient, clinic_day, active=True
         )
@@ -100,8 +101,11 @@ class TestDoctorWorklistGuards:
         )
 
         headers = _login(client, test_doctor_user)
+        clinic_day_source = Mock(return_value=clinic_day)
+        monkeypatch.setattr("app.crud.clinic.clinic_today", clinic_day_source)
         response = client.get(TODAY_URL, headers=headers)
 
+        clinic_day_source.assert_called_once()
         assert response.status_code == 200, response.text
         payload = response.json()
         assert payload["queue_exists"] is True, payload
