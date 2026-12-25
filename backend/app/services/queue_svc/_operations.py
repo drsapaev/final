@@ -1545,11 +1545,14 @@ class OperationsMixin(QueueBusinessServiceMixinBase):
             # the next writer re-reads a fresh snapshot (READ COMMITTED)
             # after the previous number landed. Per-queue scope only —
             # numbers may still repeat ACROSS queues.
-            db.execute(
+            locked_id = db.execute(
                 select(DailyQueue.id)
                 .where(DailyQueue.id == daily_queue.id)
                 .with_for_update()
-            )
+            ).scalar_one_or_none()
+            # A stale or RLS-filtered queue can yield no row and take no lock.
+            if locked_id is None:
+                raise QueueNotFoundError(f"DailyQueue {daily_queue.id} not found")
 
         if live_numbering:
             # Bare historical "online" rows can be morning QR entries.
