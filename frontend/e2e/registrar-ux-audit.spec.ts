@@ -72,7 +72,7 @@ const sampleQueueEntry = {
     queue_position: 1,
     queue_tag: 'cardiology',
     visit_id: 501,
-    appointment_date: new Date().toISOString().split('T')[0],
+    appointment_date: new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tashkent' }).format(new Date()),
     appointment_time: '10:00',
     created_at: new Date().toISOString(),
     doctor_id: 1,
@@ -83,7 +83,10 @@ const sampleQueueEntry = {
 };
 
 // Helper: build a queues/today response with given entries (or default sample).
-function queuesTodayResponse(entries = [sampleQueueEntry]) {
+type QueueSample = typeof sampleQueueEntry & {
+  data: { currency?: string; balance_visit_id?: number; paid_amount?: number; remaining_amount?: number };
+};
+function queuesTodayResponse(entries: QueueSample[] = [sampleQueueEntry], day = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tashkent' }).format(new Date())) {
   return jsonResponse({
     queues: entries.length > 0 ? [{
       queue_tag: 'cardiology',
@@ -92,7 +95,7 @@ function queuesTodayResponse(entries = [sampleQueueEntry]) {
       entries,
     }] : [],
     total_queues: entries.length > 0 ? 1 : 0,
-    date: new Date().toISOString().split('T')[0],
+    date: day,
     timezone: 'Asia/Tashkent',
   });
 }
@@ -199,7 +202,7 @@ test.describe('UX Audit Registrar — new interactions', () => {
       const entries = [sampleQueueEntry, other].map(entry => ({
         ...entry, data: { ...entry.data, appointment_date: archiveDate },
       }));
-      return route.fulfill(queuesTodayResponse(requested === archiveDate ? entries : []));
+      return route.fulfill(queuesTodayResponse(requested === archiveDate ? entries : [], requested ?? archiveDate));
     });
     await page.goto(`/registrar/welcome?date=${archiveDate}`);
     await expect(page.locator(`time[datetime="${archiveDate}"]`)).toBeVisible();
@@ -237,11 +240,11 @@ test.describe('UX Audit Registrar — new interactions', () => {
   // ========================================================================
   test('gender field uses ARIA radiogroup', async ({ page }) => {
     await page.goto('/registrar');
-    await page.waitForTimeout(2000);
+    await expect(page.locator('.registrar-workflow-header')).toBeVisible();
 
     // Open wizard via "Новая запись" button
     await page.locator('text=Новая запись').first().click();
-    await page.waitForTimeout(1500);
+    await expect(page.locator('.patient-step-v2').first()).toBeVisible();
 
     // Radiogroup should be present
     const radiogroup = page.locator('[role="radiogroup"][aria-label="Пол пациента"]').first();
@@ -258,10 +261,10 @@ test.describe('UX Audit Registrar — new interactions', () => {
 
   test('gender radiogroup supports keyboard navigation', async ({ page }) => {
     await page.goto('/registrar');
-    await page.waitForTimeout(2000);
+    await expect(page.locator('.registrar-workflow-header')).toBeVisible();
 
     await page.locator('text=Новая запись').first().click();
-    await page.waitForTimeout(1500);
+    await expect(page.locator('.patient-step-v2').first()).toBeVisible();
 
     const radiogroup = page.locator('[role="radiogroup"][aria-label="Пол пациента"]').first();
     await expect(radiogroup).toBeVisible({ timeout: 10000 });
@@ -287,55 +290,38 @@ test.describe('UX Audit Registrar — new interactions', () => {
   // ========================================================================
   // Test 3: Payment badge in status column (R-4.4)
   // ========================================================================
-  test('payment badge renders for paid_pending status', async ({ page }) => {
+  test('verified balance survives payment filtering and mobile cards fit each viewport', async ({ page }) => {
+    await page.route('**/api/v1/registrar/queues/today*', route => route.fulfill(queuesTodayResponse([{
+      ...sampleQueueEntry, data: {
+        ...sampleQueueEntry.data, payment_status: 'partial', currency: 'UZS', balance_visit_id: 501,
+        total_amount: 150000, paid_amount: 100000, remaining_amount: 50000,
+      },
+    }])));
     await page.goto('/registrar');
-    await page.waitForTimeout(3000);
-
-    // Wait for table to render with sample appointment
-    const table = page.locator('table').first();
-    await expect(table).toBeVisible({ timeout: 10000 });
-
-    // Payment badge (💰) should be visible when payment_status is not 'paid'.
-    // The badge renders for any payment_status !== 'paid' (including 'paid_pending',
-    // 'pending', etc.). The exact text depends on status normalization, so we
-    // verify the badge IS rendered (functional check) rather than exact text.
-    const paymentBadge = page.locator('text=/💰/').first();
-    await expect(paymentBadge).toBeVisible({ timeout: 5000 });
+    await page.getByRole('button', { name: 'К оплате', exact: true }).click();
+    const row = page.locator('.enhanced-table--registrar-worklist tbody tr').first();
+    await expect(row.locator('.eat-worklist-payment-balance')).toHaveText(/50[\s,]?000/);
+    for (const width of [1280, 768, 375, 1920]) {
+      await page.setViewportSize({ width, height: 850 });
+      await expect(row.getByRole('button').first()).toBeVisible();
+      await expect.poll(() => row.evaluate(el => {
+        const scroll = el.closest('.mac-table-scroll-wrapper')!;
+        return scroll.scrollWidth <= scroll.clientWidth + 1 && el.getBoundingClientRect().right <= innerWidth + 1;
+      })).toBe(true);
+    }
   });
 
-  test('payment badge does not render for paid status', async ({ page }) => {
-    // Override queues/today to return 'paid' status (no payment badge).
-    // Use page.unroute + re-register pattern (Playwright 1.62 is
-    // first-registered-wins — see cashier-ux-audit empty-state test).
-    await page.unroute('**/api/v1/**');
-    await page.route('**/api/v1/registrar/queues/today', async (route) => {
-      await route.fulfill(queuesTodayResponse([{
-        ...sampleQueueEntry,
-        data: { ...sampleQueueEntry.data, payment_status: 'paid' },
-      }]));
-    });
-    // Re-register catch-all for other API paths.
-    await page.route('**/api/v1/**', async (route) => {
-      const url = new URL(route.request().url());
-      const { pathname } = url;
-      if (pathname === '/api/v1/setup/status') { await route.fulfill(jsonResponse({ initialized: true })); return; }
-      if (pathname === '/api/v1/auth/me') { await route.fulfill(jsonResponse(registrarProfile)); return; }
-      if (pathname === '/api/v1/queues/profiles') { await route.fulfill(jsonResponse({ success: true, profiles: [{ key: 'cardiology', title: 'Cardiology', title_ru: 'Кардиология', queue_tags: ['cardiology'], icon: 'Heart', color: '#ef4444', order: 1 }], source: 'database' })); return; }
-      if (pathname === '/api/v1/registrar/doctors') { await route.fulfill(jsonResponse({ doctors: [{ id: 1, full_name: 'Dr Test', specialty: 'cardiology', cabinet: '12' }] })); return; }
-      if (pathname === '/api/v1/registrar/services') { await route.fulfill(jsonResponse({ services_by_group: { cardio: [{ id: 101, code: 'C001', name: 'Консультация кардиолога', price: 150000, requires_doctor: true }] } })); return; }
-      await route.fulfill(jsonResponse({ success: true }));
-    });
-
+  test('payment badge renders for paid_pending status', async ({ page }) => {
     await page.goto('/registrar');
-    await page.waitForTimeout(3000);
+    await expect(page.locator('.eat-worklist-payment-status')).toHaveText('Ожидает оплаты');
+  });
 
-    // Payment badge (💰) should NOT be visible for 'paid' status.
-    // The badge only renders when row.payment_status !== 'paid'.
-    // We don't assert table visibility here — the 'paid' status may cause
-    // the row to render differently. The key assertion is that NO 💰 badge
-    // appears (which is the payment-status-specific behavior under test).
-    const paymentBadge = page.locator('text=/💰/');
-    await expect(paymentBadge).toHaveCount(0);
+  test('paid records show a settled payment without a pending badge', async ({ page }) => {
+    await page.route('**/api/v1/registrar/queues/today*', route => route.fulfill(queuesTodayResponse([{
+      ...sampleQueueEntry, data: { ...sampleQueueEntry.data, payment_status: 'paid' },
+    }])));
+    await page.goto('/registrar');
+    await expect(page.locator('.eat-worklist-payment-status')).toHaveText('Оплачен');
   });
 
   // ========================================================================
@@ -343,7 +329,7 @@ test.describe('UX Audit Registrar — new interactions', () => {
   // ========================================================================
   test('breadcrumb uses chevron icon separator', async ({ page }) => {
     await page.goto('/registrar');
-    await page.waitForTimeout(2000);
+    await expect(page.locator('.registrar-workflow-header')).toBeVisible();
 
     // Breadcrumb root link should be visible
     const breadcrumb = page.locator('.registrar-breadcrumb-link').first();
@@ -352,7 +338,7 @@ test.describe('UX Audit Registrar — new interactions', () => {
     // Open wizard — breadcrumb separator (chevron icon) appears when
     // activeTab, searchQuery, or showWizard is set.
     await page.locator('text=Новая запись').first().click();
-    await page.waitForTimeout(1500);
+    await expect(page.locator('.patient-step-v2').first()).toBeVisible();
 
     // Chevron icon (svg) should be present as separator (not unicode ›).
     // Note: .count() returns a Promise — must await it before assertion.
@@ -365,10 +351,10 @@ test.describe('UX Audit Registrar — new interactions', () => {
   // ========================================================================
   test('wizard shows step labels and preserves focus while typing', async ({ page }) => {
     await page.goto('/registrar');
-    await page.waitForTimeout(2000);
+    await expect(page.locator('.registrar-workflow-header')).toBeVisible();
 
     await page.locator('text=Новая запись').first().click();
-    await page.waitForTimeout(1500);
+    await expect(page.locator('.patient-step-v2').first()).toBeVisible();
 
     // Step progress indicator should be visible
     const progress = page.locator('.wizard-progress').first();
@@ -411,10 +397,10 @@ test.describe('UX Audit Registrar — new interactions', () => {
 
   test('wizard step progress has aria-label', async ({ page }) => {
     await page.goto('/registrar');
-    await page.waitForTimeout(2000);
+    await expect(page.locator('.registrar-workflow-header')).toBeVisible();
 
     await page.locator('text=Новая запись').first().click();
-    await page.waitForTimeout(1500);
+    await expect(page.locator('.patient-step-v2').first()).toBeVisible();
 
     const progress = page.locator('.wizard-progress[aria-label="Шаги мастера записи"]').first();
     await expect(progress).toBeVisible({ timeout: 10000 });

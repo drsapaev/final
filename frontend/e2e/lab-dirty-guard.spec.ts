@@ -1,6 +1,6 @@
 // @ts-check
 import { test, expect } from '@playwright/test';
-import type { Page, Response, Route } from '@playwright/test';
+import type { Page, Request, Response, Route } from '@playwright/test';
 
 /**
  * PR5 (lab workflow hardening plan): mocked workflow spec.
@@ -23,13 +23,15 @@ const LAB_PROFILE = {
   roles: ['Lab'],
 };
 
-// Minimal unsigned token shape: the UI only decodes claims client-side and
-// every API call is mocked, so the signature is irrelevant here.
-const FAKE_TOKEN = [
-  'eyJhbGciOiJIUzI1NiJ9',
-  'eyJzdWIiOiI3Iiwicm9sZSI6IkxhYiIsImV4cCI6OTk5OTk5OTk5OX0',
-  'sig',
-].join('.');
+// Browser-only test session. Every API request in this spec is mocked.
+function mockSessionToken(expiresAtSeconds: number): string {
+  const encode = (claims: object) => Buffer.from(JSON.stringify(claims)).toString('base64url');
+  const header = encode({ alg: 'none', typ: 'JWT' });
+  const claims = encode({ sub: String(LAB_PROFILE.id), role: LAB_PROFILE.role, exp: expiresAtSeconds });
+  return [header, claims, 'qa'].join('.');
+}
+
+const FAKE_TOKEN = mockSessionToken(9_999_999_999);
 
 const TEMPLATES_SUMMARY = [
   { id: 5, code: 'rule_demo', name: 'Rule Demo', family: 'chemistry', is_active: true, published_version_id: 51, draft_version_id: null, latest_version_id: 51 },
@@ -89,6 +91,7 @@ const INSTANCE_B = {
   ...INSTANCE_A,
   id: 89,
   patient_id: 102,
+  visit_id: 702,
   patient_snapshot: { patient_id: 102, full_name: 'Пациент Два' },
 };
 
@@ -109,11 +112,26 @@ const INSTANCE_CREATED = {
 };
 
 const QUEUE_ENTRIES = [
-  { id: 1, appointment_id: 'a-1', patient_id: 101, patient_fio: 'Пациент Один', patient_phone: '', status: 'waiting', report_instance_id: 88, services: [], service_codes: [], service_details: [] },
-  { id: 2, appointment_id: 'a-2', patient_id: 102, patient_fio: 'Пациент Два', patient_phone: '', status: 'waiting', report_instance_id: 89, services: [], service_codes: [], service_details: [] },
-  { id: 3, appointment_id: 'a-3', patient_id: 103, patient_fio: 'Пациент Без Бланка', patient_phone: '', status: 'waiting', report_instance_id: null, services: [], service_codes: [], service_details: [] },
-  { id: 4, appointment_id: 'a-4', patient_id: 103, patient_fio: 'Пациент Без Бланка Повтор', patient_phone: '', status: 'waiting', report_instance_id: null, services: [], service_codes: [], service_details: [] },
+  { id: 'visit:701', appointment_id: 'a-1', visit_id: 701, patient_id: 101, patient_fio: 'Пациент Один', work_date: '2026-09-12', status: 'in_progress', report_instance_id: 88, services: [], service_codes: [], service_details: [] },
+  { id: 'visit:702', appointment_id: 'a-2', visit_id: 702, patient_id: 102, patient_fio: 'Пациент Два', work_date: '2026-09-12', status: 'in_progress', report_instance_id: 89, services: [], service_codes: [], service_details: [] },
+  { id: 'visit:703', appointment_id: 'a-3', visit_id: 703, patient_id: 103, patient_fio: 'Пациент Без Бланка', work_date: '2026-09-13', status: 'pending', report_instance_id: null, services: [], service_codes: [], service_details: [] },
+  { id: 'visit:704', appointment_id: 'a-4', visit_id: 704, patient_id: 103, patient_fio: 'Пациент Без Бланка Повтор', work_date: '2026-09-13', status: 'pending', report_instance_id: null, services: [], service_codes: [], service_details: [] },
 ];
+
+const WORKLIST_ROUTE = '**/api/v1/lab/worklist/search';
+const WORKLIST_PATH = '/api/v1/lab/worklist/search';
+const NEXT_WORKLIST_CURSOR = 'next-worklist-page';
+
+function worklistPage(entries: typeof QUEUE_ENTRIES, total = entries.length, nextCursor: string | null = null) {
+  return {
+    entries,
+    total,
+    counts: { actionable: total, today: 2, overdue: 0, awaiting_specimen: 0, in_review: 0, ready: 0 },
+    next_cursor: nextCursor,
+    date: '2026-09-13',
+    timezone: 'Asia/Tashkent',
+  };
+}
 
 let templateCreatePostCount = 0;
 let reportInstanceCreatePostCount = 0;
@@ -172,14 +190,19 @@ let heldRecentReportsRequests = 0;
 let recentReportsHoldGate: Promise<void> | null = null;
 let releaseRecentReportsHold: (() => void) | null = null;
 
-// Скрытый locator карточки пациента очереди: tabpanel очереди смонтирован
-// всегда (hidden-секции), а getByRole исключает скрытые элементы из a11y
-// дерева — как только отчёт открывается и вкладка очереди скрывается,
-// getByRole(...).dispatchEvent перестаёт находить кнопку и тест флапает
-// (PR #3351: «использовать стабильный скрытый locator»). dispatchEvent
-// не требует видимости. Карточка пациента — div[role="button"], не <button>.
+// Очередь остаётся рядом с отчётом в split workspace: её стабильный id не
+// меняется, хотя доступная роль переключается между tabpanel и region.
+// Действия заказа — нативные кнопки, поэтому выбираем их по accessible name.
+function queuePanel(page: Page) {
+  return page.locator('#lab-panel-tabpanel-queue');
+}
+
+function reportInstanceLabel(page: Page, instanceId: number) {
+  return page.getByText(`Отчёт #${instanceId}`).filter({ visible: true }).first();
+}
+
 function queuePatientButton(page: Page, name: string) {
-  return page.locator('#lab-panel-tabpanel-queue [role="button"]', { hasText: name }).first();
+  return queuePanel(page).getByRole('button', { name: new RegExp(name) }).first();
 }
 
 // Follow-up PR: общий JSON-ответчик для тестовых route-оверрайдов — они
@@ -304,12 +327,7 @@ async function installApiMocks(page: Page) {
     body: JSON.stringify(payload),
   });
 
-  await page.route('**/api/v1/lab/queue/today**', (route) => json(route, {
-    entries: QUEUE_ENTRIES,
-    total: QUEUE_ENTRIES.length,
-    date: '2026-09-13',
-    timezone: 'Asia/Tashkent',
-  }));
+  await page.route(WORKLIST_ROUTE, (route) => json(route, worklistPage(QUEUE_ENTRIES)));
   await page.route('**/api/v1/lab/templates/5', async (route) => {
     template5GetCount += 1;
     if (template5GetCount === 1 && template5FirstResponseGate) {
@@ -551,11 +569,9 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     // Ждём подтверждения dirty-state (isDirtyRef обновляется в effect).
     await expect(page.getByText(/несохранённые изменения/).first()).toBeVisible();
 
-    // Возвращаемся в очередь (вкладка скрылась при открытии отчёта).
-    await page.getByRole('tab').first().click();
-
-    // Клик по другому пациенту очереди -> guard-диалог.
-    await page.getByRole('button', { name: /Пациент Два/ }).first().dispatchEvent('click');
+    // На широком экране кликаем по соседнему пациенту, не уходя из редактора.
+    await expect(page.locator('#lab-panel-tabpanel-queue')).toBeVisible();
+    await queuePatientButton(page, 'Пациент Два').click();
     const dialog = page.getByRole('dialog');
     await expect(dialog).toBeVisible();
 
@@ -576,8 +592,8 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     await fieldInput.fill('6.5');
     await expect(page.getByText(/несохранённые изменения/).first()).toBeVisible();
 
-    await page.getByRole('tab').first().click();
-    await page.getByRole('button', { name: /Пациент Два/ }).first().dispatchEvent('click');
+    await expect(page.locator('#lab-panel-tabpanel-queue')).toBeVisible();
+    await queuePatientButton(page, 'Пациент Два').click();
     // Вложенного guard быть не должно: РОВНО один диалог на переход.
     const dialog = page.getByRole('dialog');
     await expect(dialog).toBeVisible();
@@ -587,8 +603,8 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     // Согласованный контекст: пациент Два И его отчёт #89 (не отчёт A).
     await expect.poll(() => instance89GetCount).toBeGreaterThan(0);
     expect(instance88GetCount).toBe(1);
-    await expect(page.getByText('Пациент Два').first()).toBeVisible();
-    await expect(page.getByText('Отчёт #89').first()).toBeVisible();
+    await expect(page.locator('#lab-panel-tabpanel-reports').getByRole('heading', { name: 'Пациент Два' })).toBeVisible();
+    await expect(reportInstanceLabel(page, 89)).toBeVisible();
     // Диалог закрыт, повторного подтверждения нет.
     await expect(dialog).toHaveCount(0);
   });
@@ -601,12 +617,12 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     });
     await page.goto('/lab');
 
-    const queue = page.getByRole('tabpanel', { name: /^Очередь/ });
+    const queue = queuePanel(page);
     await queue.getByRole('button', { name: /Пациент Один/ }).click();
     await expect.poll(() => instance88GetCount).toBe(1);
     await queue.getByRole('button', { name: /Пациент Два/ }).click();
 
-    await expect(page.getByText('Отчёт #89').first()).toBeVisible();
+    await expect(reportInstanceLabel(page, 89)).toBeVisible();
     const staleResponse = page.waitForResponse((response) => response.url().includes('/report-instances/88'));
     releaseInstance88Response?.();
     await staleResponse;
@@ -626,17 +642,17 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     });
     await page.goto('/lab');
 
-    const queue = page.getByRole('tabpanel', { name: /^Очередь/ });
+    const queue = queuePanel(page);
     await queue.getByRole('button', { name: /Пациент Один/ }).click();
     // Let the appointment start history loading before the report can try to load it.
     await expect.poll(() => instance88GetCount).toBe(1);
     await expect.poll(() => reportHistoryPatientRequests.includes('101')).toBe(true);
     releaseInstance88Response?.();
-    await expect(page.getByText('Отчёт #88').first()).toBeVisible();
-    await page.getByRole('tab', { name: /^Очередь/ }).click();
+    await expect(reportInstanceLabel(page, 88)).toBeVisible();
+    await page.getByRole('tab', { name: /^Рабочий список/ }).click();
     await queue.getByRole('button', { name: /Пациент Два/ }).click();
 
-    await expect(page.getByText('Отчёт #89').first()).toBeVisible();
+    await expect(reportInstanceLabel(page, 89)).toBeVisible();
     const reportsPanel = page.locator('#lab-panel-tabpanel-reports');
     await expect(reportsPanel.getByText('Отчёт #history-102').first()).toBeVisible();
     const staleHistoryResponse = page.waitForResponse((response) => (
@@ -654,13 +670,13 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
   test('finishing target history cannot restore the previous report URL', async ({ page }) => {
     await page.goto('/lab');
     await page.getByRole('button', { name: /Пациент Один/ }).first().click();
-    await expect(page.getByText('Отчёт #88').first()).toBeVisible();
+    await expect(reportInstanceLabel(page, 88)).toBeVisible();
     const initialInstance88Requests = instance88GetCount;
 
     history102ResponseGate = new Promise<void>((resolve) => {
       releaseHistory102Response = resolve;
     });
-    await page.getByRole('tab').first().click();
+    await page.getByRole('tab', { name: /^Рабочий список/ }).click();
     await page.getByRole('button', { name: /Пациент Два/ }).first().click();
     await expect.poll(() => instance89GetCount).toBe(1);
     await expect.poll(() => new URL(page.url()).searchParams.get('instance')).toBe('89');
@@ -674,7 +690,7 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     await targetHistoryResponse;
     await waitForReactToSettle(page);
 
-    await expect(page.getByText('Отчёт #89').first()).toBeVisible();
+    await expect(reportInstanceLabel(page, 89)).toBeVisible();
     await expect.poll(() => new URL(page.url()).searchParams.get('instance')).toBe('89');
     expect(instance88GetCount).toBe(initialInstance88Requests);
   });
@@ -685,7 +701,7 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     });
     await page.goto('/lab');
     await page.getByRole('button', { name: /Пациент Один/ }).first().click();
-    await expect(page.getByText('Отчёт #88').first()).toBeVisible();
+    await expect(reportInstanceLabel(page, 88)).toBeVisible();
     const fieldInput = page.getByLabel('Результат: Лейкоциты');
 
     await page.evaluate(() => {
@@ -699,7 +715,7 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
       window.dispatchEvent(new PopStateEvent('popstate'));
     });
 
-    await expect(page.getByText('Отчёт #90').first()).toBeVisible();
+    await expect(reportInstanceLabel(page, 90)).toBeVisible();
     const staleResponse = page.waitForResponse((response) => response.url().includes('/report-instances/89'));
     releaseInstance89Response?.();
     await staleResponse;
@@ -743,7 +759,7 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
 
     await expect(page.getByRole('dialog').filter({ hasText: 'Несохранённые изменения' })).toHaveCount(0);
     await expect(page.getByText(/несохранённые изменения/).first()).toHaveCount(0);
-    await expect(page.getByText('Отчёт #90').first()).toBeVisible();
+    await expect(reportInstanceLabel(page, 90)).toBeVisible();
     await expect.poll(() => new URL(page.url()).searchParams.get('instance')).toBe('90');
   });
 
@@ -751,7 +767,7 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     instance89ShouldFail = true;
     await page.goto('/lab');
     await page.getByRole('button', { name: /Пациент Один/ }).first().click();
-    await expect(page.getByText('Отчёт #88').first()).toBeVisible();
+    await expect(reportInstanceLabel(page, 88)).toBeVisible();
     const reportsPanel = page.locator('#lab-panel-tabpanel-reports');
     await expect(reportsPanel.getByText('Отчёт #history-101').first()).toBeVisible();
     const historyRequestsBeforeFailure = reportHistoryPatientRequests.filter((id) => id === '101').length;
@@ -763,7 +779,7 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
 
     await expect.poll(() => instance89GetCount).toBe(1);
     await expect.poll(() => new URL(page.url()).searchParams.get('instance')).toBe('88');
-    await expect(page.getByText('Отчёт #88').first()).toBeVisible();
+    await expect(reportInstanceLabel(page, 88)).toBeVisible();
     await expect.poll(
       () => reportHistoryPatientRequests.filter((id) => id === '101').length,
     ).toBeGreaterThan(historyRequestsBeforeFailure);
@@ -777,10 +793,10 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
   test('a failed queue report load keeps the selected patient and clears the stale report URL', async ({ page }) => {
     await page.goto('/lab');
     await page.getByRole('button', { name: /Пациент Один/ }).first().click();
-    await expect(page.getByText('Отчёт #88').first()).toBeVisible();
+    await expect(reportInstanceLabel(page, 88)).toBeVisible();
     instance89ShouldFail = true;
 
-    await page.getByRole('tab').first().click();
+    await page.getByRole('tab', { name: /^Рабочий список/ }).click();
     const failedResponse = page.waitForResponse((response) => (
       response.url().includes('/report-instances/89') && response.status() === 500
     ));
@@ -810,10 +826,8 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     await expect(dialog).toBeVisible();
     await dialog.getByRole('button', { name: 'Выйти без сохранения' }).click();
 
-    await expect(page.getByText('Отчёт #89').first()).toBeVisible();
-    const breadcrumb = page.getByRole('navigation', { name: 'Навигация' });
-    await expect(breadcrumb).toContainText('Пациент Два');
-    await expect(breadcrumb).not.toContainText('Пациент Один');
+    await expect(reportInstanceLabel(page, 89)).toBeVisible();
+    await expect(page.locator('#lab-order-title')).toHaveText('Пациент Два');
     await page.waitForTimeout(300);
     await expect(page.getByText('Отчёт #88')).toHaveCount(0);
     expect(instance88GetCount).toBe(1);
@@ -836,7 +850,7 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     await dialog.getByRole('button', { name: 'Отмена' }).click();
 
     await expect(fieldInput).toHaveValue('6.8');
-    await expect(page.getByText('Отчёт #88').first()).toBeVisible();
+    await expect(reportInstanceLabel(page, 88)).toBeVisible();
     await expect.poll(() => new URL(page.url()).searchParams.get('instance')).toBe('88');
     await expect.poll(() => new URL(page.url()).searchParams.get('patient')).toBe('101');
     expect(instance89GetCount).toBe(0);
@@ -852,11 +866,11 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     await page.keyboard.press('Escape');
     const dialog = page.getByRole('dialog').filter({ hasText: 'Несохранённые изменения' });
     await expect(dialog).toBeVisible();
-    await expect(page.getByRole('tablist', { name: 'Панель лаборатории' }).getByRole('tab').nth(2)).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByRole('tablist', { name: 'Панель лаборатории' }).getByRole('tab', { name: /^Результаты/ })).toHaveAttribute('aria-selected', 'true');
     await dialog.getByRole('button', { name: 'Отмена' }).click();
 
     await expect(fieldInput).toHaveValue('6.9');
-    await expect(page.getByText('Отчёт #88').first()).toBeVisible();
+    await expect(reportInstanceLabel(page, 88)).toBeVisible();
     await expect.poll(() => new URL(page.url()).searchParams.get('instance')).toBe('88');
   });
 
@@ -908,7 +922,7 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     await expect(fieldInput).toHaveCount(0);
     // Canonical home: Queue, адрес строго /lab.
     const panelTabs = page.getByRole('tablist', { name: 'Панель лаборатории' });
-    await expect(panelTabs.getByRole('tab').nth(0)).toHaveAttribute('aria-selected', 'true');
+    await expect(panelTabs.getByRole('tab', { name: /^Рабочий список/ })).toHaveAttribute('aria-selected', 'true');
     await expect.poll(() => new URL(page.url()).pathname + new URL(page.url()).search).toBe('/lab');
     // Пациент не выбран — история не перезагружается (канонический home =
     // то, что открылось бы после reload).
@@ -939,16 +953,16 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
 
     await expect(dialog).toHaveCount(0);
     await expect(fieldInput).toHaveValue('7.0');
-    await expect(page.getByText('Отчёт #88').first()).toBeVisible();
+    await expect(reportInstanceLabel(page, 88)).toBeVisible();
     expect(instance89GetCount).toBe(0);
   });
 
   test('selecting a patient without a report clears the old instance without restoring it', async ({ page }) => {
     await page.goto('/lab');
     await page.getByRole('button', { name: /Пациент Один/ }).first().click();
-    await expect(page.getByText('Отчёт #88').first()).toBeVisible();
+    await expect(reportInstanceLabel(page, 88)).toBeVisible();
 
-    await page.getByRole('tab').first().click();
+    await page.getByRole('tab', { name: /^Рабочий список/ }).click();
     await page.getByRole('button', { name: /Пациент Без Бланка/ }).first().click();
 
     await expect(page.getByText('Пациент Без Бланка').first()).toBeVisible();
@@ -962,12 +976,12 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
   test('creating another blank keeps the new instance instead of restoring the old URL id', async ({ page }) => {
     await page.goto('/lab');
     await page.getByRole('button', { name: /Пациент Один/ }).first().click();
-    await expect(page.getByText('Отчёт #88').first()).toBeVisible();
+    await expect(reportInstanceLabel(page, 88)).toBeVisible();
     await expect.poll(() => new URL(page.url()).searchParams.get('instance')).toBe('88');
 
     await page.getByRole('button', { name: 'Добавить бланк' }).click();
 
-    await expect(page.getByText('Отчёт #90').first()).toBeVisible();
+    await expect(reportInstanceLabel(page, 90)).toBeVisible();
     await page.waitForTimeout(300);
     await expect(page.getByText('Отчёт #88')).toHaveCount(0);
     expect(reportInstanceCreatePostCount).toBe(1);
@@ -987,7 +1001,7 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     });
     await page.goto('/lab');
     await page.getByRole('button', { name: /Пациент Один/ }).first().click();
-    await expect(page.getByText('Отчёт #88').first()).toBeVisible();
+    await expect(reportInstanceLabel(page, 88)).toBeVisible();
 
     const addButton = page.getByRole('button', { name: 'Добавить бланк' });
     await addButton.click();
@@ -996,7 +1010,7 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
 
     // Смена пациента в полёте неидемпотентного POST: pending-блок без
     // destructive-диалога — контекст пациента A жив, отчёт #88 открыт.
-    await page.getByRole('tab').first().click();
+    await page.getByRole('tab', { name: /^Рабочий список/ }).click();
     await page.getByRole('button', { name: /Пациент Два/ }).first().click();
     await expect(page.getByText('сохраняется…').first()).toBeVisible();
     await expect(page.getByText('Отчёт #89').first()).toHaveCount(0);
@@ -1011,16 +1025,16 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     // URL, POST выполнен ровно один раз (дублей нет).
     releaseReportInstanceCreateResponse?.();
     await waitForReactToSettle(page);
-    await expect(page.getByText('Отчёт #90').first()).toBeVisible();
+    await expect(reportInstanceLabel(page, 90)).toBeVisible();
     await expect.poll(() => new URL(page.url()).searchParams.get('instance')).toBe('90');
     await expect.poll(() => reportHistoryPatientRequests.at(-1)).toBe('101');
     expect(reportInstanceCreatePostCount).toBe(1);
 
     // Canonical read-model целостен: переход к пациенту B теперь разрешён
     // (pending снят, черновики чисты) и открывает его отчёт #89.
-    await page.getByRole('tab').first().click();
+    await page.getByRole('tab', { name: /^Рабочий список/ }).click();
     await page.getByRole('button', { name: /Пациент Два/ }).first().click();
-    await expect(page.getByText('Отчёт #89').first()).toBeVisible();
+    await expect(reportInstanceLabel(page, 89)).toBeVisible();
     await expect.poll(() => new URL(page.url()).searchParams.get('instance')).toBe('89');
     expect(reportInstanceCreatePostCount).toBe(1);
   });
@@ -1037,7 +1051,7 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     });
     await page.goto('/lab');
     await page.getByRole('button', { name: /Пациент Один/ }).first().click();
-    await expect(page.getByText('Отчёт #88').first()).toBeVisible();
+    await expect(reportInstanceLabel(page, 88)).toBeVisible();
 
     await page.getByRole('button', { name: 'Добавить бланк' }).click();
     await expect.poll(() => reportInstanceCreatePostCount).toBe(1);
@@ -1060,7 +1074,7 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     releaseReportInstanceCreateResponse?.();
     await waitForReactToSettle(page);
     await expect(page.getByRole('dialog')).toHaveCount(0);
-    await expect(page.getByText('Отчёт #89').first()).toBeVisible();
+    await expect(reportInstanceLabel(page, 89)).toBeVisible();
     await expect.poll(() => new URL(page.url()).searchParams.get('instance')).toBe('89');
     // Read-model пациента A (создателя бланка) обновлён до открытия #89
     // (последним запросом будет история пациента B — сам #89).
@@ -1072,10 +1086,10 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     await page.goto('/lab');
     await page.waitForTimeout(700);
     await page.getByRole('button', { name: /Пациент Один/ }).first().click();
-    await expect(page.getByText('Отчёт #88').first()).toBeVisible();
+    await expect(reportInstanceLabel(page, 88)).toBeVisible();
 
     const panelTabs = page.getByRole('tablist', { name: 'Панель лаборатории' });
-    await panelTabs.getByRole('tab').nth(1).click();
+    await panelTabs.getByRole('tab', { name: /^Шаблоны/ }).click();
     await page.getByRole('tab', { name: 'Оформление' }).click();
     const footerInput = page.getByLabel('Подвал шаблона');
     await footerInput.fill('Несохранённый подвал');
@@ -1089,10 +1103,10 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     // PR 3351 (review round 2, P1, сценарий B): смена report instance
     // (browser Back/Forward между ?instance=) не сбрасывает template-draft.
     await expect(page.getByRole('dialog')).toHaveCount(0);
-    await expect(page.getByText('Отчёт #89').first()).toBeVisible();
+    await expect(reportInstanceLabel(page, 89)).toBeVisible();
     await expect.poll(() => new URL(page.url()).searchParams.get('instance')).toBe('89');
 
-    await panelTabs.getByRole('tab').nth(1).click();
+    await panelTabs.getByRole('tab', { name: /^Шаблоны/ }).click();
     await expect(footerInput).toHaveValue('Несохранённый подвал');
   });
 
@@ -1112,7 +1126,7 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     await expect(page.getByText(/несохранённые изменения/).first()).toBeVisible();
 
     const panelTabs = page.getByRole('tablist', { name: 'Панель лаборатории' });
-    await panelTabs.getByRole('tab').nth(1).click();
+    await panelTabs.getByRole('tab', { name: /^Шаблоны/ }).click();
 
     // PR 3351 (review round 2, P1, сценарий A): clone меняет только шаблон
     // (template-скоуп) — dirty report-draft не спрашивается и не сбрасывается.
@@ -1125,7 +1139,7 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     await waitForReactToSettle(page);
 
     await expect(page.getByRole('dialog')).toHaveCount(0);
-    await panelTabs.getByRole('tab').nth(2).click();
+    await panelTabs.getByRole('tab', { name: /^Результаты/ }).click();
     await expect(fieldInput).toHaveValue('6.5');
     await expect(page.getByText(/несохранённые изменения/).first()).toBeVisible();
   });
@@ -1151,7 +1165,7 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     await expect(dialog).toBeHidden();
 
     // Отмена: остались на /lab, черновик и контекст нетронуты.
-    await expect(page.getByText('Отчёт #88').first()).toBeVisible();
+    await expect(reportInstanceLabel(page, 88)).toBeVisible();
     await expect(fieldInput).toHaveValue('6.5');
     expect(new URL(page.url()).pathname).toBe('/lab');
 
@@ -1184,7 +1198,7 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     await dialog.getByRole('button', { name: 'Отмена' }).click();
     await expect(dialog).toBeHidden();
 
-    await expect(page.getByText('Отчёт #88').first()).toBeVisible();
+    await expect(reportInstanceLabel(page, 88)).toBeVisible();
     await expect(fieldInput).toHaveValue('6.5');
     expect(new URL(page.url()).pathname).toBe('/lab');
 
@@ -1308,12 +1322,12 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     const guardDiscard = page.getByRole('button', { name: 'Выйти без сохранения' });
     await expect(guardDiscard).toBeVisible();
     expect(new URL(page.url()).pathname).toBe('/lab');
-    await expect(page.getByText('Отчёт #88').first()).toBeVisible();
+    await expect(reportInstanceLabel(page, 88)).toBeVisible();
 
     // Отмена: отчёт и введённое значение на месте.
     await page.getByRole('button', { name: 'Отмена' }).click();
     await expect(guardDiscard).toHaveCount(0);
-    await expect(page.getByText('Отчёт #88').first()).toBeVisible();
+    await expect(reportInstanceLabel(page, 88)).toBeVisible();
     await expect(fieldInput).toHaveValue('6.5');
     expect(new URL(page.url()).pathname).toBe('/lab');
   });
@@ -1338,7 +1352,7 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     await page.waitForTimeout(700);
 
     const panelTabs = page.getByRole('tablist', { name: 'Панель лаборатории' });
-    await panelTabs.getByRole('tab').nth(1).click();
+    await panelTabs.getByRole('tab', { name: /^Шаблоны/ }).click();
     const cloneButton = page.getByRole('button', { name: 'Клонировать' });
 
     // waitForRequest (не waitForResponse): gated-роут не отвечает, пока
@@ -1399,7 +1413,7 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     await page.waitForTimeout(700);
 
     const panelTabs = page.getByRole('tablist', { name: 'Панель лаборатории' });
-    await panelTabs.getByRole('tab').nth(1).click();
+    await panelTabs.getByRole('tab', { name: /^Шаблоны/ }).click();
     const cloneButton = page.getByRole('button', { name: 'Клонировать' });
     const cloneSent = page.waitForRequest((request) => (
       request.method() === 'POST'
@@ -1532,8 +1546,8 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     await expect.poll(() => new URL(page.url()).pathname, { timeout: 4000 }).toBe('/health');
   });
 
-  test('a sidebar tab switch keeps history clean: one Back after Save leaves the lab (review round 4)', async ({ page }) => {
-    // PR 3351 (review round 4, P2): query-навигация sidebar (смена ?tab) —
+  test('a Lab top-tab switch keeps history clean: one Back after Save leaves the lab (review round 4)', async ({ page }) => {
+    // PR 3351 (review round 4, P2): query-навигация верхней вкладки (смена ?tab) —
     // replace, не push. Push создавал запись поверх sentinel'а и ломал
     // контракт «после Save один Back уходит на предыдущую страницу»: первый
     // Back молча приземлялся на помеченную копию под sentinel.
@@ -1547,16 +1561,15 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     await fieldInput.fill('6.5');
     await expect(page.getByText(/несохранённые изменения/).first()).toBeVisible();
 
-    // Смена вкладки через SIDEBAR (query-навигация) при dirty-черновике:
+    // Смена вкладки через верхнюю навигацию при dirty-черновике:
     // in-lab переход без диалога и — с фиксом — без новой history-записи.
     // Открытие отчёта само переключает панель на вкладку reports (Бланки) —
     // возвращаемся к редактору отчёта через sidebar.
-    const sidebarNav = page.locator('.mac-sidebar-nav');
-    await sidebarNav.getByRole('button', { name: 'Шаблоны' }).click();
+    await page.getByRole('tab', { name: /^Шаблоны/ }).click();
     await expect.poll(() => new URL(page.url()).searchParams.get('tab')).toBe('templates');
     // Dirty-черновик отчёта пережил смену вкладки (workbench смонтирован в
     // скрытой секции): возвращаемся на вкладку отчёта и сохраняем.
-    await sidebarNav.getByRole('button', { name: 'Бланки' }).click();
+    await page.getByRole('tab', { name: /^Результаты/ }).click();
     await expect.poll(() => new URL(page.url()).searchParams.get('tab')).toBe('reports');
     await expect(fieldInput).toBeVisible();
     await expect(fieldInput).toHaveValue('6.5');
@@ -1574,7 +1587,7 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     await expect.poll(() => new URL(page.url()).pathname, { timeout: 4000 }).toBe('/health');
   });
 
-  test('after a sidebar tab switch a confirmed Profile leave keeps exactly one lab history entry (review round 4)', async ({ page }) => {
+  test('after a Lab top-tab switch a confirmed Profile leave keeps exactly one lab history entry (review round 4)', async ({ page }) => {
     // PR 3351 (review round 4, P2): подтверждённый SPA-уход заменяет
     // sentinel-запись. При push-навигации sidebar под заменённой записью
     // оставалась помеченная копия: Back возвращал пользователя на устаревший
@@ -1589,8 +1602,8 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     await fieldInput.fill('6.5');
     await expect(page.getByText(/несохранённые изменения/).first()).toBeVisible();
 
-    // Смена вкладки через sidebar при dirty-черновике (replace — записей нет).
-    await page.locator('.mac-sidebar-nav').getByRole('button', { name: 'Шаблоны' }).click();
+    // Смена вкладки через верхнюю навигацию при dirty-черновике (replace — записей нет).
+    await page.getByRole('tab', { name: /^Шаблоны/ }).click();
     await expect.poll(() => new URL(page.url()).searchParams.get('tab')).toBe('templates');
 
     // Подтверждённый уход: discard → профиль.
@@ -1629,7 +1642,7 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     await expect.poll(() => reportInstanceCreatePostCount).toBe(1);
 
     // Смена приёма в полёте заблокирована: pending-блок, контекст a-3.
-    await page.getByRole('tab').first().click();
+    await page.getByRole('tab', { name: /^Рабочий список/ }).click();
     await page.getByRole('button', { name: /Пациент Без Бланка Повтор/ }).first().click();
     await expect(page.getByText('сохраняется…').first()).toBeVisible();
     // Кнопка CREATE жива и заблокирована в hidden-секции reports (getByRole
@@ -1642,7 +1655,7 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     // payload принадлежит исходному приёму a-3, POST ровно один.
     releaseReportInstanceCreateResponse?.();
     await waitForReactToSettle(page);
-    await expect(page.getByText('Отчёт #90').first()).toBeVisible();
+    await expect(reportInstanceLabel(page, 90)).toBeVisible();
     await expect.poll(() => new URL(page.url()).searchParams.get('instance')).toBe('90');
     expect(lastReportInstanceCreatePayload).toMatchObject({ appointment_id: 'a-3' });
     expect(reportInstanceCreatePostCount).toBe(1);
@@ -1654,13 +1667,13 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     });
     await page.goto('/lab');
 
-    const queue = page.getByRole('tabpanel', { name: /^Очередь/ });
+    const queue = queuePanel(page);
     await queue.getByRole('button', { name: /Пациент Один/ }).click();
     await expect.poll(() => templateResolutionPatientRequests.includes('101')).toBe(true);
-    await expect(page.getByText('Отчёт #88').first()).toBeVisible();
-    await page.getByRole('tab', { name: /^Очередь/ }).click();
+    await expect(reportInstanceLabel(page, 88)).toBeVisible();
+    await page.getByRole('tab', { name: /^Рабочий список/ }).click();
     await queue.getByRole('button', { name: /Пациент Два/ }).click();
-    await expect(page.getByText('Отчёт #89').first()).toBeVisible();
+    await expect(reportInstanceLabel(page, 89)).toBeVisible();
     await expect.poll(() => templateResolutionPatientRequests.includes('102')).toBe(true);
     const addReport = page.getByRole('button', { name: 'Добавить бланк' });
     await expect(addReport).toBeVisible();
@@ -1680,18 +1693,18 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
       visit_id: 702,
       service_codes: ['svc-102'],
     });
-    await expect(page.getByText('Отчёт #90').first()).toBeVisible();
+    await expect(reportInstanceLabel(page, 90)).toBeVisible();
   });
 
   test('reopening the same report performs one refresh request without URL restore duplication', async ({ page }) => {
     await page.goto('/lab');
     await page.getByRole('button', { name: /Пациент Один/ }).first().click();
-    await expect(page.getByText('Отчёт #88').first()).toBeVisible();
+    await expect(reportInstanceLabel(page, 88)).toBeVisible();
     expect(instance88GetCount).toBe(1);
 
-    await page.getByRole('tab').first().click();
+    await page.getByRole('tab', { name: /^Рабочий список/ }).click();
     await page.getByRole('button', { name: /Пациент Один/ }).first().click();
-    await expect(page.getByText('Отчёт #88').first()).toBeVisible();
+    await expect(reportInstanceLabel(page, 88)).toBeVisible();
     await page.waitForTimeout(300);
     expect(instance88GetCount).toBe(2);
   });
@@ -1806,8 +1819,8 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     // A tab/query URL change must not re-fetch templates and hydrate over the
     // dirty editor state.
     const panelTabs = page.getByRole('tablist', { name: 'Панель лаборатории' });
-    await panelTabs.getByRole('tab').nth(0).click();
-    await panelTabs.getByRole('tab').nth(1).click();
+    await panelTabs.getByRole('tab', { name: /^Рабочий список/ }).click();
+    await panelTabs.getByRole('tab', { name: /^Шаблоны/ }).click();
     // Транзиент tab-sync (pre-existing): после двух быстрых переключений
     // вкладок панель может отставать на шаг — ждём фактической видимости
     // вкладки шаблонов перед поиском кнопки «Новый».
@@ -1860,7 +1873,7 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     await expect.poll(() => bulkSavePostCount).toBe(1);
 
     // Переход к другому пациенту во время записи — заблокирован.
-    await page.getByRole('tab').first().click();
+    await page.getByRole('tab', { name: /^Рабочий список/ }).click();
     await queuePatientButton(page, 'Пациент Два').dispatchEvent('click');
     await page.waitForTimeout(300);
     expect(instance89GetCount).toBe(0);
@@ -1872,8 +1885,8 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     releaseBulkSaveResponse?.();
     await page.waitForTimeout(300);
     expect(instance89GetCount).toBe(0);
-    await page.getByRole('tab').nth(2).click();
-    await expect(page.getByText('Отчёт #88').first()).toBeVisible();
+    await page.getByRole('tab', { name: /^Результаты/ }).click();
+    await expect(reportInstanceLabel(page, 88)).toBeVisible();
     await expect(fieldInput).toHaveValue('6.6');
     await expect(page.getByText(/несохранённые изменения/)).toHaveCount(0);
   });
@@ -1961,14 +1974,15 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
   // history — no-op, а destructive Discard уже необратимо сбросил бы
   // черновик. Вытеснение sentinel'а абсорбируется БЕЗ диалога; SPA-уход
   // (Profile) по-прежнему работает и завершается.
-  test('direct /lab entry without a previous page absorbs browser Back instead of a dead-end Discard dialog (review round 5)', async ({ page }) => {
+  test('direct /lab entry without a previous page absorbs browser Back instead of a dead-end Discard dialog (review round 5)', async ({ page }, testInfo) => {
     // Первая и единственная навигация страницы — реального предшественника
     // нет. page.goto оставляет под /lab начальную about:blank-запись
     // (length 2), а реальный браузер при вводе адреса в новой вкладке
     // ЗАМЕНЯЕТ её (length 1). location.replace воспроизводит реальный
     // сценарий прямого входа: под /lab нет ни одной записи.
     await page.goto('about:blank');
-    await page.evaluate(() => window.location.replace('http://localhost:5173/lab'));
+    const labUrl = new URL('/lab', testInfo.project.use.baseURL as string).href;
+    await page.evaluate((url) => window.location.replace(url), labUrl);
     await page.waitForLoadState('load');
     await page.waitForTimeout(700);
     expect(await page.evaluate(() => window.history.length)).toBe(1);
@@ -2046,7 +2060,7 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     await page.waitForTimeout(700);
 
     const panelTabs = page.getByRole('tablist', { name: 'Панель лаборатории' });
-    await panelTabs.getByRole('tab').nth(1).click();
+    await panelTabs.getByRole('tab', { name: /^Шаблоны/ }).click();
     const cloneButton = page.getByRole('button', { name: 'Клонировать' });
     const cloneSent = page.waitForRequest((request) => (
       request.method() === 'POST'
@@ -2099,7 +2113,7 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     await waitForReactToSettle(page);
 
     const panelTabs = page.getByRole('tablist', { name: 'Панель лаборатории' });
-    await expect(panelTabs.getByRole('tab').nth(1)).toHaveAttribute('aria-selected', 'true');
+    await expect(panelTabs.getByRole('tab', { name: /^Шаблоны/ })).toHaveAttribute('aria-selected', 'true');
     const historyLengthBeforeBrand = await page.evaluate(() => window.history.length);
 
     // Header brand → canonical /lab. Это in-lab replace (round 5): history
@@ -2111,13 +2125,13 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
 
     // URL /lab = вкладка очереди: адрес и экран согласованы, после reload
     // открылась бы та же вкладка (раньше экран оставался на Templates).
-    await expect(panelTabs.getByRole('tab').nth(0)).toHaveAttribute('aria-selected', 'true');
-    await expect(panelTabs.getByRole('tab').nth(1)).toHaveAttribute('aria-selected', 'false');
+    await expect(panelTabs.getByRole('tab', { name: /^Рабочий список/ })).toHaveAttribute('aria-selected', 'true');
+    await expect(panelTabs.getByRole('tab', { name: /^Шаблоны/ })).toHaveAttribute('aria-selected', 'false');
 
     // Черновик шаблона жив (hidden-секция): возврат на вкладку шаблонов
     // возвращает редактор с тем же несохранённым подвалом.
     await expect(footerInput).toHaveValue('Несохранённый подвал');
-    await panelTabs.getByRole('tab').nth(1).click();
+    await panelTabs.getByRole('tab', { name: /^Шаблоны/ }).click();
     await expect(footerInput).toBeVisible();
     await expect(footerInput).toHaveValue('Несохранённый подвал');
     await expect.poll(() => new URL(page.url()).searchParams.get('tab')).toBe('templates');
@@ -2152,7 +2166,7 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     await expect(fieldInput).toBeVisible();
     await page.waitForTimeout(700);
     const panelTabs = page.getByRole('tablist', { name: 'Панель лаборатории' });
-    await expect(panelTabs.getByRole('tab').nth(2)).toHaveAttribute('aria-selected', 'true');
+    await expect(panelTabs.getByRole('tab', { name: /^Результаты/ })).toHaveAttribute('aria-selected', 'true');
     await expect.poll(() => new URL(page.url()).searchParams.get('instance')).toBe('88');
 
     // Header brand → canonical /lab: replace, guard чистый — диалога нет.
@@ -2164,8 +2178,8 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
 
     // Экран: Queue выбрана, редактор отчёта закрыт (activeInstance=null),
     // контекст пациента очищен.
-    await expect(panelTabs.getByRole('tab').nth(0)).toHaveAttribute('aria-selected', 'true');
-    await expect(panelTabs.getByRole('tab').nth(2)).toHaveAttribute('aria-selected', 'false');
+    await expect(panelTabs.getByRole('tab', { name: /^Рабочий список/ })).toHaveAttribute('aria-selected', 'true');
+    await expect(panelTabs.getByRole('tab', { name: /^Результаты/ })).toHaveAttribute('aria-selected', 'false');
     await expect(page.getByText('Отчёт #88').first()).toHaveCount(0);
     await expect(fieldInput).toHaveCount(0);
 
@@ -2174,7 +2188,7 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     const historyLengthAfterBrand = await page.evaluate(() => window.history.length);
     await page.reload();
     await page.waitForTimeout(700);
-    await expect(panelTabs.getByRole('tab').nth(0)).toHaveAttribute('aria-selected', 'true');
+    await expect(panelTabs.getByRole('tab', { name: /^Рабочий список/ })).toHaveAttribute('aria-selected', 'true');
     expect(await page.evaluate(() => window.history.length)).toBe(historyLengthAfterBrand);
   });
 
@@ -2199,7 +2213,7 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     // Чистый отчёт: guard без диалога — сразу canonical-приземление.
     const panelTabs = page.getByRole('tablist', { name: 'Панель лаборатории' });
     await expect.poll(() => new URL(page.url()).pathname + new URL(page.url()).search).toBe('/lab');
-    await expect(panelTabs.getByRole('tab').nth(0)).toHaveAttribute('aria-selected', 'true');
+    await expect(panelTabs.getByRole('tab', { name: /^Рабочий список/ })).toHaveAttribute('aria-selected', 'true');
     await expect(page.getByText('Отчёт #88').first()).toHaveCount(0);
     await expect(fieldInput).toHaveCount(0);
   });
@@ -2225,7 +2239,7 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     // Бланк очищен, но вкладка — Reports (её выбрал URL), контекст пациента
     // сохранён, адрес явно владеет tab.
     const panelTabs = page.getByRole('tablist', { name: 'Панель лаборатории' });
-    await expect(panelTabs.getByRole('tab').nth(2)).toHaveAttribute('aria-selected', 'true');
+    await expect(panelTabs.getByRole('tab', { name: /^Результаты/ })).toHaveAttribute('aria-selected', 'true');
     await expect(page.getByText('Отчёт #88').first()).toHaveCount(0);
     await expect.poll(() => new URL(page.url()).searchParams.get('tab')).toBe('reports');
     await expect.poll(() => new URL(page.url()).searchParams.get('instance')).toBeNull();
@@ -2239,28 +2253,10 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
   // закрывается ТОЛЬКО после нового значения access token с будущим exp;
   // неудача оставляет его открытым с явной ошибкой.
   test('the extend-session button performs a real refresh: failure keeps the warning open, success lands a new token (review round 9)', async ({ page }) => {
-    // Токен внутри 5-минутного порога: предупреждение срабатывает на
-    // mount-проверке опроса. Собирается в рантайме (как installToken в
-    // компонентных тестах) — единый JWT-литерал в исходнике триггерит
-    // secret-сканер CI.
-    const nearExpiryToken = [
-      'eyJhbGciOiJIUzI1NiJ9',
-      Buffer.from(JSON.stringify({
-        sub: '7',
-        role: 'Lab',
-        exp: Math.floor((Date.now() + 4 * 60_000) / 1000),
-      })).toString('base64'),
-      'sig',
-    ].join('.');
-    const freshToken = [
-      'eyJhbGciOiJIUzI1NiJ9',
-      Buffer.from(JSON.stringify({
-        sub: '7',
-        role: 'Lab',
-        exp: Math.floor((Date.now() + 60 * 60_000) / 1000),
-      })).toString('base64'),
-      'sig',
-    ].join('.');
+    // The near-expiry session is already within the warning window on mount.
+    const now = Math.floor(Date.now() / 1000);
+    const nearExpiryToken = mockSessionToken(now + 4 * 60);
+    const freshToken = mockSessionToken(now + 60 * 60);
     await page.addInitScript((token) => {
       window.sessionStorage.setItem('auth_token', token);
       window.sessionStorage.setItem('refresh_token', token);
@@ -2288,6 +2284,16 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     await page.waitForTimeout(700);
     const warning = page.getByRole('alertdialog', { name: 'Предупреждение об истечении сессии' });
     await expect(warning).toBeVisible();
+    await expect(warning).toHaveAccessibleDescription(/Несохранённые данные могут быть потеряны/);
+    const later = warning.getByRole('button', { name: 'Позже' });
+    const extend = warning.getByRole('button', { name: 'Продлить сессию' });
+    await expect(later).toBeFocused();
+    await page.keyboard.press('Shift+Tab');
+    await expect(extend).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(later).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(warning).toBeVisible();
     const refreshTokenBefore = await page.evaluate(() => window.sessionStorage.getItem('auth_token'));
     expect(refreshTokenBefore).toBe(nearExpiryToken);
 
@@ -2306,6 +2312,48 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     await expect.poll(() => refreshPostCount).toBeGreaterThanOrEqual(2);
     await expect(warning).toHaveCount(0);
     await expect.poll(() => page.evaluate(() => window.sessionStorage.getItem('auth_token'))).toBe(freshToken);
+  });
+
+  test('session warning hands focus to the deferred redirect and restores the original control after recovery', async ({ page }) => {
+    await page.routeWebSocket('**/*', (socket) => socket.close());
+    await page.clock.install();
+    reportInstanceCreateResponseGate = new Promise<void>((resolve) => {
+      releaseReportInstanceCreateResponse = resolve;
+    });
+
+    try {
+      await page.goto('/lab');
+      await page.getByRole('button', { name: /Пациент Один/ }).first().click();
+      await expect(reportInstanceLabel(page, 88)).toBeVisible();
+      await page.getByRole('button', { name: 'Добавить бланк' }).click();
+      await expect.poll(() => reportInstanceCreatePostCount).toBe(1);
+      const reportTab = page.getByRole('tab', { name: /Результаты/ });
+      await reportTab.focus();
+
+      const expiresAt = await page.evaluate(() => Math.floor((Date.now() + 40_000) / 1000));
+      await page.evaluate((token) => window.sessionStorage.setItem('auth_token', token), mockSessionToken(expiresAt));
+      await page.clock.fastForward(30_000);
+      const warning = page.getByRole('alertdialog', { name: 'Предупреждение об истечении сессии' });
+      await expect(warning.getByRole('button', { name: 'Позже' })).toBeFocused();
+
+      await page.clock.fastForward(30_000);
+      const redirect = page.getByRole('alertdialog', { name: 'Переход после завершения операции' });
+      const heading = redirect.getByRole('heading', { name: 'Сессия истекла: завершаем операцию' });
+      await expect(page.getByRole('alertdialog')).toHaveCount(1);
+      await expect(heading).toBeFocused();
+      await page.keyboard.press('Tab');
+      await page.keyboard.press('Escape');
+      await expect(heading).toBeFocused();
+      await expect(redirect).toBeVisible();
+
+      await page.evaluate((token) => window.sessionStorage.setItem('auth_token', token), FAKE_TOKEN);
+      await page.clock.fastForward(30_000);
+      await expect(redirect).toHaveCount(0);
+      await expect(reportTab).toBeFocused();
+    } finally {
+      releaseReportInstanceCreateResponse?.();
+    }
+    await expect(reportInstanceLabel(page, 90)).toBeVisible();
   });
 
   // PR 3351 (review round 7, P1): report CREATE больше не обходит защиту
@@ -2392,7 +2440,7 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     await page.goto('/lab');
     await page.waitForTimeout(700);
     await page.getByRole('button', { name: /Пациент Один/ }).first().click();
-    await expect(page.getByText('Отчёт #88').first()).toBeVisible();
+    await expect(reportInstanceLabel(page, 88)).toBeVisible();
     await page.waitForTimeout(700);
 
     const addButton = page.getByRole('button', { name: 'Добавить бланк' });
@@ -2415,7 +2463,7 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     releaseReportInstanceCreateResponse?.();
     await expect(addButton).toBeEnabled();
     await waitForReactToSettle(page);
-    await expect(page.getByText('Отчёт #90').first()).toBeVisible();
+    await expect(reportInstanceLabel(page, 90)).toBeVisible();
     await expect.poll(() => new URL(page.url()).searchParams.get('instance')).toBe('90');
     expect(reportInstanceCreatePostCount).toBe(1);
 
@@ -2442,7 +2490,7 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     await page.goto('/lab');
     await page.waitForTimeout(700);
     await page.getByRole('button', { name: /Пациент Один/ }).first().click();
-    await expect(page.getByText('Отчёт #88').first()).toBeVisible();
+    await expect(reportInstanceLabel(page, 88)).toBeVisible();
     await page.waitForTimeout(700);
 
     const addButton = page.getByRole('button', { name: 'Добавить бланк' });
@@ -2493,7 +2541,7 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     await expect.poll(() => reportInstanceCreatePostCount).toBe(2);
     expect(reportInstanceCreateIdempotencyKeys[1]).toBe(operationKey);
     await waitForReactToSettle(page);
-    await expect(page.getByText('Отчёт #90').first()).toBeVisible();
+    await expect(reportInstanceLabel(page, 90)).toBeVisible();
     await expect.poll(() => new URL(page.url()).searchParams.get('instance')).toBe('90');
     // Бланка #91 не существует — ровно один закоммиченный бланк.
     await expect(page.getByText('Отчёт #91').first()).toHaveCount(0);
@@ -2506,7 +2554,7 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     await expect.poll(() => reportInstanceCreatePostCount).toBe(3);
     expect(reportInstanceCreateIdempotencyKeys[2]).not.toBe(operationKey);
     await waitForReactToSettle(page);
-    await expect(page.getByText('Отчёт #91').first()).toBeVisible();
+    await expect(reportInstanceLabel(page, 91)).toBeVisible();
     await expect.poll(() => new URL(page.url()).searchParams.get('instance')).toBe('91');
     // Итог: 3 POST (1 потерян + 1 replay + 1 новый) = 2 закоммиченных
     // бланка (#90, #91) — дубля от потерянного ответа нет.
@@ -2529,7 +2577,7 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     await fieldInput.fill('7.2');
     await expect(page.getByText(/несохранённые изменения/).first()).toBeVisible();
     const panelTabs = page.getByRole('tablist', { name: 'Панель лаборатории' });
-    await expect(panelTabs.getByRole('tab').nth(2)).toHaveAttribute('aria-selected', 'true');
+    await expect(panelTabs.getByRole('tab', { name: /^Результаты/ })).toHaveAttribute('aria-selected', 'true');
     await expect.poll(() => new URL(page.url()).searchParams.get('tab')).toBe('reports');
     await expect.poll(() => new URL(page.url()).searchParams.get('instance')).toBe('88');
 
@@ -2556,10 +2604,10 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     // URL явно владеет tab, draft сохранён.
     await dialog.getByRole('button', { name: 'Отмена' }).click();
     await expect(dialog).toBeHidden();
-    await expect(panelTabs.getByRole('tab').nth(2)).toHaveAttribute('aria-selected', 'true');
+    await expect(panelTabs.getByRole('tab', { name: /^Результаты/ })).toHaveAttribute('aria-selected', 'true');
     await expect.poll(() => new URL(page.url()).searchParams.get('tab')).toBe('reports');
     await expect.poll(() => new URL(page.url()).searchParams.get('instance')).toBe('88');
-    await expect(page.getByText('Отчёт #88').first()).toBeVisible();
+    await expect(reportInstanceLabel(page, 88)).toBeVisible();
     await expect(fieldInput).toHaveValue('7.2');
   });
 
@@ -2575,20 +2623,20 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     // Cold deep-link ?instance=88: бланк открывается из URL, загрузка очереди
     // привязывает запись пациента (report_instance_id=88, первая страница) —
     // карточка выбирается, контекст пациента попадает в адрес.
-    const queueLoaded = page.waitForResponse((response) => response.url().includes('/api/v1/lab/queue/today'));
+    const queueLoaded = page.waitForResponse((response) => response.url().endsWith(WORKLIST_PATH));
     const instanceLoaded = page.waitForResponse((response) => response.url().includes('/api/v1/lab/report-instances/88'));
     await page.goto('/lab?instance=88');
     await queueLoaded;
     await instanceLoaded;
 
-    await expect(page.getByText('Отчёт #88').first()).toBeVisible();
+    await expect(reportInstanceLabel(page, 88)).toBeVisible();
     await expect.poll(() => new URL(page.url()).searchParams.get('instance')).toBe('88');
     // Привязка записи очереди доказывается resolve-запросом пациента 101:
     // template-resolution срабатывает только от bound selectedAppointment.
     await expect.poll(() => templateResolutionPatientRequests.includes('101')).toBe(true);
     await expect.poll(() => new URL(page.url()).searchParams.get('patient')).toBe('101');
 
-    await page.getByRole('tab').first().click();
+    await page.getByRole('tab', { name: /^Рабочий список/ }).click();
     const oneCard = page.locator('#lab-panel-tabpanel-queue .lqw-queue-card', { hasText: 'Пациент Один' }).first();
     await expect(oneCard).toBeVisible();
     await expect(oneCard).toHaveClass(/lqw-queue-card-selected/);
@@ -2600,31 +2648,22 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     // У записи очереди пациента Один report_instance_id=88 — ДРУГОЙ бланк
     // того же визита 701. Прямого совпадения по id нет: привязка проходит
     // только по visit_id-фолбэку appointmentMatchesInstance (patient+visit).
-    const SIBLING_QUEUE_ENTRIES = [
-      { id: 1, appointment_id: 'a-1', visit_id: 701, patient_id: 101, patient_fio: 'Пациент Один', patient_phone: '', status: 'waiting', report_instance_id: 88, services: [], service_codes: [], service_details: [] },
-      { id: 2, appointment_id: 'a-2', visit_id: 702, patient_id: 102, patient_fio: 'Пациент Два', patient_phone: '', status: 'waiting', report_instance_id: 89, services: [], service_codes: [], service_details: [] },
-    ];
-    await page.route('**/api/v1/lab/queue/today**', (route) => apiJson(route, {
-      entries: SIBLING_QUEUE_ENTRIES,
-      total: SIBLING_QUEUE_ENTRIES.length,
-      date: '2026-09-13',
-      timezone: 'Asia/Tashkent',
-    }));
+    await page.route(WORKLIST_ROUTE, (route) => apiJson(route, worklistPage(QUEUE_ENTRIES.slice(0, 2))));
     // Сиблинг-бланк #91: тот же пациент 101 и тот же визит 701, что и #88.
     const INSTANCE_SIBLING = { ...INSTANCE_A, id: 91 };
     await page.route('**/api/v1/lab/report-instances/91', (route) => apiJson(route, INSTANCE_SIBLING));
 
-    const queueLoaded = page.waitForResponse((response) => response.url().includes('/api/v1/lab/queue/today'));
+    const queueLoaded = page.waitForResponse((response) => response.url().endsWith(WORKLIST_PATH));
     const siblingLoaded = page.waitForResponse((response) => response.url().includes('/api/v1/lab/report-instances/91'));
     await page.goto('/lab?instance=91');
     await queueLoaded;
     await siblingLoaded;
 
-    await expect(page.getByText('Отчёт #91').first()).toBeVisible();
+    await expect(reportInstanceLabel(page, 91)).toBeVisible();
     await expect.poll(() => templateResolutionPatientRequests.includes('101')).toBe(true);
     await expect.poll(() => new URL(page.url()).searchParams.get('patient')).toBe('101');
 
-    await page.getByRole('tab').first().click();
+    await page.getByRole('tab', { name: /^Рабочий список/ }).click();
     const oneCard = page.locator('#lab-panel-tabpanel-queue .lqw-queue-card', { hasText: 'Пациент Один' }).first();
     await expect(oneCard).toBeVisible();
     await expect(oneCard).toHaveClass(/lqw-queue-card-selected/);
@@ -2637,10 +2676,10 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     // intent /lab (без параметров) освобождает ОБОИХ одновременно; повторная
     // загрузка очереди (возврат на вкладку queue) не должна воскрешать
     // ни привязку, ни resolve-цепочку контекста.
-    const queueLoaded = page.waitForResponse((response) => response.url().includes('/api/v1/lab/queue/today'));
+    const queueLoaded = page.waitForResponse((response) => response.url().endsWith(WORKLIST_PATH));
     await page.goto('/lab?instance=88');
     await queueLoaded;
-    await expect(page.getByText('Отчёт #88').first()).toBeVisible();
+    await expect(reportInstanceLabel(page, 88)).toBeVisible();
     await expect.poll(() => templateResolutionPatientRequests.includes('101')).toBe(true);
     await expect.poll(() => new URL(page.url()).searchParams.get('patient')).toBe('101');
 
@@ -2649,7 +2688,7 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     // проверяться ПОСЛЕ фактической доставки и применения ответа.
     // waitForRequest доказывает только отправку запроса — ответ мог бы
     // примениться уже после ассертов, и воскрешение осталось бы незамеченным.
-    const queueRefreshed = page.waitForResponse((response) => response.url().includes('/api/v1/lab/queue/today'));
+    const queueRefreshed = page.waitForResponse((response) => response.url().endsWith(WORKLIST_PATH));
     await page.evaluate(() => {
       window.history.pushState({}, '', '/lab');
       window.dispatchEvent(new PopStateEvent('popstate'));
@@ -2663,7 +2702,7 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     await expect.poll(() => new URL(page.url()).search).toBe('');
     await expect(page.getByText('Отчёт #88')).toHaveCount(0);
     const panelTabs = page.getByRole('tablist', { name: 'Панель лаборатории' });
-    await expect(panelTabs.getByRole('tab').first()).toHaveAttribute('aria-selected', 'true');
+    await expect(panelTabs.getByRole('tab', { name: /^Рабочий список/ })).toHaveAttribute('aria-selected', 'true');
     const oneCard = page.locator('#lab-panel-tabpanel-queue .lqw-queue-card', { hasText: 'Пациент Один' }).first();
     await expect(oneCard).toBeVisible();
     await expect(oneCard).not.toHaveClass(/lqw-queue-card-selected/);
@@ -2676,34 +2715,37 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     // странице: до load-more привязки нет; «Показать ещё» догружает страницу
     // 2 — и привязка закрывается отложенно, ровно одним запросом.
     const PAGINATED_QUEUE = Array.from({ length: 60 }, (_, index) => ({
-      id: index + 1,
+      id: `visit:${800 + index}`,
       appointment_id: `a-${index + 1}`,
       visit_id: 800 + index,
       patient_id: index === 55 ? 102 : 200 + index,
       patient_fio: index === 55 ? 'Пациент Два' : `Пациент Заполнитель ${String(index + 1).padStart(2, '0')}`,
-      patient_phone: '',
-      status: 'waiting',
+      work_date: '2026-09-12',
+      status: index === 55 ? 'in_progress' : 'pending',
       report_instance_id: index === 55 ? 89 : null,
       services: [],
       service_codes: [],
       service_details: [],
     }));
     let secondPageRequests = 0;
-    await page.route('**/api/v1/lab/queue/today**', (route) => {
-      const requestUrl = new URL(route.request().url());
-      const limit = Number(requestUrl.searchParams.get('limit') ?? '50');
-      const offset = Number(requestUrl.searchParams.get('offset') ?? '0');
+    const heldRefreshes = new Set<Request>();
+    let holdRefresh = false;
+    let releaseRefresh = () => {};
+    const refreshGate = new Promise<void>((resolve) => { releaseRefresh = resolve; });
+    await page.route(WORKLIST_ROUTE, async (route) => {
+      const { limit = 50, cursor } = route.request().postDataJSON();
+      const offset = cursor === NEXT_WORKLIST_CURSOR ? 50 : 0;
       if (offset > 0) secondPageRequests += 1;
-      return apiJson(route, {
-        entries: PAGINATED_QUEUE.slice(offset, offset + limit),
-        total: PAGINATED_QUEUE.length,
-        date: '2026-09-13',
-        timezone: 'Asia/Tashkent',
-      });
+      if (cursor == null && holdRefresh) {
+        heldRefreshes.add(route.request());
+        await refreshGate;
+      }
+      return apiJson(route, worklistPage(PAGINATED_QUEUE.slice(offset, offset + limit), PAGINATED_QUEUE.length,
+        offset + limit < PAGINATED_QUEUE.length ? NEXT_WORKLIST_CURSOR : null));
     });
 
     const firstPageLoaded = page.waitForResponse((response) => (
-      response.url().includes('/api/v1/lab/queue/today') && response.url().includes('offset=0')
+      response.url().endsWith(WORKLIST_PATH) && response.request().postDataJSON().cursor == null
     ));
     const instanceLoaded = page.waitForResponse((response) => response.url().includes('/api/v1/lab/report-instances/89'));
     await page.goto('/lab?instance=89');
@@ -2712,24 +2754,43 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
 
     // Бланк #89 открыт из URL, но его записи нет на первой странице:
     // привязки нет (resolve по пациенту 102 не срабатывает).
-    await expect(page.getByText('Отчёт #89').first()).toBeVisible();
+    await expect(reportInstanceLabel(page, 89)).toBeVisible();
     await waitForReactToSettle(page);
     expect(templateResolutionPatientRequests).not.toContain('102');
 
     // Вкладка очереди: дождаться refresh повторного входа (замещает список)
     // — только затем load-more, без гонки двух ответов.
-    const queueRefreshed = page.waitForResponse((response) => (
-      response.url().includes('/api/v1/lab/queue/today') && response.url().includes('offset=0')
+    holdRefresh = true;
+    const queueRefreshRequested = page.waitForRequest((request) => (
+      request.url().endsWith(WORKLIST_PATH) && request.postDataJSON().cursor == null
     ));
-    await page.getByRole('tab').first().click();
+    // A newer refresh can abort the first response after its headers arrive.
+    // Wait for a held request that actually finished, then check the UI.
+    const queueRefreshed = page.waitForEvent('requestfinished', (request) => heldRefreshes.has(request));
+    const queuePanel = page.locator('#lab-panel-tabpanel-queue');
+    const refreshButton = queuePanel.getByRole('button', { name: 'Обновить' });
+    const loadMoreButton = queuePanel.getByRole('button', { name: /Загрузить ещё записи/ });
+    try {
+      await page.getByRole('tab', { name: /^Рабочий список/ }).click();
+      await queueRefreshRequested;
+      await expect(refreshButton).toBeDisabled();
+      await expect(loadMoreButton).toBeVisible();
+      // The old page remains visible while a new generation is outstanding.
+      // Pagination must not advertise an action its handler will refuse.
+      await expect(loadMoreButton).toBeDisabled();
+      expect(secondPageRequests).toBe(0);
+    } finally {
+      releaseRefresh();
+    }
     await queueRefreshed;
-    const loadMoreButton = page.locator('#lab-panel-tabpanel-queue').getByRole('button', { name: /Загрузить ещё записи/ });
-    await expect(loadMoreButton).toBeVisible();
+    await expect(refreshButton).toBeEnabled();
+    await expect(loadMoreButton).toBeEnabled();
+    expect(secondPageRequests).toBe(0);
 
     // Gate: запрос второй страницы; программный клик без scroll-событий —
     // infinite-scroll-обработчик не срабатывает, запрос ровно один.
     const secondPageRequested = page.waitForRequest((request) => (
-      request.url().includes('/api/v1/lab/queue/today') && request.url().includes('offset=50')
+      request.url().endsWith(WORKLIST_PATH) && request.postDataJSON().cursor === NEXT_WORKLIST_CURSOR
     ));
     await loadMoreButton.evaluate((el) => { (el as HTMLElement).click(); });
     await secondPageRequested;
@@ -2748,6 +2809,7 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     const targetCard = page.locator('#lab-panel-tabpanel-queue .lqw-queue-card', { hasText: 'Пациент Два' }).first();
     await expect(targetCard).toBeVisible();
     await expect(targetCard).toHaveClass(/lqw-queue-card-selected/);
+    expect(secondPageRequests).toBe(1);
   });
 
   test('a deferred stale recent-reports response cannot overwrite the fresh list (request epoch latest-wins)', async ({ page }) => {
@@ -2792,10 +2854,16 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
       if (holdRecentResponses) {
         heldRecentReportsRequests += 1;
         await recentReportsHoldGate;
-        await apiJson(route, STALE_RECENT_REPORTS, { 'x-test-recent-reports': 'stale' });
+        await apiJson(route, STALE_RECENT_REPORTS, {
+          'x-test-recent-reports': 'stale',
+          'Access-Control-Expose-Headers': 'x-test-recent-reports',
+        });
         return;
       }
-      await apiJson(route, FRESH_RECENT_REPORTS, { 'x-test-recent-reports': 'fresh' });
+      await apiJson(route, FRESH_RECENT_REPORTS, {
+        'x-test-recent-reports': 'fresh',
+        'Access-Control-Expose-Headers': 'x-test-recent-reports',
+      });
     });
 
     // Cold mount на вкладке reports: mount-запросы недавних удержаны гейтом.
@@ -2806,12 +2874,12 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
 
     // CREATE-цепочка: бланк #90 создан, onRefreshRecentReports получил
     // СВЕЖИЙ список (гейт уже снят) — mount-запросы ещё висят удержанными.
-    await page.getByRole('tab').first().click();
+    await page.getByRole('tab', { name: /^Рабочий список/ }).click();
     await page.getByRole('button', { name: /Пациент Один/ }).first().click();
-    await expect(page.getByText('Отчёт #88').first()).toBeVisible();
+    await expect(reportInstanceLabel(page, 88)).toBeVisible();
     await page.getByRole('button', { name: 'Добавить бланк' }).click();
     await expect.poll(() => reportInstanceCreatePostCount).toBe(1);
-    await expect(page.getByText('Отчёт #90').first()).toBeVisible();
+    await expect(reportInstanceLabel(page, 90)).toBeVisible();
     await expect.poll(() => recentReportsListRequestCount).toBeGreaterThanOrEqual(2);
 
     // FRESH-барьер (review round 2, P2): сетевая фаза закрыта — тело свежего
@@ -2841,7 +2909,7 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     // Queue и очищает контекст; клик по reports ДО этой точки обогнал бы
     // POP-переход роутера и подменил intent tab-holding-семантикой (round 9).
     const panelTabs = page.getByRole('tablist', { name: 'Панель лаборатории' });
-    await expect(panelTabs.getByRole('tab').first()).toHaveAttribute('aria-selected', 'true');
+    await expect(panelTabs.getByRole('tab', { name: /^Рабочий список/ })).toHaveAttribute('aria-selected', 'true');
     await expect(page.getByText('Отчёт #90')).toHaveCount(0);
 
     // FRESH применён ДО отпускания STALE (review round 2, P2): вкладка
@@ -2851,7 +2919,7 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     // onRefreshRecentReports после CREATE) — эта видимость доказывает, что
     // применён именно CREATE-refresh список, и делает порядок «fresh
     // применён → stale приходит позже» наблюдаемым, а не предполагаемым.
-    await panelTabs.getByRole('tab').nth(2).click();
+    await panelTabs.getByRole('tab', { name: /^Результаты/ }).click();
     const recentPanel = page.locator('#lab-panel-tabpanel-reports');
     await expect(recentPanel.getByText('Свежий бланк').first()).toBeVisible();
 

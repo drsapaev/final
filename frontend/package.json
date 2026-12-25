@@ -60,7 +60,7 @@
     "@tanstack/react-virtual": "3.14.14",
     "@testing-library/dom": "^10.4.2",
     "@vercel/speed-insights": "^2.1.0",
-    "axios": "^1.21.0",
+    "axios": "^1.22.0",
     "chart.js": "4.6.1",
     "clsx": "^2.1.1",
     "dompurify": "^3.4.17",
@@ -102,7 +102,7 @@
     "@typescript-eslint/eslint-plugin": "^8.72.1",
     "@typescript-eslint/parser": "^8.72.1",
     "@vitejs/plugin-react": "4.7.0",
-    "@vitest/coverage-v8": "^5.1.1",
+    "@vitest/coverage-v8": "5.1.2",
     "esbuild": "^0.28.2",
     "eslint": "^9.39.5",
     "eslint-plugin-jsx-a11y": "6.10.2",
@@ -110,7 +110,7 @@
     "eslint-plugin-react-hooks": "5.2.0",
     "globals": "15.15.0",
     "http-server": "14.1.1",
-    "jsdom": "26.1.0",
+    "jsdom": "28.1.0",
     "nitro": "3.0.260903-beta",
     "openapi-typescript": "^7.13.0",
     "rollup": "^3.30.0",
@@ -120,14 +120,14 @@
     "terser": "^5.51.2",
     "typescript": "^6.0.3",
     "vite": "^7.3.7",
-    "vitest": "^5.1.1"
+    "vitest": "5.1.2"
   },
   "overrides": {
     "storybook": {
       "@vitest/mocker": "4.1.12"
     },
     "uuid": "11.1.1",
-    "ws": "8.21.0",
+    "ws": "8.23.2",
     "minimatch@10.2.5": {
       "brace-expansion": "^5.0.9"
     },
@@ -139,7 +139,7 @@
       "glob": "14.0.6"
     },
     "@typescript-eslint/typescript-estree": {
-      "minimatch": "11.0.8"
+      "minimatch": "11.0.21"
     }
   }
 }

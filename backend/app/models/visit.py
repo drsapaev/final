@@ -63,6 +63,14 @@ class Visit(Base):
             sqlite_where=text("started_appointment_id IS NOT NULL"),
         ),
         ForeignKeyConstraint(
+            ["started_appointment_id", "patient_id"],
+            ["appointments.id", "appointments.patient_id"],
+            name="fk_visits_started_appointment_patient",
+            deferrable=True,
+            initially="DEFERRED",
+            use_alter=True,
+        ),
+        ForeignKeyConstraint(
             ["encounter_id", "patient_id"],
             ["encounters.id", "encounters.patient_id"],
             name="fk_visits_encounter_patient",
@@ -108,6 +116,24 @@ class Visit(Base):
     )
     updated_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True, default=lambda: datetime.now(UTC)
+    )
+
+    # DOCWORKFLOW-BE-001: actual completion performer (nullable; historical
+    # rows stay unknown) and whether they covered for the routing owner.
+    completed_by_user_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey(
+            "users.id",
+            ondelete="SET NULL",
+            name="fk_visits_completed_by_user",
+        ),
+        nullable=True,
+    )
+    completed_as_covering: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default=false(),
     )
 
     # ✅ ПОЛЯ ДЛЯ МАСТЕРА РЕГИСТРАЦИИ

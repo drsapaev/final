@@ -7,14 +7,14 @@
       "key": "frontend-api-ws-origin",
       "kind": "fact",
       "topic": "frontend API and WebSocket origin",
-      "summary": "An explicit VITE_API_BASE_URL selects the API origin; otherwise runtime resolution uses the browser origin for non-localhost or the Vite proxy and falls back to the configured local API origin. API paths use /api/v1. WebSocket protocol and host derive from that API origin, and ws.ts builds client paths with buildWsUrl.",
+      "summary": "VITE_API_BASE_URL accepts an explicit origin or same-origin for the browser origin. Without a value, non-local hosts and the Vite proxy use the browser origin, otherwise the local default applies. The API uses /api/v1 and buildWsUrl derives ws or wss from that origin.",
       "tags": ["api", "origin", "websocket", "ws", "frontend", "VITE_API_BASE_URL"],
       "scope": "repo",
       "source_type": "source",
       "evidence_summary": "Runtime URL resolution and the WebSocket client use the shared runtime origin helpers.",
       "anchors": [
-        {"path": "frontend/src/api/runtime.ts", "sha256": "6d7bef9cb6e306ba0c180f7039bfec6590992f8ff441234d9c2671ea5200742d"},
-        {"path": "frontend/src/api/ws.ts", "sha256": "7e62c8fc53b844b34121a573a59927b89da064318b01f291f5ad6e7fa8ffe36a"}
+        {"path": "frontend/src/api/runtime.ts", "sha256": "ffc7474b95c39e4ddd268530cd7ffe53ba53723a0b4ff875d5fe312a9b6147a3"},
+        {"path": "frontend/src/api/ws.ts", "sha256": "0e639aacb592620c79e0fee51ad614de719ff1101771bb801f49692978353699"}
       ],
       "supersedes": []
     },
@@ -24,14 +24,14 @@
       "key": "queue-websocket-disconnect-cleanup",
       "kind": "fact",
       "topic": "queue WebSocket disconnect",
-      "summary": "When /ws/queue receive exits on disconnect or an unexpected receive error, the handler must leave the loop, cancel its heartbeat, and remove the socket from its room. The focused regression asserts one receive, heartbeat cancellation, room cleanup, and that token/error canaries are not logged.",
+      "summary": "On disconnect or receive error, /ws/queue exits the loop, cancels the heartbeat and leaves the room. The regression checks a single receive and absence of the token and error canaries in logs.",
       "tags": ["queue", "websocket", "disconnect", "heartbeat", "room", "logging"],
       "scope": "repo",
       "source_type": "test",
       "evidence_summary": "The queue handler and parameterized disconnect regression cover cleanup and log safety.",
       "anchors": [
-        {"path": "backend/app/ws/queue_ws.py", "sha256": "922157bf25f31744412cb5f407ce17c85c05dc3d70914d00e9824ce7e3a87333"},
-        {"path": "backend/tests/unit/test_queue_ws_disconnect.py", "sha256": "f22bb2270448827eb0a218109633a80679467256d7648350444923cba1f8ae72"}
+        {"path": "backend/app/ws/queue_ws.py", "sha256": "c764d77954b14a1e4fbb0bd344f5b0c0d0439091ed983c8a06d94614a3fbf536"},
+        {"path": "backend/tests/unit/test_queue_ws_disconnect.py", "sha256": "a6633488dbe831a226a040c50c974743789dde8908d048c4875ce03ce4c9ca36"}
       ],
       "supersedes": []
     },
@@ -41,14 +41,14 @@
       "key": "registrar-partial-payment-persistence",
       "kind": "fact",
       "topic": "Registrar billing persistence",
-      "summary": "record_payment creates the payment with commit=False, updates the invoice paid_amount, balance, and status in the same transaction, then commits and refreshes. The partial-payment regression checks PARTIALLY_PAID and the remaining balance.",
+      "summary": "record_payment calls create_payment_for_visit with commit=False and updates invoice paid_amount, balance and status in the same transaction. Only when commit is true does it commit and refresh the payment. A partial payment leaves a positive balance and PARTIALLY_PAID status.",
       "tags": ["registrar", "payment", "partial", "invoice", "persistence", "billing"],
       "scope": "repo",
       "source_type": "test",
       "evidence_summary": "The canonical billing service and focused partial-payment test establish the persistence boundary.",
       "anchors": [
-        {"path": "backend/app/services/billing_service_pkg/_payments.py", "sha256": "1bc22873a38f8ae646b3b8068e9feb427ec201ac81611a43a410184d61c107e2"},
-        {"path": "backend/tests/unit/test_record_payment_migration.py", "sha256": "c312c39256b65c2f283bff470b0a209b7adbf7a1aa829e11ba69490e6f5a660d"}
+        {"path": "backend/app/services/billing_service_pkg/_payments.py", "sha256": "d5bdddbbb6bbdeb73127a09a6585d7bee62a95c8d4eeb06f234b6a81ce0d0064"},
+        {"path": "backend/tests/unit/test_record_payment_migration.py", "sha256": "387ee769c98a0906a64402893624534986d22d8f02decab8e65c6f4d9342ca58"}
       ],
       "supersedes": []
     },
@@ -58,14 +58,14 @@
       "key": "telegram-staff-token-storage-migration",
       "kind": "fact",
       "topic": "Telegram staff token storage",
-      "summary": "Alembic revision 0025_telegram_staff_link_tokens creates the telegram_staff_link_tokens table, and TelegramStaffLinkToken is its SQLAlchemy model. Verify current migration-chain state before relying on deployment status.",
+      "summary": "Revision 0025_telegram_staff_link_tokens defines telegram_staff_link_tokens. TelegramStaffLinkToken maps it in SQLAlchemy. Check the target migration history separately before claiming deployment.",
       "tags": ["telegram", "staff", "token", "storage", "migration", "alembic", "model"],
       "scope": "repo",
       "source_type": "source",
       "evidence_summary": "The creating migration and mapped model are present in the current source tree.",
       "anchors": [
-        {"path": "backend/alembic/versions/0025_telegram_staff_link_tokens.py", "sha256": "e86a8d21f08be785c582ed382b508300bcaa2ab26891509ec75f93a2239d8f27"},
-        {"path": "backend/app/models/telegram_config.py", "sha256": "c2568859491a4b1517c08fe0e9eda0520d1eeb40c83b8fb03652cdabbe26e9cb"}
+        {"path": "backend/alembic/versions/0025_telegram_staff_link_tokens.py", "sha256": "c6f46e1db82cf3eec0a7e9ec80deabe08904abb60db3d10de51c8c12a1979c7d"},
+        {"path": "backend/app/models/telegram_config.py", "sha256": "12f3d9aae0e97a6644e71e4c6e68ae644157128749601a819573d24360f8606d"}
       ],
       "supersedes": []
     },
@@ -75,16 +75,16 @@
       "key": "derma-history-mixed-direction-order",
       "kind": "lesson",
       "topic": "dermatology history read model",
-      "summary": "The derma history order is entry_date DESC, created_at DESC, source ASC, record_id DESC, position ASC. A fully ascending index does not satisfy this mixed-direction order and can force a temp-btree sort; index directions must match the query order. The focused read-model test pins the endpoint order.",
+      "summary": "Derma history uses entry_date DESC, created_at DESC, source ASC, record_id DESC, position ASC. Preserve these mixed directions in the read-model indexes. The read-model test checks agreement with the endpoint.",
       "tags": ["derma", "history", "order by", "index", "mixed direction", "temp-btree", "performance"],
       "scope": "repo",
       "source_type": "source",
       "evidence_summary": "The endpoint, model indexes, migration, and read-model order test encode the ordering contract and its index lesson.",
       "anchors": [
-        {"path": "backend/app/api/v1/endpoints/derma.py", "sha256": "0136e3bcbc9916777efbc49a105a4df5fe12dcc962b0f3c02a7b69e1c5cc977e"},
-        {"path": "backend/app/models/derma_history.py", "sha256": "011adc1b51e2b9a3db5dd9305c7d14fbbb4e6295361bcbd8b9e8007c46232626"},
-        {"path": "backend/alembic/versions/0076_derma_history_read_order.py", "sha256": "b4ccc9f26cbd1bcd7d6dd7ebccdbb128b9001096de5abe716b2836ba8e4cfdd6"},
-        {"path": "backend/tests/integration/test_derma_history_read_model.py", "sha256": "0b6bf2eff8cc043c0482a58c8bacb849de4e18b12fb1b1af3b89bd5a56dd2aff"}
+        {"path": "backend/app/api/v1/endpoints/derma.py", "sha256": "e874db8d579930385e82a19453ccfb4a0a46e201a8558e4fd3db7bdef066365a"},
+        {"path": "backend/app/models/derma_history.py", "sha256": "f71692cd7784340ba6dc5a7de9afeccd385d308e13f944c86570fe8996f074d1"},
+        {"path": "backend/alembic/versions/0076_derma_history_read_order.py", "sha256": "aa56238890c67176500ae547184ca9dbb9070aa047dd877656d12d131ded747f"},
+        {"path": "backend/tests/integration/test_derma_history_read_model.py", "sha256": "51a649387ea4514a34a56b5325c5c3884bcd47cdb68cbb0b313f7b9ad77543d4"}
       ],
       "supersedes": []
     },
@@ -94,14 +94,14 @@
       "key": "session-worktree-production-staging-boundary",
       "kind": "fact",
       "topic": "agent worktrees and staging",
-      "summary": "Agent sessions use separate worktrees. Production deploys only from a clean, synced main tree. Staging is an isolated WSL Compose project with separate data and synthetic fixtures; treat each stack as ephemeral, tear it down after validation, and preserve it only for a recorded failure investigation. Check state before use. A deployment or system-health claim requires the full staging validation runbook.",
+      "summary": "Use separate worktrees for sessions and only a clean, synced main tree for production deployment. Full release staging uses a fresh published Codex Cloud final task; clinic-host WSL staging requires explicit approval and uses an isolated Compose project with synthetic fixtures. Verify teardown, including after interruption; retain a failed stack only with explicit KEEP_STAGING=1 recorded.",
       "tags": ["worktree", "production", "staging", "synthetic", "deploy", "validation"],
       "scope": "repo",
       "source_type": "documentation",
-      "evidence_summary": "The session-worktree runbook defines checkout, production, and synthetic-staging boundaries; the staging runbook defines required validation.",
+      "evidence_summary": "The session worktree and staging runbooks define environment isolation, cleanup and validation boundaries.",
       "anchors": [
-        {"path": "docs/runbooks/AGENT_SESSION_WORKTREES.md", "sha256": "fc5686861c5fbe5e47402a9302aeca35ee136611db2d6fb668dd0bc0ff8b47f8"},
-        {"path": "docs/runbooks/STAGING_VALIDATION.md", "sha256": "2582391e7ab7709f98b742a5ee23f1ddf2767269173864c9cfdc711d04ffe20a"}
+        {"path": "docs/runbooks/AGENT_SESSION_WORKTREES.md", "sha256": "c9b69d5ab45c038590f49b7a4a7169a7aea77a4e798623b456e777557f190c30"},
+        {"path": "docs/runbooks/STAGING_VALIDATION.md", "sha256": "7ff08ec383f194cfe9b3687a18dcf7db9bd689fe88692fb5791b33b22f933c24"}
       ],
       "supersedes": []
     }

@@ -1,12 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../client', () => ({
-  api: { get: vi.fn(), post: vi.fn() },
+  api: { get: vi.fn(), post: vi.fn(), delete: vi.fn() },
 }));
 
 import { api } from '../client';
 import {
   clearPendingPublicBookingSelection,
+  createPatientPublicBookingAttemptRecovery,
   createPatientConfirmedPublicBookingAppointment,
   createPatientPublicBookingRequest,
   getPendingPublicBookingLocale,
@@ -15,8 +16,11 @@ import {
   getPublicBookingOptions,
   listPatientPublicBookingRequests,
   getPublicBookingPath,
+  getPatientPublicBookingAttemptRecovery,
   isUnknownPublicBookingOutcome,
   resubmitPatientPublicBookingRequest,
+  resolvePatientPublicBookingAttemptRecovery,
+  submitPatientPublicBookingAttemptRecovery,
   savePublicBookingSelection,
   takePendingPublicBookingResume,
   withdrawPatientPublicBookingRequest,
@@ -31,7 +35,7 @@ describe('publicBooking API adapter', () => {
     clearPendingPublicBookingSelection();
   });
 
-  it('uses the existing public options and no-cache availability contracts', async () => {
+  it('reads options and availability without adding headers outside the API CORS allowlist', async () => {
     mockedApi.get.mockResolvedValueOnce({ data: { settings_version: 3 } });
     mockedApi.get.mockResolvedValueOnce({ data: { date: '2026-10-28', timezone: 'Asia/Tashkent', settings_version: 3, slots: ['09:00:00'] } });
 
@@ -40,12 +44,10 @@ describe('publicBooking API adapter', () => {
 
     expect(mockedApi.get).toHaveBeenNthCalledWith(1, '/public-site/booking-options', {
       params: { locale: 'ru' },
-      headers: { 'Cache-Control': 'no-cache' },
       signal: undefined,
     });
     expect(mockedApi.get).toHaveBeenNthCalledWith(2, '/public-site/availability', {
       params: { service_slug: 'cardiology', doctor_slug: 'doctor-one', date: '2026-10-28' },
-      headers: { 'Cache-Control': 'no-cache' },
       signal: undefined,
     });
   });
@@ -96,7 +98,7 @@ describe('publicBooking API adapter', () => {
     expect(body).not.toHaveProperty('patient_id');
   });
 
-  it('loads only the authenticated patient booking request list without caching', async () => {
+  it('leaves authenticated list headers to the shared client', async () => {
     mockedApi.get.mockResolvedValueOnce({ data: { items: [{ id: 'request-1' }] } });
 
     const result = await listPatientPublicBookingRequests({ limit: 20, offset: 10 });
@@ -104,7 +106,23 @@ describe('publicBooking API adapter', () => {
     expect(result).toEqual([{ id: 'request-1' }]);
     expect(mockedApi.get).toHaveBeenCalledWith('/patients/booking-requests', {
       params: { limit: 20, offset: 10 },
-      headers: { 'Cache-Control': 'no-cache' },
+    });
+  });
+
+  it('fetches the latest slots again on retry without a Cache-Control preflight', async () => {
+    const selection = { serviceSlug: 'cardiology', doctorSlug: 'doctor-one', date: '2026-10-28' };
+    const { signal } = new AbortController();
+    mockedApi.get.mockResolvedValueOnce({ data: { slots: ['09:00:00'] } });
+    mockedApi.get.mockResolvedValueOnce({ data: { slots: [] } });
+
+    await getPublicBookingAvailability(selection);
+    const refreshed = await getPublicBookingAvailability({ ...selection, signal });
+
+    expect(refreshed.slots).toEqual([]);
+    expect(mockedApi.get).toHaveBeenCalledTimes(2);
+    expect(mockedApi.get).toHaveBeenLastCalledWith('/public-site/availability', {
+      params: { service_slug: selection.serviceSlug, doctor_slug: selection.doctorSlug, date: selection.date },
+      signal,
     });
   });
 
@@ -135,6 +153,97 @@ describe('publicBooking API adapter', () => {
       body,
       { headers: { 'Idempotency-Key': 'resubmit-key' }, expectedAuthSessionGeneration: 7 },
     );
+  });
+
+  it('stores an exact serialized attempt on the server before booking mutation', async () => {
+    const record = {
+      id: 'attempt-id',
+      operation: 'create_request',
+      request_id: null,
+      idempotency_key: 'persisted-key',
+      request_body: '{"service_slug":"cardiology"}',
+      expires_at: '2030-04-05T09:15:00Z',
+    } as const;
+    mockedApi.post.mockResolvedValueOnce({ data: record });
+
+    await expect(createPatientPublicBookingAttemptRecovery({
+      operation: 'create_request',
+      idempotencyKey: record.idempotency_key,
+      requestBody: record.request_body,
+      sessionGeneration: 7,
+    })).resolves.toEqual(record);
+
+    expect(mockedApi.post).toHaveBeenCalledWith('/patients/public-booking/attempt-recovery', {
+      operation: 'create_request',
+      request_id: null,
+      idempotency_key: 'persisted-key',
+      request_body: '{"service_slug":"cardiology"}',
+    }, { expectedAuthSessionGeneration: 7 });
+  });
+
+  it('recovers the active owner attempt and resolves it with the same session generation', async () => {
+    const record = {
+      id: 'attempt-id',
+      operation: 'create_request',
+      request_id: null,
+      idempotency_key: 'persisted-key',
+      request_body: '{"service_slug":"cardiology"}',
+      expires_at: '2030-04-05T09:15:00Z',
+    };
+    mockedApi.get.mockResolvedValueOnce({ data: record });
+    mockedApi.delete.mockResolvedValueOnce({ data: undefined });
+
+    await expect(getPatientPublicBookingAttemptRecovery(9)).resolves.toEqual(record);
+    await resolvePatientPublicBookingAttemptRecovery('attempt/id', 9);
+
+    expect(mockedApi.get).toHaveBeenCalledWith(
+      '/patients/public-booking/attempt-recovery',
+      { expectedAuthSessionGeneration: 9 },
+    );
+    expect(mockedApi.delete).toHaveBeenCalledWith(
+      '/patients/public-booking/attempt-recovery/attempt%2Fid',
+      { expectedAuthSessionGeneration: 9 },
+    );
+  });
+
+  it.each([
+    {
+      operation: 'create_request' as const,
+      request_id: null,
+      path: '/patients/booking-requests',
+    },
+    {
+      operation: 'confirmed_appointment' as const,
+      request_id: null,
+      path: '/patients/public-booking/appointments',
+    },
+    {
+      operation: 'resubmit_request' as const,
+      request_id: 'request/id',
+      path: '/patients/booking-requests/request%2Fid/resubmit',
+    },
+  ])('replays $operation as the exact JSON string and original key', async ({
+    operation, request_id, path,
+  }) => {
+    mockedApi.post.mockResolvedValueOnce({ data: {} });
+    const exactBody = '{ "service_slug" : "cardiology", "x":1 }';
+
+    await submitPatientPublicBookingAttemptRecovery({
+      id: 'attempt-id',
+      operation,
+      request_id,
+      idempotency_key: 'persisted-key',
+      request_body: exactBody,
+      expires_at: '2030-04-05T09:15:00Z',
+    }, 11);
+
+    expect(mockedApi.post).toHaveBeenCalledWith(path, exactBody, {
+      headers: {
+        'Idempotency-Key': 'persisted-key',
+        'Content-Type': 'application/json',
+      },
+      expectedAuthSessionGeneration: 11,
+    });
   });
 
   it('keeps a short-lived selection only in memory and consumes it once', () => {

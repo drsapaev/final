@@ -164,6 +164,11 @@ class DailyQueue(Base):
     opened_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )  # Факт открытия приема
+    # While reception is open, opened_at is authoritative. Preserve the first
+    # cutoff if staff reset it to re-enable ordinary online registration.
+    morning_qr_closed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
     # Информация о кабинете
     cabinet_number: Mapped[str | None] = mapped_column(
@@ -274,13 +279,18 @@ class OnlineQueueEntry(Base):
             name="ck_queue_encounter_patient_present",
         ).ddl_if(dialect="postgresql"),
         ForeignKeyConstraint(
-            ["encounter_id", "patient_id"], ["encounters.id", "encounters.patient_id"],
-            name="fk_queue_encounter_patient", deferrable=True, initially="DEFERRED",
+            ["encounter_id", "patient_id"],
+            ["encounters.id", "encounters.patient_id"],
+            name="fk_queue_encounter_patient",
+            deferrable=True,
+            initially="DEFERRED",
         ),
         ForeignKeyConstraint(
             ["visit_id", "patient_id", "encounter_id"],
             ["visits.id", "visits.patient_id", "visits.encounter_id"],
-            name="fk_queue_visit_encounter", deferrable=True, initially="DEFERRED",
+            name="fk_queue_visit_encounter",
+            deferrable=True,
+            initially="DEFERRED",
         ),
     )
 
@@ -309,7 +319,10 @@ class OnlineQueueEntry(Base):
         Integer, ForeignKey("patients.id", ondelete="SET NULL"), nullable=True
     )  # ✅ SECURITY: SET NULL to preserve queue history for analytics and audit
     encounter_id: Mapped[int | None] = mapped_column(
-        Integer, ForeignKey("encounters.id", ondelete="SET NULL"), nullable=True, index=True
+        Integer,
+        ForeignKey("encounters.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
     )
     patient_name: Mapped[str | None] = mapped_column(
         String(200), nullable=True

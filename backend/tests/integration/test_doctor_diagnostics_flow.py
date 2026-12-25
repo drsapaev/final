@@ -1,7 +1,7 @@
 """A diagnostics interruption must not replace or close the started visit."""
 
 import secrets
-from datetime import date
+from datetime import date, datetime, time
 
 import pytest
 from sqlalchemy import event, update
@@ -9,6 +9,7 @@ from sqlalchemy import event, update
 from app.api.v1.endpoints.qr_queue import _entries
 from app.core.security import get_password_hash
 from app.crud import clinic
+from app.models.appointment import Appointment
 from app.models.clinic import Doctor
 from app.models.online_queue import DailyQueue, OnlineQueueEntry
 from app.models.user import User
@@ -361,3 +362,178 @@ def test_legacy_diagnostics_does_not_overwrite_newer_queue_status(
     assert (row.diagnostics_started_at is None) is stale
     assert row.visit_id == visit_id
     assert db_session.get(Visit, visit_id).notes == "SYNTHETIC UNCHANGED NOTE"
+
+
+@pytest.mark.parametrize("has_pair", [True, False], ids=["paired", "checked-no-pair"])
+@pytest.mark.parametrize(
+    "actions",
+    [
+        ("pause", "complete"),
+        ("complete", "pause"),
+        ("resume", "complete"),
+        ("complete", "resume"),
+        ("resume", "resume", "complete"),
+    ],
+    ids=[
+        "pause-first",
+        "complete-first",
+        "resume-first",
+        "complete-while-paused",
+        "repeat-resume",
+    ],
+)
+def test_joint_ordered_pair_completion(
+    client, db_session, test_doctor_user, test_patient, monkeypatch, has_pair, actions
+):
+    """Ordered HTTP cases; SQLite is not a PostgreSQL lock/concurrency proof."""
+    entry, visit, headers = _fixture(
+        client,
+        db_session,
+        test_doctor_user,
+        test_patient,
+        entry_status="called",
+        visit_status="open",
+    )
+    db = db_session
+    day = visit.visit_date
+    visit.department = "general"
+    monkeypatch.setattr(
+        "app.api.v1.endpoints.doctor_integration._queue_ops._clinic_now",
+        lambda _db: datetime.combine(day, time(13)),
+    )
+
+    def appointment(slot):
+        return Appointment(
+            patient_id=visit.patient_id,
+            doctor_id=visit.doctor_id,
+            appointment_date=day,
+            appointment_time=slot,
+            status="paid",
+            visit_type="paid",
+            payment_type="cash",
+            services=["consultation"],
+        )
+
+    adjacent = appointment("13:00")
+    original = appointment("09:15") if has_pair else None
+    db.add(adjacent)
+    if original is not None:
+        db.add(original)
+    db.commit()
+    entry_id, visit_id = entry.id, visit.id
+    adjacent_id = adjacent.id
+    original_id = original.id if original is not None else None
+    count_before = db.query(Visit).count()
+    base = f"/api/v1/doctor/queue/{entry_id}"
+    urls = {
+        "pause": f"/api/v1/queue/entry/{entry_id}/diagnostics",
+        "resume": f"{base}/start-visit",
+        "complete": f"{base}/complete",
+    }
+
+    def post(action):
+        return client.post(urls[action], headers=headers)
+
+    started = post("resume")
+    assert started.status_code == 200, started.text
+    assert started.json()["visit_id"] == visit_id
+    db.refresh(visit)
+    assert visit.started_appointment_checked is True
+    assert visit.started_appointment_id == original_id
+    assert visit.visit_time == "13:00"
+    stamped_note = visit.notes
+
+    if "resume" in actions:
+        paused = post("pause")
+        assert paused.status_code == 200, paused.text
+        expected_state = "diagnostics"
+    else:
+        expected_state = "in_progress"
+
+    for action in actions:
+        allowed = (
+            (action == "pause" and expected_state == "in_progress")
+            or (action == "resume" and expected_state == "diagnostics")
+            or (
+                action == "complete"
+                and expected_state in {"in_progress", "diagnostics"}
+            )
+        )
+        response = post(action)
+        if allowed:
+            assert response.status_code == 200, response.text
+            if action == "resume":
+                assert response.json()["visit_id"] == visit_id
+            expected_state = {
+                "pause": "diagnostics",
+                "resume": "in_progress",
+                "complete": "served",
+            }[action]
+        else:
+            assert response.status_code in {400, 409}, response.text
+        db.expire_all()
+        entry = db.get(OnlineQueueEntry, entry_id)
+        visit = db.get(Visit, visit_id)
+        assert entry.status == expected_state
+        assert entry.visit_id == visit_id
+        assert visit.status == (
+            "completed" if expected_state == "served" else "in_progress"
+        )
+        assert visit.started_appointment_checked is True
+        assert visit.started_appointment_id == original_id
+        assert visit.visit_time == "13:00"
+        assert visit.notes == stamped_note
+        assert db.query(Visit).count() == count_before
+        assert db.get(Appointment, adjacent_id).status == "paid"
+        if original_id is not None:
+            assert db.get(Appointment, original_id).status == (
+                "completed" if expected_state == "served" else "paid"
+            )
+    assert expected_state == "served"
+
+
+def test_joint_legacy_unchecked_pair(
+    client, db_session, test_doctor_user, test_patient
+):
+    """A legacy unchecked visit can use its exact slot; explicit no-pair cannot."""
+    entry, visit, headers = _fixture(client, db_session, test_doctor_user, test_patient)
+    db = db_session
+    visit.department = "general"
+    original = Appointment(
+        patient_id=visit.patient_id,
+        doctor_id=visit.doctor_id,
+        appointment_date=visit.visit_date,
+        appointment_time="09:15",
+        status="paid",
+        visit_type="paid",
+        payment_type="cash",
+        services=["consultation"],
+    )
+    adjacent = Appointment(
+        patient_id=visit.patient_id,
+        doctor_id=visit.doctor_id,
+        appointment_date=visit.visit_date,
+        appointment_time="13:00",
+        status="paid",
+        visit_type="paid",
+        payment_type="cash",
+        services=["consultation"],
+    )
+    db.add_all([original, adjacent])
+    db.commit()
+    assert visit.started_appointment_checked is False
+    entry_id, visit_id = entry.id, visit.id
+    original_id, adjacent_id = original.id, adjacent.id
+    count_before = db.query(Visit).count()
+    response = client.post(f"/api/v1/doctor/queue/{entry_id}/complete", headers=headers)
+    assert response.status_code == 200, response.text
+    db.expire_all()
+    assert db.get(OnlineQueueEntry, entry_id).visit_id == visit_id
+    assert db.get(OnlineQueueEntry, entry_id).status == "served"
+    visit = db.get(Visit, visit_id)
+    assert visit.status == "completed"
+    assert visit.started_appointment_checked is False
+    assert visit.started_appointment_id is None
+    assert db.get(Appointment, original_id).status == "completed"
+    assert db.get(Appointment, adjacent_id).status == "paid"
+    assert db.query(Visit).count() == count_before

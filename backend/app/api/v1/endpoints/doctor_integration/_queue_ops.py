@@ -24,6 +24,7 @@ from app.api.v1.endpoints.doctor_integration._helpers import (  # noqa: F401
     _ensure_schedule_next_patient_access,
     _ensure_visit_doctor_access,
     _normalize_queue_specialty,
+    _resolve_complete_doctor_access,
     _resolve_queue_allowed_tags,
     _resolve_queue_specialty_variants,
     _serialize_queue_doctor,
@@ -55,14 +56,25 @@ from app.services.emr_completion_policy import (
 from app.services.emr_completion_policy import (
     saved_emr_pairs as get_saved_emr_pairs,
 )
+from app.services.queue_call_authorization import (
+    QueueCallAuthorizationError,
+    authorize_queue_call,
+)
 
 
-def _stage_locked_appointment_completion(appointment) -> None:
+def _stage_locked_appointment_completion(
+    appointment,
+    *,
+    completed_by_user_id: int | None = None,
+    completed_as_covering: bool = False,
+) -> None:
     """Validate the legacy paid-to-completed shortcut without reopening terminals.
 
     Existing queue flows complete paid appointments directly. Validate both
     canonical legs in memory in the same transaction, without emitting a
-    separate in-visit commit or its side effects.
+    separate in-visit commit or its side effects. Fresh completions record the
+    actual performer and covering flag; idempotent re-stages keep the first
+    attribution untouched.
     """
     raw = appointment.status
     if raw not in {"paid", "confirmed", "in_visit", "completed"}:
@@ -76,6 +88,9 @@ def _stage_locked_appointment_completion(appointment) -> None:
         current = AppointmentStatus.IN_VISIT
     if not can_transition_status(current, AppointmentStatus.COMPLETED):
         raise HTTPException(status_code=409, detail="Завершение записи недоступно")
+    if completed_by_user_id is not None:
+        appointment.completed_by_user_id = completed_by_user_id
+        appointment.completed_as_covering = bool(completed_as_covering)
     appointment.status = AppointmentStatus.COMPLETED.value
 
 
@@ -746,60 +761,18 @@ def call_patient(
                 status_code=status.HTTP_404_NOT_FOUND, detail="Очередь не найдена"
             )
 
-        doctor = daily_queue.specialist
-
-        if not doctor:
-            # QD-2C (Codex round-34 P2): чистая ресурсная очередь
-            # (specialist NULL) — валидный владелец этой командной
-            # поверхности (Admin-only, той же формой, что и
-            # completion-политика round-5): прежний безусловный 404 не
-            # давал вызвать тикет ресурсной поверхности lab/ECG.
-            if getattr(daily_queue, "queue_resource_id", None) is None:
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail="Врач не найден для этой очереди",
-                )
-            if current_user.role != "Admin":
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="Нет прав для работы с этой очередью",
-                )
-
-        # PR-26: Allow any doctor of the same specialty to call patients
-        # from this queue. Previously, only the queue owner (doctor.user_id
-        # matching current_user.id) could call — which broke when multiple
-        # doctors of the same specialty shared a queue.
-        # Now: Admin can always call; any doctor can call from queues
-        # where the queue's doctor has the same specialty as the caller.
-        if current_user.role != "Admin":
-            caller_doctor = (
-                db.query(Doctor)
-                .filter(
-                    Doctor.user_id == current_user.id,
-                    Doctor.active == True,
-                )
-                .first()
+        try:
+            doctor = authorize_queue_call(
+                db,
+                actor=current_user,
+                queue=daily_queue,
+                resource_allowed_roles=("Admin",),
             )
-
-            if not caller_doctor:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="Только врач может вызывать пациентов",
-                )
-
-            # Allow if caller is the queue owner OR has the same specialty
-            if doctor.user_id != current_user.id:
-                caller_specialty = (caller_doctor.specialty or "").lower().strip()
-                queue_specialty = (doctor.specialty or "").lower().strip()
-                if (
-                    not caller_specialty
-                    or not queue_specialty
-                    or caller_specialty != queue_specialty
-                ):
-                    raise HTTPException(
-                        status_code=status.HTTP_403_FORBIDDEN,
-                        detail="Нет прав для работы с этой очередью — вы не владелец и специальность не совпадает",
-                    )
+        except QueueCallAuthorizationError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Нет прав для вызова пациента из этой очереди",
+            ) from exc
 
         if not daily_queue.active:
             raise HTTPException(
@@ -1245,7 +1218,7 @@ def complete_patient_visit(
                 )
                 visit = None
         if visit:
-            _ensure_legacy_complete_doctor_access(
+            completed_as_covering = _ensure_legacy_complete_doctor_access(
                 db,
                 record_doctor_id=visit.doctor_id,
                 current_user=current_user,
@@ -1260,6 +1233,8 @@ def complete_patient_visit(
                 visit_id=visit.id,
                 current_user=current_user,
                 commit=False,
+                completed_by_user_id=current_user.id,
+                completed_as_covering=completed_as_covering,
             )
             # DOCCOMP-BE-001: attach the legacy payload inside the same
             # transaction as the status transition. A payload that cannot
@@ -1300,7 +1275,7 @@ def complete_patient_visit(
                 )
                 appointment = None
         if appointment:
-            _ensure_legacy_complete_doctor_access(
+            completed_as_covering = _ensure_legacy_complete_doctor_access(
                 db,
                 record_doctor_id=appointment.doctor_id,
                 current_user=current_user,
@@ -1342,7 +1317,11 @@ def complete_patient_visit(
             # Validate the refreshed locked state, not an earlier identity-map
             # snapshot that may predate a patient's cancellation.
             try:
-                _stage_locked_appointment_completion(appointment)
+                _stage_locked_appointment_completion(
+                    appointment,
+                    completed_by_user_id=current_user.id,
+                    completed_as_covering=completed_as_covering,
+                )
             except HTTPException:
                 db.rollback()
                 raise
@@ -1367,13 +1346,14 @@ def complete_patient_visit(
             # synthetic-владельца (владелец-врач не совпадал ни с одним
             # человеком → проходил только Admin): этот доктор-командой
             # ресурсную запись завершает ТОЛЬКО Admin.
-            if current_user.role != "Admin" and (
-                doctor is None or doctor.user_id != current_user.id
-            ):
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="Нет прав для работы с этой очередью",
-                )
+            # DOCWORKFLOW-BE-001: an active same-specialty covering doctor
+            # admitted by call/start can also complete the queue record.
+            completed_as_covering = _resolve_complete_doctor_access(
+                db,
+                record_doctor_id=doctor.id if doctor is not None else None,
+                current_user=current_user,
+                forbidden_detail="Нет прав для работы с этой очередью",
+            )
 
             # Отмечаем запись очереди как обслуженную
             if "complete" not in _doctor_queue_available_actions(queue_entry):
@@ -1461,6 +1441,8 @@ def complete_patient_visit(
                 current_user=current_user,
                 commit=False,
                 completion_specialty=completion_specialty,
+                completed_by_user_id=current_user.id,
+                completed_as_covering=completed_as_covering,
             )
             resolved_visit.updated_at = changed_at
 
@@ -1496,7 +1478,11 @@ def complete_patient_visit(
             if appointment is not None:
                 db.refresh(appointment)
                 try:
-                    _stage_locked_appointment_completion(appointment)
+                    _stage_locked_appointment_completion(
+                        appointment,
+                        completed_by_user_id=current_user.id,
+                        completed_as_covering=completed_as_covering,
+                    )
                 except HTTPException:
                     db.rollback()
                     raise

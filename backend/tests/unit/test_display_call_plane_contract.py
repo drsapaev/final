@@ -123,7 +123,9 @@ def _make_entry(
     return entry
 
 
-def _service_with_silent_manager(db: Session) -> tuple[DisplayWebSocketApiService, AsyncMock]:
+def _service_with_silent_manager(
+    db: Session,
+) -> tuple[DisplayWebSocketApiService, AsyncMock]:
     broadcast = AsyncMock()
     manager = SimpleNamespace(connections=[], broadcast_patient_call=broadcast)
     return DisplayWebSocketApiService(db, manager_provider=lambda: manager), broadcast
@@ -142,22 +144,30 @@ def _clinic_day(db: Session):
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "terminal_status",
-    ["called", "in_service", "diagnostics", "served", "incomplete", "no_show", "cancelled"],
+    [
+        "called",
+        "in_service",
+        "diagnostics",
+        "served",
+        "incomplete",
+        "no_show",
+        "cancelled",
+    ],
 )
 async def test_display_call_rejects_non_waiting_entry(db_session, terminal_status):
     """DISPLAYCALL-BE-001: a terminal/active-non-waiting entry cannot be
     re-called from the display surface — 409, row untouched, no broadcast."""
     service, broadcast = _service_with_silent_manager(db_session)
     day = _clinic_day(db_session)
-    user = _make_user(db_session, "call_plane_admin_1")
+    user = _make_user(db_session, "call_plane_doctor_1", role="Doctor")
     doctor = _make_doctor(db_session, user.id, "cardiology")
-    queue = _make_queue(db_session, day, specialist_id=doctor.id, queue_tag="cardiology")
+    queue = _make_queue(
+        db_session, day, specialist_id=doctor.id, queue_tag="cardiology"
+    )
     entry = _make_entry(db_session, queue, number=5, status=terminal_status)
 
     with pytest.raises(DisplayWebSocketApiDomainError) as exc_info:
-        await service.call_patient(
-            entry_id=entry.id, board_ids=[], current_user=user
-        )
+        await service.call_patient(entry_id=entry.id, board_ids=[], current_user=user)
 
     assert exc_info.value.status_code == 409
     db_session.refresh(entry)
@@ -173,7 +183,7 @@ async def test_display_call_rejects_inactive_queue(db_session):
     the display surface even when the entry still says waiting."""
     service, broadcast = _service_with_silent_manager(db_session)
     day = _clinic_day(db_session)
-    user = _make_user(db_session, "call_plane_admin_2")
+    user = _make_user(db_session, "call_plane_doctor_2", role="Doctor")
     doctor = _make_doctor(db_session, user.id, "dermatology")
     queue = _make_queue(
         db_session, day, specialist_id=doctor.id, queue_tag="dermatology", active=False
@@ -197,18 +207,75 @@ async def test_display_call_happy_path_waiting_to_called_once(db_session):
     single broadcast."""
     service, broadcast = _service_with_silent_manager(db_session)
     day = _clinic_day(db_session)
-    user = _make_user(db_session, "call_plane_admin_3")
+    user = _make_user(db_session, "call_plane_doctor_3", role="Doctor")
     doctor = _make_doctor(db_session, user.id, "cardiology")
-    queue = _make_queue(db_session, day, specialist_id=doctor.id, queue_tag="cardiology")
+    queue = _make_queue(
+        db_session, day, specialist_id=doctor.id, queue_tag="cardiology"
+    )
     entry = _make_entry(db_session, queue, number=7)
 
-    result = await service.call_patient(entry_id=entry.id, board_ids=[], current_user=user)
+    result = await service.call_patient(
+        entry_id=entry.id, board_ids=[], current_user=user
+    )
 
     assert result["success"] is True
     db_session.refresh(entry)
     assert entry.status == "called"
     assert entry.called_at is not None
     assert entry.called_by_user_id == user.id
+    broadcast.assert_awaited_once()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("role", ["Admin", "Registrar", "Doctor"])
+@pytest.mark.asyncio
+async def test_non_owner_cannot_call_physician_queue_through_display(db_session, role):
+    service, broadcast = _service_with_silent_manager(db_session)
+    day = _clinic_day(db_session)
+    owner = _make_user(db_session, f"display_owner_{role.lower()}", role="Doctor")
+    doctor = _make_doctor(db_session, owner.id, "cardiology")
+    queue = _make_queue(
+        db_session, day, specialist_id=doctor.id, queue_tag="cardiology"
+    )
+    entry = _make_entry(db_session, queue, number=8)
+    caller = _make_user(db_session, f"display_caller_{role.lower()}", role=role)
+    if role == "Doctor":
+        _make_doctor(db_session, caller.id, "cardiology")
+
+    with pytest.raises(DisplayWebSocketApiDomainError) as exc_info:
+        await service.call_patient(entry_id=entry.id, board_ids=[], current_user=caller)
+
+    assert exc_info.value.status_code == 403
+    db_session.refresh(entry)
+    assert entry.status == "waiting"
+    assert entry.called_by_user_id is None
+    broadcast.assert_not_awaited()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_admin_can_call_existing_pure_resource_queue_through_display(db_session):
+    service, broadcast = _service_with_silent_manager(db_session)
+    day = _clinic_day(db_session)
+    admin = _make_user(db_session, "display_resource_admin", role="Admin")
+    resource = _make_resource(db_session, "display_lab_resource", "lab")
+    queue = _make_queue(
+        db_session,
+        day,
+        specialist_id=None,
+        queue_resource_id=resource.id,
+        queue_tag="lab",
+    )
+    entry = _make_entry(db_session, queue, number=9)
+
+    result = await service.call_patient(
+        entry_id=entry.id, board_ids=[], current_user=admin
+    )
+
+    assert result["success"] is True
+    db_session.refresh(entry)
+    assert entry.status == "called"
+    assert entry.called_by_user_id == admin.id
     broadcast.assert_awaited_once()
 
 
@@ -224,7 +291,9 @@ def test_display_next_waiting_prefers_priority_over_ticket_number(db_session):
     day = _clinic_day(db_session)
     user = _make_user(db_session, "call_plane_admin_4")
     doctor = _make_doctor(db_session, user.id, "cardiology")
-    queue = _make_queue(db_session, day, specialist_id=doctor.id, queue_tag="cardiology")
+    queue = _make_queue(
+        db_session, day, specialist_id=doctor.id, queue_tag="cardiology"
+    )
     base = datetime.now(UTC) - timedelta(hours=1)
     _make_entry(db_session, queue, number=3, priority=0, queue_time=base)
     restored = _make_entry(
@@ -245,7 +314,9 @@ def test_display_next_waiting_tie_breaks_by_queue_time_then_id(db_session):
     day = _clinic_day(db_session)
     user = _make_user(db_session, "call_plane_admin_5")
     doctor = _make_doctor(db_session, user.id, "cardiology")
-    queue = _make_queue(db_session, day, specialist_id=doctor.id, queue_tag="cardiology")
+    queue = _make_queue(
+        db_session, day, specialist_id=doctor.id, queue_tag="cardiology"
+    )
     base = datetime.now(UTC) - timedelta(hours=2)
     early = _make_entry(
         db_session, queue, number=9, priority=0, queue_time=None, created_at=base
@@ -276,7 +347,9 @@ async def test_display_quick_call_calls_priority_entry_not_lowest_ticket(db_sess
     day = _clinic_day(db_session)
     user = _make_user(db_session, "call_plane_doctor_6", role="Doctor")
     doctor = _make_doctor(db_session, user.id, "cardiology")
-    queue = _make_queue(db_session, day, specialist_id=doctor.id, queue_tag="cardiology")
+    queue = _make_queue(
+        db_session, day, specialist_id=doctor.id, queue_tag="cardiology"
+    )
     base = datetime.now(UTC) - timedelta(hours=1)
     low = _make_entry(db_session, queue, number=3, priority=0, queue_time=base)
     restored = _make_entry(
@@ -309,18 +382,19 @@ def test_claim_waiting_entry_is_conditional_on_status(db_session):
     day = _clinic_day(db_session)
     user = _make_user(db_session, "call_plane_admin_7")
     doctor = _make_doctor(db_session, user.id, "cardiology")
-    queue = _make_queue(db_session, day, specialist_id=doctor.id, queue_tag="cardiology")
+    queue = _make_queue(
+        db_session, day, specialist_id=doctor.id, queue_tag="cardiology"
+    )
     entry = _make_entry(db_session, queue, number=4)
     repo = DisplayWebSocketApiService(db_session).repository
     now = datetime.now(UTC)
 
-    assert repo.claim_waiting_entry(
-        entry, called_at=now, called_by_user_id=user.id
-    ) is True
     assert (
-        repo.claim_waiting_entry(
-            entry, called_at=now, called_by_user_id=user.id
-        )
+        repo.claim_waiting_entry(entry, called_at=now, called_by_user_id=user.id)
+        is True
+    )
+    assert (
+        repo.claim_waiting_entry(entry, called_at=now, called_by_user_id=user.id)
         is False
     )
     db_session.refresh(entry)
@@ -336,9 +410,11 @@ async def test_display_call_conflicts_when_entry_claimed_concurrently(db_session
     emits NO broadcast — no duplicate TV call event."""
     service, broadcast = _service_with_silent_manager(db_session)
     day = _clinic_day(db_session)
-    user = _make_user(db_session, "call_plane_admin_8")
+    user = _make_user(db_session, "call_plane_doctor_8", role="Doctor")
     doctor = _make_doctor(db_session, user.id, "cardiology")
-    queue = _make_queue(db_session, day, specialist_id=doctor.id, queue_tag="cardiology")
+    queue = _make_queue(
+        db_session, day, specialist_id=doctor.id, queue_tag="cardiology"
+    )
     entry = _make_entry(db_session, queue, number=6)
 
     real_claim = service.repository.claim_waiting_entry
@@ -379,12 +455,14 @@ def test_department_snapshot_returns_only_requested_department(db_session):
         db_session, day, specialist_id=cardio_doctor.id, queue_tag="cardiology"
     )
     cardio_waiting = _make_entry(db_session, cardio_queue, number=1)
-    cardio_served = _make_entry(
-        db_session, cardio_queue, number=2, status="served"
-    )
+    cardio_served = _make_entry(db_session, cardio_queue, number=2, status="served")
     lab_resource = _make_resource(db_session, "lab_resource", "lab")
     lab_queue = _make_queue(
-        db_session, day, specialist_id=None, queue_resource_id=lab_resource.id, queue_tag="lab"
+        db_session,
+        day,
+        specialist_id=None,
+        queue_resource_id=lab_resource.id,
+        queue_tag="lab",
     )
     lab_entry = _make_entry(db_session, lab_queue, number=9)
 
@@ -433,7 +511,9 @@ def test_department_snapshot_unknown_department_is_honestly_empty(db_session):
     day = _clinic_day(db_session)
     user = _make_user(db_session, "call_plane_admin_11")
     doctor = _make_doctor(db_session, user.id, "cardiology")
-    queue = _make_queue(db_session, day, specialist_id=doctor.id, queue_tag="cardiology")
+    queue = _make_queue(
+        db_session, day, specialist_id=doctor.id, queue_tag="cardiology"
+    )
     _make_entry(db_session, queue, number=1)
 
     payload = service.get_department_queue_state_payload(department="nonexistent_dept")

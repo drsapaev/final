@@ -4,11 +4,11 @@
     Local runtime watchdog (second level of monitoring - NEVER deploys).
 
 .DESCRIPTION
-    Checks ONLY localhost runtime health of uvicorn (:18000) and the
+    Checks ONLY localhost process liveness of uvicorn (:18000) and the
     cloudflared tunnel process. Performs NO git operations of any kind
     (no fetch, no pull, no deploy - deploy is a human/CI decision).
 
-    After <FailureThreshold> consecutive health failures it restarts the
+    After <FailureThreshold> consecutive liveness failures it restarts the
     CURRENTLY DEPLOYED runtime by invoking scripts\deploy_restart.ps1
     -RestartRuntime, which acquires the same
     Global\FinalClinicProductionRestart mutex as every deploy - so a
@@ -58,10 +58,12 @@ function Write-WatchdogLog {
     } catch { }
 }
 
-function Test-UvicornHealthy {
+function Test-UvicornLive {
     try {
-        $health = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/api/v1/health" -TimeoutSec $HealthTimeoutSec
-        return [bool]$health.ok
+        # Database readiness belongs to startup and monitoring, not process recovery.
+        $probe = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/api/v1/status" `
+            -TimeoutSec $HealthTimeoutSec -MaximumRedirection 0 -ErrorAction Stop
+        return ($probe.status -is [string] -and $probe.status -ceq 'ok')
     } catch {
         return $false
     }
@@ -84,32 +86,39 @@ function Set-ConsecutiveFailures {
     Set-Content -Path $StateFile -Value $Count
 }
 
-# --- 1. uvicorn runtime --------------------------------------------------------
-if (Test-UvicornHealthy) {
-    $failures = Get-ConsecutiveFailures
-    if ($failures -gt 0) {
-        Write-WatchdogLog "uvicorn healthy again after $failure(s); counter reset."
+function Invoke-UvicornRestart {
+    & powershell -NoProfile -ExecutionPolicy Bypass `
+        -File (Join-Path $MainTree 'scripts\deploy_restart.ps1') -RestartRuntime 2>&1 |
+        ForEach-Object { Write-WatchdogLog "deploy_restart: $_" }
+}
+
+function Invoke-UvicornWatchdog {
+    if (Test-UvicornLive) {
+        $failures = Get-ConsecutiveFailures
+        if ($failures -gt 0) {
+            Write-WatchdogLog "uvicorn responding again after $failures failure(s); counter reset."
+        }
+        Set-ConsecutiveFailures 0
+        return
     }
-    Set-ConsecutiveFailures 0
-} else {
+
     $failures = (Get-ConsecutiveFailures) + 1
     Set-ConsecutiveFailures $failures
-    Write-WatchdogLog "uvicorn unhealthy (consecutive failure #$failures)."
+    Write-WatchdogLog "uvicorn liveness failed (consecutive failure #$failures)."
+    if ($failures -lt $FailureThreshold) { return }
 
-    if ($failures -ge $FailureThreshold) {
-        Write-WatchdogLog "threshold reached - restarting CURRENT runtime via deploy_restart.ps1 -RestartRuntime (same mutex as deploy; no git operations)."
-        & powershell -NoProfile -ExecutionPolicy Bypass `
-            -File (Join-Path $MainTree 'scripts\deploy_restart.ps1') -RestartRuntime 2>&1 |
-            ForEach-Object { Write-WatchdogLog "deploy_restart: $_" }
-
-        if (Test-UvicornHealthy) {
-            Write-WatchdogLog 'runtime restarted and healthy.'
-            Set-ConsecutiveFailures 0
-        } else {
-            Write-WatchdogLog 'runtime STILL unhealthy after restart - leaving it to the next cycle / operator.'
-        }
+    Write-WatchdogLog "threshold reached - restarting CURRENT runtime via deploy_restart.ps1 -RestartRuntime (same mutex as deploy; no git operations)."
+    Invoke-UvicornRestart
+    if (Test-UvicornLive) {
+        Write-WatchdogLog 'runtime responding after restart attempt.'
+        Set-ConsecutiveFailures 0
+    } else {
+        Write-WatchdogLog 'runtime STILL unresponsive after restart - leaving it to the next cycle / operator.'
     }
 }
+
+# --- 1. uvicorn runtime --------------------------------------------------------
+Invoke-UvicornWatchdog
 
 # --- 2. cloudflared tunnel process (checked separately, no git involvement) ----
 $cloudflared = Get-Process -Name 'cloudflared' -ErrorAction SilentlyContinue

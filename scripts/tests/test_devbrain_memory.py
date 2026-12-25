@@ -197,12 +197,46 @@ class MemoryTests(unittest.TestCase):
   self.capture("russian",knowledge=[russian])
   result=self.runmem("recall",extra=("--query","\u0440\u0435\u0433\u0438\u0441\u0442\u0440\u0430\u0442\u0443\u0440\u0430"))
   self.assertEqual(result["knowledge"][0]["id"],"ru")
+ def test_portable_lf_pin_accepts_git_crlf_checkout_only_when_clean(self):
+  def git(*args):
+   subprocess.run(["git","-C",str(self.root),*args],check=True,capture_output=True)
+  (self.root/".gitattributes").write_text("source.py text eol=crlf\n")
+  git("add",".gitattributes")
+  git("commit","-qm","force CRLF in the checkout")
+  source=self.root/"source.py"
+  source.unlink()
+  git("restore","source.py")
+  self.assertEqual(source.read_bytes(),b"x = 1\r\n")
+  pin=hashlib.sha256(b"x = 1\n").hexdigest()
+  self.curated(dict(KN,anchors=[{"path":"source.py","sha256":pin}]))
+  self.assertEqual(self.runmem("status")["curated_freshness"]["sources_match"],1)
+  self.assertEqual(len(self.runmem("export")["knowledge"]),1)
+  self.assertTrue(self.runmem("recall",extra=("--query","queue",))["knowledge"][0]["current_assertion"])
+  source.write_bytes(b"x = 2\r\n")
+  self.assertEqual(self.runmem("status")["curated_freshness"]["worktree_only"],1)
+  self.assertEqual(self.runmem("export")["knowledge"],[])
+ def test_one_dirty_source_does_not_disqualify_the_other_record(self):
+  self.curated()
+  path=self.root/"docs/devbrain/memory/curated.json"
+  other=self.root/"another.py"
+  other.write_bytes(b"initial")
+  data=json.loads(path.read_text(encoding="utf-8"))
+  data["knowledge"].append(dict(KN, anchors=[{"path":"another.py","sha256":hashlib.sha256(b"initial").hexdigest()}]))
+  path.write_text(json.dumps(data),encoding="utf-8")
+  subprocess.run(["git","add","another.py","docs/devbrain/memory/curated.json"],cwd=self.root,check=True)
+  subprocess.run(["git","commit","-qm","two independent records"],cwd=self.root,check=True)
+  self.assertEqual(self.runmem("status")["curated_freshness"]["sources_match"],2)
+  other.write_bytes(b"local edit")
+  counts=self.runmem("status")["curated_freshness"]
+  self.assertEqual((counts["sources_match"],counts["worktree_only"]),(1,1))
+  self.assertEqual([item["key"] for item in self.runmem("export")["knowledge"]],["api-origin"])
  def test_curated_memory_is_portable_ranked_and_source_checked(self):
   item=self.curated()
   result=self.runmem("recall",extra=("--query","API origin"))
   self.assertEqual(result["knowledge"][0]["id"],item["id"]); self.assertEqual(result["knowledge"][0]["origin"],"curated")
   self.assertTrue(result["knowledge"][0]["current_assertion"])
   self.assertEqual(self.runmem("status")["curated_count"],1)
+  self.assertEqual(self.runmem("status")["curated_freshness"],{"sources_match":1,"source_changed":0,"source_missing":0,"worktree_only":0})
   self.assertIn(item["id"],[record["id"] for record in self.runmem("export")["knowledge"]])
   linked=self.base/"curated-linked"; subprocess.run(["git","-C",str(self.root),"worktree","add","-qb","curated-branch",str(linked)],check=True)
   self.assertEqual(self.runmem("recall",cwd=linked,extra=("--query","API origin"))["knowledge"][0]["id"],item["id"])
@@ -218,7 +252,12 @@ class MemoryTests(unittest.TestCase):
   (linked/"source.py").write_text("committed source changed\n"); subprocess.run(["git","-C",str(linked),"add","source.py"],check=True); subprocess.run(["git","-C",str(linked),"commit","-qm","stale curated anchor"],check=True)
   changed=self.runmem("recall",cwd=linked,extra=("--query","API origin"))["knowledge"][0]
   self.assertEqual(changed["provenance_state"],"source_changed"); self.assertNotIn("summary",changed)
+  status=self.runmem("status",cwd=linked)
+  self.assertEqual(status["status"],"OK")
+  self.assertEqual(status["curated_freshness"]["source_changed"],1)
+  self.assertEqual(self.runmem("export",cwd=linked)["knowledge"],[])
   (linked/"source.py").unlink()
+  self.assertEqual(self.runmem("status",cwd=linked)["curated_freshness"]["source_missing"],1)
   missing=self.runmem("recall",cwd=linked,extra=("--query","API origin"))["knowledge"][0]
   self.assertEqual(missing["provenance_state"],"source_missing"); self.assertNotIn("summary",missing)
   (self.root/"docs"/"devbrain"/"memory"/"curated.json").write_text("{",encoding="utf-8")
@@ -229,6 +268,7 @@ class MemoryTests(unittest.TestCase):
   data=json.loads(path.read_text(encoding="utf-8")); data["knowledge"][0]["summary"]="Uncommitted curated note"
   path.write_text(json.dumps(data),encoding="utf-8")
   item=self.runmem("recall",extra=("--query","API origin"))["knowledge"][0]
+  self.assertEqual(self.runmem("status")["curated_freshness"]["worktree_only"],1)
   self.assertEqual(item["provenance_state"],"worktree_only"); self.assertEqual(item["scope"],"worktree"); self.assertFalse(item["current_assertion"])
  def test_exact_task_recall_uses_checkpoint_goal_and_keeps_task_local_knowledge(self):
   api_item=self.curated()
@@ -261,6 +301,40 @@ class MemoryTests(unittest.TestCase):
   unknown=self.runmem("recall",extra=("--task-id","unknown-task"))
   self.assertEqual(unknown["knowledge"],[])
   self.assertEqual(unknown["active_tasks"],[])
+ def test_short_symbol_beats_goal_overlap_before_the_limit(self):
+  goal="Investigate warehouse stock shipping dispatch container"
+  distractors=[dict(KN,id=f"z{i}",key=f"noise-{i}",summary=goal+" ArchiveWidget ArchiveWidgetInfo",evidence_summary="prefix_list_entries_suffix") for i in range(6)]
+  self.capture("target",knowledge=distractors[:3],checkpoint=dict(CP,goal=goal))
+  self.capture("other",knowledge=distractors[3:])
+  wanted=dict(KN,id="a-hit",key="dispatch-api",summary="The public inventory contract",evidence_summary="Verified Widget and list_entries in the pinned source.")
+  self.capture("source",knowledge=[wanted])
+  for symbol in ("Widget","list_entries"):
+   with self.subTest(symbol=symbol):
+    result=self.runmem("recall",extra=("--task-id","target","--query",symbol))
+    self.assertEqual(result["knowledge"][0]["id"],"a-hit")
+    self.assertEqual(len(result["knowledge"]),5)
+    self.assertEqual(result["omitted_count"],2)
+    self.assertEqual(result["active_tasks"],[])
+    self.assertLessEqual(len(json.dumps(result,separators=(",",":")).encode()),8192)
+    self.assertNotIn("_rank",result["knowledge"][0])
+    self.assertEqual(self.runmem("recall",extra=("--query",symbol))["knowledge"][0]["id"],"a-hit")
+  self.assertEqual(self.runmem("recall",extra=("--query","Wid"))["knowledge"],[])
+  self.assertEqual(self.runmem("recall",extra=("--query","list_ent"))["knowledge"],[])
+
+ def test_symbol_evidence_cannot_revive_stale_or_private_knowledge(self):
+  public=dict(KN,id="public",key="public-symbol",evidence_summary="Pinned QuickCheck declaration")
+  private=dict(public,id="private",key="private-symbol",scope="task")
+  self.capture("other",knowledge=[public,private])
+  self.capture("exact",knowledge=[dict(KN,id="own",key="own-note",scope="task")],checkpoint=dict(CP,goal="Unrelated work"))
+  args=("--task-id","exact","--query","QuickCheck")
+  result=self.runmem("recall",extra=args)
+  self.assertEqual(result["knowledge"][0]["id"],"public")
+  self.assertNotIn("private",[k["id"] for k in result["knowledge"]])
+  (self.root/"source.py").write_text("x = 2\n")
+  result=self.runmem("recall",extra=args)
+  self.assertEqual(result["knowledge"][0]["id"],"own")
+  self.assertFalse(any(k["current_assertion"] for k in result["knowledge"]))
+
  def test_concurrent_writes_and_many_records_bounded(self):
   ps=[]
   for i in range(3):

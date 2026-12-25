@@ -197,7 +197,7 @@ const ScheduleNextModal = ({
       // surface plus a bounded search page replace the silent
       // first-page-only picker.
       const trimmed = (search ?? '').trim();
-      const response = await api.get('/patients', trimmed
+      const response = await api.get('/patients/', trimmed
         ? { params: { q: trimmed, limit: 50 } }
         : { params: { limit: 100 } });
       if (response.status < 400) {

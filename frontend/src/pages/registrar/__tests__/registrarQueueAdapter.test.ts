@@ -41,6 +41,7 @@ describe('adaptQueueEntry (PR-UI-13-1)', () => {
           id: 33,
           record_kind: 'online_queue',
           queue_position: 7,
+          number: 7,
           queue_tag: 'cardio',
           daily_queue_id: 91,
         },
@@ -328,7 +329,7 @@ describe('adaptQueueEntry (PR-UI-13-1)', () => {
 
   it('queue info block is shaped from entry + queue (number, tag, name, timezone fallback)', () => {
     const row = adaptQueueEntry(
-      { id: 13, queue_position: 5 },
+      { id: 13, queue_position: 5, number: 5 },
       { queue_tag: 'lab', specialist_name: 'Лаборатория' },
       { date: '2026-08-29' }, // no timezone → fallback
       '2026-08-29',
@@ -367,12 +368,34 @@ describe('adaptQueueEntry (PR-UI-13-1)', () => {
     expect(row.queue_number).toBe(42);
   });
 
-  it('REG-FE-022: null number/queue_position (no allocated ticket) maps to the 0 no-ticket sentinel', () => {
+  it('does not synthesize a ticket from queue position or the zero sentinel', () => {
+    const positionOnly = adaptQueueEntry(
+      { id: 18, queue_position: 2 },
+      baseQueue,
+      baseData,
+      '2026-08-29',
+      FALLBACK,
+    ) as Record<string, unknown>;
+    expect(positionOnly.queue_number).toBeNull();
+    expect(positionOnly.queue_numbers).toEqual([
+      expect.objectContaining({ number: null, queue_tag: 'cardio' }),
+    ]);
+
+    const zeroNumber = adaptQueueEntry(
+      { id: 19, queue_position: 3, number: 0 },
+      baseQueue,
+      baseData,
+      '2026-08-29',
+      FALLBACK,
+    ) as Record<string, unknown>;
+    expect(zeroNumber.queue_number).toBeNull();
+
+  });
+
+  it('REG-FE-022: explicit null number stays unassigned', () => {
     // The backend today read model (issue 3822) now returns null number and
-    // queue_position for rows without a proven queue allocation instead of
-    // fabricating a list ordinal. The adapter must map that to the
-    // established 0 sentinel — the registrar EAT opt-in (PR #3821) renders
-    // 0/blank as «—», never as a fake ticket.
+    // queue_position for rows without a proven queue allocation. No
+    // placeholder integer is added in the adapter.
     const row = adaptQueueEntry(
       { id: 17, queue_position: null, number: null },
       baseQueue,
@@ -380,9 +403,9 @@ describe('adaptQueueEntry (PR-UI-13-1)', () => {
       '2026-08-29',
       FALLBACK,
     ) as Record<string, unknown>;
-    expect(row.queue_number).toBe(0);
+    expect(row.queue_number).toBeNull();
     expect(row.queue_numbers).toEqual([
-      expect.objectContaining({ number: 0, queue_tag: 'cardio' }),
+      expect.objectContaining({ number: null, queue_tag: 'cardio' }),
     ]);
   });
 
@@ -432,4 +455,42 @@ it('carries per-ticket cabinet without borrowing the specialty bucket cabinet', 
   expect(row).toMatchObject({ queue_number: 1, queue_cabinet: '205', queue_numbers: [{ number: 1, queue_cabinet: '205' }] });
   const unresolved = adaptQueueEntry({ id: 18, number: 1 }, queue, baseData, '2026-08-29', FALLBACK);
   expect(unresolved?.queue_cabinet).toBeNull();
+});
+
+it('REG-UI: resolves doctor and cabinet from the exact owner in a shared specialty bucket', () => {
+  const queue = {
+    ...baseQueue,
+    specialist_id: 10,
+    specialist_name: 'Профильный первый врач',
+    cabinet: '101',
+    specialists: [
+      { id: 10, name: 'Кардиолог А', cabinet: '101' },
+      { id: 20, name: 'Кардиолог Б', cabinet: '202' },
+    ],
+  };
+  const row = adaptQueueEntry({
+    data: { id: 25, number: 6, queue_owner_kind: 'doctor', queue_owner_id: 20 },
+  }, queue, baseData, '2026-08-29', FALLBACK);
+
+  expect(row).toMatchObject({
+    queue_doctor_name: 'Кардиолог Б',
+    queue_name: 'Кардиолог Б',
+    queue_cabinet: '202',
+    queue_numbers: [{ queue_name: 'Кардиолог Б', queue_cabinet: '202' }],
+  });
+});
+
+it('REG-UI: resource queues use the queue resource room', () => {
+  const row = adaptQueueEntry({
+    data: { id: 26, number: 2, queue_owner_kind: 'resource', queue_owner_id: 12 },
+  }, {
+    ...baseQueue,
+    queue_resource_id: 12,
+    resource_display_name: 'Рентген',
+    resource_cabinet: '320',
+    cabinet: '320',
+  }, baseData, '2026-08-29', FALLBACK);
+
+  expect(row).toMatchObject({ queue_name: 'Рентген', queue_cabinet: '320' });
+  expect(row?.queue_doctor_name).toBeNull();
 });

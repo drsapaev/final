@@ -235,6 +235,18 @@ class TelegramStaffActionAdapterService:
     ) -> dict[str, Any]:
         operation_key = "queue_call_or_skip_patient"
         command_key = "/call"
+        # Preflight the target before recording a confirmation event. The
+        # service rechecks authorization immediately before mutation and this
+        # pinned queue id prevents selection from drifting to another owner.
+        target = self.queue_service.preview_staff_call_next_patient(
+            self.db,
+            actor_user_id=actor_user_id,
+            queue_id=queue_id,
+            specialist_id=specialist_id,
+            queue_tag=queue_tag,
+            target_date=target_date,
+        )
+        queue_id = target["queue_id"]
         self._confirmed(
             actor_user_id=actor_user_id,
             operation_key=operation_key,
@@ -705,7 +717,9 @@ class TelegramStaffActionAdapterService:
             try:
                 refund_amount = parse_money(available if amount is None else amount)
             except MoneyInputError as exc:
-                raise TelegramStaffActionAdapterError("payment_refund_amount_invalid") from exc
+                raise TelegramStaffActionAdapterError(
+                    "payment_refund_amount_invalid"
+                ) from exc
             if refund_amount <= 0:
                 raise TelegramStaffActionAdapterError("refund_amount_not_positive")
             if refund_amount > available:

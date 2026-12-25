@@ -1,62 +1,24 @@
-# Postgres DR Runbook (Dev)
+# PostgreSQL schema rebuild rehearsal (disposable development only)
 
-## Scope
-- Local development database `clinicdb` on PostgreSQL.
-- Legacy `clinic.db` snapshot is out of scope and must not be changed.
+This legacy filename is kept for links. Choose the procedure by the evidence you need.
 
-## Preconditions
-- PostgreSQL is running and reachable.
-- `alembic` is available in `backend` environment.
-- Application user credentials (read/write to target DB).
-- Admin user credentials with `CREATEDB` privilege.
+| Goal | Procedure |
+| --- | --- |
+| First development setup | [Local onboarding](LOCAL_DEV_ONBOARDING.md) |
+| Prove a backup restores data | [Isolated backup and restore rehearsal](CLINIC_BACKUP_RESTORE_REHEARSAL_RUNBOOK.md) |
+| Check schema creation from migrations on a throwaway instance | Restricted rehearsal below |
 
-## Automated Procedure
-Use the script:
+## What the legacy script proves
 
-```powershell
-powershell -ExecutionPolicy Bypass -File ops/scripts/postgres_dr_test.ps1 `
-  -PgHost localhost `
-  -Port 5432 `
-  -AppUser clinic `
-  -AppPassword "<APP_PASSWORD>" `
-  -AdminUser postgres `
-  -AdminPassword "<ADMIN_PASSWORD>" `
-  -Database clinicdb `
-  -BackupDir "c:\final\backups\postgres" `
-  -BackendDir "c:\final\backend"
-```
+[postgres_dr_test.ps1](../../ops/scripts/postgres_dr_test.ps1) attempts a dump, disconnects sessions, drops and recreates the selected database and runs Alembic. **It does not restore the dump.** It prints the current revision without comparing it to the expected head. File existence and the final success message cannot establish that the dump is usable or that each native command succeeded.
 
-What it does:
-1. `pg_dump` backup to `*.dump`.
-2. Terminates active DB sessions.
-3. Drops and recreates `clinicdb`.
-4. Runs `alembic upgrade head`.
-5. Verifies `alembic current` equals head.
+## Preconditions and stop conditions
 
-## Manual Procedure
-1. Backup:
-```powershell
-$env:PGPASSWORD="<APP_PASSWORD>"
-"C:\Program Files\PostgreSQL\17\bin\pg_dump.exe" -h localhost -p 5432 -U clinic -d clinicdb -F c -f c:\final\backups\postgres\clinicdb_manual.dump
-```
-2. Drop/recreate (admin user):
-```powershell
-$env:PGPASSWORD="<ADMIN_PASSWORD>"
-"C:\Program Files\PostgreSQL\17\bin\psql.exe" -w -h localhost -p 5432 -U postgres -d postgres -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='clinicdb' AND pid<>pg_backend_pid();"
-"C:\Program Files\PostgreSQL\17\bin\psql.exe" -w -h localhost -p 5432 -U postgres -d postgres -c "DROP DATABASE IF EXISTS clinicdb;"
-"C:\Program Files\PostgreSQL\17\bin\psql.exe" -w -h localhost -p 5432 -U postgres -d postgres -c "CREATE DATABASE clinicdb OWNER clinic;"
-```
-3. Alembic migrate:
-```powershell
-cd backend
-$env:DATABASE_URL="postgresql+psycopg://clinic:<APP_PASSWORD>@localhost:5432/clinicdb"
-alembic upgrade head
-alembic current
-```
+- Keep this destructive rehearsal out of onboarding, routine tests and release recovery. Use only a separately authorized, disposable PostgreSQL instance with synthetic data that can be discarded entirely. Its administration role must have no access to shared systems.
+- Independently verify the host, port, database, role, working directory and paths. Never rely on the script defaults or an inherited confirmation. Stop on any ambiguous target, active use by another session, protected data or need to recover the original contents.
+- Preserve the script's explicit confirmation requirement. Keep secrets out of command history. Do not use the script where a safe invocation or independent checks cannot be guaranteed.
+- Inspect the reviewed heads and migration history first. Require successful command exits, a fresh schema and an independently verified match between `alembic current` and the single expected head. Record only sanitized evidence tied to the tested commit. Treat any unverified step as incomplete.
 
-Expected result:
-- `alembic current` prints `0001_baseline (head)`.
+## Recovery evidence
 
-## Validation Log
-- Validated on local environment: `2026-02-12`.
-- Backup artifact example: `c:\final\backups\postgres\clinicdb_20260212_082534.dump`.
+Use a separate restore target and verify the restored data and the application's binding to that target. A health check alone cannot establish database identity. Follow the [release checklist](CLINIC_PRE_RELEASE_CHECKLIST.md) for candidate-specific evidence and rollback decisions.
