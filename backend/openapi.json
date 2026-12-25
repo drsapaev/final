@@ -31417,13 +31417,20 @@
           {
             "name": "date",
             "in": "query",
-            "required": true,
+            "required": false,
             "schema": {
-              "type": "string",
-              "description": "YYYY-MM-DD",
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "YYYY-MM-DD; defaults to the clinic queue day",
               "title": "Date"
             },
-            "description": "YYYY-MM-DD"
+            "description": "YYYY-MM-DD; defaults to the clinic queue day"
           },
           {
             "name": "board",

@@ -67816,10 +67816,10 @@ export interface operations {
     };
     board_state_api_v1_board_state_get: {
         parameters: {
-            query: {
+            query?: {
                 department?: string | null;
-                /** @description YYYY-MM-DD */
-                date: string;
+                /** @description YYYY-MM-DD; defaults to the clinic queue day */
+                date?: string | null;
                 board?: string | null;
             };
             header?: never;
