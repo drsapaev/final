@@ -55,6 +55,16 @@ const MAX_RESULTS = 8;
 const MAX_RECENT = 5;
 const RECENT_KEY = 'cmd_palette_recent';
 
+const hasActiveModal = () => {
+  if (typeof document === 'undefined') return false;
+  return Array.from(document.querySelectorAll<HTMLElement>('[aria-modal="true"]')).some((modal) => {
+    if (modal instanceof HTMLDialogElement) return modal.open;
+    if (modal.hidden || modal.getAttribute('aria-hidden') === 'true') return false;
+    const style = window.getComputedStyle(modal);
+    return style.display !== 'none' && style.visibility !== 'hidden';
+  });
+};
+
 // Quick actions available in the palette (not routes, but shortcuts)
 const getQuickActions = (t: (key: string, options?: Record<string, unknown>) => string): CommandItem[] => [
   {
@@ -238,7 +248,7 @@ export function CommandPalette({ profile, navigate }: { profile: CommandProfile;
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && (e.code === 'KeyK' || e.key.toLowerCase() === 'k')) {
-        if (e.defaultPrevented || e.repeat || (!isOpen && document.querySelector('[aria-modal="true"]'))) return;
+        if (e.defaultPrevented || e.repeat || (!isOpen && hasActiveModal())) return;
         e.preventDefault();
         if (isOpen) setIsOpen(false);
         else document.dispatchEvent(new CustomEvent('open-command-palette'));
@@ -252,7 +262,7 @@ export function CommandPalette({ profile, navigate }: { profile: CommandProfile;
     // Previously the header dispatched a synthetic KeyboardEvent which was brittle
     // and conflicted with GlobalSearchBar's own ⌘K handler.
     const handleOpenPalette = () => {
-      if (!document.querySelector('[aria-modal="true"]')) setIsOpen(true);
+      if (!hasActiveModal()) setIsOpen(true);
     };
 
     window.addEventListener('keydown', handleKeyDown);
