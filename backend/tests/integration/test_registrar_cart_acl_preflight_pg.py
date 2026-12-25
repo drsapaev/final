@@ -1,0 +1,792 @@
+"""Catalogue preflight tests; real PG cases require a dedicated disposable database.
+
+The catalogue checker itself never executes these behavioural SQL probes. The
+optional fixture explicitly creates synthetic roles/rows in a separate local
+test database. No production DSN fallback.
+"""
+
+from __future__ import annotations
+
+import copy
+import importlib.util
+import json
+import os
+import secrets
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[3]
+SPEC = importlib.util.spec_from_file_location(
+    "registrar_acl_preflight", ROOT / "ops/scripts/check_registrar_cart_acl.py"
+)
+assert SPEC and SPEC.loader
+CHECK = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(CHECK)
+
+ROLE = "registrar_acl_demo"
+DB = "registrar_acl_preflight_test"
+CONTRACT = CHECK.load_contract()
+
+
+def identity(**changes):
+    return {
+        "session_name": ROLE,
+        "role_name": ROLE,
+        "database_name": DB,
+        "read_only": True,
+        "snapshot": True,
+        "server_version": 170012,
+        "login": True,
+        "superuser": False,
+        "bypassrls": False,
+        "createrole": False,
+        "createdb": False,
+        "replication": False,
+        "database_owner_usage": False,
+        "database_owner_set": False,
+        "database_create": False,
+        "database_connect": True,
+        **changes,
+    }
+
+
+def membership(**changes):
+    return {
+        "name": "ordinary_member",
+        "superuser": False,
+        "bypassrls": False,
+        "createrole": False,
+        "createdb": False,
+        "replication": False,
+        "usable": False,
+        "settable": False,
+        "admin": False,
+        **changes,
+    }
+
+
+def relation(**changes):
+    return {
+        "kind": "r",
+        "rls": True,
+        "force": True,
+        "active": True,
+        "owner_usage": False,
+        "owner_set": False,
+        "inherited": False,
+        "privileges": [],
+        "grant_options": [],
+        "columns": {
+            "id": {"privileges": ["SELECT"], "grant_options": []},
+            "marker": {"privileges": ["UPDATE"], "grant_options": []},
+        },
+        "policies": [
+            {
+                "command": "r",
+                "applicable": True,
+                "permissive": True,
+                "using_true": True,
+            },
+            {
+                "command": "w",
+                "applicable": True,
+                "permissive": True,
+                "using_true": False,
+            },
+        ],
+        "sequences": {},
+        "triggers": {},
+        **changes,
+    }
+
+
+def snapshot(**changes):
+    return {
+        "identity": identity(),
+        "memberships": [],
+        "schemas": {},
+        "relations": {"daily_queues": relation()},
+        "functions": {},
+        **changes,
+    }
+
+
+def evaluate(spec, snap):
+    return CHECK.evaluate(spec, snap, CONTRACT, ROLE, DB)
+
+
+def op(report, op_id):
+    return next(x for x in report["operations"] if x["id"] == op_id)
+
+
+LOCK = {"kind": "row_lock", "table": "daily_queues", "columns": ["id"]}
+
+
+def test_case_01_identity_and_matrix():
+    snap = snapshot()
+    assert evaluate({"kind": "identity"}, snap)[0] == CHECK.PASS
+    assert evaluate({"kind": "membership"}, snap)[0] == CHECK.PASS
+    assert len(CONTRACT["operations"]) == 24 and len(CONTRACT["cases"]) == 22
+    assert op(CHECK.assess(CONTRACT, snap, ROLE, DB), "I01")["metadata"] == CHECK.PASS
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"name": "clinic_prod_migrator", "settable": True},
+        {"name": "other_owner", "superuser": True, "settable": True},
+        {"admin": True},
+    ],
+)
+def test_case_02_indirect_set_role_or_admin(change):
+    assert (
+        evaluate({"kind": "membership"}, snapshot(memberships=[membership(**change)]))[
+            0
+        ]
+        == CHECK.FAIL
+    )
+
+
+def test_case_03_public_or_owner_access():
+    snap = snapshot(
+        schemas={
+            "public": {
+                "usage": True,
+                "create": True,
+                "owner_usage": False,
+                "owner_set": False,
+            }
+        }
+    )
+    assert evaluate({"kind": "schema", "schema": "public"}, snap)[0] == CHECK.FAIL
+    private = CONTRACT["private_schema"]
+    fn = {
+        "execute": True,
+        "schema_usage": True,
+        "owner_usage": False,
+        "owner_set": False,
+        "public_execute": True,
+    }
+    assert (
+        evaluate(
+            {
+                "kind": "function",
+                "schema": "private",
+                "name": "f",
+                "arguments": ["integer"],
+            },
+            snapshot(functions={(private, "f", ("integer",)): fn}),
+        )[0]
+        == CHECK.FAIL
+    )
+
+
+def test_case_03_public_table_and_default_acl_are_observations_not_grant_policy():
+    row = relation(public_privileges=["SELECT"])
+    snap = snapshot(relations={"daily_queues": row}, default_acl=True)
+    spec = {"kind": "public_acl", "table": "daily_queues"}
+    assert evaluate(spec, snap)[0] == CHECK.UNPROVEN
+    assert evaluate(dict(spec, authoritative=True), snap)[0] == CHECK.FAIL
+    assert evaluate({"kind": "default_acl"}, snap)[0] == CHECK.UNPROVEN
+
+
+def test_case_04_required_force_mismatch():
+    spec = {"kind": "rls", "table": "daily_queues", "force": True}
+    assert (
+        evaluate(spec, snapshot(relations={"daily_queues": relation(force=False)}))[0]
+        == CHECK.FAIL
+    )
+
+
+def test_case_05_unreviewed_force():
+    assert (
+        evaluate({"kind": "rls", "table": "daily_queues", "force": None}, snapshot())[0]
+        == CHECK.UNPROVEN
+    )
+
+
+def test_case_06_select_only_is_not_lock_permission():
+    rel = relation(columns={"id": {"privileges": ["SELECT"], "grant_options": []}})
+    assert evaluate(LOCK, snapshot(relations={"daily_queues": rel})) == (
+        CHECK.FAIL,
+        "LOCK_UPDATE_ACL_MISSING",
+    )
+
+
+def test_case_07_missing_applicable_update_policy():
+    rel = relation(policies=[{"command": "r", "applicable": True, "permissive": True}])
+    assert evaluate(LOCK, snapshot(relations={"daily_queues": rel})) == (
+        CHECK.FAIL,
+        "LOCK_POLICY_MISSING",
+    )
+
+
+def test_case_08_policy_exists_but_lock_unproven():
+    assert evaluate(dict(LOCK, kind="lock_acl"), snapshot())[0] == CHECK.PASS
+    assert evaluate(dict(LOCK, kind="lock_policy"), snapshot())[0] == CHECK.PASS
+    assert evaluate(LOCK, snapshot()) == (CHECK.UNPROVEN, "ROW_LOCK_BEHAVIOR_UNPROVEN")
+
+
+def test_case_09_and_10_catalog_never_certifies_lock_behavior():
+    report = CHECK.assess(CONTRACT, snapshot(), ROLE, DB)
+    assert op(report, "Q04")["behavior"] == CHECK.UNPROVEN
+    assert not report["release_ready"]
+
+
+def test_case_11_excess_requires_reviewed_deny_and_competing_policy_is_not_proof():
+    spec = {
+        "kind": "excess",
+        "table": "daily_queues",
+        "privilege": "UPDATE",
+        "columns": ["marker"],
+    }
+    assert evaluate(spec, snapshot()) == (
+        CHECK.UNPROVEN,
+        "POTENTIALLY_EXCESSIVE_COLUMN_ACL",
+    )
+    assert evaluate(dict(spec, authoritative=True), snapshot())[0] == CHECK.FAIL
+    rel = relation(
+        policies=relation()["policies"]
+        + [{"command": "*", "applicable": True, "permissive": True, "using_true": True}]
+    )
+    assert (
+        evaluate(LOCK, snapshot(relations={"daily_queues": rel}))[0] == CHECK.UNPROVEN
+    )
+
+
+def test_case_12_missing_insert_column_or_sequence():
+    spec = {
+        "kind": "columns",
+        "table": "daily_queues",
+        "privilege": "INSERT",
+        "columns": ["id"],
+    }
+    assert evaluate(spec, snapshot())[0] == CHECK.FAIL
+    s = {
+        "usage": False,
+        "update": False,
+        "schema_usage": True,
+        "owner_usage": False,
+        "owner_set": False,
+    }
+    rel = relation(sequences={"id": [s]})
+    assert (
+        evaluate(
+            {"kind": "sequence", "table": "daily_queues", "column": "id"},
+            snapshot(relations={"daily_queues": rel}),
+        )[0]
+        == CHECK.FAIL
+    )
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        {
+            "enabled": "D",
+            "deferrable": True,
+            "initially_deferred": True,
+            "function_name": "guard",
+            "schema_name": "public",
+        },
+        {
+            "enabled": "O",
+            "deferrable": False,
+            "initially_deferred": False,
+            "function_name": "guard",
+            "schema_name": "public",
+        },
+        {
+            "enabled": "O",
+            "deferrable": True,
+            "initially_deferred": True,
+            "function_name": "other_guard",
+            "schema_name": "public",
+        },
+    ],
+)
+def test_case_13_disabled_not_deferred_or_wrong_function(row):
+    check = {
+        "kind": "trigger",
+        "table": "daily_queues",
+        "name": "guard_trigger",
+        "deferrable": True,
+        "function_name": "guard",
+        "function_schema": "public",
+    }
+    assert (
+        evaluate(
+            check,
+            snapshot(
+                relations={"daily_queues": relation(triggers={"guard_trigger": row})}
+            ),
+        )[0]
+        == CHECK.FAIL
+    )
+
+
+def test_case_14_partial_visibility_not_proven_by_catalogue():
+    report = CHECK.assess(CONTRACT, snapshot(), ROLE, DB)
+    assert op(report, "Q05")["behavior"] == CHECK.UNPROVEN
+
+
+def test_case_15_missing_financial_reader():
+    spec = {
+        "kind": "columns",
+        "table": "payments",
+        "privilege": "SELECT",
+        "columns": ["id", "status"],
+    }
+    assert evaluate(spec, snapshot(relations={"payments": relation()}))[0] == CHECK.FAIL
+
+
+def test_case_16_direct_financial_write_requires_approved_deny_rule():
+    spec = {
+        "kind": "excess",
+        "table": "payment_invoices",
+        "privilege": "UPDATE",
+        "columns": ["status"],
+    }
+    rel = relation(columns={"status": {"privileges": ["UPDATE"], "grant_options": []}})
+    snap = snapshot(relations={"payment_invoices": rel})
+    assert evaluate(spec, snap)[0] == CHECK.UNPROVEN
+    assert evaluate(dict(spec, authoritative=True), snap)[0] == CHECK.FAIL
+
+
+def test_case_17_function_overload_and_schema_usage():
+    private = CONTRACT["private_schema"]
+    spec = {
+        "kind": "function",
+        "schema": "private",
+        "name": "f",
+        "arguments": ["integer"],
+    }
+    fn = {
+        "execute": True,
+        "schema_usage": False,
+        "owner_usage": False,
+        "owner_set": False,
+        "public_execute": False,
+    }
+    assert (
+        evaluate(spec, snapshot(functions={(private, "f", ("integer",)): fn}))[0]
+        == CHECK.FAIL
+    )
+    assert (
+        evaluate(
+            spec,
+            snapshot(
+                functions={(private, "f", ("text",)): dict(fn, schema_usage=True)}
+            ),
+        )[0]
+        == CHECK.FAIL
+    )
+
+
+def test_case_18_redis_and_workers_not_catalogue():
+    report = CHECK.assess(CONTRACT, snapshot(), ROLE, DB)
+    assert op(report, "R04")["metadata"] == CHECK.UNPROVEN
+    assert op(report, "R04")["behavior"] == CHECK.UNPROVEN
+
+
+def test_case_19_incomplete_contract_has_no_green_verdict():
+    broken = copy.deepcopy(CONTRACT)
+    broken["operations"].pop()
+    with pytest.raises(ValueError):
+        CHECK.validate_contract(broken)
+    report = CHECK.assess(CONTRACT, {"identity": {}}, ROLE, DB)
+    assert report["metadata"] == report["behavior"] == CHECK.UNPROVEN
+    assert report["release_ready"] is False
+
+
+def test_proposed_manifest_cannot_mark_acl_as_authoritatively_approved():
+    modified = copy.deepcopy(CONTRACT)
+    modified["operations"][4]["metadata_complete"] = True
+    with pytest.raises(ValueError):
+        CHECK.validate_contract(modified)
+    modified = copy.deepcopy(CONTRACT)
+    next(c for c in modified["operations"][4]["checks"] if c["kind"] == "excess")[
+        "authoritative"
+    ] = True
+    with pytest.raises(ValueError):
+        CHECK.validate_contract(modified)
+
+
+def test_case_20_errors_redacted(monkeypatch, capsys):
+    monkeypatch.setenv("REGISTRAR_CART_ACL_DSN", "SECRET-DO-NOT-PRINT")
+
+    def refused(*args, **kwargs):
+        raise RuntimeError("SECRET-DO-NOT-PRINT postgres://user:pass@host/db")
+
+    monkeypatch.setattr(CHECK, "connection_settings", refused)
+    assert (
+        CHECK.main(
+            ["--synthetic-only", "--expected-role", ROLE, "--expected-database", DB]
+        )
+        == 2
+    )
+    out = capsys.readouterr()
+    assert "SECRET-DO-NOT-PRINT" not in out.out + out.err
+    assert "postgres://" not in out.out + out.err
+    assert json.loads(out.out)["release_ready"] is False
+
+
+@pytest.mark.parametrize(
+    "dsn,db",
+    [
+        (
+            "host=example.invalid port=5432 dbname=registrar_acl_preflight_test user=registrar_acl_demo password=x",
+            DB,
+        ),
+        (
+            "host=127.0.0.1 port=5432 dbname=clinic_prod_local user=registrar_acl_demo password=x",
+            "clinic_prod_local",
+        ),
+        (
+            "host=127.0.0.1 port=5432 dbname=registrar_acl_preflight_test user=registrar_acl_demo password=x options='-c default_transaction_read_only=off'",
+            DB,
+        ),
+    ],
+)
+def test_case_21_reject_unapproved_connection(dsn, db):
+    with pytest.raises(ValueError):
+        CHECK.connection_settings(dsn, ROLE, db)
+    assert (
+        evaluate({"kind": "identity"}, snapshot(identity=identity(read_only=False)))[0]
+        == CHECK.FAIL
+    )
+
+
+def test_case_22_catalogue_cannot_pass_commit_replay():
+    report = CHECK.assess(CONTRACT, snapshot(), ROLE, DB)
+    assert report["behavior"] == CHECK.UNPROVEN and not report["release_ready"]
+    assert all(row["behavior"] == CHECK.UNPROVEN for row in report["operations"])
+
+
+@pytest.fixture(scope="module")
+def pg():
+    """Must be a freshly created, explicitly named disposable cluster/database."""
+    import psycopg
+    from psycopg import sql
+    from psycopg.conninfo import conninfo_to_dict, make_conninfo
+
+    dsn = os.environ.get("REGISTRAR_ACL_TEST_ADMIN_DSN")
+    if not dsn:
+        pytest.skip("explicit disposable REGISTRAR_ACL_TEST_ADMIN_DSN required")
+    args = conninfo_to_dict(dsn)
+    assert args.get("dbname") == DB and args.get("user") == "registrar_acl_admin"
+    assert (
+        args.get("host") in ("127.0.0.1", "::1")
+        and args.get("port")
+        and args.get("password")
+    )
+    assert set(args).issubset({"host", "port", "dbname", "user", "password", "sslmode"})
+    with psycopg.connect(dsn, autocommit=True) as admin:
+        actual = admin.execute("SELECT current_database(), current_user").fetchone()
+        assert actual == (DB, "registrar_acl_admin")
+        # Stop instead of altering an existing application or prior fixture.
+        assert (
+            admin.execute(
+                "SELECT pg_catalog.to_regclass('public.daily_queues')"
+            ).fetchone()[0]
+            is None
+        )
+        assert not admin.execute(
+            "SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_roles WHERE rolname=%s)", (ROLE,)
+        ).fetchone()[0]
+        assert not admin.execute(
+            "SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname=%s)",
+            (CONTRACT["private_schema"],),
+        ).fetchone()[0]
+        password = secrets.token_urlsafe(32)
+        admin.execute(
+            sql.SQL("CREATE ROLE {} LOGIN PASSWORD {}").format(
+                sql.Identifier(ROLE), sql.Literal(password)
+            )
+        )
+        admin.execute(
+            "CREATE TABLE public.daily_queues (id serial PRIMARY KEY, marker integer NOT NULL DEFAULT 0)"
+        )
+        admin.execute("INSERT INTO public.daily_queues(id) VALUES (1),(2)")
+        admin.execute("ALTER TABLE public.daily_queues ENABLE ROW LEVEL SECURITY")
+        admin.execute("ALTER TABLE public.daily_queues FORCE ROW LEVEL SECURITY")
+        admin.execute(
+            sql.SQL("GRANT USAGE ON SCHEMA public TO {}").format(sql.Identifier(ROLE))
+        )
+        admin.execute(
+            sql.SQL("GRANT SELECT(id) ON public.daily_queues TO {}").format(
+                sql.Identifier(ROLE)
+            )
+        )
+        admin.execute(
+            sql.SQL(
+                "CREATE POLICY dq_select ON public.daily_queues FOR SELECT TO {} USING (true)"
+            ).format(sql.Identifier(ROLE))
+        )
+        private = sql.Identifier(CONTRACT["private_schema"])
+        admin.execute(sql.SQL("CREATE SCHEMA {}").format(private))
+        admin.execute(
+            sql.SQL("GRANT USAGE ON SCHEMA {} TO {}").format(
+                private, sql.Identifier(ROLE)
+            )
+        )
+        admin.execute(
+            sql.SQL(
+                "CREATE FUNCTION {}.lock_confirmation_patient(integer) RETURNS boolean LANGUAGE sql AS 'SELECT true'"
+            ).format(private)
+        )
+        admin.execute(
+            sql.SQL(
+                "REVOKE ALL ON FUNCTION {}.lock_confirmation_patient(integer) FROM PUBLIC"
+            ).format(private)
+        )
+        admin.execute(
+            sql.SQL(
+                "GRANT EXECUTE ON FUNCTION {}.lock_confirmation_patient(integer) TO {}"
+            ).format(private, sql.Identifier(ROLE))
+        )
+        runtime_dsn = make_conninfo(**dict(args, user=ROLE, password=password))
+        yield admin, runtime_dsn
+        # The entire isolated database/cluster is owned by the caller for
+        # teardown. No destructive cleanup of a potentially shared database.
+
+
+def snapshot_pg(pg):
+    from psycopg import connect
+    from psycopg.rows import dict_row
+
+    _, dsn = pg
+    with connect(
+        **CHECK.connection_settings(dsn, ROLE, DB),
+        autocommit=True,
+        row_factory=dict_row,
+    ) as conn:
+        with conn.cursor() as cur:
+            cur.execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            try:
+                catalog = CHECK.collect_catalog(cur, CONTRACT, ROLE, DB)
+                assert (
+                    cur.execute(
+                        "SELECT pg_catalog.current_setting('transaction_read_only')"
+                    ).fetchone()["current_setting"]
+                    == "on"
+                )
+                return catalog
+            finally:
+                cur.execute("ROLLBACK")
+
+
+def test_actual_pg_select_only_and_no_policy(pg):
+    admin, dsn = pg
+    snap = snapshot_pg(pg)
+    assert evaluate({"kind": "identity"}, snap)[0] == CHECK.PASS
+    assert evaluate(LOCK, snap) == (CHECK.FAIL, "LOCK_UPDATE_ACL_MISSING")
+    admin.execute("GRANT UPDATE(marker) ON public.daily_queues TO registrar_acl_demo")
+    try:
+        snap = snapshot_pg(pg)
+        assert evaluate(LOCK, snap) == (CHECK.FAIL, "LOCK_POLICY_MISSING")
+        assert op(CHECK.run(dsn, ROLE, DB), "Q04")["metadata"] == CHECK.FAIL
+    finally:
+        admin.execute(
+            "REVOKE UPDATE(marker) ON public.daily_queues FROM registrar_acl_demo"
+        )
+
+
+def test_actual_pg_cases_09_10_hidden_row_and_competing_lock(pg):
+    import psycopg
+
+    admin, dsn = pg
+    admin.execute("GRANT UPDATE(marker) ON public.daily_queues TO registrar_acl_demo")
+    admin.execute(
+        "CREATE POLICY dq_update ON public.daily_queues FOR UPDATE TO registrar_acl_demo USING (id=1) WITH CHECK (false)"
+    )
+    try:
+        snap = snapshot_pg(pg)
+        assert evaluate(LOCK, snap) == (CHECK.UNPROVEN, "ROW_LOCK_BEHAVIOR_UNPROVEN")
+        with psycopg.connect(dsn) as left, psycopg.connect(dsn) as right:
+            assert left.execute(
+                "SELECT id FROM public.daily_queues WHERE id=2"
+            ).fetchone() == (2,)
+            assert (
+                left.execute(
+                    "SELECT id FROM public.daily_queues WHERE id=2 FOR UPDATE"
+                ).fetchone()
+                is None
+            )
+            assert left.execute(
+                "SELECT id FROM public.daily_queues WHERE id=1 FOR UPDATE"
+            ).fetchone() == (1,)
+            with pytest.raises(psycopg.errors.LockNotAvailable):
+                right.execute(
+                    "SELECT id FROM public.daily_queues WHERE id=1 FOR UPDATE NOWAIT"
+                )
+            right.rollback()
+            left.rollback()
+            assert right.execute(
+                "SELECT id FROM public.daily_queues WHERE id=1 FOR UPDATE NOWAIT"
+            ).fetchone() == (1,)
+            right.rollback()
+        assert op(CHECK.run(dsn, ROLE, DB), "Q04")["behavior"] == CHECK.UNPROVEN
+    finally:
+        admin.execute("DROP POLICY dq_update ON public.daily_queues")
+        admin.execute(
+            "REVOKE UPDATE(marker) ON public.daily_queues FROM registrar_acl_demo"
+        )
+
+
+def test_actual_pg_sequence_and_exact_function(pg):
+    admin, _ = pg
+    seq = {"kind": "sequence", "table": "daily_queues", "column": "id"}
+    fn = {
+        "kind": "function",
+        "schema": "private",
+        "name": "lock_confirmation_patient",
+        "arguments": ["integer"],
+    }
+    snap = snapshot_pg(pg)
+    assert evaluate(seq, snap) == (CHECK.FAIL, "SEQUENCE_NEXTVAL_ACL_MISSING")
+    assert evaluate(fn, snap)[0] == CHECK.PASS
+    assert evaluate(dict(fn, arguments=["text"]), snap)[0] == CHECK.FAIL
+    admin.execute(
+        "GRANT USAGE ON SEQUENCE public.daily_queues_id_seq TO registrar_acl_demo"
+    )
+    try:
+        snap = snapshot_pg(pg)
+        assert evaluate(seq, snap)[0] == CHECK.PASS
+    finally:
+        admin.execute(
+            "REVOKE USAGE ON SEQUENCE public.daily_queues_id_seq FROM registrar_acl_demo"
+        )
+
+
+def test_actual_pg_read_only_and_no_change(pg):
+    import psycopg
+
+    admin, dsn = pg
+    before = admin.execute(
+        "SELECT id, marker FROM public.daily_queues ORDER BY id"
+    ).fetchall()
+    report = CHECK.run(dsn, ROLE, DB)
+    assert op(report, "I01")["metadata"] == CHECK.PASS
+    assert op(report, "Q04")["metadata"] == CHECK.FAIL
+    assert report["behavior"] == CHECK.UNPROVEN
+    assert ROLE not in json.dumps(report) and DB not in json.dumps(report)
+    with psycopg.connect(
+        **CHECK.connection_settings(dsn, ROLE, DB), autocommit=True
+    ) as conn:
+        conn.execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        with pytest.raises(psycopg.errors.ReadOnlySqlTransaction):
+            conn.execute("UPDATE public.daily_queues SET marker=123 WHERE id=1")
+        conn.execute("ROLLBACK")
+    assert (
+        admin.execute(
+            "SELECT id, marker FROM public.daily_queues ORDER BY id"
+        ).fetchall()
+        == before
+    )
+
+
+def test_actual_pg_indirect_set_owner_and_public_acl(pg):
+    admin, _ = pg
+    admin.execute("CREATE ROLE registrar_acl_owner_demo NOLOGIN")
+    try:
+        admin.execute(
+            "ALTER TABLE public.daily_queues OWNER TO registrar_acl_owner_demo"
+        )
+        admin.execute(
+            "GRANT registrar_acl_owner_demo TO registrar_acl_demo WITH INHERIT FALSE, SET TRUE"
+        )
+        try:
+            snap = snapshot_pg(pg)
+            assert any(m["settable"] and not m["usable"] for m in snap["memberships"])
+            assert evaluate({"kind": "ownership"}, snap) == (
+                CHECK.FAIL,
+                "OBJECT_OWNER_ROLE_REACHABLE",
+            )
+        finally:
+            admin.execute("REVOKE registrar_acl_owner_demo FROM registrar_acl_demo")
+            admin.execute(
+                "ALTER TABLE public.daily_queues OWNER TO registrar_acl_admin"
+            )
+    finally:
+        admin.execute("DROP ROLE registrar_acl_owner_demo")
+    admin.execute("GRANT SELECT(id) ON public.daily_queues TO PUBLIC")
+    try:
+        snap = snapshot_pg(pg)
+        check = {"kind": "public_acl", "table": "daily_queues"}
+        assert evaluate(check, snap)[0] == CHECK.UNPROVEN
+        assert evaluate(dict(check, authoritative=True), snap)[0] == CHECK.FAIL
+    finally:
+        admin.execute("REVOKE SELECT(id) ON public.daily_queues FROM PUBLIC")
+
+
+def test_actual_pg_partial_visibility_does_not_prove_queue_numbers(pg):
+    import psycopg
+
+    admin, dsn = pg
+    admin.execute("ALTER POLICY dq_select ON public.daily_queues USING (id=1)")
+    try:
+        with psycopg.connect(dsn) as actor:
+            # The other occupied number is hidden. Deliberately do not make an
+            # allocation or assert a real application idempotency outcome.
+            assert actor.execute(
+                "SELECT id FROM public.daily_queues ORDER BY id"
+            ).fetchall() == [(1,)]
+        snap = snapshot_pg(pg)
+        assert (
+            evaluate({"kind": "rls_active", "table": "daily_queues"}, snap)[0]
+            == CHECK.PASS
+        )
+        assert (
+            op(CHECK.assess(CONTRACT, snap, ROLE, DB), "Q05")["behavior"]
+            == CHECK.UNPROVEN
+        )
+    finally:
+        admin.execute("ALTER POLICY dq_select ON public.daily_queues USING (true)")
+
+
+def test_actual_pg_deferred_trigger_identity_and_disabled_trigger(pg):
+    admin, _ = pg
+    admin.execute(
+        "CREATE FUNCTION public.acl_demo_guard() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NULL; END'"
+    )
+    admin.execute(
+        "CREATE CONSTRAINT TRIGGER acl_demo_verify AFTER INSERT ON public.daily_queues DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.acl_demo_guard()"
+    )
+    spec = {
+        "kind": "trigger",
+        "table": "daily_queues",
+        "name": "acl_demo_verify",
+        "deferrable": True,
+        "function_name": "acl_demo_guard",
+        "function_schema": "public",
+    }
+    try:
+        assert evaluate(spec, snapshot_pg(pg))[0] == CHECK.UNPROVEN
+        assert evaluate(dict(spec, function_name="wrong_guard"), snapshot_pg(pg)) == (
+            CHECK.FAIL,
+            "TRIGGER_FUNCTION_IDENTITY_MISMATCH",
+        )
+        admin.execute("ALTER TABLE public.daily_queues DISABLE TRIGGER acl_demo_verify")
+        assert evaluate(spec, snapshot_pg(pg))[0] == CHECK.FAIL
+    finally:
+        admin.execute("DROP TRIGGER acl_demo_verify ON public.daily_queues")
+        admin.execute("DROP FUNCTION public.acl_demo_guard()")
+
+
+def test_connection_error_cannot_expose_secret(monkeypatch):
+    import psycopg
+
+    def refused(*args, **kwargs):
+        raise RuntimeError("SECRET-DO-NOT-PRINT private role and policy expression")
+
+    monkeypatch.setattr(psycopg, "connect", refused)
+    report = CHECK.run(
+        "host=127.0.0.1 port=65432 dbname=registrar_acl_preflight_test user=registrar_acl_demo password=x",
+        ROLE,
+        DB,
+    )
+    assert report["metadata"] == CHECK.UNPROVEN
+    assert report["reason"] == "CATALOG_CONNECTION_OR_QUERY_FAILED"
+    assert "SECRET-DO-NOT-PRINT" not in json.dumps(report)
