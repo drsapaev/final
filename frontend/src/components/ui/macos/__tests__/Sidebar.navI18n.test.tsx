@@ -198,11 +198,11 @@ describe('PR-UI-19 (C-6): Sidebar labelKey i18n resolution', () => {
         const label = i18n.t(labelKey as never);
         const badge = i18n.t('nav.ai_disclaimer_badge');
         const disclaimer = i18n.t('nav.ai_disclaimer_aria');
-        const { unmount, rerender } = render(<Sidebar items={[item!]} collapsed={false} />);
+        const { unmount, rerender } = render(<Sidebar items={[{ ...item! }]} collapsed={false} />);
         expect(screen.getByRole('button', { name: `${label} ${badge}` })).toHaveAccessibleDescription(disclaimer);
         expect(screen.getByText(label)).toBeVisible();
         expect(screen.getByText(badge)).toBeVisible();
-        rerender(<Sidebar items={[item!]} collapsed />);
+        rerender(<Sidebar items={[{ ...item! }]} collapsed />);
         expect(screen.getByRole('button', { name: label })).toHaveAccessibleDescription(disclaimer);
         expect(screen.queryByText(badge)).not.toBeInTheDocument();
         unmount();
