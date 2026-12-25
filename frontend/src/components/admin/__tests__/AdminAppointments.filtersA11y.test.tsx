@@ -13,7 +13,7 @@ vi.mock('../../../hooks/useDoctors', () => ({
 vi.mock('../../../hooks/usePatients', () => ({ default: () => ({ patients: [] }) }));
 vi.mock('../AppointmentModal', () => ({ default: () => null }));
 vi.mock('../../../hooks/useAppointments', () => ({
-  default: () => {
+  default: function useMockAppointments() {
     const [filterStatus, setStatus] = useState('');
     const [filterDoctor, setDoctor] = useState('');
     return {
