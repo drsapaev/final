@@ -85,3 +85,11 @@ def test_api_is_not_the_migrator():
     assert "r6_seed:" in services["r6-init"]["environment"]["DATABASE_URL"]
     assert services["worker"]["profiles"] == ["r6-disabled"]
     assert services["worker"]["environment"]["DATABASE_URL"] == ""
+
+
+def test_bootstrap_requires_current_single_head(bootstrap, monkeypatch):
+    from alembic.script import ScriptDirectory
+
+    monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://synthetic@127.0.0.1:1/clinic_test_metadata")
+    heads = ScriptDirectory(str(ROOT / "backend" / "alembic")).get_heads()
+    assert heads == [bootstrap.HEAD]
