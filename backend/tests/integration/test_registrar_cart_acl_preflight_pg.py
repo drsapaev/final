@@ -463,6 +463,36 @@ def test_case_19_incomplete_contract_has_no_green_verdict():
     assert report["release_ready"] is False
 
 
+def test_manifest_tracks_invoice_total_guard_without_approving_free_visit():
+    assert CONTRACT["intended_alembic_head"] == "0180_free_visit_guard"
+    cart = next(row for row in CONTRACT["operations"] if row["id"] == "C04")
+    spec = next(
+        check
+        for check in cart["checks"]
+        if check.get("name") == "trg_registrar_cart_total_verify"
+    )
+    assert spec == {
+        "kind": "trigger",
+        "table": "payment_invoices",
+        "name": "trg_registrar_cart_total_verify",
+        "deferrable": True,
+        "function_name": "verify_registrar_cart_total",
+        "function_schema": "public",
+    }
+    assert not cart["metadata_complete"]
+    free = next(row for row in CONTRACT["operations"] if row["id"] == "C05")
+    assert not free["metadata_complete"]
+    assert free["checks"] == [
+        {"kind": "unproven", "reason": "CONDITIONAL_FINANCE_CONTRACT_UNPROVEN"}
+    ]
+    report = CHECK.assess(CONTRACT, snapshot(), ROLE, DB)
+    assert report["behavior"] == CHECK.UNPROVEN and not report["release_ready"]
+    outdated = copy.deepcopy(CONTRACT)
+    outdated["intended_alembic_head"] = "0178_visit_start_patient"
+    with pytest.raises(ValueError):
+        CHECK.validate_contract(outdated)
+
+
 def test_proposed_manifest_cannot_mark_acl_as_authoritatively_approved():
     modified = copy.deepcopy(CONTRACT)
     modified["operations"][4]["metadata_complete"] = True
@@ -836,6 +866,47 @@ def test_actual_pg_deferred_trigger_identity_and_disabled_trigger(pg):
     finally:
         admin.execute("DROP TRIGGER acl_demo_verify ON public.daily_queues")
         admin.execute("DROP FUNCTION public.acl_demo_guard()")
+
+
+def test_actual_pg_invoice_total_trigger_catalogue_only(pg):
+    admin, _ = pg
+    cart = next(row for row in CONTRACT["operations"] if row["id"] == "C04")
+    spec = next(
+        check
+        for check in cart["checks"]
+        if check.get("name") == "trg_registrar_cart_total_verify"
+    )
+    admin.execute("CREATE TABLE public.payment_invoices (id integer PRIMARY KEY)")
+    try:
+        assert evaluate(spec, snapshot_pg(pg)) == (
+            CHECK.FAIL,
+            "REQUIRED_TRIGGER_MISSING_OR_DISABLED",
+        )
+        admin.execute(
+            "CREATE FUNCTION public.verify_registrar_cart_total() RETURNS trigger "
+            "LANGUAGE plpgsql AS 'BEGIN RETURN NULL; END'"
+        )
+        admin.execute(
+            "CREATE CONSTRAINT TRIGGER trg_registrar_cart_total_verify AFTER INSERT "
+            "ON public.payment_invoices DEFERRABLE INITIALLY DEFERRED FOR EACH ROW "
+            "EXECUTE FUNCTION public.verify_registrar_cart_total()"
+        )
+        snap = snapshot_pg(pg)
+        assert evaluate(spec, snap) == (
+            CHECK.UNPROVEN,
+            "TRIGGER_DEFINITION_AND_BEHAVIOR_UNPROVEN",
+        )
+        assert not CHECK.assess(CONTRACT, snap, ROLE, DB)["release_ready"]
+        admin.execute(
+            "ALTER TABLE public.payment_invoices DISABLE TRIGGER trg_registrar_cart_total_verify"
+        )
+        assert evaluate(spec, snapshot_pg(pg)) == (
+            CHECK.FAIL,
+            "REQUIRED_TRIGGER_MISSING_OR_DISABLED",
+        )
+    finally:
+        admin.execute("DROP TABLE public.payment_invoices")
+        admin.execute("DROP FUNCTION IF EXISTS public.verify_registrar_cart_total()")
 
 
 def test_connection_error_cannot_expose_secret(monkeypatch):
