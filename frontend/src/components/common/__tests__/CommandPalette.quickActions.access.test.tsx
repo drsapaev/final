@@ -20,6 +20,24 @@ function openPalette() {
 }
 
 describe('CommandPalette quick actions — canonical route gate', () => {
+  it.each([{ isComposing: true }, { keyCode: 229 }])('leaves IME keys to the input method (%o)', (ime) => {
+    const navigate = vi.fn();
+    renderWithProviders(<CommandPalette profile={{ role: 'Doctor' }} navigate={navigate} />);
+    openPalette();
+    const input = screen.getByRole('textbox', { name: 'Поиск команд' });
+    fireEvent.change(input, { target: { value: 'Поиск пациента' } });
+    const option = screen.getByRole('option', { selected: true });
+    for (const target of [input, option]) {
+      expect(fireEvent.keyDown(target, { key: 'Enter', ...ime })).toBe(true);
+      expect(navigate).not.toHaveBeenCalled();
+      expect(option).toBeInTheDocument();
+    }
+    fireEvent.keyDown(input, { key: 'Escape', ...ime });
+    expect(input).toHaveFocus();
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('/clinical/search');
+  });
+
   it('Nurse: no «Поиск пациента» and no «Новая запись» (targets are role-scoped without Nurse)', async () => {
     renderWithProviders(
       <CommandPalette profile={{ role: 'Nurse' }} navigate={vi.fn()} />,

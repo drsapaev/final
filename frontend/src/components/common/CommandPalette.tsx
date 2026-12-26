@@ -247,6 +247,7 @@ export function CommandPalette({ profile, navigate }: { profile: CommandProfile;
   // Global Cmd+K / Ctrl+K listener
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if ((e.metaKey || e.ctrlKey) && (e.code === 'KeyK' || e.key.toLowerCase() === 'k')) {
         if (e.defaultPrevented || e.repeat || (!isOpen && hasActiveModal())) return;
         e.preventDefault();
@@ -296,6 +297,9 @@ export function CommandPalette({ profile, navigate }: { profile: CommandProfile;
 
   // Keyboard navigation
   const handleKeyDown = (e: React.KeyboardEvent<HTMLElement>) => {
+    // IME confirmation may report keyCode 229 even after isComposing becomes false.
+    if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+    if (e.key === 'ArrowUp' || e.key === 'ArrowDown') inputRef.current?.focus();
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       setSelectedIndex(prev => Math.min(prev + 1, Math.max(0, results.length - 1)));
@@ -337,7 +341,7 @@ export function CommandPalette({ profile, navigate }: { profile: CommandProfile;
 
   // The tab stop changes as the query changes. With no matches only the input remains.
   const handleDialogKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
-    if (event.key !== 'Tab') return;
+    if (event.key !== 'Tab' || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
     event.preventDefault();
     const active = listRef.current?.querySelector<HTMLElement>('[role="option"][aria-selected="true"]');
     const next = event.target === inputRef.current && active ? active : inputRef.current;
@@ -458,10 +462,7 @@ export function CommandPalette({ profile, navigate }: { profile: CommandProfile;
                 aria-selected={isSelected}
                 onClick={() => handleSelect(item)}
                 tabIndex={isSelected ? 0 : -1}
-                onKeyDown={(event) => {
-                  if (event.key === 'ArrowUp' || event.key === 'ArrowDown') inputRef.current?.focus();
-                  handleKeyDown(event);
-                }}
+                onKeyDown={handleKeyDown}
                 style={{
                   display: 'flex',
                   alignItems: 'center',

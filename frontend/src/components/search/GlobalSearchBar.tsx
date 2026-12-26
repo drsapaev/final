@@ -217,6 +217,7 @@ function GlobalSearchBarInner({ className = '' }: GlobalSearchBarProps) {
 
   // Handle keyboard navigation
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
     const items = getAllItems();
 
     if (!isOpen) {
@@ -281,6 +282,7 @@ function GlobalSearchBarInner({ className = '' }: GlobalSearchBarProps) {
         : t('misc.gsb_nichego_ne_naydeno');
 
   const handleResultItemKeyDown = (event: React.KeyboardEvent<HTMLElement>, onActivate: () => void) => {
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
       onActivate();

@@ -150,6 +150,30 @@ describe('GlobalSearchBar role gate (NURSE-V2 N2-2)', () => {
 });
 
 describe('search result identity', () => {
+  it.each([{ isComposing: true }, { keyCode: 229 }])('does not activate a result during IME composition (%o)', async (ime) => {
+    apiGet.mockResolvedValueOnce({ data: { patients: [{ id: 98462 }] } });
+    const post = vi.spyOn(api, 'post').mockResolvedValue({ data: {} });
+    try {
+      renderSearchBar({ role: 'Doctor' });
+      const input = screen.getByRole('combobox');
+      fireEvent.change(input, { target: { value: '98' } });
+      const option = await screen.findByRole('option');
+      fireEvent.keyDown(input, { key: 'ArrowDown' });
+      for (const target of [input, option]) {
+        expect(fireEvent.keyDown(target, { key: 'Enter', ...ime })).toBe(true);
+        expect(post).not.toHaveBeenCalled();
+        expect(option).toBeInTheDocument();
+      }
+      fireEvent.keyDown(input, { key: 'ArrowUp', ...ime });
+      expect(input.getAttribute('aria-activedescendant')).toBe(option.id);
+      fireEvent.keyDown(input, { key: 'Enter' });
+      expect(post).toHaveBeenCalledTimes(1);
+      expect(screen.queryByRole('option')).toBeNull();
+    } finally {
+      post.mockRestore();
+    }
+  });
+
   it('ignores late results and clears selection immediately', async () => {
     let resolveOld!: (value: { data: unknown }) => void;
     const old = new Promise<{data: unknown}>(resolve => { resolveOld = resolve; });
