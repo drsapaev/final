@@ -1471,35 +1471,16 @@ const DermatologistPanelUnified = () => {
     selectVisit(patient as DermatologyPatient);
   }, [selectVisit]);
 
-  // DERMAQUEUE-FE-001 (audit 3892): the dermatologist's live queue gets
-  // the same Start Visit handoff dentistry wires — backend start-visit
-  // ack resolves the canonical patient/visit, fail-closed otherwise.
-  // Self-review (audit 3892 wave 2): the deferred ack guard — a start-visit
-  // acknowledgement that arrives after a newer selection/navigation must
-  // not pull the panel back into the stale queue row.
-  const shouldApplyStartVisitAck = useCallback((queueEntryId: string | number): boolean => {
-    const current = selectedPatientRef.current;
-    if (current === null || current === undefined) {
-      // No active selection — nothing for the ack to override.
-      return true;
-    }
-    const currentEntry =
-      (current as { doctor_queue_entry_id?: unknown; queue_entry_id?: unknown }).doctor_queue_entry_id ??
-      (current as { queue_entry_id?: unknown }).queue_entry_id ?? null;
-    if (currentEntry === null || currentEntry === undefined) {
-      // The active selection has no queue identity (e.g. patients-tab) —
-      // an explicit user action owns it, not this ack.
-      return false;
-    }
-    return String(currentEntry) === String(queueEntryId);
-  }, []);
   const handleStartQueueVisit = useDermaQueueVisit({
     beginSelection: () => {
+      // A deliberate new start supersedes any selection that predates it.
+      // Only an intervening change may invalidate this response.
+      const owner = currentVisitContextRef.current;
       const generation = ++selectionGeneration.current;
-      return () => selectionGeneration.current === generation;
+      return () => selectionGeneration.current === generation &&
+        isSameDermatologyVisit(owner, currentVisitContextRef.current);
     },
     selectPatient: selectQueueVisitPatient,
-    shouldApplyAck: shouldApplyStartVisitAck,
     onDeferredAck: (queueEntryId) => {
       logger.warn('[Dermatology] Deferred start-visit ack not applied — a newer selection is active', { queueEntryId });
     },

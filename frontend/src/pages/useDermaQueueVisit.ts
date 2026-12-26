@@ -13,6 +13,11 @@ import { queueService } from '../services/queue';
 import notify from '../services/notify';
 import { useTranslation } from '../i18n/useTranslation';
 
+function isClinicalId(value: unknown): value is string | number {
+  return (typeof value === 'number' || typeof value === 'string') &&
+    /^[1-9]\d*$/.test(String(value)) && Number.isSafeInteger(Number(value));
+}
+
 interface CalledQueuePatient {
   id?: unknown;
   name?: unknown;
@@ -55,10 +60,9 @@ export function useDermaQueueVisit({ beginSelection, selectPatient, shouldApplyA
       const visitId = response.visit_id as string | number | null | undefined;
       if (
         response.success !== true ||
-        patientId === null ||
-        patientId === undefined ||
-        visitId === null ||
-        visitId === undefined
+        !isClinicalId(patientId) ||
+        !isClinicalId(visitId) ||
+        (response.entry_id != null && (!isClinicalId(response.entry_id) || String(response.entry_id) !== String(queueEntryId)))
       ) {
         notify.error(t('derma.derma_panel_start_visit_failed'));
         return false;

@@ -318,6 +318,18 @@ function renderWithDirtyGuard(ui: ReactElement, options: Parameters<typeof rende
   );
 }
 
+it('opens the newly confirmed queue visit even if another patient was selected before starting it', async () => {
+  renderWithDirtyGuard(<><DermatologistPanelUnified /><NavigateProbe /></>, {
+    routerProps: { initialEntries: ['/doctor/dermatology?tab=patients'] },
+  });
+  fireEvent.click(await screen.findByTestId('patients-select-b'));
+  await act(async () => holder.navigate?.('/doctor/dermatology?tab=queue'));
+  fireEvent.click(await screen.findByTestId('livequeue-start-501'));
+  const editor = await screen.findByTestId('emr-editor');
+  expect(editor).toHaveAttribute('data-patient', '1');
+  expect(editor).toHaveAttribute('data-visit', '98');
+});
+
 it('does not open a late queue start when Patients is now active without a selection', async () => {
   let resolveStart!: () => void;
   vi.mocked(queueService.startVisit).mockImplementationOnce(() => new Promise(resolve => {
