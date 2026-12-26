@@ -4,6 +4,7 @@ This is not the complete all-free workflow: unconverted issuers, clinical
 transitions, grouped payments, invoice settlement and provider callbacks must
 still be fenced or reconciled separately. No external provider is contacted.
 """
+
 from __future__ import annotations
 
 from fastapi import HTTPException
@@ -35,9 +36,15 @@ def _pg_role_profile_is_safe(db: Session, schema: str, private_schema: str) -> b
     """
     quoted_schema = db.get_bind().dialect.identifier_preparer.quote_schema(schema)
     financial_role = financial_all_free_lock_role(
-        db, schema=schema, private=private_schema, quoted_schema=quoted_schema,
+        db,
+        schema=schema,
+        private=private_schema,
+        quoted_schema=quoted_schema,
     )
-    return db.execute(text("""
+    return (
+        db.execute(
+            text(
+                """
         WITH actor AS (
           SELECT oid, rolsuper, rolbypassrls, rolcreaterole, rolcreatedb, rolreplication, rolname
           FROM pg_catalog.pg_roles WHERE rolname=CURRENT_USER
@@ -131,11 +138,103 @@ def _pg_role_profile_is_safe(db: Session, schema: str, private_schema: str) -> b
           )
         FROM checks c CROSS JOIN actor a GROUP BY a.oid,a.rolsuper,a.rolbypassrls,
           a.rolcreaterole,a.rolcreatedb,a.rolreplication,a.rolname
-    """), {"schema": schema, "private_schema": private_schema,
-            "financial": financial_role}).scalar_one_or_none() is True
+    """
+            ),
+            {
+                "schema": schema,
+                "private_schema": private_schema,
+                "financial": financial_role,
+            },
+        ).scalar_one_or_none()
+        is True
+    )
 
 
-def lock_visit_without_pending(db: Session, visit_id: int) -> None:
+def restricted_free_schema(db: Session) -> str | None:
+    """Return the validated financial namespace for the split recovery login."""
+    from app.db.windows_roles import RECOVERY_RUNTIME
+
+    if (
+        db.get_bind().dialect.name != "postgresql"
+        or not settings.WINDOWS_POSTGRES_ROLE_SPLIT
+        or settings.TRUSTED_DB_RUNTIME_ROLE != RECOVERY_RUNTIME
+    ):
+        return None
+    from app.services.encounter_financial_fence import _financial_schema
+
+    _financial_schema(db)
+    schema = db.get_bind().dialect.default_schema_name
+    private = capability_schema_name(schema)
+    # Verify the two opt-in triggers and bounded execution grants.
+    safe = db.execute(
+        text(
+            """
+        WITH routines AS (
+          SELECT p.*, r.rolname FROM pg_catalog.pg_proc p
+          JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
+          JOIN pg_catalog.pg_roles r ON r.oid=p.proowner
+          WHERE n.nspname=:private AND p.proname IN
+            ('begin_free_visit','lock_free_lines','settle_free_visit')
+            AND p.prosecdef AND p.prokind='f'
+            AND 'search_path=pg_catalog'=ANY(p.proconfig)
+            AND 'row_security=on'=ANY(p.proconfig) AND cardinality(p.proconfig)=2
+            AND r.rolname<>:owner AND NOT (r.rolcanlogin OR r.rolsuper OR r.rolbypassrls
+                   OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication)
+            AND NOT EXISTS (SELECT FROM pg_catalog.pg_auth_members m
+                            WHERE m.member=r.oid OR m.roleid=r.oid)
+            AND NOT pg_catalog.has_schema_privilege(r.oid,n.oid,'CREATE')
+        ), decision AS (
+          SELECT p.proowner FROM pg_catalog.pg_proc p
+          WHERE p.oid=pg_catalog.to_regprocedure(:decision)
+        )
+        SELECT current_user=session_user AND session_user=:runtime
+          AND (SELECT count(*)=3 AND count(DISTINCT proname)=3 AND count(DISTINCT proowner)=1
+               AND bool_and(pg_catalog.has_function_privilege(current_user,oid,'EXECUTE')
+                            = (proname<>'settle_free_visit')) FROM routines)
+          AND NOT EXISTS (
+            SELECT FROM routines p, LATERAL pg_catalog.aclexplode(
+              coalesce(p.proacl,pg_catalog.acldefault('f',p.proowner))) a
+            WHERE a.grantee<>p.proowner AND (a.is_grantable OR a.grantee=0
+              OR a.grantee IS DISTINCT FROM CASE WHEN p.proname='settle_free_visit'
+                THEN (SELECT proowner FROM decision) ELSE current_user::regrole::oid END)
+          )
+          AND (SELECT count(*)=2 FROM pg_catalog.pg_trigger t
+            JOIN pg_catalog.pg_proc f ON f.oid=t.tgfoid
+            JOIN pg_catalog.pg_namespace n ON n.oid=f.pronamespace
+            WHERE n.nspname=:private AND t.tgenabled IN ('O','A') AND NOT f.prosecdef
+            AND ((t.tgrelid=pg_catalog.to_regclass('visits') AND t.tgtype=5
+                  AND t.tgdeferrable AND t.tginitdeferred AND f.proname='check_free_cart')
+              OR (t.tgrelid=pg_catalog.to_regclass('all_free_requests') AND t.tgtype=19
+                  AND f.proname='free_visit_decision')))
+    """
+        ),
+        {
+            "private": private,
+            "owner": settings.TRUSTED_DB_SCHEMA_OWNER,
+            "runtime": RECOVERY_RUNTIME,
+            "decision": (
+                f"{private}.decide_all_free(integer,text,text,integer,bigint,integer,"
+                "integer,integer,bigint,bigint,bigint)"
+            ),
+        },
+    ).scalar_one()
+    if safe is not True:
+        raise AllFreeGuardError(status_code=503, detail="Решение временно недоступно")
+    return db.get_bind().dialect.identifier_preparer.quote_identifier(private)
+
+
+def lock_restricted_visit(db: Session, visit_id: int) -> bool:
+    if restricted_free_schema(db) is None:
+        return False
+    from app.services.encounter_financial_fence import _financial_schema, _pg_lock_rows
+
+    _pg_lock_rows(db, _financial_schema(db), "visit", [visit_id])
+    return True
+
+
+def lock_visit_without_pending(
+    db: Session, visit_id: int, *, _decision: bool = False
+) -> None:
     """Lock the Visit, then read 0107 pending state in a new statement.
 
     Stage writers must lock the same Visit first. PostgreSQL requires READ
@@ -151,36 +250,75 @@ def lock_visit_without_pending(db: Session, visit_id: int) -> None:
         # changes to the target or evidence; never discard caller-owned state.
         loaded = db.identity_map.get(db.identity_key(Visit, visit_id))
         if loaded is not None and db.is_modified(loaded, include_collections=False):
-            raise AllFreeGuardError(status_code=409, detail="Сначала сохраните изменения визита")
-        if any(isinstance(item, AllFreeRequest) for item in (*db.new, *db.dirty, *db.deleted)):
-            raise AllFreeGuardError(status_code=409, detail="Сначала сохраните изменения заявки")
+            raise AllFreeGuardError(
+                status_code=409, detail="Сначала сохраните изменения визита"
+            )
+        if any(
+            isinstance(item, AllFreeRequest)
+            for item in (*db.new, *db.dirty, *db.deleted)
+        ):
+            raise AllFreeGuardError(
+                status_code=409, detail="Сначала сохраните изменения заявки"
+            )
         try:
             dialect = db.get_bind().dialect.name
             if dialect == "postgresql":
                 isolation = db.execute(text("SHOW transaction_isolation")).scalar_one()
                 if isolation not in {"read committed", "read uncommitted"}:
-                    raise AllFreeGuardError(status_code=503, detail="Проверка заявки временно недоступна")
+                    raise AllFreeGuardError(
+                        status_code=503, detail="Проверка заявки временно недоступна"
+                    )
                 schema = db.get_bind().dialect.default_schema_name
                 if not schema or schema == "pg_catalog":
-                    raise AllFreeGuardError(status_code=503, detail="Проверка заявки временно недоступна")
+                    raise AllFreeGuardError(
+                        status_code=503, detail="Проверка заявки временно недоступна"
+                    )
                 members = settings.TRUSTED_DB_OWNER_MEMBERS
-                if (not isinstance(members, (tuple, list))
-                    or any(not isinstance(value, str) or not value or "\0" in value for value in members)
+                if (
+                    not isinstance(members, tuple | list)
+                    or any(
+                        not isinstance(value, str) or not value or "\0" in value
+                        for value in members
+                    )
                     or len(set(members)) != len(members)
-                    or (settings.TRUSTED_DB_SCHEMA is not None and settings.TRUSTED_DB_SCHEMA != schema)):
-                    raise AllFreeGuardError(status_code=503, detail="Проверка заявки временно недоступна")
+                    or (
+                        settings.TRUSTED_DB_SCHEMA is not None
+                        and settings.TRUSTED_DB_SCHEMA != schema
+                    )
+                ):
+                    raise AllFreeGuardError(
+                        status_code=503, detail="Проверка заявки временно недоступна"
+                    )
                 # Run only this pg_catalog-qualified function before checking
                 # the path; no attacker-controlled operators are resolved.
-                path_state = db.execute(text("""SELECT pg_catalog.current_schemas(true) AS paths,
+                path_state = (
+                    db.execute(
+                        text(
+                            """SELECT pg_catalog.current_schemas(true) AS paths,
                   CASE WHEN pg_catalog.pg_my_temp_schema()=0 THEN NULL ELSE
-                    (SELECT nspname FROM pg_catalog.pg_namespace WHERE oid=pg_catalog.pg_my_temp_schema()) END AS temp""")).mappings().one()
-                expected_path = ["pg_catalog", schema] + ([path_state["temp"]] if path_state["temp"] else [])
+                    (SELECT nspname FROM pg_catalog.pg_namespace WHERE oid=pg_catalog.pg_my_temp_schema()) END AS temp"""
+                        )
+                    )
+                    .mappings()
+                    .one()
+                )
+                expected_path = ["pg_catalog", schema] + (
+                    [path_state["temp"]] if path_state["temp"] else []
+                )
                 if list(path_state["paths"]) != expected_path:
-                    raise AllFreeGuardError(status_code=503, detail="Проверка заявки временно недоступна")
+                    raise AllFreeGuardError(
+                        status_code=503, detail="Проверка заявки временно недоступна"
+                    )
                 private_schema = capability_schema_name(schema)
-                quoted_private = db.get_bind().dialect.identifier_preparer.quote_schema(private_schema)
-                qualified_function = f'{quoted_private}.all_free_pending_exists(integer)'
-                integrity = db.execute(text("""
+                quoted_private = db.get_bind().dialect.identifier_preparer.quote_schema(
+                    private_schema
+                )
+                qualified_function = (
+                    f"{quoted_private}.all_free_pending_exists(integer)"
+                )
+                integrity = db.execute(
+                    text(
+                        """
                     SELECT p.prosecdef
                        AND (p.proowner = r.relowner OR EXISTS (
                          SELECT 1 FROM pg_catalog.pg_proc decision JOIN pg_catalog.pg_roles cap ON cap.oid=decision.proowner
@@ -261,53 +399,89 @@ def lock_visit_without_pending(db: Session, visit_id: int) -> None:
                     JOIN pg_catalog.pg_roles schema_owner ON schema_owner.oid=n.nspowner
                     JOIN pg_catalog.pg_roles function_owner ON function_owner.oid=p.proowner
                     WHERE n.nspname=:schema
-                """), {"schema": schema, "private_schema": private_schema, "qualified_function": qualified_function,
-                       "decision_function": f"{quoted_private}.decide_all_free(integer,text,text,integer,bigint,integer,integer,integer,bigint,bigint,bigint)",
-                       "trusted_members": list(members), "expected_owner": settings.TRUSTED_DB_SCHEMA_OWNER,
-                       "expected_runtime": settings.TRUSTED_DB_RUNTIME_ROLE}).scalar_one_or_none()
+                """
+                    ),
+                    {
+                        "schema": schema,
+                        "private_schema": private_schema,
+                        "qualified_function": qualified_function,
+                        "decision_function": f"{quoted_private}.decide_all_free(integer,text,text,integer,bigint,integer,integer,integer,bigint,bigint,bigint)",
+                        "trusted_members": list(members),
+                        "expected_owner": settings.TRUSTED_DB_SCHEMA_OWNER,
+                        "expected_runtime": settings.TRUSTED_DB_RUNTIME_ROLE,
+                    },
+                ).scalar_one_or_none()
                 if integrity is not True:
-                    raise AllFreeGuardError(status_code=503, detail="Проверка заявки временно недоступна")
+                    raise AllFreeGuardError(
+                        status_code=503, detail="Проверка заявки временно недоступна"
+                    )
                 if not _pg_role_profile_is_safe(db, schema, private_schema):
-                    raise AllFreeGuardError(status_code=503, detail="Проверка заявки временно недоступна")
+                    raise AllFreeGuardError(
+                        status_code=503, detail="Проверка заявки временно недоступна"
+                    )
             elif dialect == "sqlite":
                 # A zero-row UPDATE starts/reserves a writer even if no row
                 # exists. SQLITE_BUSY[_SNAPSHOT] must propagate as denial.
                 db.execute(text("UPDATE visits SET id=id WHERE 0"))
-                exists = db.execute(text("""
+                exists = db.execute(
+                    text(
+                        """
                     SELECT 1 FROM sqlite_master
                     WHERE type='table' AND name='all_free_requests'
-                """)).first()
+                """
+                    )
+                ).first()
                 if exists is None:
-                    raise AllFreeGuardError(status_code=503, detail="Проверка заявки временно недоступна")
+                    raise AllFreeGuardError(
+                        status_code=503, detail="Проверка заявки временно недоступна"
+                    )
             else:
-                raise AllFreeGuardError(status_code=503, detail="Проверка заявки временно недоступна")
+                raise AllFreeGuardError(
+                    status_code=503, detail="Проверка заявки временно недоступна"
+                )
 
-            locked = (db.query(Visit.id).filter(Visit.id == visit_id)
-                      .with_for_update().first())
+            query = db.query(Visit.id).filter(Visit.id == visit_id)
+            if not _decision or not lock_restricted_visit(db, visit_id):
+                query = query.with_for_update()
+            locked = query.first()
             if locked is None:
                 raise AllFreeGuardError(status_code=404, detail="Визит не найден")
             # This must remain a distinct statement AFTER the Visit lock.
             if dialect == "postgresql":
                 pending = db.execute(
-                    text(f"SELECT {quoted_private}.all_free_pending_exists(CAST(:visit_id AS integer))"),
+                    text(
+                        f"SELECT {quoted_private}.all_free_pending_exists(CAST(:visit_id AS integer))"
+                    ),
                     {"visit_id": visit_id},
                 ).scalar_one()
                 if type(pending) is not bool:
-                    raise AllFreeGuardError(status_code=503, detail="Проверка заявки временно недоступна")
+                    raise AllFreeGuardError(
+                        status_code=503, detail="Проверка заявки временно недоступна"
+                    )
                 # The capability now holds ACCESS SHARE on all three tables;
                 # recheck role policies after those locks so a concurrent
                 # ALTER POLICY cannot slip between validation and use.
                 if not _pg_role_profile_is_safe(db, schema, private_schema):
-                    raise AllFreeGuardError(status_code=503, detail="Проверка заявки временно недоступна")
+                    raise AllFreeGuardError(
+                        status_code=503, detail="Проверка заявки временно недоступна"
+                    )
             else:
-                pending = (db.query(AllFreeRequest.id)
-                           .filter(AllFreeRequest.visit_id == visit_id,
-                                   AllFreeRequest.status == "pending")
-                           .first()) is not None
+                pending = (
+                    db.query(AllFreeRequest.id)
+                    .filter(
+                        AllFreeRequest.visit_id == visit_id,
+                        AllFreeRequest.status == "pending",
+                    )
+                    .first()
+                ) is not None
             if pending:
-                raise PendingAllFreeError(status_code=409, detail="Заявка All Free ожидает решения")
+                raise PendingAllFreeError(
+                    status_code=409, detail="Заявка All Free ожидает решения"
+                )
         except SQLAlchemyError as exc:
-            raise AllFreeGuardError(status_code=503, detail="Проверка заявки временно недоступна") from exc
+            raise AllFreeGuardError(
+                status_code=503, detail="Проверка заявки временно недоступна"
+            ) from exc
 
 
 def require_all_free_decision_capability(db: Session, visit_id: int) -> str | None:
@@ -320,7 +494,7 @@ def require_all_free_decision_capability(db: Session, visit_id: int) -> str | No
     implementation and returns None. The caller must roll back on failure.
     """
     try:
-        lock_visit_without_pending(db, visit_id)
+        lock_visit_without_pending(db, visit_id, _decision=True)
     except PendingAllFreeError:
         pass
     else:
@@ -329,23 +503,38 @@ def require_all_free_decision_capability(db: Session, visit_id: int) -> str | No
     if dialect.name == "sqlite":
         return None
     if dialect.name != "postgresql":
-        raise AllFreeGuardError(status_code=503, detail="Проверка заявки временно недоступна")
+        raise AllFreeGuardError(
+            status_code=503, detail="Проверка заявки временно недоступна"
+        )
     schema = dialect.default_schema_name
-    private = dialect.identifier_preparer.quote_identifier(capability_schema_name(schema))
+    private = dialect.identifier_preparer.quote_identifier(
+        capability_schema_name(schema)
+    )
     visibility = f"{private}.all_free_pending_exists(integer)"
     decision = f"{private}.decide_all_free(integer,text,text,integer,bigint,integer,integer,integer,bigint,bigint,bigint)"
     try:
         # lock_visit_without_pending already checked the complete decision
         # configuration whenever these functions share a non-table owner.
         # Refuse the migration's unprovisioned table-owner configuration.
-        valid = db.execute(text("""SELECT p.proowner=d.proowner AND p.proowner<>r.relowner
+        valid = db.execute(
+            text(
+                """SELECT p.proowner=d.proowner AND p.proowner<>r.relowner
           FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_proc d ON d.oid=pg_catalog.to_regprocedure(:decision)
           JOIN pg_catalog.pg_class r ON r.oid=pg_catalog.to_regclass(:requests)
-          WHERE p.oid=pg_catalog.to_regprocedure(:visibility)"""),
-          {"decision": decision, "visibility": visibility,
-           "requests": f"{dialect.identifier_preparer.quote_schema(schema)}.all_free_requests"}).scalar_one_or_none()
+          WHERE p.oid=pg_catalog.to_regprocedure(:visibility)"""
+            ),
+            {
+                "decision": decision,
+                "visibility": visibility,
+                "requests": f"{dialect.identifier_preparer.quote_schema(schema)}.all_free_requests",
+            },
+        ).scalar_one_or_none()
         if valid is not True:
-            raise AllFreeGuardError(status_code=503, detail="Решение временно недоступно")
+            raise AllFreeGuardError(
+                status_code=503, detail="Решение временно недоступно"
+            )
     except SQLAlchemyError as exc:
-        raise AllFreeGuardError(status_code=503, detail="Решение временно недоступно") from exc
+        raise AllFreeGuardError(
+            status_code=503, detail="Решение временно недоступно"
+        ) from exc
     return private
