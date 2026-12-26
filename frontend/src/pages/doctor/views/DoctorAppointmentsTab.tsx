@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { getAuthSessionGeneration } from '../../../api/client';
 import { AlertCircle, Calendar, CheckCircle, Clock, FileText, Plus, Search, XCircle } from 'lucide-react';
 import { EMRVisitReview, type ReviewTarget } from '../../../components/emr-v2/EMRVisitReview';
 
@@ -62,12 +63,11 @@ export default function DoctorAppointmentsTab({
   t: TranslateFn;
 }) {
   const { isMobile, patientsTableStyle, tableHeaderStyle, tableStyle } = styles;
-  const [review, setReview] = useState<ReviewTarget | null>(null);
-  if (review && !loadError && filteredAppointments.some(row => {
-    const target = reviewTarget(row);
-    return target?.visitId === review.visitId && target.patientId === review.patientId;
-  })) {
-    return <EMRVisitReview {...review} specialty="general" onBack={() => setReview(null)} />;
+  const [review, setReview] = useState<{ target: ReviewTarget; session: number } | null>(null);
+  // The worklist can refresh or roll over at midnight. The open document
+  // owns its access checks and must not unmount with an unsaved amendment.
+  if (review && review.session === getAuthSessionGeneration()) {
+    return <EMRVisitReview {...review.target} specialty="general" onBack={() => setReview(null)} />;
   }
 
   const getStatusVariant = getDoctorStatusVariant;
@@ -174,7 +174,10 @@ export default function DoctorAppointmentsTab({
                       aria-label={`${t('doctor.review_emr')} №${appointment.id}`}
                       title={t('doctor.review_emr')}
                       className="doctor-action-btn doctor-action-btn-primary"
-                      onClick={() => setReview(reviewTarget(appointment))}>
+                      onClick={() => {
+                        const target = reviewTarget(appointment);
+                        if (target) setReview({ target, session: getAuthSessionGeneration() });
+                      }}>
                       <FileText size={16} aria-hidden="true" />
                     </button>
                   )}

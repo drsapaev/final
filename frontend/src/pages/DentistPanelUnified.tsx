@@ -266,11 +266,14 @@ const DentistPanelUnified = () => {
   // panel callers were the unreachable Phase-4-reduced renders removed below
   // (the handlers stay available on the hook API).
   const {
+    patientSelectionEpoch,
+    clearPatientSelection,
     handlePatientSelect,
     handleStartQueueVisit,
     handleCompleteVisit,
     handleProtocolTemplateSelect,
   } = useDentistActions({
+    locationSearch: location.search,
     tI18n,
     confirm,
     setLoading,
@@ -308,7 +311,7 @@ const DentistPanelUnified = () => {
   useDentalHotkeys({
     handleTabChange,
     refreshData: () => loadDentistryAppointments(true),
-    clearSelection: () => setSelectedPatient(null),
+    clearSelection: clearPatientSelection,
   });
 
   // PR-UI-15-3: loadServices / loadDentistryAppointments / getAllPatientServicesCb
@@ -341,6 +344,7 @@ const DentistPanelUnified = () => {
   // PR-UI-15-6: the ?patientId/?visitId URL deep-link hydration moved
   // verbatim to ./dentist/useDentistUrlPatient (deps array preserved).
   useDentistUrlPatient({
+    patientSelectionEpoch,
     locationSearch: location.search,
     patientIdFromUrl,
     visitIdFromUrl,
@@ -451,7 +455,7 @@ const DentistPanelUnified = () => {
       onCompleteVisit={handleCompleteVisit}
       onGoToPatients={() => handleTabChange('patients')}
       onBackToQueue={() => {
-        setSelectedPatient(null);
+        clearPatientSelection();
         handleTabChange('queue');
       }}
       tI18n={tI18n} />;

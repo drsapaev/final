@@ -140,6 +140,23 @@ const isFinalRecord = (status: string | null | undefined): boolean =>
 const isAmendedRecord = (status: string | null | undefined): boolean =>
   String(status ?? '').trim().toLowerCase() === 'amended';
 
+// A final EMR and an active queue entry have independent lifecycles. Only the
+// dentist's current queue can authorize completion of an already signed chart.
+const getCompletableEntryId = async (visitId: string | number, patientId: string | number) => {
+  const response = await apiClient.get('/doctor/dentistry/queue/today', { silent: true } as Record<string, unknown>);
+  const queue = response.data as { doctor?: { id?: number }; entries?: {
+    id: number; patient_id: number; visit_id: number; status: string; can_complete: boolean; available_actions?: string[];
+  }[] };
+  if (!queue?.doctor?.id || !Array.isArray(queue.entries)) return null;
+  const matches = queue.entries.filter(entry =>
+    entry && isSameVisit(entry.patient_id, patientId) && isSameVisit(entry.visit_id, visitId)
+    && (entry.status === 'in_progress' || entry.status === 'diagnostics'));
+  const entry = matches[0];
+  if (matches.length !== 1 || !Number.isSafeInteger(entry.id) || entry.id <= 0 || entry.can_complete !== true
+    || (entry.available_actions !== undefined && (!Array.isArray(entry.available_actions) || !entry.available_actions.includes('complete')))) return null;
+  return entry.id;
+};
+
 // =============================================================================
 // Sub-components
 // =============================================================================
@@ -150,8 +167,7 @@ interface PatientHeaderProps {
   onBackToQueue?: () => void | Promise<void>;
   backDisabled?: boolean;
   loading?: boolean;
-  // DENTVISIT-FE-001 (audit 3892): a signed record blocks completion from
-  // this screen (its ordinary save would be rejected by the backend).
+  // Completion of a locked chart requires a separate queue authorization.
   completeDisabled?: boolean;
   statusBadge?: string | null;
 }
@@ -856,7 +872,10 @@ const DentalVisitScreen = ({
   onBackToQueue,
   loading: parentLoading,
 }: {
-  patient?: { visit_id?: string | number; patient_id?: string | number; id?: string | number; patient?: { id?: string | number } };
+  patient?: {
+    visit_id?: string | number; patient_id?: string | number; id?: string | number; patient?: { id?: string | number };
+    doctor_queue_entry_id?: string | number; queue_entry_id?: string | number;
+  };
   // DENTVISIT-FE-002 (audit 3892): the queue-completion callback may report
   // its outcome — `false` (or a rejection) means the visit was NOT completed
   // and the screen must surface a persistent, retryable failure state.
@@ -882,6 +901,7 @@ const DentalVisitScreen = ({
   const [saveError, setSaveError] = useState<'conflict' | 'save' | null>(null);
   // DENTVISIT-FE-001 (audit 3892): canonical EMR status of the loaded record.
   const [emrStatus, setEmrStatus] = useState<string | null>(null);
+  const [finalCompletion, setFinalCompletion] = useState<{ entryId: number; data: Record<string, unknown> } | null>(null);
   const [reviewing, setReviewing] = useState(false);
   // DENTVISIT-FE-002 (audit 3892): the queue completion failed AFTER the EMR
   // draft was already persisted — needs a visible, retryable failure state.
@@ -1005,6 +1025,7 @@ const DentalVisitScreen = ({
     setCompletionError(false);
     setConflictReview(null);
     setEmrStatus(null);
+    setFinalCompletion(null);
     setReviewing(false);
     retryCompletionRef.current = false;
     draftDirtyRef.current = false;
@@ -1064,7 +1085,7 @@ const DentalVisitScreen = ({
       const stashedDraft = failedDraftsRef.current.get(String(visitId));
       if (stashedDraft) {
         failedDraftsRef.current.delete(String(visitId));
-        if (stashedDraft.rowVersion === (rowVersion ?? 0)) {
+        if (!isFinalRecord(existing?.status) && stashedDraft.rowVersion === (rowVersion ?? 0)) {
           const rawStashedDiagnosis = (stashedDraft.draft as Record<string, unknown>).diagnosis;
           structuredDiagnosisRef.current = isStructuredDiagnosis(rawStashedDiagnosis) ? rawStashedDiagnosis : null;
           latestDraftRef.current = stashedDraft.draft;
@@ -1114,6 +1135,19 @@ const DentalVisitScreen = ({
       // the editor can render a signed record read-only up front.
       setEmrStatus(existing?.status ?? null);
       setEmrData(nextDraft);
+      const finalData = existing?.data;
+      if (isFinalRecord(existing?.status) && finalData && typeof finalData === 'object' && !Array.isArray(finalData)
+        && isSameVisit(responseVisitId, visitId) && patientId != null && isSameVisit(responsePatientId, patientId)) {
+        // Do not block review of a signed chart on queue availability. A late
+        // response must never unlock completion after navigation or amendment.
+        void getCompletableEntryId(visitId, patientId).then(entryId => {
+          if (entryId !== null && requestSequence === loadSequenceRef.current) {
+            setFinalCompletion({ entryId, data: finalData });
+          }
+        }).catch(() => {
+          logger.warn('[DentalVisitScreen] queue completion check unavailable');
+        });
+      }
     } catch {
       if (requestSequence !== loadSequenceRef.current) return;
       logger.warn('[DentalVisitScreen] loadEMR failed');
@@ -1257,6 +1291,18 @@ const DentalVisitScreen = ({
     updateSpecialtyData('visit_protocol', update(current));
   }, [updateSpecialtyData]);
 
+  const isEMRLoaded = isSameVisit(loadedVisitId, visitId);
+  // The top-level id can be a queue entry. Only use explicit patient identity.
+  const labPatientId = patient?.patient?.id ?? patient?.patient_id;
+  const hasVerifiedVisit = isEMRLoaded && isSameVisit(loadedPatientId, labPatientId)
+    && (patient?.patient_id == null || isSameVisit(patient.patient_id, labPatientId))
+    && /^[1-9]\d*$/.test(String(labPatientId)) && /^[1-9]\d*$/.test(String(visitId));
+  const recordLocked = isFinalRecord(emrStatus);
+  const finalCompletionData = recordLocked && hasVerifiedVisit && onCompleteVisit && finalCompletion
+    && isSameVisit(finalCompletion.entryId, patient?.doctor_queue_entry_id ?? patient?.queue_entry_id)
+    && (patient?.queue_entry_id == null || isSameVisit(finalCompletion.entryId, patient.queue_entry_id))
+    ? finalCompletion.data : null;
+
   const handleCompleteVisit = useCallback(async () => {
     const targetVisitId = visitId;
     if (targetVisitId === null || targetVisitId === undefined || targetVisitId === '') {
@@ -1267,15 +1313,13 @@ const DentalVisitScreen = ({
       setLoadError('load');
       return;
     }
-    // DENTVISIT-FE-001 (audit 3892): a signed record cannot be saved through
-    // the ordinary save path this completion relies on — refuse up front
-    // with the visible read-only state instead of failing opaquely later.
-    if (isFinalRecord(emrStatus)) {
+    if (recordLocked && !finalCompletionData) {
       notify.error(t('dental2.visit_emr_signed_readonly'));
       return;
     }
 
     const snapshot = latestDraftRef.current;
+    const requestSequence = loadSequenceRef.current;
     if (saveTimerRef.current) {
       clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
@@ -1285,7 +1329,7 @@ const DentalVisitScreen = ({
     setCompletionError(false);
     retryCompletionRef.current = false;
     try {
-      await persistDraft(targetVisitId, snapshot);
+      if (!recordLocked) await persistDraft(targetVisitId, snapshot);
     } catch (error: unknown) {
       if (isSameVisit(loadedVisitIdRef.current, targetVisitId)) {
         setSaveError(getHttpStatus(error) === 409 ? 'conflict' : 'save');
@@ -1305,7 +1349,8 @@ const DentalVisitScreen = ({
       // persistent failure state with a completion-only retry instead of
       // silently swallowing it after a successful EMR save.
       try {
-        const completionAck = await onCompleteVisit?.(snapshot);
+        const completionAck = await onCompleteVisit?.(finalCompletionData ?? snapshot);
+        if (requestSequence !== loadSequenceRef.current) return;
         if (completionAck === false) {
           setCompletionError(true);
           notify.error(t('dental2.visit_completion_failed'));
@@ -1313,18 +1358,20 @@ const DentalVisitScreen = ({
           setCompletionError(false);
         }
       } catch {
+        if (requestSequence !== loadSequenceRef.current) return;
         setCompletionError(true);
         logger.warn('[DentalVisitScreen] queue completion callback failed');
         notify.error(t('dental2.visit_completion_failed'));
       }
     }
     setCompleting(false);
-  }, [onCompleteVisit, persistDraft, t, visitId, emrStatus]);
+  }, [onCompleteVisit, persistDraft, t, visitId, recordLocked, finalCompletionData]);
 
   // DENTVISIT-FE-002 (audit 3892): retry ONLY the queue completion — the EMR
   // draft was already persisted successfully, so no duplicate save POST is
   // dispatched from this path.
   const handleRetryCompletion = useCallback(async () => {
+    if (recordLocked) return handleCompleteVisit();
     const targetVisitId = visitId;
     if (targetVisitId === null || targetVisitId === undefined || targetVisitId === '') {
       setLoadError('missing_visit');
@@ -1351,7 +1398,7 @@ const DentalVisitScreen = ({
     } finally {
       setCompleting(false);
     }
-  }, [onCompleteVisit, t, visitId]);
+  }, [onCompleteVisit, t, visitId, recordLocked, handleCompleteVisit]);
 
   const handleBackToQueue = useCallback(async () => {
     if (!onBackToQueue) return;
@@ -1608,17 +1655,10 @@ const DentalVisitScreen = ({
     notify.success(t('dental.dental_dvs_icd10_added', { code: icd10Code }));
   }, [updateField, t]);
 
-  const isEMRLoaded = isSameVisit(loadedVisitId, visitId);
-  // The top-level id can be a queue entry. Only use explicit patient identity.
-  const labPatientId = patient?.patient?.id ?? patient?.patient_id;
-  const hasVerifiedVisit = isEMRLoaded && isSameVisit(loadedPatientId, labPatientId)
-    && (patient?.patient_id == null || isSameVisit(patient.patient_id, labPatientId))
-    && /^[1-9]\d*$/.test(String(labPatientId)) && /^[1-9]\d*$/.test(String(visitId));
   const isLoading = loading || parentLoading || (Boolean(visitId) && !isEMRLoaded && !loadError);
   // DENTVISIT-FE-001 (audit 3892): a signed record is read-only — the
   // backend's ordinary save path rejects it, so the editors must not offer
   // edits that would only fail at autosave/queue-exit time.
-  const recordLocked = isFinalRecord(emrStatus);
   const fieldsDisabled = completing || !isEMRLoaded || recordLocked;
   // Stable identity so TeethChart only resyncs when the canonical
   // specialty_data.tooth_status actually changes (DENTVISIT-FE-003).
@@ -1645,7 +1685,7 @@ const DentalVisitScreen = ({
           onBackToQueue={onBackToQueue ? handleBackToQueue : undefined}
           backDisabled={completing || Boolean(parentLoading) || (loading && !loadError)}
           loading={saving || completing || parentLoading || !isEMRLoaded || Boolean(loadError)}
-          completeDisabled={recordLocked}
+          completeDisabled={recordLocked && !finalCompletionData}
           statusBadge={recordLocked
             ? t(isAmendedRecord(emrStatus) ? 'dental2.visit_emr_status_amended' : 'dental2.visit_emr_status_signed')
             : null}
@@ -1678,7 +1718,8 @@ const DentalVisitScreen = ({
             type="error"
             description={t('dental2.visit_completion_failed')}
             action={(
-              <Button variant="outline" onClick={() => { void handleRetryCompletion(); }} disabled={saving || completing}>
+              <Button variant="outline" onClick={() => { void handleRetryCompletion(); }}
+                disabled={saving || completing || (recordLocked && !finalCompletionData)}>
                 {t('doctor.btn_retry')}
               </Button>
             )}

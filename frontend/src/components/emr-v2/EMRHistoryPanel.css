@@ -7,9 +7,10 @@
     flex-direction: column;
     width: 280px;
     position: sticky;
-    top: var(--emr-sticky-top, 80px);
+    --emr-history-offset: 80px;
+    top: var(--emr-history-offset, 80px);
     align-self: flex-start;
-    max-height: calc(100dvh - 100px);
+    max-height: calc(100dvh - var(--emr-history-offset, 80px) - 20px);
     overflow-wrap: anywhere;
     color: CanvasText;
     background: var(--emr-v2-surface-secondary, var(--mac-bg-secondary));

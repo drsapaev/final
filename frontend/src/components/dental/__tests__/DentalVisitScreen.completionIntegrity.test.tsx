@@ -70,6 +70,23 @@ const renderVisit = (visitId = 41, onCompleteVisit = vi.fn()) => {
 
 const patientHistory = (url: string): boolean => url.includes('/patient/');
 
+const queueEntry = {
+  id: 91, patient_id: 7, visit_id: 41, status: 'in_progress', can_complete: true, available_actions: ['complete'],
+};
+
+const finalData = { diagnosis: { main: 'DEV-DEMO', secondary: [] } };
+
+const mockFinalVisit = (status: string, entries: Array<Record<string, unknown>>, identity: Record<string, unknown> = patient(41)) => {
+  vi.mocked(apiClient.get).mockImplementation((url: string) => {
+    if (url === '/doctor/dentistry/queue/today') {
+      return Promise.resolve({ status: 200, data: { doctor: { id: 2 }, entries } }) as never;
+    }
+    if (url !== '/v2/emr/41') return Promise.resolve({ status: 404, data: null }) as never;
+    const emr = loadedEMR(finalData, 4, status);
+    return Promise.resolve({ ...emr, data: { ...emr.data, ...identity } }) as never;
+  });
+};
+
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(apiClient.get).mockImplementation((url: string) => Promise.resolve(
@@ -81,6 +98,56 @@ beforeEach(() => {
 });
 
 describe('DentalVisitScreen completion integrity (audit 3892 round 3)', () => {
+  it.each([['signed', 'in_progress'], ['amended', 'diagnostics']])(
+    'completes a %s EMR from an authorized %s entry without saving it, including retry',
+    async (status, queueStatus) => {
+      mockFinalVisit(status, [{ ...queueEntry, status: queueStatus }]);
+      const onCompleteVisit = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+      render(<DentalVisitScreen patient={{ ...patient(41), doctor_queue_entry_id: 91 }} onCompleteVisit={onCompleteVisit} />);
+
+      expect(await screen.findByRole('textbox', { name: TEXTAREA_NAME })).toBeDisabled();
+      await waitFor(() => expect(getCompleteButton()).toBeEnabled());
+      fireEvent.click(getCompleteButton());
+      expect(await screen.findByText('dental2.visit_completion_failed')).toBeTruthy();
+      expect(onCompleteVisit).toHaveBeenCalledWith(finalData);
+      fireEvent.click(getRetryButton());
+      await waitFor(() => expect(screen.queryByText('dental2.visit_completion_failed')).toBeNull());
+      expect(onCompleteVisit).toHaveBeenCalledTimes(2);
+      expect(onCompleteVisit).toHaveBeenLastCalledWith(finalData);
+      expect(getTextarea()).toBeDisabled();
+      expect(apiClient.post).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    { reason: 'closed', entries: [{ ...queueEntry, status: 'served' }] },
+    { reason: 'permission denied', entries: [{ ...queueEntry, can_complete: false }] },
+    { reason: 'inconsistent actions', entries: [{ ...queueEntry, available_actions: [] }] },
+    { reason: 'another patient', entries: [{ ...queueEntry, patient_id: 8 }] },
+    { reason: 'another visit', entries: [{ ...queueEntry, visit_id: 42 }] },
+    { reason: 'another queue entry', entries: [{ ...queueEntry, id: 92 }] },
+    { reason: 'ambiguous pair', entries: [queueEntry, { ...queueEntry, id: 92 }] },
+    { reason: 'no active entry', entries: [] },
+  ])('keeps a final chart locked when the dentist queue reports $reason', async ({ entries }) => {
+    mockFinalVisit('amended', entries);
+    const onCompleteVisit = vi.fn();
+    render(<DentalVisitScreen patient={{ ...patient(41), queue_entry_id: 91 }} onCompleteVisit={onCompleteVisit} />);
+    expect(await screen.findByRole('textbox', { name: TEXTAREA_NAME })).toBeDisabled();
+    expect(apiClient.get).toHaveBeenCalledWith('/doctor/dentistry/queue/today', expect.anything());
+    expect(getCompleteButton()).toBeDisabled();
+    fireEvent.click(getCompleteButton());
+    expect(onCompleteVisit).not.toHaveBeenCalled();
+    expect(apiClient.post).not.toHaveBeenCalled();
+  });
+
+  it('never substitutes a selected patient ID for missing canonical identity on a signed chart', async () => {
+    mockFinalVisit('signed', [queueEntry], { visit_id: 41 });
+    render(<DentalVisitScreen patient={{ ...patient(41), doctor_queue_entry_id: 91 }} onCompleteVisit={vi.fn()} />);
+    expect(await screen.findByRole('textbox', { name: TEXTAREA_NAME })).toBeDisabled();
+    expect(getCompleteButton()).toBeDisabled();
+    expect(apiClient.get).not.toHaveBeenCalledWith('/doctor/dentistry/queue/today', expect.anything());
+  });
+
   it('DENTVISIT-FE-001: a signed EMR renders read-only with a visible signed state and no autosave', async () => {
     vi.mocked(apiClient.get).mockImplementation((url: string) => Promise.resolve(
       patientHistory(url)

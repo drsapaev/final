@@ -1,5 +1,5 @@
 import type { CSSProperties } from 'react';
-import { AlertCircle, Edit, Eye, Plus, Search, Trash2, Users } from 'lucide-react';
+import { AlertCircle, Eye, Plus, Search, Users } from 'lucide-react';
 
 import {
   Badge,
@@ -163,36 +163,16 @@ export default function DoctorPatientsTab({
                     </td>
                     <td className="doctor-td" aria-label={`${patientLabel(patient)} ${t('doctor.col_actions')}`}>
                       <button
-                  aria-label={`${t('emr_workspace.edit')} ${patientLabel(patient)}`}
-                  className="doctor-action-btn doctor-action-btn-primary"
-                  onClick={(e: React.MouseEvent<HTMLElement>) => {
-                    e.stopPropagation();
-                    onPatientClick(patient);
-                  }}>
-
-                        <Edit size={16} />
-                      </button>
-                      {/* UX Audit Doctor H-02: View/Delete были заглушки (logger.log only).
-                          View → открывает модалку (дублирует клик по строке — оставляем).
-                          Delete → disabled (нет backend API + нужен ConfirmDialog). */}
-                      <button
-                  aria-label={`${t('doctor.view_patient')} ${patientLabel(patient)}`}
-                  className="doctor-action-btn doctor-action-btn-success"
-                  onClick={(e: React.MouseEvent<HTMLElement>) => {
-                    e.stopPropagation();
-                    onPatientClick(patient);
-                  }}>
-
-                        <Eye size={16} />
-                      </button>
-                      <button
-                  aria-label={`${t('common.delete')} ${patientLabel(patient)}`}
-                  className="doctor-action-btn doctor-action-btn-danger"
-                  disabled
-                  title={t('doctor.feature_in_development')}
-                  onClick={(e: React.MouseEvent<HTMLElement>) => e.stopPropagation()}>
-
-                        <Trash2 size={16} />
+                        type="button"
+                        aria-label={`${t('doctor.view_patient')} — ${patientLabel(patient)}`}
+                        title={t('doctor.view_patient')}
+                        className="doctor-action-btn doctor-action-btn-primary"
+                        onClick={event => {
+                          event.stopPropagation();
+                          onPatientClick(patient);
+                        }}
+                      >
+                        <Eye size={16} aria-hidden="true" />
                       </button>
                     </td>
                   </tr>

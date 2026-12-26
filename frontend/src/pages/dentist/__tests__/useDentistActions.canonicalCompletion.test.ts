@@ -81,6 +81,43 @@ beforeEach(() => {
 });
 
 describe('useDentistActions canonical completion (audit 3892 round 3)', () => {
+  it.each([
+    { visit_id: 78 },
+    { patient_id: 43 },
+    { doctor_queue_entry_id: 100 },
+  ])('revokes confirmation when just one identity field changes %o', async (changed) => {
+    let approve!: (ok: boolean) => void;
+    const original = patientWith({ patient_id: 42, visit_id: 77 });
+    const deps = makeDeps({
+      selectedPatient: original,
+      confirm: () => new Promise<boolean>(resolve => { approve = resolve; }),
+    });
+    const { result, rerender } = renderHook((props: Deps) => useDentistActions(props), { initialProps: deps });
+    const pending = result.current.handleCompleteVisit({});
+    rerender({ ...deps, selectedPatient: { ...original, ...changed } });
+    approve(true);
+    await expect(pending).resolves.toBeUndefined();
+    expect(queueService.completeVisit).not.toHaveBeenCalled();
+    expect(deps.setSelectedPatient).not.toHaveBeenCalled();
+    expect(deps.handleTabChange).not.toHaveBeenCalled();
+  });
+
+  it('does not clear a second visit when the first completion response arrives', async () => {
+    let finish!: (ack: { success: boolean }) => void;
+    vi.mocked(queueService.completeVisit).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    const original = patientWith({ patient_id: 42, visit_id: 77 });
+    const deps = makeDeps({ selectedPatient: original });
+    const { result, rerender } = renderHook((props: Deps) => useDentistActions(props), { initialProps: deps });
+    const pending = result.current.handleCompleteVisit({});
+    await waitFor(() => expect(queueService.completeVisit).toHaveBeenCalledTimes(1));
+    rerender({ ...deps, selectedPatient: { ...original, visit_id: 78 } });
+    finish({ success: true });
+    await expect(pending).resolves.toBe(true);
+    expect(deps.setSelectedPatient).not.toHaveBeenCalled();
+    expect(deps.handleTabChange).not.toHaveBeenCalled();
+    expect(notify.success).not.toHaveBeenCalled();
+  });
+
   it('DENTICD-FE-001: a nested-only critical ICD code selects the danger confirmation', async () => {
     const confirm = vi.fn(async (_options: Record<string, unknown>) => false);
     const deps = makeDeps({
