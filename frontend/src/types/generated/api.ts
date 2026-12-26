@@ -34426,6 +34426,8 @@ export type components = {
         LabReportInstanceSummaryOut: {
             /** Id */
             id: number;
+            /** Order Id */
+            order_id?: number | null;
             /** Patient Id */
             patient_id: number;
             /** Visit Id */
@@ -84760,6 +84762,7 @@ export interface operations {
         parameters: {
             query?: {
                 patient_id?: number | null;
+                order_id?: number | null;
                 visit_ids?: number[] | null;
                 status?: string | null;
                 limit?: number;
