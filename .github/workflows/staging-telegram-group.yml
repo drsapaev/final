@@ -22,7 +22,7 @@ jobs:
       github.repository == 'drsapaev/final' && github.ref == 'refs/heads/main' &&
       github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
       github.run_attempt == '1' && inputs.authorize &&
-      inputs.source == 'e7ab04206a327f77a4ce8cbfe4838c8cd089206c'
+      inputs.source == '7d98aa48f74f7b74eba3ad43ae38b5d61cc8771f'
     runs-on: ubuntu-latest
     timeout-minutes: 3
     environment: staging-integrations
@@ -46,7 +46,7 @@ jobs:
           set -euo pipefail
           gh api repos/drsapaev/final/pulls/4356 | jq -e '
             .state == "open" and .base.ref == "main" and .head.repo.full_name == "drsapaev/final"
-            and .head.sha == "e7ab04206a327f77a4ce8cbfe4838c8cd089206c"' >/dev/null
+            and .head.sha == "7d98aa48f74f7b74eba3ad43ae38b5d61cc8771f"' >/dev/null
 
   forum:
     needs: scope
@@ -64,7 +64,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: e7ab04206a327f77a4ce8cbfe4838c8cd089206c
+          ref: 7d98aa48f74f7b74eba3ad43ae38b5d61cc8771f
           path: candidate
           persist-credentials: false
       - name: Derive route from this run
@@ -81,7 +81,7 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          test "$(git -C candidate rev-parse HEAD)" = e7ab04206a327f77a4ce8cbfe4838c8cd089206c
+          test "$(git -C candidate rev-parse HEAD)" = 7d98aa48f74f7b74eba3ad43ae38b5d61cc8771f
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           d="$RUNNER_TEMP/group"
           mkdir "$d"
@@ -122,7 +122,7 @@ jobs:
         run: |
           set -euo pipefail
           gh api repos/drsapaev/final/pulls/4356 | jq -e '
-            .state == "open" and .head.sha == "e7ab04206a327f77a4ce8cbfe4838c8cd089206c"' >/dev/null
+            .state == "open" and .head.sha == "7d98aa48f74f7b74eba3ad43ae38b5d61cc8771f"' >/dev/null
       - name: One isolated forum command
         timeout-minutes: 34
         env:
