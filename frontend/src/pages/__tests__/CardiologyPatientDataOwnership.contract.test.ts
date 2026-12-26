@@ -44,7 +44,7 @@ describe('CARDIO-FE-002 — patient-scoped data ownership (source contract)', ()
 
   it('invalidates in-flight loads when the selection changes and clears the four stores', () => {
     const selectionEffect =
-      source.match(/\/\/ ✅ Очистка EMR и visitData при смене пациента[\s\S]*?\n {2}\}, \[selectedPatient, loadPatientData, authRefreshTick\]\);/)?.[0] ?? '';
+      source.match(/\/\/ ✅ Очистка EMR при смене пациента[\s\S]*?\n {2}\}, \[selectedPatient, loadPatientData, authRefreshTick\]\);/)?.[0] ?? '';
     expect(selectionEffect).not.toBe('');
     expect(selectionEffect).toContain('patientDataEpochRef.current += 1');
     expect(selectionEffect).toContain('setEcgResults([])');
