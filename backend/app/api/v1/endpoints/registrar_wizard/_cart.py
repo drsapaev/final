@@ -705,6 +705,13 @@ def create_cart_appointments(
             total_invoice_amount = invoice.total_amount
             confirmed_at = datetime.now(UTC)
             for visit in created_visits:
+                # Split-role policy approval already confirmed this visit atomically.
+                if (
+                    visit.status == "confirmed"
+                    and visit.confirmed_at is not None
+                    and visit.confirmed_by == f"registrar_{current_user.id}"
+                ):
+                    continue
                 visit.status = "confirmed"
                 visit.confirmed_at = confirmed_at
                 visit.confirmed_by = f"registrar_{current_user.id}"
@@ -2314,6 +2321,18 @@ def approve_all_free_request(
             raise HTTPException(
                 status_code=409, detail="Обычные цены заявки требуют сверки"
             )
+        from app.services.all_free_guard import restricted_free_schema
+
+        restricted = restricted_free_schema(db)
+        if restricted and approval_data.action == "reject":
+            # Only optional free text travels through this transaction-local
+            # field. It grants no authority and is never used for pricing.
+            from sqlalchemy import text
+
+            db.execute(
+                text("SELECT set_config('clinic.free_rejection', :reason, true)"),
+                {"reason": approval_data.rejection_reason or ""},
+            )
         decision = AllFreeRequestService(db)._apply_unpublished_decision(
             request_id=request_id,
             action=approval_data.action,
@@ -2323,7 +2342,7 @@ def approve_all_free_request(
             message = "Заявка All Free одобрена"
         else:
             message = "Заявка All Free отклонена"
-            if approval_data.rejection_reason:
+            if approval_data.rejection_reason and not restricted:
                 visit.notes = (
                     visit.notes or ""
                 ) + f"\nОтклонено: {approval_data.rejection_reason}"
