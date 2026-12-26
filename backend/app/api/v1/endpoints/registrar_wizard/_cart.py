@@ -905,7 +905,7 @@ def create_cart_appointments(
             total_invoice_amount,
         )
 
-        return CartResponse(
+        response = CartResponse(
             success=True,
             message=message,
             invoice_id=invoice.id,
@@ -915,6 +915,18 @@ def create_cart_appointments(
             print_tickets=print_tickets,
             created_visits=created_visits_info,
         )
+        from app.services.patient_access_audit import log_patient_access
+
+        log_patient_access(
+            db,
+            actor_user=current_user,
+            subject_patient_id=cart_data.patient_id,
+            resource_type="registrar_cart",
+            resource_id=str(response.invoice_id),
+            action="view",
+            request=http_request,
+        )
+        return response
 
     except HTTPException:
         # Fix C (cart atomicity): ветка HTTPException (404 услуга и т.п.)
