@@ -7,7 +7,7 @@ from __future__ import annotations
 import hashlib
 import json
 
-from sqlalchemy import or_
+from sqlalchemy import false, or_
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import lazyload
 
@@ -94,6 +94,24 @@ def _payment_intent_fingerprint(
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
+def _patient_search_filter(search: str):
+    """The cashier search hint and header links use patient:ID for exact matches."""
+    if search.startswith("patient:"):
+        raw = search.removeprefix("patient:")
+        # Never turn malformed IDs into wildcard/name searches or overflow PostgreSQL INTEGER.
+        if not (0 < len(raw) <= 10 and raw.isascii() and raw.isdecimal() and raw[0] != "0"):
+            return false()
+        patient_id = int(raw)
+        return Patient.id == patient_id if patient_id <= 2_147_483_647 else false()
+
+    pattern = f"%{search}%"
+    return or_(
+        Patient.last_name.ilike(pattern),
+        Patient.first_name.ilike(pattern),
+        Patient.middle_name.ilike(pattern),
+    )
+
+
 @router.get("/pending-payments", response_model=dict[str, Any])
 async def get_pending_payments(
     db: Session = Depends(deps.get_db),
@@ -136,13 +154,8 @@ async def get_pending_payments(
 
         # Поиск по пациенту (Join с Patient)
         if search:
-            search_param = f"%{search}%"
             query = query.join(Patient, Visit.patient_id == Patient.id, isouter=True).filter(
-                or_(
-                    Patient.last_name.ilike(search_param),
-                    Patient.first_name.ilike(search_param),
-                    Patient.middle_name.ilike(search_param),
-                )
+                _patient_search_filter(search)
             )
 
         # ✅ ОПТИМИЗАЦИЯ: Загружаем все визиты с eager loading для services
@@ -360,14 +373,7 @@ async def get_payments(
             query = query.join(Visit, Payment.visit_id == Visit.id)\
                          .join(Patient, Visit.patient_id == Patient.id)
 
-            search_param = f"%{search}%"
-            query = query.filter(
-                or_(
-                    Patient.last_name.ilike(search_param),
-                    Patient.first_name.ilike(search_param),
-                    Patient.middle_name.ilike(search_param),
-                )
-            )
+            query = query.filter(_patient_search_filter(search))
 
         # Фильтр по датам
         if date_from:

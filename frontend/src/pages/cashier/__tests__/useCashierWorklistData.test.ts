@@ -279,6 +279,31 @@ describe('useCashierWorklistData (PR-UI-14-1)', () => {
 // date/search/page overwrote the newer one, and any failure cleared the
 // rows to [] — presented by the views as a server-confirmed empty list.
 describe('useCashierWorklistData — CSH-FE-001/002 read integrity', () => {
+  it('never keeps an earlier patient in either section across navigation or failure', async () => {
+    const api = makeApi();
+    const first = { success: true, data: [{ id: 1, patient_id: 41 }] };
+    const failure = { success: false, error: 'unavailable' };
+    api.getStats.mockResolvedValue(failure);
+    for (const fn of [api.getPayments, api.getPendingPayments]) {
+      fn.mockResolvedValueOnce(first).mockResolvedValueOnce(failure).mockResolvedValueOnce(first);
+    }
+    const { result, rerender } = renderWorklist(api, { search: 'patient:41' });
+    await waitFor(() => expect(result.current.appointments).toHaveLength(1));
+    expect(result.current.payments).toHaveLength(1);
+    rerender({ ...DEFAULT_PROPS, search: 'patient:42' });
+    expect(result.current.appointments).toEqual([]);
+    expect(result.current.payments).toEqual([]);
+    await waitFor(() => expect(result.current.historyError).toBe('unavailable'));
+    expect(result.current.pendingTotalItems).toBe(0);
+    expect(result.current.totalItems).toBe(0);
+    // A successful HTTP response for an unrelated ID cannot repopulate either table.
+    await act(async () => result.current.bumpRefreshKey());
+    expect(result.current.appointments).toEqual([]);
+    expect(result.current.payments).toEqual([]);
+    expect(result.current.pendingError).not.toBeNull();
+    expect(result.current.historyError).not.toBeNull();
+  });
+
   const deferred = <T,>() => {
     let resolve!: (value: T) => void;
     let reject!: (reason?: unknown) => void;
