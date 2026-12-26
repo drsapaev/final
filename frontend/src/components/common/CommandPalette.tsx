@@ -365,7 +365,7 @@ export function CommandPalette({ profile, navigate }: { profile: CommandProfile;
         tabIndex={-1}
         aria-label={t('misc.cp_zakryt_panel_komand')}
         onClick={() => setIsOpen(false)}
-        style={{ position: 'absolute', inset: 0, border: 0, background: 'transparent' }}
+        className="hdr-command-backdrop"
       />
       <div
         role="dialog"
