@@ -267,6 +267,7 @@ export default function NotificationInbox({ userRole, onClose }: NotificationInb
   };
 
   const dialog = React.useRef<HTMLDivElement>(null);
+  const filterTrigger = React.useRef<HTMLButtonElement>(null);
   const closeButton = React.useRef<HTMLButtonElement>(null);
   const closeAndRestore = React.useCallback(() => {
     onClose();
@@ -283,7 +284,11 @@ export default function NotificationInbox({ userRole, onClose }: NotificationInb
       }
     };
     const outside = (event: Event) => {
-      if (!dialog.current?.contains(event.target as Node) && !trigger?.contains(event.target as Node)) onClose();
+      const target = event.target as Node;
+      // Select renders its listbox in a body portal, outside the inbox DOM.
+      const popupId = filterTrigger.current?.getAttribute('aria-controls');
+      if (popupId && document.getElementById(popupId)?.contains(target)) return;
+      if (!dialog.current?.contains(target) && !trigger?.contains(target)) onClose();
     };
     document.addEventListener('keydown', escape);
     document.addEventListener('pointerdown', outside);
@@ -397,8 +402,10 @@ export default function NotificationInbox({ userRole, onClose }: NotificationInb
           </button>
 
           <Select
+            ref={filterTrigger}
+            manageFocus
             value={statusFilter}
-            onChange={(v: unknown) => setStatusFilter(String(v))}
+            onValueChange={(value) => setStatusFilter(String(value))}
             options={statusOptions}
             size="small"
             style={{ minWidth: 190 }}

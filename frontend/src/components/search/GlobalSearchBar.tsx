@@ -5,7 +5,7 @@
  */
 import { useState, useEffect, useRef, useCallback, type CSSProperties } from 'react';
 import ReactDOM from 'react-dom';
-import { generatePath } from 'react-router-dom';
+import { generatePath, useLocation } from 'react-router-dom';
 // PR 3351: guarded navigate — глобальный поиск уводит с /lab на роуты
 // пациентов; при несохранённых lab-черновиках — dirty-guard.
 import { useGuardedLabNavigate } from '../laboratory/LabDirtyGuardContext';
@@ -121,6 +121,7 @@ function destination(type: SearchResultType, item: SearchItemData) {
 function GlobalSearchBarInner({ className = '' }: GlobalSearchBarProps) {
   const { t: rawT } = useTranslation(); const t = rawT;
   const navigate = useGuardedLabNavigate();
+  const location = useLocation();
   const keyboardSelection = useRef(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
@@ -254,7 +255,8 @@ function GlobalSearchBarInner({ className = '' }: GlobalSearchBarProps) {
     if (!isOpen || isLoading || version !== generation.current) return;
     const target = destination(type, item);
     if (!target) return;
-    navigate(target, { onLeave: () => {
+    const repeatPatient = type === 'patient' && target === location.pathname + location.search;
+    navigate(target, { replace: repeatPatient, onLeave: () => {
       search('', false);
       void api.post('/global-search/log-click', {
         opened_type: type, opened_id: item.id, query: '[redacted]'

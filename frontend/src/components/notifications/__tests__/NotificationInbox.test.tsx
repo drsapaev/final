@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Routes, Route, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -86,18 +87,20 @@ function DirtySourceBridge({
 }
 
 type RenderOptions = {
+  onClose?: () => void;
   userRole?: string;
   initialEntries?: string[];
   registration?: { current?: ReturnType<typeof useLabDirtyGuard>['registerDirtySource'] };
 };
 
 function renderInbox({
+  onClose = () => {},
   userRole = 'admin',
   initialEntries = ['/'],
   registration,
 }: RenderOptions = {}) {
   const inbox = (
-    <NotificationInbox userRole={userRole} onClose={() => {}} />
+    <NotificationInbox userRole={userRole} onClose={onClose} />
   );
   return render(
     <ThemeProvider>
@@ -156,6 +159,51 @@ describe('NotificationInbox routing', () => {
     } finally {
       trigger.remove();
     }
+  });
+
+  it('treats only the owned status popup as inside and applies its scalar value', async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    store.notifications = [
+      createNotification({ title: 'SYNTHETIC-NEW' }),
+      createNotification({ id: 'read', isRead: true, isSeen: true, title: 'SYNTHETIC-READ' }),
+    ];
+    renderInbox({ onClose });
+    expect(screen.getByText('SYNTHETIC-READ')).toBeInTheDocument();
+    const trigger = screen.getByRole('button', { name: 'Фильтр по статусу' });
+    await user.click(trigger);
+    await user.click(screen.getByRole('option', { name: 'Непрочитанные' }));
+    expect(onClose).not.toHaveBeenCalled();
+    expect(trigger).toHaveTextContent('Непрочитанные');
+    expect(screen.getByText('SYNTHETIC-NEW')).toBeInTheDocument();
+    expect(screen.queryByText('SYNTHETIC-READ')).toBeNull();
+    await user.click(trigger);
+    const other = document.createElement('div');
+    other.setAttribute('role', 'listbox');
+    document.body.appendChild(other);
+    try {
+      fireEvent.pointerDown(other);
+      expect(onClose).toHaveBeenCalledTimes(1);
+    } finally {
+      other.remove();
+    }
+  });
+
+  it('supports keyboard selection and closes just the status popup on first Escape', async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    renderInbox({ onClose });
+    const trigger = screen.getByRole('button', { name: 'Фильтр по статусу' });
+    trigger.focus();
+    await user.keyboard('{Enter}{ArrowDown}{Enter}');
+    expect(trigger).toHaveTextContent('Непрочитанные');
+    expect(trigger).toHaveFocus();
+    await user.keyboard('{Enter}{Escape}');
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(trigger).toHaveFocus();
+    expect(onClose).not.toHaveBeenCalled();
+    await user.keyboard('{Escape}');
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it('localizes notification controls and the empty state', async () => {

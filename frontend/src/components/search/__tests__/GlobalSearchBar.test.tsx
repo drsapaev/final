@@ -1,4 +1,5 @@
 import { screen, fireEvent, act, waitFor, within } from '@testing-library/react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderWithProviders } from '@/test/renderWithProviders';
 import GlobalSearchBar from '../GlobalSearchBar';
@@ -150,6 +151,44 @@ describe('GlobalSearchBar role gate (NURSE-V2 N2-2)', () => {
 });
 
 describe('search result identity', () => {
+  it('keeps only one history entry for repeated selection of a pending patient', async () => {
+    const post = vi.spyOn(api, 'post').mockResolvedValue({ data: {} });
+    function HistoryProbe() {
+      const location = useLocation();
+      const navigate = useNavigate();
+      return (
+        <>
+          <output>{location.pathname + location.search}</output>
+          <button onClick={() => navigate('/doctor?tab=patients', { replace: true })}>Close</button>
+          <button onClick={() => navigate(-1)}>Back</button>
+        </>
+      );
+    }
+    try {
+      authState.profile = { role: 'Doctor' };
+      renderWithProviders(<><GlobalSearchBar /><HistoryProbe /></>, {
+        routerProps: { initialEntries: ['/doctor?tab=queue'] },
+      });
+      for (const mode of ['mouse', 'keyboard']) {
+        apiGet.mockResolvedValueOnce({ data: { patients: [{ id: 98462 }] } });
+        const input = screen.getByRole('combobox');
+        fireEvent.change(input, { target: { value: '98' } });
+        const option = await screen.findByRole('option');
+        if (mode === 'mouse') fireEvent.click(option);
+        else {
+          fireEvent.keyDown(input, { key: 'ArrowDown' });
+          fireEvent.keyDown(input, { key: 'Enter' });
+        }
+        expect(screen.getByText('/doctor?patientId=98462')).toBeInTheDocument();
+      }
+      fireEvent.click(screen.getByText('Close'));
+      fireEvent.click(screen.getByText('Back'));
+      expect(screen.getByText('/doctor?tab=queue')).toBeInTheDocument();
+    } finally {
+      post.mockRestore();
+    }
+  });
+
   it.each([{ isComposing: true }, { keyCode: 229 }])('does not activate a result during IME composition (%o)', async (ime) => {
     apiGet.mockResolvedValueOnce({ data: { patients: [{ id: 98462 }] } });
     const post = vi.spyOn(api, 'post').mockResolvedValue({ data: {} });
