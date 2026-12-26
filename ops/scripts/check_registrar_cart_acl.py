@@ -210,13 +210,13 @@ def validate_contract(data: dict[str, Any]) -> None:
     ):
         raise ValueError("unsupported contract")
     # The proposal is explicitly bound to the canonical public capability
-    # namespace and reviewed migration revision; the actual DB revision is
-    # not proven by this catalogue-only checker.
+    # namespace and intended migration head; the actual DB revision and
+    # opt-in 0180 privileges are not proven by this catalogue-only checker.
     if (
         data.get("application_schema") != "public"
         or data.get("private_schema")
         != "clinic_internal_5fb2309029087ddd402703a4392c9faa"
-        or data.get("intended_alembic_head") != "0178_visit_start_patient"
+        or data.get("intended_alembic_head") != "0180_free_visit_guard"
     ):
         raise ValueError("unsupported schema or revision")
     ops = data["operations"]

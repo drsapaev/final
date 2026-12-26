@@ -642,6 +642,14 @@
           "function_schema": "public"
         },
         {
+          "kind": "trigger",
+          "table": "payment_invoices",
+          "name": "trg_registrar_cart_total_verify",
+          "deferrable": true,
+          "function_name": "verify_registrar_cart_total",
+          "function_schema": "public"
+        },
+        {
           "kind": "unproven",
           "reason": "FINANCIAL_POLICY_UNPROVEN"
         }
@@ -1357,5 +1365,5 @@
       "note": "A PASS requires independent synthetic behavioral proof; catalogue alone never passes it."
     }
   ],
-  "intended_alembic_head": "0178_visit_start_patient"
+  "intended_alembic_head": "0180_free_visit_guard"
 }
