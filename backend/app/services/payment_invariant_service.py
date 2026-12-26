@@ -891,20 +891,32 @@ class PaymentInvariantService:
         payment_method: str | None = None,
     ) -> None:
         """Keep linked invoice status consistent with receipt-backed debt."""
-        links = (
-            self.db.query(PaymentInvoiceVisit)
-            .filter(PaymentInvoiceVisit.visit_id == visit_id)
+        self.synchronize_invoices_for_visits(
+            visit_ids=[visit_id], payment_method=payment_method
+        )
+
+    def synchronize_invoices_for_visits(
+        self,
+        *,
+        visit_ids: Sequence[int],
+        payment_method: str | None = None,
+    ) -> None:
+        """Lock each linked invoice once, in ID order, after staging all receipts."""
+        if not visit_ids:
+            return
+        invoice_ids = self.db.query(PaymentInvoiceVisit.invoice_id).filter(
+            PaymentInvoiceVisit.visit_id.in_(visit_ids)
+        )
+        invoices = (
+            self.db.query(PaymentInvoice)
+            .filter(PaymentInvoice.id.in_(invoice_ids))
+            .order_by(PaymentInvoice.id)
+            .with_for_update(of=PaymentInvoice)
+            .populate_existing()
             .all()
         )
-        for invoice_id in sorted({link.invoice_id for link in links}):
-            invoice = (
-                self.db.query(PaymentInvoice)
-                .filter(PaymentInvoice.id == invoice_id)
-                .with_for_update()
-                .populate_existing()
-                .first()
-            )
-            if not invoice or invoice.status not in {"pending", "processing", "paid"}:
+        for invoice in invoices:
+            if invoice.status not in {"pending", "processing", "paid"}:
                 continue
 
             visits = [item.visit for item in invoice.visits]
