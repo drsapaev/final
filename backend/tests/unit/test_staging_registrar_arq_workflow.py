@@ -532,25 +532,11 @@ def test_lab_release_rechecks_files_and_source_before_private_send(tmp_path, dri
     assert (result.returncode == 0) == (drift is None), result.stderr
 
 
-@pytest.mark.parametrize(
-    ("release", "registrar", "other_flags", "allowed"),
-    [
-        ("true", "true", (), True),
-        ("false", "true", (), False),
-        ("false", "false", (), False),
-        ("true", "false", (), False),
-        ("TRUE", "true", (), False),
-        ("false", "false", ("lab_pr",), False),
-        *[
-            ("true", "true", (flag,), False)
-            for flag in ("menu", "lab_pr", "clear", "booking")
-        ],
-    ],
-)
-def test_lab_release_gateway_adds_only_session_list(
-    tmp_path, release, registrar, other_flags, allowed
-):
-    marker = 'python3 - "$d" "$RUN_ARQ_ACCEPTANCE" "$RUN_MENU_ACCEPTANCE" '
+def _arq_gateway(tmp_path, flags, sha):
+    marker = (
+        'python3 - "$d" "$RUN_ARQ_ACCEPTANCE" "$RUN_MENU_ACCEPTANCE" '
+        '"$RUN_LAB_ARQ_ACCEPTANCE" "$RUN_QUEUE_CLEAR" "$RUN_BOOKING_ACCEPTANCE" '
+    )
     assert PROTECTED.count(marker) == 1
     block = (
         PROTECTED.split(marker)[1]
@@ -560,11 +546,13 @@ def test_lab_release_gateway_adds_only_session_list(
     (tmp_path / "asset-list").write_text(
         "/usr/share/nginx/html/assets/synthetic.js\n", encoding="utf-8"
     )
-    flags = [
-        str(key in other_flags).lower()
-        for key in ("menu", "lab_pr", "clear", "booking")
-    ]
-    env = {"RUN_LAB_RELEASE": release, "RUN_REGISTRAR_ARQ": registrar}
+    args = [flags.get(key, "false") for key in ("menu", "lab", "clear", "booking")]
+    env = {
+        "RUN_LAB_RELEASE": flags.get("release", "false"),
+        "RUN_REGISTRAR_ARQ": flags.get("registrar", "false"),
+        "RUN_LAB_CANDIDATE": flags.get("candidate", "false"),
+        "REVIEWED_SHA": sha,
+    }
     if os.name == "nt":
         env["SystemRoot"] = os.environ["SystemRoot"]
     subprocess.run(
@@ -575,14 +563,47 @@ def test_lab_release_gateway_adds_only_session_list(
             textwrap.dedent(block),
             str(tmp_path),
             "true",
-            *flags,
+            *args,
         ],
         env=env,
         cwd=tmp_path,
         check=True,
         timeout=10,
     )
-    config = (tmp_path / "ingress.conf").read_text(encoding="utf-8")
+    return (tmp_path / "ingress.conf").read_text(encoding="utf-8")
+
+
+RELEASE_FLAGS = {"release": "true", "registrar": "true"}
+CANDIDATE_FLAGS = {"lab": "true", "candidate": "true"}
+
+
+@pytest.mark.parametrize(
+    ("flags", "sha", "allowed"),
+    [
+        (RELEASE_FLAGS, LAB_RELEASE, True),
+        (RELEASE_FLAGS, LAB_CANDIDATE, False),
+        ({"registrar": "true"}, SHA, False),
+        ({}, MAIN, False),
+        ({"release": "true"}, LAB_RELEASE, False),
+        (RELEASE_FLAGS | {"release": "TRUE"}, LAB_RELEASE, False),
+        ({"lab": "true"}, LAB_CANDIDATE, False),
+        (CANDIDATE_FLAGS, LAB_CANDIDATE, True),
+        (CANDIDATE_FLAGS, LAB_RELEASE, False),
+        (CANDIDATE_FLAGS, "", False),
+        ({"candidate": "true"}, LAB_CANDIDATE, False),
+        (CANDIDATE_FLAGS | {"candidate": "TRUE"}, LAB_CANDIDATE, False),
+        *[
+            (RELEASE_FLAGS | {flag: "true"}, LAB_RELEASE, False)
+            for flag in ("menu", "lab", "clear", "booking", "candidate")
+        ],
+        *[
+            (CANDIDATE_FLAGS | {flag: "true"}, LAB_CANDIDATE, False)
+            for flag in ("menu", "clear", "booking", "release", "registrar")
+        ],
+    ],
+)
+def test_lab_release_gateway_adds_only_session_list(tmp_path, flags, sha, allowed):
+    config = _arq_gateway(tmp_path, flags, sha)
     routes = config.split(" $destination {", 1)[1].split("\n}", 1)[0]
     assert (
         "default denied;" in routes
@@ -617,3 +638,37 @@ def test_lab_release_gateway_adds_only_session_list(
             ("POST", "sessions/abc/revoke"),
         ):
             assert not pattern.search(f"{method}:{prefix}{path}")
+
+
+@pytest.mark.parametrize(
+    ("flags", "enabled"),
+    [
+        (CANDIDATE_FLAGS, True),
+        ({"lab": "true"}, True),
+        (RELEASE_FLAGS, False),
+        ({}, False),
+        *[
+            (CANDIDATE_FLAGS | {flag: "true"}, False)
+            for flag in ("menu", "clear", "booking")
+        ],
+    ],
+)
+def test_lab_gateway_logs_only_the_onboarding_outcome(tmp_path, flags, enabled):
+    config = _arq_gateway(tmp_path, flags, LAB_CANDIDATE)
+    if not enabled:
+        assert "/dev/shm/lab-submit" not in config
+        assert "$lab_submit" not in config
+        return
+
+    assert re.findall(r"access_log (.*);", config) == [
+        "/dev/shm/lab-submit lab_outcome if=$lab_submit"
+    ]
+    assert re.findall(r"log_format lab_outcome (.*);", config) == ["'$lab_result'"]
+    submit = config.split('map "$request_method:$request_uri" $lab_submit {')[1]
+    assert submit.split("}", 1)[0].split() == [
+        "default",
+        "0;",
+        '"POST:/api/v1/telegram/mini-app/onboarding/requests"',
+        "1;",
+    ]
+    assert '"403:403:rejected" csrf;' in config
