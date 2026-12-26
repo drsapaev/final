@@ -199,6 +199,20 @@
     justify-content: space-between;
 }
 
+.emr-workspace-sidebar .emr-workspace-line {
+    flex-wrap: wrap;
+    row-gap: var(--mac-spacing-1, 4px);
+}
+
+.emr-workspace-sidebar .emr-workspace-line > h4 {
+    margin: 0;
+}
+
+.emr-workspace-sidebar .emr-workspace-line > button {
+    flex: none;
+    max-width: 100%;
+}
+
 .emr-workspace-allergy {
     color: var(--mac-text-primary, CanvasText);
     background: var(--emr-v2-surface-tertiary, var(--mac-bg-tertiary, Canvas));
@@ -328,10 +342,6 @@
     padding: var(--mac-spacing-3, 12px);
     border-inline-start: 3px solid var(--mac-accent-blue, Highlight);
     background: var(--emr-v2-surface-secondary, var(--mac-bg-secondary, Canvas));
-}
-
-.emr-workspace-previous-plan h4 {
-    margin: 0;
 }
 
 .emr-workspace-previous-plan p {

@@ -1028,6 +1028,30 @@ test.describe('Visual regression — PR-UI-12-4 five clinical screens', () => {
     await expect(vitals.getByRole('textbox', { name: 'Частота дыхания', exact: true })).toHaveValue('');
     await expect(vitals.getByRole('textbox', { name: 'Температура', exact: true })).toHaveValue('');
 
+    // A column can fit the viewport but still break individual words inside
+    // its flex rows. Check the translated labels rather than clinical content.
+    const expectSummaryLabelsToFit = async () => {
+      const labels = editor.locator('.emr-workspace-sidebar .emr-workspace-line :is(h4, button)');
+      expect(await labels.count()).toBeGreaterThan(1);
+      const splitWords = await labels.evaluateAll(elements => {
+        const range = document.createRange();
+        const split: string[] = [];
+        for (const element of elements) {
+          const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+          for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+            for (const word of (node.textContent ?? '').matchAll(/\p{L}+/gu)) {
+              range.setStart(node, word.index);
+              range.setEnd(node, word.index + word[0].length);
+              if (range.getClientRects().length > 1) split.push(word[0]);
+            }
+          }
+        }
+        return split;
+      });
+      expect(splitWords).toEqual([]);
+    };
+    await expectSummaryLabelsToFit();
+
     // Capture the visible editor, where the identity, vitals and summary are rendered.
     const bounds = await editor.boundingBox();
     if (!bounds) throw new Error('EMR editor has no layout bounds');
@@ -1128,6 +1152,7 @@ test.describe('Visual regression — PR-UI-12-4 five clinical screens', () => {
       await page.setViewportSize(viewport);
       await page.evaluate(() => window.scrollTo({ top: 0, left: 0, behavior: 'instant' }));
       await waitForStableResponsiveLayout(`${viewport.width}px`);
+      await expectSummaryLabelsToFit();
       const layout = await editor.evaluate(element => ({ clientWidth: element.clientWidth, scrollWidth: element.scrollWidth }));
       expect(layout.scrollWidth).toBeLessThanOrEqual(layout.clientWidth + 1);
       const summary = await editor.locator('.emr-workspace-sidebar').boundingBox();
@@ -1175,6 +1200,7 @@ test.describe('Visual regression — PR-UI-12-4 five clinical screens', () => {
         await page.setViewportSize(viewport);
         await page.evaluate(() => window.scrollTo({ top: 0, left: 0, behavior: 'instant' }));
         await waitForStableResponsiveLayout(`${locale.name} at ${viewport.width}px`);
+        await expectSummaryLabelsToFit();
         const layout = await editor.evaluate(element => ({ clientWidth: element.clientWidth, scrollWidth: element.scrollWidth }));
         expect(layout.scrollWidth).toBeLessThanOrEqual(layout.clientWidth + 1);
         const summary = await editor.locator('.emr-workspace-sidebar').boundingBox();

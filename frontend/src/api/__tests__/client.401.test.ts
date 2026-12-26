@@ -219,6 +219,26 @@ describe('reactive 401 recovery', () => {
     expect(tokenState.refresh).toBe('rotated-refresh');
   });
 
+  it('still recovers a real 401 during the automatic refresh pause of a short session', async () => {
+    const refresh = vi.spyOn(axios, 'post')
+      .mockResolvedValueOnce(make200({ access_token: makeExpiringAccessToken(), refresh_token: 'SYNTHETIC-first' }))
+      .mockResolvedValueOnce(make200({ access_token: 'SYNTHETIC-fresh', refresh_token: 'SYNTHETIC-second' }));
+    await forceRefreshToken();
+    let calls = 0;
+    api.defaults.adapter = async config => {
+      calls += 1;
+      if (calls === 1) {
+        expect(refresh).toHaveBeenCalledTimes(1);
+        throw makeHttpErrorFromRealConfig(config, 401);
+      }
+      expect(config.headers?.Authorization).toBe('Bearer SYNTHETIC-fresh');
+      return make200({ ok: true });
+    };
+    await expect(api.get('/api/v1/visits/42')).resolves.toMatchObject({ data: { ok: true } });
+    expect(calls).toBe(2);
+    expect(refresh).toHaveBeenCalledTimes(2);
+  });
+
   it('clears the session when the refresh fails for the current token', async () => {
     api.defaults.adapter = async (config) => {
       const url = String(config.url || '');
