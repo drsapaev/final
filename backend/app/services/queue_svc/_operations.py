@@ -40,6 +40,10 @@ from app.services.queue_svc._core import (
     qr_doctor_owner_eligibility_filters,
     queue_settings_command,
 )
+from app.services.queue_svc._ticket_visibility import (
+    QueueNumberVisibilityError,
+    ticket_visibility,
+)
 from app.services.user_mgmt._base import (
     INCOMPLETE_DOCTOR_SPECIALTY,
     is_doctor_profile_incomplete,
@@ -1093,9 +1097,15 @@ class OperationsMixin(QueueBusinessServiceMixinBase):
         if queue_id is not None:
             source = source.where(history.source_queue_id == queue_id)
             target = target.where(history.target_queue_id == queue_id)
-        old, new = db.execute(
-            select(source.scalar_subquery(), target.scalar_subquery())
+        old, new, visible = db.execute(
+            select(
+                source.scalar_subquery(),
+                target.scalar_subquery(),
+                ticket_visibility(db),
+            )
         ).one()
+        if visible is not True:
+            raise QueueNumberVisibilityError()
         return max(old or 0, new or 0)
 
     @classmethod
