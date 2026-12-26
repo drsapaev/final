@@ -794,6 +794,8 @@ test.describe('Visual regression — PR-UI-12-4 five clinical screens', () => {
       const { pathname } = url;
       if (pathname === '/api/v1/setup/status') { await route.fulfill(jsonResponse({ initialized: true })); return; }
       if (pathname === '/api/v1/auth/me') { await route.fulfill(jsonResponse(registrarProfile)); return; }
+      // A successful visit lookup is a list, including when no visits match.
+      if (pathname === '/api/v1/visits/visits') { await route.fulfill(jsonResponse([])); return; }
       if (pathname === '/api/v1/patients/') {
         await route.fulfill(jsonResponse(Array.from({ length: 4 }, (_, i) => ({
           id: 300 + i,
@@ -821,7 +823,8 @@ test.describe('Visual regression — PR-UI-12-4 five clinical screens', () => {
     // display joins last/first/middle name — identical across fixtures; the
     // accessible name comes from the button's text content).
     await expect(page.getByRole('button', { name: /Открыть пациента/ })).toHaveCount(4, { timeout: 15000 });
-    await page.waitForTimeout(300);
+    await expect(page.getByText('Визиты (0)', { exact: true })).toBeVisible();
+    await expect(page.getByRole('alert')).toHaveCount(0);
 
     await expect(page.locator('#main-content')).toHaveScreenshot('pr124-patients-screen.png', {
       maxDiffPixelRatio: 0.01,

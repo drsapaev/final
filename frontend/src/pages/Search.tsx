@@ -152,7 +152,7 @@ function SearchPage({ profile }: { profile: UserProfile }) {
         searchVisits(numericId, matched, profile, signal),
         numericId && !matched.some(patient => patient.id === numericId)
           ? getPatient(numericId, signal).then(
-            patient => ({ ...patient, id: numericId }),
+            patient => patient.id === numericId ? { ...patient, id: patient.id } : 'failed' as const,
             error => [403, 404].includes(error?.response?.status) ? null : 'failed' as const,
           )
           : null,
