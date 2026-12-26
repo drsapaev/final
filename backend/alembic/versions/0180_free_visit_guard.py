@@ -203,8 +203,39 @@ def upgrade() -> None:
     END $$
     """
     )
+    # As in 0120, the migration connection can be a different role from
+    # the owner of both schemas (e.g. pg_database_owner on a fresh DB).
+    # Keep these routines owner-only until separately provisioned.
+    tag = "$free_owner$"
+    while tag in s:
+        tag = tag[:-1] + "x$"
+    app_literal = s.replace("'", "''")
     for name, args in _SIGNATURES.items():
-        op.execute(f"REVOKE ALL ON FUNCTION {p}.{name}({args}) FROM PUBLIC")
+        routine = f"{p}.{name}({args})"
+        op.execute(f"REVOKE ALL ON FUNCTION {routine} FROM PUBLIC")
+        op.execute(
+            f"""
+            DO {tag}
+            DECLARE trusted_owner name;
+            BEGIN
+              SELECT r.rolname INTO STRICT trusted_owner
+              FROM pg_catalog.pg_namespace n
+              JOIN pg_catalog.pg_namespace app ON app.nspowner=n.nspowner
+              JOIN pg_catalog.pg_roles r ON r.oid=n.nspowner
+              WHERE n.nspname='{p}' AND app.oid='{app_literal}'::pg_catalog.regnamespace
+                AND pg_catalog.pg_has_role(CURRENT_USER,n.nspowner,'USAGE');
+              EXECUTE pg_catalog.format('ALTER FUNCTION {routine} OWNER TO %I', trusted_owner);
+              IF EXISTS (
+                SELECT FROM pg_catalog.pg_proc f,
+                  LATERAL pg_catalog.aclexplode(COALESCE(f.proacl,
+                    pg_catalog.acldefault('f', f.proowner))) a
+                WHERE f.oid='{routine}'::pg_catalog.regprocedure AND a.grantee<>f.proowner
+              ) THEN
+                RAISE EXCEPTION 'Unexpected free-visit function privileges';
+              END IF;
+            END {tag}
+            """
+        )
 
 
 def downgrade() -> None:
