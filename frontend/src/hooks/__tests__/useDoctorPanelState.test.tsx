@@ -52,6 +52,7 @@ function SelectionProbe({ query }: { query: string }) {
     <>
       <button type="button" onClick={() => setSelectedPatient({ patient_id: 23, visit_id: 98 } as never)}>Select</button>
       <button type="button" onClick={() => handleTabChange('visit')}>Open visit</button>
+      <button type="button" onClick={() => handleTabChange('patients', undefined, { clearPatientLink: true })}>Manual choice</button>
       <Link to={'?tab=visit' + query}>Next</Link>
       <output data-testid="current-query">{search}</output>
       <output data-testid="selection">{selectedPatient ? 'active' : 'empty'}</output>
@@ -60,6 +61,18 @@ function SelectionProbe({ query }: { query: string }) {
 }
 
 describe('shared specialist selection across visit links', () => {
+  it('releases the previous link even when a manual choice stays on Patients', async () => {
+    renderWithProviders(<SelectionProbe query="" />, {
+      routerProps: { initialEntries: ['/doctor/dentistry?tab=patients&patientId=40&visit_id=55&view=day'] },
+    });
+    fireEvent.click(screen.getByText('Select'));
+    fireEvent.click(screen.getByText('Manual choice'));
+    await waitFor(() => expect(screen.getByTestId('current-query').textContent).toBe('?tab=patients&view=day'));
+    fireEvent.click(screen.getByText('Open visit'));
+    await waitFor(() => expect(screen.getByTestId('current-query').textContent).toBe('?tab=visit&view=day'));
+    expect(screen.getByTestId('selection')).toHaveTextContent('active');
+  });
+
   it.each([
     ['&patientId=40&visitId=98x', 'empty'],
     ['&patientId=23&patientId=40&visitId=98', 'empty'],

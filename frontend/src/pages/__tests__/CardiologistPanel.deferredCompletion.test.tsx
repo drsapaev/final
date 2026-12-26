@@ -44,13 +44,10 @@ const state = vi.hoisted(() => ({
 
 vi.mock('../../hooks/useDoctorPanelState', async () => {
   const ReactHooks = await import('react');
+  const { useDoctorPanelState: useRealPanel } = await vi.importActual<typeof import('../../hooks/useDoctorPanelState')>('../../hooks/useDoctorPanelState');
   return {
-    useDoctorPanelState: () => {
-      const location = useLocation();
-      const query = new URLSearchParams(location.search);
-      const patientIdFromUrl = Number(query.get('patientId')) || null;
-      const visitIdFromUrl = Number(query.get('visitId') ?? query.get('visit_id')) || null;
-      const [activeTab, setActiveTab] = ReactHooks.useState('visit');
+    useDoctorPanelState: (options: Parameters<typeof useRealPanel>[0]) => {
+      const panel = useRealPanel(options);
       const [selectedPatient, setSelectedPatient] = ReactHooks.useState<TestSelection | null>({
         id: 1001, patient_id: 11, visit_id: 101,
         doctor_queue_entry_id: 1001, patient_name: 'SYNTHETIC A',
@@ -58,16 +55,9 @@ vi.mock('../../hooks/useDoctorPanelState', async () => {
       });
       state.changeSelection = setSelectedPatient;
       state.currentSelection = selectedPatient;
-      state.activeTab = activeTab;
+      state.activeTab = panel.activeTab;
       return {
-        activeTab,
-        setActiveTab,
-        handleTabChange: (tab: string, beforeTransition?: () => void) => {
-          beforeTransition?.();
-          setActiveTab(tab);
-        },
-        patientIdFromUrl,
-        visitIdFromUrl,
+        ...panel,
         selectedPatient,
         setSelectedPatient,
       };

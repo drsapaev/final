@@ -72,6 +72,9 @@ export function useDentistUrlPatient({
     const loadPatientFromUrl = async () => {
       // P-009: patientIdFromUrl / visitIdFromUrl come from useDoctorPanelState
       if (!patientIdFromUrl && !visitIdFromUrl) return;
+      // A tab chosen while the request was pending takes precedence over
+      // automatic navigation from an unqualified deep link.
+      const explicitTab = new URLSearchParams(locationSearch).get('tab');
 
       // The selection state observed when this run started. A resolution is
       // stale when the selection has since moved to a DIFFERENT target than
@@ -148,7 +151,7 @@ export function useDentistUrlPatient({
           };
 
           setSelectedPatient(patientObj);
-          handleTabChange(patientObj.visit_id ? 'visit' : 'patients');
+          if (!explicitTab) handleTabChange(patientObj.visit_id ? 'visit' : 'patients');
           logger.info('[Dentist] Загружен пациент из URL');
           return;
         }
@@ -173,7 +176,7 @@ export function useDentistUrlPatient({
             };
 
             setSelectedPatient(patientObj);
-            handleTabChange('patients');
+            if (!explicitTab) handleTabChange('patients');
             const fallbackLogKey = `${patientIdFromUrl || ''}:${visitIdFromUrl || ''}`;
             if (!dentistCache.fallbackLoggedKeys.has(fallbackLogKey)) {
               dentistCache.fallbackLoggedKeys.add(fallbackLogKey);
@@ -223,7 +226,7 @@ export function useDentistUrlPatient({
             };
 
             setSelectedPatient(patientObj);
-            handleTabChange('visit');
+            if (!explicitTab) handleTabChange('visit');
             logger.info('[Dentist] Пациент из URL разрешён через авторизованный визит');
           } catch (_visitReadError: unknown) {
             logger.error('[Dentist] Не удалось разрешить визит из URL к пациенту');

@@ -32,7 +32,9 @@ import { useTranslation } from '../../i18n/useTranslation';
  *   - Встроен в экран, не отдельная вкладка
  */
 
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } from 'react';
+import { useLabDirtyGuard } from '../laboratory/LabDirtyGuardContext';
+import { isRejectedEMRWrite } from '../emr-v2/emrWriteResult';
 import {
   Button, Card, Badge, Input, Textarea, Label,
   Dialog, DialogTitle, DialogContent, DialogActions,
@@ -98,13 +100,28 @@ const loadExistingEMR = async (visitId: string | number) => {
   };
 };
 
-const saveEMR = async (visitId: string | number, data: unknown, rowVersion: unknown, isDraft = true) => {
+const saveEMR = async (
+  visitId: string | number,
+  patientId: string | number | null,
+  data: typeof EMPTY_EMR_DATA,
+  rowVersion: number,
+  isDraft = true,
+) => {
   const response = await apiClient.post(`/v2/emr/${visitId}`, {
     data,
-    row_version: rowVersion ?? 0,
+    row_version: rowVersion,
     is_draft: isDraft,
   });
-  return response.data;
+  const ack = response.data as {
+    row_version?: unknown; patient_id?: unknown; visit_id?: unknown; finalized?: boolean;
+  };
+  if (isRejectedEMRWrite(ack) || ack.finalized === true ||
+      (ack.visit_id != null && String(ack.visit_id) !== String(visitId)) ||
+      (ack.patient_id != null && patientId != null && String(ack.patient_id) !== String(patientId)) ||
+      typeof ack.row_version !== 'number' || !Number.isInteger(ack.row_version)) {
+    throw new Error('EMR draft save was not acknowledged');
+  }
+  return ack.row_version;
 };
 
 const isSameVisit = (left: string | number | null | undefined, right: string | number | null | undefined) =>
@@ -912,13 +929,28 @@ const DentalVisitScreen = ({
     null;
 
   const latestDraftRef = useRef<typeof EMPTY_EMR_DATA>(EMPTY_EMR_DATA);
+  const savedDraftRef = useRef(EMPTY_EMR_DATA);
   const rowVersionRef = useRef(0);
   const loadedVisitIdRef = useRef<string | number | null>(null);
+  const loadedPatientIdRef = useRef<string | number | null>(null);
   const retryCompletionRef = useRef(false);
   const loadSequenceRef = useRef(0);
   const historySequenceRef = useRef(0);
   const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const guard = useLabDirtyGuard();
+  const { registerDirtySource, notifyDirtyStateChange, isDialogOpen } = guard;
+  const setPendingOperationSources = guard.isProvided ? guard.setPendingOperationSources : undefined;
+  const setHistoryGuardPendingSources = guard.isProvided ? guard.setHistoryGuardPendingSources : undefined;
+  const pausedAutosaveRef = useRef(false);
+  // Delayed field callbacks (e.g. tooth saves) may predate the leave dialog.
+  const dialogOpenRef = useRef(isDialogOpen);
+  dialogOpenRef.current = isDialogOpen;
+  const cancelAutosave = useCallback(() => {
+    if (saveTimerRef.current !== null) clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = null;
+    pausedAutosaveRef.current = false;
+  }, []);
   // DENTVISIT-FE-005 (audit 3892): a dirty draft must be flushed to its own
   // visit before a patient switch replaces the editing context.
   const draftDirtyRef = useRef(false);
@@ -940,6 +972,31 @@ const DentalVisitScreen = ({
   // EMR (if any) is preserved on edits instead of being replaced by a string.
   const structuredDiagnosisRef = useRef<StructuredDiagnosis | null>(null);
 
+  // Only the last queued write releases the navigation block. Release before
+  // the caller continues (e.g. the visit's own Back to queue action), never
+  // from a previous editor's late acknowledgement after unmount.
+  const pendingWriteRef = useRef<Promise<void> | null>(null);
+  const trackWrite = useCallback((operation: Promise<void>) => {
+    saveQueueRef.current = operation.then(() => undefined, () => undefined);
+    if (!setPendingOperationSources || !setHistoryGuardPendingSources) return operation;
+    pendingWriteRef.current = operation;
+    setPendingOperationSources(['dental-visit']);
+    setHistoryGuardPendingSources(['dental-visit']);
+    return operation.finally(() => {
+      if (pendingWriteRef.current !== operation) return;
+      pendingWriteRef.current = null;
+      setPendingOperationSources([]);
+      setHistoryGuardPendingSources([]);
+      notifyDirtyStateChange();
+    });
+  }, [setPendingOperationSources, setHistoryGuardPendingSources, notifyDirtyStateChange]);
+  useLayoutEffect(() => () => {
+    if (!pendingWriteRef.current) return;
+    pendingWriteRef.current = null;
+    setPendingOperationSources?.([]);
+    setHistoryGuardPendingSources?.([]);
+  }, [setPendingOperationSources, setHistoryGuardPendingSources]);
+
   // Review 3903 P1 (DENTVISIT): serialize the outgoing visit's dirty draft
   // behind any pending autosave (both share saveQueueRef, so at most one POST
   // per visit is ever in flight) and read the row_version at execution time,
@@ -948,15 +1005,15 @@ const DentalVisitScreen = ({
   // instead of being discarded together with the editing context.
   const flushDirtyDraft = useCallback((targetVisitId: string | number) => {
     const snapshot = latestDraftRef.current;
+    // The render triggering the flush already carries the NEXT patient.
+    const owner = loadedPatientIdRef.current;
     const operation = saveQueueRef.current.catch(() => undefined).then(async () => {
       const baseRowVersion = visitRowVersionsRef.current.get(String(targetVisitId)) ?? rowVersionRef.current;
       try {
-        const response = await saveEMR(targetVisitId, snapshot, baseRowVersion, true) as { row_version?: unknown };
-        if (typeof response.row_version === 'number' && Number.isInteger(response.row_version)) {
-          visitRowVersionsRef.current.set(String(targetVisitId), response.row_version);
-          if (isSameVisit(loadedVisitIdRef.current, targetVisitId)) {
-            rowVersionRef.current = response.row_version;
-          }
+        const version = await saveEMR(targetVisitId, owner, snapshot, baseRowVersion);
+        visitRowVersionsRef.current.set(String(targetVisitId), version);
+        if (isSameVisit(loadedVisitIdRef.current, targetVisitId)) {
+          rowVersionRef.current = version;
         }
         failedDraftsRef.current.delete(String(targetVisitId));
       } catch {
@@ -965,9 +1022,8 @@ const DentalVisitScreen = ({
         notify.error(t('dental2.visit_protocol_save_failed'));
       }
     });
-    saveQueueRef.current = operation.then(() => undefined, () => undefined);
-    return operation;
-  }, [t]);
+    return trackWrite(operation);
+  }, [t, trackWrite]);
 
   // A failed EMR read must not be treated as an empty draft. Keep the visit
   // open and require a successful read before editing or completing it.
@@ -982,10 +1038,7 @@ const DentalVisitScreen = ({
     // strictly the newest local state, and the draft is handed off (dirty
     // flag lowered) before the editing context is torn down.
     const previousVisitId = loadedVisitIdRef.current;
-    if (saveTimerRef.current) {
-      clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = null;
-    }
+    cancelAutosave();
     if (
       previousVisitId !== null &&
       draftDirtyRef.current &&
@@ -1009,7 +1062,9 @@ const DentalVisitScreen = ({
     structuredDiagnosisRef.current = null;
     setLoadedVisitId(null);
     loadedVisitIdRef.current = null;
+    loadedPatientIdRef.current = null;
     latestDraftRef.current = EMPTY_EMR_DATA;
+    savedDraftRef.current = EMPTY_EMR_DATA;
     rowVersionRef.current = 0;
     setEmrData(EMPTY_EMR_DATA);
     // DENTMODAL-FE-002 (audit 3892): a tooth modal opened for the previous
@@ -1058,22 +1113,7 @@ const DentalVisitScreen = ({
       // newer than the server state. An advanced version invalidates the
       // stash (another writer landed changes in the meantime).
       const stashedDraft = failedDraftsRef.current.get(String(visitId));
-      if (stashedDraft) {
-        failedDraftsRef.current.delete(String(visitId));
-        if (stashedDraft.rowVersion === (rowVersion ?? 0)) {
-          const rawStashedDiagnosis = (stashedDraft.draft as Record<string, unknown>).diagnosis;
-          structuredDiagnosisRef.current = isStructuredDiagnosis(rawStashedDiagnosis) ? rawStashedDiagnosis : null;
-          latestDraftRef.current = stashedDraft.draft;
-          rowVersionRef.current = rowVersion ?? 0;
-          visitRowVersionsRef.current.set(String(visitId), rowVersion ?? 0);
-          loadedVisitIdRef.current = visitId;
-          setLoadedVisitId(visitId);
-          setEmrStatus(existing?.status ?? null);
-          setEmrData(stashedDraft.draft);
-          logger.info('[DentalVisitScreen] restored a draft recovered from a failed visit-change flush', { visitId: String(visitId) });
-          return;
-        }
-      }
+      failedDraftsRef.current.delete(String(visitId));
 
       const data = (existing?.data || EMPTY_EMR_DATA) as typeof EMPTY_EMR_DATA;
       const specialtyData = data.specialty_data || EMPTY_EMR_DATA.specialty_data;
@@ -1101,15 +1141,24 @@ const DentalVisitScreen = ({
         }
       }
 
-      latestDraftRef.current = nextDraft;
+      savedDraftRef.current = nextDraft;
+      const recovered = stashedDraft?.rowVersion === (rowVersion ?? 0) && !isSignedRecord(existing?.status)
+        ? stashedDraft.draft : null;
+      if (recovered) {
+        const diagnosis = (recovered as Record<string, unknown>).diagnosis;
+        structuredDiagnosisRef.current = isStructuredDiagnosis(diagnosis) ? diagnosis : null;
+        draftDirtyRef.current = true;
+      }
+      latestDraftRef.current = recovered ?? nextDraft;
       rowVersionRef.current = rowVersion ?? 0;
       visitRowVersionsRef.current.set(String(visitId), rowVersion ?? 0);
       loadedVisitIdRef.current = visitId;
+      loadedPatientIdRef.current = responsePatientId ?? patientId;
       setLoadedVisitId(visitId);
       // DENTVISIT-FE-001 (audit 3892): keep the canonical record status so
       // the editor can render a signed record read-only up front.
       setEmrStatus(existing?.status ?? null);
-      setEmrData(nextDraft);
+      setEmrData(latestDraftRef.current);
     } catch {
       if (requestSequence !== loadSequenceRef.current) return;
       logger.warn('[DentalVisitScreen] loadEMR failed');
@@ -1118,7 +1167,7 @@ const DentalVisitScreen = ({
     } finally {
       if (requestSequence === loadSequenceRef.current) setLoading(false);
     }
-  }, [visitId, patientId, t, flushDirtyDraft]);
+  }, [visitId, patientId, t, flushDirtyDraft, cancelAutosave]);
 
   // Load patient history
   const loadHistory = useCallback(async () => {
@@ -1157,46 +1206,45 @@ const DentalVisitScreen = ({
     return () => {
       loadSequenceRef.current += 1;
       historySequenceRef.current += 1;
-      if (saveTimerRef.current) {
-        clearTimeout(saveTimerRef.current);
-        saveTimerRef.current = null;
-      }
+      cancelAutosave();
     };
-  }, [loadEMR, loadHistory]);
+  }, [loadEMR, loadHistory, cancelAutosave]);
 
   const persistDraft = useCallback((targetVisitId: string | number, snapshot: typeof EMPTY_EMR_DATA) => {
     // Review 3903 P1 (DENTVISIT): remember which edit generation this save
     // represents; its acknowledgement may clear the dirty flag only if no
     // newer edit arrived while the POST was in flight.
     const generation = draftGenerationRef.current;
+    const owner = loadedPatientIdRef.current;
     const operation = saveQueueRef.current.catch(() => undefined).then(async () => {
       if (!isSameVisit(loadedVisitIdRef.current, targetVisitId)) {
         throw new Error('Visit changed before EMR save');
       }
 
-      const response = await saveEMR(targetVisitId, snapshot, rowVersionRef.current, true) as { row_version?: unknown };
-      if (typeof response.row_version !== 'number' || !Number.isInteger(response.row_version)) {
-        throw new Error('EMR save response is missing row_version');
-      }
+      const version = await saveEMR(targetVisitId, owner, snapshot, rowVersionRef.current);
       // The per-visit version advances even when the editing context has
       // already moved on, so a later visit-change flush for this visit uses
       // the version this save returned.
-      visitRowVersionsRef.current.set(String(targetVisitId), response.row_version);
+      visitRowVersionsRef.current.set(String(targetVisitId), version);
       if (isSameVisit(loadedVisitIdRef.current, targetVisitId)) {
-        rowVersionRef.current = response.row_version;
+        rowVersionRef.current = version;
+        savedDraftRef.current = snapshot;
         if (generation === draftGenerationRef.current) {
           draftDirtyRef.current = false;
         }
       }
     });
-    saveQueueRef.current = operation.then(() => undefined, () => undefined);
-    return operation;
-  }, []);
+    return trackWrite(operation);
+  }, [trackWrite]);
 
   // Keep draft writes sequential so each POST uses the version returned by
   // the previous successful save.
   const scheduleAutosave = useCallback((nextData: typeof EMPTY_EMR_DATA) => {
-    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    cancelAutosave();
+    if (dialogOpenRef.current) {
+      pausedAutosaveRef.current = true;
+      return;
+    }
     const scheduledVisitId = visitId;
     saveTimerRef.current = setTimeout(() => {
       saveTimerRef.current = null;
@@ -1214,7 +1262,66 @@ const DentalVisitScreen = ({
         if (isSameVisit(loadedVisitIdRef.current, scheduledVisitId)) setSaving(false);
       });
     }, 1500);
-  }, [persistDraft, t, visitId]);
+  }, [cancelAutosave, persistDraft, t, visitId]);
+
+  // While the decision is open, even a slow Discard must not race a delayed
+  // autosave. Only Cancel resumes a previously scheduled write.
+  useLayoutEffect(() => {
+    if (isDialogOpen && saveTimerRef.current !== null) {
+      cancelAutosave();
+      pausedAutosaveRef.current = true;
+    } else if (!isDialogOpen && pausedAutosaveRef.current && draftDirtyRef.current) {
+      scheduleAutosave(latestDraftRef.current);
+    }
+  }, [cancelAutosave, isDialogOpen, scheduleAutosave]);
+
+  useLayoutEffect(() => {
+    if (!guard.isProvided || loadedVisitId === null || !isSameVisit(loadedVisitId, visitId) || isSignedRecord(emrStatus)) return;
+    const currentOwner = () => isSameVisit(loadedVisitIdRef.current, loadedVisitId)
+      && isSameVisit(currentVisitIdRef.current, loadedVisitId);
+    return registerDirtySource({
+      id: `dental-visit-${loadedVisitId}`,
+      isDirty: () => currentOwner() && draftDirtyRef.current,
+      save: async () => {
+        if (!currentOwner()) throw new Error('Dental visit changed');
+        cancelAutosave();
+        if (saveError === 'conflict' || conflictReview) {
+          notify.error(t('dental2.visit_conflict_description'));
+          throw new Error('Dental draft needs conflict review');
+        }
+        const sequence = loadSequenceRef.current;
+        setSaving(true);
+        try {
+          await persistDraft(loadedVisitId, latestDraftRef.current);
+          if (sequence !== loadSequenceRef.current || !currentOwner() || draftDirtyRef.current) {
+            throw new Error('Dental draft changed during save');
+          }
+          setSaveError(null);
+        } catch (error) {
+          if (sequence === loadSequenceRef.current && currentOwner()) {
+            setSaveError(getHttpStatus(error) === 409 ? 'conflict' : 'save');
+            notify.error(t('dental2.visit_protocol_save_failed'));
+          }
+          throw error;
+        } finally {
+          if (sequence === loadSequenceRef.current && currentOwner()) setSaving(false);
+        }
+      },
+      discard: () => {
+        if (!currentOwner()) return;
+        cancelAutosave();
+        draftDirtyRef.current = false;
+        latestDraftRef.current = savedDraftRef.current;
+        const diagnosis = (latestDraftRef.current as Record<string, unknown>).diagnosis;
+        structuredDiagnosisRef.current = isStructuredDiagnosis(diagnosis) ? diagnosis : null;
+        setEmrData(latestDraftRef.current);
+        setConflictReview(null);
+        setSaveError(null);
+        notifyDirtyStateChange();
+      },
+    });
+  }, [guard.isProvided, loadedVisitId, visitId, emrStatus, saveError, conflictReview, registerDirtySource,
+    cancelAutosave, notifyDirtyStateChange, persistDraft, t]);
 
   const updateField = useCallback((field: string, value: unknown) => {
     // DENTDIAG-FE-001 (audit 3892): editing the diagnosis text updates the
@@ -1229,8 +1336,9 @@ const DentalVisitScreen = ({
     setSaveError(null);
     draftDirtyRef.current = true;
     draftGenerationRef.current += 1;
+    notifyDirtyStateChange();
     scheduleAutosave(next);
-  }, [scheduleAutosave]);
+  }, [notifyDirtyStateChange, scheduleAutosave]);
 
   const updateSpecialtyData = useCallback((field: string, value: unknown) => {
     const next = {
@@ -1245,8 +1353,9 @@ const DentalVisitScreen = ({
     setSaveError(null);
     draftDirtyRef.current = true;
     draftGenerationRef.current += 1;
+    notifyDirtyStateChange();
     scheduleAutosave(next);
-  }, [scheduleAutosave]);
+  }, [notifyDirtyStateChange, scheduleAutosave]);
 
   const updateVisitProtocol = useCallback((update: VisitProtocolUpdater) => {
     const current = normalizeVisitProtocolRecord(latestDraftRef.current.specialty_data.visit_protocol);
@@ -1272,10 +1381,7 @@ const DentalVisitScreen = ({
     }
 
     const snapshot = latestDraftRef.current;
-    if (saveTimerRef.current) {
-      clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = null;
-    }
+    cancelAutosave();
     setCompleting(true);
     setSaveError(null);
     setCompletionError(false);
@@ -1315,7 +1421,7 @@ const DentalVisitScreen = ({
       }
     }
     setCompleting(false);
-  }, [onCompleteVisit, persistDraft, t, visitId, emrStatus]);
+  }, [cancelAutosave, onCompleteVisit, persistDraft, t, visitId, emrStatus]);
 
   // DENTVISIT-FE-002 (audit 3892): retry ONLY the queue completion — the EMR
   // draft was already persisted successfully, so no duplicate save POST is
@@ -1362,17 +1468,14 @@ const DentalVisitScreen = ({
     }
 
     const snapshot = latestDraftRef.current;
-    if (saveTimerRef.current) {
-      clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = null;
-    }
+    cancelAutosave();
     setCompleting(true);
     setSaveError(null);
     try {
       // DENTVISIT-FE-001 (audit 3892): a signed record rejects ordinary saves,
       // and its editors were read-only anyway — navigate without the doomed
       // save POST instead of failing the queue navigation on it.
-      if (!isSignedRecord(emrStatus)) {
+      if (draftDirtyRef.current && !isSignedRecord(emrStatus)) {
         await persistDraft(targetVisitId, snapshot);
       }
       if (isSameVisit(loadedVisitIdRef.current, targetVisitId)) {
@@ -1387,7 +1490,7 @@ const DentalVisitScreen = ({
     } finally {
       if (isSameVisit(loadedVisitIdRef.current, targetVisitId)) setCompleting(false);
     }
-  }, [onBackToQueue, persistDraft, t, visitId, emrStatus]);
+  }, [cancelAutosave, onBackToQueue, persistDraft, t, visitId, emrStatus]);
 
   // DENTVISIT-FE-004 (audit 3892): a 409 means another writer advanced the
   // record. Revalidate the canonical server version and let the clinician
@@ -1483,14 +1586,17 @@ const DentalVisitScreen = ({
       }
     }
 
+    cancelAutosave();
+    savedDraftRef.current = nextDraft;
     latestDraftRef.current = nextDraft;
     rowVersionRef.current = conflictReview.serverRowVersion;
     visitRowVersionsRef.current.set(String(targetVisitId), conflictReview.serverRowVersion);
     draftDirtyRef.current = false;
+    notifyDirtyStateChange();
     setEmrData(nextDraft);
     setConflictReview(null);
     setSaveError(null);
-  }, [conflictReview, visitId]);
+  }, [cancelAutosave, conflictReview, notifyDirtyStateChange, visitId]);
 
   const handleRetrySave = useCallback(async () => {
     // DENTVISIT-FE-002 (audit 3892): a completion-failure retry re-runs ONLY
@@ -1523,10 +1629,7 @@ const DentalVisitScreen = ({
       return;
     }
 
-    if (saveTimerRef.current) {
-      clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = null;
-    }
+    cancelAutosave();
     setSaving(true);
     try {
       await persistDraft(targetVisitId, latestDraftRef.current);
@@ -1540,7 +1643,7 @@ const DentalVisitScreen = ({
     } finally {
       if (isSameVisit(loadedVisitIdRef.current, targetVisitId)) setSaving(false);
     }
-  }, [beginConflictReview, completionError, handleCompleteVisit, handleRetryCompletion, persistDraft, saveError, t, visitId]);
+  }, [beginConflictReview, cancelAutosave, completionError, handleCompleteVisit, handleRetryCompletion, persistDraft, saveError, t, visitId]);
 
   // Tooth click → open ToothModal
   const handleToothClick = useCallback((toothNumber: string | number, toothData: Record<string, unknown> | null, suggestedStatus?: string) => {
@@ -1625,7 +1728,7 @@ const DentalVisitScreen = ({
           patient={patient as Record<string, unknown> | null}
           onCompleteVisit={handleCompleteVisit}
           onBackToQueue={onBackToQueue ? handleBackToQueue : undefined}
-          backDisabled={completing || Boolean(parentLoading) || (loading && !loadError)}
+          backDisabled={saving || completing || Boolean(parentLoading) || (loading && !loadError)}
           loading={saving || completing || parentLoading || !isEMRLoaded || Boolean(loadError)}
           completeDisabled={recordLocked}
           statusBadge={recordLocked

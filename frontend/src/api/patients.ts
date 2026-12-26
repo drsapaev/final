@@ -126,13 +126,19 @@ export async function searchPatientsByPhone(phone: string): Promise<Patient[]> {
  */
 export async function searchPatients(
   query: string,
-  options?: { skip?: number; limit?: number },
+  options?: { skip?: number; limit?: number; signal?: AbortSignal },
 ): Promise<Patient[]> {
   if (!query || query.length < 2) return [];
+  const { signal, ...pagination } = options ?? {};
   const response = await api.get<unknown>('/patients/', {
-    params: { q: query, ...options },
+    params: { q: query, ...pagination },
+    signal,
   });
-  return mapPatientDtos(response.data);
+  const patients = mapPatientDtos(response.data);
+  if (!Array.isArray(response.data) || (response.data.length && !patients.length)) {
+    throw new Error('Invalid patient search response');
+  }
+  return patients;
 }
 
 /**

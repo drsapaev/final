@@ -310,6 +310,21 @@ describe('search result identity', () => {
 });
 
 describe('visit targets', () => {
+  it('rejects ambiguous or unsafe patient and visit ids on the specialist panel', async () => {
+    apiGet.mockResolvedValueOnce({ data: {
+      patients: [{ id: 98462, patient_id: 98555 }],
+      visits: [{ id: 98480, patient_id: 0 }, { id: '98480x', patient_id: 98462 }],
+    } });
+    renderSearchBar({ role: 'Doctor', specialty: 'dentist' });
+    const input = screen.getByRole('combobox');
+    fireEvent.change(input, { target: { value: '98' } });
+    const options = await screen.findAllByRole('option');
+    expect(options).toHaveLength(3);
+    expect(options.every(option => option.getAttribute('aria-disabled') === 'true')).toBe(true);
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    expect(input.hasAttribute('aria-activedescendant')).toBe(false);
+  });
+
   it.each(['Lab', 'Cashier', 'Registrar', 'Doctor'])('keeps visits readable without a false link for %s', async role => {
     apiGet.mockResolvedValueOnce({ data: { visits: [{ id: 98480, patient_id: 98462, visit_date: '2025-01-23' }] } });
     renderSearchBar({ role });
@@ -319,7 +334,7 @@ describe('visit targets', () => {
     expect(option.textContent).toContain('2025-01-23');
     expect(option.textContent).toContain('98480');
   });
-  it.each(['cardiology', 'dermatology', 'dentistry'])('enables visit deep links for %s', async specialty => {
+  it.each(['cardiology', 'dermatology', 'dentistry', 'dentist'])('enables visit deep links for %s', async specialty => {
     apiGet.mockResolvedValueOnce({ data: { visits: [{ id: 98480, patient_id: 98462 }] } });
     renderSearchBar({ role: 'Doctor', specialty });
     fireEvent.change(screen.getByRole('combobox'), { target: { value: '98' } });

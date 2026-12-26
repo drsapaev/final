@@ -1,153 +1,189 @@
-import { useState, useCallback, useEffect } from 'react';
-import type { CSSProperties } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { api } from '../api';
-import { getVisit } from '../api/visits';
-import { searchPatients as searchPatientsApi, getPatient as getPatientById } from '../api/patients';
+import { getVisit, listPatientVisits } from '../api/visits';
+import { searchPatients } from '../api/patients';
+import type { UserProfile } from '../types/domain/auth';
 import type { Patient } from '../types/domain/clinic';
-import logger from '../utils/logger';  // PR-38 / Medium-23: log instead of silent catch
-import {
-  AppEmpty, AppError, Button,
-  Input } from '../components/ui/macos';
-import { getRoleHomeRoute } from '../routing/routeSelectors';
+import { DOCTOR_ROLES, STAFF_ROLES } from '../types/roles';
+import { destination, validId } from '../components/search/searchDestination';
+import { AppEmpty, AppError, Button, Input } from '../components/ui/macos';
 import { useTranslation } from '../i18n/useTranslation';
-import { getErrorMessage } from '../utils/type-guards';
+import auth from '../stores/auth';
 import { formatRegistrarDate } from '../utils/dateUtils';
 
-const registrarHomeRoute = getRoleHomeRoute('registrar');
+type PatientCard = Omit<Patient, 'id'> & { id: number };
 
-interface Visit {
-  id: string | number;
-  patient_id?: string | number | null;
-  status?: string | null;
-  created_at?: string | null;
+interface VisitCard {
+  id: number;
+  patient_id: number;
+  patient_name?: string | null;
+  status: string;
   planned_date?: string | null;
+  created_at?: string | null;
   notes?: string | null;
-  [key: string]: unknown;
 }
 
-// Modern Search Page with Full Functionality
+function patientName(patient: PatientCard) {
+  return [patient.last_name, patient.first_name, patient.middle_name].filter(Boolean).join(' ');
+}
+
+// A numeric query can be both a visit number and a patient number. Keep
+// independent lookups separate and verify each response against its request.
+async function searchVisits(query: string, patients: PatientCard[], profile: UserProfile, signal: AbortSignal) {
+  const numericId = /^[1-9]\d*$/.test(query) && validId(Number(query)) ? Number(query) : null;
+  const patientIds = new Set<number>(patients.slice(0, 5).map(patient => patient.id));
+  if (numericId) patientIds.add(numericId);
+  const primaryRole = profile.role?.trim().toLowerCase();
+  const doctor = DOCTOR_ROLES.some(role => role.toLowerCase() === primaryRole);
+  // Match the list endpoint's primary-role scope. An unknown role must
+  // never default to the unrestricted staff query.
+  const staff = primaryRole === 'admin' || STAFF_ROLES.some(role => role.toLowerCase() === primaryRole);
+  const doctorId = doctor && validId(profile.doctor_id) ? profile.doctor_id : undefined;
+  if (!staff && !doctorId) {
+    // Never substitute User.id or silently broaden the list query.
+    return { visits: [], incomplete: patientIds.size > 0 };
+  }
+  const lookups = Array.from(patientIds, async patientId => {
+    const rows = await listPatientVisits(patientId, doctorId, patientId === numericId ? 20 : 5, signal);
+    if (rows.some(row => row?.patient_id !== patientId)) throw new Error('Visit patient mismatch');
+    return rows;
+  });
+  if (numericId) {
+    lookups.unshift(getVisit(numericId, signal).then(({ visit }) => {
+      if (visit?.id !== numericId) throw new Error('Visit identity mismatch');
+      return [visit];
+    }, error => {
+      if (error?.response?.status === 404) return [];
+      throw error;
+    }));
+  }
+
+  let incomplete = false;
+  const visits = new Map<number, VisitCard>();
+  const conflicts = new Set<number>();
+  for (const result of await Promise.allSettled(lookups)) {
+    if (result.status === 'rejected') {
+      incomplete = true;
+      continue;
+    }
+    for (const visit of result.value) {
+      if (!validId(visit.id) || !validId(visit.patient_id)
+          || typeof visit.status !== 'string'
+          || [visit.notes, visit.patient_name, visit.patient_fio, visit.planned_date, visit.created_at]
+            .some(value => value != null && typeof value !== 'string')
+          || (visit.patient?.id != null && visit.patient.id !== visit.patient_id)
+          || (doctorId !== undefined && visit.doctor_id != null && visit.doctor_id !== doctorId)) {
+        incomplete = true;
+        continue;
+      }
+      const prior = visits.get(visit.id);
+      if (prior && prior.patient_id !== visit.patient_id) {
+        incomplete = true;
+        conflicts.add(visit.id);
+        visits.delete(visit.id);
+      } else if (!conflicts.has(visit.id)) {
+        const { id, patient_id, status, created_at, planned_date, notes } = visit;
+        visits.set(id, {
+          id, patient_id, status, created_at, planned_date, notes,
+          patient_name: visit.patient_name || visit.patient_fio,
+        });
+      }
+    }
+  }
+  return { visits: [...visits.values()], incomplete };
+}
+
 export default function Search() {
-  const { t: rawT } = useTranslation();
-  const t = rawT;
+  const [session, setSession] = useState(auth.getState);
+  useEffect(() => auth.subscribe(setSession), []);
+  const { profile } = session;
+  if (!profile) return null;
+  // A session or workspace change must also retire all pending result actions.
+  const owner = JSON.stringify([profile.id, profile.role, profile.specialty, profile.doctor_id, profile.roles, profile.is_superuser]);
+  return <SearchPage key={owner} profile={profile} />;
+}
+
+function SearchPage({ profile }: { profile: UserProfile }) {
+  const { t } = useTranslation();
   const navigate = useNavigate();
   const [query, setQuery] = useState('');
-  const [patients, setPatients] = useState<Patient[]>([]);
-  const [visits, setVisits] = useState<Visit[]>([]);
+  const [patients, setPatients] = useState<PatientCard[]>([]);
+  const [visits, setVisits] = useState<VisitCard[]>([]);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState('all'); // all, patients, visits
+  const [error, setError] = useState<'patients' | 'visits' | null>(null);
+  const [activeTab, setActiveTab] = useState('all');
   const [searchPerformed, setSearchPerformed] = useState(false);
+  const request = useRef<AbortController | null>(null);
+  useEffect(() => () => request.current?.abort(), []);
 
-  // Debounced search
-  const performSearch = useCallback(async (searchQuery: string) => {
-    if (!searchQuery || searchQuery.trim().length < 2) {
-      setPatients([]);
-      setVisits([]);
-      setSearchPerformed(false);
-      return;
-    }
-
-    setLoading(true);
+  const resetResults = () => {
+    request.current?.abort();
+    setPatients([]);
+    setVisits([]);
+    setSearchPerformed(false);
+    setActiveTab('all');
     setError(null);
-    setSearchPerformed(true);
+    setLoading(false);
+  };
 
+  const performSearch = async () => {
+    const value = query.trim();
+    if (value.length < 2 || loading) return;
+    resetResults();
+    const controller = new AbortController();
+    request.current = controller;
+    const { signal } = controller;
+    setLoading(true);
     try {
-      // Search patients — Wave G5: use api/patients.ts which returns domain Patient[]
-      const patientsData = await searchPatientsApi(searchQuery);
-      setPatients(patientsData);
-
-      // Search visits - try multiple strategies
-      let visitsData: Visit[] = [];
-
-      // Strategy 1: If query is a number, try to find visit by ID or patient_id
-      if (/^\d+$/.test(searchQuery.trim())) {
-        const visitId = parseInt(searchQuery.trim(), 10);
-
-        // Try to get visit by ID directly
-        try {
-          const visitRes = await getVisit(visitId);
-          if (visitRes?.visit) {
-            visitsData = [visitRes.visit as unknown as Visit];
-          }
-        } catch (err: unknown) {
-          // PR-38 / Medium-23: log the error instead of silently swallowing.
-          // Visit not found by ID — we'll try by patient_id next.
-          logger.warn('Search: getVisit failed, will try by patient_id', getErrorMessage(err));
-        }
-
-        // Also get visits for patient with this ID
-        try {
-          const patientVisitsRes = (await api.get(`/visits/visits?patient_id=${visitId}&limit=20`)) as import('axios').AxiosResponse<Record<string, unknown>>;
-          if (Array.isArray(patientVisitsRes.data)) {
-            // Merge without duplicates
-            const existingIds = new Set(visitsData.map(v => v.id));
-            (patientVisitsRes.data as unknown[]).forEach(v => {
-              const visit = v as Visit;
-              if (!existingIds.has(visit.id)) {
-                visitsData.push(visit);
-              }
-            });
-          }
-        } catch (err: unknown) {
-          // PR-38 / Medium-23: log instead of silent catch.
-          logger.warn('Search: patient visits fetch failed', getErrorMessage(err));
-        }
+      const rows = await searchPatients(value, { signal });
+      if (signal.aborted) return;
+      const matched = rows.flatMap(row => {
+        const id: unknown = row.id;
+        return validId(id) ? [{ ...row, id }] : [];
+      });
+      if (rows.length && !matched.length) {
+        setError('patients');
+        return;
       }
-
-      // Strategy 2: Find patients matching query and get their visits
-      // PR-37 / P0-13: Replaced sequential for-loop with await api.get()
-      // (up to 10 sequential HTTP round-trips) with Promise.all batched
-      // in parallel. Network latency × 10 → network latency × 1.
-      if (patientsData.length > 0 && visitsData.length < 10) {
-        const patientIds = patientsData.slice(0, 5).map(p => p.id);
-        const visitResults = await Promise.allSettled(
-          patientIds.map(pid => api.get(`/visits/visits?patient_id=${pid}&limit=5`))
-        );
-        const existingIds = new Set(visitsData.map(v => v.id));
-        for (const result of visitResults) {
-          if (result.status === 'fulfilled' && Array.isArray(result.value.data)) {
-            (result.value.data as unknown[]).forEach(v => {
-              const visit = v as Visit;
-              if (!existingIds.has(visit.id)) {
-                visitsData.push(visit);
-              }
-            });
-          }
-        }
-      }
-
-      setVisits(visitsData);
-    } catch (err: unknown) {
-      // PR-38 / Medium-23: log instead of silent catch.
-      logger.error('Search: query failed', getErrorMessage(err));
-      setError(t('misc.srch_error_search_failed'));
+      setPatients(matched);
+      const result = await searchVisits(value, matched, profile, signal);
+      if (signal.aborted) return;
+      setVisits(result.visits);
+      setSearchPerformed(true);
+      if (result.incomplete) setError('visits');
+    } catch {
+      if (!signal.aborted) setError('patients');
     } finally {
-      setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
-  }, []);
-
-  // Handle search submit
-  const handleSearch = (e: React.FormEvent<HTMLFormElement> | undefined) => {
-    e?.preventDefault();
-    performSearch(query);
   };
 
-  // Navigate to patient - open registrar panel with wizard for this patient
-  const goToPatient = (patient: Patient) => {
-    const params = new URLSearchParams({ action: 'new', patientId: String(patient.id) });
-    navigate(`${registrarHomeRoute}?${params.toString()}`);
+  const handleSearch = (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    void performSearch();
   };
 
-  // Navigate to visit details in registrar panel
-  const goToVisit = (visit: Visit) => {
-    navigate(`${registrarHomeRoute}?visitId=${visit.id}&patientId=${visit.patient_id ?? ''}`);
-  };
-  const handleActivationKeyDown = (event: React.KeyboardEvent, onActivate: () => void) => {
-    if (event.key === 'Enter' || event.key === ' ') {
-      event.preventDefault();
-      onActivate();
-    }
+  const resultProps = (type: 'patient' | 'visit', item: PatientCard | VisitCard, label: string) => {
+    const target = destination(type, item, profile);
+    if (!target) return { style: { ...styles.card, cursor: 'default' } };
+    const open = () => {
+      if (request.current && !request.current.signal.aborted && destination(type, item) === target) navigate(target);
+    };
+    return {
+      role: 'button',
+      'aria-label': label,
+      tabIndex: 0,
+      onClick: open,
+      onKeyDown: (event: React.KeyboardEvent<HTMLElement>) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          open();
+        }
+      },
+      onMouseEnter: (e: React.MouseEvent<HTMLElement>) => { e.currentTarget.style.transform = 'translateY(-2px)'; },
+      onMouseLeave: (e: React.MouseEvent<HTMLElement>) => { e.currentTarget.style.transform = 'translateY(0)'; },
+      style: styles.card,
+    };
   };
 
   // Get status badge color
@@ -171,57 +207,12 @@ export default function Search() {
     try {
       const d = new Date(dateStr);
       return d.toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric' });
-    } catch (err: unknown) {
-      // PR-38 / Medium-23: log instead of silent catch.
-      logger.warn('Search: formatDate failed', getErrorMessage(err));
+    } catch {
       return dateStr;
     }
   };
 
-  // Get patient name from visits (we need to fetch it)
-  const [patientNames, setPatientNames] = useState<Record<string, string>>({});
-
-  useEffect(() => {
-    // Fetch patient names for visits
-    // PR-37 / P0-13: Replaced sequential for-loop with await api.get()
-    // (up to N sequential HTTP round-trips where N = unique patient count)
-    // with Promise.allSettled batched in parallel.
-    const fetchPatientNames = async () => {
-      const uniquePatientIds = [...new Set(visits.map(v => v.patient_id).filter((pid): pid is string | number => pid != null))];
-      const namesMap: Record<string, string> = { ...patientNames };
-      // Filter to IDs we haven't fetched yet
-      const idsToFetch = uniquePatientIds.filter(pid => !namesMap[String(pid)]);
-      if (idsToFetch.length === 0) return;
-
-      const results = await Promise.allSettled(
-        idsToFetch.map(pid => getPatientById(pid).then(data => ({ pid, data })))
-      );
-      let hasUpdates = false;
-      for (const result of results) {
-        if (result.status === 'fulfilled' && result.value.data) {
-          const { pid, data } = result.value;
-          namesMap[String(pid)] = `${data.last_name || ''} ${data.first_name || ''} ${data.middle_name || ''}`.trim();
-          hasUpdates = true;
-        } else if (result.status === 'rejected') {
-          // Extract pid from the rejected promise's input — we know it was
-          // one of idsToFetch. Use index to find which one failed.
-          const idx = results.indexOf(result);
-          const failedPid = idsToFetch[idx];
-          namesMap[String(failedPid)] = t('misc.srch_patient_fallback', { id: String(failedPid) });
-          hasUpdates = true;
-        }
-      }
-
-      if (hasUpdates) {
-        setPatientNames(namesMap);
-      }
-    };
-
-    if (visits.length > 0) {
-      fetchPatientNames();
-    }
-  }, [visits, patientNames]);
-
+  const patientNames = new Map<number, string>(patients.map(patient => [patient.id, patientName(patient)]));
   // Filtered results based on active tab
   const showPatients = activeTab === 'all' || activeTab === 'patients';
   const showVisits = activeTab === 'all' || activeTab === 'visits';
@@ -252,7 +243,10 @@ export default function Search() {
             id={searchInputId}
             type="text"
             value={query}
-            onChange={(e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => setQuery(e.target.value)}
+            onChange={(e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => {
+              resetResults();
+              setQuery(e.target.value);
+            }}
             placeholder={t('misc.srch_input_placeholder')}
             style={styles.searchInput}
             aria-label={t('misc.srch_label_search')}
@@ -285,11 +279,11 @@ export default function Search() {
       {error && (
         <AppError
           title={t('misc.srch_error_title')}
-          description={error}
+          description={error === 'visits' ? t('misc.srch_visits_incomplete') : t('misc.srch_error_search_failed')}
           action={
             <Button
               type="button"
-              onClick={() => performSearch(query)}
+              onClick={() => void performSearch()}
               disabled={isSearchDisabled}
               loading={loading}
               size="small"
@@ -315,7 +309,7 @@ export default function Search() {
               ...(activeTab === 'all' ? styles.tabActive : {}),
             }}
           >
-            {t('misc.srch_tab_all', { count: patients.length + visits.length })}
+            {t('misc.srch_tab_all', { count: error ? '—' : patients.length + visits.length })}
           </button>
           <button
             type="button"
@@ -339,7 +333,7 @@ export default function Search() {
               ...(activeTab === 'visits' ? styles.tabActive : {}),
             }}
           >
-            {t('misc.srch_tab_visits', { count: visits.length })}
+            {t('misc.srch_tab_visits', { count: error ? '—' : visits.length })}
           </button>
         </div>
       )}
@@ -356,22 +350,13 @@ export default function Search() {
             </h2>
             <div style={styles.grid}>
               {patients.map(patient => {
-                const patientDisplay = [patient.last_name, patient.first_name, patient.middle_name].filter(Boolean).join(' ') || `#${patient.id}`;
+                const card = resultProps('patient', patient,
+                  t('misc.srch_aria_open_patient', { name: patientName(patient) || `#${patient.id}` }));
                 return (
-                <div
-                  key={patient.id}
-                  role="button"
-                  tabIndex={0}
-                  aria-label={t('misc.srch_aria_open_patient', { name: patientDisplay })}
-                  onClick={() => goToPatient(patient)}
-                  onKeyDown={(event: React.KeyboardEvent<HTMLElement>) => handleActivationKeyDown(event, () => goToPatient(patient))}
-                  style={styles.card}
-                  onMouseEnter={(e: React.MouseEvent<HTMLElement>) => e.currentTarget.style.transform = 'translateY(-2px)'}
-                  onMouseLeave={(e: React.MouseEvent<HTMLElement>) => e.currentTarget.style.transform = 'translateY(0)'}
-                >
+                <div key={patient.id} {...card}>
                   <div style={styles.cardHeader}>
                     <span style={styles.patientId}>#{patient.id}</span>
-                    <span style={styles.cardArrow}>→</span>
+                    {card.onClick ? <span style={styles.cardArrow}>→</span> : <span>{t('misc.gsb_unavailable')}</span>}
                   </div>
                   <div style={styles.patientName}>
                     {patient.last_name} {patient.first_name} {patient.middle_name || ''}
@@ -407,22 +392,16 @@ export default function Search() {
                 const statusInfo = getStatusColor(visit.status);
                 const visitDate = formatRegistrarDate(visit.planned_date);
                 const createdDate = formatRegistrarDate(visit.created_at);
-                const visitPatientName = patientNames[String(visit.patient_id ?? '')] || t('misc.srch_visit_patient_fallback', { patientId: visit.patient_id });
+                const visitPatientName = patientNames.get(visit.patient_id)
+                  || visit.patient_name
+                  || t('misc.srch_visit_patient_fallback', { patientId: visit.patient_id });
+                const card = resultProps('visit', visit,
+                  t('misc.srch_aria_open_visit', { visitId: visit.id, patientName: visitPatientName }));
                 return (
-                  <div
-                    key={visit.id}
-                    role="button"
-                    tabIndex={0}
-                    aria-label={t('misc.srch_aria_open_visit', { visitId: visit.id, patientName: visitPatientName })}
-                    onClick={() => goToVisit(visit)}
-                    onKeyDown={(event: React.KeyboardEvent<HTMLElement>) => handleActivationKeyDown(event, () => goToVisit(visit))}
-                    style={styles.card}
-                    onMouseEnter={(e: React.MouseEvent<HTMLElement>) => e.currentTarget.style.transform = 'translateY(-2px)'}
-                    onMouseLeave={(e: React.MouseEvent<HTMLElement>) => e.currentTarget.style.transform = 'translateY(0)'}
-                  >
+                  <div key={visit.id} {...card}>
                     <div style={styles.cardHeader}>
                       <span style={styles.visitId}>{t('misc.srch_visit_id', { visitId: visit.id })}</span>
-                      <span style={styles.cardArrow}>→</span>
+                      {card.onClick ? <span style={styles.cardArrow}>→</span> : <span>{t('misc.gsb_unavailable')}</span>}
                     </div>
                     <div style={styles.visitPatient}>
                       {visitPatientName}
@@ -454,7 +433,7 @@ export default function Search() {
         )}
 
         {/* No Results */}
-        {searchPerformed && !loading && patients.length === 0 && visits.length === 0 && (
+        {searchPerformed && !error && !loading && patients.length === 0 && visits.length === 0 && (
           <AppEmpty
             title={t('misc.srch_no_results_title')}
             description={t('misc.srch_no_results_description')}
@@ -463,7 +442,7 @@ export default function Search() {
         )}
 
         {/* Initial State */}
-        {!searchPerformed && !loading && (
+        {!searchPerformed && !error && !loading && (
           <AppEmpty
             title={t('misc.srch_initial_title')}
             description={t('misc.srch_initial_description')}
@@ -545,7 +524,7 @@ const styles: Record<string, CSSProperties> = {
     outline: 'none',
     transition: 'all 0.2s',
     backgroundColor: 'var(--mac-bg-primary)',
-    boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.1)',
+    boxShadow: 'var(--mac-shadow-sm)',
   },
   searchButton: {
     padding: '16px 32px',
@@ -557,7 +536,7 @@ const styles: Record<string, CSSProperties> = {
     borderRadius: 12,
     cursor: 'pointer',
     transition: 'all 0.2s',
-    boxShadow: '0 4px 6px -1px rgba(59, 130, 246, 0.4)',
+    boxShadow: '0 4px 6px -1px color-mix(in srgb, var(--mac-accent-blue) 40%, transparent)',
   },
   spinner: {
     animation: 'spin 1s linear infinite',
@@ -640,7 +619,7 @@ const styles: Record<string, CSSProperties> = {
     border: '1px solid var(--mac-border)',
     cursor: 'pointer',
     transition: 'all 0.2s',
-    boxShadow: '0 1px 3px rgba(0, 0, 0, 0.1)',
+    boxShadow: 'var(--mac-shadow-sm)',
   },
   cardHeader: {
     display: 'flex',
@@ -660,7 +639,7 @@ const styles: Record<string, CSSProperties> = {
     fontSize: 12,
     fontWeight: 'var(--mac-font-weight-semibold)',
     color: 'var(--mac-accent-purple)',
-    backgroundColor: '#f5f3ff',
+    backgroundColor: 'color-mix(in srgb, var(--mac-accent-purple) 9%, var(--mac-bg-primary))',
     padding: 'var(--mac-spacing-1) var(--mac-spacing-2)',
     borderRadius: 6,
   },

@@ -1,6 +1,7 @@
 import { lazy, Suspense, useState, useEffect, useLayoutEffect, useCallback, useRef } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 // P-009 fix: shared doctor panel state hook
+import { CARDIOLOGY_TABS } from '../routing/panelTabs';
 import { useDoctorPanelState } from '../hooks/useDoctorPanelState';
 // P-016 (UX audit): persist cardiologist settings (ldlThreshold) in
 // localStorage so they survive page reloads. Cardioplan slice 5: the
@@ -153,6 +154,7 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
   } = useDoctorPanelState({
     // Phase 4+: sidebar reduced to 4 tabs — queue / visit / patients / ai.
     defaultTab: 'queue',
+    validTabs: CARDIOLOGY_TABS,
     visitDeepLinkTab: 'visit',
     patientDeepLinkTab: 'patients',
   }) as DoctorPanelState;
@@ -620,15 +622,6 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
     patientDataEpochRef.current += 1;
   }, []);
 
-  // Отслеживаем изменения URL для синхронизации активной вкладки
-  useEffect(() => {
-    const params = new URLSearchParams(location.search);
-    const tabParam = params.get('tab');
-    if (tabParam && tabParam !== activeTab) {
-      setActiveTab(tabParam);
-    }
-  }, [location.search, activeTab, setActiveTab]);
-
   useEffect(() => {
     if (visitIdFromUrl) preloadVisitTab();
   }, [visitIdFromUrl]);
@@ -764,7 +757,7 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
         source: prev?.source || 'search',
         specialty: prev?.specialty || 'cardiology'
       }));
-      setActiveTab(visitIdFromUrl ? 'visit' : 'patients');
+      // useDoctorPanelState resolves the tab. A late response must not redirect the user.
     } catch (error: unknown) {
       // RETRO-3969-02 (P3 hygiene, ledger comment 3 inventory): the failure
       // path owns the same epoch/live-selection guard as every async
@@ -775,7 +768,7 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
       if (liveSelectionIsOtherPatient() || liveSelectionContradictsVisit()) return;
       notify.error(getErrorMessage(error, tI18nRef.current('cardio.cardio_panel_patient_load_failed')));
     }
-  }, [patientIdFromUrl, visitIdFromUrl, selectedPatient, setSelectedPatient, setActiveTab]);
+  }, [patientIdFromUrl, visitIdFromUrl, selectedPatient, setSelectedPatient]);
 
   useEffect(() => {
     hydratePatientFromUrl();

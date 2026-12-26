@@ -163,7 +163,7 @@ export function isLabRoutePath(pathname: string): boolean {
  * Лабораторная семантика «остаться на маршруте, рендерящем LabPanel»
  * (in-lab replace-контракт записи истории) остаётся на isLabRoutePath.
  * Но SENTINEL (browser Back) обязан охранять и doctor-маршруты, на которых
- * живёт EMR-контейнер (CardiologistPanelUnified, DermatologistPanelUnified):
+ * живёт EMR-контейнер или стоматологический редактор визита:
  * fire-and-forget unmount-flush (4009) не сохраняет клинический черновик,
  * и SPA-уход уже гвардится общим реестром источников — а browser Back без
  * sentinel'а размонтировал бы панель молча. Механика twin/collapse идентична:
@@ -175,6 +175,7 @@ const ROUTE_LEVEL_GUARDED_COMPONENTS: ReadonlySet<string> = new Set([
   'LabPanel',
   'CardiologistPanelUnified',
   'DermatologistPanelUnified',
+  'DentistPanelUnified',
 ]);
 
 export function isGuardedRoutePath(pathname: string): boolean {
