@@ -384,6 +384,29 @@ describe('proactive refresh failure lifecycle', () => {
     setSessionInvalidationListener(null);
   });
 
+  it('does not rotate a freshly refreshed short session for each chart request', async () => {
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    tokenState.access = makeExpiredAccessToken();
+    api.defaults.adapter = async () => make200({ ok: true });
+    const refresh = vi.spyOn(axios, 'post').mockImplementation(async () =>
+      make200({ access_token: makeExpiringAccessToken(), refresh_token: 'SYNTHETIC-rotated' })
+    );
+
+    await api.get('/api/v1/visits/42');
+    clock.mockReturnValue(now + 10_000);
+    await api.get('/api/v1/visits/42');
+    expect(refresh).toHaveBeenCalledTimes(1);
+    clock.mockReturnValue(now + 31_000);
+    await api.get('/api/v1/visits/42');
+    expect(refresh).toHaveBeenCalledTimes(2);
+    await forceRefreshToken();
+    expect(refresh).toHaveBeenCalledTimes(3);
+    clock.mockReturnValue(now + 95_000);
+    await api.get('/api/v1/visits/42');
+    expect(refresh).toHaveBeenCalledTimes(4);
+  });
+
   it('ends the matching session after refresh 401 and does not send the stale write', async () => {
     tokenState.access = makeExpiredAccessToken();
     const listener = vi.fn();

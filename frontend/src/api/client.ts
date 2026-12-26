@@ -119,6 +119,8 @@ const api = axios.create({
   // Optionally timeout: timeout: 15000,
 });
 
+const PROACTIVE_REFRESH_WINDOW_MS = 5 * 60 * 1000;
+
 // ✅ SECURITY: Check if token is expiring soon (within 5 minutes)
 // AUTH-FE-001 (audit 3886): exported for fail-first tests (jwt.claims.test.ts).
 export function isTokenExpiringSoon(token: string | null | undefined): boolean {
@@ -134,8 +136,7 @@ export function isTokenExpiringSoon(token: string | null | undefined): boolean {
   const exp = numericClaim(claims, 'exp');
   if (exp === null) return false;
   const expiresAt = exp * 1000;
-  const fiveMinutes = 5 * 60 * 1000;
-  return Date.now() > (expiresAt - fiveMinutes);
+  return Date.now() > (expiresAt - PROACTIVE_REFRESH_WINDOW_MS);
 }
 
 function isAccessTokenUnexpired(token: string | null): boolean {
@@ -284,7 +285,6 @@ async function performTokenRefresh(attemptedSession: AuthSessionSnapshot, rotate
         logger.warn('🔄 Auth session changed during refresh; discarding its result');
         return result(null, { sessionChanged: true });
       }
-      proactiveRefreshCooldown = null;
       const newToken = response.data.access_token;
       const newRefreshToken = response.data.refresh_token || refreshToken;
       tokenManager.setAccessToken(newToken);
@@ -296,6 +296,16 @@ async function performTokenRefresh(attemptedSession: AuthSessionSnapshot, rotate
       // This credential rotation belongs to the same login session; update
       // the observed pair without advancing its generation.
       observedCredentials = { accessToken: newToken, refreshToken: newRefreshToken };
+      // A short-lived replacement can already be inside the five-minute
+      // warning window. Don't rotate it for every request loading one chart.
+      // Only automatic checks for this exact pair wait until half its
+      // remaining lifetime. Expiry, reactive 401 and explicit retry still win.
+      const now = Date.now();
+      const expiry = numericClaim(decodeJwtClaims(newToken), 'exp');
+      const remainingMs = expiry === null ? 0 : expiry * 1000 - now;
+      proactiveRefreshCooldown = remainingMs > 0 && remainingMs < PROACTIVE_REFRESH_WINDOW_MS
+        ? { ...observedCredentials, generation: currentSession.generation, retryAfter: now + remainingMs / 2 }
+        : null;
       logger.log('✅ Token refreshed successfully');
 
       return result(newToken, { resultingRefreshToken: newRefreshToken });
@@ -392,7 +402,7 @@ async function refreshTokenIfNeeded(requestSession: AuthSessionSnapshot): Promis
 
   // An access token remains usable until its own exp claim. Keep a valid
   // near-expiry session alive for the warning/explicit-extension flow and
-  // avoid retrying a rejected refresh on every page request. Cooldown belongs
+  // avoid repeating a refresh on every page request. Cooldown belongs
   // to the exact credential pair, so a new login is never held by old backoff.
   if (proactiveRefreshCooldown
     && sameAuthSession(proactiveRefreshCooldown, session)
