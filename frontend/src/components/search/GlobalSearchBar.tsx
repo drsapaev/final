@@ -21,6 +21,7 @@ import { Input } from '../ui/macos';
 import { useTranslation } from '../../i18n/useTranslation';
 import { HEADER_PORTAL_Z } from '../../theme/zLayers';
 import {
+  canReadLabReports,
   canUseGlobalSearch,
   type GlobalSearchAccessProfile,
 } from './globalSearchAccess';
@@ -111,6 +112,7 @@ function destination(type: SearchResultType, item: SearchItemData) {
   if (type === 'patient' && (specialist || ['/doctor', '/cashier', '/registrar'].includes(home))) {
     return hasRouteAccess(profile, home) ? routeWithQuery(home, { patientId }) : null;
   }
+  if (type === 'lab' && !canReadLabReports(profile)) return null;
   const pickup = patientPickupRoute(patientId);
   if (!hasRouteAccess(profile, pickup)) return null;
   return type === 'lab' ? routeWithQuery(pickup, { tab: 'lab', orderId: item.id }) : pickup;
@@ -119,7 +121,7 @@ function destination(type: SearchResultType, item: SearchItemData) {
 function GlobalSearchBarInner({ className = '' }: GlobalSearchBarProps) {
   const { t: rawT } = useTranslation(); const t = rawT;
   const navigate = useGuardedLabNavigate();
-  const inputRef = useRef<HTMLInputElement>(null);
+  const keyboardSelection = useRef(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
   const [dropdownPos, setDropdownPos] = useState({ top: 0, left: 0, width: 0 });
@@ -217,11 +219,18 @@ function GlobalSearchBarInner({ className = '' }: GlobalSearchBarProps) {
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     const items = getAllItems();
 
-    if (!isOpen) return;
+    if (!isOpen) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        search(query);
+      }
+      return;
+    }
     switch (e.key) {
       case 'ArrowDown':
       case 'ArrowUp': {
         e.preventDefault();
+        keyboardSelection.current = true;
         const step = e.key === 'ArrowDown' ? 1 : -1;
         let index = selectedIndex + step;
         while (items[index] && !destination(items[index].type, items[index].data)) index += step;
@@ -236,8 +245,6 @@ function GlobalSearchBarInner({ className = '' }: GlobalSearchBarProps) {
         break;
       case 'Escape':
         search(query, false);
-        // Don't clear text, just close dropdown
-        inputRef.current?.blur();
         break;
     }
   };
@@ -257,6 +264,14 @@ function GlobalSearchBarInner({ className = '' }: GlobalSearchBarProps) {
   const hasResults = results.patients.length > 0 || results.visits.length > 0 || results.labResults.length > 0;
   const listboxId = 'global-search-results';
   const activeOptionId = selectedIndex >= 0 ? `global-search-option-${selectedIndex}` : undefined;
+  useEffect(() => {
+    if (keyboardSelection.current && activeOptionId) {
+      dropdownRef.current?.querySelector<HTMLElement>(`#${activeOptionId}`)
+        ?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    }
+    keyboardSelection.current = false;
+  }, [activeOptionId]);
+
   const searchStatus = !isOpen ? '' : failed ? t('misc.gsb_error') : isLoading
     ? t('misc.gsb_poisk')
     : query.trim().length < 2
@@ -396,11 +411,11 @@ function GlobalSearchBarInner({ className = '' }: GlobalSearchBarProps) {
             <div style={styles.inputWrapper as CSSProperties}>
                 <span style={styles.searchIcon as CSSProperties}>🔍</span>
                 <Input
-          ref={inputRef}
           type="text"
           value={query}
           onChange={(e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => search(e.target.value)}
           onFocus={() => !isOpen && search(query)}
+          onClick={() => !isOpen && search(query)}
           onKeyDown={handleKeyDown}
           placeholder={t('misc.gsb_poisk_patsientov_vizitov')}
           aria-label={t('misc.gsb_globalnyy_poisk_patsientov_v')}
@@ -457,7 +472,7 @@ function GlobalSearchBarInner({ className = '' }: GlobalSearchBarProps) {
                     style={{ ...styles.item, ...(disabled ? { cursor: 'default' } : {}), ...(isSelected ? styles.itemSelected : {}) } as CSSProperties}
                     onClick={() => handleItemClick('patient', p)}
                     onKeyDown={(event: React.KeyboardEvent<HTMLElement>) => handleResultItemKeyDown(event, () => handleItemClick('patient', p))}
-                    onMouseEnter={() => !disabled && setSelectedIndex(itemIndex)}>
+                    onMouseMove={() => !disabled && setSelectedIndex(itemIndex)}>
                     
                                                 <span style={styles.itemIcon as CSSProperties}>👤</span>
                                                 <div style={styles.itemContent as CSSProperties}>
@@ -495,7 +510,7 @@ function GlobalSearchBarInner({ className = '' }: GlobalSearchBarProps) {
                     style={{ ...styles.item, ...(disabled ? { cursor: 'default' } : {}), ...(isSelected ? styles.itemSelected : {}) } as CSSProperties}
                     onClick={() => handleItemClick('visit', v)}
                     onKeyDown={(event: React.KeyboardEvent<HTMLElement>) => handleResultItemKeyDown(event, () => handleItemClick('visit', v))}
-                    onMouseEnter={() => !disabled && setSelectedIndex(itemIndex)}>
+                    onMouseMove={() => !disabled && setSelectedIndex(itemIndex)}>
                     
                                                 <span style={styles.itemIcon as CSSProperties}>📋</span>
                                                 <div style={styles.itemContent as CSSProperties}>
@@ -534,7 +549,7 @@ function GlobalSearchBarInner({ className = '' }: GlobalSearchBarProps) {
                     style={{ ...styles.item, ...(disabled ? { cursor: 'default' } : {}), ...(isSelected ? styles.itemSelected : {}) } as CSSProperties}
                     onClick={() => handleItemClick('lab', l)}
                     onKeyDown={(event: React.KeyboardEvent<HTMLElement>) => handleResultItemKeyDown(event, () => handleItemClick('lab', l))}
-                    onMouseEnter={() => !disabled && setSelectedIndex(itemIndex)}>
+                    onMouseMove={() => !disabled && setSelectedIndex(itemIndex)}>
                     
                                                 <span style={styles.itemIcon as CSSProperties}>{statusIcon}</span>
                                                 <div style={styles.itemContent as CSSProperties}>
@@ -580,7 +595,7 @@ function useSearchProfile() {
 export default function GlobalSearchBar(props: GlobalSearchBarProps) {
   const profile = useSearchProfile();
   if (!canUseGlobalSearch(profile)) return null;
-  return <GlobalSearchBarInner key={JSON.stringify([profile?.id, profile?.role, profile?.specialty, profile?.roles])} {...props} />;
+  return <GlobalSearchBarInner key={JSON.stringify([profile?.id, profile?.role, profile?.specialty, profile?.roles, profile?.is_superuser, profile?.is_active])} {...props} />;
 }
 
 

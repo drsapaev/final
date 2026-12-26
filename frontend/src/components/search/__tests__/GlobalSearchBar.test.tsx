@@ -188,6 +188,31 @@ describe('search result identity', () => {
     post.mockRestore();
   });
 
+  it.each(['Registrar', 'Cashier', 'Laboratory'])('blocks links to inaccessible reports for %s', async role => {
+    apiGet.mockResolvedValueOnce({ data: { labResults: [{ id: 98901, patient_id: 98461 }] } });
+    renderSearchBar({ role, roles: ['Lab'] });
+    const input = screen.getByRole('combobox');
+    fireEvent.change(input, { target: { value: '98' } });
+    expect((await screen.findByRole('option')).getAttribute('aria-disabled')).toBe('true');
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    expect(input.hasAttribute('aria-activedescendant')).toBe(false);
+  });
+
+  it('scrolls the active result into view and keeps the search focused after Escape', async () => {
+    apiGet.mockResolvedValueOnce({ data: { patients: [{ id: 98462 }] } });
+    renderSearchBar({ role: 'Doctor' });
+    const input = screen.getByRole('combobox');
+    act(() => input.focus());
+    fireEvent.change(input, { target: { value: '98' } });
+    const option = await screen.findByRole('option');
+    option.scrollIntoView = vi.fn();
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    expect(option.scrollIntoView).toHaveBeenCalledWith(expect.objectContaining({ block: 'nearest' }));
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(document.activeElement).toBe(input);
+    expect(input.getAttribute('aria-expanded')).toBe('false');
+  });
+
   it('offers retry after an outage and clears the error on success', async () => {
     apiGet.mockRejectedValueOnce(new Error('503')).mockResolvedValueOnce({ data: { patients: [] } });
     renderSearchBar({ role: 'Cashier' });
