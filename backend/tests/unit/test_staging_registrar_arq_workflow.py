@@ -656,13 +656,14 @@ def test_lab_release_gateway_adds_only_session_list(tmp_path, flags, sha, allowe
 def test_lab_gateway_logs_only_the_onboarding_outcome(tmp_path, flags, enabled):
     config = _arq_gateway(tmp_path, flags, LAB_CANDIDATE)
     if not enabled:
-        assert "/dev/shm/lab-submit" not in config
+        assert "lab-submit" not in config
         assert "$lab_submit" not in config
         return
 
-    assert re.findall(r"access_log (.*);", config) == [
-        "/dev/shm/lab-submit lab_outcome if=$lab_submit"
+    assert re.findall(r"access_log .*;", config) == [
+        "access_log /dev/shm/lab-submit lab_outcome if=$lab_submit;"
     ]
+    assert 'test "$(cat /dev/shm/lab-submit)" = csrf' in PROTECTED
     assert re.findall(r"log_format lab_outcome (.*);", config) == ["'$lab_result'"]
     submit = config.split('map "$request_method:$request_uri" $lab_submit {')[1]
     assert submit.split("}", 1)[0].split() == [
