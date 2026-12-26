@@ -58,6 +58,9 @@ on:
       native-lab-arq:
         type: boolean
         default: false
+      native-lab-candidate:
+        type: boolean
+        default: false
       native-booking:
         type: boolean
         default: false
@@ -753,6 +756,15 @@ jobs:
       (inputs.native-protected || inputs.native-live || inputs.native-arq || inputs.native-menu || inputs.native-booking) &&
       !inputs.native-rehearsal &&
       (!inputs.native-lab-arq || inputs.native-arq) &&
+      (!inputs.native-lab-candidate ||
+       (inputs.native-lab-arq && inputs.native-arq && !inputs.native-registrar-arq &&
+        !inputs.native-lab-release && !inputs.native-live && !inputs.native-live-merged &&
+        !inputs.native-menu && !inputs.native-booking && !inputs.native-protected &&
+        !inputs.native-queue-clear && !inputs.clear-staging-menu-queue && !inputs.confirm-queue-clear &&
+        github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
+        github.run_attempt == '1' && github.ref == 'refs/heads/main' && github.workflow_sha == github.sha &&
+        github.workflow_ref == 'drsapaev/final/.github/workflows/staging-miniapp-native-live.yml@refs/heads/main' &&
+        inputs.source-sha == 'de42cd5325b8e33a022355c78ca5e55566984e91')) &&
       (!inputs.native-lab-release || inputs.native-registrar-arq) &&
       (!inputs.native-registrar-arq ||
        (inputs.native-arq && !inputs.native-lab-arq && !inputs.native-queue-clear &&
@@ -806,6 +818,7 @@ jobs:
       RUN_MERGED_LIVE_ACCEPTANCE: ${{ inputs.native-live-merged }}
       RUN_ARQ_ACCEPTANCE: ${{ inputs.native-arq }}
       RUN_LAB_ARQ_ACCEPTANCE: ${{ inputs.native-lab-arq }}
+      RUN_LAB_CANDIDATE: ${{ inputs.native-lab-candidate }}
       RUN_REGISTRAR_ARQ: ${{ inputs.native-registrar-arq }}
       RUN_LAB_RELEASE: ${{ inputs.native-lab-release }}
       USE_PRIVATE_ARQ_MENU: ${{ inputs.native-lab-arq || inputs.native-registrar-arq }}
@@ -971,7 +984,7 @@ jobs:
           fi
 
       - name: Verify the exact PR 4251 metadata
-        if: env.RUN_LAB_ARQ_ACCEPTANCE == 'true'
+        if: env.RUN_LAB_ARQ_ACCEPTANCE == 'true' && !inputs.native-lab-candidate
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1140,6 +1153,50 @@ jobs:
             printf 'CURRENT_MAIN_SHA=%s\n' "$main_sha" >> "$GITHUB_ENV"
             printf 'PR #4408 booking source verification: PASS at exact head %s on current main %s.\n' \
               "$sha" "$main_sha" >> "$GITHUB_STEP_SUMMARY"
+          elif [[ "$RUN_LAB_ARQ_ACCEPTANCE" == true && "$RUN_LAB_CANDIDATE" == true ]]; then
+            # The merged candidate is immutable. The workflow and its trusted
+            # helpers must still come from the current main revision.
+            cat > "$d/verify-lab-candidate.sh" <<'SH'
+          set -euo pipefail
+          source=$1 sha=$2 workflow=$3 phase=$4
+          test "$sha" = de42cd5325b8e33a022355c78ca5e55566984e91
+          [[ "$workflow" =~ ^[a-f0-9]{40}$ ]]
+          test "$GITHUB_REPOSITORY" = drsapaev/final
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$GITHUB_ACTOR" = "$GITHUB_REPOSITORY_OWNER"
+          test "$GITHUB_TRIGGERING_ACTOR" = "$GITHUB_REPOSITORY_OWNER"
+          test "$GITHUB_SHA" = "$workflow"
+          test "$WORKFLOW_REF" = 'drsapaev/final/.github/workflows/staging-miniapp-native-live.yml@refs/heads/main'
+          git -C "$source" fetch -q --no-tags --depth=64 https://github.com/drsapaev/final.git \
+            refs/heads/main:refs/remotes/origin/main
+          test "$(git -C "$source" rev-parse refs/remotes/origin/main)" = "$workflow"
+          git -C "$source" merge-base --is-ancestor "$sha" "$workflow"
+          test "$(git -C "$source" rev-parse "$sha^{tree}")" = 5ba60203dcaa46c61987417c37641e8ed2ad5a49
+          test "$(git -C "$source" rev-parse "$sha:docs/audit-registry/registry.json")" = 093968f1364b9eb8004d6c5bf6bfa753e6f85045
+          test "$(git -C "$source" rev-parse "$workflow:ops/scripts/staging_lab_arq_worker.py")" = 56c7180509e4d4398ecd7cb69bd10ff4a88a941c
+          test "$(git -C "$source" rev-parse "$workflow:ops/scripts/staging_miniapp_arq_check.py")" = 706ecb114ed1994c33ec552dd1514d9d6b787eaa
+          git -C "$source" diff --quiet --no-ext-diff --no-textconv --no-renames --ignore-submodules=none \
+            "$sha" "$workflow" -- ops/scripts/staging_lab_arq_worker.py ops/scripts/staging_miniapp_arq_check.py \
+            scripts/provision_encounter_benefit_role.py scripts/provision_all_free_backend_role.py \
+            scripts/provision_encounter_financial_role.py scripts/provision_capability_namespace.py \
+            backend/app/db/financial_capability_contract.py
+          case "$phase" in
+            checkout) ;;
+            runtime)
+              test "$(git -C "$source" rev-parse HEAD)" = "$sha"
+              git -C "$source" diff --quiet --no-ext-diff --no-textconv --ignore-submodules=none HEAD --
+              ;;
+            *) exit 1 ;;
+          esac
+          SH
+            bash "$d/verify-lab-candidate.sh" "$source" "$sha" "$WORKFLOW_SHA" checkout
+            helper=ops/scripts/staging_miniapp_arq_check.py
+            git -C "$source" show "$WORKFLOW_SHA:$helper" > "$d/arq-check.py"
+            test -s "$d/arq-check.py"
+            printf 'Lab merged candidate source verification: PASS at `%s` on workflow `%s`.\n' \
+              "$sha" "$WORKFLOW_SHA" >> "$GITHUB_STEP_SUMMARY"
           elif [[ "$RUN_LAB_ARQ_ACCEPTANCE" == true ]]; then
             # One explicitly pinned integration commit; it must also be the live PR head.
             pinned_app=f18538ea35d0f010d1238178237812b8af424d09
@@ -2948,6 +3005,9 @@ jobs:
           unset BOOKING_BACKEND_TOKEN
           umask 077
           d="$RUNNER_TEMP/miniapp-native-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          if [[ "$RUN_LAB_CANDIDATE" == true ]]; then
+            bash "$d/verify-lab-candidate.sh" "$d/source" "$REVIEWED_SHA" "$WORKFLOW_SHA" runtime
+          fi
           host=miniapp-staging.finalclinic.fyi
           origin="https://$host"
           patient=/telegram/mini-app/patient
@@ -4450,6 +4510,10 @@ jobs:
           umask 077
           d="$RUNNER_TEMP/miniapp-native-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           project="miniapp-native-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          if [[ "$RUN_LAB_CANDIDATE" == true ]]; then
+            bash "$d/verify-lab-candidate.sh" "$d/source" "$REVIEWED_SHA" "$WORKFLOW_SHA" runtime
+            test ! -e "$d/menu-install-armed"
+          fi
           test -n "$ARQ_STAGING_BOT_TOKEN"
           token=$ARQ_STAGING_BOT_TOKEN
           unset ARQ_STAGING_BOT_TOKEN

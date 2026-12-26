@@ -55,3 +55,17 @@ export function canUseGlobalSearch(
   const role = typeof profile.role === 'string' ? profile.role.toLowerCase() : '';
   return GLOBAL_SEARCH_ROLES.has(role);
 }
+
+// GET /lab/report-instances has a narrower require_active_roles gate than search.
+const LAB_REPORT_ROLES = new Set([
+  'admin', 'lab', 'doctor', 'cardio', 'cardiology', 'cardiologist',
+  'derma', 'dermatology', 'dermatologist', 'dentist', 'dentistry',
+]);
+
+export function canReadLabReports(
+  profile: { role?: unknown; is_superuser?: unknown; is_active?: unknown } | null | undefined,
+): boolean {
+  if (!profile || profile.is_active === false) return false;
+  return profile.is_superuser === true ||
+    (typeof profile.role === 'string' && LAB_REPORT_ROLES.has(profile.role.toLowerCase()));
+}
