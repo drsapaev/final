@@ -1,7 +1,3 @@
-/**
- * PatientPickupView - Read-only view for registrar/cashier to issue lab results
- * Shows patient info and lab results without clinical data
- */
 import { useState, useEffect, useCallback, useRef } from 'react';
 import type { CSSProperties } from 'react';
 import { useParams, useSearchParams, useNavigate } from 'react-router-dom';
@@ -10,7 +6,7 @@ import { labReportingApi } from '../api/labReporting';
 import { getPatient as getPatientById } from '../api/patients';
 import type { Patient } from '../types/domain/clinic';
 import auth from '../stores/auth';
-import { openPrintableWindow } from '../utils/printWindow';
+import { canReadLabReports } from '../components/search/globalSearchAccess';
 import FamilyRelationsCard from '../components/patient/FamilyRelationsCard';
 import {
   AppEmpty, AppError, AppLoading, Button,
@@ -34,9 +30,10 @@ interface PickupVisit {
 }
 
 interface PickupLabResult {
-  id: string | number;
+  patient_id: number;
+  order_id?: number | null;
+  id: number;
   status?: string;
-  value?: string;
   available_actions?: string[];
   can_print?: boolean;
   template?: { name?: string; code?: string; [k: string]: unknown };
@@ -48,21 +45,33 @@ interface PickupLabResult {
   [key: string]: unknown;
 }
 
-// Get user role for role-based UI
-const getUserRole = () => {
-  const st = auth.getState() as unknown as { profile?: Record<string, unknown> };
-  const profile = st.profile || st.profile || {};
-  return String(profile?.role || profile?.role_name || '').toLowerCase();
-};
+function validId(value: string | undefined): boolean {
+  return !!value && /^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value));
+}
 
 export default function PatientPickupView() {
-  const { t: rawT } = useTranslation();
-  const t = rawT;
+  const { patientId } = useParams();
+  const [params] = useSearchParams();
+  const [session, setSession] = useState(auth.getState);
+  useEffect(() => auth.subscribe(setSession), []);
+  const { profile } = session;
+  const userRole = String(profile?.role || profile?.role_name || '').toLowerCase();
+  const reportsAllowed = canReadLabReports(profile);
+  // Reset data before rendering a different order, patient or account, including Back/Forward.
+  return <PickupDetails
+    key={JSON.stringify([profile?.id, userRole, reportsAllowed, patientId, params.toString()])}
+    userRole={userRole}
+    reportsAllowed={reportsAllowed}
+  />;
+}
+
+function PickupDetails({ userRole, reportsAllowed }: { userRole: string; reportsAllowed: boolean }) {
+  const { t, language } = useTranslation();
   const { patientId } = useParams();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
-
-  const userRole = getUserRole();
+  const orders = searchParams.getAll('orderId');
+  const orderId = orders.length === 1 && validId(orders[0]) ? Number(orders[0]) : null;
 
   // Get view mode and specialty from URL params or derive from role
   const viewParam = searchParams.get('view') || '';
@@ -70,16 +79,19 @@ export default function PatientPickupView() {
 
   // Determine what sections to show based on role and params
   const isDoctor = ['doctor', 'cardio', 'derma', 'dentist'].includes(userRole) || viewParam === 'doctor' || specialtyParam;
-  const isLabView = userRole === 'lab' || viewParam === 'lab';
+  const isLabView = userRole === 'lab' || viewParam === 'lab' || searchParams.get('tab') === 'lab' || orders.length > 0;
   const isCashierView = userRole === 'cashier' || viewParam === 'payments';
+
+  const showReports = reportsAllowed && (isLabView || (!isCashierView && !isDoctor));
+  const unavailable = !validId(patientId) || (orders.length > 0 && !orderId) || (isLabView && !reportsAllowed);
 
   // Get page title based on role/view
   const getPageTitle = () => {
+    if (isLabView) return t('misc.ppu_title_lab');
     if (specialtyParam === 'cardio') return t('misc.ppu_title_cardio');
     if (specialtyParam === 'derma') return t('misc.ppu_title_derma');
     if (specialtyParam === 'dental') return t('misc.ppu_title_dental');
     if (isDoctor) return t('misc.ppu_title_patient');
-    if (isLabView) return t('misc.ppu_title_lab');
     if (isCashierView) return t('misc.ppu_title_cashier');
     return t('misc.ppu_title_default');
   };
@@ -88,32 +100,53 @@ export default function PatientPickupView() {
   const [labResults, setLabResults] = useState<PickupLabResult[]>([]);
   const [visits, setVisits] = useState<PickupVisit[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [labFailed, setLabFailed] = useState(false);
   const [error, setError] = useState(false);
 
   // Load patient, lab data, and visit history
   const version = useRef(0);
+  const pendingPrint = useRef<Window | null>(null);
   const loadData = useCallback(async () => {
-    if (!patientId) return;
+    if (!patientId || unavailable) return;
 
     const ticket = ++version.current;
     setIsLoading(true);
     setError(false);
+    setLabFailed(false);
 
     try {
       // Load patient info — Wave G5: use api/patients.ts which returns domain Patient
       const patientData = await getPatientById(patientId);
       if (ticket !== version.current) return;
+      if (String(patientData.id) !== patientId) {
+        setError(true);
+        return;
+      }
       setPatient(patientData);
 
-      // Load lab results
-      try {
-        const labReportInstances = (await labReportingApi.listInstances({ patient_id: patientId, limit: 100 })) as unknown[];
-        if (ticket !== version.current) return;
-        setLabResults((labReportInstances || []) as PickupLabResult[]);
-      } catch {
-        if (ticket !== version.current) return;
-        setLabResults([]);
+      if (showReports) {
+        try {
+          const rows = await labReportingApi.listInstances({
+            patient_id: patientId,
+            ...(orderId && { order_id: orderId }),
+            limit: 100,
+          });
+          if (ticket !== version.current) return;
+          if (!Array.isArray(rows)) throw new Error('Invalid lab report list');
+          if (orderId && rows.length && rows.every(row => row.order_id === undefined)) {
+            throw new Error('Missing lab order field');
+          }
+          setLabResults(rows.filter((row: PickupLabResult) =>
+            Number.isSafeInteger(row.id) && row.id > 0 &&
+            row.patient_id === Number(patientId) && (orderId === null || row.order_id === orderId)
+          ));
+        } catch {
+          if (ticket !== version.current) return;
+          setLabResults([]);
+          setLabFailed(true);
+        }
       }
+      if (isLabView) return;
 
       // Load visit history
       try {
@@ -129,18 +162,22 @@ export default function PatientPickupView() {
     } finally {
       if (ticket === version.current) setIsLoading(false);
     }
-  }, [patientId]);
+  }, [patientId, unavailable, showReports, orderId, isLabView]);
 
   useEffect(() => {
     void loadData();
-    return () => { version.current = version.current + 1; };
+    return () => {
+      version.current += 1;
+      pendingPrint.current?.close();
+      pendingPrint.current = null;
+    };
   }, [loadData]);
 
   // Format date
   const formatDate = (dateStr: string | undefined | null): string => {
     if (!dateStr) return '—';
     try {
-      return new Date(dateStr).toLocaleDateString('ru-RU');
+      return new Date(dateStr).toLocaleDateString(language);
     } catch {
       return dateStr;
     }
@@ -188,97 +225,45 @@ export default function PatientPickupView() {
     return config[status as keyof typeof config] || { icon: '⚪', label: status || t('misc.ppu_visit_status_unknown'), bg: 'var(--mac-bg-secondary)', color: 'var(--mac-text-secondary)' };
   };
 
-  // Handle print
-  const handlePrint = (_lab?: unknown) => {
-    const visitsHtml = visits.length
-      ? visits.map((visit) => `
-        <tr>
-          <td>${formatDate(visit.visit_date || visit.date)}</td>
-          <td>${visit.doctor_name || visit.doctor || '—'}</td>
-          <td>${getVisitStatusBadge(visit.status).label}</td>
-        </tr>
-      `).join('')
-      : `<tr><td colspan="3">${t('misc.ppu_print_no_visits')}</td></tr>`;
-
-    const labHtml = labResults.length
-      ? labResults.map((result) => `
-        <tr>
-          <td>${getLabDisplayName(result)}</td>
-          <td>${result.value || '—'}</td>
-          <td>${getStatusBadge(result.status).label}</td>
-        </tr>
-      `).join('')
-      : `<tr><td colspan="3">${t('misc.ppu_print_no_lab_results')}</td></tr>`;
-
-    openPrintableWindow({
-      features: 'width=900,height=700',
-      html: `
-      <!doctype html>
-      <html lang="ru">
-        <head>
-          <title>${t('misc.ppu_print_title')}</title>
-          <style>
-            body { font-family: Arial, sans-serif; margin: 24px; color: #111827; }
-            h1 { margin: 0 0 12px; font-size: 24px; }
-            h2 { margin: 24px 0 12px; font-size: 18px; }
-            .muted { color: #6b7280; margin-bottom: 16px; }
-            .meta { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-bottom: 20px; }
-            .meta div { border: 1px solid #d1d5db; border-radius: 8px; padding: 12px; }
-            table { width: 100%; border-collapse: collapse; }
-            th, td { border: 1px solid #d1d5db; padding: 8px; text-align: left; }
-            th { background: #f3f4f6; }
-          </style>
-        </head>
-        <body>
-          <h1>${getPageTitle()}</h1>
-          <div class="muted">${t('misc.ppu_print_muted')}</div>
-          <div class="meta">
-            <div><strong>${t('misc.ppu_print_patient')}</strong> ${patient?.full_name || patient?.name || '—'}</div>
-            <div><strong>${t('misc.ppu_print_id')}</strong> ${patientId || '—'}</div>
-            <div><strong>${t('misc.ppu_print_birth_date')}</strong> ${formatDate(String((patient?.birth_date || patient?.birthDate) ?? ''))}</div>
-            <div><strong>${t('misc.ppu_print_phone')}</strong> ${patient?.phone || '—'}</div>
-          </div>
-
-          <h2>${t('misc.ppu_print_visits_title')}</h2>
-          <table>
-            <thead>
-              <tr>
-                <th>{t('common.date')}</th>
-                <th>{t('common.doctor')}</th>
-                <th>{t('common.status')}</th>
-              </tr>
-            </thead>
-            <tbody>${visitsHtml}</tbody>
-          </table>
-
-          <h2>${t('misc.ppu_print_lab_title')}</h2>
-          <table>
-            <thead>
-              <tr>
-                <th>${t('misc.ppu_print_lab_study')}</th>
-                <th>${t('misc.ppu_print_lab_result')}</th>
-                <th>{t('common.status')}</th>
-              </tr>
-            </thead>
-            <tbody>${labHtml}</tbody>
-          </table>
-        </body>
-      </html>
-    `
-    });
-  };
-
-  // Handle download PDF
-  const handleDownloadPDF = async (labResult: PickupLabResult) => {
+  // List rows contain metadata only. Use the authorized, finalized PDF for both actions.
+  const openReport = async (report: PickupLabResult, action: 'print' | 'download') => {
+    if (!labResults.includes(report) || !hasLabReportAction(report, 'print')) return;
+    const ticket = version.current;
+    let viewer: Window | null = null;
     try {
-      const blob = await labReportingApi.downloadPdf(labResult.id);
-      const url = window.URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = `lab_result_${labResult.id}.pdf`;
-      link.click();
+      if (action === 'print') {
+        // Reserve the tab inside the click gesture. Opening it does not confirm a print job.
+        if (pendingPrint.current && !pendingPrint.current.closed) return;
+        viewer = window.open('', '_blank');
+        if (!viewer) {
+          notify.error(t('payment.pay_dlg_print_popup_blocked'));
+          return;
+        }
+        viewer.opener = null;
+        pendingPrint.current = viewer;
+      }
+
+      const pdf = await labReportingApi.downloadPdf(report.id);
+      if (version.current !== ticket || viewer?.closed) return;
+      if (!pdf.size || pdf.type.split(';')[0] !== 'application/pdf') {
+        throw new Error('Invalid lab PDF');
+      }
+      const url = URL.createObjectURL(pdf);
+      // Give the browser time to consume the object URL, even on slower devices.
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      if (viewer) {
+        viewer.location.replace(url);
+      } else {
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = `lab_result_${report.id}.pdf`;
+        link.click();
+      }
     } catch {
-      notify.info(t('misc.ppu_pdf_unavailable'));
+      viewer?.close();
+      if (version.current === ticket) notify.error(t('misc.ppu_pdf_unavailable'));
+    } finally {
+      if (pendingPrint.current === viewer) pendingPrint.current = null;
     }
   };
 
@@ -431,6 +416,13 @@ export default function PatientPickupView() {
     }
   };
 
+  if (unavailable) {
+    return <AppError
+      title={t('misc.gsb_unavailable')}
+      action={<Button onClick={() => navigate(-1)}>{t('misc.ppu_back')}</Button>}
+    />;
+  }
+
   if (isLoading) {
     return (
       <div style={styles.container}>
@@ -477,7 +469,7 @@ export default function PatientPickupView() {
                   style={styles.backButton}
                   onClick={() => navigate(-1)}
                   aria-label={t('misc.ppu_back_aria')}>
-                    ← {t('misc.ppu_back')}
+                    {t('misc.ppu_back')}
                 </button>
                 <h1 id="patient-pickup-title" style={styles.title}>{getPageTitle()}</h1>
             </div>
@@ -491,7 +483,7 @@ export default function PatientPickupView() {
                     <div style={styles.infoItem}>
                         <span style={styles.infoLabel}>{t('misc.ppu_field_full_name')}</span>
                         <span style={styles.infoValue}>
-                            {patient?.last_name} {patient?.first_name} {patient?.middle_name || ''}
+                            {[patient?.last_name, patient?.first_name, patient?.middle_name].filter(Boolean).join(' ') || patient?.full_name || patient?.name || '—'}
                         </span>
                     </div>
                     <div style={styles.infoItem}>
@@ -520,17 +512,20 @@ export default function PatientPickupView() {
 
       }
 
-            {/* Lab Results Card - Show for lab view and registrar/admin, hide for cashier-only and doctor-only views */}
-            {(isLabView || !isCashierView && !isDoctor) &&
+            {showReports &&
       <div style={styles.card}>
                     <h2 style={styles.sectionTitle}>
-                        🧪 {t('misc.ppu_lab_results_title')}
+                        🧪 {orderId ? t('misc.gsb_zakaz_l_id', { id: orderId }) : t('misc.ppu_lab_results_title')}
                     </h2>
 
-                    {labResults.length === 0 ?
+                    {labFailed ?
+        <AppError
+          title={t('misc.ppu_lab_load_error')}
+          action={<Button onClick={loadData}>{t('misc.ppu_retry')}</Button>}
+        /> : labResults.length === 0 ?
         <AppEmpty
           title={t('misc.ppu_no_lab_results_title')}
-          description={t('misc.ppu_no_lab_results_desc')}
+          description={orderId ? t('misc.ppu_no_order_reports') : t('misc.ppu_no_lab_results_desc')}
           style={styles.emptyState}
         /> :
 
@@ -545,7 +540,9 @@ export default function PatientPickupView() {
                                                 {getLabDisplayName(lab)}
                                             </div>
                                             <div style={styles.labDate}>
-                                                {t('misc.ppu_lab_code_order', { code: getLabDisplayCode(lab), id: lab.id })}
+                                                {lab.order_id
+                                                  ? t('misc.ppu_lab_code_order', { code: getLabDisplayCode(lab), id: lab.order_id })
+                                                  : getLabDisplayCode(lab)}
                                             </div>
                                         </div>
 
@@ -565,16 +562,16 @@ export default function PatientPickupView() {
                   <button
                     type="button"
                     style={styles.actionButton}
-                    onClick={() => handlePrint(lab)}
+                    onClick={() => void openReport(lab, 'print')}
                     aria-label={t('misc.ppu_print_lab_aria', { name: getLabDisplayName(lab) })}
-                    title={t('misc.ppu_print_action')}>
+                    title={t('workbench.print_pdf_open_action')}>
 
-                                                        🖨️ {t('misc.ppu_print_action')}
+                                                        🖨️ {t('workbench.print_pdf_open_action')}
                                                     </button>
                   <button
                     type="button"
                     style={styles.actionButton}
-                    onClick={() => handleDownloadPDF(lab)}
+                    onClick={() => void openReport(lab, 'download')}
                     aria-label={t('misc.ppu_download_pdf_aria', { name: getLabDisplayName(lab) })}
                     title={t('misc.ppu_download_pdf_title_attr')}>
 
