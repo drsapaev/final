@@ -167,7 +167,7 @@ describe('RETRO-3963-01: every authoritative selection invalidates or owns the n
       panel.indexOf('onCancel={() => {'),
       panel.indexOf('onComplete={handleCompleteVisitFromEMR}'),
     );
-    expect(cancel).toContain("goToTab('queue', () => commitManualSelection(null), { clearPatientLink: true })");
+    expect(cancel).toContain('goToTab(\'queue\', () => commitManualSelection(null), { clearPatientLink: true })');
     expect(cancel).not.toContain('setSelectedPatient(');
   });
 

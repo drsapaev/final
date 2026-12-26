@@ -302,6 +302,20 @@ describe('cardiology header patient selection', () => {
     }
   });
 
+  it('keeps a later search pick when an appointment resolves on the same unlinked tab', async () => {
+    const pending = deferred<number>();
+    vi.mocked(resolveCanonicalVisitId).mockReturnValue(pending.promise);
+    await mount();
+    fireEvent.click(screen.getByText('Synthetic appointments'));
+    fireEvent.click(await screen.findByText('Resolve B'));
+    expect(resolveCanonicalVisitId).toHaveBeenCalledWith(B.id);
+    fireEvent.click(screen.getByText('Pick A'));
+    await act(async () => pending.resolve(202));
+    expect(state.activeTab).toBe('appointments');
+    expect(state.currentSelection).toMatchObject({ patient_id: 11, visit_id: null, source: 'patient_search' });
+    expect(visitRead).not.toHaveBeenCalledWith('/v2/emr/202');
+  });
+
   it('clears the patient link on explicit cancel and does not rehydrate the old visit', async () => {
     patientRead.mockResolvedValue({ id: 11 });
     visitRead.mockResolvedValue({ patient_id: 11, visit_id: 101 });
