@@ -10,8 +10,8 @@ Design decisions:
   If db.add/commit fails, log warning but don't raise.
 - Context-rich: captures subject_patient_id, actor info, resource details,
   request metadata (IP, user-agent), and optional correlation_id.
-- Future-proofing: actor_type supports 'self' (current) and 'guardian'/'heir'
-  (future M4-P1-3 context roles).
+- A requested patient ID identifies the subject only. A verified patient
+  accessing a different subject is not evidence of guardianship.
 - Immutable: append-only. No UPDATE/DELETE methods exposed.
 
 Usage:
@@ -110,32 +110,34 @@ def _build_patient_access_entry(
     actor_patient_id: int | None = None
     actor_staff_user_id: int | None = None
     actor_telegram_user_id: int | None = None
-    actor_type = "self"  # default for patient self-access
 
     if scope is not None:
         if scope.scope_type == "patient":
             actor_patient_id = scope.patient_id
             actor_telegram_user_id = scope.telegram_user_id
-            actor_type = "self"  # M4-P1-3 will add guardian/heir
         elif scope.scope_type == "staff":
             actor_staff_user_id = scope.staff_user_id
             actor_telegram_user_id = scope.telegram_user_id
-            actor_type = "staff"
     elif actor_user is not None:
         # JWT endpoints serve both staff users and Patient self-access.
         # Preserve the actor axis used by Mini App scopes instead of
         # misclassifying every JWT principal as staff.
-        actor_patient = getattr(actor_user, "patient", None)
-        actor_patient_id_value = getattr(actor_patient, "id", None)
-        if (
-            str(getattr(actor_user, "role", "")).strip().casefold() == "patient"
-            and actor_patient_id_value is not None
-        ):
-            actor_patient_id = int(actor_patient_id_value)
-            actor_type = "self"
+        if str(getattr(actor_user, "role", "")).strip().casefold() == "patient":
+            actor_patient_id = getattr(getattr(actor_user, "patient", None), "id", None)
         else:
-            actor_staff_user_id = actor_user.id
-            actor_type = "staff"
+            actor_staff_user_id = getattr(actor_user, "id", None)
+
+    if type(actor_patient_id) is not int or actor_patient_id <= 0:
+        actor_patient_id = None
+    if type(actor_staff_user_id) is not int or actor_staff_user_id <= 0:
+        actor_staff_user_id = None
+
+    if actor_patient_id is not None:
+        actor_type = "self" if actor_patient_id == subject_patient_id else "patient"
+    elif actor_staff_user_id is not None:
+        actor_type = "staff"
+    else:
+        actor_type = "unknown"
 
     # Bound request metadata to the audit columns' lengths BEFORE the
     # insert. The helper is deliberately non-blocking: if an oversized

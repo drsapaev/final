@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState, useEffect, useCallback, useRef } from 'react';
+import { lazy, Suspense, useState, useEffect, useLayoutEffect, useCallback, useRef } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 // P-009 fix: shared doctor panel state hook
 import { useDoctorPanelState } from '../hooks/useDoctorPanelState';
@@ -99,6 +99,7 @@ type DoctorPanelState = {
   handleTabChange: (tab: string, beforeTransition?: () => void) => void;
   patientIdFromUrl: number | null;
   visitIdFromUrl: number | null;
+  invalidPatientLink: boolean;
   selectedPatient: SelectedPatient | null;
   setSelectedPatient: React.Dispatch<React.SetStateAction<SelectedPatient | null>>;
 };
@@ -129,6 +130,7 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
     handleTabChange: goToTab,
     patientIdFromUrl,
     visitIdFromUrl,
+    invalidPatientLink,
     selectedPatient,
     setSelectedPatient,
   } = useDoctorPanelState({
@@ -673,9 +675,26 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
     loadServices();
   }, []);
 
+  // Only a new URL target can retire the previous selection. A tab change
+  // or a queue refresh must not challenge a later manual row selection.
+  const linkTarget = invalidPatientLink ? location.search : `${patientIdFromUrl ?? ''}|${visitIdFromUrl ?? ''}`;
+  const previousTarget = useRef(linkTarget);
+  useLayoutEffect(() => {
+    if (previousTarget.current === linkTarget) return;
+    previousTarget.current = linkTarget;
+    navigationEpochRef.current += 1;
+    if (!patientIdFromUrl && !visitIdFromUrl) return;
+    const live = selectedPatientRef.current;
+    if (!live) return;
+    if (String(live.patient?.id ?? live.patient_id ?? '') === String(patientIdFromUrl ?? '') &&
+        String(live.visit_id ?? '') === String(visitIdFromUrl ?? '')) return;
+    selectedPatientRef.current = null;
+    setSelectedPatient(null);
+  }, [linkTarget, patientIdFromUrl, visitIdFromUrl, setSelectedPatient]);
+
   const hydratePatientFromUrl = useCallback(async () => {
     // P-009: patientIdFromUrl / visitIdFromUrl come from useDoctorPanelState
-    if (!patientIdFromUrl) return;
+    if (!patientIdFromUrl || selectedPatient !== selectedPatientRef.current) return;
 
     const selectedPatientId = selectedPatient?.patient?.id || selectedPatient?.patient_id || null;
     const selectedVisitId = selectedPatient?.visit_id || null;
@@ -739,9 +758,19 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
         return;
       }
 
-      const patientData = await patientResponse.json();
+      const [patientData, visit] = await Promise.all([
+        patientResponse.json(),
+        visitIdFromUrl ? apiClient.get(`/v2/emr/${visitIdFromUrl}`, { silent: true }) : null,
+      ]);
       if (epoch !== navigationEpochRef.current) return;
       if (liveSelectionIsOtherPatient() || liveSelectionContradictsVisit()) return;
+      if (patientData?.id !== patientIdFromUrl || (visitIdFromUrl && (
+        String(visit?.data?.patient_id) !== String(patientIdFromUrl) ||
+        (visit?.data?.visit_id != null && String(visit.data.visit_id) !== String(visitIdFromUrl))
+      ))) {
+        notify.error(tI18n('cardio.cardio_panel_patient_load_failed'));
+        return;
+      }
       const patientName = `${patientData?.last_name || ''} ${patientData?.first_name || ''} ${patientData?.middle_name || ''}`.trim();
 
       setSelectedPatient((prev: SelectedPatient | null) => ({
@@ -755,8 +784,7 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
         source: prev?.source || 'search',
         specialty: prev?.specialty || 'cardiology'
       }));
-      setActiveTab('patients');
-      notify.info(tI18n('cardio.cardio_panel_patient_loaded_info', { name: patientName }));
+      setActiveTab(visitIdFromUrl ? 'visit' : 'patients');
     } catch (error: unknown) {
       // RETRO-3969-02 (P3 hygiene, ledger comment 3 inventory): the failure
       // path owns the same epoch/live-selection guard as every async
@@ -790,10 +818,9 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
     }
 
     const matchingAppointment = appointments.find((appointment: Record<string, unknown>) => {
-      if (visitIdFromUrl && appointment.visit_id === visitIdFromUrl) {
-        return true;
-      }
-      return Boolean(patientIdFromUrl) && appointment.patient_id === patientIdFromUrl;
+      return /^[1-9]\d*$/.test(String(appointment.patient_id)) && Number.isSafeInteger(Number(appointment.patient_id)) &&
+        (!visitIdFromUrl || String(appointment.visit_id) === String(visitIdFromUrl)) &&
+        (!patientIdFromUrl || String(appointment.patient_id) === String(patientIdFromUrl));
     });
     if (!matchingAppointment) {
       return;
@@ -817,7 +844,7 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
         id: nextAppointmentId || prev?.id || patientIdFromUrl,
         appointment_id: nextAppointmentId,
         visit_id: nextVisitId,
-        patient_id: patientIdFromUrl,
+        patient_id: patientIdFromUrl ?? Number(matchingAppointment.patient_id),
         patient_name: nextPatientName,
         patient_fio: nextPatientName,
         phone: (matchingAppointment.patient_phone as string | undefined) || prev?.phone || '',
