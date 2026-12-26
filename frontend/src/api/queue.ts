@@ -9,6 +9,7 @@ import type {
   QueueJoinSessionData,
   QrTokenInfo,
   QueueProfilesResponse,
+  ReceptionOptions,
 } from '../types/domain/queue';
 import {
   mapQueueSpecialistDtos,
@@ -173,17 +174,47 @@ export async function generateClinicQrToken({
   return mapQrDataDto(response.data as Record<string, unknown>);
 }
 
+export async function fetchReceptionOptions({
+  day, specialistId,
+}: { day: string; specialistId: string | number }): Promise<ReceptionOptions> {
+  const { data } = await api.get('/registrar/reception', {
+    params: { day, specialist_id: specialistId },
+  });
+  // The legacy bucket ID is an ordinal; only this authenticated response
+  // identifies physical queues, including empty ones.
+  const validOpenedAt = (value: unknown) => value === null ||
+    (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(value) &&
+      Number.isFinite(Date.parse(value)));
+  if (!data || typeof data.clinic_date !== 'string' ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(data.clinic_date) || !Array.isArray(data.queues) ||
+      !data.queues.every((q: unknown) => {
+        if (!q || typeof q !== 'object') return false;
+        const row = q as Record<string, unknown>;
+        return typeof row.id === 'number' && Number.isSafeInteger(row.id) && row.id > 0 &&
+          (row.tag === null || typeof row.tag === 'string') && typeof row.active === 'boolean' &&
+          (row.cabinet === null || typeof row.cabinet === 'string' || typeof row.cabinet === 'number') &&
+          validOpenedAt(row.opened_at);
+      }) || new Set(data.queues.map((q: { id: number }) => q.id)).size !== data.queues.length) {
+    throw new Error('Invalid reception options');
+  }
+  return data as ReceptionOptions;
+}
+
 export async function openReceptionSlot({
   day,
   specialistId,
+  dailyQueueId,
 }: {
   day: string;
   specialistId: string | number;
+  dailyQueueId: number;
 }): Promise<QueueActionResponse> {
+  if (!Number.isSafeInteger(dailyQueueId) || dailyQueueId < 0) throw new Error('Invalid daily queue');
   const response = await api.post('/registrar/open-reception', null, {
     params: {
       day,
       specialist_id: specialistId,
+      daily_queue_id: dailyQueueId,
     },
   });
   return mapQueueActionResponseDto(response.data as Record<string, unknown>);
@@ -196,14 +227,24 @@ export async function openReceptionSlot({
 export async function closeReceptionSlot({
   day,
   specialistId,
+  dailyQueueId,
+  expectedOpenedAt,
 }: {
   day: string;
   specialistId: string | number;
+  dailyQueueId: number;
+  expectedOpenedAt: string;
 }): Promise<QueueActionResponse> {
+  if (!Number.isSafeInteger(dailyQueueId) || dailyQueueId <= 0 ||
+      typeof expectedOpenedAt !== 'string' || !Number.isFinite(Date.parse(expectedOpenedAt))) {
+    throw new Error('Invalid reception selection');
+  }
   const response = await api.post('/queue/legacy/close', null, {
     params: {
       day,
       specialist_id: specialistId,
+      daily_queue_id: dailyQueueId,
+      expected_opened_at: expectedOpenedAt,
     },
   });
   return mapQueueActionResponseDto(response.data as Record<string, unknown>);

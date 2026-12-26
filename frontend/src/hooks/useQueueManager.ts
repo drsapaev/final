@@ -3,6 +3,7 @@ import logger from '../utils/logger';
 import {
   fetchAvailableSpecialists,
   fetchQueuesToday,
+  fetchReceptionOptions,
   generateDoctorQrToken,
   generateClinicQrToken,
   openReceptionSlot,
@@ -20,6 +21,9 @@ import type {
   GenerateDoctorQRCodeArgs,
   GenerateClinicQRCodeArgs,
   ReceptionSlotArgs,
+  ReceptionOptions,
+  OpenReceptionArgs,
+  CloseReceptionArgs,
   QueueActionResponse,
 } from '../types/domain/queue';
 
@@ -37,6 +41,9 @@ export type {
   GenerateDoctorQRCodeArgs,
   GenerateClinicQRCodeArgs,
   ReceptionSlotArgs,
+  ReceptionOptions,
+  OpenReceptionArgs,
+  CloseReceptionArgs,
   QueueActionResponse,
 } from '../types/domain/queue';
 
@@ -51,8 +58,9 @@ export interface UseQueueManagerReturn {
   loadQueueSnapshot: (args: LoadQueueSnapshotArgs) => Promise<QueueData | null>;
   generateDoctorQRCode: (args: GenerateDoctorQRCodeArgs) => Promise<QrData>;
   generateClinicQRCode: (args: GenerateClinicQRCodeArgs) => Promise<QrData>;
-  openReceptionForDoctor: (args: ReceptionSlotArgs) => Promise<QueueActionResponse>;
-  closeReceptionForDoctor: (args: ReceptionSlotArgs) => Promise<QueueActionResponse>;
+  loadReceptionOptions: (args: ReceptionSlotArgs) => Promise<ReceptionOptions>;
+  openReceptionForDoctor: (args: OpenReceptionArgs) => Promise<QueueActionResponse>;
+  closeReceptionForDoctor: (args: CloseReceptionArgs) => Promise<QueueActionResponse>;
   callNextPatientInQueue: (args: ReceptionSlotArgs) => Promise<QueueActionResponse>;
   setQrData: (data: QrData | null) => void;
 }
@@ -97,9 +105,38 @@ const pickQueueForDoctor = (
     }))
   });
 
-  // ✅ ИСПРАВЛЕНО: Проверяем только по specialist_id (точное совпадение)
-  // Это гарантирует, что для врача с ID=1,2,3 будет найдена именно его очередь
-  const foundQueue = payload.queues.find((queue) => {
+  for (const queue of payload.queues) {
+    if (queue.queue_resource_id == null && Array.isArray(queue.entries)) {
+      // The specialty bucket can hold rows from several doctors. Use the
+      // persisted ownership on each row when selecting within that bucket.
+      const doctorRows = queue.entries.filter(
+        (entry) => entry.queue_owner_kind === 'doctor' && (entry.queue_owner_id ?? 0) > 0,
+      );
+      const owners = new Set(doctorRows.map((entry) => entry.queue_owner_id));
+      // A single owner can still contradict the legacy bucket representative.
+      // Keep the legacy adapter for matching buckets and ownerless entries.
+      const ownerConflictsWithBucket = owners.size === 1 &&
+        queue.specialist_id != null && !owners.has(Number(queue.specialist_id));
+      if (owners.size > 1 || ownerConflictsWithBucket) {
+        const ownerId = owners.has(doctorId) ? doctorId : Number(doctor?.id);
+        const entries = doctorRows.filter((entry) => entry.queue_owner_id === ownerId);
+        if (!entries.length) continue;
+
+        const queueIds = new Set(entries
+          .map((entry) => entry.daily_queue_id)
+          .filter((id): id is number => id != null && id > 0));
+        if (!queueIds.size) continue;
+
+        return {
+          specialist_id: ownerId,
+          specialty: queue.specialty,
+          queue_id: queueIds.size === 1 ? queueIds.values().next().value : undefined,
+          entries,
+          stats: buildStatsFromEntries(entries),
+        };
+      }
+    }
+
     // Приоритет 1: Точное совпадение по specialist_id
     if (queue.specialist_id !== undefined && queue.specialist_id !== null) {
       const queueSpecialistId = Number(queue.specialist_id);
@@ -110,7 +147,7 @@ const pickQueueForDoctor = (
           doctorIdFromDoctor: doctor?.id,
           specialty: queue.specialty
         });
-        return true;
+        return queue;
       }
     }
     // QD-2C (Codex round-17 P1): ресурсная ось — чистая очередь реестра
@@ -131,31 +168,27 @@ const pickQueueForDoctor = (
           queueResourceId: queue.queue_resource_id,
           specialty: queue.specialty
         });
-        return true;
+        return queue;
       }
     }
-    return false;
-  });
-
-  if (!foundQueue) {
-    logger.warn('[useQueueManager] ❌ Очередь не найдена для врача:', {
-      specialistId,
-      doctorId,
-      doctorIdFromDoctor: doctor?.id,
-      availableQueues: payload.queues.map(q => ({
-        specialist_id: q.specialist_id,
-        specialty: q.specialty
-      }))
-    });
   }
 
-  return foundQueue || null;
+  logger.warn('[useQueueManager] ❌ Очередь не найдена для врача:', {
+    specialistId,
+    doctorId,
+    doctorIdFromDoctor: doctor?.id,
+    availableQueues: payload.queues.map(q => ({
+      specialist_id: q.specialist_id,
+      specialty: q.specialty
+    }))
+  });
+  return null;
 };
 
 const buildStatsFromEntries = (entries: QueueEntry[] = []): QueueStats => ({
   total_entries: entries.length,
   waiting: entries.filter((entry) => entry.status === 'waiting').length,
-  completed: entries.filter((entry) => entry.status === 'completed').length,
+  completed: entries.filter((entry) => entry.status === 'completed' || entry.status === 'served').length,
 });
 
 export const useQueueManager = (): UseQueueManagerReturn => {
@@ -340,8 +373,13 @@ export const useQueueManager = (): UseQueueManagerReturn => {
     []
   );
 
+  const loadReceptionOptions = useCallback(
+    ({ specialistId, targetDate }: ReceptionSlotArgs) => fetchReceptionOptions({ day: targetDate, specialistId }),
+    [],
+  );
+
   const openReceptionForDoctor = useCallback(
-    async ({ specialistId, targetDate }: ReceptionSlotArgs): Promise<QueueActionResponse> => {
+    async ({ specialistId, targetDate, dailyQueueId }: OpenReceptionArgs): Promise<QueueActionResponse> => {
       if (!specialistId) {
         throw new Error('Выберите врача');
       }
@@ -351,6 +389,7 @@ export const useQueueManager = (): UseQueueManagerReturn => {
         const result = (await openReceptionSlot({
           day: targetDate,
           specialistId,
+          dailyQueueId,
         })) as QueueActionResponse;
         return result;
       } catch (err: unknown) {
@@ -364,7 +403,7 @@ export const useQueueManager = (): UseQueueManagerReturn => {
 
   // UX Audit Registrar #7: closeReceptionForDoctor — закрытие приёма.
   const closeReceptionForDoctor = useCallback(
-    async ({ specialistId, targetDate }: ReceptionSlotArgs): Promise<QueueActionResponse> => {
+    async ({ specialistId, targetDate, dailyQueueId, expectedOpenedAt }: CloseReceptionArgs): Promise<QueueActionResponse> => {
       if (!specialistId) {
         throw new Error('Выберите врача');
       }
@@ -374,6 +413,8 @@ export const useQueueManager = (): UseQueueManagerReturn => {
         const result = (await closeReceptionSlot({
           day: targetDate,
           specialistId,
+          dailyQueueId,
+          expectedOpenedAt,
         })) as QueueActionResponse;
         return result;
       } catch (err: unknown) {
@@ -421,6 +462,7 @@ export const useQueueManager = (): UseQueueManagerReturn => {
     loadQueueSnapshot,
     generateDoctorQRCode,
     generateClinicQRCode,
+    loadReceptionOptions,
     openReceptionForDoctor,
     closeReceptionForDoctor,
     callNextPatientInQueue,

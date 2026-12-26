@@ -22,6 +22,9 @@ export type QueueSource = 'online' | 'desk' | 'qr' | 'morning_assignment';
 export interface QueueEntry {
   id?: string | number;
   queue_number?: number | string;
+  queue_owner_kind?: 'doctor' | 'resource' | null;
+  queue_owner_id?: number | null;
+  daily_queue_id?: number | null;
   patient_id?: string | number;
   patient_name?: string;
   phone?: string;
@@ -171,6 +174,30 @@ export interface GenerateClinicQRCodeArgs {
 export interface ReceptionSlotArgs {
   specialistId: string | number;
   targetDate: string;
+}
+
+/** Authoritative physical reception queues; never infer these from ticket IDs. */
+export interface ReceptionQueueOption {
+  id: number;
+  tag: string | null;
+  cabinet: string | number | null;
+  opened_at: string | null;
+  active: boolean;
+}
+
+export interface ReceptionOptions {
+  clinic_date: string;
+  queues: ReceptionQueueOption[];
+}
+
+export interface OpenReceptionArgs extends ReceptionSlotArgs {
+  /** Zero means create only when there is no physical queue. */
+  dailyQueueId: number;
+}
+
+export interface CloseReceptionArgs extends ReceptionSlotArgs {
+  dailyQueueId: number;
+  expectedOpenedAt: string;
 }
 
 export interface QueueActionResponse {

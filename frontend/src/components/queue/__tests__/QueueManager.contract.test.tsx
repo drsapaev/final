@@ -75,7 +75,7 @@ describe('Queue manager command contract', () => {
     expect(managerSource).toContain('onClick={loadQueue}');
     expect(managerSource).toContain('onClick={callPatient}');
     expect(managerSource).toContain('{isRegistrarMode && <div className="mqm-actions">');
-    expect(managerSource).toContain('{isRegistrarMode && queueData?.is_open && (');
+    expect(managerSource).toContain('{isRegistrarMode && isReceptionOpen && (');
     expect(managerSource).toContain('onGenerateQR={isRegistrarMode ? generateQR : undefined}');
   });
 
