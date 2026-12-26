@@ -294,6 +294,7 @@ class LabReportingApiRepository:
         self,
         *,
         patient_id: int | None,
+        order_id: int | None = None,
         visit_ids: list[int] | None,
         status: str | None,
         limit: int,
@@ -315,6 +316,8 @@ class LabReportingApiRepository:
         )
         if patient_id:
             stmt = stmt.where(LabReportInstance.patient_id == patient_id)
+        if order_id is not None:
+            stmt = stmt.where(LabReportInstance.order_id == order_id)
         if visit_ids:
             stmt = stmt.where(LabReportInstance.visit_id.in_(visit_ids))
         if status:
