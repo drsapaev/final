@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Brain, Building2, Compass, List, Users } from 'lucide-react';
 import i18n from '@/i18n';
 import Sidebar from '../Sidebar';
+import { SIDEBAR_PRESETS } from '@/routing/routeRegistry';
+import { getAdminNavSections } from '@/routing/routeSelectors';
 
 vi.mock('@/contexts/ThemeContext', () => ({
   useTheme: () => ({
@@ -160,7 +162,8 @@ describe('PR-UI-19 (C-6): Sidebar labelKey i18n resolution', () => {
       ariaLabelKey: 'nav.ai_disclaimer_aria',
     };
     const { unmount } = render(<Sidebar items={[aiItem]} activeItem="ai" />);
-    const ruButton = screen.getByRole('button', { name: /черновик, не диагноз/i });
+    const ruButton = screen.getByRole('button', { name: 'AI-помощник Черновик · не диагноз' });
+    expect(ruButton).toHaveAccessibleDescription(i18n.t('nav.ai_disclaimer_aria'));
     expect(ruButton).toBeInTheDocument();
     const ruBadge = screen.getByText(/Черновик · не диагноз/i);
     expect(ruBadge).toBeInTheDocument();
@@ -172,7 +175,7 @@ describe('PR-UI-19 (C-6): Sidebar labelKey i18n resolution', () => {
       await i18n.changeLanguage('en');
     });
     const { unmount: unmountEn } = render(<Sidebar items={[aiItem]} activeItem="ai" />);
-    expect(screen.getByRole('button', { name: /draft, not a diagnosis/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'AI Assistant Draft · not a diagnosis' })).toHaveAccessibleDescription(i18n.t('nav.ai_disclaimer_aria'));
     expect(screen.getByText(/Draft · not a diagnosis/i)).toBeInTheDocument();
     unmountEn();
 
@@ -180,9 +183,32 @@ describe('PR-UI-19 (C-6): Sidebar labelKey i18n resolution', () => {
       await i18n.changeLanguage('uz-Latn');
     });
     render(<Sidebar items={[aiItem]} />);
-    expect(screen.getByRole('button', { name: /qoralama, tashxis emas/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'AI yordamchi Qoralama · tashxis emas' })).toHaveAccessibleDescription(i18n.t('nav.ai_disclaimer_aria'));
     expect(screen.getByText(/Qoralama · tashxis emas/i)).toBeInTheDocument();
   });
+
+  it.each(['ru', 'en', 'uz-Latn', 'uz-Cyrl', 'kk'])(
+    'uses the natural AI label/badge with a separate localized safety description (%s)',
+    async (locale) => {
+      await act(async () => { await i18n.changeLanguage(locale); });
+      const admin = getAdminNavSections({ role: 'Admin' }).flatMap(section => section.items).find(item => item.id === 'admin-ai-settings');
+      const doctor = SIDEBAR_PRESETS.doctor.items.find(item => item.id === 'ai');
+      for (const [item, labelKey] of [[admin, 'nav.ai_tools'], [doctor, 'nav.ai_assistant']] as const) {
+        expect(item).toBeDefined();
+        const label = i18n.t(labelKey as never);
+        const badge = i18n.t('nav.ai_disclaimer_badge');
+        const disclaimer = i18n.t('nav.ai_disclaimer_aria');
+        const { unmount, rerender } = render(<Sidebar items={[{ ...item! }]} collapsed={false} />);
+        expect(screen.getByRole('button', { name: `${label} ${badge}` })).toHaveAccessibleDescription(disclaimer);
+        expect(screen.getByText(label)).toBeVisible();
+        expect(screen.getByText(badge)).toBeVisible();
+        rerender(<Sidebar items={[{ ...item! }]} collapsed />);
+        expect(screen.getByRole('button', { name: label })).toHaveAccessibleDescription(disclaimer);
+        expect(screen.queryByText(badge)).not.toBeInTheDocument();
+        unmount();
+      }
+    },
+  );
 
   it('localizes section headings through titleKey (Codex round 1)', async () => {
     await act(async () => {
