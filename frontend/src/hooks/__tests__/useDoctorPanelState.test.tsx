@@ -46,6 +46,16 @@ function DermatologyPanelStateProbe() {
 }
 
 describe('useDoctorPanelState dentist legacy tabs', () => {
+  it.each(['patientId=12x', 'patientId=42&patientId=43', 'patientId=12&visitId=77x',
+    'visitId=77&visit_id=78', 'visitId=-2', 'patientId=9007199254740992'])(
+    'does not resolve a partial or ambiguous identity in %s', (query) => {
+      renderWithProviders(<PanelStateProbe />, {
+        routerProps: { initialEntries: ['/doctor/dentistry?' + query] },
+      });
+      expect(screen.getByTestId('panel-state').textContent).toBe('queue|?' + query);
+    },
+  );
+
   it.each([
     ['/doctor/dentistry?tab=photos', 'photos'],
     ['/doctor/dentistry?tab=appointments', 'patients'],

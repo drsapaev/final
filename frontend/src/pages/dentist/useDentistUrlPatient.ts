@@ -1,10 +1,13 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
 
 import logger from '../../utils/logger';
-import { normalizeNumericId } from '../../utils/doctorPanelShared';
 import { apiClient } from '../../api/client';
 import type { Appointment } from '../../types/domain/clinic';
 import { dentistCache, type SelectedPatient } from './dentistContracts';
+
+function normalizeNumericId(value: unknown): number | null {
+  return /^[1-9]\d*$/.test(String(value)) && Number.isSafeInteger(Number(value)) ? Number(value) : null;
+}
 
 /**
  * PR-UI-15-6: the ?patientId / ?visitId URL deep-link hydration effect —
@@ -48,6 +51,19 @@ export function useDentistUrlPatient({
   const selectedPatientRef = useRef(selectedPatient);
   selectedPatientRef.current = selectedPatient;
 
+  const target = `${patientIdFromUrl ?? ''}|${visitIdFromUrl ?? ''}`;
+  const previousTarget = useRef(target);
+  useLayoutEffect(() => {
+    if (target === previousTarget.current) return;
+    previousTarget.current = target;
+    const live = selectedPatientRef.current;
+    if (live && ((patientIdFromUrl && normalizeNumericId(live.patient_id) !== patientIdFromUrl) ||
+        (visitIdFromUrl && normalizeNumericId(live.visit_id) !== visitIdFromUrl))) {
+      selectedPatientRef.current = null;
+      setSelectedPatient(null);
+    }
+  }, [patientIdFromUrl, visitIdFromUrl, target, setSelectedPatient]);
+
   // ✅ Автоматическая загрузка пациента из URL параметра patientId
   useEffect(() => {
     // DENTURL-FE-002 (audit 3892): cancellation for URL changes/unmount.
@@ -64,9 +80,7 @@ export function useDentistUrlPatient({
       const staleResolution = () => {
         const current = selectedPatientRef.current;
         if (!current || current === startedSelection) return false;
-        if (patientIdFromUrl) {
-          return String(current.patient_id ?? '') !== String(patientIdFromUrl);
-        }
+        if (patientIdFromUrl && String(current.patient_id ?? '') !== String(patientIdFromUrl)) return true;
         if (visitIdFromUrl) {
           return String(normalizeNumericId(current.visit_id) ?? '') !== String(visitIdFromUrl);
         }
@@ -98,10 +112,9 @@ export function useDentistUrlPatient({
           }
 
           return appointments.find((appointment: Appointment) => {
-            if (visitIdFromUrl && normalizeNumericId(appointment.visit_id) === visitIdFromUrl) {
-              return true;
-            }
-            return patientIdFromUrl && String(appointment.patient_id) === String(patientIdFromUrl);
+            return normalizeNumericId(appointment.patient_id) !== null &&
+              (!visitIdFromUrl || normalizeNumericId(appointment.visit_id) === visitIdFromUrl) &&
+              (!patientIdFromUrl || String(appointment.patient_id) === String(patientIdFromUrl));
           }) || null;
         };
 
@@ -124,7 +137,7 @@ export function useDentistUrlPatient({
 
           const patientObj: SelectedPatient = {
             id: (matchingAppointment.appointment_id as string | number | undefined) || matchingAppointment.id || patientIdFromUrl || visitIdFromUrl,
-            patient_id: matchingAppointment.patient_id || patientIdFromUrl || matchingAppointment.id,
+            patient_id: normalizeNumericId(matchingAppointment.patient_id),
             appointment_id: (matchingAppointment.appointment_id as string | number | null | undefined) || null,
             visit_id: visitIdFromUrl || normalizeNumericId(matchingAppointment.visit_id) || null,
             patient_name: patientName,
@@ -141,7 +154,7 @@ export function useDentistUrlPatient({
         }
 
         if (visitIdFromUrl || patientIdFromUrl) {
-          if (patientIdFromUrl) {
+          if (patientIdFromUrl && !visitIdFromUrl) {
             if (cancelled || staleResolution()) return;
             // Patient-scoped deep link: the patient id in the URL is the
             // canonical identity — keep the historical safe fallback.
@@ -151,7 +164,7 @@ export function useDentistUrlPatient({
               id: patientIdFromUrl,
               patient_id: patientIdFromUrl,
               appointment_id: null,
-              visit_id: visitIdFromUrl || null,
+              visit_id: null,
               patient_name: fallbackLabel,
               patient_fio: fallbackLabel,
               phone: '',
@@ -160,7 +173,7 @@ export function useDentistUrlPatient({
             };
 
             setSelectedPatient(patientObj);
-            handleTabChange(visitIdFromUrl ? 'visit' : 'patients');
+            handleTabChange('patients');
             const fallbackLogKey = `${patientIdFromUrl || ''}:${visitIdFromUrl || ''}`;
             if (!dentistCache.fallbackLoggedKeys.has(fallbackLogKey)) {
               dentistCache.fallbackLoggedKeys.add(fallbackLogKey);
@@ -169,7 +182,7 @@ export function useDentistUrlPatient({
             return;
           }
 
-          // DENTURL-FE-001 (audit 3892): visitId-only deep link. Never
+          // A visit link, with or without a patient, needs a verified owner. Never
           // fabricate patient_id from the visit id — ids from distinct tables
           // are not interchangeable. Resolve the authoritative patient/visit
           // relationship through an authorized EMR read and fail closed
@@ -179,13 +192,13 @@ export function useDentistUrlPatient({
             const response = await apiClient.get(`/v2/emr/${visitIdFromUrl}`, {
               silent: true,
               validateStatus: (status: number) => status === 404 || (status >= 200 && status < 300),
-            } as Record<string, unknown>) as { status?: number; data?: { patient_id?: unknown } };
+            } as Record<string, unknown>) as { status?: number; data?: { patient_id?: unknown; visit_id?: unknown } };
             if (cancelled || staleResolution()) return;
-            const authoritativePatientId = response?.data?.patient_id;
+            const authoritativePatientId = normalizeNumericId(response?.data?.patient_id);
             const visitResolved =
               response && response.status !== 404 && response.status !== undefined && response.status < 400 &&
-              authoritativePatientId !== null && authoritativePatientId !== undefined &&
-              (typeof authoritativePatientId === 'number' || typeof authoritativePatientId === 'string');
+              authoritativePatientId !== null && (!patientIdFromUrl || patientIdFromUrl === authoritativePatientId) &&
+              (response.data?.visit_id == null || String(response.data.visit_id) === String(visitIdFromUrl));
 
             if (!visitResolved) {
               const fallbackLogKey = `${patientIdFromUrl || ''}:${visitIdFromUrl || ''}`;
@@ -198,8 +211,8 @@ export function useDentistUrlPatient({
 
             const fallbackLabel = tI18n('dental.dental_panel_visit_url_fallback', { id: visitIdFromUrl });
             const patientObj: SelectedPatient = {
-              id: authoritativePatientId as string | number,
-              patient_id: authoritativePatientId as string | number,
+              id: authoritativePatientId,
+              patient_id: authoritativePatientId,
               appointment_id: null,
               visit_id: visitIdFromUrl,
               patient_name: fallbackLabel,

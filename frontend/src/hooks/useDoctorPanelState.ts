@@ -44,18 +44,15 @@ export function useDoctorPanelState({
 
   const searchParams = useMemo(() => new URLSearchParams(location.search), [location.search]);
 
-  const patientIdFromUrl = useMemo(() => {
-    const raw = searchParams.get('patientId');
-    if (!raw) return null;
-    const parsed = parseInt(raw, 10);
-    return Number.isFinite(parsed) ? parsed : null;
-  }, [searchParams]);
-
-  const visitIdFromUrl = useMemo(() => {
-    const raw = searchParams.get('visitId') || searchParams.get('visit_id');
-    if (!raw) return null;
-    const parsed = parseInt(raw, 10);
-    return Number.isFinite(parsed) ? parsed : null;
+  const [patientIdFromUrl, visitIdFromUrl] = useMemo(() => {
+    const patients = searchParams.getAll('patientId');
+    const visits = [...searchParams.getAll('visitId'), ...searchParams.getAll('visit_id')];
+    const valid = (ids: string[]) => !ids.length || (
+      ids.length === 1 && /^[1-9]\d*$/.test(ids[0]) && Number.isSafeInteger(Number(ids[0]))
+    );
+    // A malformed pair must never degrade to a different, single-ID lookup.
+    if (!valid(patients) || !valid(visits)) return [null, null];
+    return [patients.length ? Number(patients[0]) : null, visits.length ? Number(visits[0]) : null];
   }, [searchParams]);
 
   const resolveTabFromUrl = useCallback(() => {
