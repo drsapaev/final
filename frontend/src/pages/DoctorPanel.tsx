@@ -23,7 +23,6 @@ import DoctorQueuePanel from '../components/doctor/DoctorQueuePanel';
 // PR-UI-15 (plan item 5): локальный ErrorBoundary вокруг контента вкладок
 // (registrar 13-4 / cashier 14-5 precedent).
 import ErrorBoundary from '../components/common/ErrorBoundary';
-import useModal from '../hooks/useModal';
 import logger from '../utils/logger';
 // PR-UI-15-1: types/status maps + tab & data lifecycle extracted to ./doctor/*
 // (registrar/cashier decomposition precedent).
@@ -55,7 +54,7 @@ const DoctorPanel = () => {
   // PR-UI-15-1: tab/URL/filter view-state slice (verbatim port).
   const {
     activeTab,
-    setActiveTab,
+    closePatientLink,
     setDoctorTab,
     searchQuery,
     setSearchQuery,
@@ -63,19 +62,7 @@ const DoctorPanel = () => {
     setFilterStatus,
   } = useDoctorTabState();
 
-  // ✅ УЛУЧШЕНИЕ: Универсальный хук вместо дублированных состояний
-  // Cast to a typed shape — useModal is generic-free (selectedItem: null),
-  // so we narrow it here for type-safe access in this panel.
-  const patientModal = useModal() as unknown as {
-    isOpen: boolean;
-    isAnimating: boolean;
-    selectedItem: PatientRecord | null;
-    loading: boolean;
-    openModal: (item: PatientRecord | Record<string, unknown> | null) => void;
-    closeModal: () => void;
-    toggleModal: (item?: PatientRecord | Record<string, unknown> | null) => void;
-    setModalLoading: (isLoading: boolean) => void;
-  };
+  const [manualPatient, setManualPatient] = useState<PatientRecord | null>(null);
 
   // PR-UI-15-1: data lifecycle (patients/appointments/loading/error +
   // specialty + schedule-next refresh + ?patientId deep-link) — verbatim port.
@@ -84,6 +71,7 @@ const DoctorPanel = () => {
     appointments,
     loading,
     loadError,
+    linkedPatient,
     loadData,
     appointmentStats,
     doctorSpecialty,
@@ -91,8 +79,6 @@ const DoctorPanel = () => {
   } = useDoctorPanelData({
     t,
     setSearchQuery,
-    setActiveTab,
-    openPatientModal: patientModal.openModal,
   });
   const [scheduleNextModal, setScheduleNextModal] = useState<{ open: boolean; patient: Record<string, unknown> | null }>({ open: false, patient: null });
 
@@ -116,7 +102,7 @@ const DoctorPanel = () => {
 
   // ✅ УЛУЧШЕНИЕ: Обработчик с универсальным хуком
   const handlePatientClick = (patient: PatientRecord | Record<string, unknown> | null) => {
-    patientModal.openModal(patient);
+    setManualPatient(patient as PatientRecord | null);
   };
 
   // Рендер
@@ -252,12 +238,13 @@ const DoctorPanel = () => {
         </ErrorBoundary>
       </main>
 
-      {/* ✅ УЛУЧШЕНИЕ: Модальное окно пациента с универсальным хуком —
-          PR-UI-15-2: verbatim JSX moved to views/DoctorPatientInfo */}
-      {patientModal.isOpen && patientModal.selectedItem &&
+      {(linkedPatient || manualPatient) &&
       <DoctorPatientInfo
-        patient={patientModal.selectedItem}
-        onClose={patientModal.closeModal}
+        patient={linkedPatient || manualPatient}
+        onClose={() => {
+          setManualPatient(null);
+          closePatientLink();
+        }}
         t={t} />
       }
 

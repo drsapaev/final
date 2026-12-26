@@ -1,3 +1,5 @@
+import { useEffect, useRef } from 'react';
+import { trapFocus } from '../../../utils/a11y';
 import { X } from 'lucide-react';
 
 import type { PatientRecord, TranslateFn } from '../doctorStatus';
@@ -17,12 +19,23 @@ export default function DoctorPatientInfo({
   onClose: () => void;
   t: TranslateFn;
 }) {
+  const dialog = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const previous = document.activeElement;
+    const release = trapFocus(dialog.current);
+    return () => {
+      release();
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
+    };
+  }, [patient?.id]);
+
   if (!patient) {
     return null;
   }
 
   return (
     <div
+      ref={dialog}
       className="doctor-modal-overlay"
       role="dialog"
       aria-modal="true"

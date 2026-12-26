@@ -20,28 +20,26 @@ import type { AppointmentDto, PatientRecord, TranslateFn } from './doctorStatus'
  *  - handleScheduleNextSuccess (DOC-05 appointments refresh)
  *  - the ?patientId= deep-link effect (auto-load + open patient modal)
  *
- * The deep-link effect keeps the original wiring: it feeds the loaded
- * patient into the tab-state setters and the patient modal via the deps
- * object (cashier 14-4 deps-object precedent) so behavior stays
- * byte-identical to the inline original.
  */
 export function useDoctorPanelData({
   t,
   setSearchQuery,
-  setActiveTab,
-  openPatientModal,
 }: {
   t: TranslateFn;
   setSearchQuery: (query: string) => void;
-  setActiveTab: (tab: string) => void;
-  openPatientModal: (patient: PatientRecord | Record<string, unknown> | null) => void;
 }) {
   const location = useLocation();
 
   const [patients, setPatients] = useState<PatientRecord[]>([]);
   const [appointments, setAppointments] = useState<AppointmentDto[]>([]);
   const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const [selection, setSelection] = useState<PatientRecord | null>(null);
+  const ids = new URLSearchParams(location.search).getAll('patientId');
+  const patientId = ids.length === 1 && /^[1-9]\d*$/.test(ids[0]) && Number.isSafeInteger(Number(ids[0]))
+    ? Number(ids[0]) : null;
+  const invalidId = ids.length > 0 && !patientId;
 
   // UX Audit Doctor M-46: useMemo for stat calculations (was 3 filter calls per render).
   const appointmentStats = useMemo(() => ({
@@ -61,20 +59,7 @@ export function useDoctorPanelData({
     }).catch(() => {});
   }, []);
 
-  // Загрузка данных
-  // UX Audit Doctor H-08: убрана эмуляция загрузки (setPatients([]) + Skeleton).
-  // Теперь честно показываем empty-state без имитации skeleton-загрузки.
-  const loadData = useCallback(async () => {
-    setLoading(false);
-    setLoadError(null);
-    // Данные загружаются через useDoctorQueue (очередь) и useDoctorHistory (история).
-    // Пациенты и записи на сегодня загружаются из реального API, когда он будет готов.
-    // Пока — честный empty-state без имитации.
-  }, []);
-
-  useEffect(() => {
-    loadData();
-  }, [loadData]);
+  const loadData = useCallback(() => setRetry(value => value + 1), []);
 
   const handleScheduleNextSuccess = useCallback((result?: Record<string, unknown>, submittedFormData?: Record<string, unknown>) => {
     const confirmation = (result?.confirmation as Record<string, unknown> | undefined) ?? {};
@@ -121,75 +106,61 @@ export function useDoctorPanelData({
     });
   }, [patients, t]);
 
-  // ✅ Получаем patientId из URL для автоматического выбора пациента
-  const getPatientIdFromUrl = useCallback(() => {
-    const params = new URLSearchParams(location.search);
-    const pid = params.get('patientId');
-    return pid ? parseInt(pid, 10) : null;
-  }, [location.search]);
-
-  // ✅ Автоматическая загрузка пациента из URL параметра patientId
+  // Only an identity change or explicit retry starts a new request. A late
+  // response must not change the list, filter or modal, even after parsing.
   useEffect(() => {
-    const loadPatientFromUrl = async () => {
-      const patientIdFromUrl = getPatientIdFromUrl();
-      if (!patientIdFromUrl) return;
+    setSelection(null);
+    setFailed(false);
+    if (patientId === null) {
+      setLoading(false);
+      return;
+    }
+    const controller = new AbortController();
+    const { signal } = controller;
+    setLoading(true);
+    setSearchQuery('');
 
+    async function loadPatient() {
       try {
         const token = tokenManager.getAccessToken();
-        if (!token) return;
-
-        const API_BASE = getApiOrigin();
-
-        // Загружаем данные пациента
-        const patientResponse = await fetch(`${API_BASE}/api/v1/patients/${patientIdFromUrl}`, {
-          headers: { 'Authorization': `Bearer ${token}` }
+        if (!token) throw new Error('Session unavailable');
+        const response = await fetch(`${getApiOrigin()}/api/v1/patients/${patientId}`, {
+          headers: { Authorization: `Bearer ${token}` },
+          signal,
         });
+        if (!response.ok) throw new Error('Patient unavailable');
+        const data = await response.json();
+        if (signal.aborted) return;
+        if (data?.id !== patientId) throw new Error('Patient identity mismatch');
 
-        if (patientResponse.ok) {
-          const patientData: Record<string, unknown> = await patientResponse.json();
-
-          // Создаем объект пациента для отображения
-          const patientObj: PatientRecord = {
-            id: patientData.id as string | number,
-            name: `${patientData.last_name || ''} ${patientData.first_name || ''} ${patientData.middle_name || ''}`.trim(),
-            phone: String(patientData.phone ?? ''),
-            gender: String(patientData.sex ?? ''),
-            diagnosis: '',
-            status: 'active',
-            age: patientData.birth_date ? new Date().getFullYear() - new Date(patientData.birth_date as string).getFullYear() : null
-          };
-
-          // Добавляем пациента в список и устанавливаем поисковый запрос
-          setPatients((prev) => {
-            const exists = prev.some((p) => p.id === patientObj.id);
-            if (!exists) {
-              return [patientObj, ...prev];
-            }
-            return prev;
-          });
-
-          setSearchQuery(patientObj.name ?? '');
-          setActiveTab('patients');
-
-          // Открываем модальное окно с данными пациента
-          openPatientModal(patientObj);
-
-          logger.info('[Doctor] Загружен пациент из URL:', patientObj.name);
-        }
-      } catch (error) {
-        logger.error('[Doctor] Не удалось загрузить пациента из URL:', error);
+        const patient: PatientRecord = {
+          id: data.id,
+          name: [data.last_name, data.first_name, data.middle_name].filter(Boolean).join(' '),
+          phone: String(data.phone ?? ''),
+          gender: String(data.sex ?? ''),
+          diagnosis: '',
+          status: 'active',
+          age: data.birth_date ? new Date().getFullYear() - new Date(data.birth_date).getFullYear() : null,
+        };
+        setPatients(prev => [patient, ...prev.filter(p => p.id !== patient.id)]);
+        setSearchQuery(patient.name ?? '');
+        setSelection(patient);
+      } catch {
+        if (!signal.aborted) setFailed(true);
+      } finally {
+        if (!signal.aborted) setLoading(false);
       }
-    };
-
-    loadPatientFromUrl();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [location.search, getPatientIdFromUrl]);
+    }
+    void loadPatient();
+    return () => controller.abort();
+  }, [patientId, retry, setSearchQuery]);
 
   return {
     patients,
     appointments,
     loading,
-    loadError,
+    loadError: failed || invalidId ? t('misc.ppu_load_error') : null,
+    linkedPatient: selection?.id === patientId ? selection : null,
     loadData,
     appointmentStats,
     doctorSpecialty,
