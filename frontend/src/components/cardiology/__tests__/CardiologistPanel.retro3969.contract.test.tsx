@@ -72,12 +72,12 @@ describe('RETRO-3969-01: the URL hydration never reverts a committed same-patien
     const combinedIdx = hydration.indexOf(
       'if (liveSelectionIsOtherPatient() || liveSelectionContradictsVisit()) return;',
     );
-    const fetchIdx = hydration.indexOf('await fetch(');
+    const fetchIdx = hydration.indexOf('await apiClient.get(');
     expect(combinedIdx).toBeGreaterThan(-1);
     expect(fetchIdx).toBeGreaterThan(combinedIdx);
   });
 
-  it('every post-await guard site includes the visit dimension (entry + post-fetch + post-json + the RETRO-3969-02 catch)', () => {
+  it('every post-await guard site includes the visit dimension (entry + post-patient + post-visit + the RETRO-3969-02 catch)', () => {
     expect(
       (hydration.match(/liveSelectionIsOtherPatient\(\) \|\| liveSelectionContradictsVisit\(\)/g) ?? []).length,
     ).toBe(4);
@@ -102,9 +102,9 @@ describe('RETRO-3969-01: the URL hydration never reverts a committed same-patien
 
   it('the patient-identity dimension of RETRO-3963-01 is preserved unchanged (regression control)', () => {
     expect(hydration).toContain('const liveSelectionIsOtherPatient = (): boolean =>');
-    // exactly four guard sites: entry / post-fetch / post-json + the RETRO-3969-02 catch
+    // exactly four guard sites: entry / post-patient / post-visit + the RETRO-3969-02 catch
     expect((hydration.match(/liveSelectionIsOtherPatient\(\)/g) ?? []).length).toBe(4);
-    // exactly three epoch guards: post-fetch / post-json + the RETRO-3969-02 catch
+    // exactly three epoch guards: post-patient / post-visit + the RETRO-3969-02 catch
     expect((hydration.match(/epoch !== navigationEpochRef\.current/g) ?? []).length).toBe(3);
   });
 

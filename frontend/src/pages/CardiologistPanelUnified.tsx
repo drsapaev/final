@@ -27,6 +27,7 @@ import AiTab from '../components/cardiology/AiTab';
 import ScheduleNextModal from '../components/common/ScheduleNextModal';
 import { queueService } from '../services/queue';
 import { printPanelTicket } from '../services/panelPrint';
+import { isAxiosError } from 'axios';
 import apiClient, { getAuthSessionGeneration } from '../api/client';
 import CardiologyQueueTab, { type CardiologyQueueEntry } from '../components/cardiology/CardiologyQueueTab';
 import PatientSearch, { type PatientSearchResult } from '../components/cardiology/PatientSearch';
@@ -59,6 +60,22 @@ function preloadVisitTab(): void {
 }
 
 const API_V1_BASE = getApiBaseUrl();
+
+// Optional studies may be unavailable independently. Keep other panels
+// loading on HTTP errors, but propagate transport or session failures.
+async function loadStudyList(path: string, patientId: string | number) {
+  try {
+    const { data } = await apiClient.get(path, {
+      params: { patient_id: patientId, limit: 10 },
+      silent: true,
+    });
+    return Array.isArray(data) ? data : [];
+  } catch (error) {
+    if (isAxiosError(error) && error.response) return [];
+    throw error;
+  }
+}
+
 const CARDIOLOGY_WAITING_STATUSES = ['waiting', 'confirmed', 'pending'];
 const CARDIOLOGY_CALLED_STATUSES = ['called', 'in_progress'];
 const CARDIOLOGY_COMPLETED_STATUSES = ['completed', 'done'];
@@ -163,12 +180,6 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
   // ticket — a resolution that lands after unmount must be a no-op.
   useEffect(() => () => { navigationEpochRef.current += 1; }, []);
   const [selectedServices, setSelectedServices] = useState<unknown[]>([]);
-  const [visitData, setVisitData] = useState({
-    complaint: '',
-    diagnosis: '',
-    icd10: '',
-    notes: ''
-  });
   const [pendingVisitActions, setPendingVisitActions] = useState(0);
   // QW-01 (UX audit): removed swallowed setMessage — all calls now route through `notify`
   // (the shared adapter in services/notify.js) so users actually see error/success/warning
@@ -393,7 +404,7 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
       }
       return { valid: true, message: undefined };
     },
-    [FIELD_RANGES]
+    [FIELD_RANGES, tI18n]
   );
 
   // P-020 (UX audit): critical ICD-10 codes that require secondary
@@ -426,13 +437,29 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
     [CRITICAL_ICD10_CODES]
   );
 
+  // A manual test belongs to one patient and visit, even when its tab is
+  // hidden. Reopening the form also invalidates any pending save callback.
+  const bloodDraftRef = useRef<ReturnType<typeof getSelectedPatientContext> | null>(null);
+  const { patientId: bloodPatientId, visitId: bloodVisitId } = getSelectedPatientContext();
+  useLayoutEffect(() => {
+    const draft = bloodDraftRef.current;
+    if (!draft) return;
+    if (showForm.open && showForm.type === 'blood' &&
+        draft.patientId === bloodPatientId && draft.visitId === bloodVisitId) return;
+    bloodDraftRef.current = null;
+    setBloodTestForm(getEmptyBloodTestForm());
+    if (showForm.open && showForm.type === 'blood') setShowForm({ open: false });
+  }, [bloodPatientId, bloodVisitId, showForm, getEmptyBloodTestForm]);
+  useLayoutEffect(() => () => { bloodDraftRef.current = null; }, []);
+
   const openBloodTestForm = () => {
-    const { patientId } = getSelectedPatientContext();
+    const { patientId, visitId } = getSelectedPatientContext();
     if (!patientId) {
       notify.error(tI18n('cardio.select_patient_first'));
       return;
     }
 
+    bloodDraftRef.current = { patientId, visitId };
     setBloodTestForm(getEmptyBloodTestForm({
       patient_id: String(patientId),
       test_date: new Date().toISOString().split('T')[0]
@@ -470,65 +497,37 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
     const isStale = () => epoch !== patientDataEpochRef.current;
 
     try {
-      const token = tokenManager.getAccessToken();
+      const ecgData = await loadStudyList('/cardio/ecg', patientId);
+      if (isStale()) return;
+      setEcgResults(ecgData);
 
-      // Загружаем ЭКГ пациента
-      const ecgResponse = await fetch(`${API_V1_BASE}/cardio/ecg?patient_id=${patientId}&limit=10`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      if (ecgResponse.ok) {
-        const ecgData = await ecgResponse.json();
-        if (isStale()) return; // CARDIO-FE-002: late cross-patient response
-        setEcgResults(Array.isArray(ecgData) ? ecgData : []);
-      }
+      const bloodData = await loadStudyList('/cardio/blood-tests', patientId);
+      if (isStale()) return;
+      setBloodTests(bloodData);
 
-      // Загружаем анализы крови пациента
-      const bloodResponse = await fetch(`${API_V1_BASE}/cardio/blood-tests?patient_id=${patientId}&limit=10`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      if (bloodResponse.ok) {
-        const bloodData = await bloodResponse.json();
-        if (isStale()) return; // CARDIO-FE-002: late cross-patient response
-        setBloodTests(Array.isArray(bloodData) ? bloodData : []);
-      }
-
-      const fileEndpoints = [
-        `${API_V1_BASE}/files?patient_id=${patientId}&page=1&size=50`,
-      ];
-
-      if (visitId) {
-        fileEndpoints.push(`${API_V1_BASE}/files?visit_id=${visitId}&page=1&size=50`);
-      }
-
-      if (filesAccessDeniedRef.current) {
-        if (isStale()) return;
-        setPatientFiles([]);
-        return;
-      }
+      const fileQueries: Record<string, string | number>[] = [{ patient_id: patientId }];
+      if (visitId) fileQueries.push({ visit_id: visitId });
 
       const mergedFiles = new Map<unknown, Record<string, unknown>>();
-      for (const endpoint of fileEndpoints) {
-        const fileResponse = await fetch(endpoint, {
-          headers: { 'Authorization': `Bearer ${token}` },
-        });
-
-        if (isStale()) return; // CARDIO-FE-002: late cross-patient response
-
-        if (!fileResponse.ok) {
-          if (fileResponse.status === 403) {
+      for (const query of fileQueries) {
+        if (filesAccessDeniedRef.current) break;
+        let fileData;
+        try {
+          const response = await apiClient.get('/files', {
+            params: { ...query, page: 1, size: 50 },
+            silent: true,
+          });
+          if (isStale()) return;
+          fileData = response.data;
+        } catch (error) {
+          if (isStale()) return;
+          if (!isAxiosError(error) || !error.response) throw error;
+          if (error.response.status === 403) {
             filesAccessDeniedRef.current = true;
-            logger.info('[FIX:FILES] Skipping file fetches after permission denied', {
-              patientId,
-              visitId,
-              endpoint
-            });
             break;
           }
           continue;
         }
-
-        const fileData = await fileResponse.json();
-        if (isStale()) return; // CARDIO-FE-002: late cross-patient response
         const files: unknown[] = Array.isArray(fileData?.files) ? fileData.files : [];
         files.forEach((file) => {
           const fileRecord = file as Record<string, unknown>;
@@ -555,17 +554,17 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
         setVisitHistory(Array.isArray(visitsData) ? visitsData : []);
       } catch (visitErr) {
         if (isStale()) return;
-        logger.warn('[Cardiology] Failed to load doctor-owned visit history', visitErr);
+        logger.warn('[Cardiology] Failed to load doctor-owned visit history', { status: isAxiosError(visitErr) ? visitErr.response?.status : undefined });
         setVisitHistory([]);
       }
     } catch (error: unknown) {
       if (epoch === patientDataEpochRef.current) {
-        notify.error(getErrorMessage(error, tI18n('cardio.cardio_panel_patient_data_update_failed')));
+        notify.error(getErrorMessage(error, tI18nRef.current('cardio.cardio_panel_patient_data_update_failed')));
       }
     }
   }, [getSelectedPatientContext, resolveCurrentDoctorId]);
 
-  // ✅ Очистка EMR и visitData при смене пациента
+  // ✅ Очистка EMR при смене пациента
   useEffect(() => {
     if (selectedPatient) {
       const currentPatientId = (selectedPatient.patient_id ?? selectedPatient.id ?? selectedPatient.appointment_id) as string | number | null | undefined;
@@ -573,9 +572,7 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
 
       // Если это новый пациент (не просто обновление того же)
       if (previousPatientId !== null && previousPatientId !== currentPatientId) {
-        // Очищаем EMR и visitData при смене пациента
         setEmr(null);
-        setVisitData({ complaint: '', diagnosis: '', icd10: '', notes: '' });
         // CARDIO-FE-002 (audit 3886 round 20): a selection change must also
         // invalidate any in-flight loads for the PREVIOUS patient and clear
         // the four cross-patient data stores, so no late A response can land
@@ -604,7 +601,6 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
       prevSelectedPatientRef.current = null;
       patientDataEpochRef.current += 1;
       setEmr(null);
-      setVisitData({ complaint: '', diagnosis: '', icd10: '', notes: '' });
       setEcgResults([]);
       setBloodTests([]);
       setPatientFiles([]);
@@ -658,17 +654,10 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
         const token = tokenManager.getAccessToken();
         if (!token) return;
 
-        const response = await fetch(`${API_V1_BASE}/registrar/services`, {
-          headers: { 'Authorization': `Bearer ${token}` }
-        });
-
-        if (response.ok) {
-          const data = await response.json();
-          const servicesData = data?.services_by_group || {};
-          setServices(servicesData as Record<string, unknown>);
-        }
+        const { data } = await apiClient.get('/registrar/services', { silent: true });
+        setServices(data?.services_by_group || {});
       } catch (error: unknown) {
-      notify.error(getErrorMessage(error, tI18n('cardio.cardio_panel_services_load_failed')));
+        notify.error(getErrorMessage(error, tI18nRef.current('cardio.cardio_panel_services_load_failed')));
       }
     };
 
@@ -748,27 +737,18 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
 
       if (liveSelectionIsOtherPatient() || liveSelectionContradictsVisit()) return;
 
-      const patientResponse = await fetch(`${API_V1_BASE}/patients/${patientIdFromUrl}`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
+      const { data: patientData } = await apiClient.get(`/patients/${patientIdFromUrl}`, { silent: true });
       if (epoch !== navigationEpochRef.current) return;
       if (liveSelectionIsOtherPatient() || liveSelectionContradictsVisit()) return;
 
-      if (!patientResponse.ok) {
-        return;
-      }
-
-      const [patientData, visit] = await Promise.all([
-        patientResponse.json(),
-        visitIdFromUrl ? apiClient.get(`/v2/emr/${visitIdFromUrl}`, { silent: true }) : null,
-      ]);
+      const visit = visitIdFromUrl ? await apiClient.get(`/v2/emr/${visitIdFromUrl}`, { silent: true }) : null;
       if (epoch !== navigationEpochRef.current) return;
       if (liveSelectionIsOtherPatient() || liveSelectionContradictsVisit()) return;
       if (patientData?.id !== patientIdFromUrl || (visitIdFromUrl && (
         String(visit?.data?.patient_id) !== String(patientIdFromUrl) ||
         (visit?.data?.visit_id != null && String(visit.data.visit_id) !== String(visitIdFromUrl))
       ))) {
-        notify.error(tI18n('cardio.cardio_panel_patient_load_failed'));
+        notify.error(tI18nRef.current('cardio.cardio_panel_patient_load_failed'));
         return;
       }
       const patientName = `${patientData?.last_name || ''} ${patientData?.first_name || ''} ${patientData?.middle_name || ''}`.trim();
@@ -793,7 +773,7 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
       // loadEMR catch).
       if (epoch !== navigationEpochRef.current) return;
       if (liveSelectionIsOtherPatient() || liveSelectionContradictsVisit()) return;
-      notify.error(getErrorMessage(error, tI18n('cardio.cardio_panel_patient_load_failed')));
+      notify.error(getErrorMessage(error, tI18nRef.current('cardio.cardio_panel_patient_load_failed')));
     }
   }, [patientIdFromUrl, visitIdFromUrl, selectedPatient, setSelectedPatient, setActiveTab]);
 
@@ -1041,17 +1021,12 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
     if (!token) return null;
 
     try {
-      const response = await fetch(`${API_V1_BASE}/patients/${patientId}`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-
-      if (response.ok) {
-        return await response.json();
-      }
-    } catch (error: unknown) {
-      notify.error(getErrorMessage(error, tI18n('cardio.cardio_panel_patient_data_load_failed')));
+      const { data } = await apiClient.get(`/patients/${patientId}`, { silent: true });
+      return data?.id != null && String(data.id) === String(patientId) ? data : null;
+    } catch {
+      // The caller checks the edit ticket before warning or opening a fallback.
+      return null;
     }
-    return null;
   }, []);
 
   // Функция для преобразования данных пациента из формата API в формат PatientModal
@@ -1128,7 +1103,7 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
         // Если не удалось загрузить, используем данные из row (частичные)
         const partialPatient = createPartialPatientFromRow(row);
         setEditPatientModal({ open: true, patient: partialPatient, loading: false });
-        notify.warning(tI18n('cardio.patient_card_load_failed'));
+        notify.warning(tI18nRef.current('cardio.patient_card_load_failed'));
         return;
       }
 
@@ -1140,7 +1115,7 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
       if (epoch !== editPatientEpochRef.current) return;
       const partialPatient = createPartialPatientFromRow(row);
       setEditPatientModal({ open: true, patient: partialPatient, loading: false });
-      notify.error(getErrorMessage(error, tI18n('cardio.cardio_panel_patient_card_load_failed')));
+      notify.error(getErrorMessage(error, tI18nRef.current('cardio.cardio_panel_patient_card_load_failed')));
     }
   }, [fetchPatientData, transformPatientData, createPartialPatientFromRow]);
 
@@ -1210,24 +1185,11 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
 
     try {
       setPendingVisitActions(count => count + 1);
-      const token = tokenManager.getAccessToken();
-      const response = await fetch(`${API_V1_BASE}/doctor/queue/${row?.doctor_queue_entry_id || row?.id}/cancel`, {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-      });
-
-      if (!response.ok) {
-        const errorData = await response.json().catch(() => ({}));
-        throw new Error(errorData?.detail || `HTTP ${response.status}`);
-      }
-
+      await apiClient.post(`/doctor/queue/${row?.doctor_queue_entry_id || row?.id}/cancel`, undefined, { silent: true });
       notify.success(tI18n('cardio.appointment_cancelled'));
       loadMacOSCardiologyAppointments(true);
     } catch (error: unknown) {
-      logger.error('[Cardiology] Ошибка отмены записи:', error);
+      logger.error('[Cardiology] Cancellation failed', { status: isAxiosError(error) ? error.response?.status : undefined });
       notify.error(getErrorMessage(error) || tI18n('cardio.cardio_panel_appointment_cancel_failed'));
     } finally {
       setPendingVisitActions(count => count - 1);
@@ -1295,19 +1257,9 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
             notify.error(tI18n('cardio.no_queue_id_for_visit'));
             break;
           }
-          const token = tokenManager.getAccessToken();
-          const response = await fetch(`${API_V1_BASE}/doctor/queue/${queueEntryId}/start-visit`, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'Authorization': `Bearer ${token}`
-            }
-          });
-
-          if (response.ok) {
-            await loadMacOSCardiologyAppointments();
-            notify.success(tI18n('cardio.cardio_panel_patient_called', { name: row.patient_fio as string }));
-          }
+          await apiClient.post(`/doctor/queue/${queueEntryId}/start-visit`, undefined, { silent: true });
+          await loadMacOSCardiologyAppointments();
+          notify.success(tI18n('cardio.cardio_panel_patient_called', { name: row.patient_fio as string }));
         } catch (error: unknown) {
           notify.error(getErrorMessage(error, tI18n('cardio.cardio_panel_call_patient_failed')));
         }
@@ -1577,7 +1529,6 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
       navigationEpochRef.current += 1;
       setSelectedPatient(null);
       setSelectedServices([]);
-      setVisitData({ complaint: '', diagnosis: '', icd10: '', notes: '' });
       const completedTabParams = new URLSearchParams(location.search);
       completedTabParams.set('tab', 'queue');
       // Remove completed visit deep-link anchors. Otherwise the panel's
@@ -1652,62 +1603,24 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
     // the catch block (no error toast for a patient the doctor left).
     const epoch = navigationEpochRef.current;
     try {
-      const response = await fetch(`${API_V1_BASE}/v2/emr/${visitId}`, {
-        method: 'GET',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        }
-      });
+      const { data: emrData } = await apiClient.get(`/v2/emr/${visitId}`, { silent: true });
       if (epoch !== navigationEpochRef.current) return null;
-
-      if (response.ok) {
-        const emrData = await response.json();
-        if (epoch !== navigationEpochRef.current) return null;
-        setEmr(emrData);
-        return emrData;
-      }
-
-      if (response.status === 404) {
-        // EMR ещё не создана - это нормально
-        setEmr(null);
-        return null;
-      }
-
-      if (response.status === 401 || response.status === 403) {
-        logger.warn('[Cardiology] loadEMR: auth denied', { visitId, status: response.status });
-        notify.error(tI18n('cardio.emr_no_permission'));
-        setEmr(null);
-        return null;
-      }
-
-      if (response.status >= 500) {
-        logger.error('[Cardiology] loadEMR: server error', { visitId, status: response.status });
-        notify.error(tI18n('cardio.server_unavailable'));
-        setEmr(null);
-        return null;
-      }
-
-      // Other 4xx — surface the backend detail if available
-      const errorPayload = await response.json().catch(() => ({ detail: tI18n('cardio.cardio_panel_emr_load_error_short') }));
-      if (epoch !== navigationEpochRef.current) return null;
-      logger.warn('[Cardiology] loadEMR: client error', { visitId, status: response.status, errorPayload });
-      notify.error(getErrorMessage(errorPayload, tI18n('cardio.cardio_panel_emr_load_failed')));
-      setEmr(null);
-      return null;
+      setEmr(emrData);
+      return emrData;
     } catch (error: unknown) {
-      // AbortError happens when the parent component aborted the fetch
-      // (e.g. visitId changed) — not a user-facing error.
-      if ((error as Error)?.name === 'AbortError') {
-        logger.info('[Cardiology] loadEMR: aborted', { visitId });
-        return null;
-      }
-      // RETRO-3963-01 (independent re-review): a stale fetch that fails
-      // must not toast an error for a patient the doctor is no longer
-      // viewing.
       if (epoch !== navigationEpochRef.current) return null;
-      logger.error('[Cardiology] loadEMR: network error', { visitId, error: getErrorMessage(error) || error });
-      notify.error(getErrorMessage(error, tI18n('cardio.cardio_panel_emr_load_failed')));
+      if ((error as Error)?.name === 'AbortError' || (isAxiosError(error) && error.code === 'ERR_CANCELED')) return null;
+
+      const status = isAxiosError(error) ? error.response?.status : undefined;
+      setEmr(null);
+      if (status === 404) return null; // EMR ещё не создана
+      if (status === 401 || status === 403) {
+        notify.error(tI18n('cardio.emr_no_permission'));
+      } else if (status && status >= 500) {
+        notify.error(tI18n('cardio.server_unavailable'));
+      } else {
+        notify.error(getErrorMessage(error, tI18n('cardio.cardio_panel_emr_load_failed')));
+      }
       return null;
     }
   };
@@ -1832,7 +1745,8 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
     e.preventDefault();
     const { patientId, visitId } = getSelectedPatientContext();
 
-    if (!patientId) {
+    const draft = bloodDraftRef.current;
+    if (!patientId || !draft || draft.patientId !== patientId || draft.visitId !== visitId) {
       notify.error(tI18n('cardio.blood_test_no_patient'));
       return;
     }
@@ -1852,26 +1766,15 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
     };
 
     try {
-      const response = await fetch(`${API_V1_BASE}/cardio/blood-tests`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${tokenManager.getAccessToken()}`
-        },
-        body: JSON.stringify(payload)
-      });
-
-      if (response.ok) {
-        setShowForm({ open: false, type: 'blood' });
-        setBloodTestForm(getEmptyBloodTestForm());
-        await loadPatientData();
-        notify.success(tI18n('cardio.blood_test_saved'));
-        return;
-      }
-
-      const errorData = await response.json().catch(() => ({}));
-      notify.error(getErrorMessage(errorData?.detail || errorData?.message || '', tI18n('cardio.cardio_panel_blood_test_save_failed')));
+      await apiClient.post('/cardio/blood-tests', payload, { silent: true });
+      if (draft !== bloodDraftRef.current) return;
+      bloodDraftRef.current = null;
+      setShowForm({ open: false, type: 'blood' });
+      setBloodTestForm(getEmptyBloodTestForm());
+      notify.success(tI18n('cardio.blood_test_saved'));
+      await loadPatientData();
     } catch (error: unknown) {
+      if (draft !== bloodDraftRef.current) return;
       notify.error(getErrorMessage(error, tI18n('cardio.cardio_panel_blood_test_save_failed')));
     }
   };
@@ -1918,16 +1821,10 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
     }
 
     try {
-      const token = tokenManager.getAccessToken();
-      const response = await fetch(`${API_V1_BASE}/files/${file.id}/download`, {
-        headers: { 'Authorization': `Bearer ${token}` }
+      const { data: blob } = await apiClient.get<Blob>(`/files/${file.id}/download`, {
+        responseType: 'blob',
+        silent: true,
       });
-
-      if (!response.ok) {
-        throw new Error(tI18n('cardio.cardio_panel_download_failed_short'));
-      }
-
-      const blob = await response.blob();
       const url = window.URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
@@ -2068,7 +1965,6 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
     // navigation ticket still awaiting ensureCanonicalVisitId/loadEMR,
     // otherwise that late resolution would steal this selection.
     navigationEpochRef.current += 1;
-    setVisitData({ complaint: '', diagnosis: '', icd10: '', notes: '' });
     setSelectedPatient({
       id: patient.id,
       patient_id: patient.id,

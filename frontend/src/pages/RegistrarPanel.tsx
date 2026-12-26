@@ -67,8 +67,6 @@ const RegistrarPanel = () => {
     return tI18n('registrarPanel.' + key);
   };
   const { theme, getSpacing, getFontSize, getColor } = useTheme();
-  // Адаптивные цвета из централизованной системы темизации
-  const textColor = 'var(--mac-text-primary)';
 
   const {
     doctors,
@@ -214,11 +212,12 @@ const RegistrarPanel = () => {
     urlDate: searchParams.get('date'), todayStr, loadedDate, tI18n,
   });
   const currentWorklistLabel = selectedDoctorLabel || resolveRegistrarTabLabel(activeTab, queueProfiles, (key) => tI18n('registrarPanel.' + key));
+  const fallbackPatientLabel = tI18n('registrarPanel.rp_unknown_patient');
   const filteredAppointments = useMemo(() => computeRegistrarWorklistRows({
     appointments, activeTab, activeDoctorId, statusFilter, searchQuery: appliedSearch, patientFilter,
     queueProfiles, services,
-    fallbackPatientLabel: tI18n('registrarPanel.rp_unknown_patient'),
-   }), [appointments, activeTab, activeDoctorId, statusFilter, appliedSearch, patientFilter, queueProfiles, services]);
+    fallbackPatientLabel,
+  }), [appointments, activeTab, activeDoctorId, statusFilter, appliedSearch, patientFilter, queueProfiles, services, fallbackPatientLabel]);
 
   const {
     openRecordPreview,

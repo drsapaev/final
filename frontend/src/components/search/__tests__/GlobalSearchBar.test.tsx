@@ -275,13 +275,37 @@ describe('search result identity', () => {
     expect(input.getAttribute('aria-expanded')).toBe('false');
   });
 
-  it('offers retry after an outage and clears the error on success', async () => {
+  it.each(['button', 'Enter'])('retries via %s after an outage and keeps keyboard control', async method => {
     apiGet.mockRejectedValueOnce(new Error('503')).mockResolvedValueOnce({ data: { patients: [] } });
     renderSearchBar({ role: 'Cashier' });
-    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'QA' } });
-    fireEvent.click(within(await screen.findByRole('alert')).getByRole('button'));
+    const input = screen.getByRole('combobox');
+    act(() => input.focus());
+    fireEvent.change(input, { target: { value: 'QA' } });
+    const retry = within(await screen.findByRole('alert')).getByRole('button');
+    if (method === 'button') {
+      act(() => retry.focus());
+      fireEvent.click(retry);
+    } else {
+      fireEvent.keyDown(input, { key: 'Enter' });
+    }
     await waitFor(() => expect(apiGet).toHaveBeenCalledTimes(2));
     expect(screen.queryByRole('alert')).toBeNull();
+    expect(document.activeElement).toBe(input);
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(screen.queryByRole('listbox')).toBeNull();
+  });
+
+  it('returns focus to the input on Escape from the retry button without resubmitting', async () => {
+    apiGet.mockRejectedValueOnce(new Error('503'));
+    renderSearchBar({ role: 'Doctor' });
+    const input = screen.getByRole('combobox');
+    fireEvent.change(input, { target: { value: 'QA' } });
+    const retry = within(await screen.findByRole('alert')).getByRole('button');
+    act(() => retry.focus());
+    fireEvent.keyDown(retry, { key: 'Escape' });
+    expect(document.activeElement).toBe(input);
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(apiGet).toHaveBeenCalledTimes(1);
   });
 });
 

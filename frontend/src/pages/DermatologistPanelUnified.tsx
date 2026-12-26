@@ -28,7 +28,6 @@ import VisitTimeline from '../components/VisitTimeline';
 import { printPanelTicket } from '../services/panelPrint';
 import { queueService } from '../services/queue';
 import { printService } from '../services/print';
-import { getApiBaseUrl } from '../api/runtime';
 import { api } from '../api/client';  // PR-53: replace raw fetch with axios
 import type { AxiosResponse } from 'axios';
 import { resolveCanonicalVisitId } from '../utils/canonicalVisit';
@@ -63,7 +62,7 @@ import {
 } from './dermatologyVisitActions';
 import { Calendar, CheckCircle2, FileText, RotateCw, Stethoscope } from 'lucide-react';
 
-const API_V1_BASE = getApiBaseUrl();
+const validDermatologyTabs = [...DERMATOLOGY_PANEL_TABS];
 const DERMATOLOGY_REQUEST_COOLDOWN_MS = 5000;
 const DERMATOLOGY_WAITING_STATUSES = ['waiting', 'confirmed', 'pending'];
 const DERMATOLOGY_CALLED_STATUSES = ['called', 'in_progress'];
@@ -344,7 +343,12 @@ const DermatologistPanelUnified = () => {
   const confirm = confirmRaw;
   // STRAT#33: useTranslation adapter for confirm/notify i18n.
   const { t: tI18n } = useTranslation();
-  const t = tI18n as unknown as (key: string, options?: Record<string, unknown>) => string;
+  // The adapter creates a new translator on each render. Keep requests stable
+  // while translating any delayed notifications in the current language.
+  const translationRef = useRef(tI18n);
+  translationRef.current = tI18n;
+  const t = useCallback((key: string, options?: Record<string, unknown>) =>
+    translationRef.current(key, options), []);
   const { guardTransition, hasPendingOperations } = useLabDirtyGuard();
   // QW-6 (UX audit): session timeout warning
   const [sessionWarning, setSessionWarning] = useState<{ active: boolean } | null>(null);
@@ -433,7 +437,7 @@ const DermatologistPanelUnified = () => {
     defaultTab: 'queue',
     visitDeepLinkTab: 'visit',
     patientDeepLinkTab: 'patients',
-    validTabs: [...DERMATOLOGY_PANEL_TABS],
+    validTabs: validDermatologyTabs,
     tabAliases: dermatologyTabAliases,
   }) as {
     activeTab: string;
@@ -730,7 +734,7 @@ const DermatologistPanelUnified = () => {
         dermatologyRequestCache.appointments.promise = null;
       }
     }
-  }, [getAllPatientServicesCb]);
+  }, [getAllPatientServicesCb, t]);
 
   // Загружаем записи при переключении на вкладку
   useEffect(() => {
@@ -834,7 +838,6 @@ const DermatologistPanelUnified = () => {
             notify.error(t('derma.no_queue_id_for_visit'));
             break;
           }
-          const token = tokenManager.getAccessToken();
           const response = (await api.post(`/doctor/queue/${queueEntryId}/start-visit`)) as AxiosResponse<Record<string, unknown>>;
 
           if (response.status < 400) {
@@ -1133,7 +1136,7 @@ const DermatologistPanelUnified = () => {
     return () => {
       urlResolutionGenerationRef.current += 1;
     };
-  }, [location.search, patientIdFromUrl, visitIdFromUrl, selectedPatient?.patient_id, selectedPatient?.visit_id, currentAppointment?.visit_id, appointments, loadDermatologyAppointments, setActiveTab, setSelectedPatient]);
+  }, [location.search, patientIdFromUrl, visitIdFromUrl, selectedPatient?.patient_id, selectedPatient?.visit_id, currentAppointment?.visit_id, appointments, loadDermatologyAppointments, setActiveTab, setSelectedPatient, handleTabChange, t]);
 
   const currentVisitContext = useMemo<DermatologyVisitContext>(() => ({
     appointmentId: currentAppointment?.appointment_id ?? selectedPatient?.appointment_id ?? null,
@@ -1317,7 +1320,10 @@ const DermatologistPanelUnified = () => {
     }
   }, [updateSelectedPatient]);
 
-  useEffect(() => {
+  // Start the initial status read before the editor's persistence effect.
+  // Otherwise an initial status-only read can supersede the editor's newer
+  // queue refresh and leave a verified visit permanently disabled.
+  useLayoutEffect(() => {
     setEmr(null);
     setPrescription(null);
     setCanCreatePrescription(false);
