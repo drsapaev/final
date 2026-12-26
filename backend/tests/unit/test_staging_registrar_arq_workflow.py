@@ -164,6 +164,160 @@ def test_registrar_uses_the_reviewed_limited_worker_before_any_send():
 LAB_RELEASE = "354175777cccda4563ee3e46965e720911e2290f"
 LAB_TREE = "07486aaa92bdf5e731677dd5da590471dda1b762"
 REGISTRY_BLOB = "093968f1364b9eb8004d6c5bf6bfa753e6f85045"
+LAB_CANDIDATE = "de42cd5325b8e33a022355c78ca5e55566984e91"
+LAB_CANDIDATE_TREE = "5ba60203dcaa46c61987417c37641e8ed2ad5a49"
+
+
+def test_merged_lab_candidate_is_an_owner_only_separate_mode():
+    mode = "lab-de42cd53-arq"
+    assert f"- {mode}" in DISPATCH
+    assert f"inputs.source-sha == '{LAB_CANDIDATE}'" in DISPATCH
+    assert f"native-lab-candidate: ${{{{ inputs.acceptance == '{mode}' }}}}" in DISPATCH
+    for key in ("native-arq", "native-lab-arq"):
+        line = DISPATCH.split(f"      {key}: ", 1)[1].splitlines()[0]
+        assert f"inputs.acceptance == '{mode}'" in line
+    guard = PROTECTED.split("(!inputs.native-lab-candidate ||", 1)[1].split(")) &&", 1)[
+        0
+    ]
+    for required in (
+        "inputs.native-lab-arq && inputs.native-arq && !inputs.native-registrar-arq",
+        "!inputs.native-lab-release && !inputs.native-live && !inputs.native-live-merged",
+        "!inputs.native-menu && !inputs.native-booking && !inputs.native-protected",
+        "!inputs.native-queue-clear && !inputs.clear-staging-menu-queue && !inputs.confirm-queue-clear",
+        "github.actor == github.repository_owner && github.triggering_actor == github.repository_owner",
+        "github.run_attempt == '1' && github.ref == 'refs/heads/main' && github.workflow_sha == github.sha",
+        "github.workflow_ref == 'drsapaev/final/.github/workflows/staging-miniapp-native-live.yml@refs/heads/main'",
+        f"inputs.source-sha == '{LAB_CANDIDATE}'",
+    ):
+        assert required in guard
+    assert "environment: staging-integrations" in PROTECTED
+    assert (
+        "if: env.RUN_LAB_ARQ_ACCEPTANCE == 'true' && !inputs.native-lab-candidate"
+        in PROTECTED
+    )
+    rechecks = 'bash "$d/verify-lab-candidate.sh" "$d/source" "$REVIEWED_SHA" "$WORKFLOW_SHA" runtime'
+    assert PROTECTED.count(rechecks) == 2
+    expose = PROTECTED.split("- name: Expose only the verified Mini App gateway", 1)[1]
+    assert expose.index(rechecks) < expose.index('test -n "${TUNNEL_TOKEN:-}"')
+    process = PROTECTED.split("- name: Process one versioned visit reminder", 1)[1]
+    assert process.index(rechecks) < process.index('test -n "$ARQ_STAGING_BOT_TOKEN"')
+
+
+@pytest.mark.parametrize(
+    "bad_field",
+    [
+        None,
+        "sha",
+        "workflow",
+        "repository",
+        "event",
+        "ref",
+        "attempt",
+        "actor",
+        "trigger",
+        "event_sha",
+        "workflow_ref",
+        "fetch",
+        "main",
+        "ancestor",
+        "tree",
+        "registry",
+        "worker",
+        "helper",
+        "trusted_diff",
+        "head",
+        "dirty",
+        "phase",
+    ],
+)
+def test_merged_lab_candidate_checkout_fails_closed(tmp_path, bad_field):
+    shell = "C:/Program Files/Git/bin/bash.exe" if os.name == "nt" else "bash"
+    executable = shutil.which(shell)
+    if not executable:
+        pytest.skip("Bash is required for the Actions checkout")
+    fragment = PROTECTED.split('cat > "$d/verify-lab-candidate.sh" <<\'SH\'\n', 1)[
+        1
+    ].split("\n          SH\n", 1)[0]
+    stub = r"""
+        git() {
+            case "$3" in
+                fetch) [[ "$BAD" != fetch ]] ;;
+                merge-base) [[ "$BAD" != ancestor ]] ;;
+                diff)
+                    if [[ "$*" == *"HEAD --"* ]]; then [[ "$BAD" != dirty ]]
+                    else [[ "$BAD" != trusted_diff ]]; fi ;;
+                rev-parse)
+                    case "$4" in
+                        refs/remotes/origin/main) [[ "$BAD" == main ]] && echo wrong || echo "$WORKFLOW" ;;
+                        "$CANDIDATE^{tree}") [[ "$BAD" == tree ]] && echo wrong || echo "$TREE" ;;
+                        "$CANDIDATE:docs/audit-registry/registry.json") [[ "$BAD" == registry ]] && echo wrong || echo "$REGISTRY" ;;
+                        "$WORKFLOW:ops/scripts/staging_lab_arq_worker.py") [[ "$BAD" == worker ]] && echo wrong || echo "$WORKER" ;;
+                        "$WORKFLOW:ops/scripts/staging_miniapp_arq_check.py") [[ "$BAD" == helper ]] && echo wrong || echo "$HELPER" ;;
+                        HEAD) [[ "$BAD" == head ]] && echo wrong || echo "$CANDIDATE" ;;
+                        *) return 1 ;;
+                    esac ;;
+                *) return 1 ;;
+            esac
+        }
+    """
+    workflow = "b" * 40
+    env = {
+        "BAD": bad_field or "",
+        "CANDIDATE": LAB_CANDIDATE,
+        "WORKFLOW": workflow,
+        "TREE": LAB_CANDIDATE_TREE,
+        "REGISTRY": REGISTRY_BLOB,
+        "WORKER": "56c7180509e4d4398ecd7cb69bd10ff4a88a941c",
+        "HELPER": HELPER,
+        "GITHUB_REPOSITORY": "drsapaev/final",
+        "GITHUB_EVENT_NAME": "workflow_dispatch",
+        "GITHUB_REF": "refs/heads/main",
+        "GITHUB_RUN_ATTEMPT": "1",
+        "GITHUB_ACTOR": "owner",
+        "GITHUB_TRIGGERING_ACTOR": "owner",
+        "GITHUB_REPOSITORY_OWNER": "owner",
+        "GITHUB_SHA": workflow,
+        "WORKFLOW_REF": "drsapaev/final/.github/workflows/staging-miniapp-native-live.yml@refs/heads/main",
+    }
+    overrides = {
+        "repository": "GITHUB_REPOSITORY",
+        "event": "GITHUB_EVENT_NAME",
+        "ref": "GITHUB_REF",
+        "attempt": "GITHUB_RUN_ATTEMPT",
+        "actor": "GITHUB_ACTOR",
+        "trigger": "GITHUB_TRIGGERING_ACTOR",
+        "event_sha": "GITHUB_SHA",
+        "workflow_ref": "WORKFLOW_REF",
+    }
+    if bad_field in overrides:
+        env[overrides[bad_field]] = "wrong"
+    sha = "0" * 40 if bad_field == "sha" else LAB_CANDIDATE
+    workflow_arg = "invalid" if bad_field == "workflow" else workflow
+    phase = "invalid" if bad_field == "phase" else "runtime"
+    result = subprocess.run(
+        [
+            executable,
+            "--noprofile",
+            "--norc",
+            "-s",
+            "--",
+            "source",
+            sha,
+            workflow_arg,
+            phase,
+        ],
+        cwd=tmp_path,
+        input=textwrap.dedent(stub) + "\n" + textwrap.dedent(fragment),
+        env={
+            **env,
+            **{k: os.environ[k] for k in ("PATH", "SystemRoot") if k in os.environ},
+        },
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert (result.returncode == 0) == (bad_field is None), result.stderr
 
 
 def test_lab_release_is_owner_only_and_bound_to_the_restricted_worker():
@@ -387,7 +541,10 @@ def test_lab_release_rechecks_files_and_source_before_private_send(tmp_path, dri
         ("true", "false", (), False),
         ("TRUE", "true", (), False),
         ("false", "false", ("lab_pr",), False),
-        *[("true", "true", (flag,), False) for flag in ("menu", "lab_pr", "clear", "booking")],
+        *[
+            ("true", "true", (flag,), False)
+            for flag in ("menu", "lab_pr", "clear", "booking")
+        ],
     ],
 )
 def test_lab_release_gateway_adds_only_session_list(
@@ -395,16 +552,31 @@ def test_lab_release_gateway_adds_only_session_list(
 ):
     marker = 'python3 - "$d" "$RUN_ARQ_ACCEPTANCE" "$RUN_MENU_ACCEPTANCE" '
     assert PROTECTED.count(marker) == 1
-    block = PROTECTED.split(marker)[1].split("<<'PY'\n", 1)[1].split("\n          PY\n", 1)[0]
+    block = (
+        PROTECTED.split(marker)[1]
+        .split("<<'PY'\n", 1)[1]
+        .split("\n          PY\n", 1)[0]
+    )
     (tmp_path / "asset-list").write_text(
         "/usr/share/nginx/html/assets/synthetic.js\n", encoding="utf-8"
     )
-    flags = [str(key in other_flags).lower() for key in ("menu", "lab_pr", "clear", "booking")]
+    flags = [
+        str(key in other_flags).lower()
+        for key in ("menu", "lab_pr", "clear", "booking")
+    ]
     env = {"RUN_LAB_RELEASE": release, "RUN_REGISTRAR_ARQ": registrar}
     if os.name == "nt":
         env["SystemRoot"] = os.environ["SystemRoot"]
     subprocess.run(
-        [sys.executable, "-I", "-c", textwrap.dedent(block), str(tmp_path), "true", *flags],
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            textwrap.dedent(block),
+            str(tmp_path),
+            "true",
+            *flags,
+        ],
         env=env,
         cwd=tmp_path,
         check=True,
@@ -412,11 +584,19 @@ def test_lab_release_gateway_adds_only_session_list(
     )
     config = (tmp_path / "ingress.conf").read_text(encoding="utf-8")
     routes = config.split(" $destination {", 1)[1].split("\n}", 1)[0]
-    assert "default denied;" in routes and "if ($destination = denied) { return 404; }" in config
+    assert (
+        "default denied;" in routes
+        and "if ($destination = denied) { return 404; }" in config
+    )
     prefix = "/api/v1/telegram/mini-app/"
     expected = {
         f'"POST:{prefix}{path}" api;'
-        for path in ("auth/exchange", "patient/manifest", "cabinet/summary", "onboarding/requests")
+        for path in (
+            "auth/exchange",
+            "patient/manifest",
+            "cabinet/summary",
+            "onboarding/requests",
+        )
     }
     if allowed:
         expected.add(f"~^POST:{prefix}sessions/list$ api;")
