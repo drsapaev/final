@@ -110,12 +110,12 @@ describe('HeaderNew theme menu', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Выбрать тему' }));
     // HDR-FX-1 (P1-3): scheme items are menuitemradio now, not bare buttons.
-    fireEvent.click(await screen.findByRole('menuitemradio', { name: 'Темная' }));
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: 'Тёмная' }));
 
     await waitFor(() => {
       expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
       expect(document.body.classList.contains('dark-theme')).toBe(true);
-      expect(screen.queryByRole('menuitemradio', { name: 'Темная' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('menuitemradio', { name: 'Тёмная' })).not.toBeInTheDocument();
     });
     // Codex round 4 (P2): selection unmounts the focused item - the trigger
     // must regain focus instead of dropping it to <body>.
@@ -128,7 +128,7 @@ describe('HeaderNew theme menu', () => {
     menuContainer.dataset.themeMenu = 'true';
 
     const label = document.createElement('span');
-    const textNode = document.createTextNode('Темная');
+    const textNode = document.createTextNode('Тёмная');
     label.appendChild(textNode);
     menuContainer.appendChild(label);
 
@@ -174,8 +174,73 @@ describe('HeaderNew chrome (HDR-FX-1)', () => {
     expect(screen.getByRole('banner')).toHaveAttribute('data-role', 'admin');
     expect(screen.getByTestId('global-search')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Выбрать тему' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'QA User — Профиль пользователя' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '⌘K — Открыть командную палитру' })).toHaveTextContent('⌘K');
+    expect(screen.getByRole('button', { name: 'QA User — Профиль пользователя' })).toHaveTextContent('QA User');
+  });
+
+  it.each([
+    ['MacIntel', '⌘K'],
+    ['Win32', 'Ctrl+K'],
+  ])('uses the same visible and accessible palette shortcut on %s', (platform, shortcut) => {
+    const platformSpy = vi.spyOn(navigator, 'platform', 'get').mockReturnValue(platform);
+    try {
+      renderHeader();
+      const button = screen.getByRole('button', { name: `${shortcut} — Открыть командную палитру` });
+      expect(button).toHaveTextContent(shortcut);
+    } finally {
+      platformSpy.mockRestore();
+    }
+  });
+
+  it.each([
+    ['qa', 'qa'],
+    ['', 'Профиль'],
+  ])('keeps the profile name when the label collapses for username "%s"', (username, displayName) => {
+    renderHeader({ profile: { role: 'Admin', full_name: '', username } });
+    const name = `${displayName} — Профиль пользователя`;
+    const button = screen.getByRole('button', { name });
+    const label = screen.getByText(displayName);
+    expect(button).toContainElement(label);
+    // jsdom does not apply the narrow-screen media query.
+    label.hidden = true;
+    expect(button).toHaveAccessibleName(name);
+  });
+
+  it('overflow menu: Escape from a focused child closes it and restores trigger focus', () => {
+    renderHeader({ role: 'Admin', path: '/admin' });
+    const trigger = screen.getByRole('button', { name: 'Ещё' });
+
+    fireEvent.click(trigger);
+    expect(trigger).toHaveAttribute('aria-expanded', 'true');
+
+    const child = screen.getByRole('button', { name: 'Выбрать тему' });
+    child.focus();
+    expect(child).toHaveFocus();
+
+    fireEvent.keyDown(child, { key: 'Escape' });
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    expect(trigger).toHaveFocus();
+  });
+
+  it.each([
+    ['Язык', 'option'],
+    ['Выбрать тему', 'menuitemradio'],
+  ])('Escape closes the nested %s menu before the overflow', async (label, itemRole) => {
+    renderHeader();
+    const more = screen.getByRole('button', { name: 'Ещё' });
+    fireEvent.click(more);
+    const child = screen.getByRole('button', { name: label });
+    fireEvent.click(child);
+    const item = screen.getByRole(itemRole, itemRole === 'option' ? { selected: true } : { checked: true });
+    await waitFor(() => expect(item).toHaveFocus());
+
+    fireEvent.keyDown(item, { key: 'Escape' });
+    expect(child).toHaveFocus();
+    expect(child).toHaveAttribute('aria-expanded', 'false');
+    expect(more).toHaveAttribute('aria-expanded', 'true');
+
+    fireEvent.keyDown(child, { key: 'Escape' });
+    expect(more).toHaveAttribute('aria-expanded', 'false');
+    expect(more).toHaveFocus();
   });
 
   it('theme menu: ArrowDown opens, items are menuitemradio with aria-checked, Escape closes and restores focus (P1-3)', async () => {
@@ -203,7 +268,7 @@ describe('HeaderNew chrome (HDR-FX-1)', () => {
     const trigger = screen.getByRole('button', { name: 'Выбрать тему' });
     fireEvent.click(trigger);
 
-    const names = ['Светлая', 'Темная', 'Авто'];
+    const names = ['Светлая', 'Тёмная', 'Авто'];
     const items = names.map((n) => screen.getByRole('menuitemradio', { name: n }));
     await waitFor(() => expect(items[0]).toHaveFocus());
 
@@ -222,6 +287,7 @@ describe('HeaderNew chrome (HDR-FX-1)', () => {
     const trigger = screen.getByRole('button', { name: 'QA User — Профиль пользователя' });
 
     fireEvent.click(trigger);
+    expect(screen.getByRole('menu', { name: 'Меню профиля' })).toHaveTextContent('QA User');
     const firstItem = await screen.findByRole('menuitem', { name: 'Профиль' });
     await waitFor(() => expect(firstItem).toHaveFocus());
 
@@ -369,5 +435,17 @@ describe('HeaderNew brand navigation (HDR-POLISH-2, audit P3-3)', () => {
     // matching on every width where the brand text is visible.
     const brand = screen.getByRole('button', { name: 'Управление клиникой — На главную' });
     expect(brand).toContainElement(visibleText);
+  });
+});
+
+describe('cashier access from registrar', () => {
+  it('hides the shortcut for a registrar without cashier access', () => {
+    renderHeader({ role: 'Registrar', path: '/registrar' });
+    expect(screen.queryByTitle('Кассир')).toBeNull();
+  });
+  it('checks all roles before exposing the cashier shortcut', () => {
+    renderHeader({ profile: { role: 'Registrar', roles: ['Cashier'] }, path: '/registrar' });
+    fireEvent.click(screen.getByTitle('Кассир'));
+    expect(screen.getByTestId('location-probe')).toHaveTextContent('/cashier');
   });
 });
