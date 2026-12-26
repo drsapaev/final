@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from fastapi import HTTPException
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 
 from app.crud import appointment as appointment_crud
@@ -25,6 +25,7 @@ from app.schemas.registrar_queue_transfer import (
 from app.services.appointment_eligibility import ensure_doctor_eligible_for_appointment
 from app.services.appointment_slot_guard import lock_doctor_for_slot_reservation
 from app.services.queue_service import queue_service
+from app.services.queue_svc._ticket_visibility import QueueNumberVisibilityError
 
 
 @dataclass(slots=True)
@@ -151,6 +152,40 @@ class RegistrarQueueTransferService:
         expected_source_id: int,
         expected_number: int,
         reason_code: str = "doctor_replacement",
+    ) -> QueueTransferResponse:
+        try:
+            return self._transfer(
+                db,
+                entry_id=entry_id,
+                target_queue_id=target_queue_id,
+                user=user,
+                expected_source_id=expected_source_id,
+                expected_number=expected_number,
+                reason_code=reason_code,
+            )
+        except QueueNumberVisibilityError as exc:
+            db.rollback()
+            raise QueueTransferError(exc.status_code, exc.code) from exc
+        except DBAPIError as exc:
+            # Locking linked rows or writing history may be denied independently.
+            state = getattr(exc.orig, "sqlstate", None) or getattr(
+                exc.orig, "pgcode", None
+            )
+            if state != "42501":
+                raise
+            db.rollback()
+            raise QueueTransferError(503, "queue_transfer_unavailable") from exc
+
+    def _transfer(
+        self,
+        db: Session,
+        *,
+        entry_id: int,
+        target_queue_id: int,
+        user: User,
+        expected_source_id: int,
+        expected_number: int,
+        reason_code: str,
     ) -> QueueTransferResponse:
         _require_registrar_role(user)
         entry, initial_source, _ = _load_transferable_source(db, entry_id)
