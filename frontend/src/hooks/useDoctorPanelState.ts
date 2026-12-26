@@ -14,7 +14,7 @@
  * declare their allowed tabs and deep-link destinations in concert with the sidebar.
  */
 import { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate, useNavigationType } from 'react-router-dom';
 import { clearPatientLinkParams, readPatientLink, resolveSpecialistTab } from '../routing/panelTabs';
 import { useGuardedLabNavigate, useLabDirtyGuard } from '../components/laboratory/LabDirtyGuardContext';
 
@@ -39,6 +39,7 @@ export function useDoctorPanelState({
 } = {}) {
   const location = useLocation();
   const navigate = useNavigate();
+  const navigationType = useNavigationType();
 
   const searchParams = useMemo(() => new URLSearchParams(location.search), [location.search]);
 
@@ -114,11 +115,16 @@ export function useDoctorPanelState({
 
   const [selectedPatient, setSelectedPatient] = useState(null);
 
-  // An explicit but invalid identity revokes the old editor before paint.
-  // Ordinary tab URLs without IDs keep the current manual selection.
+  // Back/Forward into an unlinked entry cannot prove which patient it
+  // belonged to. A regular tab click can keep the current manual choice.
+  const linked = Boolean(patientIdFromUrl || visitIdFromUrl);
+  const previousLinked = useRef(linked);
   useLayoutEffect(() => {
-    if (invalidPatientLink) setSelectedPatient(null);
-  }, [invalidPatientLink, location.search]);
+    if (invalidPatientLink || (navigationType === 'POP' && previousLinked.current && !linked)) {
+      setSelectedPatient(null);
+    }
+    previousLinked.current = linked;
+  }, [invalidPatientLink, linked, navigationType, location.key]);
 
   return {
     activeTab,

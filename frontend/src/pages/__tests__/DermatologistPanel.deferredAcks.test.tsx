@@ -318,6 +318,21 @@ function renderWithDirtyGuard(ui: ReactElement, options: Parameters<typeof rende
   );
 }
 
+it('does not open a late queue start when Patients is now active without a selection', async () => {
+  let resolveStart!: () => void;
+  vi.mocked(queueService.startVisit).mockImplementationOnce(() => new Promise(resolve => {
+    resolveStart = () => resolve(START_VISIT_ACK_A as never);
+  }));
+  renderWithDirtyGuard(<><DermatologistPanelUnified /><NavigateProbe /></>, {
+    routerProps: { initialEntries: ['/doctor/dermatology'] },
+  });
+  fireEvent.click(await screen.findByTestId('livequeue-start-501'));
+  await act(async () => holder.navigate?.('/doctor/dermatology?tab=patients'));
+  await act(async () => resolveStart());
+  expect(screen.getByTestId('patients-tab')).toBeInTheDocument();
+  expect(screen.queryByTestId('emr-editor')).toBeNull();
+});
+
 describe('derma deferred completion acknowledgement (DERMACOMPLETE-FE-002 follow-up)', () => {
   it('suppresses the success toast and all consequences for a stale completion (pre-fix: toast fires before the guard)', async () => {
     mockedCompleteVisit.mockImplementation(() => new Promise((resolve) => {

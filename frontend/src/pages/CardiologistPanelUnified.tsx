@@ -1,7 +1,7 @@
 import { lazy, Suspense, useState, useEffect, useLayoutEffect, useCallback, useRef } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 // P-009 fix: shared doctor panel state hook
-import { CARDIOLOGY_TABS } from '../routing/panelTabs';
+import { CARDIOLOGY_TABS, clearPatientLinkParams } from '../routing/panelTabs';
 import { useDoctorPanelState } from '../hooks/useDoctorPanelState';
 // P-016 (UX audit): persist cardiologist settings (ldlThreshold) in
 // localStorage so they survive page reloads. Cardioplan slice 5: the
@@ -114,7 +114,7 @@ type SelectedPatient = {
 type DoctorPanelState = {
   activeTab: string;
   setActiveTab: (tab: string) => void;
-  handleTabChange: (tab: string, beforeTransition?: () => void) => void;
+  handleTabChange: ReturnType<typeof useDoctorPanelState>['handleTabChange'];
   patientIdFromUrl: number | null;
   visitIdFromUrl: number | null;
   invalidPatientLink: boolean;
@@ -165,21 +165,20 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
   // dialog, network) before the irreversible POST and the clinical UI reset.
   const selectedPatientRef = useRef(selectedPatient);
   selectedPatientRef.current = selectedPatient;
-  // CARDVISIT-FE-001 (audit 3886 round 24): one navigation-intent epoch for
-  // every entry path that resolves a canonical visit id before selecting
-  // the patient (appointment row click, view_emr action, complete action).
-  // The latest intent wins: a delayed canonical-visit lookup for patient A
-  // cannot switch the selected patient, EMR and active tab after the
-  // doctor already moved to patient B.
-  // RETRO-3963-01 (post-merge review 3968): the epoch is now the single
-  // invalidation point for EVERY authoritative selection — not only the
-  // three appointment-derived paths but also patient-search picks, queue
-  // start/open-visit, URL deep-link hydration, completion deselect and the
-  // explicit cancel — plus unmount, so no late async resolution can steal
-  // a newer clinical context.
+  // A pending appointment lookup can supersede another lookup, but cannot
+  // invalidate the displayed patient until the leave guard accepts the change.
+  const lookupEpochRef = useRef(0);
+  const currentLocation = useRef<typeof location | null>(location);
+  useLayoutEffect(() => {
+    currentLocation.current = location;
+    return () => {
+      currentLocation.current = null;
+      lookupEpochRef.current += 1;
+    };
+  }, [location]);
+
+  // The committed selection owns the patient and EMR requests.
   const navigationEpochRef = useRef(0);
-  // RETRO-3963-01: leaving the panel invalidates every in-flight navigation
-  // ticket — a resolution that lands after unmount must be a no-op.
   useEffect(() => () => { navigationEpochRef.current += 1; }, []);
   const [selectedServices, setSelectedServices] = useState<unknown[]>([]);
   const [pendingVisitActions, setPendingVisitActions] = useState(0);
@@ -659,7 +658,8 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
 
   // Only a new URL target can retire the previous selection. A tab change
   // or a queue refresh must not challenge a later manual row selection.
-  const linkTarget = invalidPatientLink ? location.search : `${patientIdFromUrl ?? ''}|${visitIdFromUrl ?? ''}`;
+  const linkTarget = invalidPatientLink ? location.search
+    : patientIdFromUrl || visitIdFromUrl ? `${patientIdFromUrl ?? ''}|${visitIdFromUrl ?? ''}` : null;
   const previousTarget = useRef(linkTarget);
   useLayoutEffect(() => {
     if (previousTarget.current === linkTarget) return;
@@ -676,7 +676,7 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
 
   const hydratePatientFromUrl = useCallback(async () => {
     // P-009: patientIdFromUrl / visitIdFromUrl come from useDoctorPanelState
-    if (!patientIdFromUrl || selectedPatient !== selectedPatientRef.current) return;
+    if (!patientIdFromUrl || previousTarget.current !== linkTarget || selectedPatient !== selectedPatientRef.current) return;
 
     const selectedPatientId = selectedPatient?.patient?.id || selectedPatient?.patient_id || null;
     const selectedVisitId = selectedPatient?.visit_id || null;
@@ -768,7 +768,7 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
       if (liveSelectionIsOtherPatient() || liveSelectionContradictsVisit()) return;
       notify.error(getErrorMessage(error, tI18nRef.current('cardio.cardio_panel_patient_load_failed')));
     }
-  }, [patientIdFromUrl, visitIdFromUrl, selectedPatient, setSelectedPatient]);
+  }, [linkTarget, patientIdFromUrl, visitIdFromUrl, selectedPatient, setSelectedPatient]);
 
   useEffect(() => {
     hydratePatientFromUrl();
@@ -786,7 +786,7 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
 
   useEffect(() => {
     // P-009: patientIdFromUrl / visitIdFromUrl come from useDoctorPanelState
-    if ((!patientIdFromUrl && !visitIdFromUrl) || appointments.length === 0) {
+    if (previousTarget.current !== linkTarget || (!patientIdFromUrl && !visitIdFromUrl) || appointments.length === 0) {
       return;
     }
 
@@ -847,7 +847,7 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
       // post-await rechecks still pass because no ticket was taken).
       return didChange ? nextPatient : prev;
     });
-  }, [appointments, patientIdFromUrl, visitIdFromUrl, setSelectedPatient]);
+  }, [appointments, linkTarget, patientIdFromUrl, visitIdFromUrl, setSelectedPatient]);
 
   // Функция для получения всех услуг пациента из всех записей
   const getAllPatientServicesCb = useCallback((patientId: string | number | null | undefined, allAppointments: Record<string, unknown>[]) => {
@@ -1113,23 +1113,44 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
   }, [fetchPatientData, transformPatientData, createPartialPatientFromRow]);
 
   // Обработчики для таблицы записей
-  const handleAppointmentRowClick = async (row: Record<string, unknown>) => {
-    // Можно открыть детали записи или переключиться на прием
-    if (row.patient_fio) {
-      preloadVisitTab();
-      // CARDVISIT-FE-001: this click's navigation ticket.
-      const epoch = ++navigationEpochRef.current;
-      const appointmentId = row.appointment_id || null;
+  const commitManualSelection = (patient: SelectedPatient | null) => {
+    // Router navigation can commit after the local state update. Retire
+    // the outgoing link immediately so its effects cannot rehydrate it,
+    // and its removal will not invalidate the new patient's EMR request.
+    previousTarget.current = null;
+    lookupEpochRef.current += 1;
+    navigationEpochRef.current += 1;
+    setEmr(null);
+    setSelectedServices([]);
+    setSelectedPatient(patient);
+  };
+
+  const requestPatientSelection = (patient: SelectedPatient, tab = 'visit') => {
+    // Queue start is asynchronous in CardiologyQueueTab. Ignore a callback
+    // from a previous screen even if the URL still carries the same IDs.
+    if (currentLocation.current !== location) return;
+    goToTab(tab, () => commitManualSelection(patient), { clearPatientLink: true });
+  };
+
+  const handleAppointmentRowClick = async (
+    row: Record<string, unknown>,
+    action: 'view' | 'view_emr' | 'complete' = 'view',
+  ) => {
+    if (action === 'view' && !row.patient_fio) return;
+    preloadVisitTab();
+    const epoch = ++lookupEpochRef.current;
+    try {
       const visitId = await ensureCanonicalVisitId(row);
-      if (epoch !== navigationEpochRef.current) return;
+      if (epoch !== lookupEpochRef.current) return;
       if (!visitId) {
-        notify.error(tI18n('cardio.no_visit_id'));
+        notify.error(action === 'complete' ? tI18n('cardio.no_visit_id_for_complete')
+          : action === 'view_emr' ? tI18n('cardio.emr_no_visit_id') : tI18n('cardio.no_visit_id'));
         return;
       }
 
-      const patientData: SelectedPatient = {
+      requestPatientSelection({
         id: row.id as string | number | undefined,
-        appointment_id: (appointmentId as string | number | null) ?? null,
+        appointment_id: (row.appointment_id as string | number | null) ?? null,
         visit_id: visitId,
         patient_id: row.patient_id as string | number | undefined,
         patient_name: row.patient_fio as string,
@@ -1137,26 +1158,15 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
         number: row.id as string | number | undefined,
         doctor_queue_entry_id: resolveDoctorQueueEntryId(row),
         source: 'appointments',
-        status: (row.status as string | null) ?? null,
+        status: action === 'complete' ? 'in_cabinet' : (row.status as string | null) ?? null,
         payment_status: (row.payment_status as string | null) ?? null,
         discount_mode: row.discount_mode as string | undefined,
         specialty: (row.specialty as string) || 'cardiology'
-      };
-      setSelectedPatient(patientData);
-
-      // Если запись завершена - загружаем EMR для просмотра
-      const isCompleted = row.status === 'served' || row.status === 'completed' || row.status === 'done';
-      if (isCompleted) {
-        await loadEMR(visitId);
-      } else {
-        // Для незавершённых записей очищаем EMR
-        setEmr(null);
-      }
-
-      // RETRO-3963-01: loadEMR is another async boundary — the tab switch
-      // belongs to this click only if no newer selection happened meanwhile.
-      if (epoch !== navigationEpochRef.current) return;
-      goToTab('visit');
+      });
+    } catch (error: unknown) {
+      if (epoch !== lookupEpochRef.current) return;
+      notify.error(getErrorMessage(error, action === 'complete'
+        ? tI18n('cardio.cardio_panel_complete_visit_failed') : tI18n('cardio.no_visit_id')));
     }
   };
 
@@ -1197,50 +1207,10 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
 
     switch (action) {
       case 'view':
-        await handleAppointmentRowClick(row);
+      case 'view_emr':
+      case 'complete':
+        await handleAppointmentRowClick(row, action);
         break;
-      case 'view_emr':{
-          preloadVisitTab();
-          // Просмотр EMR для завершённой записи
-          // CARDVISIT-FE-001: this action's navigation ticket.
-          const epoch = ++navigationEpochRef.current;
-          const appointmentId = row.appointment_id || null;
-          const visitId = await ensureCanonicalVisitId(row);
-          if (epoch !== navigationEpochRef.current) break;
-          if (!visitId) {
-            notify.error(tI18n('cardio.emr_no_visit_id'));
-            break;
-          }
-
-          // Создаем объект пациента
-          const patientData: SelectedPatient = {
-            id: row.id as string | number | undefined,
-            appointment_id: (appointmentId as string | number | null) ?? null,
-            visit_id: visitId,
-            patient_id: row.patient_id as string | number | undefined,
-            patient_name: row.patient_fio as string,
-            phone: row.patient_phone as string | undefined,
-            number: row.id as string | number | undefined,
-            doctor_queue_entry_id: resolveDoctorQueueEntryId(row),
-            source: 'appointments',
-            status: (row.status as string | null) ?? null,
-            payment_status: (row.payment_status as string | null) ?? null,
-            discount_mode: row.discount_mode as string | undefined,
-            specialty: (row.specialty as string) || 'cardiology'
-          };
-
-          setSelectedPatient(patientData);
-
-          // Загружаем EMR
-          await loadEMR(visitId);
-
-          // RETRO-3963-01: recheck after the EMR fetch — a newer selection
-          // must keep its own tab.
-          if (epoch !== navigationEpochRef.current) break;
-          // Переходим на вкладку visit
-          goToTab('visit');
-          break;
-        }
       case 'call':
         // Вызвать пациента
         try {
@@ -1276,50 +1246,6 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
           notify.error(getErrorMessage(error, tI18n('cardio.cardio_panel_ticket_print_failed')));
         }
         break;
-      case 'complete':{
-          preloadVisitTab();
-          // Завершить приём
-          // CARDVISIT-FE-001: this action's navigation ticket.
-          const epoch = ++navigationEpochRef.current;
-          try {
-            const visitId = await ensureCanonicalVisitId(row);
-            if (epoch !== navigationEpochRef.current) break;
-            if (!visitId) {
-              notify.error(tI18n('cardio.no_visit_id_for_complete'));
-              break;
-            }
-            // Переходим на вкладку визита для завершения
-            const patient: SelectedPatient = {
-              id: row.id as string | number | undefined,
-              appointment_id: (row.appointment_id as string | number | null) ?? null,
-              visit_id: visitId,
-              patient_id: row.patient_id as string | number | undefined,
-              patient_name: row.patient_fio as string,
-              phone: row.patient_phone as string | undefined,
-              number: row.id as string | number | undefined,
-              doctor_queue_entry_id: resolveDoctorQueueEntryId(row),
-              source: 'appointments',
-              status: 'in_cabinet',
-              payment_status: (row.payment_status as string | null) ?? null,
-              discount_mode: row.discount_mode as string | undefined,
-              specialty: (row.specialty as string) || 'cardiology'
-            };
-
-            setSelectedPatient(patient);
-
-            // Загружаем EMR если есть
-            await loadEMR(patient.visit_id);
-
-            // RETRO-3963-01: recheck after the EMR fetch — a newer selection
-            // must keep its own tab.
-            if (epoch !== navigationEpochRef.current) break;
-            // Переходим на вкладку visit для завершения
-            goToTab('visit');
-          } catch (error: unknown) {
-            notify.error(getErrorMessage(error, tI18n('cardio.cardio_panel_complete_visit_failed')));
-          }
-          break;
-        }
       case 'edit':
         // Загружаем полные данные пациента перед открытием модального окна
         await handleEditPatient(row);
@@ -1519,17 +1445,13 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
       // A bare setActiveTab('queue') left ?tab=visit in the URL, and the
       // panel's URL-sync effect reopened an empty visit (CI regression).
       // Do not route an unconfirmed/stale ACK through this branch.
-      navigationEpochRef.current += 1;
-      setSelectedPatient(null);
-      setSelectedServices([]);
+      commitManualSelection(null);
       const completedTabParams = new URLSearchParams(location.search);
       completedTabParams.set('tab', 'queue');
       // Remove completed visit deep-link anchors. Otherwise the panel's
       // patientIdFromUrl / visitIdFromUrl hydration effect can re-select
       // the just-completed patient after the authoritative deselection.
-      completedTabParams.delete('patientId');
-      completedTabParams.delete('visitId');
-      completedTabParams.delete('visit_id');
+      clearPatientLinkParams(completedTabParams);
       navigate(
         { pathname: location.pathname, search: completedTabParams.toString() },
         { replace: true },
@@ -1953,12 +1875,7 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
   // queue context is attached — visits are opened from the queue screen, so
   // this selection only feeds history views and read-only context.
   const handlePatientSearchPick = (patient: PatientSearchResult) => {
-    // RETRO-3963-01 (review 3968): picking a patient from search is an
-    // authoritative selection. It must invalidate any appointment-path
-    // navigation ticket still awaiting ensureCanonicalVisitId/loadEMR,
-    // otherwise that late resolution would steal this selection.
-    navigationEpochRef.current += 1;
-    setSelectedPatient({
+    requestPatientSelection({
       id: patient.id,
       patient_id: patient.id,
       visit_id: null,
@@ -1968,17 +1885,12 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
       source: 'patient_search',
       status: null,
       specialty: 'cardiology',
-    });
+    }, activeTab);
   };
 
   const handleDoctorQueueStartVisit = (entry: CardiologyQueueEntry, result: { patient_id?: number | null; visit_id?: number | null }) => {
-    // RETRO-3963-01 (review 3968): starting a visit from the queue is an
-    // authoritative selection — same invalidation contract as the
-    // appointment paths, or a late appointment resolution could steal it.
-    navigationEpochRef.current += 1;
     preloadVisitTab();
-    setEmr(null);
-    setSelectedPatient({
+    requestPatientSelection({
       id: entry.id,
       patient_id: result.patient_id,
       visit_id: result.visit_id,
@@ -1990,22 +1902,12 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
       status: 'in_progress',
       specialty: 'cardiology',
     });
-    // Synchronous path: no await between the epoch invalidation above and
-    // this tab switch, so no post-await recheck is needed. If an await is
-    // ever inserted here, take a ticket (++navigationEpochRef) at entry and
-    // recheck after each await (RETRO-3963-01 protocol).
-    goToTab('visit');
   };
 
-  const handleDoctorQueueOpenVisit = async (entry: CardiologyQueueEntry, completed: boolean) => {
+  const handleDoctorQueueOpenVisit = (entry: CardiologyQueueEntry, completed: boolean) => {
     if (entry.patient_id == null || entry.visit_id == null) return;
-
-    // RETRO-3963-01 (review 3968): this open-visit selection owns the
-    // navigation intent from entry to the final goToTab — a late EMR fetch
-    // or appointment resolution must not steal the tab afterwards.
-    const epoch = ++navigationEpochRef.current;
     preloadVisitTab();
-    setSelectedPatient({
+    requestPatientSelection({
       id: entry.id,
       patient_id: entry.patient_id,
       visit_id: entry.visit_id,
@@ -2017,16 +1919,6 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
       status: completed ? 'completed' : entry.status,
       specialty: 'cardiology',
     });
-
-    if (completed) {
-      await loadEMR(entry.visit_id);
-    } else {
-      setEmr(null);
-    }
-    // RETRO-3963-01: recheck after the EMR fetch — a newer selection must
-    // keep its own tab.
-    if (epoch !== navigationEpochRef.current) return;
-    goToTab('visit');
   };
 
   const [focusStudy, setFocusStudy] = useState<'ecg' | 'echo'>();
@@ -2034,7 +1926,7 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
   const cardiologyQueuePanel = activeTab === 'queue'
     ? <CardiologyQueueTab
         onStartVisit={handleDoctorQueueStartVisit}
-        onOpenVisit={(entry, completed) => { void handleDoctorQueueOpenVisit(entry, completed); }}
+        onOpenVisit={handleDoctorQueueOpenVisit}
       />
     : null;
 
@@ -2095,14 +1987,7 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
                 emr={emr}
                 loading={pendingVisitActions > 0}
                 onCancel={() => {
-                  // RETRO-3971-04 residual: let the shared EMR leave guard
-                  // resolve Save/Discard/Stay before invalidating async work
-                  // or clearing the visit. handleTabChange commits the URL
-                  // and tab in the same confirmed transition.
-                  goToTab('queue', () => {
-                    navigationEpochRef.current += 1;
-                    setSelectedPatient(null);
-                  });
+                  goToTab('queue', () => commitManualSelection(null), { clearPatientLink: true });
                 }}
                 onComplete={handleCompleteVisitFromEMR}
                 onCompletionBlocked={handleEMRCompletionBlocked}

@@ -65,6 +65,34 @@ test.describe('Dental draft ownership and sidebar navigation', () => {
     expect(posts).toHaveLength(0);
   });
 
+  test('Back and Forward cannot carry a linked visit over a different manual selection', async ({ page }) => {
+    const { field, posts, patients, visit, search } = await openVisit(page);
+    await page.route('**/api/v1/patients/**', route => route.fulfill({ json: [{
+      id: 98772, first_name: 'Bravo', last_name: 'SYNTHETIC', full_name: 'SYNTHETIC Bravo',
+      created_at: '2026-01-01T10:10:00Z',
+    }] }));
+    await patients.click();
+    await search.fill('Bravo');
+    await page.getByRole('button', { name: /SYNTHETIC Bravo/ }).click();
+    await expect(page).not.toHaveURL(/98771|94101/);
+    await visit.click();
+    await expect(page).toHaveURL(/tab=visit/);
+    await expect(page.getByText(/Для протокола визита нужен канонический visit_id/)).toBeVisible();
+    await expect(field).toHaveCount(0);
+
+    await page.evaluate(() => history.back());
+    await expect(search).toBeVisible();
+    await page.evaluate(() => history.back());
+    await expect(field).toHaveValue(original);
+    await page.evaluate(() => history.forward());
+    await expect(search).toBeVisible();
+    await page.evaluate(() => history.forward());
+    await expect(page).toHaveURL(/\/doctor\/dentistry\?tab=visit$/);
+    await expect(page.getByRole('heading', { name: 'Протоколы визитов' })).toBeVisible();
+    await expect(field).toHaveCount(0);
+    expect(posts).toHaveLength(0);
+  });
+
   test('closing the compact menu cannot clear the dental selection or fire a panel shortcut', async ({ page }) => {
     await page.setViewportSize({ width: 375, height: 844 });
     const { field, posts } = await openVisit(page);

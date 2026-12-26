@@ -54,13 +54,23 @@ import { mapPatientDto, mapPatientDtos } from './mappers';
 // PATIENTS API
 // =====================================================================
 
+// PatientDtoSchema strips unknown keys. Reject a second, contradictory
+// patient identity before mapping, while both values are still available.
+function hasConflictingPatientId(row: unknown): boolean {
+  return typeof row === 'object' && row !== null && 'patient_id' in row &&
+    row.patient_id != null && (!('id' in row) || row.patient_id !== row.id);
+}
+
 /**
  * Получить пациента по ID.
  * @returns {Promise<Patient>} Domain Patient (canonical)
  * @throws {Error} Если пациент не найден или сеть недоступна
  */
-export async function getPatient(patientId: string | number): Promise<Patient> {
-  const response = await api.get<PatientDto>(`/patients/${patientId}`);
+export async function getPatient(patientId: string | number, signal?: AbortSignal): Promise<Patient> {
+  const response = await api.get<PatientDto>(`/patients/${patientId}`, { signal });
+  if (String(response.data?.id) !== String(patientId) || hasConflictingPatientId(response.data)) {
+    throw new Error('Patient identity mismatch');
+  }
   return mapPatientDto(response.data);
 }
 
@@ -134,8 +144,9 @@ export async function searchPatients(
     params: { q: query, ...pagination },
     signal,
   });
-  const patients = mapPatientDtos(response.data);
-  if (!Array.isArray(response.data) || (response.data.length && !patients.length)) {
+  if (!Array.isArray(response.data)) throw new Error('Invalid patient search response');
+  const patients = mapPatientDtos(response.data.filter(row => !hasConflictingPatientId(row)));
+  if (response.data.length && !patients.length) {
     throw new Error('Invalid patient search response');
   }
   return patients;

@@ -269,6 +269,7 @@ const DentistPanelUnified = () => {
     handleCompleteVisit,
     handleProtocolTemplateSelect,
   } = useDentistActions({
+    navigationKey: JSON.stringify([location.key, user?.id, user?.doctor_id]),
     tI18n,
     confirm,
     setLoading,
@@ -276,7 +277,7 @@ const DentistPanelUnified = () => {
     setSelectedPatient,
     // These actions select a new patient or complete the current visit.
     // Never carry a previous link over to that manual selection.
-    handleTabChange: tab => handleTabChange(tab, undefined, { clearPatientLink: true }),
+    handleTabChange: (tab, onAccepted) => handleTabChange(tab, onAccepted, { clearPatientLink: true }),
     ensureCanonicalVisitId,
     loadDentistryAppointments,
     loadDentistVisitProtocolByVisitId,

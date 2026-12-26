@@ -20,6 +20,8 @@ interface CalledQueuePatient {
 }
 
 interface UseDermaQueueVisitDeps {
+  /** Capture the panel selection when the queue action starts. */
+  beginSelection?: () => () => boolean;
   selectPatient: (patient: Record<string, unknown>) => void;
   /**
    * Audit 3892 self-review (deferred start-visit ack): returns false when a
@@ -31,7 +33,7 @@ interface UseDermaQueueVisitDeps {
   onDeferredAck?: (queueEntryId: string | number) => void;
 }
 
-export function useDermaQueueVisit({ selectPatient, shouldApplyAck, onDeferredAck }: UseDermaQueueVisitDeps) {
+export function useDermaQueueVisit({ beginSelection, selectPatient, shouldApplyAck, onDeferredAck }: UseDermaQueueVisitDeps) {
   const { t } = useTranslation();
 
   return useCallback(async (calledPatient: CalledQueuePatient | null | undefined): Promise<boolean> => {
@@ -45,6 +47,7 @@ export function useDermaQueueVisit({ selectPatient, shouldApplyAck, onDeferredAc
       return false;
     }
 
+    const stillCurrent = beginSelection?.();
     const queueEntryId = calledPatient.id as string | number;
     try {
       const response = await queueService.startVisit(queueEntryId) as Record<string, unknown>;
@@ -64,7 +67,7 @@ export function useDermaQueueVisit({ selectPatient, shouldApplyAck, onDeferredAc
       // Audit 3892 self-review: a deferred ack must not replace a newer
       // manual selection — apply the handoff only while the panel's current
       // selection still allows it (no selection, or the same queue entry).
-      if (shouldApplyAck && !shouldApplyAck(queueEntryId, patientId, visitId)) {
+      if ((stillCurrent && !stillCurrent()) || (shouldApplyAck && !shouldApplyAck(queueEntryId, patientId, visitId))) {
         onDeferredAck?.(queueEntryId);
         return true;
       }
@@ -89,7 +92,7 @@ export function useDermaQueueVisit({ selectPatient, shouldApplyAck, onDeferredAc
       notify.error(t('derma.derma_panel_start_visit_failed'));
       return false;
     }
-  }, [selectPatient, shouldApplyAck, onDeferredAck, t]);
+  }, [beginSelection, selectPatient, shouldApplyAck, onDeferredAck, t]);
 }
 
 export default useDermaQueueVisit;

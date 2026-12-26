@@ -23,12 +23,13 @@ const t = (key: string, params?: Record<string, unknown>) =>
 type Deps = Parameters<typeof useDentistActions>[0];
 
 const makeDeps = (overrides: Partial<Deps> = {}): Deps => ({
+  navigationKey: 'initial',
   tI18n: t,
   confirm: vi.fn(async (_options: Record<string, unknown>) => true),
   setLoading: vi.fn(),
   selectedPatient: null,
   setSelectedPatient: vi.fn(),
-  handleTabChange: vi.fn(),
+  handleTabChange: vi.fn((_tab: string, accept: () => void) => accept()),
   ensureCanonicalVisitId: vi.fn(async () => 55),
   loadDentistryAppointments: vi.fn(async () => []),
   loadDentistVisitProtocolByVisitId: vi.fn(async () => null),
@@ -69,7 +70,7 @@ describe('useDentistActions patient identity (DENTWORK-FE-001, audit 3892 round 
       visit_id: 55,
       source: 'appointments',
     }));
-    expect(deps.handleTabChange).toHaveBeenCalledWith('visit');
+    expect(deps.handleTabChange).toHaveBeenCalledWith('visit', expect.any(Function));
   });
 
   it('complete action selects the patient with the canonical patient_id, not the queue entry id', async () => {
@@ -84,6 +85,6 @@ describe('useDentistActions patient identity (DENTWORK-FE-001, audit 3892 round 
       visit_id: 55,
       source: 'appointments',
     }));
-    expect(deps.handleTabChange).toHaveBeenCalledWith('visit');
+    expect(deps.handleTabChange).toHaveBeenCalledWith('visit', expect.any(Function));
   });
 });

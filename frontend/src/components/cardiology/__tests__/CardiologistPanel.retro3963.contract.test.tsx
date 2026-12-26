@@ -9,16 +9,15 @@
  *  - handlePatientSearchPick, handleDoctorQueueStartVisit, completion
  *    deselect, the explicit cancel and unmount are authoritative selection
  *    changes: each invalidates outstanding navigation tickets.
- *  - handleDoctorQueueOpenVisit and the URL hydration capture a ticket and
- *    recheck after every await; the hydration additionally bails when the
+ *  - URL hydration rechecks its ticket after every await and bails when the
  *    live committed selection is a DIFFERENT patient than the deep link
  *    (independent re-review: a shared ticket let the URL merge produce a
  *    hybrid record over a newer human selection).
  *  - loadEMR rechecks its ticket after each await (including the catch
  *    block), so a late EMR payload cannot be displayed under a newer
  *    patient selection.
- *  - The three appointment paths recheck after `await loadEMR` before
- *    switching the tab.
+ *  - Appointment and queue actions cannot start an EMR load before the
+ *    guard commits the selection. The selection effect owns the only load.
  *  - The synchronous URL-appointment sync never touches the epoch: a
  *    background status refresh must not cancel an in-flight human click.
  *
@@ -41,40 +40,32 @@ const readSource = (relPath: string) =>
 const panel = readSource('pages/CardiologistPanelUnified.tsx');
 
 describe('RETRO-3963-01: every authoritative selection invalidates or owns the navigation epoch', () => {
-  it('handlePatientSearchPick invalidates pending tickets before selecting', () => {
-    const fn = panel.slice(
-      panel.indexOf('const handlePatientSearchPick'),
-      panel.indexOf('const handleDoctorQueueStartVisit'),
-    );
-    const bumpIdx = fn.indexOf('navigationEpochRef.current += 1');
-    const selectIdx = fn.indexOf('setSelectedPatient({');
-    expect(bumpIdx).toBeGreaterThan(-1);
-    expect(selectIdx).toBeGreaterThan(bumpIdx);
+  it.each([
+    'handlePatientSearchPick', 'handleDoctorQueueStartVisit',
+    'handleDoctorQueueOpenVisit', 'handleAppointmentRowClick',
+  ])('%s defers the selection and EMR fetch to the leave guard', handler => {
+    const start = panel.indexOf(`const ${handler} =`);
+    const fn = panel.slice(start, panel.indexOf('\n  };', start));
+    expect(fn).toContain('requestPatientSelection({');
+    expect(fn).not.toContain('setSelectedPatient(');
+    expect(fn).not.toContain('loadEMR(');
+    expect(fn).not.toContain('setEmr(');
   });
 
-  it('handleDoctorQueueStartVisit invalidates pending tickets before selecting', () => {
-    const fn = panel.slice(
-      panel.indexOf('const handleDoctorQueueStartVisit'),
-      panel.indexOf('const handleDoctorQueueOpenVisit'),
-    );
-    const bumpIdx = fn.indexOf('navigationEpochRef.current += 1');
-    const selectIdx = fn.indexOf('setSelectedPatient({');
-    expect(bumpIdx).toBeGreaterThan(-1);
-    expect(selectIdx).toBeGreaterThan(bumpIdx);
+  it('guards delayed queue callbacks and defers state writes to the confirmed transition', () => {
+    const fn = panel.slice(panel.indexOf('const requestPatientSelection'), panel.indexOf('const handleAppointmentRowClick'));
+    const guard = fn.indexOf('if (currentLocation.current !== location) return;');
+    expect(guard).toBeGreaterThan(-1);
+    expect(fn.indexOf('goToTab(tab, () => commitManualSelection(patient), { clearPatientLink: true })')).toBeGreaterThan(guard);
   });
 
-  it('handleDoctorQueueOpenVisit takes a ticket and rechecks after the EMR await before goToTab', () => {
-    const fn = panel.slice(
-      panel.indexOf('const handleDoctorQueueOpenVisit'),
-      panel.indexOf('// Keep this dynamic JSX slot'),
-    );
-    expect(fn).toContain('const epoch = ++navigationEpochRef.current');
-    const awaitIdx = fn.indexOf('await loadEMR(entry.visit_id)');
-    const guardIdx = fn.indexOf('epoch !== navigationEpochRef.current');
-    const tabIdx = fn.indexOf('goToTab(\'visit\')');
-    expect(awaitIdx).toBeGreaterThan(-1);
-    expect(guardIdx).toBeGreaterThan(awaitIdx);
-    expect(tabIdx).toBeGreaterThan(guardIdx);
+  it('invalidates both pending lookups and EMR requests before committing any manual selection', () => {
+    const fn = panel.slice(panel.indexOf('const commitManualSelection'), panel.indexOf('const requestPatientSelection'));
+    const selection = fn.indexOf('setSelectedPatient(patient)');
+    for (const line of ['previousTarget.current = null', 'lookupEpochRef.current += 1', 'navigationEpochRef.current += 1', 'setEmr(null)']) {
+      expect(fn.indexOf(line)).toBeGreaterThan(-1);
+      expect(selection).toBeGreaterThan(fn.indexOf(line));
+    }
   });
 
   it('loadEMR rechecks its ticket after every await — including the catch block — so a late EMR cannot land on a newer selection', () => {
@@ -104,40 +95,9 @@ describe('RETRO-3963-01: every authoritative selection invalidates or owns the n
     expect(catchNotify).toBeGreaterThan(catchGuard);
   });
 
-  it('row-click branch rechecks after await loadEMR before goToTab', () => {
-    const fn = panel.slice(
-      panel.indexOf('const handleAppointmentRowClick'),
-      panel.indexOf('// C-3 fix'),
-    );
-    const awaitIdx = fn.indexOf('await loadEMR(visitId)');
-    const guardIdx = fn.indexOf('epoch !== navigationEpochRef.current', awaitIdx);
-    const tabIdx = fn.indexOf('goToTab(\'visit\')');
-    expect(guardIdx).toBeGreaterThan(awaitIdx);
-    expect(tabIdx).toBeGreaterThan(guardIdx);
-  });
-
-  it('view_emr branch rechecks after await loadEMR before goToTab', () => {
-    const fn = panel.slice(
-      panel.indexOf('case \'view_emr\':'),
-      panel.indexOf('case \'call\':'),
-    );
-    const awaitIdx = fn.indexOf('await loadEMR(visitId)');
-    const guardIdx = fn.indexOf('epoch !== navigationEpochRef.current', awaitIdx);
-    const tabIdx = fn.indexOf('goToTab(\'visit\')');
-    expect(guardIdx).toBeGreaterThan(awaitIdx);
-    expect(tabIdx).toBeGreaterThan(guardIdx);
-  });
-
-  it('complete branch rechecks after await loadEMR before goToTab', () => {
-    const fn = panel.slice(
-      panel.indexOf('case \'complete\':'),
-      panel.indexOf('case \'edit\':'),
-    );
-    const awaitIdx = fn.indexOf('await loadEMR(patient.visit_id)');
-    const guardIdx = fn.indexOf('epoch !== navigationEpochRef.current', awaitIdx);
-    const tabIdx = fn.indexOf('goToTab(\'visit\')');
-    expect(guardIdx).toBeGreaterThan(awaitIdx);
-    expect(tabIdx).toBeGreaterThan(guardIdx);
+  it('loads the audit badge only from the committed selection effect', () => {
+    expect(panel.match(/^\s*(?:await )?loadEMR\(/gm)).toHaveLength(1);
+    expect(panel).toMatch(/if \(visitId && selectedPatient\) \{\s*loadEMR\(visitId\);/);
   });
 
   it('URL hydration bails when a newer human selection exists — live-selection guard plus epoch (independent re-review)', () => {
@@ -185,7 +145,7 @@ describe('RETRO-3963-01: every authoritative selection invalidates or owns the n
   it('URL-appointment sync stays pure and never bumps the epoch (independent re-review)', () => {
     const fn = panel.slice(
       panel.indexOf('const matchingAppointment'),
-      panel.indexOf('}, [appointments, patientIdFromUrl, visitIdFromUrl, setSelectedPatient]);'),
+      panel.indexOf('}, [appointments, linkTarget, patientIdFromUrl, visitIdFromUrl, setSelectedPatient]);'),
     );
     // the updater must be PURE: no render-phase side effects, and no epoch
     // bump — a background status refresh must not cancel an in-flight
@@ -200,22 +160,15 @@ describe('RETRO-3963-01: every authoritative selection invalidates or owns the n
       panel.indexOf('notify.success(tI18n(\'cardio.visit_completed\'))'),
       panel.indexOf('Автоматически вызвать следующего пациента'),
     );
-    expect(completion).toContain('navigationEpochRef.current += 1');
-    expect(completion.indexOf('navigationEpochRef.current += 1')).toBeLessThan(
-      completion.indexOf('setSelectedPatient(null)'),
-    );
+    expect(completion).toContain('commitManualSelection(null)');
+    expect(completion).toContain('clearPatientLinkParams(completedTabParams)');
 
     const cancel = panel.slice(
       panel.indexOf('onCancel={() => {'),
       panel.indexOf('onComplete={handleCompleteVisitFromEMR}'),
     );
-    const transition = cancel.indexOf('goToTab(\'queue\', () => {');
-    const bump = cancel.indexOf('navigationEpochRef.current += 1');
-    const clear = cancel.indexOf('setSelectedPatient(null)');
-    expect(transition).toBeGreaterThan(-1);
-    expect(bump).toBeGreaterThan(transition);
-    expect(clear).toBeGreaterThan(bump);
-    expect(cancel).not.toContain('setActiveTab(\'queue\')');
+    expect(cancel).toContain("goToTab('queue', () => commitManualSelection(null), { clearPatientLink: true })");
+    expect(cancel).not.toContain('setSelectedPatient(');
   });
 
   it('unmount invalidates every in-flight navigation ticket', () => {

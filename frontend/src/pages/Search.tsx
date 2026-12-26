@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { getVisit, listPatientVisits } from '../api/visits';
-import { searchPatients } from '../api/patients';
+import { getPatient, searchPatients } from '../api/patients';
 import type { UserProfile } from '../types/domain/auth';
 import type { Patient } from '../types/domain/clinic';
 import { DOCTOR_ROLES, STAFF_ROLES } from '../types/roles';
@@ -29,8 +29,7 @@ function patientName(patient: PatientCard) {
 
 // A numeric query can be both a visit number and a patient number. Keep
 // independent lookups separate and verify each response against its request.
-async function searchVisits(query: string, patients: PatientCard[], profile: UserProfile, signal: AbortSignal) {
-  const numericId = /^[1-9]\d*$/.test(query) && validId(Number(query)) ? Number(query) : null;
+async function searchVisits(numericId: number | null, patients: PatientCard[], profile: UserProfile, signal: AbortSignal) {
   const patientIds = new Set<number>(patients.slice(0, 5).map(patient => patient.id));
   if (numericId) patientIds.add(numericId);
   const primaryRole = profile.role?.trim().toLowerCase();
@@ -146,11 +145,24 @@ function SearchPage({ profile }: { profile: UserProfile }) {
         return;
       }
       setPatients(matched);
-      const result = await searchVisits(value, matched, profile, signal);
+      const numericId = /^[1-9]\d*$/.test(value) && validId(Number(value)) ? Number(value) : null;
+      // /patients/?q= searches names, phones and documents, not Patient.id.
+      // A denied or missing patient is not a failed independent visit lookup.
+      const [result, exact] = await Promise.all([
+        searchVisits(numericId, matched, profile, signal),
+        numericId && !matched.some(patient => patient.id === numericId)
+          ? getPatient(numericId, signal).then(
+            patient => ({ ...patient, id: numericId }),
+            error => [403, 404].includes(error?.response?.status) ? null : 'failed' as const,
+          )
+          : null,
+      ]);
       if (signal.aborted) return;
+      if (exact && exact !== 'failed') setPatients([exact, ...matched]);
       setVisits(result.visits);
       setSearchPerformed(true);
-      if (result.incomplete) setError('visits');
+      if (exact === 'failed') setError('patients');
+      else if (result.incomplete) setError('visits');
     } catch {
       if (!signal.aborted) setError('patients');
     } finally {

@@ -88,6 +88,75 @@ describe('clinical search destinations', () => {
 });
 
 describe('identity and request boundaries', () => {
+  it('finds a patient by exact ID even when the text endpoint and both visit lookups have no matches', async () => {
+    const get = vi.spyOn(api, 'get').mockImplementation(async path => {
+      if (path === '/patients/98462') return { data: patient };
+      if (path === '/visits/visits/98462') throw { response: { status: 404 } };
+      return { data: [] };
+    });
+    renderSearch({ role: 'Registrar' });
+    submit('98462');
+    fireEvent.click(await screen.findByText('SYNTHETIC-SEARCH DEMO'));
+    expect(screen.getByText('/registrar?patientId=98462')).toBeInTheDocument();
+    expect(get).toHaveBeenCalledWith('/patients/98462', expect.objectContaining({ signal: get.mock.calls[0][1]?.signal }));
+  });
+
+  it.each([403, 404])('keeps independent text and visit matches when the patient ID lookup returns %i', async status => {
+    const get = vi.spyOn(api, 'get').mockImplementation(async path => {
+      if (path === '/patients/98480') throw { response: { status } };
+      if (path === '/patients/') return { data: [patient] };
+      if (path === '/visits/visits/98480') return { data: { visit } };
+      return { data: [] };
+    });
+    renderSearch({ ...doctor, specialty: 'cardiology' });
+    submit('98480');
+    await screen.findByRole('button', { name: /98480/ });
+    expect(get).toHaveBeenCalledWith('/patients/98480', expect.anything());
+    expect(screen.getAllByText('SYNTHETIC-SEARCH DEMO')).toHaveLength(2);
+    expect(screen.queryByRole('button', { name: /Повторить поиск/ })).toBeNull();
+  });
+
+  it('rejects a contradictory patient ID before the text DTO mapper strips the extra field', async () => {
+    const get = vi.spyOn(api, 'get').mockResolvedValue({ data: [{ ...patient, patient_id: 98555 }] });
+    renderSearch();
+    submit();
+    await screen.findByRole('button', { name: /Повторить поиск/ });
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(/SYNTHETIC-SEARCH/)).toBeNull();
+  });
+
+  it.each([{ ...patient, id: 98555 }, { ...patient, patient_id: 98555 }])(
+    'rejects a mismatched exact patient response %o',
+    async row => {
+      vi.spyOn(api, 'get').mockImplementation(async path => {
+        if (path === '/patients/98462') return { data: row };
+        if (path === '/visits/visits/98462') throw { response: { status: 404 } };
+        return { data: [] };
+      });
+      renderSearch();
+      submit('98462');
+      await screen.findByRole('button', { name: /Повторить поиск/ });
+      expect(screen.queryByText(/SYNTHETIC-SEARCH|Ничего не найдено/)).toBeNull();
+    },
+  );
+
+  it('aborts a pending exact patient lookup and ignores a delayed response after editing', async () => {
+    let finish!: (result: { data: typeof patient }) => void;
+    const get = vi.spyOn(api, 'get').mockImplementation(async path => {
+      if (path === '/patients/98462') return new Promise(resolve => { finish = resolve; });
+      if (path === '/visits/visits/98462') throw { response: { status: 404 } };
+      return { data: [] };
+    });
+    renderSearch();
+    const input = submit('98462');
+    await waitFor(() => expect(finish).toBeDefined());
+    fireEvent.change(input, { target: { value: 'SYNTHETIC-NEXT' } });
+    const exact = get.mock.calls.find(([path]) => path === '/patients/98462');
+    expect(exact?.[1]?.signal?.aborted).toBe(true);
+    await act(async () => finish({ data: patient }));
+    expect(screen.queryByText(/SYNTHETIC-SEARCH/)).toBeNull();
+  });
+
   it('keeps patient results but never uses the user id or sends an unscoped doctor request', async () => {
     const get = vi.spyOn(api, 'get').mockResolvedValue({ data: [patient] });
     renderSearch({ role: 'Doctor', id: doctor.id });
@@ -154,7 +223,8 @@ describe('identity and request boundaries', () => {
     vi.spyOn(api, 'get').mockResolvedValueOnce({ data: [patient] })
       .mockResolvedValueOnce({ data: [visit] })
       .mockResolvedValueOnce({ data: [] })
-      .mockResolvedValueOnce({ data: { visit: { ...visit, patient_id: 98111 } } });
+      .mockResolvedValueOnce({ data: { visit: { ...visit, patient_id: 98111 } } })
+      .mockRejectedValueOnce({ response: { status: 404 } });
     renderSearch({ ...doctor, specialty: 'cardiology' });
     submit('98480');
     await screen.findByText(/Не удалось загрузить все визиты/);
@@ -163,7 +233,8 @@ describe('identity and request boundaries', () => {
 
   it('does not accept a direct visit response belonging to another visit', async () => {
     vi.spyOn(api, 'get').mockResolvedValueOnce({ data: [] })
-      .mockResolvedValueOnce({ data: [] }).mockResolvedValueOnce({ data: { visit } });
+      .mockResolvedValueOnce({ data: [] }).mockResolvedValueOnce({ data: { visit } })
+      .mockRejectedValueOnce({ response: { status: 404 } });
     renderSearch({ ...doctor, specialty: 'dentist' });
     submit('98112');
     await screen.findByText(/Не удалось загрузить все визиты/);

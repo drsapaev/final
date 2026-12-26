@@ -20,7 +20,7 @@
  */
 import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { renderWithProviders } from '../../test/renderWithProviders';
 
 const holder = vi.hoisted(() => ({
@@ -31,7 +31,7 @@ const holder = vi.hoisted(() => ({
 function NavigateProbe() {
   const navigate = useNavigate();
   holder.navigate = navigate as unknown as (to: string) => void;
-  return null;
+  return <output data-testid="current-route">{useLocation().search}</output>;
 }
 
 vi.mock('../../api/client', () => ({
@@ -311,13 +311,20 @@ describe('DERMAURL-FE-002 — a manual selection survives the applied deep link'
     expect(mockedGet).not.toHaveBeenCalledWith('/appointments/40/status');
   });
 
+  it('honors an explicit Patients tab when a visit link resolves', async () => {
+    mountPanel('/doctor/dermatology?tab=patients&patientId=23&visitId=98', [ROW_PATIENT_23]);
+    await waitFor(() => expect(mockedGet).toHaveBeenCalledWith('/appointments/40/status'));
+    expect(screen.getByTestId('patients-tab')).toBeInTheDocument();
+    expect(emrEditor()).toBeNull();
+  });
+
   it('keeps a manual selection after a patient-only link matched a row with a visit', async () => {
     holder.manualPatient = ROW_PATIENT_40;
     mountPanel('/doctor/dermatology?patientId=23', [ROW_PATIENT_23, ROW_PATIENT_40]);
     await waitFor(() => expect(mockedGet).toHaveBeenCalledWith('/appointments/40/status'));
-    await act(async () => holder.navigate?.('/doctor/dermatology?tab=patients&patientId=23'));
-    fireEvent.click(await screen.findByTestId('patients-tab'));
-    await act(async () => holder.navigate?.('/doctor/dermatology?tab=visit&patientId=23'));
+    fireEvent.click(screen.getByTestId('patients-tab'));
+    await waitFor(() => expect(screen.getByTestId('current-route').textContent).toBe('?tab=patients'));
+    await act(async () => holder.navigate?.('/doctor/dermatology?tab=visit'));
     const editor = await screen.findByTestId('emr-editor');
     expect(editor.getAttribute('data-patient')).toBe('40');
     expect(editor.getAttribute('data-visit')).toBe('55');
@@ -344,7 +351,8 @@ describe('DERMAURL-FE-002 — a manual selection survives the applied deep link'
 
     // The clinician returns to the visit tab; the editor must open
     // patient B's visit, and it must STILL be patient B after settling.
-    holder.navigate?.('/doctor/dermatology?tab=visit&patientId=23&visitId=98');
+    await waitFor(() => expect(screen.getByTestId('current-route').textContent).toBe('?tab=patients'));
+    await act(async () => holder.navigate?.('/doctor/dermatology?tab=visit'));
     await waitFor(() => {
       expect(emrEditor()?.getAttribute('data-patient')).toBe('40');
       expect(emrEditor()?.getAttribute('data-visit')).toBe('55');

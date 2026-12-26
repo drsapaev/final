@@ -410,6 +410,7 @@ const DermatologistPanelUnified = () => {
         if (!isSameDermatologyVisit(dialogVisitContext, currentVisitContextRef.current)) {
           return;
         }
+        if (patientIdFromUrl || visitIdFromUrl) retiredLink.current = { key: location.key, tab: activeTab };
         setSelectedPatient(null);
         setCurrentAppointment(null);
       }, { sourceIds, intentPolicy: 'leave' });
@@ -425,7 +426,6 @@ const DermatologistPanelUnified = () => {
   // P-009 fix: use shared useDoctorPanelState hook for tab/URL/patient state.
   const {
     activeTab,
-    setActiveTab,
     handleTabChange,
     patientIdFromUrl,
     visitIdFromUrl,
@@ -441,8 +441,7 @@ const DermatologistPanelUnified = () => {
     tabAliases: dermatologyTabAliases,
   }) as {
     activeTab: string;
-    setActiveTab: (tab: string) => void;
-    handleTabChange: (tab: string) => void;
+    handleTabChange: (tab: string, onLeave?: () => void, options?: { clearPatientLink: boolean }) => void;
     patientIdFromUrl: number | null;
     visitIdFromUrl: number | null;
     invalidPatientLink: boolean;
@@ -790,11 +789,39 @@ const DermatologistPanelUnified = () => {
     setEditPatientModal({ open: true, patient: patientForEdit, loading: false });
   }, [createPartialPatientFromRow]);
 
+  // Escape and successful completion have already resolved the draft.
+  // Retire their link before clearing the editor, then navigate once its
+  // dirty source has unregistered. An intervening route change wins.
+  const retiredLink = useRef<{ key: string; tab: string } | null>(null);
+  useEffect(() => {
+    const retired = retiredLink.current;
+    if (!retired) return;
+    retiredLink.current = null;
+    if (location.key === retired.key && !currentAppointment && !selectedPatient) {
+      handleTabChange(retired.tab, undefined, { clearPatientLink: true });
+    }
+  }, [currentAppointment, selectedPatient, location.key, handleTabChange]);
+
+  // A delayed row lookup must not replace a more recent selection.
+  const selectionGeneration = useRef(0);
+  useLayoutEffect(() => {
+    return () => { selectionGeneration.current += 1; };
+  }, [location.key]);
+
+  const selectVisit = useCallback((patient: DermatologyPatient) => {
+    handleTabChange('visit', () => {
+      setSelectedPatient(patient);
+      setCurrentAppointment(patient);
+    }, { clearPatientLink: true });
+  }, [handleTabChange, setSelectedPatient]);
+
   // Обработчики для таблицы записей
   const handleAppointmentRowClick = async (row: DermatologyAppointment) => {
     // Можно открыть детали записи или переключиться на прием
     if (row.patient_fio) {
+      const generation = ++selectionGeneration.current;
       const visitId = await ensureCanonicalVisitId(row);
+      if (generation !== selectionGeneration.current) return;
       if (!visitId) {
         logger.warn('[Dermatology] Could not resolve the canonical visit for the selected row');
         return;
@@ -814,9 +841,7 @@ const DermatologistPanelUnified = () => {
         status: row.status ?? null,
         specialty: row.specialty || 'dermatology'
       };
-      setSelectedPatient(patientData);
-      setCurrentAppointment(patientData);
-      handleTabChange('visit');
+      selectVisit(patientData);
     }
   };
 
@@ -864,7 +889,9 @@ const DermatologistPanelUnified = () => {
       case 'complete':
         // Завершить приём
         try {
+          const generation = ++selectionGeneration.current;
           const visitId = await ensureCanonicalVisitId(row);
+          if (generation !== selectionGeneration.current) break;
           if (!visitId) {
             logger.warn('[Dermatology] Cannot open completion flow without a canonical visit');
             break;
@@ -883,9 +910,7 @@ const DermatologistPanelUnified = () => {
             status: 'in_cabinet',
             specialty: row.specialty || 'dermatology'
           };
-          setSelectedPatient(patient);
-          setCurrentAppointment(patient);
-          handleTabChange('visit');
+          selectVisit(patient);
         } catch (error: unknown) {
           logger.error('[Dermatology] Could not open visit completion flow', safeErrorMetadata(error));
         }
@@ -935,8 +960,8 @@ const DermatologistPanelUnified = () => {
   // The shared hook clears the selection. This panel also holds a
   // separate reference to the appointment used by the visit editor.
   useLayoutEffect(() => {
-    if (invalidPatientLink) setCurrentAppointment(null);
-  }, [invalidPatientLink, location.search]);
+    if (invalidPatientLink || !selectedPatient) setCurrentAppointment(null);
+  }, [invalidPatientLink, selectedPatient, location.search]);
 
   // D-5 (UX audit): auto-promote selectedPatient to currentAppointment
   // so the first visit branch (with EMRContainerV2) renders correctly.
@@ -955,6 +980,7 @@ const DermatologistPanelUnified = () => {
     const generation = ++urlResolutionGenerationRef.current;
     const loadPatientFromUrl = async () => {
       // P-009: patientIdFromUrl / visitIdFromUrl come from useDoctorPanelState
+      if (retiredLink.current?.key === location.key) return;
       const searchKey = location.search;
 
       if (!patientIdFromUrl && !visitIdFromUrl) {
@@ -1039,7 +1065,6 @@ const DermatologistPanelUnified = () => {
           };
           setSelectedPatient(nextPatient);
           setCurrentAppointment(nextPatient);
-          setActiveTab(visitIdFromUrl ? 'visit' : 'queue');
           urlResolutionRef.current.notified = false;
           urlResolutionRef.current.appliedPair = urlPairKey;
           return true;
@@ -1100,7 +1125,6 @@ const DermatologistPanelUnified = () => {
 
           setSelectedPatient(fallbackPatient);
           setCurrentAppointment(fallbackPatient);
-          setActiveTab('queue');
           urlResolutionRef.current.notified = false;
           urlResolutionRef.current.appliedPair = urlPairKey;
           return;
@@ -1136,7 +1160,7 @@ const DermatologistPanelUnified = () => {
     return () => {
       urlResolutionGenerationRef.current += 1;
     };
-  }, [location.search, patientIdFromUrl, visitIdFromUrl, selectedPatient?.patient_id, selectedPatient?.visit_id, currentAppointment?.visit_id, appointments, loadDermatologyAppointments, setActiveTab, setSelectedPatient, handleTabChange, t]);
+  }, [location.key, location.search, patientIdFromUrl, visitIdFromUrl, selectedPatient?.patient_id, selectedPatient?.visit_id, currentAppointment?.visit_id, appointments, loadDermatologyAppointments, setSelectedPatient, handleTabChange, t]);
 
   const currentVisitContext = useMemo<DermatologyVisitContext>(() => ({
     appointmentId: currentAppointment?.appointment_id ?? selectedPatient?.appointment_id ?? null,
@@ -1444,10 +1468,8 @@ const DermatologistPanelUnified = () => {
   };
 
   const selectQueueVisitPatient = useCallback((patient: Record<string, unknown>) => {
-    setSelectedPatient(patient as DermatologyPatient);
-    setCurrentAppointment(patient as DermatologyPatient);
-    handleTabChange('visit');
-  }, [handleTabChange, setSelectedPatient]);
+    selectVisit(patient as DermatologyPatient);
+  }, [selectVisit]);
 
   // DERMAQUEUE-FE-001 (audit 3892): the dermatologist's live queue gets
   // the same Start Visit handoff dentistry wires — backend start-visit
@@ -1472,6 +1494,10 @@ const DermatologistPanelUnified = () => {
     return String(currentEntry) === String(queueEntryId);
   }, []);
   const handleStartQueueVisit = useDermaQueueVisit({
+    beginSelection: () => {
+      const generation = ++selectionGeneration.current;
+      return () => selectionGeneration.current === generation;
+    },
     selectPatient: selectQueueVisitPatient,
     shouldApplyAck: shouldApplyStartVisitAck,
     onDeferredAck: (queueEntryId) => {
@@ -1557,12 +1583,12 @@ const DermatologistPanelUnified = () => {
       }
 
       // Очищаем форму и состояние
+      retiredLink.current = { key: location.key, tab: 'queue' };
       setSelectedPatient(null);
       setCurrentAppointment(null);
       setVisitData({ complaint: '', diagnosis: '', icd10: '', notes: '' });
       setEmr(null);
       setPrescription(null);
-      handleTabChange('queue');
 
       if (callNext) {
         await reportVisitCompletionCall(
@@ -1701,8 +1727,15 @@ const DermatologistPanelUnified = () => {
             <DermaPatientsTab
               selectedPatient={selectedPatient}
               onSelectPatient={(patient) => {
-                setSelectedPatient(patient as DermatologyPatient | null);
-                setCurrentAppointment(null);
+                const select = () => {
+                  setSelectedPatient(patient as DermatologyPatient | null);
+                  setCurrentAppointment(null);
+                };
+                if (patientIdFromUrl || visitIdFromUrl || invalidPatientLink) {
+                  handleTabChange('patients', select, { clearPatientLink: true });
+                } else {
+                  select();
+                }
               }}
               appointments={patientAppointmentsHistory}
               skinExaminations={skinExaminations}
