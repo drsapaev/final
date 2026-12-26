@@ -53,7 +53,7 @@ beforeEach(() => {
 describe('laboratory order from header search', () => {
   it('scopes the server request, rendered rows and printout to the chosen patient, order and report', async () => {
     mocks.listInstances.mockResolvedValueOnce([
-      first, second, { ...first, patient_id: 98462, template: { name: 'OTHER' } },
+      { ...first, value: '<b>SYNTHETIC</b>' }, second, { ...first, patient_id: 98462, template: { name: 'OTHER' } },
       report(98901, 'SYNTHETIC-C', 98802), { ...second, id: 98901, order_id: null },
     ]);
     renderOrder();
@@ -67,6 +67,7 @@ describe('laboratory order from header search', () => {
     fireEvent.click(screen.getByRole('button', { name: /Печать.*SYNTHETIC-A/ }));
     const html = mocks.print.mock.calls[0][0].html;
     expect(html).toContain('SYNTHETIC-A');
+    expect(html).toContain('&lt;b&gt;SYNTHETIC');
     expect(html).not.toContain('SYNTHETIC-C');
     expect(html).not.toContain('SYNTHETIC-B');
   });

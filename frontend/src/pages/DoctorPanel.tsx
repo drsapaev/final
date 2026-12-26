@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import '../styles/dark-theme-visibility-fix.css';
 import AIAssistant from '../components/ai/AIAssistant';
 import { Button, Card, CardContent, CardHeader, AnimatedTransition } from '../components/ui/macos';
@@ -72,6 +72,7 @@ const DoctorPanel = () => {
     loading,
     loadError,
     linkedPatient,
+    hasPatientLink,
     loadData,
     appointmentStats,
     doctorSpecialty,
@@ -80,6 +81,12 @@ const DoctorPanel = () => {
     t,
     setSearchQuery,
   });
+  // A pending or invalid link must never fall back to an earlier manual selection.
+  const visiblePatient = hasPatientLink ? linkedPatient : manualPatient;
+  useEffect(() => {
+    if (hasPatientLink) setManualPatient(null);
+  }, [hasPatientLink]);
+
   const [scheduleNextModal, setScheduleNextModal] = useState<{ open: boolean; patient: Record<string, unknown> | null }>({ open: false, patient: null });
 
   // ✅ НОВОЕ: Получаем данные текущего пользователя и очереди
@@ -206,27 +213,27 @@ const DoctorPanel = () => {
               </CardHeader>
               <CardContent>
                 <div className={`doctor-reports-grid doctor-reports-grid-${isMobile ? '1' : isTablet ? '2' : '3'}`}>
-                  <Button variant="primary" fullWidth disabled title={t("doctor.feature_in_development")}>
+                  <Button variant="primary" fullWidth disabled title={t('doctor.feature_in_development')}>
                     <FileText size={20} />
                     Отчет по пациентам
                   </Button>
-                  <Button variant="secondary" fullWidth disabled title={t("doctor.feature_in_development")}>
+                  <Button variant="secondary" fullWidth disabled title={t('doctor.feature_in_development')}>
                     <Calendar size={20} />
                     Отчет по записям
                   </Button>
-                  <Button variant="secondary" color="success" fullWidth disabled title={t("doctor.feature_in_development")}>
+                  <Button variant="secondary" color="success" fullWidth disabled title={t('doctor.feature_in_development')}>
                     <Activity size={20} />
                     Статистика работы
                   </Button>
-                  <Button variant="secondary" color="warning" fullWidth disabled title={t("doctor.feature_in_development")}>
+                  <Button variant="secondary" color="warning" fullWidth disabled title={t('doctor.feature_in_development')}>
                     <Pill size={20} />
                     Отчет по лекарствам
                   </Button>
-                  <Button variant="secondary" color="info" fullWidth disabled title={t("doctor.feature_in_development")}>
+                  <Button variant="secondary" color="info" fullWidth disabled title={t('doctor.feature_in_development')}>
                     <Heart size={20} />
                     Медицинская статистика
                   </Button>
-                  <Button variant="ghost" fullWidth disabled title={t("doctor.feature_in_development")}>
+                  <Button variant="ghost" fullWidth disabled title={t('doctor.feature_in_development')}>
                     <Download size={20} />
                     Экспорт всех данных
                   </Button>
@@ -238,9 +245,9 @@ const DoctorPanel = () => {
         </ErrorBoundary>
       </main>
 
-      {(linkedPatient || manualPatient) &&
+      {visiblePatient &&
       <DoctorPatientInfo
-        patient={linkedPatient || manualPatient}
+        patient={visiblePatient}
         onClose={() => {
           setManualPatient(null);
           closePatientLink();

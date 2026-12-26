@@ -232,7 +232,12 @@ describe('Doctor patient links from the header', () => {
 
   it('cancels on leave, rejects malformed IDs, and closes without adding a history entry', async () => {
     const { result, requests, go, respond } = mountPatientLink();
+    expect(result.current.hasPatientLink).toBe(false);
     go('/doctor?patientId=9101junk');
+    expect(result.current.hasPatientLink).toBe(true);
+    expect(result.current.loadError).toBeTruthy();
+    go('/doctor?patientId=9101&patientId=9102');
+    expect(result.current.loadError).toBeTruthy();
     expect(requests).toHaveLength(0);
     go('/doctor?patientId=9101');
     act(() => result.current.setDoctorTab('queue'));
@@ -242,6 +247,7 @@ describe('Doctor patient links from the header', () => {
     go('/doctor?patientId=9102');
     await respond(1, 9102);
     act(() => result.current.closePatientLink());
+    expect(result.current.hasPatientLink).toBe(false);
     expect(result.current.linkedPatient).toBeNull();
     expect(result.current.activeTab).toBe('patients');
     act(() => { void result.current.navigate(-1); });

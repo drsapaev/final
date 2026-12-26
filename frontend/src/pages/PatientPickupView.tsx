@@ -7,6 +7,7 @@ import { getPatient as getPatientById } from '../api/patients';
 import type { Patient } from '../types/domain/clinic';
 import auth from '../stores/auth';
 import { canReadLabReports } from '../components/search/globalSearchAccess';
+import { escapeHTML } from '../utils/sanitizer';
 import { openPrintableWindow } from '../utils/printWindow';
 import FamilyRelationsCard from '../components/patient/FamilyRelationsCard';
 import {
@@ -221,6 +222,8 @@ function PickupDetails({ userRole, reportsAllowed }: { userRole: string; reports
   // Handle print
   const handlePrint = (result: PickupLabResult) => {
     if (!hasLabReportAction(result, 'print')) return;
+    const patientName = patient?.full_name || patient?.name ||
+      [patient?.last_name, patient?.first_name, patient?.middle_name].filter(Boolean).join(' ');
     openPrintableWindow({
       features: 'width=900,height=700',
       html: `
@@ -244,10 +247,10 @@ function PickupDetails({ userRole, reportsAllowed }: { userRole: string; reports
           <h1>${getPageTitle()}</h1>
           <div class="muted">${t('misc.ppu_print_muted')}</div>
           <div class="meta">
-            <div><strong>${t('misc.ppu_print_patient')}</strong> ${patient?.full_name || patient?.name || '—'}</div>
+            <div><strong>${t('misc.ppu_print_patient')}</strong> ${escapeHTML(patientName || '—')}</div>
             <div><strong>${t('misc.ppu_print_id')}</strong> ${patientId || '—'}</div>
             <div><strong>${t('misc.ppu_print_birth_date')}</strong> ${formatDate(String((patient?.birth_date || patient?.birthDate) ?? ''))}</div>
-            <div><strong>${t('misc.ppu_print_phone')}</strong> ${patient?.phone || '—'}</div>
+            <div><strong>${t('misc.ppu_print_phone')}</strong> ${escapeHTML(patient?.phone || '—')}</div>
           </div>
 
           <h2>${t('misc.ppu_print_lab_title')}</h2>
@@ -261,8 +264,8 @@ function PickupDetails({ userRole, reportsAllowed }: { userRole: string; reports
               </tr>
             </thead>
             <tbody><tr>
-              <td>${getLabDisplayName(result)}</td>
-              <td>${result.value || '—'}</td>
+              <td>${escapeHTML(getLabDisplayName(result))}</td>
+              <td>${escapeHTML(result.value || '—')}</td>
               <td>${getStatusBadge(result.status).label}</td>
             </tr></tbody>
           </table>
@@ -502,7 +505,7 @@ function PickupDetails({ userRole, reportsAllowed }: { userRole: string; reports
                     <div style={styles.infoItem}>
                         <span style={styles.infoLabel}>{t('misc.ppu_field_full_name')}</span>
                         <span style={styles.infoValue}>
-                            {patient?.last_name} {patient?.first_name} {patient?.middle_name || ''}
+                            {[patient?.last_name, patient?.first_name, patient?.middle_name].filter(Boolean).join(' ') || patient?.full_name || patient?.name || '—'}
                         </span>
                     </div>
                     <div style={styles.infoItem}>

@@ -3,7 +3,6 @@ import { useLocation } from 'react-router-dom';
 
 import { getProfile } from '../../stores/auth';
 import type { UserProfile } from '../../types/domain/auth';
-import logger from '../../utils/logger';
 import tokenManager from '../../utils/tokenManager';
 import { getApiOrigin } from '../../api/runtime';
 import type { AppointmentDto, PatientRecord, TranslateFn } from './doctorStatus';
@@ -98,12 +97,6 @@ export function useDoctorPanelData({
       ...prev.filter((appointment) => Number(appointment.id) !== Number(nextAppointment.id))
     ]);
 
-    logger.info('[DOC-05] Appointments table refreshed after schedule-next', {
-      visitId: nextAppointment.id,
-      patientId: nextAppointment.patientId,
-      patientName: nextAppointment.patientName,
-      status: nextAppointment.status
-    });
   }, [patients, t]);
 
   // Only an identity change or explicit retry starts a new request. A late
@@ -135,7 +128,7 @@ export function useDoctorPanelData({
 
         const patient: PatientRecord = {
           id: data.id,
-          name: [data.last_name, data.first_name, data.middle_name].filter(Boolean).join(' '),
+          name: [data.last_name, data.first_name, data.middle_name].filter(Boolean).join(' ') || String(data.full_name ?? ''),
           phone: String(data.phone ?? ''),
           gender: String(data.sex ?? ''),
           diagnosis: '',
@@ -160,6 +153,7 @@ export function useDoctorPanelData({
     appointments,
     loading,
     loadError: failed || invalidId ? t('misc.ppu_load_error') : null,
+    hasPatientLink: ids.length > 0,
     linkedPatient: selection?.id === patientId ? selection : null,
     loadData,
     appointmentStats,
