@@ -121,18 +121,24 @@ const LanguageSwitcher = ({ compact = false }: { compact?: boolean }) => {
     // Calculate dropdown position for portal
     const [dropdownPos, setDropdownPos] = useState<{ left: number; top: number } | null>(null);
     useEffect(() => {
-        if (isOpen && triggerRef.current) {
-            const rect = triggerRef.current.getBoundingClientRect();
+        if (!isOpen) {
+            setDropdownPos(null);
+            return;
+        }
+        const position = () => {
+            const rect = triggerRef.current?.getBoundingClientRect();
+            if (!rect) return;
             setDropdownPos({
-                left: rect.right - 150, // 150 = minWidth of dropdown
+                left: Math.max(8, Math.min(rect.right - 180, window.innerWidth - 188)),
                 top: rect.bottom + 4,
             });
-        } else {
-            setDropdownPos(null);
-        }
+        };
+        position();
+        window.addEventListener('resize', position);
+        return () => window.removeEventListener('resize', position);
     }, [isOpen]);
 
-    const triggerLabel = t('common.language') || 'Language';
+    const triggerLabel = t('legacy.language') || 'Language';
 
     return (
         <div style={{ position: 'relative', display: 'inline-block' }}>
@@ -181,7 +187,8 @@ const LanguageSwitcher = ({ compact = false }: { compact?: boolean }) => {
                         // HDR-FX-1 (P2-3): shared header-portal layer instead
                         // of INT32_MAX (session modal must paint above).
                         zIndex: HEADER_PORTAL_Z,
-                        minWidth: '150px',
+                        width: '180px', boxSizing: 'border-box',
+                        maxHeight: `calc(100dvh - ${dropdownPos.top + 8}px)`, overflowY: 'auto',
                         padding: '4px',
                     }}
                 >
