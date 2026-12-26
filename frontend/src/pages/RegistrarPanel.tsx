@@ -122,6 +122,7 @@ const RegistrarPanel = () => {
     currentView,
     searchQuery,
     statusFilter,
+    patientFilter,
     patientPrefillError,
     retryPatientPrefill,
   } = useRegistrarNavigation({
@@ -214,10 +215,10 @@ const RegistrarPanel = () => {
   });
   const currentWorklistLabel = selectedDoctorLabel || resolveRegistrarTabLabel(activeTab, queueProfiles, (key) => tI18n('registrarPanel.' + key));
   const filteredAppointments = useMemo(() => computeRegistrarWorklistRows({
-    appointments, activeTab, activeDoctorId, statusFilter, searchQuery: appliedSearch,
+    appointments, activeTab, activeDoctorId, statusFilter, searchQuery: appliedSearch, patientFilter,
     queueProfiles, services,
     fallbackPatientLabel: tI18n('registrarPanel.rp_unknown_patient'),
-   }), [appointments, activeTab, activeDoctorId, statusFilter, appliedSearch, queueProfiles, services]);
+   }), [appointments, activeTab, activeDoctorId, statusFilter, appliedSearch, patientFilter, queueProfiles, services]);
 
   const {
     openRecordPreview,
@@ -297,6 +298,7 @@ const RegistrarPanel = () => {
           // Phase 2: navigate to canonical path (replaces legacy ?view=welcome)
           const p = new URLSearchParams(searchParams);
           p.delete('q');
+          p.delete('patientId');
           p.delete('status');
           p.delete('view');
           p.delete('tab');

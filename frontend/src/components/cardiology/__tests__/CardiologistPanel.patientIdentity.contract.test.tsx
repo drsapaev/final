@@ -103,14 +103,17 @@ describe('CARDVISIT-FE-001: latest navigation intent wins the visit selection', 
     // contract: the three appointment paths plus handleDoctorQueueOpenVisit
     // take a ticket (++), and the remaining authoritative HUMAN selections
     // invalidate outstanding tickets (+= 1) — search pick, queue start-visit,
-    // completion deselect, explicit cancel and unmount. The synchronous
+    // completion deselect, explicit cancel, unmount and URL target change. The synchronous
     // URL-appointment sync deliberately does NOT bump (a background status
     // refresh must never cancel an in-flight human click). 14 post-await
     // rechecks cover every async boundary including loadEMR's catch block
     // and the RETRO-3969-02 hydration catch.
     expect((panel.match(/\+\+navigationEpochRef\.current/g) ?? []).length).toBe(4);
     expect((panel.match(/epoch !== navigationEpochRef\.current/g) ?? []).length).toBe(14);
-    expect((panel.match(/navigationEpochRef\.current \+= 1/g) ?? []).length).toBe(5);
+    expect((panel.match(/navigationEpochRef\.current \+= 1/g) ?? []).length).toBe(6);
+    const urlChange = panel.slice(panel.indexOf('const previousTarget'), panel.indexOf('const hydratePatientFromUrl'));
+    expect(urlChange).toContain('if (previousTarget.current === linkTarget) return;');
+    expect(urlChange).toContain('navigationEpochRef.current += 1;');
   });
 
   it('row-click branch rechecks before touching selection/EMR/tab', () => {

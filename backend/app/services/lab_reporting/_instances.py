@@ -26,6 +26,7 @@ class InstancesMixin(LabReportingServiceMixinBase):
         self,
         *,
         patient_id: int | None,
+        order_id: int | None = None,
         visit_ids: list[int] | None = None,
         status: str | None,
         limit: int,
@@ -42,6 +43,7 @@ class InstancesMixin(LabReportingServiceMixinBase):
         )
         return self.repository.list_instances(
             patient_id=patient_id,
+            order_id=order_id,
             visit_ids=visit_ids,
             status=status,
             limit=limit,

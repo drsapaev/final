@@ -1022,6 +1022,34 @@ def test_doctor_lab_report_reads_are_limited_to_own_visits(
     assert own_instance["id"] in listed_ids
     assert other_instance["id"] not in listed_ids
 
+    # Header search identifies a lab order, not an individual report instance.
+    path = "/api/v1/lab/report-instances"
+    order_id = own_instance["order_id"]
+    assert order_id is not None
+    selected = client.get(
+        path,
+        params={"order_id": order_id, "patient_id": own_patient.id},
+        headers=doctor_headers,
+    )
+    assert selected.status_code == 200
+    assert [(item["id"], item["order_id"]) for item in selected.json()] == [
+        (own_instance["id"], order_id)
+    ]
+    for headers, params in (
+        (doctor_headers, {"order_id": other_instance["order_id"]}),
+        (auth_headers, {"order_id": order_id, "patient_id": other_patient.id}),
+    ):
+        excluded = client.get(path, params=params, headers=headers)
+        assert excluded.status_code == 200
+        assert excluded.json() == []
+    assert client.get(path, params={"order_id": 0}, headers=auth_headers).status_code == 422
+
+    schema = client.get("/openapi.json").json()
+    params = schema["paths"][path]["get"]["parameters"]
+    assert any(p["name"] == "order_id" and not p["required"] for p in params)
+    summary = schema["components"]["schemas"]["LabReportInstanceSummaryOut"]
+    assert "order_id" in summary["properties"]
+
     other_visit_list = client.get(
         "/api/v1/lab/report-instances",
         params=[("visit_ids", str(other_visit.id))],

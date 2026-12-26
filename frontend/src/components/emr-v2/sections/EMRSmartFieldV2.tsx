@@ -25,6 +25,10 @@ import './EMRSmartFieldV2.css';
 import { Input } from '../../ui/macos';
 import { useTranslation } from '@/i18n/useTranslation';
 
+// Fields without suggestions (e.g. dermatology) must not start a new
+// dismissal batch on every render. That loop blocks pending navigation.
+const EMPTY_SUGGESTIONS: EMRSmartFieldV2Suggestion[] = [];
+
 // === Domain types ===
 export interface EMRSmartFieldV2Suggestion {
   id?: string | number;
@@ -107,7 +111,7 @@ export function EMRSmartFieldV2({
     disabled = false,
     id,
     fieldName,
-    suggestions = [],
+    suggestions = EMPTY_SUGGESTIONS,
     aiLoading = false,
     onApplySuggestion,
     onDismissSuggestion,
