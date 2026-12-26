@@ -497,7 +497,7 @@ async def test_help_points_to_protected_results_without_promising_pdfs(
         ("O'zbekcha", "clinic_bot", "clinic_bot", None, False),
     ],
 )
-async def test_group_start_only_clears_requesters_keyboard(
+async def test_group_start_only_clears_requesters_keyboard_outside_topics(
     db_session, bot, monkeypatch, command, configured, verified, topic, should_reply
 ):
     bot.bot_username = configured
@@ -525,7 +525,10 @@ async def test_group_start_only_clears_requesters_keyboard(
             assert f"https://t.me/{verified}" in hint
         else:
             assert "https://" not in hint
-        assert markup == {"remove_keyboard": True, "selective": True}
+        if topic is not None:
+            assert markup is None
+        else:
+            assert markup == {"remove_keyboard": True, "selective": True}
         assert bot._send_message.await_args.kwargs == expected
     else:
         bot._send_message.assert_not_awaited()

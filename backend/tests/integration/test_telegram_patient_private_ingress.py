@@ -1,7 +1,6 @@
 """Use the real authenticated webhook, with every provider call mocked."""
 
 import asyncio
-import json
 import threading
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
@@ -209,7 +208,17 @@ def test_staff_dispatch_remains_before_patient_private_guard(client, monkeypatch
     staff.assert_awaited_once()
 
 
-def test_group_start_does_not_block_webhook_loop(client, monkeypatch, bot):
+@pytest.mark.parametrize(
+    ("chat_flags", "topic_fields"),
+    [
+        ({"is_forum": True}, {}),
+        ({"is_forum": True}, {"is_topic_message": True, "message_thread_id": 21}),
+        ({}, {"is_topic_message": True, "message_thread_id": 21}),
+    ],
+)
+def test_forum_start_keeps_keyboards_and_does_not_block_webhook_loop(
+    client, monkeypatch, bot, chat_flags, topic_fields
+):
     from app.services import telegram_bot
 
     loop_progress = threading.Event()
@@ -237,11 +246,10 @@ def test_group_start_does_not_block_webhook_loop(client, monkeypatch, bot):
         client,
         {
             "message_id": 42,
-            "chat": {"id": -370023, "type": "supergroup"},
+            "chat": {"id": -370023, "type": "supergroup", **chat_flags},
             "from": {"id": 370023},
             "text": "/start@synthetic_clinic_bot",
-            "is_topic_message": True,
-            "message_thread_id": 21,
+            **topic_fields,
         },
     )
 
@@ -251,19 +259,20 @@ def test_group_start_does_not_block_webhook_loop(client, monkeypatch, bot):
     assert observed["timeout"] == 10
     data = observed["data"]
     assert data["chat_id"] == -370023
-    assert data["message_thread_id"] == 21
+    if topic_fields:
+        assert data["message_thread_id"] == 21
+    else:
+        assert "message_thread_id" not in data
     assert data["reply_parameters"] == {
         "message_id": 42,
         "allow_sending_without_reply": False,
     }
-    assert json.loads(data["reply_markup"]) == {
-        "remove_keyboard": True,
-        "selective": True,
-    }
+    assert "reply_markup" not in data
+    assert "https://t.me/synthetic_clinic_bot" in data["text"]
 
 
 @pytest.mark.parametrize("first", ["polling", "webhook"])
-def test_group_start_replay_across_transports_sends_one_selective_reply(
+def test_forum_start_replay_across_transports_sends_one_plain_reply(
     client, db_session, bot, monkeypatch, first
 ):
     """Deliver locally to the real handlers. Never start a polling loop."""
@@ -334,7 +343,7 @@ def test_group_start_replay_across_transports_sends_one_selective_reply(
         "Чтобы выбрать язык, откройте личный чат с ботом.\n"
         "Tilni tanlash uchun botni shaxsiy chatda oching.\n"
         "https://t.me/synthetic_clinic_bot",
-        {"remove_keyboard": True, "selective": True},
+        None,
         reply_to_message_id=42,
         topic_id=21,
     )

@@ -228,7 +228,6 @@ async def _send_group_start_hint(bot_service: Any, message: dict[str, Any]) -> N
     ):
         return
 
-    # A selective removal targets the author of the replied-to message.
     # Never fall back to a different topic when the topic envelope is invalid.
     is_topic = message.get("is_topic_message", False)
     topic_id = message.get("message_thread_id")
@@ -260,10 +259,15 @@ async def _send_group_start_hint(bot_service: Any, message: dict[str, Any]) -> N
     reply_kwargs = {"reply_to_message_id": message_id}
     if is_topic:
         reply_kwargs["topic_id"] = topic_id
+    # Telegram selects the sender, but some clients hide their keyboard across
+    # topics. General can have is_forum without a message_thread_id.
+    markup = None
+    if not is_topic and not chat.get("is_forum"):
+        markup = {"remove_keyboard": True, "selective": True}
     sent = await bot_service._send_message(
         chat["id"],
         hint,
-        {"remove_keyboard": True, "selective": True},
+        markup,
         **reply_kwargs,
     )
     if not sent:
