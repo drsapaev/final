@@ -348,7 +348,7 @@ test.describe('Visual regression — registrar wizard', () => {
     await page.goto('/registrar');
     await page.waitForTimeout(2000);
     // Open wizard
-    await page.locator('text=Новая запись').first().click();
+    await page.locator('.app-header').getByRole('button', { name: 'Новая запись' }).click();
     await page.waitForTimeout(1500);
     // Screenshot the step progress
     const progress = page.locator('.wizard-progress').first();
@@ -362,7 +362,7 @@ test.describe('Visual regression — registrar wizard', () => {
     // TODO(VISUAL-REGRESSION): no baseline + wizard crashes.
     await page.goto('/registrar');
     await page.waitForTimeout(2000);
-    await page.locator('text=Новая запись').first().click();
+    await page.locator('.app-header').getByRole('button', { name: 'Новая запись' }).click();
     await page.waitForTimeout(1500);
     // Screenshot the patient step form
     const patientStep = page.locator('.patient-step-v2').first();

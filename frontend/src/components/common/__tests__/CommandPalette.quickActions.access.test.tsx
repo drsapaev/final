@@ -55,4 +55,28 @@ describe('CommandPalette quick actions — canonical route gate', () => {
     });
     expect(screen.getByText('Новая запись')).toBeInTheDocument();
   });
+
+  it('a closed native dialog does not block the global shortcut', async () => {
+    renderWithProviders(
+      <>
+        <dialog aria-modal="true" aria-label="Session warning" />
+        <CommandPalette profile={{ role: 'Registrar' }} navigate={vi.fn()} />
+      </>,
+    );
+    openPalette();
+    await waitFor(() => {
+      expect(screen.getByRole('dialog', { name: 'Command palette' })).toBeInTheDocument();
+    });
+  });
+
+  it('an open modal still keeps the global shortcut from stealing keyboard control', () => {
+    renderWithProviders(
+      <>
+        <dialog open aria-modal="true" aria-label="Session warning" />
+        <CommandPalette profile={{ role: 'Registrar' }} navigate={vi.fn()} />
+      </>,
+    );
+    openPalette();
+    expect(screen.queryByRole('dialog', { name: 'Command palette' })).not.toBeInTheDocument();
+  });
 });
