@@ -150,6 +150,70 @@ def _pg_role_profile_is_safe(db: Session, schema: str, private_schema: str) -> b
     )
 
 
+def _free_bindings_match(db: Session, *, schema: str, private: str) -> bool:
+    """Require the exact 0180 functions and both opt-in trigger definitions.
+
+    The private namespace is outside the validated search path. Compare the
+    server's full trigger definitions so a changed WHEN, UPDATE OF or second
+    binding cannot silently remove the deferred completeness check. A changed
+    PostgreSQL deparser format requires revalidation before activation.
+    """
+    match = db.execute(
+        text(
+            """
+        WITH expected(name, args, result, definer) AS (VALUES
+          ('begin_free_visit','integer, integer, integer, date, text, text, integer, text','integer',true),
+          ('lock_free_lines','integer','integer[]',true),
+          ('settle_free_visit','integer, integer, integer, bigint, bigint, numeric, text, text, integer, jsonb','bigint',true),
+          ('check_free_cart','','trigger',false),
+          ('free_visit_decision','','trigger',false)
+        ), bindings AS (
+          SELECT p.oid, p.proname,
+            p.prokind='f' AND NOT p.proretset AND p.proargmodes IS NULL
+            AND p.pronargdefaults=0 AND p.provariadic=0
+            AND pg_catalog.oidvectortypes(p.proargtypes)=e.args
+            AND p.prorettype=pg_catalog.to_regtype(e.result)
+            AND p.prosecdef=e.definer AND (e.definer OR p.proowner=n.nspowner)
+            AND 'search_path=pg_catalog'=ANY(p.proconfig)
+            AND 'row_security=on'=ANY(p.proconfig) AND cardinality(p.proconfig)=2
+            AS valid
+          FROM expected e JOIN pg_catalog.pg_proc p ON p.proname=e.name
+          JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
+          WHERE n.nspname=:private
+        ), triggers AS (
+          SELECT b.proname, t.* FROM bindings b
+          JOIN pg_catalog.pg_trigger t ON t.tgfoid=b.oid
+        )
+        SELECT (SELECT count(*)=5 AND count(DISTINCT proname)=5
+                  AND bool_and(valid IS TRUE) FROM bindings)
+           AND (SELECT count(*)=2 AND count(DISTINCT proname)=2 AND count(*) FILTER (WHERE
+             NOT tgisinternal AND tgenabled IN ('O','A') AND tgnargs=0
+             AND CASE proname
+               WHEN 'check_free_cart' THEN tgtype=5 AND tgdeferrable AND tginitdeferred
+                 AND tgqual IS NOT NULL AND tgattr::text=''
+                 AND pg_catalog.pg_get_triggerdef(oid,false) = pg_catalog.format(
+                   'CREATE CONSTRAINT TRIGGER %I AFTER INSERT ON %I.visits '
+                   'DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN ('
+                   '(((new.discount_mode)::text = ''all_free''::text) AND '
+                   '((new.source)::text = ''desk''::text) AND '
+                   '((new.approval_status)::text = ''pending''::text))) '
+                   'EXECUTE FUNCTION %I.check_free_cart()',
+                   tgname, CAST(:schema AS text), CAST(:private AS text))
+               WHEN 'free_visit_decision' THEN tgtype=19 AND tgqual IS NULL
+                 AND NOT tgdeferrable AND tgconstraint=0
+                 AND pg_catalog.pg_get_triggerdef(oid,false) = pg_catalog.format(
+                   'CREATE TRIGGER %I BEFORE UPDATE OF status ON %I.all_free_requests '
+                   'FOR EACH ROW EXECUTE FUNCTION %I.free_visit_decision()',
+                   tgname, CAST(:schema AS text), CAST(:private AS text))
+               ELSE false
+             END)=2 FROM triggers)
+            """
+        ),
+        {"private": private, "schema": schema},
+    ).scalar_one()
+    return match is True
+
+
 def restricted_free_schema(db: Session) -> str | None:
     """Return the validated financial namespace for the split recovery login."""
     from app.db.windows_roles import RECOVERY_RUNTIME
@@ -198,14 +262,6 @@ def restricted_free_schema(db: Session) -> str | None:
               OR a.grantee IS DISTINCT FROM CASE WHEN p.proname='settle_free_visit'
                 THEN (SELECT proowner FROM decision) ELSE current_user::regrole::oid END)
           )
-          AND (SELECT count(*)=2 FROM pg_catalog.pg_trigger t
-            JOIN pg_catalog.pg_proc f ON f.oid=t.tgfoid
-            JOIN pg_catalog.pg_namespace n ON n.oid=f.pronamespace
-            WHERE n.nspname=:private AND t.tgenabled IN ('O','A') AND NOT f.prosecdef
-            AND ((t.tgrelid=pg_catalog.to_regclass('visits') AND t.tgtype=5
-                  AND t.tgdeferrable AND t.tginitdeferred AND f.proname='check_free_cart')
-              OR (t.tgrelid=pg_catalog.to_regclass('all_free_requests') AND t.tgtype=19
-                  AND f.proname='free_visit_decision')))
     """
         ),
         {
@@ -218,7 +274,7 @@ def restricted_free_schema(db: Session) -> str | None:
             ),
         },
     ).scalar_one()
-    if safe is not True:
+    if safe is not True or not _free_bindings_match(db, schema=schema, private=private):
         raise AllFreeGuardError(status_code=503, detail="Решение временно недоступно")
     return db.get_bind().dialect.identifier_preparer.quote_identifier(private)
 
