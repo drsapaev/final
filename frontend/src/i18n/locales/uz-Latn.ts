@@ -792,6 +792,7 @@ const uzLatn = {
     empty_inReview: 'Tekshiruv kutilayotgan buyurtmalar yo‘q.',
     empty_ready: 'Tayyor hisobotlar yo‘q.',
     empty_dateRange: 'Bu sana oralig‘ida buyurtmalar yo‘q.',
+    empty_today: 'Bugun uchun buyurtmalar yo‘q.',
     empty_actionable: 'Hozir amal talab qiladigan buyurtmalar yo‘q.',
     view_actionable: 'Amal talab etiladi',
     view_today: 'Bugun',

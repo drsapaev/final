@@ -793,6 +793,7 @@ const en = {
     empty_inReview: 'No orders are waiting for review.',
     empty_ready: 'No reports are ready.',
     empty_dateRange: 'No orders are in this date range.',
+    empty_today: 'No orders for today.',
     empty_actionable: 'No orders need action right now.',
     view_actionable: 'Needs action',
     view_today: 'Today',

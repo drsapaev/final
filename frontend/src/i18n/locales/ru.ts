@@ -846,6 +846,7 @@ const ru = {
     empty_inReview: 'Нет заказов, ожидающих проверки.',
     empty_ready: 'Готовых бланков нет.',
     empty_dateRange: 'За этот период заказов нет.',
+    empty_today: 'На сегодня заказов нет.',
     empty_actionable: 'Сейчас нет заказов, требующих действий.',
     view_actionable: 'Требуют действий',
     view_today: 'Сегодня',
