@@ -104,6 +104,878 @@
         {"path": "docs/runbooks/STAGING_VALIDATION.md", "sha256": "7ff08ec383f194cfe9b3687a18dcf7db9bd689fe88692fb5791b33b22f933c24"}
       ],
       "supersedes": []
+    },
+    {
+      "schema_version": 1,
+      "id": "curated-appointment-duration-snapshot",
+      "key": "appointment-duration-snapshot",
+      "kind": "fact",
+      "topic": "Appointment duration",
+      "summary": "Appointment has an optional duration_minutes_snapshot with a positive-value constraint. Its services field remains a list of display strings. Do not derive historical duration or service identity from those strings.",
+      "tags": [
+        "appointment",
+        "duration",
+        "snapshot",
+        "project"
+      ],
+      "scope": "repo",
+      "source_type": "source",
+      "evidence_summary": "Current repository implementation and linked source references define this behavior.",
+      "anchors": [
+        {
+          "path": "backend/app/models/appointment.py",
+          "sha256": "dec82d4eb001b9f2896f80484c5dbd85be9c0444d8a5a7c3f28f31ebf44bbeac"
+        }
+      ],
+      "supersedes": []
+    },
+    {
+      "schema_version": 1,
+      "id": "curated-exact-service-selection",
+      "key": "exact-service-selection",
+      "kind": "fact",
+      "topic": "Exact service selection",
+      "summary": "resolve_exact_service_selection validates distinct positive service IDs against active catalog rows and checks eligibility. A duration snapshot is captured for a single compatible service when a doctor is selected and the duration is valid.",
+      "tags": [
+        "exact",
+        "service",
+        "selection",
+        "project"
+      ],
+      "scope": "repo",
+      "source_type": "source",
+      "evidence_summary": "Current repository implementation and linked source references define this behavior.",
+      "anchors": [
+        {
+          "path": "backend/app/services/appointment_duration_snapshot.py",
+          "sha256": "63c2cf2810e770ad12de9b694cf8878caae22676a4fbb215b44cb53636faf7ab"
+        }
+      ],
+      "supersedes": []
+    },
+    {
+      "schema_version": 1,
+      "id": "curated-public-slot-intervals",
+      "key": "public-slot-intervals",
+      "kind": "fact",
+      "topic": "Public booking slots",
+      "summary": "available_starts_for_day uses the supplied doctor shift, calendar, service duration and appointment snapshots. A non-cancelled appointment with unknown time or duration closes the day. Cancelled appointments do not block slots.",
+      "tags": [
+        "public",
+        "slot",
+        "intervals",
+        "project"
+      ],
+      "scope": "repo",
+      "source_type": "source",
+      "evidence_summary": "Current repository implementation and linked source references define this behavior.",
+      "anchors": [
+        {
+          "path": "backend/app/services/public_booking_availability.py",
+          "sha256": "ca880682917388492ced663e3aa5cdc4ec06719ee712f755dedb37f34c749eec"
+        },
+        {
+          "path": "backend/tests/unit/test_public_booking_availability.py",
+          "sha256": "15e989d60c5e48dbab78c64431f57d4b044b492f5f964d42270a2559a66cf263"
+        }
+      ],
+      "supersedes": []
+    },
+    {
+      "schema_version": 1,
+      "id": "curated-schedule-model-ownership",
+      "key": "schedule-model-ownership",
+      "kind": "fact",
+      "topic": "Schedule ownership",
+      "summary": "Doctor Schedule stores weekday, time fields and breaks. ScheduleTemplate is a separate model with string start and end times. Trace the caller to determine which schedule it uses.",
+      "tags": [
+        "schedule",
+        "model",
+        "ownership",
+        "project"
+      ],
+      "scope": "repo",
+      "source_type": "source",
+      "evidence_summary": "Current repository implementation and linked source references define this behavior.",
+      "anchors": [
+        {
+          "path": "backend/app/models/clinic.py",
+          "sha256": "073af182c4a1b274c8dacad9faa43612a2fc379e2c63325091dca7064bf68b0e"
+        },
+        {
+          "path": "backend/app/models/schedule.py",
+          "sha256": "7018c03cbedbafa2875e7c2c3f9547436a0da7eb00ec04be1b5de2e381d79e7b"
+        }
+      ],
+      "supersedes": []
+    },
+    {
+      "schema_version": 1,
+      "id": "curated-patient-booking-scope",
+      "key": "patient-booking-scope",
+      "kind": "fact",
+      "topic": "Patient portal booking",
+      "summary": "Patient portal routes resolve the authenticated patient's own scope. The booking endpoint requires an Idempotency-Key header. Patient access must be audited through the patient access helpers.",
+      "tags": [
+        "patient",
+        "booking",
+        "scope",
+        "project"
+      ],
+      "scope": "repo",
+      "source_type": "source",
+      "evidence_summary": "Current repository implementation and linked source references define this behavior.",
+      "anchors": [
+        {
+          "path": "backend/app/api/v1/endpoints/patient_portal.py",
+          "sha256": "2d1b15cfdc95d932ce3515c23e05cef0b96bd278751a76488df2eb6dfb1b863c"
+        },
+        {
+          "path": "backend/app/services/patient_access_audit.py",
+          "sha256": "cb721e3bb37d9febc84e3b11ceb341c44df8aca45064a6aa79222cb742cf5de5"
+        }
+      ],
+      "supersedes": []
+    },
+    {
+      "schema_version": 1,
+      "id": "curated-public-catalog-eligibility",
+      "key": "public-catalog-eligibility",
+      "kind": "fact",
+      "topic": "Public catalog eligibility",
+      "summary": "PublicSiteReadRepository filters services by active and show_on_website. Public doctors require an active Doctor, show_on_website and an active linked User. Public doctor output uses the linked User name and Doctor experience and localized professional category when present.",
+      "tags": [
+        "public",
+        "catalog",
+        "eligibility",
+        "project"
+      ],
+      "scope": "repo",
+      "source_type": "source",
+      "evidence_summary": "Current repository implementation and linked source references define this behavior.",
+      "anchors": [
+        {
+          "path": "backend/app/repositories/public_site_read_repository.py",
+          "sha256": "7cd00f612e0a6fc12d865f5e2c29b0442df53b5c5c7f07b16a0ba98eb6db7cb5"
+        },
+        {
+          "path": "backend/app/services/public_site_read_service.py",
+          "sha256": "1689f0511aaffe99630960f6fff61d7b515c321dc7c6c3c3091788993044b5e9"
+        }
+      ],
+      "supersedes": []
+    },
+    {
+      "schema_version": 1,
+      "id": "curated-queue-profile-availability",
+      "key": "queue-profile-availability",
+      "kind": "fact",
+      "topic": "Queue profile availability",
+      "summary": "The queue profile resolver checks the profile key and explicit department claim. Missing or conflicting parent claims produce a conflict and is_available is false. Public visibility also requires show_on_qr_page.",
+      "tags": [
+        "queue",
+        "profile",
+        "availability",
+        "project"
+      ],
+      "scope": "repo",
+      "source_type": "source",
+      "evidence_summary": "Current repository implementation and linked source references define this behavior.",
+      "anchors": [
+        {
+          "path": "backend/app/services/queue_profile_availability.py",
+          "sha256": "7da1f46ae7ae0c0ca53ea69ae6c5359c29bfb0c5c22acbbcfa77a1f8bdda2bea"
+        },
+        {
+          "path": "backend/app/services/queue_admin_directions_read_service.py",
+          "sha256": "5a4ff700f387f20a15f279540bc29d6ba23049efc6c7f098c55a9e5cb0879024"
+        }
+      ],
+      "supersedes": []
+    },
+    {
+      "schema_version": 1,
+      "id": "curated-queue-resource-date",
+      "key": "queue-resource-date",
+      "kind": "fact",
+      "topic": "Resource queue ownership",
+      "summary": "service_routes_to_resource_queue considers active resource registry rows and active DailyQueue ownership for the target date. Preserve the date-specific ownership check when changing registrar classification.",
+      "tags": [
+        "queue",
+        "resource",
+        "date",
+        "project"
+      ],
+      "scope": "repo",
+      "source_type": "source",
+      "evidence_summary": "Current repository implementation and linked source references define this behavior.",
+      "anchors": [
+        {
+          "path": "backend/app/services/registrar_doctor_eligibility.py",
+          "sha256": "0e32a2878dcd734d35f2d216f724e827b57e288001dc20ddde441283b511c283"
+        }
+      ],
+      "supersedes": []
+    },
+    {
+      "schema_version": 1,
+      "id": "curated-queue-active-uniqueness",
+      "key": "queue-active-uniqueness",
+      "kind": "fact",
+      "topic": "Active queue uniqueness",
+      "summary": "DailyQueue defines separate partial unique indexes for active resource-owned and doctor-owned queues. Inactive rows are outside those active uniqueness predicates.",
+      "tags": [
+        "queue",
+        "active",
+        "uniqueness",
+        "project"
+      ],
+      "scope": "repo",
+      "source_type": "source",
+      "evidence_summary": "Current repository implementation and linked source references define this behavior.",
+      "anchors": [
+        {
+          "path": "backend/app/models/online_queue.py",
+          "sha256": "47c683a2676e0e8d7f269aefc7bc88a7651871d99336bafbd1b3e01f9b92ddf5"
+        }
+      ],
+      "supersedes": []
+    },
+    {
+      "schema_version": 1,
+      "id": "curated-admin-user-update-contract",
+      "key": "admin-user-update-contract",
+      "kind": "fact",
+      "topic": "Administrative user update",
+      "summary": "UserUpdateRequest contains profile, role and activation fields and has no password field. The administrative update route passes this schema to the user service. Use the dedicated credential flow for password changes.",
+      "tags": [
+        "admin",
+        "user",
+        "update",
+        "contract",
+        "project"
+      ],
+      "scope": "repo",
+      "source_type": "source",
+      "evidence_summary": "Current repository implementation and linked source references define this behavior.",
+      "anchors": [
+        {
+          "path": "backend/app/schemas/user_management.py",
+          "sha256": "a892c3cc1fd8b550d6d8802a20147397d9761db99a565d989721d696b67df41d"
+        },
+        {
+          "path": "backend/app/api/v1/endpoints/user_management/_users.py",
+          "sha256": "2bcb7677bbdd5342483cdb873de930d6dbf4c1d44fae9acd5638a0d6124497ee"
+        }
+      ],
+      "supersedes": []
+    },
+    {
+      "schema_version": 1,
+      "id": "curated-auth-session-replacement",
+      "key": "auth-session-replacement",
+      "kind": "fact",
+      "topic": "Frontend session replacement",
+      "summary": "The API client snapshots the authentication session generation. Refresh results from a replaced session are discarded, and stale requests are cancelled. Preserve this check when changing refresh or retry handling. A returned replacement refresh token is saved only for the matching session.",
+      "tags": [
+        "auth",
+        "session",
+        "replacement",
+        "project"
+      ],
+      "scope": "repo",
+      "source_type": "source",
+      "evidence_summary": "Current repository implementation and linked source references define this behavior.",
+      "anchors": [
+        {
+          "path": "frontend/src/api/client.ts",
+          "sha256": "351334582ce3cb7ac4e4113ca9c62d16a04660601ce8fdf74bdd7e86fcb7863d"
+        }
+      ],
+      "supersedes": []
+    },
+    {
+      "schema_version": 1,
+      "id": "curated-auth-session-revocation",
+      "key": "auth-session-revocation",
+      "kind": "fact",
+      "topic": "Session revocation",
+      "summary": "The backend token service checks REVOKE_SESSIONS_ON_NEW_LOGIN before revoking existing account sessions. Refresh-token reuse also triggers account-session revocation. Tests using the same account in multiple contexts must account for this.",
+      "tags": [
+        "auth",
+        "session",
+        "revocation",
+        "project"
+      ],
+      "scope": "repo",
+      "source_type": "source",
+      "evidence_summary": "Current repository implementation and linked source references define this behavior.",
+      "anchors": [
+        {
+          "path": "backend/app/services/auth_svc/_tokens.py",
+          "sha256": "eeb8b746a7d90f52b33e1c1fc9b6d1ab57287014592010c596df6911813c4ea3"
+        },
+        {
+          "path": "backend/app/core/config.py",
+          "sha256": "e89f77ae238187c1c31655c5ee3b0c6874c1f4892d6ada427aef48ef83cfe19f"
+        }
+      ],
+      "supersedes": []
+    },
+    {
+      "schema_version": 1,
+      "id": "curated-frontend-session-storage",
+      "key": "frontend-session-storage",
+      "kind": "fact",
+      "topic": "Frontend session storage",
+      "summary": "The frontend auth store keeps the token and profile in sessionStorage. A separate browser context needs its own login or explicitly restored session state.",
+      "tags": [
+        "frontend",
+        "session",
+        "storage",
+        "project"
+      ],
+      "scope": "repo",
+      "source_type": "source",
+      "evidence_summary": "Current repository implementation and linked source references define this behavior.",
+      "anchors": [
+        {
+          "path": "frontend/src/stores/auth.ts",
+          "sha256": "1b68e1cdac29121e55bd0023acd02b0a214c1c9d63ca9d6d3bfe12c7cd18835b"
+        }
+      ],
+      "supersedes": []
+    },
+    {
+      "schema_version": 1,
+      "id": "curated-telegram-webhook-origin",
+      "key": "telegram-webhook-origin",
+      "kind": "fact",
+      "topic": "Telegram webhook URL",
+      "summary": "TelegramSettings builds the webhook URL with buildApiUrl. Changes to API origin resolution must preserve separate-origin and same-origin behavior.",
+      "tags": [
+        "telegram",
+        "webhook",
+        "origin",
+        "project"
+      ],
+      "scope": "repo",
+      "source_type": "source",
+      "evidence_summary": "Current repository implementation and linked source references define this behavior.",
+      "anchors": [
+        {
+          "path": "frontend/src/components/admin/TelegramSettings.tsx",
+          "sha256": "b52eae854a9bf7f9a78c4b25699e4fcb1de4b1b7a6a892c06e8edd5872f15d52"
+        },
+        {
+          "path": "frontend/src/api/runtime.ts",
+          "sha256": "ffc7474b95c39e4ddd268530cd7ffe53ba53723a0b4ff875d5fe312a9b6147a3"
+        }
+      ],
+      "supersedes": []
+    },
+    {
+      "schema_version": 1,
+      "id": "curated-public-media-backup-cleanup",
+      "key": "public-media-backup-cleanup",
+      "kind": "fact",
+      "topic": "Public media backup cleanup",
+      "summary": "cleanup_expired_backups rejects a symlink backup root and only considers matching backup filenames that are not symlinks. The public-site media cleanup scheduler invokes this separate backup-copy cleanup.",
+      "tags": [
+        "public",
+        "media",
+        "backup",
+        "cleanup",
+        "project"
+      ],
+      "scope": "repo",
+      "source_type": "source",
+      "evidence_summary": "Current repository implementation and linked source references define this behavior.",
+      "anchors": [
+        {
+          "path": "backend/app/services/public_site_media_service.py",
+          "sha256": "93be5281cbac6715d5f7adde4d32a4005e65c05e8be0035854c93fd5b861934b"
+        },
+        {
+          "path": "backend/app/services/public_site_media_cleanup.py",
+          "sha256": "c1b9e398958c3863e9c3a164bac1a6278cf1b47e539c806d22478ef7afe7f599"
+        }
+      ],
+      "supersedes": []
+    },
+    {
+      "schema_version": 1,
+      "id": "curated-ai-medical-confirmation",
+      "key": "ai-medical-confirmation",
+      "kind": "fact",
+      "topic": "AI medical safety metadata",
+      "summary": "AI medical responses require ai_safety_meta.requires_doctor_confirmation to be true. The chat response schema and gateway encode doctor confirmation and the suggestion-only boundary.",
+      "tags": [
+        "ai",
+        "medical",
+        "confirmation",
+        "project"
+      ],
+      "scope": "repo",
+      "source_type": "source",
+      "evidence_summary": "Current repository implementation and linked source references define this behavior.",
+      "anchors": [
+        {
+          "path": "backend/app/api/v1/endpoints/ai_chat.py",
+          "sha256": "426b8655a59c6a1916ad06bc4eab623a28234dfc03aeff684e8634d9714267ff"
+        },
+        {
+          "path": "backend/app/api/v1/endpoints/ai_gateway.py",
+          "sha256": "c9683f4deaf5826f4cbc36b59485eb268d634bcb954c4250a2e08694259c4ef6"
+        }
+      ],
+      "supersedes": []
+    },
+    {
+      "schema_version": 1,
+      "id": "curated-pii-masking-boundary",
+      "key": "pii-masking-boundary",
+      "kind": "fact",
+      "topic": "Sensitive logging",
+      "summary": "Use the backend PII masker for sensitive payloads before logging or sending them to monitoring. Preserve field-specific masking and avoid raw clinical data or credentials in logs and audit payloads except for explicit audited requirements.",
+      "tags": [
+        "pii",
+        "masking",
+        "boundary",
+        "project"
+      ],
+      "scope": "repo",
+      "source_type": "source",
+      "evidence_summary": "Current repository implementation and linked source references define this behavior.",
+      "anchors": [
+        {
+          "path": "backend/app/core/pii_masker.py",
+          "sha256": "6fdcac8c6afe86119bfb0399645900a143db8132577429becb7f3b00640b9684"
+        },
+        {
+          "path": "docs/SECURITY_CHECKLIST.md",
+          "sha256": "ab84783816a56e1f6b71b32866a4ab56a97ff489de806f651ad2384b4a23ba43"
+        }
+      ],
+      "supersedes": []
+    },
+    {
+      "schema_version": 1,
+      "id": "curated-alembic-revision-length",
+      "key": "alembic-revision-length",
+      "kind": "lesson",
+      "topic": "Migration revision identifiers",
+      "summary": "PostgreSQL stores Alembic revision identifiers in version_num with a length limit of 32. The public booking migration metadata test checks revision lengths. Verify this limit for new revisions even when SQLite accepts them.",
+      "tags": [
+        "alembic",
+        "revision",
+        "length",
+        "project"
+      ],
+      "scope": "repo",
+      "source_type": "source",
+      "evidence_summary": "Current repository implementation and linked source references define this behavior.",
+      "anchors": [
+        {
+          "path": "backend/alembic/versions/0086_public_booking_request_confirmation.py",
+          "sha256": "c75ea4991bbdd9310b48d3e75488d881b1563052458148e17e67c7e842bd5bf3"
+        },
+        {
+          "path": "backend/tests/unit/test_public_booking_request_migration.py",
+          "sha256": "49cda472905db4c676c7d09e3c04c203a74e90ce095a4906cf418c438e01c171"
+        }
+      ],
+      "supersedes": []
+    },
+    {
+      "schema_version": 1,
+      "id": "curated-route-registry-ownership",
+      "key": "route-registry-ownership",
+      "kind": "fact",
+      "topic": "Frontend route ownership",
+      "summary": "routeRegistry.ts owns the frontend route registry and role scopes. Preserve canonical routes, role guards and aliases when changing navigation or route consumers.",
+      "tags": [
+        "route",
+        "registry",
+        "ownership",
+        "project"
+      ],
+      "scope": "repo",
+      "source_type": "source",
+      "evidence_summary": "Current repository implementation and linked source references define this behavior.",
+      "anchors": [
+        {
+          "path": "frontend/src/routing/routeRegistry.ts",
+          "sha256": "5c40581086c255fe7b15ca9bdd7f9f3d8247b5c3949798999373b714e8f7b2f5"
+        },
+        {
+          "path": "docs/ROLES_AND_ROUTING.md",
+          "sha256": "c3ad7efdf86a2057d900c5de8f9002baf6b65523d8efb1533d76ef72a53693bc"
+        }
+      ],
+      "supersedes": []
+    },
+    {
+      "schema_version": 1,
+      "id": "curated-pr-template-validation",
+      "key": "pr-template-validation",
+      "kind": "lesson",
+      "topic": "PR body validation",
+      "summary": "The PR review template validator checks required section headings and field labels. For a body-only repair, write real Markdown line breaks in a body file and run the local review gate.",
+      "tags": [
+        "pr",
+        "template",
+        "validation",
+        "project"
+      ],
+      "scope": "repo",
+      "source_type": "source",
+      "evidence_summary": "Current repository implementation and linked source references define this behavior.",
+      "anchors": [
+        {
+          "path": "scripts/check_pr_review_template.py",
+          "sha256": "e61f831e5fd9334a06fec56213a6fcaf01cee4653ce44679d4636288a5b6e6bc"
+        },
+        {
+          "path": ".github/pull_request_template.md",
+          "sha256": "195f3396133026996aa8f16af2090422673d150ac65e24b410010bd3e473cebc"
+        },
+        {
+          "path": "scripts/run_pr_review_gate_checks.py",
+          "sha256": "05220cb6a4412f6063aff42eab4f67c1565a169bd1eb1e9bf9fd5b0524cf038b"
+        }
+      ],
+      "supersedes": []
+    },
+    {
+      "schema_version": 1,
+      "id": "curated-pr-review-head",
+      "key": "pr-review-head",
+      "kind": "fact",
+      "topic": "PR review evidence",
+      "summary": "Review the current PR head and record its full SHA with applicable checks and gate evidence. A head change requires revalidation. Production deployment remains separately authorized.",
+      "tags": [
+        "pr",
+        "review",
+        "head",
+        "project"
+      ],
+      "scope": "repo",
+      "source_type": "source",
+      "evidence_summary": "Current repository implementation and linked source references define this behavior.",
+      "anchors": [
+        {
+          "path": "AGENTS.md",
+          "sha256": "e6daf43fa45ba8f43a77d60cdfa5a6d7a015cb9d2396970344f945a416765cf9"
+        },
+        {
+          "path": "docs/runbooks/AGENT_CYCLIC_WORKFLOW.md",
+          "sha256": "680e2ce1c982f1e810ac57fd16ad57bcceecf217028fc121d09103a6d9b93315"
+        }
+      ],
+      "supersedes": []
+    },
+    {
+      "schema_version": 1,
+      "id": "curated-gate-wrapper",
+      "key": "gate-wrapper",
+      "kind": "fact",
+      "topic": "Agent gate execution",
+      "summary": "Run the canonical PowerShell gate wrapper from ai/langgraph for gated execution. Inspect its result and handoff, and record known-root-cause overrides. Mandatory gates remain binding for protected domains.",
+      "tags": [
+        "gate",
+        "wrapper",
+        "project"
+      ],
+      "scope": "repo",
+      "source_type": "source",
+      "evidence_summary": "Current repository implementation and linked source references define this behavior.",
+      "anchors": [
+        {
+          "path": "ai/langgraph/scripts/run_agent_gate.ps1",
+          "sha256": "e29ce0d63343a5582ba7e16a0322d1b8dfb1bf23cf7dca419061a9eefbb5b300"
+        },
+        {
+          "path": "docs/runbooks/AGENT_POLICIES.md",
+          "sha256": "aa7788a57ce8381547deb86ee8b847eb318412226da15ea260b64f6fc4a949db"
+        }
+      ],
+      "supersedes": []
+    },
+    {
+      "schema_version": 1,
+      "id": "curated-worktree-scratch-boundary",
+      "key": "worktree-scratch-boundary",
+      "kind": "fact",
+      "topic": "Worktree scratch",
+      "summary": "Keep generated session scratch under the ignored root .scratch and .gate_artifacts directories. Preserve tracked changes and other untracked files. Start independent work in a clean worktree from fresh origin/main.",
+      "tags": [
+        "worktree",
+        "scratch",
+        "boundary",
+        "project"
+      ],
+      "scope": "repo",
+      "source_type": "source",
+      "evidence_summary": "Current repository implementation and linked source references define this behavior.",
+      "anchors": [
+        {
+          "path": "AGENTS.md",
+          "sha256": "e6daf43fa45ba8f43a77d60cdfa5a6d7a015cb9d2396970344f945a416765cf9"
+        },
+        {
+          "path": ".gitignore",
+          "sha256": "98dc1144b6c7dc293c6984df5d9fef71dbf273613b1aa12a0a80ce5f2b6014e3"
+        }
+      ],
+      "supersedes": []
+    },
+    {
+      "schema_version": 1,
+      "id": "curated-staging-compose-isolation",
+      "key": "staging-compose-isolation",
+      "kind": "fact",
+      "topic": "Staging isolation",
+      "summary": "The WSL staging launcher controls Compose environment and parallelism. Session teardown removes the owned staging stack unless an explicitly retained failure uses KEEP_STAGING=1. Use synthetic data in an isolated project.",
+      "tags": [
+        "staging",
+        "compose",
+        "isolation",
+        "project"
+      ],
+      "scope": "repo",
+      "source_type": "source",
+      "evidence_summary": "Current repository implementation and linked source references define this behavior.",
+      "anchors": [
+        {
+          "path": "scripts/wsl_staging.py",
+          "sha256": "e53e8b3230b90c63baa69226284feaa92795b847679c09d278eab87b9a9f9274"
+        },
+        {
+          "path": "docs/runbooks/STAGING_VALIDATION.md",
+          "sha256": "7ff08ec383f194cfe9b3687a18dcf7db9bd689fe88692fb5791b33b22f933c24"
+        }
+      ],
+      "supersedes": []
+    },
+    {
+      "schema_version": 1,
+      "id": "curated-staging-seed-boundary",
+      "key": "staging-seed-boundary",
+      "kind": "fact",
+      "topic": "Staging seed",
+      "summary": "The development demo seed is an explicit operation for synthetic fixtures. Check the isolated database state before seeding and preserve existing data. Staging Compose does not itself establish that demo fixtures exist.",
+      "tags": [
+        "staging",
+        "seed",
+        "boundary",
+        "project"
+      ],
+      "scope": "repo",
+      "source_type": "source",
+      "evidence_summary": "Current repository implementation and linked source references define this behavior.",
+      "anchors": [
+        {
+          "path": "backend/app/scripts/dev_seed.py",
+          "sha256": "84b9b020a4671416b4fd05be3065b41b6e03589987fd25ab6412042a6e891c58"
+        },
+        {
+          "path": "ops/compose.staging.yml",
+          "sha256": "24681bcee45aa9b90b212743c57db09b0243146ed83ab32eb688e8935390d3cc"
+        }
+      ],
+      "supersedes": []
+    },
+    {
+      "schema_version": 1,
+      "id": "curated-devbrain-source-provenance",
+      "key": "devbrain-source-provenance",
+      "kind": "fact",
+      "topic": "DevBrain source provenance",
+      "summary": "Curated knowledge pins repository-relative source hashes. Recall marks changed or missing anchors stale and dirty anchors worktree_only. Verify current code and tests before relying on a recalled claim.",
+      "tags": [
+        "devbrain",
+        "source",
+        "provenance",
+        "project"
+      ],
+      "scope": "repo",
+      "source_type": "source",
+      "evidence_summary": "Current repository implementation and linked source references define this behavior.",
+      "anchors": [
+        {
+          "path": "scripts/devbrain_memory.py",
+          "sha256": "2854d068e3e796ba841b7965f62d463aa70d3390db3178c39279c2792bec1a9f"
+        }
+      ],
+      "supersedes": []
+    },
+    {
+      "schema_version": 1,
+      "id": "curated-devbrain-task-isolation",
+      "key": "devbrain-task-isolation",
+      "kind": "fact",
+      "topic": "DevBrain task isolation",
+      "summary": "Begin a separate task once and recall by its exact task ID for continuation. Capture uses an expected revision and supports up to three knowledge records per write. Task memory does not grant execution permission.",
+      "tags": [
+        "devbrain",
+        "task",
+        "isolation",
+        "project"
+      ],
+      "scope": "repo",
+      "source_type": "source",
+      "evidence_summary": "Current repository implementation and linked source references define this behavior.",
+      "anchors": [
+        {
+          "path": "scripts/devbrain_memory.py",
+          "sha256": "2854d068e3e796ba841b7965f62d463aa70d3390db3178c39279c2792bec1a9f"
+        }
+      ],
+      "supersedes": []
+    },
+    {
+      "schema_version": 1,
+      "id": "curated-codegraph-index-boundary",
+      "key": "codegraph-index-boundary",
+      "kind": "fact",
+      "topic": "CodeGraph indexing",
+      "summary": "The adapter builds an index only for the explicit Index action. Check the exact worktree, revision, cleanliness and ready state before using graph results. Each worktree has its own index.",
+      "tags": [
+        "codegraph",
+        "index",
+        "boundary",
+        "project"
+      ],
+      "scope": "repo",
+      "source_type": "source",
+      "evidence_summary": "Current repository implementation and linked source references define this behavior.",
+      "anchors": [
+        {
+          "path": "scripts/devbrain_codegraph.py",
+          "sha256": "f5b4eebb716ad8ff9c2ac652346c92c439029066dd7cb77d7360a2f1e81b11b1"
+        },
+        {
+          "path": "scripts/devbrain_index.py",
+          "sha256": "a0b1ef462c737993193bcb5f4e103e2e20577e53143a9e0da410b46ce3e71780"
+        },
+        {
+          "path": "docs/devbrain/CODEGRAPH_ADAPTER.md",
+          "sha256": "6808d2cbb24ac0400fde9fcf47a5556858cf0ba5ef230fd982d25dad504d117e"
+        }
+      ],
+      "supersedes": []
+    },
+    {
+      "schema_version": 1,
+      "id": "curated-codegraph-readonly-contract",
+      "key": "codegraph-readonly-contract",
+      "kind": "fact",
+      "topic": "CodeGraph contract queries",
+      "summary": "Route and Client compare source against the OpenAPI contract and generated paths. Archify checks source citations. When the graph is unavailable, dirty or stale, use current source and tests for ownership evidence.",
+      "tags": [
+        "codegraph",
+        "readonly",
+        "contract",
+        "project"
+      ],
+      "scope": "repo",
+      "source_type": "source",
+      "evidence_summary": "Current repository implementation and linked source references define this behavior.",
+      "anchors": [
+        {
+          "path": "scripts/devbrain_contracts.py",
+          "sha256": "4fec8efbe9f96f5227ad76daf5986b9a7d6d897f53dfdc2a7abae775f2d13c6a"
+        },
+        {
+          "path": "scripts/devbrain_codegraph.py",
+          "sha256": "f5b4eebb716ad8ff9c2ac652346c92c439029066dd7cb77d7360a2f1e81b11b1"
+        },
+        {
+          "path": "scripts/devbrain_archify.mjs",
+          "sha256": "cdaeecad09a241e4fd0169997ac2f43cdf7d75af62cb8606bbe78172f4a78221"
+        }
+      ],
+      "supersedes": []
+    },
+    {
+      "schema_version": 1,
+      "id": "curated-telegram-onboarding-boundary",
+      "key": "telegram-onboarding-boundary",
+      "kind": "fact",
+      "topic": "Telegram onboarding",
+      "summary": "PatientOnboardingRequest supports unlinked Telegram or Mini App onboarding. Keep this flow separate from authenticated patient public booking requests when tracing ownership.",
+      "tags": [
+        "telegram",
+        "onboarding",
+        "boundary",
+        "project"
+      ],
+      "scope": "repo",
+      "source_type": "source",
+      "evidence_summary": "Current repository implementation and linked source references define this behavior.",
+      "anchors": [
+        {
+          "path": "backend/app/models/telegram_config.py",
+          "sha256": "12f3d9aae0e97a6644e71e4c6e68ae644157128749601a819573d24360f8606d"
+        },
+        {
+          "path": "backend/app/api/v1/endpoints/telegram_webhook/_routes.py",
+          "sha256": "0935495996efc7f42ecd6a6129f05e9a81ab753cbf38094740fed2e02b842541"
+        }
+      ],
+      "supersedes": []
+    },
+    {
+      "schema_version": 1,
+      "id": "curated-staging-notification-websocket",
+      "key": "staging-notification-websocket",
+      "kind": "lesson",
+      "topic": "Staging notification WebSocket",
+      "summary": "The staging Nginx configuration has a dedicated /api/v1/ws/notifications/ location with HTTP/1.1 Upgrade and Connection headers. Preserve it when changing the generic API proxy.",
+      "tags": [
+        "staging",
+        "notification",
+        "websocket"
+      ],
+      "scope": "repo",
+      "source_type": "source",
+      "evidence_summary": "The current implementation defines the behavior described here.",
+      "anchors": [
+        {
+          "path": "frontend/docker/nginx.staging.conf",
+          "sha256": "5f416d8ba3d5f2190ef65abb6bf8202fc1414d7c4e5efc752ff1c61bbf625230"
+        }
+      ],
+      "supersedes": []
+    },
+    {
+      "schema_version": 1,
+      "id": "curated-patient-slot-policy-boundary",
+      "key": "patient-slot-policy-boundary",
+      "kind": "lesson",
+      "topic": "Patient slot listing",
+      "summary": "The patient appointment service lists hourly starts and filters exact booked start times. The public booking availability policy separately calculates interval overlap from duration snapshots. Trace the actual caller and write path before assuming both enforce the same slot policy.",
+      "tags": [
+        "patient",
+        "slot",
+        "policy",
+        "boundary"
+      ],
+      "scope": "repo",
+      "source_type": "source",
+      "evidence_summary": "The current implementation defines the behavior described here.",
+      "anchors": [
+        {
+          "path": "backend/app/services/patient_appointments_api_service.py",
+          "sha256": "bb87b490119590f6d7c007c1cd6d2f2deba71bf24b30da573a07047d4b737977"
+        },
+        {
+          "path": "backend/app/services/public_booking_availability.py",
+          "sha256": "ca880682917388492ced663e3aa5cdc4ec06719ee712f755dedb37f34c749eec"
+        }
+      ],
+      "supersedes": []
     }
   ]
 }
