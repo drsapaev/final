@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import '../styles/dark-theme-visibility-fix.css';
 import AIAssistant from '../components/ai/AIAssistant';
 import { Button, Card, CardContent, CardHeader, AnimatedTransition } from '../components/ui/macos';
@@ -23,7 +23,6 @@ import DoctorQueuePanel from '../components/doctor/DoctorQueuePanel';
 // PR-UI-15 (plan item 5): локальный ErrorBoundary вокруг контента вкладок
 // (registrar 13-4 / cashier 14-5 precedent).
 import ErrorBoundary from '../components/common/ErrorBoundary';
-import useModal from '../hooks/useModal';
 import logger from '../utils/logger';
 // PR-UI-15-1: types/status maps + tab & data lifecycle extracted to ./doctor/*
 // (registrar/cashier decomposition precedent).
@@ -55,7 +54,7 @@ const DoctorPanel = () => {
   // PR-UI-15-1: tab/URL/filter view-state slice (verbatim port).
   const {
     activeTab,
-    setActiveTab,
+    closePatientLink,
     setDoctorTab,
     searchQuery,
     setSearchQuery,
@@ -63,19 +62,7 @@ const DoctorPanel = () => {
     setFilterStatus,
   } = useDoctorTabState();
 
-  // ✅ УЛУЧШЕНИЕ: Универсальный хук вместо дублированных состояний
-  // Cast to a typed shape — useModal is generic-free (selectedItem: null),
-  // so we narrow it here for type-safe access in this panel.
-  const patientModal = useModal() as unknown as {
-    isOpen: boolean;
-    isAnimating: boolean;
-    selectedItem: PatientRecord | null;
-    loading: boolean;
-    openModal: (item: PatientRecord | Record<string, unknown> | null) => void;
-    closeModal: () => void;
-    toggleModal: (item?: PatientRecord | Record<string, unknown> | null) => void;
-    setModalLoading: (isLoading: boolean) => void;
-  };
+  const [manualPatient, setManualPatient] = useState<PatientRecord | null>(null);
 
   // PR-UI-15-1: data lifecycle (patients/appointments/loading/error +
   // specialty + schedule-next refresh + ?patientId deep-link) — verbatim port.
@@ -84,6 +71,8 @@ const DoctorPanel = () => {
     appointments,
     loading,
     loadError,
+    linkedPatient,
+    hasPatientLink,
     loadData,
     appointmentStats,
     doctorSpecialty,
@@ -91,9 +80,13 @@ const DoctorPanel = () => {
   } = useDoctorPanelData({
     t,
     setSearchQuery,
-    setActiveTab,
-    openPatientModal: patientModal.openModal,
   });
+  // A pending or invalid link must never fall back to an earlier manual selection.
+  const visiblePatient = hasPatientLink ? linkedPatient : manualPatient;
+  useEffect(() => {
+    if (hasPatientLink) setManualPatient(null);
+  }, [hasPatientLink]);
+
   const [scheduleNextModal, setScheduleNextModal] = useState<{ open: boolean; patient: Record<string, unknown> | null }>({ open: false, patient: null });
 
   // ✅ НОВОЕ: Получаем данные текущего пользователя и очереди
@@ -116,7 +109,7 @@ const DoctorPanel = () => {
 
   // ✅ УЛУЧШЕНИЕ: Обработчик с универсальным хуком
   const handlePatientClick = (patient: PatientRecord | Record<string, unknown> | null) => {
-    patientModal.openModal(patient);
+    setManualPatient(patient as PatientRecord | null);
   };
 
   // Рендер
@@ -220,27 +213,27 @@ const DoctorPanel = () => {
               </CardHeader>
               <CardContent>
                 <div className={`doctor-reports-grid doctor-reports-grid-${isMobile ? '1' : isTablet ? '2' : '3'}`}>
-                  <Button variant="primary" fullWidth disabled title={t("doctor.feature_in_development")}>
+                  <Button variant="primary" fullWidth disabled title={t('doctor.feature_in_development')}>
                     <FileText size={20} />
                     Отчет по пациентам
                   </Button>
-                  <Button variant="secondary" fullWidth disabled title={t("doctor.feature_in_development")}>
+                  <Button variant="secondary" fullWidth disabled title={t('doctor.feature_in_development')}>
                     <Calendar size={20} />
                     Отчет по записям
                   </Button>
-                  <Button variant="secondary" color="success" fullWidth disabled title={t("doctor.feature_in_development")}>
+                  <Button variant="secondary" color="success" fullWidth disabled title={t('doctor.feature_in_development')}>
                     <Activity size={20} />
                     Статистика работы
                   </Button>
-                  <Button variant="secondary" color="warning" fullWidth disabled title={t("doctor.feature_in_development")}>
+                  <Button variant="secondary" color="warning" fullWidth disabled title={t('doctor.feature_in_development')}>
                     <Pill size={20} />
                     Отчет по лекарствам
                   </Button>
-                  <Button variant="secondary" color="info" fullWidth disabled title={t("doctor.feature_in_development")}>
+                  <Button variant="secondary" color="info" fullWidth disabled title={t('doctor.feature_in_development')}>
                     <Heart size={20} />
                     Медицинская статистика
                   </Button>
-                  <Button variant="ghost" fullWidth disabled title={t("doctor.feature_in_development")}>
+                  <Button variant="ghost" fullWidth disabled title={t('doctor.feature_in_development')}>
                     <Download size={20} />
                     Экспорт всех данных
                   </Button>
@@ -252,12 +245,13 @@ const DoctorPanel = () => {
         </ErrorBoundary>
       </main>
 
-      {/* ✅ УЛУЧШЕНИЕ: Модальное окно пациента с универсальным хуком —
-          PR-UI-15-2: verbatim JSX moved to views/DoctorPatientInfo */}
-      {patientModal.isOpen && patientModal.selectedItem &&
+      {visiblePatient &&
       <DoctorPatientInfo
-        patient={patientModal.selectedItem}
-        onClose={patientModal.closeModal}
+        patient={visiblePatient}
+        onClose={() => {
+          setManualPatient(null);
+          closePatientLink();
+        }}
         t={t} />
       }
 

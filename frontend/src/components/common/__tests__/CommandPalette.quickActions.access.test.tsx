@@ -20,13 +20,31 @@ function openPalette() {
 }
 
 describe('CommandPalette quick actions — canonical route gate', () => {
+  it.each([{ isComposing: true }, { keyCode: 229 }])('leaves IME keys to the input method (%o)', (ime) => {
+    const navigate = vi.fn();
+    renderWithProviders(<CommandPalette profile={{ role: 'Doctor' }} navigate={navigate} />);
+    openPalette();
+    const input = screen.getByRole('textbox', { name: 'Поиск команд' });
+    fireEvent.change(input, { target: { value: 'Поиск пациента' } });
+    const option = screen.getByRole('option', { selected: true });
+    for (const target of [input, option]) {
+      expect(fireEvent.keyDown(target, { key: 'Enter', ...ime })).toBe(true);
+      expect(navigate).not.toHaveBeenCalled();
+      expect(option).toBeInTheDocument();
+    }
+    fireEvent.keyDown(input, { key: 'Escape', ...ime });
+    expect(input).toHaveFocus();
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('/clinical/search');
+  });
+
   it('Nurse: no «Поиск пациента» and no «Новая запись» (targets are role-scoped without Nurse)', async () => {
     renderWithProviders(
       <CommandPalette profile={{ role: 'Nurse' }} navigate={vi.fn()} />,
     );
     openPalette();
     await waitFor(() => {
-      expect(screen.getByRole('dialog', { name: 'Command palette' })).toBeInTheDocument();
+      expect(screen.getByRole('dialog', { name: 'Панель команд' })).toBeInTheDocument();
     });
     expect(screen.queryByText('Поиск пациента')).not.toBeInTheDocument();
     expect(screen.queryByText('Новая запись')).not.toBeInTheDocument();
@@ -38,7 +56,7 @@ describe('CommandPalette quick actions — canonical route gate', () => {
     );
     openPalette();
     await waitFor(() => {
-      expect(screen.getByRole('dialog', { name: 'Command palette' })).toBeInTheDocument();
+      expect(screen.getByRole('dialog', { name: 'Панель команд' })).toBeInTheDocument();
     });
     expect(screen.getByText('Поиск пациента')).toBeInTheDocument();
     // the registrar-only quick action stays hidden for a Doctor
@@ -56,6 +74,30 @@ describe('CommandPalette quick actions — canonical route gate', () => {
     expect(screen.getByText('Новая запись')).toBeInTheDocument();
   });
 
+  it('cycles focus through the active option and the input, including empty results', async () => {
+    renderWithProviders(
+      <><button>Open</button><CommandPalette profile={{ role: 'Doctor' }} navigate={vi.fn()} /></>,
+    );
+    const trigger = screen.getByRole('button', { name: 'Open' });
+    trigger.focus();
+    openPalette();
+    const input = await screen.findByRole('textbox', { name: 'Поиск команд' });
+    expect(screen.getByRole('dialog')).toHaveAttribute('aria-modal', 'true');
+    expect(input).toHaveFocus();
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    const active = screen.getByRole('option', { selected: true });
+    fireEvent.keyDown(input, { key: 'Tab', shiftKey: true });
+    expect(active).toHaveFocus();
+    fireEvent.keyDown(active, { key: 'Tab' });
+    expect(input).toHaveFocus();
+    fireEvent.change(input, { target: { value: 'SYNTHETIC-NO-MATCH' } });
+    expect(screen.queryByRole('option')).toBeNull();
+    expect(fireEvent.keyDown(input, { key: 'Tab' })).toBe(false);
+    expect(input).toHaveFocus();
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(trigger).toHaveFocus();
+  });
+
   it('a closed native dialog does not block the global shortcut', async () => {
     renderWithProviders(
       <>
@@ -65,7 +107,7 @@ describe('CommandPalette quick actions — canonical route gate', () => {
     );
     openPalette();
     await waitFor(() => {
-      expect(screen.getByRole('dialog', { name: 'Command palette' })).toBeInTheDocument();
+      expect(screen.getByRole('dialog', { name: 'Панель команд' })).toBeInTheDocument();
     });
   });
 
@@ -77,6 +119,6 @@ describe('CommandPalette quick actions — canonical route gate', () => {
       </>,
     );
     openPalette();
-    expect(screen.queryByRole('dialog', { name: 'Command palette' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('dialog', { name: 'Панель команд' })).not.toBeInTheDocument();
   });
 });

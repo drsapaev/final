@@ -24,7 +24,11 @@ export function useRegistrarToolbar({
   const statusFilterLabel = statusFilter ? tI18n(filters.find(([key]) => key === statusFilter)?.[1]
     ?? 'registrarPanel.' + (REGISTRAR_STATUS_LABEL_KEYS[statusFilter as keyof typeof REGISTRAR_STATUS_LABEL_KEYS] || statusFilter)) : null;
   const [patientSearch, setPatientSearch] = useState('');
-  const appliedSearch = patientSearch.trim().toLowerCase() || searchQuery;
+  const linkedId = searchParams.get('action') === 'new' ? null : searchParams.get('patientId');
+  useEffect(() => {
+    if (linkedId !== null) setPatientSearch('');
+  }, [linkedId]);
+  const appliedSearch = linkedId ?? (patientSearch.trim().toLowerCase() || searchQuery);
   const [mode, setMode] = useLocalStorage('registrar.classic', 0);
   const classic = mode === 1;
   const [offline, setOffline] = useState(!navigator.onLine);
@@ -39,6 +43,7 @@ export function useRegistrarToolbar({
   }, []);
   const changeFilter = (key: string, value: string) => {
     const params = new URLSearchParams(searchParams);
+    if (key === 'q' && linkedId !== null) params.delete('patientId');
     if (value) params.set(key, value); else params.delete(key);
     setSearchParams(params, { replace: true });
   };
@@ -87,10 +92,10 @@ export function useRegistrarToolbar({
           <input type="date" value={selectedDate} aria-label={tI18n('misc.mqm_aria_queue_date')}
             onChange={e => changeFilter('date', e.target.value)} />
           <button type="button" onClick={() => changeFilter('date', '')}>{tI18n('registrarPanel.today')}</button>
-          <input type="search" value={patientSearch || searchParams.get('q') || ''} placeholder={tI18n('registrarPanel.findPatient')}
+          <input type="search" value={linkedId ?? (patientSearch || searchParams.get('q') || '')} placeholder={tI18n('registrarPanel.findPatient')}
             aria-label={tI18n('registrarPanel.findPatient')} onChange={e => {
               setPatientSearch(e.target.value);
-              if (searchParams.has('q')) changeFilter('q', '');
+              if (linkedId !== null || searchParams.has('q')) changeFilter('q', '');
             }} />
         </>}
         <button type="button" onClick={() => {

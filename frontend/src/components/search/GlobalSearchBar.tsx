@@ -5,7 +5,7 @@
  */
 import { useState, useEffect, useRef, useCallback, type CSSProperties } from 'react';
 import ReactDOM from 'react-dom';
-import { generatePath } from 'react-router-dom';
+import { generatePath, useLocation } from 'react-router-dom';
 // PR 3351: guarded navigate — глобальный поиск уводит с /lab на роуты
 // пациентов; при несохранённых lab-черновиках — dirty-guard.
 import { useGuardedLabNavigate } from '../laboratory/LabDirtyGuardContext';
@@ -21,6 +21,7 @@ import { Input } from '../ui/macos';
 import { useTranslation } from '../../i18n/useTranslation';
 import { HEADER_PORTAL_Z } from '../../theme/zLayers';
 import {
+  canReadLabReports,
   canUseGlobalSearch,
   type GlobalSearchAccessProfile,
 } from './globalSearchAccess';
@@ -111,6 +112,7 @@ function destination(type: SearchResultType, item: SearchItemData) {
   if (type === 'patient' && (specialist || ['/doctor', '/cashier', '/registrar'].includes(home))) {
     return hasRouteAccess(profile, home) ? routeWithQuery(home, { patientId }) : null;
   }
+  if (type === 'lab' && !canReadLabReports(profile)) return null;
   const pickup = patientPickupRoute(patientId);
   if (!hasRouteAccess(profile, pickup)) return null;
   return type === 'lab' ? routeWithQuery(pickup, { tab: 'lab', orderId: item.id }) : pickup;
@@ -119,6 +121,8 @@ function destination(type: SearchResultType, item: SearchItemData) {
 function GlobalSearchBarInner({ className = '' }: GlobalSearchBarProps) {
   const { t: rawT } = useTranslation(); const t = rawT;
   const navigate = useGuardedLabNavigate();
+  const location = useLocation();
+  const keyboardSelection = useRef(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
@@ -213,15 +217,29 @@ function GlobalSearchBarInner({ className = '' }: GlobalSearchBarProps) {
     return items;
   };
 
+  const retrySearch = () => {
+    // The retry button unmounts as soon as the request starts.
+    inputRef.current?.focus({ preventScroll: true });
+    search(query);
+  };
+
   // Handle keyboard navigation
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
     const items = getAllItems();
 
-    if (!isOpen) return;
+    if (!isOpen) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        search(query);
+      }
+      return;
+    }
     switch (e.key) {
       case 'ArrowDown':
       case 'ArrowUp': {
         e.preventDefault();
+        keyboardSelection.current = true;
         const step = e.key === 'ArrowDown' ? 1 : -1;
         let index = selectedIndex + step;
         while (items[index] && !destination(items[index].type, items[index].data)) index += step;
@@ -230,14 +248,14 @@ function GlobalSearchBarInner({ className = '' }: GlobalSearchBarProps) {
       }
       case 'Enter':
         e.preventDefault();
-        if (selectedIndex >= 0 && items[selectedIndex]) {
+        if (failed) {
+          retrySearch();
+        } else if (selectedIndex >= 0 && items[selectedIndex]) {
           handleItemClick(items[selectedIndex].type, items[selectedIndex].data);
         }
         break;
       case 'Escape':
         search(query, false);
-        // Don't clear text, just close dropdown
-        inputRef.current?.blur();
         break;
     }
   };
@@ -246,7 +264,8 @@ function GlobalSearchBarInner({ className = '' }: GlobalSearchBarProps) {
     if (!isOpen || isLoading || version !== generation.current) return;
     const target = destination(type, item);
     if (!target) return;
-    navigate(target, { onLeave: () => {
+    const repeatPatient = type === 'patient' && target === location.pathname + location.search;
+    navigate(target, { replace: repeatPatient, onLeave: () => {
       search('', false);
       void api.post('/global-search/log-click', {
         opened_type: type, opened_id: item.id, query: '[redacted]'
@@ -257,6 +276,14 @@ function GlobalSearchBarInner({ className = '' }: GlobalSearchBarProps) {
   const hasResults = results.patients.length > 0 || results.visits.length > 0 || results.labResults.length > 0;
   const listboxId = 'global-search-results';
   const activeOptionId = selectedIndex >= 0 ? `global-search-option-${selectedIndex}` : undefined;
+  useEffect(() => {
+    if (keyboardSelection.current && activeOptionId) {
+      dropdownRef.current?.querySelector<HTMLElement>(`#${activeOptionId}`)
+        ?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    }
+    keyboardSelection.current = false;
+  }, [activeOptionId]);
+
   const searchStatus = !isOpen ? '' : failed ? t('misc.gsb_error') : isLoading
     ? t('misc.gsb_poisk')
     : query.trim().length < 2
@@ -266,6 +293,7 @@ function GlobalSearchBarInner({ className = '' }: GlobalSearchBarProps) {
         : t('misc.gsb_nichego_ne_naydeno');
 
   const handleResultItemKeyDown = (event: React.KeyboardEvent<HTMLElement>, onActivate: () => void) => {
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
       onActivate();
@@ -311,7 +339,7 @@ function GlobalSearchBarInner({ className = '' }: GlobalSearchBarProps) {
       background: 'var(--mac-bg-primary, white)',
       border: '1px solid var(--mac-border, #e2e8f0)',
       borderRadius: 'var(--mac-radius-lg)',
-      boxShadow: '0 10px 40px rgba(0,0,0,0.25)',
+      boxShadow: 'var(--mac-shadow-md, none)',
       // HDR-FX-1 (P2-3): shared header-portal layer instead of INT32_MAX
       // (which painted this dropdown above the session-expiry modal).
       zIndex: HEADER_PORTAL_Z,
@@ -401,6 +429,7 @@ function GlobalSearchBarInner({ className = '' }: GlobalSearchBarProps) {
           value={query}
           onChange={(e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => search(e.target.value)}
           onFocus={() => !isOpen && search(query)}
+          onClick={() => !isOpen && search(query)}
           onKeyDown={handleKeyDown}
           placeholder={t('misc.gsb_poisk_patsientov_vizitov')}
           aria-label={t('misc.gsb_globalnyy_poisk_patsientov_v')}
@@ -418,6 +447,12 @@ function GlobalSearchBarInner({ className = '' }: GlobalSearchBarProps) {
         <div
           id={listboxId}
           role="listbox"
+          tabIndex={-1}
+          onKeyDown={event => {
+            if (event.key !== 'Escape' || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+            inputRef.current?.focus({ preventScroll: true });
+            search(query, false);
+          }}
           aria-busy={isLoading}
           aria-label={t('misc.gsb_rezultaty_globalnogo_poiska')}
           style={styles.dropdown as CSSProperties}
@@ -430,7 +465,7 @@ function GlobalSearchBarInner({ className = '' }: GlobalSearchBarProps) {
           <div style={styles.noResults as CSSProperties}>{t('misc.gsb_nachnite_vvod_minimum_2_simv_2')}</div>
           }
 
-                    {failed && <div role="alert">{t('misc.gsb_error')} <button type="button" onClick={() => search(query)}>{t('misc.gsb_retry')}</button></div>}
+                    {failed && <div role="alert">{t('misc.gsb_error')} <button type="button" onClick={retrySearch}>{t('misc.gsb_retry')}</button></div>}
           {!failed && !isLoading && !hasResults && query.trim().length >= 2 &&
           <div style={styles.noResults as CSSProperties}>{t('misc.gsb_nichego_ne_naydeno_2')}</div>
           }
@@ -457,7 +492,7 @@ function GlobalSearchBarInner({ className = '' }: GlobalSearchBarProps) {
                     style={{ ...styles.item, ...(disabled ? { cursor: 'default' } : {}), ...(isSelected ? styles.itemSelected : {}) } as CSSProperties}
                     onClick={() => handleItemClick('patient', p)}
                     onKeyDown={(event: React.KeyboardEvent<HTMLElement>) => handleResultItemKeyDown(event, () => handleItemClick('patient', p))}
-                    onMouseEnter={() => !disabled && setSelectedIndex(itemIndex)}>
+                    onMouseMove={() => !disabled && setSelectedIndex(itemIndex)}>
                     
                                                 <span style={styles.itemIcon as CSSProperties}>👤</span>
                                                 <div style={styles.itemContent as CSSProperties}>
@@ -495,7 +530,7 @@ function GlobalSearchBarInner({ className = '' }: GlobalSearchBarProps) {
                     style={{ ...styles.item, ...(disabled ? { cursor: 'default' } : {}), ...(isSelected ? styles.itemSelected : {}) } as CSSProperties}
                     onClick={() => handleItemClick('visit', v)}
                     onKeyDown={(event: React.KeyboardEvent<HTMLElement>) => handleResultItemKeyDown(event, () => handleItemClick('visit', v))}
-                    onMouseEnter={() => !disabled && setSelectedIndex(itemIndex)}>
+                    onMouseMove={() => !disabled && setSelectedIndex(itemIndex)}>
                     
                                                 <span style={styles.itemIcon as CSSProperties}>📋</span>
                                                 <div style={styles.itemContent as CSSProperties}>
@@ -534,7 +569,7 @@ function GlobalSearchBarInner({ className = '' }: GlobalSearchBarProps) {
                     style={{ ...styles.item, ...(disabled ? { cursor: 'default' } : {}), ...(isSelected ? styles.itemSelected : {}) } as CSSProperties}
                     onClick={() => handleItemClick('lab', l)}
                     onKeyDown={(event: React.KeyboardEvent<HTMLElement>) => handleResultItemKeyDown(event, () => handleItemClick('lab', l))}
-                    onMouseEnter={() => !disabled && setSelectedIndex(itemIndex)}>
+                    onMouseMove={() => !disabled && setSelectedIndex(itemIndex)}>
                     
                                                 <span style={styles.itemIcon as CSSProperties}>{statusIcon}</span>
                                                 <div style={styles.itemContent as CSSProperties}>
@@ -580,7 +615,7 @@ function useSearchProfile() {
 export default function GlobalSearchBar(props: GlobalSearchBarProps) {
   const profile = useSearchProfile();
   if (!canUseGlobalSearch(profile)) return null;
-  return <GlobalSearchBarInner key={JSON.stringify([profile?.id, profile?.role, profile?.specialty, profile?.roles])} {...props} />;
+  return <GlobalSearchBarInner key={JSON.stringify([profile?.id, profile?.role, profile?.specialty, profile?.roles, profile?.is_superuser, profile?.is_active])} {...props} />;
 }
 
 

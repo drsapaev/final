@@ -13,7 +13,7 @@ import { DOCTOR_PANEL_TABS } from './doctorStatus';
  *  - the URL-sync effect (deep-link support, verbatim)
  *  - searchQuery / filterStatus (reset on tab change — QW#2)
  *
- * Behavior contract (byte-identical to the original inline code):
+ * Behavior contract:
  *  - unknown ?tab= values fall back to patientId→'patients'→'dashboard'
  *  - Back button works between tabs (replace: false, P-029 fix)
  *  - switching tabs resets search + status filter
@@ -25,7 +25,7 @@ export function useDoctorTabState() {
   // Состояние
   const [activeTab, setActiveTab] = useState<string>(() => {
     // Если есть patientId, переходим на вкладку пациентов
-    const params = new URLSearchParams(window.location.search);
+    const params = new URLSearchParams(location.search);
     const requestedTab = params.get('tab');
     if (requestedTab && DOCTOR_PANEL_TABS.has(requestedTab)) {
       return requestedTab;
@@ -49,6 +49,7 @@ export function useDoctorTabState() {
     setFilterStatus('all');
     setSearchQuery('');
     const params = new URLSearchParams(location.search);
+    params.delete('patientId');
     params.set('tab', tabId);
     // UX Audit Doctor QW#1: replace: false — Back-кнопка браузера работает между вкладками (P-029 fix).
     navigate({ pathname: location.pathname, search: `?${params.toString()}` }, { replace: false });
@@ -64,19 +65,24 @@ export function useDoctorTabState() {
         ? 'patients'
         : 'dashboard';
 
-    if (!requestedTab && patientId) {
-      params.set('tab', nextTab);
-      navigate({ pathname: location.pathname, search: `?${params.toString()}` }, { replace: false });
-    }
-
     if (activeTab !== nextTab) {
       setActiveTab(nextTab);
     }
+  }, [activeTab, location.search]);
+
+  // A deep link already implies the Patients tab. Consume the link on close
+  // without adding a second history entry or losing unrelated query keys.
+  const closePatientLink = useCallback(() => {
+    const params = new URLSearchParams(location.search);
+    if (!params.has('patientId')) return;
+    params.delete('patientId');
+    params.set('tab', activeTab);
+    navigate({ pathname: location.pathname, search: params.toString() }, { replace: true });
   }, [activeTab, location.pathname, location.search, navigate]);
 
   return {
     activeTab,
-    setActiveTab,
+    closePatientLink,
     setDoctorTab,
     searchQuery,
     setSearchQuery,

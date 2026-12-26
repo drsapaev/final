@@ -167,11 +167,12 @@ const appointmentQueueTagValue = (entry: Appointment): string => (
   toString().toLowerCase().trim();
 
 export const computeRegistrarWorklistRows = ({
-  appointments,
+  appointments: allRows,
   activeTab,
   activeDoctorId = null,
   statusFilter,
-  searchQuery,
+  searchQuery: text,
+  patientFilter,
   queueProfiles,
   services,
   fallbackPatientLabel,
@@ -181,10 +182,17 @@ export const computeRegistrarWorklistRows = ({
   activeDoctorId?: number | null;
   statusFilter: string | null;
   searchQuery: string;
+  patientFilter?: number | null;
   queueProfiles: QueueProfileItem[];
   services: Record<string, unknown>;
   fallbackPatientLabel: string;
 }): Record<string, unknown>[] => {
+  // Pin the source rows before aggregation. The free-text search also
+  // matches phone, service and entry numbers, which are different identities.
+  const appointments = patientFilter === undefined ? allRows : allRows.filter(
+    row => patientFilter !== null && String(row.patient_id) === String(patientFilter),
+  );
+  const searchQuery = patientFilter === undefined ? text : '';
   // Если выбрана конкретная вкладка (не "Все отделения"), используем appointments с фильтрацией по queue_tag
   if (activeTab || activeDoctorId != null) {
     // ⭐ SSOT: queue_tags from API profiles, not hardcoded

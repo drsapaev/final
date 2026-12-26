@@ -47,6 +47,8 @@ interface SelectProps extends Omit<React.ButtonHTMLAttributes<HTMLButtonElement>
    * Preferred over `onChange` for new code.
    */
   onValueChange?: (value: SelectValue) => void;
+  /** Move focus into the portal and return it to the trigger on selection or Escape. */
+  manageFocus?: boolean;
   placeholder?: ReactNode;
   disabled?: boolean;
   size?: SelectSize;
@@ -81,6 +83,7 @@ const Select = React.forwardRef<HTMLButtonElement, SelectProps>(({
   defaultValue,
   onChange,
   onValueChange,
+  manageFocus = false,
   placeholder = 'Select…',
   disabled = false,
   size = 'default',
@@ -97,10 +100,18 @@ const Select = React.forwardRef<HTMLButtonElement, SelectProps>(({
   const [value, setValue] = useState<SelectValue | undefined>(valueProp ?? defaultValue);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const listboxId = React.useId();
   const [dropdownRect, setDropdownRect] = useState<DropdownRect | null>(null);
   const [dropdownPlacement, setDropdownPlacement] = useState<SelectPlacement>('bottom');
 
   useEffect(() => { if (valueProp !== undefined) setValue(valueProp); }, [valueProp]);
+
+  useEffect(() => {
+    if (!isOpen || !manageFocus) return;
+    const selected = listRef.current?.querySelector<HTMLElement>('[aria-selected="true"]');
+    const initial = selected ?? listRef.current?.querySelector<HTMLElement>('[role="option"]');
+    initial?.focus({ preventScroll: true });
+  }, [isOpen, manageFocus]);
 
   useEffect(() => {
     const onDoc = (e: MouseEvent) => {
@@ -159,10 +170,15 @@ const Select = React.forwardRef<HTMLButtonElement, SelectProps>(({
     large: { h: 36, fs: 14, pad: '10px 12px' }
   };
   const s = sizes[size] || sizes.default;
-  const controlId = id || `sel_${Math.random().toString(36).slice(2)}`;
+  const controlId = id || `sel_${listboxId}`;
 
   const normalizedOptions = options.map(normalizeOption);
   const selected = normalizedOptions.find(o => o.value === value);
+
+  const closePopup = () => {
+    setIsOpen(false);
+    if (manageFocus) triggerRef.current?.focus({ preventScroll: true });
+  };
 
   const setAndClose = (val: SelectValue) => {
     if (disabled) return;
@@ -171,7 +187,24 @@ const Select = React.forwardRef<HTMLButtonElement, SelectProps>(({
     onValueChange?.(val);
     // Emit event-like object for legacy callers (deprecated)
     onChange?.({ target: { value: toFormValue(val) } });
-    setIsOpen(false);
+    closePopup();
+  };
+
+  const onOptionKeyDown = (event: KeyboardEvent<HTMLDivElement>, index: number) => {
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+    if (event.key === 'Enter' || (manageFocus && event.key === ' ')) {
+      event.preventDefault();
+      setAndClose(normalizedOptions[index].value);
+    } else if (manageFocus && event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      closePopup();
+    } else if (manageFocus && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+      event.preventDefault();
+      const count = normalizedOptions.length;
+      const next = (index + (event.key === 'ArrowDown' ? 1 : -1) + count) % count;
+      listRef.current?.querySelectorAll<HTMLElement>('[role="option"]')[next]?.focus();
+    }
   };
 
   const wrapper: CSSProperties = { display: 'flex', flexDirection: 'column', gap: '4px', ...style };
@@ -255,6 +288,7 @@ const Select = React.forwardRef<HTMLButtonElement, SelectProps>(({
           style={trigger}
           aria-haspopup="listbox"
           aria-expanded={isOpen}
+          aria-controls={isOpen ? listboxId : undefined}
           disabled={disabled}
           aria-invalid={!!error}
           {...props}
@@ -265,8 +299,8 @@ const Select = React.forwardRef<HTMLButtonElement, SelectProps>(({
           </svg>
         </button>
         {isOpen && createPortal(
-          <div ref={listRef} role="listbox" className="mac-select-list" style={list} data-placement={dropdownPlacement}>
-            {normalizedOptions.map((opt) => {
+          <div ref={listRef} id={listboxId} role="listbox" className="mac-select-list" style={list} data-placement={dropdownPlacement}>
+            {normalizedOptions.map((opt, index) => {
               const val = opt.value;
               const lbl = opt.label ?? String(val);
               const active = val === value;
@@ -278,8 +312,8 @@ const Select = React.forwardRef<HTMLButtonElement, SelectProps>(({
                   className="mac-select-item"
                   style={item(active)}
                   onClick={() => setAndClose(val)}
-                  onKeyDown={(e: KeyboardEvent<HTMLDivElement>) => { if (e.key === 'Enter') setAndClose(val); }}
-                  tabIndex={0}
+                  onKeyDown={(event) => onOptionKeyDown(event, index)}
+                  tabIndex={manageFocus ? -1 : 0}
                 >
                   {lbl}
                 </div>

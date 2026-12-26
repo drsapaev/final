@@ -59156,6 +59156,23 @@
             }
           },
           {
+            "name": "order_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Order Id"
+            }
+          },
+          {
             "name": "visit_ids",
             "in": "query",
             "required": false,
@@ -105315,6 +105332,17 @@
           "id": {
             "type": "integer",
             "title": "Id"
+          },
+          "order_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Order Id"
           },
           "patient_id": {
             "type": "integer",

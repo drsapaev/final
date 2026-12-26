@@ -42,6 +42,31 @@ beforeEach(() => {
 });
 
 describe('useDentistUrlPatient visit-only deep link (DENTURL-FE-001, audit 3892 round 1)', () => {
+  it('requires both IDs on the same row even when earlier rows match one ID', async () => {
+    const args = makeHookArgs({
+      locationSearch: '?patientId=23&visitId=77',
+      patientIdFromUrl: 23,
+      appointmentsTableData: [
+        { id: 1, patient_id: 23, visit_id: 88, patient_fio: 'SYNTHETIC-OTHER-VISIT' },
+        { id: 2, patient_id: 24, visit_id: 77, patient_fio: 'SYNTHETIC-OTHER-PATIENT' },
+        { id: 3, patient_id: 23, visit_id: 77, patient_fio: 'SYNTHETIC-MATCH' },
+      ],
+    });
+    renderHook(() => useDentistUrlPatient(args));
+    await waitFor(() => expect(args.setSelectedPatient).toHaveBeenCalledWith(expect.objectContaining({
+      patient_id: 23, visit_id: 77, patient_name: 'SYNTHETIC-MATCH',
+    })));
+    expect(apiClient.get).not.toHaveBeenCalled();
+  });
+
+  it('refuses an unconfirmed visit/patient pair when it is absent from the queue', async () => {
+    const args = makeHookArgs({ locationSearch: '?patientId=24&visitId=77', patientIdFromUrl: 24 });
+    renderHook(() => useDentistUrlPatient(args));
+    await waitFor(() => expect(apiClient.get).toHaveBeenCalled());
+    expect(args.setSelectedPatient).not.toHaveBeenCalled();
+    expect(args.handleTabChange).not.toHaveBeenCalled();
+  });
+
   it('resolves the authoritative patient_id from the authorized visit read', async () => {
     const args = makeHookArgs();
     renderHook(() => useDentistUrlPatient(args));

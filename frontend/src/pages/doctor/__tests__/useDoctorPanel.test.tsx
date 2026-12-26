@@ -4,9 +4,10 @@
  * verbatim from DoctorPanel (registrar/cashier decomposition precedent).
  */
 import { act, renderHook, waitFor } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
 import type { ReactNode } from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import tokenManager from '../../../utils/tokenManager';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   DOCTOR_PANEL_TABS,
@@ -118,8 +119,6 @@ describe('useDoctorPanelData (PR-UI-15-1)', () => {
       useDoctorPanelData({
         t,
         setSearchQuery: vi.fn(),
-        setActiveTab: vi.fn(),
-        openPatientModal: vi.fn(),
       }),
       { wrapper: withRouter(['/doctor']) },
     );
@@ -135,8 +134,6 @@ describe('useDoctorPanelData (PR-UI-15-1)', () => {
       useDoctorPanelData({
         t,
         setSearchQuery: vi.fn(),
-        setActiveTab: vi.fn(),
-        openPatientModal: vi.fn(),
       }),
       { wrapper: withRouter(['/doctor']) },
     );
@@ -157,13 +154,10 @@ describe('useDoctorPanelData (PR-UI-15-1)', () => {
   });
 
   it('handleScheduleNextSuccess prepends the scheduled appointment (DOC-05)', async () => {
-    const openModal = vi.fn();
     const { result } = renderHook(() =>
       useDoctorPanelData({
         t,
         setSearchQuery: vi.fn(),
-        setActiveTab: vi.fn(),
-        openPatientModal: openModal,
       }),
       { wrapper: withRouter(['/doctor']) },
     );
@@ -187,5 +181,90 @@ describe('useDoctorPanelData (PR-UI-15-1)', () => {
     });
     // repeat discount mode maps to the repeat-visit label through t().
     expect(result.current.appointments[0].type).toBe('doctor.repeat_visit');
+  });
+});
+
+describe('Doctor patient links from the header', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  function mountPatientLink() {
+    vi.spyOn(tokenManager, 'getAccessToken').mockReturnValue('DEV-DEMO-session');
+    const requests: { signal: AbortSignal; resolve: (response: Response) => void }[] = [];
+    // Resolve even after abort to simulate a late response during parsing.
+    vi.stubGlobal('fetch', vi.fn((_url, init) => new Promise<Response>(resolve => {
+      requests.push({ signal: init?.signal, resolve });
+    })));
+    const hook = renderHook(() => {
+      const tabs = useDoctorTabState();
+      const data = useDoctorPanelData({ t, setSearchQuery: tabs.setSearchQuery });
+      return { ...tabs, ...data, navigate: useNavigate(), location: useLocation() };
+    }, { wrapper: withRouter(['/doctor']) });
+    const go = (to: string) => act(() => { void hook.result.current.navigate(to); });
+    const respond = async (index: number, id: number, birthDate?: string) => {
+      await act(async () => {
+        requests[index].resolve(Response.json({ id, last_name: 'SYNTHETIC-' + id, birth_date: birthDate }));
+      });
+    };
+    return { ...hook, requests, go, respond };
+  }
+
+  it.each([
+    ['2025-03-16', 0], ['2025-03-15', 1], ['2025-03-14', 1],
+    ['2026-03-15', 0], ['2026-03-16', null], ['2025-02-29', null], ['invalid', null],
+  ] as const)('uses completed calendar years for %s', async (birthDate, age) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2026, 2, 15, 12));
+    const { result, go, respond } = mountPatientLink();
+    go('/doctor?patientId=9101');
+    await respond(0, 9101, birthDate);
+    expect(result.current.linkedPatient?.age).toBe(age);
+  });
+
+  it('keeps only the latest patient when two selections complete in reverse order', async () => {
+    const { result, requests, go, respond } = mountPatientLink();
+    go('/doctor?patientId=9101');
+    expect(requests).toHaveLength(1);
+    go('/doctor?patientId=9102');
+    expect(requests).toHaveLength(2);
+    expect(requests[0].signal.aborted).toBe(true);
+    await respond(1, 9102);
+    await respond(0, 9101);
+    expect(result.current.linkedPatient?.id).toBe(9102);
+    expect(result.current.searchQuery).toBe('SYNTHETIC-9102');
+    expect(result.current.patients.map(p => p.id)).toEqual([9102]);
+    go('/doctor?patientId=9103');
+    expect(result.current.linkedPatient).toBeNull();
+    await respond(2, 9104);
+    expect(result.current.linkedPatient).toBeNull();
+    expect(result.current.loadError).toBeTruthy();
+  });
+
+  it('cancels on leave, rejects malformed IDs, and closes without adding a history entry', async () => {
+    const { result, requests, go, respond } = mountPatientLink();
+    expect(result.current.hasPatientLink).toBe(false);
+    go('/doctor?patientId=9101junk');
+    expect(result.current.hasPatientLink).toBe(true);
+    expect(result.current.loadError).toBeTruthy();
+    go('/doctor?patientId=9101&patientId=9102');
+    expect(result.current.loadError).toBeTruthy();
+    expect(requests).toHaveLength(0);
+    go('/doctor?patientId=9101');
+    act(() => result.current.setDoctorTab('queue'));
+    await respond(0, 9101);
+    expect(result.current.activeTab).toBe('queue');
+    expect(result.current.linkedPatient).toBeNull();
+    go('/doctor?patientId=9102');
+    await respond(1, 9102);
+    act(() => result.current.closePatientLink());
+    expect(result.current.hasPatientLink).toBe(false);
+    expect(result.current.linkedPatient).toBeNull();
+    expect(result.current.activeTab).toBe('patients');
+    act(() => { void result.current.navigate(-1); });
+    expect(result.current.location.search).toBe('?tab=queue');
+    expect(requests).toHaveLength(2);
   });
 });

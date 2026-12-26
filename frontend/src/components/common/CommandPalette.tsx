@@ -197,7 +197,7 @@ export function CommandPalette({ profile, navigate }: { profile: CommandProfile;
       return {
         id: route.id,
         label: localizedLabel,
-        description: localizedSection || route.group || '',
+        description: localizedSection || t('misc.cp_marshruty'),
         path: route.path,
         section: localizedSection || t('misc.cp_marshruty'),
         keywords: [route.id, route.path, route.title, localizedLabel],
@@ -247,6 +247,7 @@ export function CommandPalette({ profile, navigate }: { profile: CommandProfile;
   // Global Cmd+K / Ctrl+K listener
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if ((e.metaKey || e.ctrlKey) && (e.code === 'KeyK' || e.key.toLowerCase() === 'k')) {
         if (e.defaultPrevented || e.repeat || (!isOpen && hasActiveModal())) return;
         e.preventDefault();
@@ -279,12 +280,11 @@ export function CommandPalette({ profile, navigate }: { profile: CommandProfile;
       setQuery('');
       setSelectedIndex(0);
       const previous = document.activeElement;
-      const timer = setTimeout(() => inputRef.current?.focus(), 50);
+      inputRef.current?.focus();
       return () => {
-        clearTimeout(timer);
         if (previous instanceof HTMLElement && previous.isConnected) {
           const fallback = document.querySelector<HTMLElement>('.hdr-center > button');
-          (previous.getAttribute('role') === 'combobox' ? fallback : previous)?.focus();
+          (previous === document.body || previous.getAttribute('role') === 'combobox' ? fallback : previous)?.focus();
         }
       };
     }
@@ -296,10 +296,13 @@ export function CommandPalette({ profile, navigate }: { profile: CommandProfile;
   }, [query]);
 
   // Keyboard navigation
-  const handleKeyDown = useCallback((e: React.KeyboardEvent<HTMLElement>) => {
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLElement>) => {
+    // IME confirmation may report keyCode 229 even after isComposing becomes false.
+    if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+    if (e.key === 'ArrowUp' || e.key === 'ArrowDown') inputRef.current?.focus();
     if (e.key === 'ArrowDown') {
       e.preventDefault();
-      setSelectedIndex(prev => Math.min(prev + 1, results.length - 1));
+      setSelectedIndex(prev => Math.min(prev + 1, Math.max(0, results.length - 1)));
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       setSelectedIndex(prev => Math.max(prev - 1, 0));
@@ -308,7 +311,7 @@ export function CommandPalette({ profile, navigate }: { profile: CommandProfile;
       const item = results[selectedIndex];
       if (item) handleSelect(item);
     }
-  }, [results, selectedIndex]);
+  };
 
   const handleSelect = useCallback((item: CommandItem) => {
     // Save to recent
@@ -331,10 +334,19 @@ export function CommandPalette({ profile, navigate }: { profile: CommandProfile;
     if (listRef.current) {
       const selected = listRef.current.children[selectedIndex];
       if (selected) {
-        selected.scrollIntoView({ block: 'nearest' });
+        selected.scrollIntoView?.({ block: 'nearest' });
       }
     }
   }, [selectedIndex]);
+
+  // The tab stop changes as the query changes. With no matches only the input remains.
+  const handleDialogKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== 'Tab' || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+    event.preventDefault();
+    const active = listRef.current?.querySelector<HTMLElement>('[role="option"][aria-selected="true"]');
+    const next = event.target === inputRef.current && active ? active : inputRef.current;
+    next?.focus();
+  };
 
   if (!isOpen) return null;
 
@@ -351,18 +363,21 @@ export function CommandPalette({ profile, navigate }: { profile: CommandProfile;
         backgroundColor: 'rgba(0, 0, 0, 0.4)',
         backdropFilter: 'blur(4px)',
       }}
-      onClick={() => setIsOpen(false)}
-      role="button"
-      tabIndex={-1}
-      onKeyDown={(e: React.KeyboardEvent<HTMLElement>) => { if (e.key === 'Escape') setIsOpen(false); }}
-      aria-label={t('misc.cp_zakryt_panel_komand')}
     >
+      <button
+        type="button"
+        tabIndex={-1}
+        aria-label={t('misc.cp_zakryt_panel_komand')}
+        onClick={() => setIsOpen(false)}
+        className="hdr-command-backdrop"
+      />
       <div
         role="dialog"
-        aria-label="Command palette"
-        onClick={(e: React.MouseEvent<HTMLElement>) => e.stopPropagation()}
-        onKeyDown={(e: React.KeyboardEvent<HTMLElement>) => { if (e.key === 'Escape') setIsOpen(false); }}
+        aria-modal="true"
+        aria-label={t('misc.cp_dialog')}
+        onKeyDown={handleDialogKeyDown}
         style={{
+          position: 'relative',
           width: '90%',
           maxWidth: '560px',
           maxHeight: '60vh',
@@ -391,7 +406,9 @@ export function CommandPalette({ profile, navigate }: { profile: CommandProfile;
             onChange={(e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => setQuery(e.target.value)}
             onKeyDown={handleKeyDown}
             placeholder={t('misc.cp_poisk_marshruta_ili_deystviy')}
-            aria-label="Search commands"
+            aria-label={t('misc.cp_search')}
+            aria-controls="command-palette-results"
+            aria-activedescendant={results[selectedIndex] ? `command-option-${selectedIndex}` : undefined}
             style={{
               flex: 1,
               border: 'none',
@@ -415,6 +432,8 @@ export function CommandPalette({ profile, navigate }: { profile: CommandProfile;
         {/* Results */}
         <div
           ref={listRef}
+          id="command-palette-results"
+          aria-label={t('misc.cp_dialog')}
           role="listbox"
           style={{
             overflowY: 'auto',
@@ -429,7 +448,7 @@ export function CommandPalette({ profile, navigate }: { profile: CommandProfile;
               color: 'var(--mac-text-secondary, #6b7280)',
               fontSize: 'var(--mac-font-size-base)',
             }}>
-              Ничего не найдено для «{query}»
+              {t('misc.cp_empty', { query })}
             </div>
           )}
           {results.map((item, index) => {
@@ -438,11 +457,12 @@ export function CommandPalette({ profile, navigate }: { profile: CommandProfile;
             return (
               <div
                 key={item.id}
+                id={`command-option-${index}`}
                 role="option"
                 aria-selected={isSelected}
                 onClick={() => handleSelect(item)}
                 tabIndex={isSelected ? 0 : -1}
-                onKeyDown={(e: React.KeyboardEvent<HTMLElement>) => { if (e.key === 'Enter') handleSelect(item); }}
+                onKeyDown={handleKeyDown}
                 style={{
                   display: 'flex',
                   alignItems: 'center',
@@ -498,6 +518,7 @@ export function CommandPalette({ profile, navigate }: { profile: CommandProfile;
         {/* Footer */}
         <div style={{
           display: 'flex',
+          flexWrap: 'wrap',
           alignItems: 'center',
           gap: 'var(--mac-spacing-3)',
           padding: 'var(--mac-spacing-2) var(--mac-spacing-4)',
@@ -505,10 +526,10 @@ export function CommandPalette({ profile, navigate }: { profile: CommandProfile;
           fontSize: 'var(--mac-font-size-xs)',
           color: 'var(--mac-text-secondary, #6b7280)',
         }}>
-          <span>↑↓ навигация</span>
-          <span>↵ выбрать</span>
-          <span>esc закрыть</span>
-          <span style={{ marginLeft: 'auto' }}>{results.length} результатов</span>
+          <span>↑↓ {t('misc.cp_navigate')}</span>
+          <span>↵ {t('misc.cp_select')}</span>
+          <span>esc {t('misc.cp_close')}</span>
+          <span style={{ marginLeft: 'auto' }}>{t('misc.cp_count', { count: results.length })}</span>
         </div>
       </div>
     </div>,

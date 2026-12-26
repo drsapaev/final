@@ -18,7 +18,7 @@
  * case fails (the URL row is re-applied over the clinician's choice). The
  * consistent-pair control passes on both.
  */
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { useNavigate } from 'react-router-dom';
 import { renderWithProviders } from '../../test/renderWithProviders';
@@ -132,6 +132,7 @@ vi.mock('../../useDermatologyPatientHistory', () => ({
 }));
 
 import { api } from '../../api/client';
+import notify from '../../services/notify';
 import tokenManager from '../../utils/tokenManager';
 import DermatologistPanelUnified from '../DermatologistPanelUnified';
 
@@ -232,6 +233,96 @@ describe('DERMAURL-FE-001 — contradictory patientId + visitId deep link fails 
 });
 
 describe('DERMAURL-FE-002 — a manual selection survives the applied deep link', () => {
+  it.each([
+    'patientId=40&visitId=98x',
+    'patientId=23&patientId=40&visitId=98',
+    'patientId=23&visitId=98&visit_id=55',
+  ])('retires an active editor on an invalid explicit visit link (%s)', async (query) => {
+    mountPanel('/doctor/dermatology?patientId=23&visitId=98', [ROW_PATIENT_23, ROW_PATIENT_40]);
+    expect((await screen.findByTestId('emr-editor')).getAttribute('data-visit')).toBe('98');
+    await act(async () => holder.navigate?.('/doctor/dermatology?tab=visit&' + query));
+    expect(emrEditor()).toBeNull();
+    expect(mockedGet).not.toHaveBeenCalledWith('/appointments/41/status');
+    await act(async () => holder.navigate?.('/doctor/dermatology?tab=visit&patientId=40&visitId=55'));
+    expect((await screen.findByTestId('emr-editor')).getAttribute('data-patient')).toBe('40');
+  });
+
+  it('preserves the current visit on ordinary tab navigation without identity parameters', async () => {
+    mountPanel('/doctor/dermatology?patientId=23&visitId=98', [ROW_PATIENT_23]);
+    await screen.findByTestId('emr-editor');
+    await act(async () => holder.navigate?.('/doctor/dermatology?tab=patients'));
+    await act(async () => holder.navigate?.('/doctor/dermatology?tab=visit'));
+    expect(emrEditor()?.getAttribute('data-patient')).toBe('23');
+    expect(emrEditor()?.getAttribute('data-visit')).toBe('98');
+  });
+
+  it('replaces an open visit when the header selects another patient and visit', async () => {
+    vi.mocked(notify.info).mockClear();
+    mountPanel('/doctor/dermatology?patientId=23&visitId=98', [ROW_PATIENT_23, ROW_PATIENT_40]);
+    expect((await screen.findByTestId('emr-editor')).getAttribute('data-visit')).toBe('98');
+
+    await act(async () => holder.navigate?.('/doctor/dermatology?patientId=40&visitId=55'));
+    await waitFor(() => {
+      expect(emrEditor()?.getAttribute('data-patient')).toBe('40');
+      expect(emrEditor()?.getAttribute('data-visit')).toBe('55');
+    });
+    expect(mockedGet).toHaveBeenCalledWith('/appointments/41/status');
+    expect(vi.mocked(notify.info).mock.calls.flat()).not.toContainEqual(expect.stringContaining('SYNTHETIC PATIENT A'));
+  });
+
+  it('closes the previous editor when a different link cannot be verified', async () => {
+    mountPanel('/doctor/dermatology?patientId=23&visitId=98', [ROW_PATIENT_23, ROW_PATIENT_40]);
+    await screen.findByTestId('emr-editor');
+    await act(async () => holder.navigate?.('/doctor/dermatology?patientId=40&visitId=98'));
+    await waitFor(() => expect(emrEditor()).toBeNull());
+    expect(mockedGet).not.toHaveBeenCalledWith('/appointments/41/status');
+  });
+
+  it('retires the previous editor while a new visit awaits queue confirmation', async () => {
+    mountPanel('/doctor/dermatology?patientId=23&visitId=98', [ROW_PATIENT_23]);
+    await screen.findByTestId('emr-editor');
+    await waitFor(() => expect(mockedGet).toHaveBeenCalledWith('/appointments/40/status'));
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 6000);
+    let release!: () => void;
+    const pending = new Promise<never>(resolve => {
+      release = () => resolve(queueResponse([ROW_PATIENT_40]));
+    });
+    const original = mockedGet.getMockImplementation()!;
+    mockedGet.mockImplementation((url, ...args) => (
+      url === '/registrar/queues/today' ? pending : original(url, ...args)
+    ));
+    try {
+      await act(async () => holder.navigate?.('/doctor/dermatology?patientId=40&visitId=55'));
+      expect(mockedGet.mock.calls.filter(([url]) => url === '/registrar/queues/today')).toHaveLength(2);
+      expect(emrEditor()).toBeNull();
+    } finally {
+      now.mockRestore();
+      await act(async () => release());
+    }
+    const editor = await screen.findByTestId('emr-editor');
+    expect(editor.getAttribute('data-patient')).toBe('40');
+    expect(editor.getAttribute('data-visit')).toBe('55');
+  });
+
+  it('does not accept a partial visit number in the queue as ownership proof', async () => {
+    mountPanel('/doctor/dermatology?patientId=23&visitId=98', [{ ...ROW_PATIENT_23, visit_id: '98x' }]);
+    await screen.findByTestId('patients-tab');
+    expect(emrEditor()).toBeNull();
+    expect(mockedGet).not.toHaveBeenCalledWith('/appointments/40/status');
+  });
+
+  it('keeps a manual selection after a patient-only link matched a row with a visit', async () => {
+    holder.manualPatient = ROW_PATIENT_40;
+    mountPanel('/doctor/dermatology?patientId=23', [ROW_PATIENT_23, ROW_PATIENT_40]);
+    await waitFor(() => expect(mockedGet).toHaveBeenCalledWith('/appointments/40/status'));
+    await act(async () => holder.navigate?.('/doctor/dermatology?tab=patients&patientId=23'));
+    fireEvent.click(await screen.findByTestId('patients-tab'));
+    await act(async () => holder.navigate?.('/doctor/dermatology?tab=visit&patientId=23'));
+    const editor = await screen.findByTestId('emr-editor');
+    expect(editor.getAttribute('data-patient')).toBe('40');
+    expect(editor.getAttribute('data-visit')).toBe('55');
+  });
+
   it('keeps the clinician\'s later selection instead of re-applying the URL row (pre-fix: clobbered back)', async () => {
     holder.manualPatient = {
       id: 40,
