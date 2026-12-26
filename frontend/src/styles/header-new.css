@@ -10,6 +10,13 @@
  * the asterisk chain in prose — a stray terminator silently kills the next
  * CSS rule (the .app-header sticky rule was being discarded that way). */
 
+.hdr-command-backdrop {
+  position: absolute;
+  inset: 0;
+  border: 0;
+  background: transparent;
+}
+
 .app-header {
   display: grid;
   grid-template-columns: auto 1fr auto;

@@ -145,6 +145,47 @@ def test_finds_same_ops_source_from_mutmut_copy(tmp_path):
     assert _checker_path(test_file) == source
 
 
+@pytest.mark.parametrize(
+    ("operation", "table", "column"),
+    [
+        ("Q01", "queue_entries", "patient_id"),
+        ("Q01", "queue_entries", "telegram_id"),
+        ("Q05", "queue_entries", "session_id"),
+        ("Q05", "daily_queues", "day"),
+    ],
+)
+def test_cart_reads_queue_rows_without_qr_join_sessions(operation, table, column):
+    relations = {
+        name: relation(
+            privileges=["SELECT"],
+            columns={field: {"privileges": ["SELECT"]} for field in fields.split()},
+        )
+        for name, fields in {
+            "daily_queues": "id day",
+            "queue_resources": "id",
+            "queue_entries": "id queue_id patient_id phone patient_name telegram_id status session_id",
+            "queue_entry_transfers": "id",
+        }.items()
+    }
+    snap = snapshot(relations=relations)
+    result = op(CHECK.assess(CONTRACT, snap, ROLE, DB), operation)
+    assert result["metadata"] == result["behavior"] == CHECK.UNPROVEN
+    assert all(check["status"] != CHECK.FAIL for check in result["checks"])
+
+    relations[table]["privileges"] = []
+    relations[table]["columns"][column]["privileges"] = []
+    result = op(CHECK.assess(CONTRACT, snap, ROLE, DB), operation)
+    assert result["metadata"] == CHECK.FAIL
+    assert "COLUMN_ACL_MISSING" in {check["reason"] for check in result["checks"]}
+
+    # A general table grant cannot make a missing required column available.
+    relations[table]["privileges"] = ["SELECT"]
+    del relations[table]["columns"][column]
+    result = op(CHECK.assess(CONTRACT, snap, ROLE, DB), operation)
+    assert result["metadata"] == CHECK.FAIL
+    assert "REQUIRED_COLUMN_MISSING" in {check["reason"] for check in result["checks"]}
+
+
 def test_case_01_identity_and_matrix():
     snap = snapshot()
     assert evaluate({"kind": "identity"}, snap)[0] == CHECK.PASS

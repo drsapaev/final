@@ -18,17 +18,10 @@ import { useGuardedLabNavigate } from '../laboratory/LabDirtyGuardContext';
 import React from 'react';
 import { safeJsonParse } from '../../utils/safeJsonParse';
 
-const STATUS_FILTER_OPTIONS = [
-  { value: 'all', label: '\u0412\u0441\u0435' },
-  { value: 'unread', label: '\u041d\u0435\u043f\u0440\u043e\u0447\u0438\u0442\u0430\u043d\u043d\u044b\u0435' },
-  { value: 'seen', label: '\u041f\u0440\u043e\u0441\u043c\u043e\u0442\u0440\u0435\u043d\u043d\u044b\u0435' },
-  { value: 'archived', label: '\u0410\u0440\u0445\u0438\u0432' }
-];
-
-function formatDate(value: string | null | undefined) {
+function formatDate(value: string | null | undefined, language: string) {
   if (!value) return '';
   try {
-    return new Date(value).toLocaleString('ru-RU');
+    return new Date(value).toLocaleString(language);
   } catch {
     return value;
   }
@@ -144,7 +137,13 @@ type NormalizedNotificationLike = {
 };
 
 export default function NotificationInbox({ userRole, onClose }: NotificationInboxProps) {
-  const { t: rawT } = useTranslation(); const t = rawT;
+  const { t, language } = useTranslation();
+  const statusOptions = [
+    { value: 'all', label: t('misc.ni_all') },
+    { value: 'unread', label: t('misc.ni_unread') },
+    { value: 'seen', label: t('misc.ni_seen') },
+    { value: 'archived', label: t('misc.ni_archive') },
+  ];
   const {
     getNotificationsByRole,
     markAsRead,
@@ -268,16 +267,28 @@ export default function NotificationInbox({ userRole, onClose }: NotificationInb
   };
 
   const dialog = React.useRef<HTMLDivElement>(null);
+  const filterTrigger = React.useRef<HTMLButtonElement>(null);
+  const closeButton = React.useRef<HTMLButtonElement>(null);
+  const closeAndRestore = React.useCallback(() => {
+    onClose();
+    document.querySelector<HTMLElement>('[data-inbox-trigger]')?.focus();
+  }, [onClose]);
+  React.useEffect(() => {
+    closeButton.current?.focus({ preventScroll: true });
+  }, []);
   React.useEffect(() => {
     const trigger = document.querySelector<HTMLElement>('[data-inbox-trigger]');
     const escape = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
-        onClose();
-        trigger?.focus();
+        closeAndRestore();
       }
     };
     const outside = (event: Event) => {
-      if (!dialog.current?.contains(event.target as Node) && !trigger?.contains(event.target as Node)) onClose();
+      const target = event.target as Node;
+      // Select renders its listbox in a body portal, outside the inbox DOM.
+      const popupId = filterTrigger.current?.getAttribute('aria-controls');
+      if (popupId && document.getElementById(popupId)?.contains(target)) return;
+      if (!dialog.current?.contains(target) && !trigger?.contains(target)) onClose();
     };
     document.addEventListener('keydown', escape);
     document.addEventListener('pointerdown', outside);
@@ -287,7 +298,7 @@ export default function NotificationInbox({ userRole, onClose }: NotificationInb
       document.removeEventListener('pointerdown', outside);
       document.removeEventListener('focusin', outside);
     };
-  }, [onClose]);
+  }, [onClose, closeAndRestore]);
 
   return (
     <div
@@ -324,12 +335,13 @@ export default function NotificationInbox({ userRole, onClose }: NotificationInb
         <div>
           <strong style={{ display: 'block' }}>{t('misc.ni_uvedomleniya')}</strong>
           <span style={{ fontSize: 12, color: 'var(--mac-text-tertiary)' }}>
-            {userRole || 'all'} · {unreadCount} unread
+            {t('misc.ni_unread_count', { count: unreadCount })}
           </span>
         </div>
         <button
           type="button"
-          onClick={onClose}
+          ref={closeButton}
+          onClick={closeAndRestore}
           style={{
             border: 'none',
             background: 'transparent',
@@ -390,12 +402,14 @@ export default function NotificationInbox({ userRole, onClose }: NotificationInb
           </button>
 
           <Select
+            ref={filterTrigger}
+            manageFocus
             value={statusFilter}
-            onChange={(v: unknown) => setStatusFilter(String(v))}
-            options={STATUS_FILTER_OPTIONS}
+            onValueChange={(value) => setStatusFilter(String(value))}
+            options={statusOptions}
             size="small"
             style={{ minWidth: 190 }}
-            aria-label={'\u0424\u0438\u043b\u044c\u0442\u0440 \u043f\u043e \u0441\u0442\u0430\u0442\u0443\u0441\u0443'}
+            aria-label={t('misc.ni_filter')}
           ></Select>
 
           <button
@@ -410,7 +424,7 @@ export default function NotificationInbox({ userRole, onClose }: NotificationInb
               cursor: 'pointer'
             }}
           >
-            Прочитать все
+            {t('misc.ni_read_all')}
           </button>
         </div>
       </div>
@@ -418,7 +432,7 @@ export default function NotificationInbox({ userRole, onClose }: NotificationInb
       <div style={{ padding: 14, overflowY: 'auto', flex: 1 }}>
         {notifications.length === 0 ? (
           <div style={{ color: 'var(--mac-text-secondary)', padding: 16, textAlign: 'center' }}>
-            Нет уведомлений по выбранным фильтрам.
+            {t('misc.ni_empty')}
           </div>
         ) : (
           notifications.map((item) => {
@@ -512,10 +526,10 @@ export default function NotificationInbox({ userRole, onClose }: NotificationInb
                       color: 'var(--mac-text-tertiary)'
                     }}
                   >
-                    <span>{formatDate(item.createdAt)}</span>
+                    <span>{formatDate(item.createdAt, language)}</span>
                     <span style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                      {!item.isSeen && !item.isArchived ? <span>new</span> : null}
-                      {item.isArchived ? <span>archived</span> : null}
+                      {!item.isSeen && !item.isArchived ? <span>{t('misc.ni_new')}</span> : null}
+                      {item.isArchived ? <span>{t('misc.ni_archived')}</span> : null}
                     </span>
                   </div>
                 </button>
@@ -532,7 +546,7 @@ export default function NotificationInbox({ userRole, onClose }: NotificationInb
                         fontSize: 11
                       }}
                     >
-                      Непрочитано
+                      {t('misc.ni_unread_badge')}
                     </span>
                   ) : null}
 
@@ -552,7 +566,7 @@ export default function NotificationInbox({ userRole, onClose }: NotificationInb
                         cursor: 'pointer'
                       }}
                     >
-                      Прочитать
+                      {t('misc.ni_read')}
                     </button>
                   ) : null}
 
@@ -573,7 +587,7 @@ export default function NotificationInbox({ userRole, onClose }: NotificationInb
                       }}
                     >
                       <Archive size={14} />
-                      Архив
+                      {t('misc.ni_archive')}
                     </button>
                   ) : null}
                 </div>

@@ -23,7 +23,6 @@ import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { getViewFromPath } from './registrarNavigation';
 import { getPatient } from '../../api/patients';
 import logger from '../../utils/logger';
-import type { HttpApiError } from '../../types/errors';
 
 const doctorIdFromParams = (params: URLSearchParams): number | null => {
   const raw = params.get('doctor_id');
@@ -146,12 +145,18 @@ export const useRegistrarNavigation = ({
 
   // ✅ Получаем patientId из URL без частичного parseInt вроде "12x" → 12.
   const patientIdFromUrl = useMemo(() => {
-    const raw = searchParams.get('patientId');
+    const ids = searchParams.getAll('patientId');
+    if (ids.length !== 1) return null;
+    const raw = ids[0];
     if (!raw || !/^[1-9]\d*$/.test(raw)) return null;
     const id = Number(raw);
     return Number.isSafeInteger(id) ? id : null;
   }, [searchParams]);
   const isNewAppointmentPatientHandoff = searchParams.get('action') === 'new' && searchParams.has('patientId');
+  // undefined is free text. A present but invalid patient link must return no rows.
+  const patientFilter = searchParams.has('patientId') && !isNewAppointmentPatientHandoff
+    ? patientIdFromUrl : undefined;
+  const patientQueryApplied = patientFilter != null && searchQuery === String(patientFilter);
 
   const retryPatientPrefill = useCallback(() => {
     setPatientPrefillError(false);
@@ -173,11 +178,12 @@ export const useRegistrarNavigation = ({
     let cancelled = false;
     const loadPatientFromUrl = async () => {
       if (!patientIdFromUrl) {
-        setPatientPrefillError(isNewAppointmentPatientHandoff);
+        setPatientPrefillError(isNewAppointmentPatientHandoff || patientFilter === null);
         return;
       }
       const isNewAppointment = isNewAppointmentPatientHandoff;
       setPatientPrefillError(false);
+      if (patientQueryApplied) return;
 
       try {
         const patientData = await getPatient(patientIdFromUrl);
@@ -222,14 +228,9 @@ export const useRegistrarNavigation = ({
           }, { replace: true });
         }
         logger.info('[Registrar] Patient link resolved by record ID');
-      } catch (error: unknown) {
+      } catch {
         if (cancelled) return;
-        const status = (error as HttpApiError)?.response?.status;
-        if (isNewAppointment) {
-          setPatientPrefillError(true);
-        } else if (status !== 404) {
-          logger.error('[Registrar] Patient link unavailable');
-        }
+        setPatientPrefillError(true);
       }
     };
 
@@ -237,7 +238,7 @@ export const useRegistrarNavigation = ({
     return () => {
       cancelled = true;
     };
-  }, [patientIdFromUrl, isNewAppointmentPatientHandoff, patientPrefillAttempt,
+  }, [patientIdFromUrl, patientFilter, patientQueryApplied, isNewAppointmentPatientHandoff, patientPrefillAttempt,
     setSearchParams, setShowWizard, setWizardEditMode, setWizardInitialData]);
 
   // ── Wizard launch triggers (entry points) ─────────────────────────────────
@@ -313,6 +314,7 @@ export const useRegistrarNavigation = ({
     searchQuery,
     statusFilter,
     patientIdFromUrl,
+    patientFilter: patientPrefillError && patientFilter !== undefined ? null : patientFilter,
     patientPrefillError,
     retryPatientPrefill,
   };

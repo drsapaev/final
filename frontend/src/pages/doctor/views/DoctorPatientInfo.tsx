@@ -1,3 +1,5 @@
+import { useEffect, useRef } from 'react';
+import { trapFocus } from '../../../utils/a11y';
 import { X } from 'lucide-react';
 
 import type { PatientRecord, TranslateFn } from '../doctorStatus';
@@ -17,26 +19,43 @@ export default function DoctorPatientInfo({
   onClose: () => void;
   t: TranslateFn;
 }) {
+  const dialog = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!patient?.id) return;
+    const previous = document.activeElement;
+    const release = trapFocus(dialog.current);
+    return () => {
+      release();
+      if (previous instanceof HTMLElement && previous.isConnected) {
+        const target = previous === document.body || previous.getAttribute('role') === 'combobox'
+          ? document.querySelector<HTMLElement>('.hdr-center > button')
+          : previous;
+        target?.focus();
+      }
+    };
+  }, [patient?.id]);
+
   if (!patient) {
     return null;
   }
 
   return (
     <div
+      ref={dialog}
       className="doctor-modal-overlay"
       role="dialog"
       aria-modal="true"
-      aria-label={t("doctor.aria_patient_info")}
+      aria-label={t('doctor.aria_patient_info')}
       onClick={(e: React.MouseEvent<HTMLElement>) => { if (e.target === e.currentTarget) onClose(); }}
       onKeyDown={(e: React.KeyboardEvent<HTMLElement>) => { if (e.key === 'Escape') onClose(); }}
       tabIndex={-1}>
       <div className="doctor-modal-card">
         <div className="doctor-modal-header">
           <h3 className="doctor-modal-title">
-            Информация о пациенте
+            {t('doctor.aria_patient_info')}
           </h3>
           <button
-            aria-label={t("doctor.aria_close_patient_info")}
+            aria-label={t('doctor.aria_close_patient_info')}
             onClick={onClose}
             className="doctor-modal-close">
 
@@ -55,7 +74,7 @@ export default function DoctorPatientInfo({
                 {patient.name || t('doctor.unknown')}
               </h4>
               <p className="doctor-modal-patient-meta">
-                {patient.phone || t('doctor.phone_not_set')}
+                {patient.phone || t('doctor.patient_phone_missing')}
               </p>
             </div>
           </div>
@@ -63,15 +82,15 @@ export default function DoctorPatientInfo({
           <div className="doctor-modal-info-grid">
             <div>
               <p className="doctor-modal-info-label">
-                Возраст
+                {t('doctor.patient_info_age')}
               </p>
               <p className="doctor-modal-info-value">
-                {patient.age || t('doctor.age_not_set')}
+                {patient.age ?? t('doctor.age_not_set')}
               </p>
             </div>
             <div>
               <p className="doctor-modal-info-label">
-                Статус
+                {t('common.status')}
               </p>
               <p className="doctor-modal-info-value">
                 {patient.status === 'active' ? t('doctor.status_active_label') :
@@ -87,14 +106,14 @@ export default function DoctorPatientInfo({
             onClick={onClose}
             className="doctor-text-sm doctor-modal-btn-primary">
 
-            Закрыть
+            {t('misc.cp_close')}
           </button>
           <button
             className="doctor-text-sm doctor-modal-btn-accent"
             disabled
-            title={t("doctor.feature_in_development")}>
+            title={t('doctor.feature_in_development')}>
 
-            Редактировать
+            {t('common.edit')}
           </button>
         </div>
       </div>

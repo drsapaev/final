@@ -67,8 +67,6 @@ const RegistrarPanel = () => {
     return tI18n('registrarPanel.' + key);
   };
   const { theme, getSpacing, getFontSize, getColor } = useTheme();
-  // Адаптивные цвета из централизованной системы темизации
-  const textColor = 'var(--mac-text-primary)';
 
   const {
     doctors,
@@ -122,6 +120,7 @@ const RegistrarPanel = () => {
     currentView,
     searchQuery,
     statusFilter,
+    patientFilter,
     patientPrefillError,
     retryPatientPrefill,
   } = useRegistrarNavigation({
@@ -213,11 +212,12 @@ const RegistrarPanel = () => {
     urlDate: searchParams.get('date'), todayStr, loadedDate, tI18n,
   });
   const currentWorklistLabel = selectedDoctorLabel || resolveRegistrarTabLabel(activeTab, queueProfiles, (key) => tI18n('registrarPanel.' + key));
+  const fallbackPatientLabel = tI18n('registrarPanel.rp_unknown_patient');
   const filteredAppointments = useMemo(() => computeRegistrarWorklistRows({
-    appointments, activeTab, activeDoctorId, statusFilter, searchQuery: appliedSearch,
+    appointments, activeTab, activeDoctorId, statusFilter, searchQuery: appliedSearch, patientFilter,
     queueProfiles, services,
-    fallbackPatientLabel: tI18n('registrarPanel.rp_unknown_patient'),
-   }), [appointments, activeTab, activeDoctorId, statusFilter, appliedSearch, queueProfiles, services]);
+    fallbackPatientLabel,
+  }), [appointments, activeTab, activeDoctorId, statusFilter, appliedSearch, patientFilter, queueProfiles, services, fallbackPatientLabel]);
 
   const {
     openRecordPreview,
@@ -297,6 +297,7 @@ const RegistrarPanel = () => {
           // Phase 2: navigate to canonical path (replaces legacy ?view=welcome)
           const p = new URLSearchParams(searchParams);
           p.delete('q');
+          p.delete('patientId');
           p.delete('status');
           p.delete('view');
           p.delete('tab');

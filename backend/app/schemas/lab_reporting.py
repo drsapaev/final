@@ -314,6 +314,7 @@ class LabReportInstanceOut(BaseModel):
 
 class LabReportInstanceSummaryOut(BaseModel):
     id: int
+    order_id: int | None = None
     patient_id: int
     visit_id: int | None = None
     template_id: int

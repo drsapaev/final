@@ -1946,9 +1946,9 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
 
     // Command Palette (Ctrl+K) → маршрут «Лаборатория» (canonical /lab).
     await page.keyboard.press('Control+k');
-    const palette = page.getByRole('dialog', { name: 'Command palette' });
+    const palette = page.getByRole('dialog', { name: 'Панель команд' });
     await expect(palette).toBeVisible();
-    await palette.getByLabel('Search commands').fill('Лаборатория');
+    await palette.getByLabel('Поиск команд').fill('Лаборатория');
     await palette.getByRole('option', { name: /Лаборатория/ }).first().click();
     // Палитра закрылась; диалогом владеет urlIntent-флоу панели.
     await expect(palette).toHaveCount(0);
@@ -2204,9 +2204,9 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
 
     // Command Palette (Ctrl+K) → маршрут «Лаборатория» (canonical /lab).
     await page.keyboard.press('Control+k');
-    const palette = page.getByRole('dialog', { name: 'Command palette' });
+    const palette = page.getByRole('dialog', { name: 'Панель команд' });
     await expect(palette).toBeVisible();
-    await palette.getByLabel('Search commands').fill('Лаборатория');
+    await palette.getByLabel('Поиск команд').fill('Лаборатория');
     await palette.getByRole('option', { name: /Лаборатория/ }).first().click();
     await expect(palette).toHaveCount(0);
 

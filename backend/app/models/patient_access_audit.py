@@ -9,7 +9,7 @@ PHI access. EMRAuditLog exists but is doctor/staff-facing only.
 This model provides:
 - subject_patient_id: whose PHI is being accessed
 - actor_patient_id: who is accessing (differs from subject for guardian/heir)
-- actor_type: self | guardian | heir | staff (future-proofing for M4-P1-3)
+- actor_type: self | patient (other subject) | staff | unknown
 - resource_type: lab_report | cabinet_summary | form_submission | appointment | manifest
 - resource_id: optional ID of specific resource
 - action: view | download | submit | create | preview
@@ -25,6 +25,7 @@ Design decisions:
 - Immutable: append-only, no UPDATE/DELETE (enforced via DB GRANT + app guard)
 - Indexed for common queries: patient_id+timestamp, actor_patient_id+timestamp
 """
+
 from __future__ import annotations
 
 from datetime import UTC, datetime
@@ -67,7 +68,7 @@ class PatientAccessAuditLog(Base):
     actor_type: Mapped[str] = mapped_column(
         String(20),
         nullable=False,
-        comment="self | guardian | heir | staff (future-proofing for M4-P1-3)",
+        comment="self | patient (other subject) | staff | unknown",
     )
     actor_telegram_user_id: Mapped[int | None] = mapped_column(
         Integer,

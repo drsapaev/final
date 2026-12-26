@@ -42,6 +42,7 @@ Codex R2 (PR #3092):
     original success (changed data was never persisted — the registrar must
     not be told it was).
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -122,25 +123,34 @@ def _is_display_device_idempotency_exempt(method: str, path: str) -> bool:
         _DISPLAY_DEVICE_ISSUANCE_PATH.fullmatch(normalized_path)
     )
 
+
 # Doctor scheduling has database-backed request identity and may return a
 # confirmation bearer. The generic cache must never answer before the
 # endpoint rechecks session, patient and visit state. Pass the original key
 # through intact; this is not permission to execute without DB idempotency.
 _DOCTOR_PRICE_SCHEDULE_PATH = re.compile(r"^/api/v1/doctor/visits/schedule-next/?$")
 _DOCTOR_PRICE_ADD_PATH = re.compile(r"^/api/v1/doctor/visits/[0-9]+/add-service/?$")
-_CONFIRMATION_REISSUE_PATH = re.compile(r"^/api/v1/visits/[0-9]+/confirmation-reissue/?$")
+_CONFIRMATION_REISSUE_PATH = re.compile(
+    r"^/api/v1/visits/[0-9]+/confirmation-reissue/?$"
+)
 
 
 def _is_doctor_price_idempotency_exempt(method: str, path: str) -> bool:
-    return (method.upper() == "POST" and (
-        bool(_DOCTOR_PRICE_SCHEDULE_PATH.fullmatch(path)) or bool(_CONFIRMATION_REISSUE_PATH.fullmatch(path))
-    )) or (method.upper() == "PUT" and bool(_DOCTOR_PRICE_ADD_PATH.fullmatch(path)))
+    return (
+        method.upper() == "POST"
+        and (
+            bool(_DOCTOR_PRICE_SCHEDULE_PATH.fullmatch(path))
+            or bool(_CONFIRMATION_REISSUE_PATH.fullmatch(path))
+        )
+    ) or (method.upper() == "PUT" and bool(_DOCTOR_PRICE_ADD_PATH.fullmatch(path)))
 
 
 # Provider callbacks require their own phase-aware durable idempotency. The user
 # response cache must not buffer an unbounded callback body, replay an ACK, or
 # skip provider verification on a retry carrying an unrelated bearer header.
-_PROVIDER_WEBHOOK_PATH = re.compile(r"^/api/v1/payments/webhook/(?:click|payme|kaspi)/?$")
+_PROVIDER_WEBHOOK_PATH = re.compile(
+    r"^/api/v1/payments/webhook/(?:click|payme|kaspi)/?$"
+)
 
 
 def _is_provider_webhook_idempotency_exempt(method: str, path: str) -> bool:
@@ -149,11 +159,25 @@ def _is_provider_webhook_idempotency_exempt(method: str, path: str) -> bool:
 
 # Endpoint, result kind and persisted identifier field for each scoped result.
 _PATIENT_BOOKING_COMMANDS = {
-    "POST:/api/v1/patients/booking": ("create_patient_portal_booking", "appointment", "appointment_id"),
-    "POST:/api/v1/patients/booking/preview": ("preview_patient_portal_booking", "preview", None),
-    "POST:/api/v1/patients/booking-requests": ("create_patient_public_booking_request", "public_booking_request", "id"),
+    "POST:/api/v1/patients/booking": (
+        "create_patient_portal_booking",
+        "appointment",
+        "appointment_id",
+    ),
+    "POST:/api/v1/patients/booking/preview": (
+        "preview_patient_portal_booking",
+        "preview",
+        None,
+    ),
+    "POST:/api/v1/patients/booking-requests": (
+        "create_patient_public_booking_request",
+        "public_booking_request",
+        "id",
+    ),
     "POST:/api/v1/patients/public-booking/appointments": (
-        "create_patient_confirmed_public_booking_appointment", "appointment", "id",
+        "create_patient_confirmed_public_booking_appointment",
+        "appointment",
+        "id",
     ),
 }
 
@@ -392,7 +416,9 @@ def redact_redis_url(url: str) -> str:
         netloc = parts.hostname or ""
         if parts.port:
             netloc = f"{netloc}:{parts.port}"
-        return urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
+        return urlunsplit(
+            (parts.scheme, netloc, parts.path, parts.query, parts.fragment)
+        )
     except Exception:  # pragma: no cover - defensive
         return "<redis-url-unparseable>"
 
@@ -498,22 +524,32 @@ def _user_authorized_in_db(
                 Patient.is_deleted.is_not(True),
             ]
             if patient_scope_generation is not None:
-                patient_conditions.append(Patient.notification_owner_generation == patient_scope_generation)
+                patient_conditions.append(
+                    Patient.notification_owner_generation == patient_scope_generation
+                )
             if patient_booking_result is not None:
                 kind, result_id = patient_booking_result
                 if kind == "appointment":
                     from app.models.appointment import Appointment
 
-                    resource_id, resource_patient_id = Appointment.id, Appointment.patient_id
+                    resource_id, resource_patient_id = (
+                        Appointment.id,
+                        Appointment.patient_id,
+                    )
                 elif kind == "public_booking_request":
                     from app.models.public_booking_request import PublicBookingRequest
 
-                    resource_id, resource_patient_id = PublicBookingRequest.id, PublicBookingRequest.patient_id
+                    resource_id, resource_patient_id = (
+                        PublicBookingRequest.id,
+                        PublicBookingRequest.patient_id,
+                    )
                 else:
                     return False, None, False
                 patient_conditions.append(
-                    select(resource_id).where(resource_id == result_id, resource_patient_id == Patient.id)
-                    .correlate(Patient).exists()
+                    select(resource_id)
+                    .where(resource_id == result_id, resource_patient_id == Patient.id)
+                    .correlate(Patient)
+                    .exists()
                 )
             patient_binding = select(Patient.id).where(*patient_conditions).exists()
             stmt = stmt.add_columns(patient_binding.label("patient_binding"))
@@ -532,7 +568,11 @@ def _user_authorized_in_db(
                 and (role_label or "").strip().lower() == "patient"
                 and is_superuser is False
             )
-        if authorized and require_active_doctor_profile and (role_label or "").strip().casefold() == "doctor":
+        if (
+            authorized
+            and require_active_doctor_profile
+            and (role_label or "").strip().casefold() == "doctor"
+        ):
             from app.models.clinic import Doctor
 
             has_active_profile = (
@@ -558,7 +598,9 @@ def _user_authorized_in_db(
         return False, None, False
 
 
-def _user_id_from_principal(principal_payload: dict[str, Any]) -> tuple[int | None, str | None]:
+def _user_id_from_principal(
+    principal_payload: dict[str, Any],
+) -> tuple[int | None, str | None]:
     """Subject selection mirrored from deps.py (Codex R9 #3092 P1).
 
     Only a numeric signed sub identifies a User. Namespace resolution and
@@ -645,7 +687,9 @@ def _principal_refusal_response() -> Response:
     )
 
 
-def _audit_replay_role_denial(request: Any, user_id: int, role: str | None, allowed: frozenset[str]) -> None:
+def _audit_replay_role_denial(
+    request: Any, user_id: int, role: str | None, allowed: frozenset[str]
+) -> None:
     """Use the same best-effort RBAC audit sink without running the handler."""
     generator = None
     db = None
@@ -656,20 +700,33 @@ def _audit_replay_role_denial(request: Any, user_id: int, role: str | None, allo
         db = next(generator)
         path = request.url.path
         parts = [part for part in path.split("/") if part]
-        resource = parts[2] if len(parts) >= 3 and parts[:2] == ["api", "v1"] else "unknown"
+        resource = (
+            parts[2] if len(parts) >= 3 and parts[:2] == ["api", "v1"] else "unknown"
+        )
         row_id = int(parts[3]) if len(parts) >= 4 and parts[3].isdigit() else None
         log_critical_change(
-            db=db, user_id=user_id, action="ACCESS_DENIED", table_name=resource,
-            row_id=row_id, old_data=None,
-            new_data={"required_roles": sorted(allowed), "user_role": role, "request_available": True},
-            request=request, description="Idempotent replay denied by role policy",
+            db=db,
+            user_id=user_id,
+            action="ACCESS_DENIED",
+            table_name=resource,
+            row_id=row_id,
+            old_data=None,
+            new_data={
+                "required_roles": sorted(allowed),
+                "user_role": role,
+                "request_available": True,
+            },
+            request=request,
+            description="Idempotent replay denied by role policy",
         )
         db.commit()
     except Exception as exc:
         if db is not None:
             db.rollback()
         # SQL errors can contain bearer/JTI or PHI-bearing parameters.
-        logger.warning("Idempotency replay denial audit failed (%s)", type(exc).__name__)
+        logger.warning(
+            "Idempotency replay denial audit failed (%s)", type(exc).__name__
+        )
     finally:
         if generator is not None:
             try:
@@ -680,7 +737,9 @@ def _audit_replay_role_denial(request: Any, user_id: int, role: str | None, allo
                 pass
 
 
-def _audit_inactive_principal(db: Any, request: Any, user_id: int, jti: str, epoch: int) -> None:
+def _audit_inactive_principal(
+    db: Any, request: Any, user_id: int, jti: str, epoch: int
+) -> None:
     """Mirror require_active_roles only for a live, role-authorized bearer."""
     from datetime import UTC, datetime
 
@@ -700,13 +759,19 @@ def _audit_inactive_principal(db: Any, request: Any, user_id: int, jti: str, epo
     role = str(actor.role or "")
     if not actor.is_superuser and role.strip().casefold() not in allowed:
         return
-    revoked = db.execute(select(TokenBlacklist.id).where(
-        (TokenBlacklist.jti == jti)
-        | ((TokenBlacklist.user_id == user_id)
-           & TokenBlacklist.reason.like("all_user_tokens:%")
-           & (TokenBlacklist.expires_at > datetime.now(UTC))
-           & (epoch == 0))
-    ).limit(1)).first()
+    revoked = db.execute(
+        select(TokenBlacklist.id)
+        .where(
+            (TokenBlacklist.jti == jti)
+            | (
+                (TokenBlacklist.user_id == user_id)
+                & TokenBlacklist.reason.like("all_user_tokens:%")
+                & (TokenBlacklist.expires_at > datetime.now(UTC))
+                & (epoch == 0)
+            )
+        )
+        .limit(1)
+    ).first()
     if revoked:
         return
     resource, row_id = _audit_resource_identity(
@@ -714,21 +779,33 @@ def _audit_inactive_principal(db: Any, request: Any, user_id: int, jti: str, epo
     )
     try:
         log_audit_event(
-            db=db, user_id=user_id, action="ACCESS_DENIED",
-            table_name=resource or "unknown", row_id=row_id,
+            db=db,
+            user_id=user_id,
+            action="ACCESS_DENIED",
+            table_name=resource or "unknown",
+            row_id=row_id,
             old_values=None,
-            new_values={"required_roles": sorted(allowed), "user_role": role,
-                        "denial_reason": "user_deactivated", "request_available": True},
+            new_values={
+                "required_roles": sorted(allowed),
+                "user_role": role,
+                "denial_reason": "user_deactivated",
+                "request_available": True,
+            },
             description="Idempotent request denied: account deactivated",
         )
         db.commit()
     except Exception as exc:
         db.rollback()
-        logger.warning("Idempotency inactive-account audit failed (%s)", type(exc).__name__)
+        logger.warning(
+            "Idempotency inactive-account audit failed (%s)", type(exc).__name__
+        )
 
 
 async def _role_refusal_response(
-    request: Request, user_id: int, role: str | None, allowed: frozenset[str],
+    request: Request,
+    user_id: int,
+    role: str | None,
+    allowed: frozenset[str],
 ) -> Response:
     await asyncio.to_thread(_audit_replay_role_denial, request, user_id, role, allowed)
     return _principal_refusal_response()
@@ -744,7 +821,9 @@ def _normalize_idem_path(path: str) -> str:
 
 
 def _audit_keyed_patient_refusal(
-    request: Any, subject_patient_id: int, canonical_user_id: int,
+    request: Any,
+    subject_patient_id: int,
+    canonical_user_id: int,
     reason: str = "user_deactivated",
 ) -> None:
     """Round-5 (owner P2): denied PHI-audit row for a middleware refusal.
@@ -802,30 +881,51 @@ def _audit_keyed_patient_refusal(
                 return
             jti, expiry = payload.get("jti"), payload.get("exp")
             epoch = parse_user_auth_epoch(payload)
-            if (not isinstance(jti, str) or not jti or epoch is None
-                or type(expiry) not in (int, float) or not math.isfinite(expiry)
-                or expiry <= time.time()):
+            if (
+                not isinstance(jti, str)
+                or not jti
+                or epoch is None
+                or type(expiry) not in (int, float)
+                or not math.isfinite(expiry)
+                or expiry <= time.time()
+            ):
                 return
             if db.get_bind().dialect.name == "sqlite":
                 db.connection().exec_driver_sql("UPDATE users SET id=id WHERE 0")
-            actor = (db.query(User).filter(User.id == canonical_user_id, User.auth_epoch == epoch)
-                     .with_for_update(nowait=True).populate_existing().first())
-            if (actor is None or str(actor.role or "").strip().casefold() != "patient"
-                or bool(actor.is_active) != (reason == "patient_link_invalid")):
+            actor = (
+                db.query(User)
+                .filter(User.id == canonical_user_id, User.auth_epoch == epoch)
+                .with_for_update(nowait=True)
+                .populate_existing()
+                .first()
+            )
+            if (
+                actor is None
+                or str(actor.role or "").strip().casefold() != "patient"
+                or bool(actor.is_active) != (reason == "patient_link_invalid")
+            ):
                 return
-            revoked = db.execute(select(TokenBlacklist.id).where(
-                (TokenBlacklist.jti == jti)
-                | ((TokenBlacklist.user_id == canonical_user_id)
-                   & TokenBlacklist.reason.like("all_user_tokens:%")
-                   & (TokenBlacklist.expires_at > datetime.now(UTC)) & (epoch == 0))
-            ).limit(1)).first()
+            revoked = db.execute(
+                select(TokenBlacklist.id)
+                .where(
+                    (TokenBlacklist.jti == jti)
+                    | (
+                        (TokenBlacklist.user_id == canonical_user_id)
+                        & TokenBlacklist.reason.like("all_user_tokens:%")
+                        & (TokenBlacklist.expires_at > datetime.now(UTC))
+                        & (epoch == 0)
+                    )
+                )
+                .limit(1)
+            ).first()
             if revoked:
                 return
             active_patient = lock_patient_subject(db, subject_patient_id)
             if reason == "patient_link_invalid" and active_patient:
                 return
             subject_query = db.query(Patient.id).filter(
-                Patient.id == subject_patient_id, Patient.user_id == canonical_user_id,
+                Patient.id == subject_patient_id,
+                Patient.user_id == canonical_user_id,
             )
             if reason == "patient_link_invalid":
                 subject_query = subject_query.filter(Patient.is_deleted.is_(True))
@@ -976,7 +1076,9 @@ def _patient_replay_policy_sync(
         except PatientSubjectLockError:
             raise IdempotencyAuthorizationUnavailable from None
         rows = db.execute(
-            select(Patient.id, Patient.is_deleted, Patient.notification_owner_generation)
+            select(
+                Patient.id, Patient.is_deleted, Patient.notification_owner_generation
+            )
             .where(Patient.user_id == int(canonical_user_id))
             .limit(2)
         ).all()
@@ -993,7 +1095,9 @@ def _patient_replay_policy_sync(
         if not user_is_active:
             _audit_keyed_patient_refusal(request, int(patient_id), canonical_user_id)
         elif bool(is_deleted):
-            _audit_keyed_patient_refusal(request, int(patient_id), canonical_user_id, "patient_link_invalid")
+            _audit_keyed_patient_refusal(
+                request, int(patient_id), canonical_user_id, "patient_link_invalid"
+            )
             return "", "patient_link_invalid", None
         return f"patient:{owner_generation}:{int(patient_id)}", None, user_is_active
     finally:
@@ -1047,14 +1151,29 @@ def _resolve_request_db(request: Any):
                     owner = settings.TRUSTED_DB_SCHEMA_OWNER
                     if (
                         schema != db.get_bind().dialect.default_schema_name
-                        or (settings.DOCTOR_PRICE_DB_SCHEMA is not None and settings.DOCTOR_PRICE_DB_SCHEMA != schema)
-                        or (settings.DOCTOR_PRICE_DB_SCHEMA_OWNER is not None and settings.DOCTOR_PRICE_DB_SCHEMA_OWNER != owner)
-                        or (settings.INVITATION_DB_SCHEMA is not None and settings.INVITATION_DB_SCHEMA != schema)
-                        or (settings.INVITATION_DB_SCHEMA_OWNER is not None and settings.INVITATION_DB_SCHEMA_OWNER != owner)
+                        or (
+                            settings.DOCTOR_PRICE_DB_SCHEMA is not None
+                            and settings.DOCTOR_PRICE_DB_SCHEMA != schema
+                        )
+                        or (
+                            settings.DOCTOR_PRICE_DB_SCHEMA_OWNER is not None
+                            and settings.DOCTOR_PRICE_DB_SCHEMA_OWNER != owner
+                        )
+                        or (
+                            settings.INVITATION_DB_SCHEMA is not None
+                            and settings.INVITATION_DB_SCHEMA != schema
+                        )
+                        or (
+                            settings.INVITATION_DB_SCHEMA_OWNER is not None
+                            and settings.INVITATION_DB_SCHEMA_OWNER != owner
+                        )
                     ):
-                        raise TrustedSchemaUnavailable("Trusted database schema unavailable")
+                        raise TrustedSchemaUnavailable(
+                            "Trusted database schema unavailable"
+                        )
                 pin_application_schema(
-                    db, schema=settings.TRUSTED_DB_SCHEMA,
+                    db,
+                    schema=settings.TRUSTED_DB_SCHEMA,
                     expected_owner=settings.TRUSTED_DB_SCHEMA_OWNER,
                     expected_runtime_role=settings.TRUSTED_DB_RUNTIME_ROLE,
                     trusted_owner_members=settings.TRUSTED_DB_OWNER_MEMBERS,
@@ -1110,8 +1229,12 @@ def _check_principal_authorized_sync(
             try:
                 if db.get_bind().dialect.name == "sqlite":
                     db.connection().exec_driver_sql("UPDATE users SET id=id WHERE 0")
-                actor = (db.query(User.id).filter(User.id == user_id)
-                         .with_for_update(nowait=True).first())
+                actor = (
+                    db.query(User.id)
+                    .filter(User.id == user_id)
+                    .with_for_update(nowait=True)
+                    .first()
+                )
                 if actor is None:
                     return False, None, False
                 if patient_scope_id is not None:
@@ -1144,15 +1267,46 @@ def _check_principal_authorized_sync(
                 )
 
                 _, role, is_superuser = result
-                if user_id is None or (not is_superuser and (role or "").strip().casefold() not in {"admin", "registrar"}):
+                if user_id is None or (
+                    not is_superuser
+                    and (role or "").strip().casefold() not in {"admin", "registrar"}
+                ):
                     return False, role, is_superuser
-                if not registrar_cart_receipt_is_current(db, actor_id=user_id, receipt=registrar_cart_result):
+                if not registrar_cart_receipt_is_current(
+                    db, actor_id=user_id, receipt=registrar_cart_result
+                ):
                     return False, role, is_superuser
+                # Only a verified receipt binds this disclosure to its patient.
+                from app.models.payment_invoice import PaymentInvoice
+                from app.services.patient_access_audit import log_patient_access
+
+                subject = (
+                    db.query(PaymentInvoice.patient_id)
+                    .filter(PaymentInvoice.id == registrar_cart_result.invoice_id)
+                    .scalar()
+                )
+                staff = db.get(User, user_id)
+                if staff is None or subject is None:
+                    return False, role, is_superuser
+                log_patient_access(
+                    db,
+                    actor_user=staff,
+                    subject_patient_id=subject,
+                    resource_type="registrar_cart",
+                    resource_id=str(registrar_cart_result.invoice_id),
+                    action="view",
+                    request=request,
+                    extra_data={"replay": True},
+                )
             if result[0] and staff_creation_result is not None:
                 actor = db.get(User, user_id) if user_id is not None else None
                 verifier, record_id, response_body = staff_creation_result
                 if actor is None or not verifier(
-                    db, record_id=record_id, response_body=response_body, actor=actor, request=request,
+                    db,
+                    record_id=record_id,
+                    response_body=response_body,
+                    actor=actor,
+                    request=request,
                 ):
                     return False, result[1], result[2]
             if not result[0] and patient_scope_id is None and user_id is not None:
@@ -1184,10 +1338,14 @@ class IdempotencyResponseCache:
     """
 
     def __init__(self, max_entries: int = _MAX_CACHE_ENTRIES) -> None:
-        self._cache: OrderedDict[tuple[str, str], tuple[float, Response, str, str | None]] = OrderedDict()
+        self._cache: OrderedDict[
+            tuple[str, str], tuple[float, Response, str, str | None]
+        ] = OrderedDict()
         self._max_entries = max_entries
 
-    def get(self, user_id: str, key: str, body_hash: str | None = None) -> tuple[Response | None, bool, str | None]:
+    def get(
+        self, user_id: str, key: str, body_hash: str | None = None
+    ) -> tuple[Response | None, bool, str | None]:
         """Return (cached_response, payload_mismatch, bound_role)."""
         cache_key = (user_id, key)
         entry = self._cache.get(cache_key)
@@ -1208,7 +1366,15 @@ class IdempotencyResponseCache:
         (Codex R4 #3092: role changed since execution)."""
         self._cache.pop((user_id, key), None)
 
-    def set(self, user_id: str, key: str, response: Response, body_hash: str = "", ttl: int = _CACHE_TTL_SECONDS, principal_role: str | None = None) -> None:
+    def set(
+        self,
+        user_id: str,
+        key: str,
+        response: Response,
+        body_hash: str = "",
+        ttl: int = _CACHE_TTL_SECONDS,
+        principal_role: str | None = None,
+    ) -> None:
         cache_key = (user_id, key)
         expires_at = time.time() + ttl
         self._cache[cache_key] = (expires_at, response, body_hash, principal_role)
@@ -1237,14 +1403,18 @@ _local_execution_intents: OrderedDict[tuple[str, str], float] = OrderedDict()
 
 def _sweep_local_execution_intents(now: float | None = None) -> None:
     now = time.time() if now is None else now
-    stale = [k for k, expires_at in _local_execution_intents.items() if expires_at <= now]
+    stale = [
+        k for k, expires_at in _local_execution_intents.items() if expires_at <= now
+    ]
     for k in stale:
         _local_execution_intents.pop(k, None)
 
 
 def _mark_local_execution_intent(user_id: int | str, key: str) -> None:
     _sweep_local_execution_intents()
-    _local_execution_intents[(str(user_id), key)] = time.time() + _execution_intent_ttl_seconds
+    _local_execution_intents[(str(user_id), key)] = (
+        time.time() + _execution_intent_ttl_seconds
+    )
 
 
 def _clear_local_execution_intent(user_id: int | str, key: str) -> None:
@@ -1281,7 +1451,14 @@ def _local_execution_intent_exists(user_id: int | str, key: str) -> bool:
 # operations this entry REPLACES the per-process response cache as the
 # local replay source; the distributed layer keeps its own (unchanged)
 # Redis layout and remains the durable record.
-_local_scope_bindings: OrderedDict[tuple[str, str], tuple[float, str, tuple[int, dict[str, str], bytes, str | None, str, str | None] | None]] = OrderedDict()
+_local_scope_bindings: OrderedDict[
+    tuple[str, str],
+    tuple[
+        float,
+        str,
+        tuple[int, dict[str, str], bytes, str | None, str, str | None] | None,
+    ],
+] = OrderedDict()
 
 # Round-7 (owner P2, PR #3340): lazy expiry index for the bounded mirror —
 # a min-heap of (expires_at, cache_key). The per-op cost is O(1) amortized:
@@ -1344,9 +1521,7 @@ def _local_scope_binding_set(
     key: str,
     patient_scope: str,
     snapshot: (
-        tuple[int, dict[str, str], bytes, str | None, str, str | None]
-        | None
-        | Any
+        tuple[int, dict[str, str], bytes, str | None, str, str | None] | None | Any
     ) = _SNAPSHOT_UNCHANGED,
 ) -> None:
     """Round-7 (owner P1 #2 + P2, PR #3340): bounded O(1)-per-op store.
@@ -1379,11 +1554,7 @@ def _local_scope_binding_set(
         # re-executed the write. An expired entry is now re-bound with its
         # snapshot DROPPED (a live BINDING after concurrent eviction is
         # still restored — only the dead OUTCOME is not).
-        if (
-            existing is not None
-            and existing[1] == patient_scope
-            and existing[0] > now
-        ):
+        if existing is not None and existing[1] == patient_scope and existing[0] > now:
             expires_at = existing[0]
             snapshot = existing[2]
         else:
@@ -1401,8 +1572,7 @@ def _local_scope_binding_set(
         # fires after ~N/2 further inserts — O(1) amortized, and the heap
         # can never grow unboundedly past the bounded store.
         compact = [
-            (entry[0], live_key)
-            for live_key, entry in _local_scope_bindings.items()
+            (entry[0], live_key) for live_key, entry in _local_scope_bindings.items()
         ]
         heapq.heapify(compact)
         _local_scope_bindings_expiry[:] = compact
@@ -1502,25 +1672,42 @@ def _snapshot_mac(snapshot: dict[str, Any], namespace: int | str, key: str) -> s
     if not isinstance(secret, str) or not secret:
         raise ValueError("missing snapshot authentication key")
     message = json.dumps(
-        [str(namespace), key, snapshot], sort_keys=True, separators=(",", ":"), ensure_ascii=True
+        [str(namespace), key, snapshot],
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=True,
     ).encode("utf-8")
-    return hmac.new(secret.encode("utf-8"), b"idempotency-snapshot-v2\0" + message, hashlib.sha256).hexdigest()
+    return hmac.new(
+        secret.encode("utf-8"), b"idempotency-snapshot-v2\0" + message, hashlib.sha256
+    ).hexdigest()
 
 
-def _decode_response_snapshot(raw: Any, namespace: int | str, key: str) -> tuple[Response | None, str | None, str | None]:
+def _decode_response_snapshot(
+    raw: Any, namespace: int | str, key: str
+) -> tuple[Response | None, str | None, str | None]:
     """Decode a snapshot; unknown provenance and corruption are never misses."""
     try:
         snapshot = json.loads(raw)
-        if (not isinstance(snapshot, dict)
+        if (
+            not isinstance(snapshot, dict)
             or type(snapshot.get("provenance_version")) is not int
-            or snapshot["provenance_version"] != 2):
+            or snapshot["provenance_version"] != 2
+        ):
             raise ValueError("unverified outcome provenance")
         signature = snapshot.pop("mac", None)
-        if not isinstance(signature, str) or not hmac.compare_digest(signature, _snapshot_mac(snapshot, namespace, key)):
+        if not isinstance(signature, str) or not hmac.compare_digest(
+            signature, _snapshot_mac(snapshot, namespace, key)
+        ):
             raise ValueError("outcome integrity check failed")
-        if type(snapshot.get("status")) is not int or not 200 <= snapshot["status"] < 300:
+        if (
+            type(snapshot.get("status")) is not int
+            or not 200 <= snapshot["status"] < 300
+        ):
             raise ValueError("invalid outcome status")
-        if not isinstance(snapshot.get("payload_hash"), str) or not snapshot["payload_hash"]:
+        if (
+            not isinstance(snapshot.get("payload_hash"), str)
+            or not snapshot["payload_hash"]
+        ):
             raise ValueError("missing outcome payload binding")
         if not isinstance(snapshot.get("headers"), dict):
             raise ValueError("invalid outcome headers")
@@ -1581,7 +1768,13 @@ class DistributedIdempotencyClaim:
     # — an unknown-scope keyed request must then refuse conservatively.
     _ever_available: bool = False
 
-    def __init__(self, redis_url: str, ttl: int = _CACHE_TTL_SECONDS, lease_seconds: int = _IN_FLIGHT_LEASE_SECONDS, required: bool = False) -> None:
+    def __init__(
+        self,
+        redis_url: str,
+        ttl: int = _CACHE_TTL_SECONDS,
+        lease_seconds: int = _IN_FLIGHT_LEASE_SECONDS,
+        required: bool = False,
+    ) -> None:
         self._ttl = ttl
         self._lease_seconds = lease_seconds
         self._required = required
@@ -1601,7 +1794,10 @@ class DistributedIdempotencyClaim:
             self._available = True
             self._ever_available = True
             # Codex R2 #3092 (P1): never log credentials from the URI.
-            logger.info("Idempotency distributed claim active via Redis (%s)", redact_redis_url(redis_url))
+            logger.info(
+                "Idempotency distributed claim active via Redis (%s)",
+                redact_redis_url(redis_url),
+            )
         except Exception as exc:  # pragma: no cover - depends on deployment
             # Keep the (unverified) client so _ensure_available() can adopt a
             # Redis that comes up after the backend did.
@@ -1612,7 +1808,8 @@ class DistributedIdempotencyClaim:
             self._failed_at = time.time()
             logger.warning(
                 "Idempotency Redis unavailable (%s); in-memory only, re-probing every %.0fs",
-                exc, _RECONNECT_COOLDOWN_SECONDS,
+                exc,
+                _RECONNECT_COOLDOWN_SECONDS,
             )
 
     @property
@@ -1665,7 +1862,9 @@ class DistributedIdempotencyClaim:
             self._client.ping()
             self._available = True
             self._ever_available = True
-            logger.info("Idempotency Redis connection recovered after transient failure")
+            logger.info(
+                "Idempotency Redis connection recovered after transient failure"
+            )
             return True
         except Exception as exc:
             logger.warning("Idempotency Redis reconnect failed: %s", exc)
@@ -1679,7 +1878,8 @@ class DistributedIdempotencyClaim:
         except Exception as exc:
             logger.warning(
                 "Idempotency Redis op failed (%s); degrading for %.0fs, then re-probing",
-                exc, _RECONNECT_COOLDOWN_SECONDS,
+                exc,
+                _RECONNECT_COOLDOWN_SECONDS,
             )
             self._available = False
             self._failed_at = time.time()
@@ -1782,7 +1982,9 @@ class DistributedIdempotencyClaim:
                 pass
         return None
 
-    def load_response(self, user_id: int | str, key: str) -> tuple[Response | None, str | None, str | None]:
+    def load_response(
+        self, user_id: int | str, key: str
+    ) -> tuple[Response | None, str | None, str | None]:
         """Return (replay_response, stored_payload_hash, bound_principal_role)."""
         if not self._ensure_available() or self._client is None:
             return None, None, None
@@ -1791,7 +1993,16 @@ class DistributedIdempotencyClaim:
             return None, None, None
         return _decode_response_snapshot(raw, user_id, key)
 
-    def store_response(self, user_id: int | str, key: str, response: Response, ttl: int | None = None, payload_hash: str = "", principal_role: str | None = None, operation_scope: str | None = None) -> bool:
+    def store_response(
+        self,
+        user_id: int | str,
+        key: str,
+        response: Response,
+        ttl: int | None = None,
+        payload_hash: str = "",
+        principal_role: str | None = None,
+        operation_scope: str | None = None,
+    ) -> bool:
         """Store the outcome snapshot and REPORT whether Redis confirmed it.
 
         Round-7 (owner P1, PR #3340): the previous contract returned ``None``
@@ -2066,19 +2277,19 @@ class DistributedIdempotencyClaim:
         if not self._ensure_available() or self._client is None:
             return (None, None, None), False, False, None
         raw = self._run(self._client.get, self._resp_key(legacy_ns, key))
-        legacy = _decode_response_snapshot(raw, legacy_ns, key) if raw is not None else (None, None, None)
+        legacy = (
+            _decode_response_snapshot(raw, legacy_ns, key)
+            if raw is not None
+            else (None, None, None)
+        )
         legacy_op_scope: str | None = None
         if raw:
             try:
                 legacy_op_scope = json.loads(raw).get("operation_scope")
             except Exception:
                 legacy_op_scope = None
-        has_intent = bool(
-            self._run(self._client.get, self._intent_key(legacy_ns, key))
-        )
-        has_claim = bool(
-            self._run(self._client.get, self._claim_key(legacy_ns, key))
-        )
+        has_intent = bool(self._run(self._client.get, self._intent_key(legacy_ns, key)))
+        has_claim = bool(self._run(self._client.get, self._claim_key(legacy_ns, key)))
         return legacy, has_intent, has_claim, legacy_op_scope
 
     # ── Codex R9 #3092 (P1): durable pre-execution intent marker ──────────
@@ -2157,7 +2368,9 @@ class DistributedIdempotencyClaim:
             self._run(self._client.delete, self._intent_key(user_id, key))
         _clear_local_execution_intent(user_id, key)
 
-    def clear_execution_intent_if_owner(self, user_id: int | str, key: str, owner_token: str) -> bool:
+    def clear_execution_intent_if_owner(
+        self, user_id: int | str, key: str, owner_token: str
+    ) -> bool:
         """Махмудбек R18 #3277 (P2): delete the intent marker ONLY if it was
         written by the attempt owning ``owner_token`` (compare-and-delete).
 
@@ -2255,7 +2468,9 @@ class DistributedIdempotencyClaim:
 
     def execution_intent_exists(self, user_id: int | str, key: str) -> bool:
         if self._ensure_available() and self._client is not None:
-            marked = bool(self._run(self._client.exists, self._intent_key(user_id, key)))
+            marked = bool(
+                self._run(self._client.exists, self._intent_key(user_id, key))
+            )
             if marked:
                 return True
         return _local_execution_intent_exists(user_id, key)
@@ -2264,7 +2479,9 @@ class DistributedIdempotencyClaim:
 _distributed_claim: DistributedIdempotencyClaim | None = None
 
 
-async def _renew_lease_loop(claim: DistributedIdempotencyClaim, user_id: int | str, key: str, token: str) -> None:
+async def _renew_lease_loop(
+    claim: DistributedIdempotencyClaim, user_id: int | str, key: str, token: str
+) -> None:
     """Renew the in-flight claim lease while the handler is running.
 
     Codex R2 #3092 (P2): interval is half the lease, so a renewal burst of
@@ -2349,12 +2566,9 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
         # Device create/rotate responses contain a one-time cleartext secret;
         # the token exchange returns a bearer JWT. Keep all three out of the
         # in-process and Redis idempotency response caches.
-        if _is_display_device_idempotency_exempt(
-            request.method, request.url.path
-        ):
-            if (
-                request.headers.get("Idempotency-Key")
-                or request.headers.get("idempotency-key")
+        if _is_display_device_idempotency_exempt(request.method, request.url.path):
+            if request.headers.get("Idempotency-Key") or request.headers.get(
+                "idempotency-key"
             ):
                 return Response(
                     status_code=400,
@@ -2370,10 +2584,17 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
 
         if _is_doctor_price_idempotency_exempt(request.method, request.url.path):
             keys = request.headers.getlist("Idempotency-Key")
-            if (len(keys) > 1 or (keys and (not keys[0] or len(keys[0]) > _IDEMPOTENCY_KEY_MAX_LENGTH
-                or any(ord(char) < 32 or ord(char) == 127 for char in keys[0])))):
+            if len(keys) > 1 or (
+                keys
+                and (
+                    not keys[0]
+                    or len(keys[0]) > _IDEMPOTENCY_KEY_MAX_LENGTH
+                    or any(ord(char) < 32 or ord(char) == 127 for char in keys[0])
+                )
+            ):
                 return Response(
-                    status_code=400, headers={"Cache-Control": "no-store"},
+                    status_code=400,
+                    headers={"Cache-Control": "no-store"},
                     content='{"code":"idempotency_key_invalid","detail":"Invalid idempotency key"}',
                     media_type="application/json",
                 )
@@ -2385,7 +2606,9 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
         if request.method.upper() not in _IDEMPOTENT_METHODS:
             return await call_next(request)
 
-        idempotency_key = request.headers.get("Idempotency-Key") or request.headers.get("idempotency-key")
+        idempotency_key = request.headers.get("Idempotency-Key") or request.headers.get(
+            "idempotency-key"
+        )
         if not idempotency_key:
             # No key — pass through (idempotency is opt-in)
             return await call_next(request)
@@ -2399,14 +2622,16 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
         if len(idempotency_key) > _IDEMPOTENCY_KEY_MAX_LENGTH:
             logger.warning(
                 "Idempotency key rejected (length %s > %s): path=%s",
-                len(idempotency_key), _IDEMPOTENCY_KEY_MAX_LENGTH, request.url.path,
+                len(idempotency_key),
+                _IDEMPOTENCY_KEY_MAX_LENGTH,
+                request.url.path,
             )
             return Response(
                 status_code=400,
                 headers={"Cache-Control": "no-store"},
                 content=(
                     '{"code": "idempotency_key_invalid", "detail": "The '
-                    'Idempotency-Key header must be 1..128 characters. Send a '
+                    "Idempotency-Key header must be 1..128 characters. Send a "
                     'shorter key."}'
                 ),
                 media_type="application/json",
@@ -2460,9 +2685,7 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
         # so one key can never alias two different operations that share a
         # request DTO (POST /patients/booking/preview vs POST
         # /patients/booking) or two resources of a parameterized route.
-        op_scope = (
-            f"{request.method.upper()}:{_normalize_idem_path(request.url.path)}"
-        )
+        op_scope = f"{request.method.upper()}:{_normalize_idem_path(request.url.path)}"
         # Round-3 (owner P1): patient-aware replay policy. The live card
         # state decides whether idempotency machinery may run AT ALL for a
         # Patient principal: an active card scopes the namespace to its
@@ -2490,12 +2713,16 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
             # Verify the session before returning the portal's denial. A
             # relink after the scope lookup cannot let this request execute.
             authorized, role, _ = await self._principal_authorized(
-                request, principal_payload, allow_unbound_patient_denial=True,
+                request,
+                principal_payload,
+                allow_unbound_patient_denial=True,
             )
             if not authorized or (role or "").strip().casefold() != "patient":
                 return _principal_refusal_response()
             return Response(
-                status_code=404 if patient_denial == "patient_profile_required" else 403,
+                status_code=(
+                    404 if patient_denial == "patient_profile_required" else 403
+                ),
                 headers={"Cache-Control": "no-store"},
                 content=json.dumps({"detail": {"reason": patient_denial}}),
                 media_type="application/json",
@@ -2511,7 +2738,9 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
             logger.warning(
                 "Idempotency replay policy: DEACTIVATED patient account; refusing "
                 "keyed write (non-executing, audited): user=%s key_fingerprint=%s path=%s",
-                canonical_id, key_fingerprint, request.url.path,
+                canonical_id,
+                key_fingerprint,
+                request.url.path,
             )
             return _principal_refusal_response()
 
@@ -2583,14 +2812,16 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
             logger.warning(
                 "Idempotency coordination unavailable (required Redis down): "
                 "user=%s key_fingerprint=%s path=%s — refusing keyed write",
-                user_id, key_fingerprint, request.url.path,
+                user_id,
+                key_fingerprint,
+                request.url.path,
             )
             return Response(
                 status_code=503,
                 headers={"Retry-After": "2", "Cache-Control": "no-store"},
                 content=(
                     '{"code": "idempotency_unavailable", "detail": "Идемпотентность '
-                    'временно недоступна: распределённая координация не отвечает. '
+                    "временно недоступна: распределённая координация не отвечает. "
                     'Повторите запрос с тем же Idempotency-Key."}'
                 ),
                 media_type="application/json",
@@ -2653,14 +2884,16 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                         "Idempotency scope binding unresolved (required Redis degraded "
                         "after the initial gate): user=%s key_fingerprint=%s path=%s — refusing "
                         "keyed write",
-                        canonical_id, key_fingerprint, request.url.path,
+                        canonical_id,
+                        key_fingerprint,
+                        request.url.path,
                     )
                     return Response(
                         status_code=503,
                         headers={"Retry-After": "2", "Cache-Control": "no-store"},
                         content=(
                             '{"code": "idempotency_unavailable", "detail": "Идемпотентность '
-                            'временно недоступна: распределённая координация не отвечает. '
+                            "временно недоступна: распределённая координация не отвечает. "
                             'Повторите запрос с тем же Idempotency-Key."}'
                         ),
                         media_type="application/json",
@@ -2681,15 +2914,17 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                         "Idempotency scope binding unknown while coordination is "
                         "degraded: user=%s key_fingerprint=%s path=%s — refusing conservatively "
                         "(the key may be bound in Redis only)",
-                        canonical_id, key_fingerprint, request.url.path,
+                        canonical_id,
+                        key_fingerprint,
+                        request.url.path,
                     )
                     return Response(
                         status_code=503,
                         headers={"Retry-After": "2", "Cache-Control": "no-store"},
                         content=(
                             '{"code": "idempotency_unavailable", "detail": "Идемпотентность '
-                            'временно недоступна: принадлежность ключа не может быть '
-                            'проверена. Повторите запрос с тем же Idempotency-Key, когда '
+                            "временно недоступна: принадлежность ключа не может быть "
+                            "проверена. Повторите запрос с тем же Idempotency-Key, когда "
                             'координация восстановится."}'
                         ),
                         media_type="application/json",
@@ -2721,7 +2956,9 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
             logger.warning(
                 "Idempotency payload mismatch (local): user=%s key_fingerprint=%s path=%s — refusing to replay "
                 "the original success for changed data",
-                user_id, key_fingerprint, request.url.path,
+                user_id,
+                key_fingerprint,
+                request.url.path,
             )
             return self._payload_mismatch_response()
         if cached is not None:
@@ -2738,25 +2975,39 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
             # RESOURCE authorization (active Doctor profile) even when the
             # role label is unchanged — an inline-auth route's policy can
             # start refusing while the label stays the same.
-            authorized, current_role, current_superuser = await self._principal_authorized(
+            (
+                authorized,
+                current_role,
+                current_superuser,
+            ) = await self._principal_authorized(
                 request, principal_payload, require_active_doctor_profile=True
             )
             if not authorized:
                 logger.warning(
                     "Idempotency replay refused (principal not authorized): user=%s key_fingerprint=%s path=%s",
-                    user_id, key_fingerprint, request.url.path,
+                    user_id,
+                    key_fingerprint,
+                    request.url.path,
                 )
                 # Codex R8 #3092 (P1): НЕИСПОЛНЯЮЩИЙ отказ — эндпоинт не
                 # запускается, снапшот не эвиктится (восстановление после
                 # реактивации по тому же ключу).
                 return _principal_refusal_response()
             permitted = await self._cached_replay_permission(
-                request, principal_payload, cached, cached_role, current_role, current_superuser,
+                request,
+                principal_payload,
+                cached,
+                cached_role,
+                current_role,
+                current_superuser,
             )
             if permitted is True:
                 logger.info(
                     "Idempotency hit: user=%s key_fingerprint=%s method=%s path=%s — returning cached response",
-                    user_id, key_fingerprint, request.method, request.url.path,
+                    user_id,
+                    key_fingerprint,
+                    request.method,
+                    request.url.path,
                 )
                 # Round-10 (owner P2, PR #3340): the endpoint never runs on a
                 # replay — the per-patient trail records THIS attempt here
@@ -2768,10 +3019,17 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                 # Keep the snapshot and refuse without executing the handler.
                 logger.warning(
                     "Idempotency replay refused (endpoint policy): user=%s key_fingerprint=%s path=%s (stored=%s current=%s)",
-                    user_id, key_fingerprint, request.url.path, cached_role, current_role,
+                    user_id,
+                    key_fingerprint,
+                    request.url.path,
+                    cached_role,
+                    current_role,
                 )
                 return await _role_refusal_response(
-                    request, canonical_id, current_role, self._endpoint_allowed_roles(request) or frozenset()
+                    request,
+                    canonical_id,
+                    current_role,
+                    self._endpoint_allowed_roles(request) or frozenset(),
                 )
             return self._unverified_replay_response()
 
@@ -2779,14 +3037,18 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
         # land on a different worker (staging runs two) or overlap the first
         # request; the per-process cache alone cannot deduplicate either case.
         if claim is not None and claim.try_available():
-            replayed, stored_hash, stored_role = claim.load_response(user_id, idempotency_key)
+            replayed, stored_hash, stored_role = claim.load_response(
+                user_id, idempotency_key
+            )
             if getattr(replayed, "_idempotency_unverified", False):
                 return self._unverified_replay_response()
             if replayed is not None:
                 if stored_hash and stored_hash != incoming_hash:
                     logger.warning(
                         "Idempotency payload mismatch (distributed): user=%s key_fingerprint=%s path=%s",
-                        user_id, key_fingerprint, request.url.path,
+                        user_id,
+                        key_fingerprint,
+                        request.url.path,
                     )
                     return self._payload_mismatch_response()
                 # Codex R3/R4 #3092: authorization + role binding before
@@ -2794,23 +3056,36 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                 # on role change (same as the local-cache branch above).
                 # Codex R15 #3092 (P1): active-Doctor-profile resource fact
                 # re-checked on replays (same-role included).
-                authorized, current_role, current_superuser = await self._principal_authorized(
+                (
+                    authorized,
+                    current_role,
+                    current_superuser,
+                ) = await self._principal_authorized(
                     request, principal_payload, require_active_doctor_profile=True
                 )
                 if not authorized:
                     logger.warning(
                         "Idempotency distributed replay refused (principal not authorized): user=%s key_fingerprint=%s path=%s",
-                        user_id, key_fingerprint, request.url.path,
+                        user_id,
+                        key_fingerprint,
+                        request.url.path,
                     )
                     # Codex R8 #3092 (P1): неисполняющий отказ, снапшот хранится.
                     return _principal_refusal_response()
                 permitted = await self._cached_replay_permission(
-                    request, principal_payload, replayed, stored_role, current_role, current_superuser,
+                    request,
+                    principal_payload,
+                    replayed,
+                    stored_role,
+                    current_role,
+                    current_superuser,
                 )
                 if permitted is True:
                     logger.info(
                         "Idempotency distributed replay: user=%s key_fingerprint=%s path=%s",
-                        user_id, key_fingerprint, request.url.path,
+                        user_id,
+                        key_fingerprint,
+                        request.url.path,
                     )
                     # Round-10 (owner P2, PR #3340): same audit contract for
                     # the cross-worker snapshot — every patient-scope replay
@@ -2822,10 +3097,17 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                     # Keep the snapshot and refuse without executing the handler.
                     logger.warning(
                         "Idempotency distributed replay refused (endpoint policy): user=%s key_fingerprint=%s path=%s (stored=%s current=%s)",
-                        user_id, key_fingerprint, request.url.path, stored_role, current_role,
+                        user_id,
+                        key_fingerprint,
+                        request.url.path,
+                        stored_role,
+                        current_role,
                     )
                     return await _role_refusal_response(
-                        request, canonical_id, current_role, self._endpoint_allowed_roles(request) or frozenset()
+                        request,
+                        canonical_id,
+                        current_role,
+                        self._endpoint_allowed_roles(request) or frozenset(),
                     )
                 return self._unverified_replay_response()
 
@@ -2897,10 +3179,12 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                     )
                     return "mismatch"
                 try:
-                    authorized, current_role, current_superuser = (
-                        await self._principal_authorized(
-                            request, principal_payload, require_active_doctor_profile=True
-                        )
+                    (
+                        authorized,
+                        current_role,
+                        current_superuser,
+                    ) = await self._principal_authorized(
+                        request, principal_payload, require_active_doctor_profile=True
                     )
                 except BaseException:
                     _release_legacy_fence()
@@ -2934,7 +3218,10 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                         current_role,
                     )
                     await asyncio.to_thread(
-                        _audit_replay_role_denial, request, canonical_id, current_role,
+                        _audit_replay_role_denial,
+                        request,
+                        canonical_id,
+                        current_role,
                         self._endpoint_allowed_roles(request) or frozenset(),
                     )
                     return "endpoint_policy"
@@ -3063,14 +3350,16 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                             "Idempotency coordination unavailable while fencing legacy "
                             "claim (required Redis degraded): user=%s key_fingerprint=%s path=%s — "
                             "refusing keyed write",
-                            canonical_id, key_fingerprint, request.url.path,
+                            canonical_id,
+                            key_fingerprint,
+                            request.url.path,
                         )
                         return Response(
                             status_code=503,
                             headers={"Retry-After": "2", "Cache-Control": "no-store"},
                             content=(
                                 '{"code": "idempotency_unavailable", "detail": "Идемпотентность '
-                                'временно недоступна: распределённая координация не отвечает. '
+                                "временно недоступна: распределённая координация не отвечает. "
                                 'Повторите запрос с тем же Idempotency-Key."}'
                             ),
                             media_type="application/json",
@@ -3142,7 +3431,9 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                             "Idempotency legacy snapshot role binding stale while an old "
                             "worker may still be executing: user=%s key_fingerprint=%s path=%s — "
                             "refusing in-flight",
-                            canonical_id, key_fingerprint, request.url.path,
+                            canonical_id,
+                            key_fingerprint,
+                            request.url.path,
                         )
                         return Response(
                             status_code=409,
@@ -3213,7 +3504,9 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                 # Another worker holds the claim. Its response may have
                 # completed between our acquire attempt and now — re-check
                 # before rejecting.
-                replayed, stored_hash, stored_role = claim.load_response(user_id, idempotency_key)
+                replayed, stored_hash, stored_role = claim.load_response(
+                    user_id, idempotency_key
+                )
                 if getattr(replayed, "_idempotency_unverified", False):
                     _release_legacy_fence()
                     return self._unverified_replay_response()
@@ -3230,36 +3523,59 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                     # Codex R15 #3092 (P1): active-Doctor-profile resource fact
                     # re-checked on replays (same-role included).
                     try:
-                        authorized, current_role, current_superuser = await self._principal_authorized(
-                            request, principal_payload, require_active_doctor_profile=True
+                        (
+                            authorized,
+                            current_role,
+                            current_superuser,
+                        ) = await self._principal_authorized(
+                            request,
+                            principal_payload,
+                            require_active_doctor_profile=True,
                         )
-                        permitted = await self._cached_replay_permission(
-                            request, principal_payload, replayed, stored_role, current_role, current_superuser,
-                        ) if authorized else None
+                        permitted = (
+                            await self._cached_replay_permission(
+                                request,
+                                principal_payload,
+                                replayed,
+                                stored_role,
+                                current_role,
+                                current_superuser,
+                            )
+                            if authorized
+                            else None
+                        )
                     except BaseException:
                         _release_legacy_fence()
                         raise
                     if not authorized:
                         logger.warning(
                             "Idempotency post-inflight replay refused (principal not authorized): user=%s key_fingerprint=%s path=%s",
-                            user_id, key_fingerprint, request.url.path,
+                            user_id,
+                            key_fingerprint,
+                            request.url.path,
                         )
                         _release_legacy_fence()
                         return _principal_refusal_response()
                     if permitted is not True:
                         logger.warning(
                             "Idempotency post-inflight replay refused (role not permitted): user=%s key_fingerprint=%s path=%s",
-                            user_id, key_fingerprint, request.url.path,
+                            user_id,
+                            key_fingerprint,
+                            request.url.path,
                         )
                         _release_legacy_fence()
                         if permitted is False:
                             return await _role_refusal_response(
-                                request, canonical_id, current_role, self._endpoint_allowed_roles(request) or frozenset()
+                                request,
+                                canonical_id,
+                                current_role,
+                                self._endpoint_allowed_roles(request) or frozenset(),
                             )
                         return self._unverified_replay_response()
                     logger.info(
                         "Idempotency distributed replay (post-inflight): user=%s key_fingerprint=%s",
-                        user_id, key_fingerprint,
+                        user_id,
+                        key_fingerprint,
                     )
                     # Round-6: the outcome that JUST completed is dual-written
                     # to the legacy namespace by its round-6 executor, so a
@@ -3275,7 +3591,8 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                     return replayed
                 logger.warning(
                     "Idempotency conflict: key_fingerprint=%s user=%s is in flight on another worker",
-                    key_fingerprint, user_id,
+                    key_fingerprint,
+                    user_id,
                 )
                 # Round-6: the executing worker is a NEW worker (it holds the
                 # new-namespace claim). KEEP our legacy fence — it is the only
@@ -3312,7 +3629,9 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
             # захваченный claim освобождается СВОИМ токеном
             # (compare-and-delete): claim, перезахваченный другим воркером
             # за время await, не задевается.
-            replayed, stored_hash, stored_role = claim.load_response(user_id, idempotency_key)
+            replayed, stored_hash, stored_role = claim.load_response(
+                user_id, idempotency_key
+            )
             if getattr(replayed, "_idempotency_unverified", False):
                 claim.release(user_id, idempotency_key, claim_token)
                 _release_legacy_fence()
@@ -3323,12 +3642,25 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                     _release_legacy_fence()
                     return self._payload_mismatch_response()
                 try:
-                    authorized, current_role, current_superuser = await self._principal_authorized(
+                    (
+                        authorized,
+                        current_role,
+                        current_superuser,
+                    ) = await self._principal_authorized(
                         request, principal_payload, require_active_doctor_profile=True
                     )
-                    permitted = await self._cached_replay_permission(
-                        request, principal_payload, replayed, stored_role, current_role, current_superuser,
-                    ) if authorized else None
+                    permitted = (
+                        await self._cached_replay_permission(
+                            request,
+                            principal_payload,
+                            replayed,
+                            stored_role,
+                            current_role,
+                            current_superuser,
+                        )
+                        if authorized
+                        else None
+                    )
                 except BaseException:
                     claim.release(user_id, idempotency_key, claim_token)
                     _release_legacy_fence()
@@ -3336,7 +3668,9 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                 if not authorized:
                     logger.warning(
                         "Idempotency post-acquire replay refused (principal not authorized): user=%s key_fingerprint=%s path=%s",
-                        user_id, key_fingerprint, request.url.path,
+                        user_id,
+                        key_fingerprint,
+                        request.url.path,
                     )
                     # Codex R8 #3092 (P1): неисполняющий отказ, снапшот хранится.
                     claim.release(user_id, idempotency_key, claim_token)
@@ -3345,7 +3679,9 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                 if permitted is True:
                     logger.info(
                         "Idempotency distributed replay (post-acquire): user=%s key_fingerprint=%s path=%s",
-                        user_id, key_fingerprint, request.url.path,
+                        user_id,
+                        key_fingerprint,
+                        request.url.path,
                     )
                     claim.release(user_id, idempotency_key, claim_token)
                     _release_legacy_fence()
@@ -3360,12 +3696,19 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                     # Keep the outcome and refuse without running the handler.
                     logger.warning(
                         "Idempotency post-acquire replay refused (endpoint policy): user=%s key_fingerprint=%s path=%s (stored=%s current=%s)",
-                        user_id, key_fingerprint, request.url.path, stored_role, current_role,
+                        user_id,
+                        key_fingerprint,
+                        request.url.path,
+                        stored_role,
+                        current_role,
                     )
                     claim.release(user_id, idempotency_key, claim_token)
                     _release_legacy_fence()
                     return await _role_refusal_response(
-                        request, canonical_id, current_role, self._endpoint_allowed_roles(request) or frozenset()
+                        request,
+                        canonical_id,
+                        current_role,
+                        self._endpoint_allowed_roles(request) or frozenset(),
                     )
                 claim.release(user_id, idempotency_key, claim_token)
                 _release_legacy_fence()
@@ -3461,7 +3804,9 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
             # than the lease would let the fence lapse mid-execution and an
             # old worker could claim the legacy key and execute in parallel.
             legacy_lease_task = asyncio.create_task(
-                _renew_lease_loop(claim, legacy_fence_ns, idempotency_key, legacy_fence_token)
+                _renew_lease_loop(
+                    claim, legacy_fence_ns, idempotency_key, legacy_fence_token
+                )
             )
 
         # Codex R17 #3267 (P2): the try/finally covers the WHOLE lifetime
@@ -3496,9 +3841,11 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
             # had already committed returned the 2xx WITHOUT any snapshot; the
             # claim expired after 90s and the lost-response retry re-executed the
             # cart, duplicating its billing and queue records.
-            exec_authorized, exec_role, _exec_superuser = await self._principal_authorized(
-                request, principal_payload
-            )
+            (
+                exec_authorized,
+                exec_role,
+                _exec_superuser,
+            ) = await self._principal_authorized(request, principal_payload)
             if not exec_authorized:
                 # Fail-closed: nothing is stored or bound for an unauthorized
                 # principal.
@@ -3509,9 +3856,16 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                 # ответ с тем же ключом дублировал визиты/счета/очередь.
                 logger.warning(
                     "Idempotency execute path refused pre-execution (principal not authorized): user=%s key_fingerprint=%s path=%s",
-                    user_id, key_fingerprint, request.url.path,
+                    user_id,
+                    key_fingerprint,
+                    request.url.path,
                 )
-                if claim is not None and claim.try_available() and claim_acquired and claim_token is not None:
+                if (
+                    claim is not None
+                    and claim.try_available()
+                    and claim_acquired
+                    and claim_token is not None
+                ):
                     claim.release(user_id, idempotency_key, claim_token)
                 _release_legacy_fence()
                 _cancel_lease()
@@ -3528,15 +3882,26 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
             # blindly re-executing. The registrar verifies the worklist and uses
             # a fresh key if nothing was applied — a safe no-op beats a duplicate.
             if claim is not None and claim.try_available():
-                uncertain_outcome = claim.execution_intent_exists(user_id, idempotency_key)
+                uncertain_outcome = claim.execution_intent_exists(
+                    user_id, idempotency_key
+                )
             else:
-                uncertain_outcome = _local_execution_intent_exists(user_id, idempotency_key)
+                uncertain_outcome = _local_execution_intent_exists(
+                    user_id, idempotency_key
+                )
             if uncertain_outcome:
                 logger.warning(
                     "Idempotency execution intent without a stored outcome (retry refused): user=%s key_fingerprint=%s path=%s",
-                    user_id, key_fingerprint, request.url.path,
+                    user_id,
+                    key_fingerprint,
+                    request.url.path,
                 )
-                if claim is not None and claim.try_available() and claim_acquired and claim_token is not None:
+                if (
+                    claim is not None
+                    and claim.try_available()
+                    and claim_acquired
+                    and claim_token is not None
+                ):
                     claim.release(user_id, idempotency_key, claim_token)
                 _release_legacy_fence()
                 _cancel_lease()
@@ -3553,14 +3918,21 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
             # потеряно, маркер «дошли до исполнения» не остаётся висеть без
             # исхода и не заставляет клиента применять reconcile-сценарий для
             # никогда не исполнявшегося запроса.
-            if claim is not None and claim.try_available() and claim_acquired and claim_token is not None:
+            if (
+                claim is not None
+                and claim.try_available()
+                and claim_acquired
+                and claim_token is not None
+            ):
                 if not claim.renew(user_id, idempotency_key, claim_token):
                     _cancel_lease()
                     # Round-6: every outcome below is NON-EXECUTING — the
                     # legacy fence must not outlive this request.
                     _release_legacy_fence()
                     if claim.try_available():
-                        replayed, stored_hash, stored_role = claim.load_response(user_id, idempotency_key)
+                        replayed, stored_hash, stored_role = claim.load_response(
+                            user_id, idempotency_key
+                        )
                         if getattr(replayed, "_idempotency_unverified", False):
                             return self._unverified_replay_response()
                         if replayed is not None:
@@ -3581,17 +3953,21 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                             # (403, снапшот хранится, тело не выдаётся, хэндлер
                             # не запускается) — тот же контракт R8/R15, что и на
                             # обычных replay-путях.
-                            replay_authorized, replay_role, _replay_superuser = (
-                                await self._principal_authorized(
-                                    request,
-                                    principal_payload,
-                                    require_active_doctor_profile=True,
-                                )
+                            (
+                                replay_authorized,
+                                replay_role,
+                                _replay_superuser,
+                            ) = await self._principal_authorized(
+                                request,
+                                principal_payload,
+                                require_active_doctor_profile=True,
                             )
                             if not replay_authorized:
                                 logger.warning(
                                     "Idempotency lease-lapse replay refused (principal not authorized): user=%s key_fingerprint=%s path=%s",
-                                    user_id, key_fingerprint, request.url.path,
+                                    user_id,
+                                    key_fingerprint,
+                                    request.url.path,
                                 )
                                 return _principal_refusal_response()
                             # Привязка роли — тот же контракт R4/R6, что и на
@@ -3601,12 +3977,19 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                             # повтор с тем же ключом разрешит роль штатным
                             # replay-путём.
                             permitted = await self._cached_replay_permission(
-                                request, principal_payload, replayed, stored_role, replay_role, _replay_superuser,
+                                request,
+                                principal_payload,
+                                replayed,
+                                stored_role,
+                                replay_role,
+                                _replay_superuser,
                             )
                             if permitted is True:
                                 logger.info(
                                     "Idempotency replay after lease lapse (outcome stored by the new owner): user=%s key_fingerprint=%s path=%s",
-                                    user_id, key_fingerprint, request.url.path,
+                                    user_id,
+                                    key_fingerprint,
+                                    request.url.path,
                                 )
                                 # Merged-#3340 follow-up (owner P2): the
                                 # lease-lapse replay serves the stored patient
@@ -3618,12 +4001,17 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                                 return replayed
                             if permitted is False:
                                 return await _role_refusal_response(
-                                    request, canonical_id, replay_role,
-                                    self._endpoint_allowed_roles(request) or frozenset(),
+                                    request,
+                                    canonical_id,
+                                    replay_role,
+                                    self._endpoint_allowed_roles(request)
+                                    or frozenset(),
                                 )
                         logger.warning(
                             "Idempotency lease lapsed before execution (ownership lost): user=%s key_fingerprint=%s path=%s",
-                            user_id, key_fingerprint, request.url.path,
+                            user_id,
+                            key_fingerprint,
+                            request.url.path,
                         )
                         return Response(
                             status_code=409,
@@ -3642,7 +4030,7 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                             headers={"Retry-After": "2", "Cache-Control": "no-store"},
                             content=(
                                 '{"code": "idempotency_unavailable", "detail": "Идемпотентность '
-                                'временно недоступна: распределённая координация не отвечает. '
+                                "временно недоступна: распределённая координация не отвечает. "
                                 'Повторите запрос с тем же Idempotency-Key."}'
                             ),
                             media_type="application/json",
@@ -3695,7 +4083,9 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                     logger.warning(
                         "Idempotency execution intent NOT confirmed in distributed store: "
                         "user=%s key_fingerprint=%s path=%s — refusing keyed write",
-                        user_id, key_fingerprint, request.url.path,
+                        user_id,
+                        key_fingerprint,
+                        request.url.path,
                     )
                     if claim_acquired and claim_token is not None:
                         claim.release(user_id, idempotency_key, claim_token)
@@ -3717,7 +4107,9 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                     # маркер, дозаписавшийся ПОСЛЕ очистки: повтор получит
                     # консервативный 409 reconcile, никогда не дубль.
                     if claim_acquired and claim_token is not None:
-                        claim.clear_execution_intent_if_owner(user_id, idempotency_key, claim_token)
+                        claim.clear_execution_intent_if_owner(
+                            user_id, idempotency_key, claim_token
+                        )
                     # Локальный mirror можно снять безусловно: reaching mark
                     # означает, что uncertain-проверка выше НЕ нашла ни
                     # распределённого, ни локального маркера — значит
@@ -3730,12 +4122,14 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                         headers={"Retry-After": "2", "Cache-Control": "no-store"},
                         content=(
                             '{"code": "idempotency_unavailable", "detail": "Идемпотентность '
-                            'временно недоступна: распределённая координация не отвечает. '
+                            "временно недоступна: распределённая координация не отвечает. "
                             'Повторите запрос с тем же Idempotency-Key."}'
                         ),
                         media_type="application/json",
                     )
-                if not intent_confirmed and not (claim_acquired and claim_token is not None):
+                if not intent_confirmed and not (
+                    claim_acquired and claim_token is not None
+                ):
                     # PR 3319 (owner P2, main 1033c3c7b3): Redis восстановился
                     # МЕЖДУ uncertain-проверкой (пока падал — локальная ветка)
                     # и этим гейтом. Попытка без claim-токена не имеет права
@@ -3802,7 +4196,9 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                         logger.warning(
                             "Idempotency legacy fence lost before execution: "
                             "user=%s key_fingerprint=%s path=%s — refusing in-flight",
-                            user_id, key_fingerprint, request.url.path,
+                            user_id,
+                            key_fingerprint,
+                            request.url.path,
                         )
                         if claim_acquired and claim_token is not None:
                             claim.clear_execution_intent_if_owner(
@@ -3834,7 +4230,9 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                             "Idempotency legacy intent NOT confirmed (required Redis "
                             "degraded between intent marks): user=%s key_fingerprint=%s path=%s — "
                             "refusing keyed write",
-                            user_id, key_fingerprint, request.url.path,
+                            user_id,
+                            key_fingerprint,
+                            request.url.path,
                         )
                         if claim_acquired and claim_token is not None:
                             claim.clear_execution_intent_if_owner(
@@ -3863,7 +4261,7 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                             headers={"Retry-After": "2", "Cache-Control": "no-store"},
                             content=(
                                 '{"code": "idempotency_unavailable", "detail": "Идемпотентность '
-                                'временно недоступна: распределённая координация не отвечает. '
+                                "временно недоступна: распределённая координация не отвечает. "
                                 'Повторите запрос с тем же Idempotency-Key."}'
                             ),
                             media_type="application/json",
@@ -3875,7 +4273,9 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                 logger.warning(
                     "Idempotency coordination lost before execution: "
                     "user=%s key_fingerprint=%s path=%s — refusing keyed write",
-                    user_id, key_fingerprint, request.url.path,
+                    user_id,
+                    key_fingerprint,
+                    request.url.path,
                 )
                 if claim_acquired and claim_token is not None:
                     claim.release(user_id, idempotency_key, claim_token)
@@ -3886,7 +4286,7 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                     headers={"Retry-After": "2", "Cache-Control": "no-store"},
                     content=(
                         '{"code": "idempotency_unavailable", "detail": "Идемпотентность '
-                        'временно недоступна: распределённая координация не отвечает. '
+                        "временно недоступна: распределённая координация не отвечает. "
                         'Повторите запрос с тем же Idempotency-Key."}'
                     ),
                     media_type="application/json",
@@ -3918,7 +4318,12 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                 # Codex R9 #3092 (P1): the intent marker is KEPT — the crash may
                 # have happened after the endpoint's commit, so the outcome stays
                 # unknown and the retry must reconcile (409), not re-execute.
-                if claim is not None and claim.try_available() and claim_acquired and claim_token is not None:
+                if (
+                    claim is not None
+                    and claim.try_available()
+                    and claim_acquired
+                    and claim_token is not None
+                ):
                     claim.release(user_id, idempotency_key, claim_token)
                 # Round-6 (owner P1): the legacy fence stays HELD (its lease
                 # expires on its own) and the unknown-outcome intent is
@@ -3980,7 +4385,13 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                         exec_role,
                     )
                 else:
-                    _idempotency_cache.set(user_id, idempotency_key, cached_response, incoming_hash, principal_role=exec_role)
+                    _idempotency_cache.set(
+                        user_id,
+                        idempotency_key,
+                        cached_response,
+                        incoming_hash,
+                        principal_role=exec_role,
+                    )
                 # Round-7 (owner P1, PR #3340): the distributed stores are
                 # CONFIRMED writes. A transport failure swallowed inside
                 # store_response() previously looked identical to success —
@@ -4026,7 +4437,14 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                             # Codex R2 #3092 (P1): the snapshot carries the payload
                             # hash — changed data is never replayed as the
                             # original success.
-                            stored_current = claim.store_response(user_id, idempotency_key, cached_response, payload_hash=incoming_hash, principal_role=exec_role, operation_scope=op_scope)
+                            stored_current = claim.store_response(
+                                user_id,
+                                idempotency_key,
+                                cached_response,
+                                payload_hash=incoming_hash,
+                                principal_role=exec_role,
+                                operation_scope=op_scope,
+                            )
                         # Round-6 (owner P1): DUAL-WRITE the committed outcome to
                         # the LEGACY namespace WHILE the fence is still held — an
                         # old-version worker that acquires the legacy claim after
@@ -4071,7 +4489,9 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                         "Idempotency outcome NOT durably stored (Redis degraded after "
                         "commit): user=%s key_fingerprint=%s path=%s — keeping unknown-outcome "
                         "guards (intents + legacy fence)",
-                        user_id, key_fingerprint, request.url.path,
+                        user_id,
+                        key_fingerprint,
+                        request.url.path,
                     )
                     return Response(
                         content=body_bytes,
@@ -4114,7 +4534,11 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                         _clear_local_execution_intent(legacy_fence_ns, idempotency_key)
                 logger.info(
                     "Idempotency cached: user=%s key_fingerprint=%s method=%s path=%s status=%s",
-                    user_id, key_fingerprint, request.method, request.url.path, response.status_code,
+                    user_id,
+                    key_fingerprint,
+                    request.method,
+                    request.url.path,
+                    response.status_code,
                 )
                 # Return a fresh Response with the same body (so client can read it)
                 return Response(
@@ -4158,7 +4582,12 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                 _clear_local_execution_intent(user_id, idempotency_key)
                 if legacy_fence_ns is not None:
                     _clear_local_execution_intent(legacy_fence_ns, idempotency_key)
-            if claim is not None and claim.try_available() and claim_acquired and claim_token is not None:
+            if (
+                claim is not None
+                and claim.try_available()
+                and claim_acquired
+                and claim_token is not None
+            ):
                 # Round-8 (owner P1 #2, PR #3340): the scope binding of a
                 # KNOWN non-2xx is dropped BEFORE the claim release — the
                 # old order (release first, delete last) opened a race in
@@ -4227,7 +4656,7 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
             content=(
                 '{"code":"idempotency_reconciliation_required",'
                 '"detail":"Исход предыдущей операции сохранён, но повторную выдачу '
-                'нельзя проверить. Сверьте запись с администратором; не отправляйте '
+                "нельзя проверить. Сверьте запись с администратором; не отправляйте "
                 'новую операцию до проверки."}'
             ),
             media_type="application/json",
@@ -4241,8 +4670,8 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
             headers={"Cache-Control": "no-store"},
             content=(
                 '{"code": "idempotency_payload_mismatch", "detail": "This Idempotency-Key was already used with a '
-                'different request payload. The original data may already be '
-                'saved — do not retry changed data with the same key; verify '
+                "different request payload. The original data may already be "
+                "saved — do not retry changed data with the same key; verify "
                 'the record state first."}'
             ),
             media_type="application/json",
@@ -4261,8 +4690,8 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
             headers={"Cache-Control": "no-store"},
             content=(
                 '{"code": "idempotency_uncertain_outcome", "detail": "Предыдущая попытка с этим ключом Idempotency не '
-                'завершилась корректно: результат неизвестен. Проверьте рабочий '
-                'список — запись могла сохраниться. Если изменений нет, '
+                "завершилась корректно: результат неизвестен. Проверьте рабочий "
+                "список — запись могла сохраниться. Если изменений нет, "
                 'повторите операцию с НОВЫМ ключом Idempotency."}'
             ),
             media_type="application/json",
@@ -4282,8 +4711,8 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
             headers={"Cache-Control": "no-store"},
             content=(
                 '{"code": "idempotency_scope_mismatch", "detail": "This Idempotency-Key belongs to a different '
-                'patient card. The original attempt may already be saved — do '
-                'not retry it for another card; verify the record state and '
+                "patient card. The original attempt may already be saved — do "
+                "not retry it for another card; verify the record state and "
                 'use a NEW key for a new booking."}'
             ),
             media_type="application/json",
@@ -4300,7 +4729,9 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
         leeway let an already-expired bearer retrieve the PHI-bearing cached
         response before the endpoint dependency could reject it.
         """
-        auth_header = request.headers.get("Authorization") or request.headers.get("authorization")
+        auth_header = request.headers.get("Authorization") or request.headers.get(
+            "authorization"
+        )
         if not auth_header:
             return None
         scheme, _, token = auth_header.partition(" ")
@@ -4320,7 +4751,9 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
 
             return payload if is_user_access_claims(payload) else None
         except Exception as exc:
-            logger.debug("Idempotency: no verifiable principal (%s)", type(exc).__name__)
+            logger.debug(
+                "Idempotency: no verifiable principal (%s)", type(exc).__name__
+            )
             return None
 
     @staticmethod
@@ -4388,9 +4821,13 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
             from app.core.user_token_claims import parse_user_auth_epoch
 
             expiry = principal_payload.get("exp")
-            if (not isinstance(jti, str) or not jti
-                or type(expiry) not in (int, float) or not math.isfinite(expiry)
-                or expiry <= time.time()):
+            if (
+                not isinstance(jti, str)
+                or not jti
+                or type(expiry) not in (int, float)
+                or not math.isfinite(expiry)
+                or expiry <= time.time()
+            ):
                 return False, None, False
             token_epoch = parse_user_auth_epoch(principal_payload)
             if token_epoch is None:
@@ -4403,7 +4840,10 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
             patient_context = getattr(request.state, "idempotency_patient_scope", None)
             if patient_context is not None:
                 patient_id, generation = patient_context
-                if "patient_scope_id" in scope_kwargs and scope_kwargs["patient_scope_id"] != patient_id:
+                if (
+                    "patient_scope_id" in scope_kwargs
+                    and scope_kwargs["patient_scope_id"] != patient_id
+                ):
                     return False, None, False
                 scope_kwargs["patient_scope_id"] = patient_id
                 scope_kwargs["patient_scope_generation"] = generation
@@ -4426,9 +4866,11 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
             )
             if expiry <= time.time():
                 return False, role, is_superuser
-            if (not allow_unbound_patient_denial
+            if (
+                not allow_unbound_patient_denial
                 and str(role or "").strip().casefold() == "patient"
-                and patient_context is None):
+                and patient_context is None
+            ):
                 return False, role, is_superuser
             from app.core.user_token_claims import is_user_allowed_for_claims
 
@@ -4443,7 +4885,10 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
         except IdempotencyAuthorizationUnavailable:
             raise
         except Exception as exc:  # pragma: no cover - to_thread failure is fail-closed
-            logger.warning("Idempotency principal check crashed; refusing replay (%s)", type(exc).__name__)
+            logger.warning(
+                "Idempotency principal check crashed; refusing replay (%s)",
+                type(exc).__name__,
+            )
             return False, None, False
 
     @staticmethod
@@ -4471,7 +4916,9 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                     scope.update(child)
                 # FastAPI's effective context holds the prefixed route template;
                 # otherwise the APIRoute is itself the selected route.
-                scope["route"] = context if getattr(context, "path_format", None) else route
+                scope["route"] = (
+                    context if getattr(context, "path_format", None) else route
+                )
                 return Request(scope)
         except Exception:
             logger.warning("Idempotency audit route lookup failed")
@@ -4518,7 +4965,11 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                 # Role dependencies alone do not describe handler-level
                 # resource authorization. Only the matched handler can opt
                 # into a reviewed global role-only replay contract.
-                roles = getattr(getattr(route, "endpoint", None), "idempotency_replay_global_roles", None)
+                roles = getattr(
+                    getattr(route, "endpoint", None),
+                    "idempotency_replay_global_roles",
+                    None,
+                )
                 if not isinstance(roles, tuple) or not roles:
                     return None
                 if any(not isinstance(role, str) or not role.strip() for role in roles):
@@ -4575,7 +5026,8 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
 
             selected = self._matched_audit_request(request)
             if (
-                selected is None or selected.scope.get("endpoint") is not handler
+                selected is None
+                or selected.scope.get("endpoint") is not handler
                 or cached_response.status_code != 200
             ):
                 return None
@@ -4587,7 +5039,8 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                 return None
             try:
                 authorized, _, _ = await self._principal_authorized(
-                    selected, principal_payload,
+                    selected,
+                    principal_payload,
                     staff_creation_result=(verifier, record_id, cached_response.body),
                 )
             except IdempotencyAuthorizationUnavailable:
@@ -4600,7 +5053,8 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
 
             selected = self._matched_audit_request(request)
             if (
-                selected is None or selected.scope.get("endpoint") is not _cart.create_cart_appointments
+                selected is None
+                or selected.scope.get("endpoint") is not _cart.create_cart_appointments
                 or cached_response.status_code != 200
             ):
                 return None
@@ -4609,7 +5063,9 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                 return None
             try:
                 authorized, _, _ = await self._principal_authorized(
-                    request, principal_payload, registrar_cart_result=receipt,
+                    request,
+                    principal_payload,
+                    registrar_cart_result=receipt,
                 )
             except IdempotencyAuthorizationUnavailable:
                 return None
@@ -4617,12 +5073,17 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
 
         policy = _PATIENT_BOOKING_COMMANDS.get(op_scope)
         if policy is None:
-            return self._role_permitted_for_replay(request, stored_role, current_role, is_superuser)
+            return self._role_permitted_for_replay(
+                request, stored_role, current_role, is_superuser
+            )
 
         context = getattr(request.state, "idempotency_patient_scope", None)
-        if (context is None or is_superuser
+        if (
+            context is None
+            or is_superuser
             or (stored_role or "").strip().casefold() != "patient"
-            or (current_role or "").strip().casefold() != "patient"):
+            or (current_role or "").strip().casefold() != "patient"
+        ):
             return None
         endpoint_name, kind, result_field = policy
         selected = self._matched_audit_request(request)
@@ -4640,8 +5101,10 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                 return None
             if kind == "preview" or result_field == "appointment_id":
                 preview = body if kind == "preview" else body["preview"]
-                if (preview["scope"] != {"type": "patient", "patient_id": patient_id}
-                    or preview["appointment"]["patient_id"] != patient_id):
+                if (
+                    preview["scope"] != {"type": "patient", "patient_id": patient_id}
+                    or preview["appointment"]["patient_id"] != patient_id
+                ):
                     return None
             result = None
             if result_field:
@@ -4658,7 +5121,9 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
 
         try:
             authorized, _, _ = await self._principal_authorized(
-                request, principal_payload, patient_booking_result=result,
+                request,
+                principal_payload,
+                patient_booking_result=result,
             )
         except IdempotencyAuthorizationUnavailable:
             return None
