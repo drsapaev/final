@@ -22,8 +22,17 @@ def ticket_visibility(db: Session) -> ColumnElement[bool]:
     require an applicable unconditional allow and no conditional restriction.
     Unknown expressions are never treated as proof, even on an empty queue.
     """
-    if db.get_bind().dialect.name != "postgresql":
+    dialect = db.get_bind().dialect
+    if dialect.name != "postgresql":
         return literal(True)
+
+    # Respect an explicit deployment pin. Otherwise use the schema established
+    # at engine initialization, never a later change to this session's path.
+    schema = settings.TRUSTED_DB_SCHEMA
+    if schema is None:
+        schema = dialect.default_schema_name
+    if not schema:
+        raise QueueNumberVisibilityError()
 
     return (
         text(
@@ -32,7 +41,7 @@ def ticket_visibility(db: Session) -> ColumnElement[bool]:
             FROM pg_catalog.pg_class AS c
             JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
             WHERE n.nspname = :schema
-              AND c.relkind = 'r'
+              AND c.relkind = 'r' AND c.relpersistence = 'p'
               AND c.relname IN ('queue_entries', 'queue_entry_transfers')
               AND c.oid = pg_catalog.to_regclass(c.relname::text)
               AND (
@@ -57,7 +66,7 @@ def ticket_visibility(db: Session) -> ColumnElement[bool]:
               )
         """
         )
-        .bindparams(schema=settings.TRUSTED_DB_SCHEMA or "public")
+        .bindparams(schema=schema)
         .columns(visible=Boolean)
         .scalar_subquery()
     )

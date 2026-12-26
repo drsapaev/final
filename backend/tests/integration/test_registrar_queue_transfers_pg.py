@@ -11,6 +11,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.models.online_queue import DailyQueue, OnlineQueueEntry
 from app.models.queue_entry_transfer import QueueEntryTransfer
 from app.models.user import User
@@ -109,6 +110,30 @@ def test_transfer_serializes_with_repeat_and_real_qr_admission(pg_engine, pg_ses
         )
         == 3
     )
+
+
+def test_numbering_rejects_mismatched_schema_and_shadow_history(
+    pg_session, monkeypatch
+):
+    db = pg_session
+    queue_id = _seed_world(db, "schema_" + uuid4().hex[:12])["queue_id"]
+    monkeypatch.setattr(settings, "TRUSTED_DB_SCHEMA", None)
+    assert queue_service.get_next_queue_number(db, queue_id=queue_id) == 1
+    with monkeypatch.context() as pin:
+        pin.setattr(settings, "TRUSTED_DB_SCHEMA", "synthetic_other_schema")
+        with pytest.raises(HTTPException) as error:
+            queue_service.get_next_queue_number(db, queue_id=queue_id)
+        assert error.value.status_code == 503
+
+    db.execute(
+        text(
+            "CREATE TEMP TABLE queue_entry_transfers (LIKE public.queue_entry_transfers) ON COMMIT DROP"
+        )
+    )
+    with pytest.raises(HTTPException) as error:
+        queue_service.get_next_queue_number(db, queue_id=queue_id)
+    assert error.value.status_code == 503
+    assert error.value.detail == {"code": "queue_number_visibility_unproven"}
 
 
 def _allocation_role(db):
