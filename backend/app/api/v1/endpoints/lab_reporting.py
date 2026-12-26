@@ -300,6 +300,7 @@ def _instance_summary_out(
         ]
     return LabReportInstanceSummaryOut(
         id=instance.id,
+        order_id=instance.order_id,
         patient_id=instance.patient_id,
         visit_id=instance.visit_id,
         template_id=instance.template_id,
@@ -680,6 +681,7 @@ def clone_lab_template(
 @router.get("/report-instances", response_model=list[LabReportInstanceSummaryOut])
 def list_lab_report_instances(
     patient_id: int | None = Query(default=None, ge=1),
+    order_id: int | None = Query(default=None, ge=1),
     visit_ids: list[int] | None = Query(default=None),
     status: str | None = Query(default=None, max_length=20),
     limit: int = Query(default=100, ge=1, le=500),
@@ -704,6 +706,7 @@ def list_lab_report_instances(
         _instance_summary_out(service, instance, user.id)
         for instance in service.list_instances(
             patient_id=patient_id,
+            order_id=order_id,
             visit_ids=scoped_visit_ids,
             status=status,
             limit=limit,
