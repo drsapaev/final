@@ -9,6 +9,7 @@ import json
 
 from sqlalchemy import false, or_
 from sqlalchemy.exc import DBAPIError
+from sqlalchemy.orm import Query as OrmQuery
 from sqlalchemy.orm import lazyload
 
 from app.api.v1.endpoints.cashier._helpers import *  # noqa: F401, F403
@@ -94,22 +95,16 @@ def _payment_intent_fingerprint(
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
-def _patient_search_filter(search: str):
-    """The cashier search hint and header links use patient:ID for exact matches."""
-    if search.startswith("patient:"):
-        raw = search.removeprefix("patient:")
-        # Never turn malformed IDs into wildcard/name searches or overflow PostgreSQL INTEGER.
-        if not (0 < len(raw) <= 10 and raw.isascii() and raw.isdecimal() and raw[0] != "0"):
-            return false()
-        patient_id = int(raw)
-        return Patient.id == patient_id if patient_id <= 2_147_483_647 else false()
-
-    pattern = f"%{search}%"
-    return or_(
-        Patient.last_name.ilike(pattern),
-        Patient.first_name.ilike(pattern),
-        Patient.middle_name.ilike(pattern),
-    )
+def _filter_by_patient_id(query: OrmQuery[Any], search: str) -> OrmQuery[Any]:
+    """Resolve the documented patient:ID token against the visit's patient."""
+    raw = search.removeprefix("patient:")
+    # Never turn malformed IDs into wildcard/name searches or overflow PostgreSQL INTEGER.
+    if not (0 < len(raw) <= 10 and raw.isascii() and raw.isdecimal() and raw[0] != "0"):
+        return query.filter(false())
+    patient_id = int(raw)
+    if patient_id > 2_147_483_647:
+        return query.filter(false())
+    return query.join(Patient, Visit.patient_id == Patient.id).filter(Patient.id == patient_id)
 
 
 @router.get("/pending-payments", response_model=dict[str, Any])
@@ -153,9 +148,16 @@ async def get_pending_payments(
             query = query.filter(Visit.created_at <= datetime.combine(date_to, datetime.max.time()))
 
         # Поиск по пациенту (Join с Patient)
-        if search:
+        if search and search.startswith("patient:"):
+            query = _filter_by_patient_id(query, search)
+        elif search:
+            search_param = f"%{search}%"
             query = query.join(Patient, Visit.patient_id == Patient.id, isouter=True).filter(
-                _patient_search_filter(search)
+                or_(
+                    Patient.last_name.ilike(search_param),
+                    Patient.first_name.ilike(search_param),
+                    Patient.middle_name.ilike(search_param),
+                )
             )
 
         # ✅ ОПТИМИЗАЦИЯ: Загружаем все визиты с eager loading для services
@@ -368,12 +370,21 @@ async def get_payments(
             query = query.filter(Payment.method == method)
 
         # Join необходимы для поиска по имени пациента
-        if search:
+        if search and search.startswith("patient:"):
+            query = _filter_by_patient_id(query.join(Visit, Payment.visit_id == Visit.id), search)
+        elif search:
             # Payment -> Visit -> Patient
             query = query.join(Visit, Payment.visit_id == Visit.id)\
                          .join(Patient, Visit.patient_id == Patient.id)
 
-            query = query.filter(_patient_search_filter(search))
+            search_param = f"%{search}%"
+            query = query.filter(
+                or_(
+                    Patient.last_name.ilike(search_param),
+                    Patient.first_name.ilike(search_param),
+                    Patient.middle_name.ilike(search_param),
+                )
+            )
 
         # Фильтр по датам
         if date_from:
