@@ -1,9 +1,9 @@
-import { useCallback, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 
 import notify from '../../services/notify';
 import { reportVisitCompletionCall } from '../../utils/visitCompletionChoice';
 import logger from '../../utils/logger';
-import { apiClient } from '../../api/client';
+import { apiClient, getAuthSessionGeneration } from '../../api/client';
 import { queueService } from '../../services/queue';
 import { printPanelTicket } from '../../services/panelPrint';
 import { getErrorMessage } from '../../utils/type-guards';
@@ -83,6 +83,9 @@ export function useDentistActions({
   setDentalChartData,
   setProtocolTemplateDraft,
 }: UseDentistActionsParams) {
+  const patientSelectionEpoch = useRef(0);
+  useEffect(() => () => { patientSelectionEpoch.current += 1; }, []);
+
   const resolvePatientId = useCallback((patient: SelectedPatient | Record<string, unknown> | null | undefined) => {
     const record = (patient ?? {}) as Record<string, unknown>;
     const nestedPatient = record.patient as { id?: string | number; [k: string]: unknown } | undefined;
@@ -206,7 +209,8 @@ export function useDentistActions({
   };
 
   // Обработчики
-  const handlePatientSelect = (patient: SelectedPatient | Record<string, unknown> | null) => {
+  const handlePatientSelect = async (patient: SelectedPatient | Record<string, unknown> | null) => {
+    const epoch = ++patientSelectionEpoch.current;
     const normalizedPatient: SelectedPatient = {
       ...(patient as Record<string, unknown>),
       patient_id: resolvePatientId(patient),
@@ -220,6 +224,43 @@ export function useDentistActions({
       return;
     }
 
+    const patientId = Number(normalizedPatient.patient_id);
+    if (Number.isSafeInteger(patientId) && patientId > 0) {
+      const session = getAuthSessionGeneration();
+      const isCurrent = () => epoch === patientSelectionEpoch.current && session === getAuthSessionGeneration();
+      try {
+        // Patient search returns demographics. Resolve visits only from the
+        // authenticated dentist's own queue, which owns the visit mapping.
+        const response = await apiClient.get('/doctor/dentistry/queue/today');
+        if (!isCurrent()) return;
+        const snapshot = response.data as { doctor?: { id?: unknown }; entries?: unknown };
+        if (!snapshot?.doctor?.id || !Array.isArray(snapshot.entries)) throw new Error('Invalid queue response');
+        const matches = snapshot.entries.filter((entry: Record<string, unknown>) =>
+          entry && Number(entry.patient_id) === patientId &&
+          (entry.status === 'in_progress' || entry.status === 'diagnostics') &&
+          Number.isSafeInteger(Number(entry.id)) && Number(entry.id) > 0 &&
+          Number.isSafeInteger(Number(entry.visit_id)) && Number(entry.visit_id) > 0
+        ) as Record<string, unknown>[];
+        if (matches.length > 1) throw new Error('Ambiguous active visit');
+        if (matches.length === 1) {
+          const entry = matches[0];
+          setSelectedPatient({
+            ...normalizedPatient,
+            visit_id: Number(entry.visit_id),
+            doctor_queue_entry_id: Number(entry.id),
+            source: 'queue',
+            status: String(entry.status),
+          });
+          handleTabChange('visit');
+          return;
+        }
+      } catch {
+        if (!isCurrent()) return;
+        notify.error(tI18n('dental.dental_dpt_search_error'));
+        handleTabChange('patients');
+        return;
+      }
+    }
     notify.info(tI18n('dental.no_active_visit'));
     handleTabChange('patients');
   };

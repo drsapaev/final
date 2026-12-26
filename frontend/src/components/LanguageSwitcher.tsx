@@ -42,25 +42,14 @@ const LanguageSwitcher = ({ compact = false }: { compact?: boolean }) => {
         return () => document.removeEventListener('mousedown', handleClickOutside);
     }, [isOpen]);
 
-    // Focus management: when menu opens, focus the current language option
+    const [dropdownPos, setDropdownPos] = useState<{ left: number; top: number } | null>(null);
+    // Options mount only once the portal position is known.
     useEffect(() => {
-        if (isOpen) {
-            const idx = Math.max(0, currentIndex);
-            setActiveIndex(idx);
-            // Defer focus to allow DOM to render the portal
-            requestAnimationFrame(() => {
-                optionRefs.current[idx]?.focus();
-            });
-        } else {
-            // PR-UI-03b (Codex P2): focus restoration on close is handled
-            // directly in the Escape handler (triggerRef.current?.focus()
-            // before setIsOpen(false)). The useEffect approach does not work
-            // because the portal unmounts before this effect runs, making
-            // listboxRef.current null. For click-outside close, focus is
-            // already on document.body (user clicked elsewhere), so we do
-            // not force it back to the trigger.
-        }
-    }, [isOpen, currentIndex]);
+        if (!isOpen || !dropdownPos) return;
+        const idx = Math.max(0, currentIndex);
+        setActiveIndex(idx);
+        optionRefs.current[idx]?.focus();
+    }, [isOpen, currentIndex, dropdownPos]);
 
     const handleSelect = useCallback((code: string) => {
         setLanguage(code);
@@ -68,6 +57,12 @@ const LanguageSwitcher = ({ compact = false }: { compact?: boolean }) => {
     }, [setLanguage]);
 
     const handleTriggerKeyDown = (e: KeyboardEvent<HTMLButtonElement>) => {
+        if (e.key === 'Escape' && isOpen) {
+            e.preventDefault();
+            e.stopPropagation();
+            setIsOpen(false);
+            return;
+        }
         if (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowDown') {
             e.preventDefault();
             setIsOpen(true);
@@ -106,6 +101,7 @@ const LanguageSwitcher = ({ compact = false }: { compact?: boolean }) => {
                 break;
             case 'Escape':
                 e.preventDefault();
+                e.stopPropagation();
                 // PR-UI-03b (Codex P2): focus trigger BEFORE closing.
                 // When isOpen becomes false, the portal unmounts and listboxRef
                 // becomes null, so the useEffect cannot restore focus.
@@ -119,7 +115,6 @@ const LanguageSwitcher = ({ compact = false }: { compact?: boolean }) => {
     };
 
     // Calculate dropdown position for portal
-    const [dropdownPos, setDropdownPos] = useState<{ left: number; top: number } | null>(null);
     useEffect(() => {
         if (!isOpen) {
             setDropdownPos(null);
@@ -138,7 +133,7 @@ const LanguageSwitcher = ({ compact = false }: { compact?: boolean }) => {
         return () => window.removeEventListener('resize', position);
     }, [isOpen]);
 
-    const triggerLabel = t('legacy.language') || 'Language';
+    const triggerLabel = t('legacy.hn_select_language');
 
     return (
         <div style={{ position: 'relative', display: 'inline-block' }}>

@@ -30,7 +30,11 @@ vi.mock('../../../utils/logger', () => ({
   default: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 vi.mock('../../../api/client', () => ({
-  apiClient: { post: vi.fn(async () => ({ status: 200 })) },
+  apiClient: {
+    post: vi.fn(async () => ({ status: 200 })),
+    get: vi.fn(async () => ({ data: { doctor: { id: 7 }, entries: [] } })),
+  },
+  getAuthSessionGeneration: vi.fn(() => 1),
 }));
 vi.mock('../../../utils/tokenManager', () => ({
   default: { getAccessToken: vi.fn(() => 'test-token') },
@@ -80,6 +84,8 @@ const optIn = async (options: Record<string, unknown>) => {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(apiClient.get).mockReset();
+  vi.mocked(apiClient.get).mockResolvedValue({ data: { doctor: { id: 7 }, entries: [] } } as never);
 });
 
 describe('useDentistActions (PR-UI-15-5) — patient normalization', () => {
@@ -115,15 +121,60 @@ describe('useDentistActions (PR-UI-15-5) — handlePatientSelect routing', () =>
     expect(notify.info).not.toHaveBeenCalled();
   });
 
-  it('shows no-visit notice and stays on patients tab without a visit', () => {
+  it('shows no-visit notice and stays on patients tab without a visit', async () => {
     const deps = makeDeps();
     const { result } = renderHook(() => useDentistActions(deps));
-    act(() => {
-      result.current.handlePatientSelect({ patient_name: 'P' });
+    await act(async () => {
+      await result.current.handlePatientSelect({ patient_name: 'P', patient_id: 23 });
     });
     expect(notify.info).toHaveBeenCalledWith('dental.no_active_visit');
     expect(deps.handleTabChange).toHaveBeenCalledWith('patients');
     expect(deps.handleTabChange).not.toHaveBeenCalledWith('visit');
+  });
+
+  it('opens only the selected patient’s active visit from the owned queue', async () => {
+    vi.mocked(apiClient.get).mockResolvedValue({ data: { doctor: { id: 7 }, entries: [
+      { id: 90, patient_id: 24, visit_id: 78, status: 'in_progress' },
+      { id: 91, patient_id: 23, visit_id: 77, status: 'in_progress' },
+    ] } } as never);
+    const deps = makeDeps();
+    const { result } = renderHook(() => useDentistActions(deps));
+    await act(async () => { await result.current.handlePatientSelect({ id: 23, patient_id: 23, name: 'Synthetic' }); });
+    expect(apiClient.get).toHaveBeenCalledWith('/doctor/dentistry/queue/today');
+    expect(deps.setSelectedPatient).toHaveBeenLastCalledWith(expect.objectContaining({
+      patient_id: 23, visit_id: 77, doctor_queue_entry_id: 91,
+    }));
+    expect(deps.handleTabChange).toHaveBeenCalledWith('visit');
+  });
+
+  it('does not select an ambiguous visit or treat a failed lookup as no visit', async () => {
+    const deps = makeDeps();
+    const { result } = renderHook(() => useDentistActions(deps));
+    vi.mocked(apiClient.get).mockResolvedValue({ data: { doctor: { id: 7 }, entries: [
+      { id: 91, patient_id: 23, visit_id: 77, status: 'in_progress' },
+      { id: 92, patient_id: 23, visit_id: 78, status: 'diagnostics' },
+    ] } } as never);
+    await act(async () => { await result.current.handlePatientSelect({ patient_id: 23 }); });
+    expect(deps.handleTabChange).not.toHaveBeenCalledWith('visit');
+    expect(notify.error).toHaveBeenCalled();
+    vi.mocked(apiClient.get).mockRejectedValue(new Error('unavailable'));
+    await act(async () => { await result.current.handlePatientSelect({ patient_id: 23 }); });
+    expect(notify.error).toHaveBeenCalledTimes(2);
+    expect(notify.info).not.toHaveBeenCalled();
+  });
+
+  it('ignores a late lookup after selecting another patient', async () => {
+    let resolve!: (value: never) => void;
+    vi.mocked(apiClient.get).mockReturnValue(new Promise(res => { resolve = res; }) as never);
+    const deps = makeDeps();
+    const { result } = renderHook(() => useDentistActions(deps));
+    await act(async () => {
+      const pending = result.current.handlePatientSelect({ patient_id: 23 });
+      await result.current.handlePatientSelect({ patient_id: 24, visit_id: 78 });
+      resolve({ data: { doctor: { id: 7 }, entries: [{ id: 91, patient_id: 23, visit_id: 77, status: 'in_progress' }] } } as never);
+      await pending;
+    });
+    expect(deps.setSelectedPatient).toHaveBeenLastCalledWith(expect.objectContaining({ patient_id: 24, visit_id: 78 }));
   });
 });
 

@@ -4,6 +4,7 @@ import { Button } from '../ui/macos';
 import type { getLabOperationsLabels } from './labOperationsLabels';
 
 interface LabCriticalAcknowledgementProps {
+  viewOnly?: boolean;
   visitId: number;
   refresh: number;
   reportsReady: boolean;
@@ -12,7 +13,7 @@ interface LabCriticalAcknowledgementProps {
 }
 
 export default function LabCriticalAcknowledgement({
-  visitId, refresh, reportsReady, reportIds, labels,
+  visitId, refresh, reportsReady, reportIds, labels, viewOnly = false,
 }: LabCriticalAcknowledgementProps) {
   const [inbox, setInbox] = useState<{ refresh: number; tasks: LabCriticalTask[]; error: boolean }>();
   const [pendingId, setPendingId] = useState<number | null>(null);
@@ -66,7 +67,7 @@ export default function LabCriticalAcknowledgement({
         {visible.map((task) => (
           <li key={task.id}>
             {labels.report} #{task.report_instance_id} · <span role="status">{labels[task.state]}</span>
-            {task.available_actions.includes('acknowledge') && (
+            {!viewOnly && task.available_actions.includes('acknowledge') && (
               <Button size="small" variant="outline" disabled={pendingId !== null}
                 onClick={() => void acknowledge(task.id)}>{labels.acknowledge}</Button>
             )}

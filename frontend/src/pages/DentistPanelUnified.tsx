@@ -221,14 +221,12 @@ const DentistPanelUnified = () => {
   });
 
   // RETRO-3986-01 (post-merge review 4000): the dialogs-layer ToothModal
-  // performs a REAL /v2/emr POST (ToothModal.handleSave), so the signed
-  // record must open it inspection-only — the same read-only semantics as
-  // DentalVisitScreen's fieldsDisabled (DENTVISIT-FE-001: `signed` is the
-  // read-only state, `amended` stays editable). The panel's visit-protocol
+  // performs a REAL /v2/emr POST (ToothModal.handleSave), so both signed
+  // and amended records must open it inspection-only. The panel's visit-protocol
   // lifecycle already carries the EMR status per visit (`emr_status`), so
   // the lock is derived from that record instead of offering a permanently
   // writable modal. Server-side EMRSignedError remains the backstop.
-  const selectedVisitRecordLocked =
+  const selectedVisitRecordLocked = ['signed', 'amended'].includes(
     String(
       (savedVisitProtocols as Record<string, unknown>[]).find(
         (record) =>
@@ -237,7 +235,8 @@ const DentistPanelUnified = () => {
       )?.emr_status ?? '',
     )
       .trim()
-      .toLowerCase() === 'signed';
+      .toLowerCase(),
+  );
   useEffect(() => {
     appointmentsTableDataRef.current = appointmentsTableData;
   }, [appointmentsTableData]);

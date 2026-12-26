@@ -104,7 +104,9 @@ class WorkspaceVisit(BaseModel):
 
 
 class WorkspaceLabComparison(BaseModel):
-    key: str = Field(description="Opaque key for the template field and frozen measurement context")
+    key: str = Field(
+        description="Opaque key for the template field and frozen measurement context"
+    )
     field_key: str
     template_name: str
     template_version: int
@@ -164,6 +166,7 @@ class TransferSelection(BaseModel):
 class TransferredField(TransferSelection):
     source_patient_id: int
     source_document_id: int
+    source_visit_date: date | None = None
     text: str
     transferred_by: int
     transferred_at: datetime

@@ -98,6 +98,17 @@ describe('DentalVisitScreen completion integrity (audit 3892 round 3)', () => {
     expect(apiClient.post).not.toHaveBeenCalled();
   });
 
+  it('keeps the amended record locked after the first correction', async () => {
+    vi.mocked(apiClient.get).mockImplementation((url: string) => Promise.resolve(
+      patientHistory(url) ? { status: 404, data: null } : loadedEMR({}, 4, 'amended'),
+    ) as never);
+    renderVisit();
+    expect(await screen.findByRole('textbox', { name: TEXTAREA_NAME })).toBeDisabled();
+    expect(screen.getByText('dental2.visit_emr_status_amended')).toBeTruthy();
+    expect(getCompleteButton()).toBeDisabled();
+    expect(apiClient.post).not.toHaveBeenCalled();
+  });
+
   it('DENTVISIT-FE-001 (control): a draft EMR keeps the clinical editors enabled', async () => {
     renderVisit();
     const textarea = await screen.findByRole('textbox', { name: TEXTAREA_NAME });

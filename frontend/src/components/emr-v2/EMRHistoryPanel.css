@@ -6,9 +6,14 @@
     display: flex;
     flex-direction: column;
     width: 280px;
-    height: 100%;
+    position: sticky;
+    top: var(--emr-sticky-top, 80px);
+    align-self: flex-start;
+    max-height: calc(100dvh - 100px);
+    overflow-wrap: anywhere;
+    color: CanvasText;
     background: var(--emr-v2-surface-secondary, var(--mac-bg-secondary));
-    border-left: 1px solid #e0e0e0;
+    border-left: 1px solid var(--mac-separator);
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
 }
 
@@ -19,19 +24,20 @@
     align-items: center;
     padding: 12px 16px;
     background: var(--emr-v2-surface-primary, var(--mac-bg-primary));
-    border-bottom: 1px solid #e0e0e0;
+    border-bottom: 1px solid var(--mac-separator);
 }
 
 .emr-history-panel__header h3 {
     margin: 0;
     font-size: 1rem;
     font-weight: 600;
-    color: #333;
+    color: CanvasText;
 }
 
 .emr-history-panel__close {
-    width: 28px;
-    height: 28px;
+    flex: none;
+    width: 32px;
+    height: 32px;
     border: none;
     background: transparent;
     font-size: 1.25rem;
@@ -41,7 +47,7 @@
 }
 
 .emr-history-panel__close:hover {
-    background: #f0f0f0;
+    background: var(--emr-v2-surface-tertiary);
 }
 
 /* Content */
@@ -61,7 +67,7 @@
 }
 
 .emr-history-panel__error {
-    color: #c62828;
+    color: CanvasText;
 }
 
 /* List */
@@ -76,25 +82,24 @@
     padding: 12px;
     margin-bottom: 8px;
     background: var(--emr-v2-surface-primary, var(--mac-bg-primary));
-    border: 1px solid #e0e0e0;
+    border: 1px solid var(--mac-separator);
     border-radius: 8px;
     cursor: pointer;
     transition: all 0.15s ease;
 }
 
 .emr-history-panel__item:hover {
-    border-color: #2196f3;
-    box-shadow: 0 2px 8px rgba(33, 150, 243, 0.15);
+    border-color: var(--mac-accent, Highlight);
 }
 
 .emr-history-panel__item--current {
     border-color: var(--mac-success);
-    background: #f1f8e9;
+    background: color-mix(in srgb, var(--mac-success) 10%, Canvas);
 }
 
 .emr-history-panel__item--selected {
-    border-color: #ff9800;
-    background: #fff8e1;
+    border-color: var(--mac-accent, Highlight);
+    background: color-mix(in srgb, var(--mac-accent, Highlight) 15%, Canvas);
 }
 
 /* Version */
@@ -108,13 +113,13 @@
 .emr-history-panel__version-number {
     font-weight: 700;
     font-size: 0.9rem;
-    color: #333;
+    color: CanvasText;
 }
 
 .emr-history-panel__current-badge {
     font-size: 0.7rem;
-    background: var(--mac-success);
-    color: white;
+    background: color-mix(in srgb, var(--mac-success) 22%, Canvas);
+    color: CanvasText;
     padding: 2px 6px;
     border-radius: 3px;
     font-weight: 500;
@@ -134,24 +139,22 @@
 
 .emr-history-panel__action-label {
     font-size: 0.8rem;
-    color: #555;
+    color: CanvasText;
     font-weight: 500;
 }
 
 /* Summary */
 .emr-history-panel__summary {
     font-size: 0.75rem;
-    color: #888;
+    color: CanvasText;
     margin-bottom: 4px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    white-space: pre-wrap;
 }
 
 /* Reason */
 .emr-history-panel__reason {
     font-size: 0.75rem;
-    color: #e65100;
+    color: CanvasText;
     font-style: italic;
     margin-bottom: 4px;
 }
@@ -162,18 +165,46 @@
     justify-content: space-between;
     align-items: center;
     font-size: 0.7rem;
-    color: var(--emr-v2-text-tertiary, var(--mac-text-tertiary));
+    color: CanvasText;
     margin-top: 6px;
     padding-top: 6px;
-    border-top: 1px solid #f0f0f0;
+    border-top: 1px solid var(--mac-separator);
 }
 
 /* Hint */
 .emr-history-panel__hint {
     padding: 10px 16px;
     background: var(--emr-v2-surface-primary, var(--mac-bg-primary));
-    border-top: 1px solid #e0e0e0;
+    border-top: 1px solid var(--mac-separator);
     font-size: 0.75rem;
-    color: #888;
+    color: CanvasText;
     text-align: center;
+}
+.emr-history-panel__item:focus-visible,
+.emr-history-panel__close:focus-visible {
+    outline: 2px solid var(--mac-accent, Highlight);
+    outline-offset: 2px;
+}
+
+.emr-v2-container--with-sidebar {
+    container-type: inline-size;
+    flex-wrap: wrap;
+    align-content: flex-start;
+}
+
+@container (max-width: 900px) {
+    .emr-v2-container--with-sidebar > .emr-history-panel {
+        position: static;
+        order: -1;
+        width: 100%;
+        max-height: 50dvh;
+        box-sizing: border-box;
+        border-left: none;
+    }
+
+    .emr-v2-container--with-sidebar > .emr-v2-main {
+        flex: 1 0 100%;
+        max-width: 100%;
+        box-sizing: border-box;
+    }
 }

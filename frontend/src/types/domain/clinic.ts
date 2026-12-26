@@ -325,3 +325,17 @@ export interface Service {
   requires_doctor?: boolean;
   description?: string;
 }
+
+/** Read-only visit identity and context used by physician worklists. */
+export interface VisitRecord {
+  id: number;
+  patientId: number | null;
+  doctorId: number | null;
+  plannedDate: string | null;
+  status: string;
+  patientName: string | null;
+  patientPhone: string | null;
+  patientBirthYear: number | null;
+  address: string | null;
+  doctor: { id: number | null; specialty: string | null } | null;
+}

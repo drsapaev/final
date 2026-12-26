@@ -1,12 +1,12 @@
 import { useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef } from 'react';
 import type { CSSProperties } from 'react';
-import { useLocation } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 // P-009 fix: shared doctor panel state hook
 import { useDoctorPanelState } from '../hooks/useDoctorPanelState';
 import { useLabDirtyGuard } from '../components/laboratory/LabDirtyGuardContext';
 import { DERMATOLOGY_PANEL_TABS, getDermatologyTabAliases } from './dermatologyTabAliases';
 // S-M-2 (история, ОТМЕНЕНО Track 3-2): macos-Icon обёртка → lucide refs (§3.3)
-import { Button, Card, Badge, AppEmpty } from '../components/ui/macos';
+import { Button, Card, AppEmpty } from '../components/ui/macos';
 
 import { useTheme } from '../contexts/ThemeContext';
 import { reportVisitCompletionCall } from '../utils/visitCompletionChoice';
@@ -28,7 +28,9 @@ import VisitTimeline from '../components/VisitTimeline';
 import { printPanelTicket } from '../services/panelPrint';
 import { queueService } from '../services/queue';
 import { printService } from '../services/print';
-import { api } from '../api/client';  // PR-53: replace raw fetch with axios
+import type { VisitRecord } from '../types/domain/clinic';
+import { mapVisit } from '../api/mappers/visit';
+import * as client from '../api/client';
 import type { AxiosResponse } from 'axios';
 import { resolveCanonicalVisitId } from '../utils/canonicalVisit';
 import logger from '../utils/logger';
@@ -37,6 +39,7 @@ import notify from '../services/notify';
 // STRAT#33: useTranslation adapter for confirm/notify i18n.
 import { useTranslation } from '../i18n/useTranslation';
 import i18n from '../i18n';
+const { api } = client;
 const i18nT = i18n.t as unknown as (key: string, options?: Record<string, unknown>) => string;
 import { useConfirm } from '../components/common/ConfirmDialog';
 import { useSessionTimeoutWarning } from '../hooks/useSessionTimeoutWarning';
@@ -48,7 +51,7 @@ import {
   normalizeNumericId,
   SPECIALTY_KEYS,
 } from '../utils/doctorPanelShared';
-import { mergeCompletedDoctorQueueEntries } from '../utils/doctorQueueAppointments';
+import { mergeDoctorQueueEntries } from '../utils/doctorQueueAppointments';
 import { useVisitLifecycle } from '../hooks/useVisitLifecycle';
 import { subscribe as subscribeAuth } from '../stores/auth';
 import { useDermaQueueVisit } from './useDermaQueueVisit';
@@ -60,7 +63,7 @@ import {
   toPrescriptionCreatePayload,
   type DermatologyVisitContext,
 } from './dermatologyVisitActions';
-import { Calendar, CheckCircle2, FileText, RotateCw, Stethoscope } from 'lucide-react';
+import { Calendar, CheckCircle2, FileText, RotateCw } from 'lucide-react';
 
 const validDermatologyTabs = [...DERMATOLOGY_PANEL_TABS];
 const DERMATOLOGY_REQUEST_COOLDOWN_MS = 5000;
@@ -106,7 +109,10 @@ const dermatologyRequestCache: {
 
 function dermatologyCacheOwnerKey(): string | null {
   const token = tokenManager.getAccessToken();
-  return typeof token === 'string' && token ? token : null;
+  if (typeof token !== 'string' || !token) return null;
+  // A refresh rotates credentials without changing the authenticated session.
+  // Older clients can only guarantee isolation by the exact token.
+  return 'getAuthSessionGeneration' in client ? String(client.getAuthSessionGeneration()) : token;
 }
 
 function resetDermatologyRequestCache(): void {
@@ -135,6 +141,7 @@ function ensureDermatologyCacheOwner(entry: DermatologyCacheEntry): boolean {
 // is over. The gallery stays browsable (and AI-assisted) but no longer
 // accepts uploads or deletions; the server enforces the same boundary.
 const DERMA_GALLERY_READ_ONLY_STATUSES = new Set([
+  'done',
   'completed',
   'closed',
   'canceled',
@@ -327,6 +334,7 @@ function buildDermatologyPatientFromAppointment(appointment: Record<string, unkn
     patient_birth_year: appointment.patient_birth_year as string | number | undefined,
     address: (appointment.address as string) || '',
     specialty: (appointment.specialty as string) || 'dermatology',
+    status: typeof appointment.status === 'string' ? appointment.status : null,
     source: (appointment.source as string) || 'appointments'
   };
 }
@@ -349,7 +357,7 @@ const DermatologistPanelUnified = () => {
   translationRef.current = tI18n;
   const t = useCallback((key: string, options?: Record<string, unknown>) =>
     translationRef.current(key, options), []);
-  const { guardTransition, hasPendingOperations } = useLabDirtyGuard();
+  const { guardTransition, guardRouteLeave, hasPendingOperations } = useLabDirtyGuard();
   // QW-6 (UX audit): session timeout warning
   const [sessionWarning, setSessionWarning] = useState<{ active: boolean } | null>(null);
 
@@ -412,10 +420,28 @@ const DermatologistPanelUnified = () => {
         }
         setSelectedPatient(null);
         setCurrentAppointment(null);
+        clearVisitUrl('visit');
       }, { sourceIds, intentPolicy: 'leave' });
     },
   });
   const location = useLocation();
+  const navigate = useNavigate();
+  const clearedVisitSearchRef = useRef<string | null>(null);
+  const urlResolutionGenerationRef = useRef(0);
+  const clearVisitUrl = useCallback((tab: string) => {
+    const params = new URLSearchParams(location.search);
+    // A router transition can commit after the selection has already cleared.
+    // Ignore the old URL and any in-flight lookup until its replacement lands.
+    if (params.has('patientId') || params.has('visitId') || params.has('visit_id')) {
+      clearedVisitSearchRef.current = location.search;
+      urlResolutionGenerationRef.current += 1;
+    }
+    params.delete('patientId');
+    params.delete('visitId');
+    params.delete('visit_id');
+    params.set('tab', tab);
+    navigate({ pathname: location.pathname, search: params.toString() }, { replace: true });
+  }, [location.pathname, location.search, navigate]);
   // P-009: navigate removed — useDoctorPanelState handles tab URL sync
   const dermatologyTabAliases = useMemo(
     () => getDermatologyTabAliases(location.search),
@@ -467,10 +493,14 @@ const DermatologistPanelUnified = () => {
   const [appointmentsLoading, setAppointmentsLoading] = useState(false);
   const [services, setServices] = useState<Record<string, unknown>>({});
   const appointmentsLoadPromiseRef = useRef<Promise<DermatologyAppointment[]> | null>(null);
-  const urlResolutionRef = useRef({ search: '', refreshAttempted: false, refreshSettled: false, notified: false, appliedPair: null as string | null });
+  const urlResolutionRef = useRef({
+    search: '', refreshAttempted: false, refreshSettled: false, notified: false,
+    refreshPromise: null as Promise<DermatologyAppointment[]> | null,
+    visitLookup: null as Promise<VisitRecord | null> | null,
+    appliedPair: null as string | null,
+  });
   // DERMAURL-FE-002 (audit 3892): monotonic generation for the deep-link
   // resolution — invalidates in-flight resolutions on unmount/re-run.
-  const urlResolutionGenerationRef = useRef(0);
 
 
   // Дополнительные состояния из старого файла
@@ -688,7 +718,7 @@ const DermatologistPanelUnified = () => {
         const appointmentsData = allAppointments.filter((apt: DermatologyAppointment) =>
         apt.specialty === 'derma' || apt.specialty === 'dermatology'
         );
-        const appointmentsWithCompletedQueueEntries = mergeCompletedDoctorQueueEntries(
+        const appointmentsWithCompletedQueueEntries = mergeDoctorQueueEntries(
           appointmentsData,
           doctorQueueResponse?.data,
           'dermatology',
@@ -956,12 +986,16 @@ const DermatologistPanelUnified = () => {
     const loadPatientFromUrl = async () => {
       // P-009: patientIdFromUrl / visitIdFromUrl come from useDoctorPanelState
       const searchKey = location.search;
+      if (clearedVisitSearchRef.current === searchKey) return;
+      clearedVisitSearchRef.current = null;
 
       if (!patientIdFromUrl && !visitIdFromUrl) {
         urlResolutionRef.current = {
           search: searchKey,
           refreshAttempted: false,
           refreshSettled: false,
+          refreshPromise: null,
+          visitLookup: null,
           notified: false,
           appliedPair: null,
         };
@@ -973,6 +1007,8 @@ const DermatologistPanelUnified = () => {
           search: searchKey,
           refreshAttempted: false,
           refreshSettled: false,
+          refreshPromise: null,
+          visitLookup: null,
           notified: false,
           // DERMAURL-FE-002: appliedPair survives a pure `tab` param change —
           // only a change of the patient/visit pair itself invalidates it.
@@ -1057,27 +1093,52 @@ const DermatologistPanelUnified = () => {
           return;
         }
 
-        if (!urlResolutionRef.current.refreshAttempted) {
-          const resolution = urlResolutionRef.current;
+        const resolution = urlResolutionRef.current;
+        if (!resolution.refreshAttempted) {
           resolution.refreshAttempted = true;
-          const refreshedAppointments = await loadDermatologyAppointments() as DermatologyAppointment[] | null | undefined;
-          // The queue snapshot this resolution depends on has settled — a
-          // re-run that arrives while the request is in flight must not
-          // conclude "not found" from a temporarily empty list.
+          resolution.refreshPromise = loadDermatologyAppointments().then((rows) => Array.isArray(rows) ? rows as DermatologyAppointment[] : []);
+        }
+        if (!resolution.refreshSettled && resolution.refreshPromise) {
+          // A re-render can replace this effect while the refresh is running.
+          // Each generation awaits the same request and only the latest applies it.
+          const refreshedAppointments = await resolution.refreshPromise;
+          if (urlResolutionGenerationRef.current !== generation ||
+              urlResolutionRef.current !== resolution) return;
           resolution.refreshSettled = true;
-          // DERMAURL-FE-002: the awaited refresh raced with a newer URL
-          // or selection — drop this continuation entirely (the re-run that
-          // observes the loaded `appointments` owns the resolution now).
-          if (urlResolutionGenerationRef.current !== generation || location.search !== searchKey) {
-            return;
-          }
-          const refreshedMatch = (refreshedAppointments || []).find(matchesUrlPair);
-
-          if (refreshedMatch && applyAppointmentSelection(refreshedMatch)) {
-            return;
-          }
+          const refreshedMatch = refreshedAppointments.find(matchesUrlPair);
+          if (refreshedMatch && applyAppointmentSelection(refreshedMatch)) return;
         }
 
+        // An in-progress or completed visit may have left today's live queue.
+        // The audited visit endpoint checks the authenticated doctor's access.
+        // Its own patient and specialty must match before opening the editor.
+        if (visitIdFromUrl) {
+          if (!resolution.visitLookup) {
+            const principal = dermatologyCacheOwnerKey();
+            resolution.visitLookup = api.get<{ visit: unknown }>('/visits/visits/' + visitIdFromUrl)
+              .then(({ data }) => principal !== null && principal === dermatologyCacheOwnerKey() && data?.visit ? mapVisit(data.visit) : null)
+              .catch(() => null);
+          }
+          const visit = await resolution.visitLookup;
+          if (urlResolutionGenerationRef.current !== generation ||
+              urlResolutionRef.current !== resolution) return;
+          const specialty = String(visit?.doctor?.specialty ?? '').trim().toLowerCase();
+          if (visit && Number(visit.id) === visitIdFromUrl &&
+              ['in_progress', 'diagnostics', 'closed', 'completed'].includes(visit.status) &&
+              normalizeNumericId(visit.patientId) &&
+              (!patientIdFromUrl || Number(visit.patientId) === patientIdFromUrl) &&
+              normalizeNumericId(visit.doctorId) &&
+              Number(visit.doctor?.id) === Number(visit.doctorId) &&
+              (specialty === 'derma' || specialty === 'dermatology')) {
+            if (applyAppointmentSelection({
+              id: visit.id, visit_id: visit.id, patient_id: visit.patientId ?? undefined,
+              patient_name: visit.patientName ?? undefined,
+              patient_phone: visit.patientPhone ?? undefined,
+              patient_birth_year: visit.patientBirthYear ?? undefined,
+              address: visit.address ?? undefined, specialty: 'dermatology', source: 'visit', status: visit.status,
+            })) return;
+          }
+        }
         // DERMAURL-FE-001: the fallback may only ever establish a
         // patient-only context (no canonical visit). Fabricating a
         // patient/visit pair from two independent URL ids would open the
@@ -1115,14 +1176,23 @@ const DermatologistPanelUnified = () => {
           }
           urlResolutionRef.current.notified = true;
           urlResolutionRef.current.appliedPair = null;
-          setSelectedPatient(null);
-          setCurrentAppointment(null);
-          handleTabChange('patients');
-          notify.info(
-            visitIdFromUrl
-              ? t('derma.derma_panel_visit_not_found')
-              : t('derma.derma_panel_patient_not_found')
-          );
+          guardRouteLeave(() => {
+            if (urlResolutionGenerationRef.current !== generation) return;
+            setSelectedPatient(null);
+            setCurrentAppointment(null);
+            setActiveTab('patients');
+            const params = new URLSearchParams(searchKey);
+            params.delete('patientId');
+            params.delete('visitId');
+            params.delete('visit_id');
+            params.set('tab', 'patients');
+            navigate({ pathname: location.pathname, search: params.toString() }, { replace: true });
+            notify.info(
+              visitIdFromUrl
+                ? t('derma.patient_load_failed')
+                : t('derma.derma_panel_patient_not_found')
+            );
+          });
         }
       } catch (error: unknown) {
         logger.error('[Dermatology] URL patient selection failed', safeErrorMetadata(error));
@@ -1136,7 +1206,7 @@ const DermatologistPanelUnified = () => {
     return () => {
       urlResolutionGenerationRef.current += 1;
     };
-  }, [location.search, patientIdFromUrl, visitIdFromUrl, selectedPatient?.patient_id, selectedPatient?.visit_id, currentAppointment?.visit_id, appointments, loadDermatologyAppointments, setActiveTab, setSelectedPatient, handleTabChange, t]);
+  }, [location.search, patientIdFromUrl, visitIdFromUrl, selectedPatient?.patient_id, selectedPatient?.visit_id, currentAppointment?.visit_id, appointments, loadDermatologyAppointments, setActiveTab, setSelectedPatient, guardRouteLeave, navigate, location.pathname, t]);
 
   const currentVisitContext = useMemo<DermatologyVisitContext>(() => ({
     appointmentId: currentAppointment?.appointment_id ?? selectedPatient?.appointment_id ?? null,
@@ -1444,10 +1514,22 @@ const DermatologistPanelUnified = () => {
   };
 
   const selectQueueVisitPatient = useCallback((patient: Record<string, unknown>) => {
-    setSelectedPatient(patient as DermatologyPatient);
-    setCurrentAppointment(patient as DermatologyPatient);
-    handleTabChange('visit');
-  }, [handleTabChange, setSelectedPatient]);
+    const patientId = normalizeNumericId(patient.patient_id);
+    const visitId = normalizeNumericId(patient.visit_id);
+    if (!patientId || !visitId) return;
+    guardRouteLeave(() => {
+      setSelectedPatient(patient as DermatologyPatient);
+      setCurrentAppointment(patient as DermatologyPatient);
+      // Let useDoctorPanelState open the editor once this URL has committed.
+      // Otherwise Escape can capture the queue URL and replay a discarded visit.
+      const params = new URLSearchParams(location.search);
+      params.set('tab', 'visit');
+      params.set('patientId', String(patientId));
+      params.set('visitId', String(visitId));
+      params.delete('visit_id');
+      navigate({ pathname: location.pathname, search: params.toString() });
+    });
+  }, [guardRouteLeave, location.pathname, location.search, navigate, setSelectedPatient]);
 
   // DERMAQUEUE-FE-001 (audit 3892): the dermatologist's live queue gets
   // the same Start Visit handoff dentistry wires — backend start-visit
@@ -1562,7 +1644,8 @@ const DermatologistPanelUnified = () => {
       setVisitData({ complaint: '', diagnosis: '', icd10: '', notes: '' });
       setEmr(null);
       setPrescription(null);
-      handleTabChange('queue');
+      setActiveTab('queue');
+      clearVisitUrl('queue');
 
       if (callNext) {
         await reportVisitCompletionCall(
@@ -1725,22 +1808,16 @@ const DermatologistPanelUnified = () => {
 
           {/* Прием пациента - EMR система */}
           {activeTab === 'queue' &&
-          <QueueIntegration specialty="dermatology" onStartVisit={handleStartQueueVisit} />
+          <QueueIntegration specialty="dermatology" onStartVisit={handleStartQueueVisit}
+            onOpenVisit={(patientId, visitId) => navigate({
+              pathname: location.pathname,
+              search: '?tab=visit&patientId=' + patientId + '&visitId=' + visitId,
+            })} />
           }
 
           {activeTab === 'visit' && currentAppointment &&
           <div className="derma-flex-col-24">
               <Card className="derma-p-8">
-                <div className="derma-flex-center">
-                  <h3 className="derma-flex-center">
-                    <Stethoscope size={20} className="derma-icon-mr-orange" aria-hidden="true" />
-                    {t('derma.derma_panel_visit_title', { name: currentAppointment.patient_name || t('derma.derma_panel_visit_name_unspecified') })}
-                  </h3>
-                  <Badge variant="info">
-                    {t('derma.derma_panel_status_inline', { status: currentAppointment.status })}
-                  </Badge>
-                </div>
-
                 {/* Временная шкала приема */}
                 <VisitTimeline
                 appointment={currentAppointment as unknown as never}
@@ -1750,15 +1827,15 @@ const DermatologistPanelUnified = () => {
 
                 {/* EMR система */}
                 <div className="derma-mt-24">
-                  <h4 className="derma-flex-center">
-                    <FileText size={20} className="derma-icon-mr-blue" aria-hidden="true" />
-                    {t('derma.derma_panel_emr_title')}
-                  </h4>
                   <EMRContainerV2
                   key={(currentAppointment?.visit_id ?? 'no-visit') as string | number}
                   visitId={(currentAppointment?.visit_id ?? undefined) as string | number}
                   patientId={(currentAppointment?.patient_id ?? undefined) as string | number | null | undefined}
+                  patientName={currentAppointment.patient_name}
+                  patientPhone={currentAppointment.phone || currentAppointment.patient_phone}
                   specialty="dermatology"
+                  isReadOnly={galleryReadOnly}
+                  readOnlyActions={galleryReadOnly ? 'review' : undefined}
                   onPersisted={async () => {
                     const savedPatientId = String(currentAppointment.patient_id ?? '');
                     await refreshCanonicalStatus(currentVisitContext, true);

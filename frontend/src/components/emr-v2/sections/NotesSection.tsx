@@ -1,7 +1,7 @@
 
 /**
  * NotesSection - Примечания с "Мой опыт"
- * 
+ *
  * ❌ БЕЗ AI - свободное поле
  * ✅ С "Мой опыт" (без привязки к ICD)
  */
@@ -16,7 +16,7 @@ import { useTranslation } from '@/i18n/useTranslation';
 
 /**
  * NotesSection Component
- * 
+ *
  * @param {Object} props
  * @param {string} props.value - Current value
  * @param {Function} props.onChange - Change handler
@@ -37,6 +37,7 @@ export function NotesSection({
     disabled = false,
     defaultOpen = false, // Notes usually collapsed by default
 }: NotesSectionProps) {
+    const { t } = useTranslation();
     const [showMyExperience, setShowMyExperience] = useState(false);
 
     // Get section templates (NO icd10 for notes)
@@ -61,7 +62,7 @@ export function NotesSection({
 
     return (
         <EMRSection
-            title="Примечания"
+            title={t('emr_workspace.notes')}
             icon="📝"
             disabled={disabled}
             defaultOpen={defaultOpen}
@@ -77,7 +78,7 @@ export function NotesSection({
             <EMRTextField
                 value={value}
                 onValueChange={onChange}
-                placeholder="Дополнительные заметки врача..."
+                placeholder={t('emr_workspace.notes_hint')}
                 multiline
                 rows={2}
                 disabled={disabled}
@@ -97,4 +98,3 @@ export function NotesSection({
 }
 
 export default NotesSection;
-

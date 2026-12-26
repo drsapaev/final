@@ -3,7 +3,7 @@
  * renders (verbatim extraction from DoctorPanel — registrar/cashier
  * decomposition precedent).
  */
-import { screen } from '@testing-library/react';
+import { fireEvent, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { renderWithProviders } from '../../../test/renderWithProviders';
@@ -120,6 +120,8 @@ describe('doctor views (PR-UI-15-2)', () => {
     );
     expect(screen.getByRole('dialog')).toBeInTheDocument();
     expect(screen.getByText('SYNTHETIC-Patient-Seven')).toBeInTheDocument();
+    expect(screen.queryByText('SYNTHETIC-PHONE-7')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { expanded: false }));
     expect(screen.getByText('SYNTHETIC-PHONE-7')).toBeInTheDocument();
     screen.getByRole('button', { name: 'doctor.aria_close_patient_info' }).click();
     expect(onClose).toHaveBeenCalledTimes(1);

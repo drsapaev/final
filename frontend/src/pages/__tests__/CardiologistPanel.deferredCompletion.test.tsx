@@ -331,6 +331,26 @@ describe('cardiology header patient selection', () => {
   });
 });
 
+describe('cardiology visit deep links', () => {
+  it('keeps the requested visit when an earlier queue row belongs to the same patient', async () => {
+    vi.mocked(apiClient.get).mockImplementation(async (url: unknown) => {
+      if (url === '/doctor/my-info') return { data: { doctor: { id: 1 } } } as never;
+      if (url === '/registrar/queues/today') return { data: { queues: [{
+        specialist_id: 1, specialty: 'cardiology', entries: [
+          { id: 1000, patient_id: 11, visit_id: 100, patient_name: 'SYNTHETIC A' },
+          { id: 1001, patient_id: 11, visit_id: 101, patient_name: 'SYNTHETIC A' },
+        ],
+      }] } } as never;
+      return { data: {} } as never;
+    });
+
+    await mount('/doctor/cardiology?tab=visit&patientId=11&visitId=101');
+    await waitFor(() => expect(state.currentSelection?.source).toBe('appointments'));
+    expect(state.currentSelection?.patient_id).toBe(11);
+    expect(state.currentSelection?.visit_id).toBe(101);
+  });
+});
+
 describe('DOCFLOW-FE-004 — deferred cardiology completion ACK respects live selection', () => {
   it.each([
     { label: 'success', response: { success: true } },

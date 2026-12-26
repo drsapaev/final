@@ -12,6 +12,7 @@
 import axios, { AxiosError, CanceledError, type AxiosRequestConfig, type AxiosResponse, type InternalAxiosRequestConfig } from 'axios';
 import { buildApiUrl, buildWsUrl, getApiBaseUrl, getApiOrigin } from './runtime';
 import { tokenManager } from '../utils/tokenManager';
+import { setSessionEnded, withRefreshTurn } from './refreshCoordination';
 import logger from '../utils/logger';
 import type { LoginResult } from '../types/domain/auth';
 import { parseLoginResponse, AuthInvariantViolationError } from '../types/auth-mapper';
@@ -253,7 +254,7 @@ function createTokenRefreshResult(
  * Refresh only the session pair supplied by the caller. Recheck that pair
  * after the network await before writing rotated credentials.
  */
-async function performTokenRefresh(attemptedSession: AuthSessionSnapshot): Promise<TokenRefreshResult> {
+async function performTokenRefresh(attemptedSession: AuthSessionSnapshot, rotated: () => void): Promise<TokenRefreshResult> {
   const refreshToken = attemptedSession.refreshToken;
   const result = (
     accessToken: string | null,
@@ -277,6 +278,7 @@ async function performTokenRefresh(attemptedSession: AuthSessionSnapshot): Promi
     });
 
     if (response.data && response.data.access_token) {
+      if (response.data.refresh_token && response.data.refresh_token !== refreshToken) rotated();
       const currentSession = getCurrentAuthSession();
       if (!sameAuthSession(currentSession, attemptedSession)) {
         logger.warn('🔄 Auth session changed during refresh; discarding its result');
@@ -332,7 +334,10 @@ function getOrStartTokenRefresh(session: AuthSessionSnapshot): Promise<TokenRefr
   }
 
   const flight: TokenRefreshFlight = { ...currentSession, promise: null };
-  const promise = performTokenRefresh(currentSession).finally(() => {
+  const promise = withRefreshTurn(
+    rotated => performTokenRefresh(currentSession, rotated),
+    () => createTokenRefreshResult(currentSession, null, { failureStatus: 401 }),
+  ).finally(() => {
     // An older session's completion must not clear a newer session's flight.
     if (refreshFlight === flight) refreshFlight = null;
   });
@@ -770,6 +775,7 @@ export function setSessionInvalidationListener(listener: SessionInvalidationList
 }
 
 function invalidateDeadSession(): void {
+  setSessionEnded(true);
   proactiveRefreshCooldown = null;
   const listener = sessionInvalidationListener;
   if (listener) {
@@ -987,6 +993,7 @@ function setToken(token: string | null | undefined): void {
   if (token) {
     const t = typeof token === 'string' ? token.trim() : token;
     if (t) {
+      setSessionEnded(false);
       tokenManager.setAccessToken(t);
     }
   } else {
