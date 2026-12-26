@@ -1592,7 +1592,7 @@ def _full_update_create_independent_entries(
                     if consultation_service_id is not None
                     else None
                 ),
-                visit_date=date.today(),
+                visit_date=entry.queue.day if entry.queue else clinic_today(db),
                 services=services_for_visit,
                 trusted_currency_by_service=currencies,
                 visit_type=entry.visit_type or "paid",
