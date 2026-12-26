@@ -29,7 +29,7 @@ const registrarProfile = {
   id: 20,
   username: 'registrar@example.com',
   email: 'registrar@example.com',
-  full_name: 'Registrar User',
+  full_name: 'DEV-DEMO ' + 'Registrar'.repeat(12),
   role: 'Registrar',
   is_active: true,
   is_superuser: false,
@@ -175,6 +175,31 @@ test.describe('UX Audit Registrar — new interactions', () => {
 
       await route.fulfill(jsonResponse({ success: true }));
     });
+  });
+
+  test('a long profile name leaves search and appointment controls reachable', async ({ page }) => {
+    await page.goto('/registrar');
+    await expect(page.locator('.registrar-workflow-header')).toBeVisible();
+    const header = page.getByRole('banner');
+    const profile = header.getByRole('button', { name: `${registrarProfile.full_name} — Профиль пользователя` });
+    const search = header.getByRole('combobox');
+
+    // Check both sides of the profile label and registrar action breakpoints.
+    for (const width of [1321, 1320, 901, 900, 375]) {
+      await page.setViewportSize({ width, height: 812 });
+      await expect(search).toBeInViewport({ ratio: 0.98 });
+      await expect(profile).toBeInViewport({ ratio: 0.98 });
+      const create = width > 900
+        ? header.getByRole('button', { name: 'Новая запись' })
+        : page.getByRole('button', { name: 'Создать новую запись из рабочего списка регистратора' });
+      await create.click({ trial: true });
+      await profile.click();
+      const menu = header.getByRole('menu', { name: 'Меню профиля' });
+      await expect(menu).toContainText(registrarProfile.full_name);
+      await expect(menu.getByRole('menuitem', { name: 'Выйти' })).toBeInViewport({ ratio: 0.98 });
+      await page.keyboard.press('Escape');
+      await expect(profile).toBeFocused();
+    }
   });
 
   // ========================================================================

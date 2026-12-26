@@ -38,8 +38,8 @@
    content and the 1fr center absorbs all squeeze.
    The profile label is capped and collapses on smaller screens. Keep the
    center scrollable in case localized actions still exceed the available
-   space. No popover lives inside this box. The search dropdown is portaled to document.body and the
-   profile menu paints from hdr-right — so the scroll container clips nothing. */
+   space. The search dropdown is portaled to document.body and the profile
+   menu paints from hdr-right, outside this scroll container. */
 .hdr-center {
   display: flex;
   align-items: center;
@@ -111,7 +111,15 @@ html {
 
 .hdr-more, .hdr-tools { display: contents; }
 .app-header .hdr-more-trigger, .hdr-search-shrink:empty, .hdr-nav-scroll:empty { display: none; }
-.hdr-user-name { max-width: 140px; overflow: hidden; text-overflow: ellipsis; }
+/* The shared Button wraps its children in a span. An inline label inside
+   that wrapper would ignore max-width and push the search off screen. */
+.hdr-user-name {
+  display: inline-block;
+  max-width: 140px;
+  vertical-align: middle;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 
 .hdr-profile-menu {
   width: max-content;
