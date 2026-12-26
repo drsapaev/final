@@ -192,6 +192,9 @@ function RouteQueryProbe() {
       <output data-testid="cardio-route-query">{location.search}</output>
       <Link to="?tab=appointments">Synthetic appointments</Link>
       <Link to="?tab=visit">Synthetic visit</Link>
+      <Link to="?patientId=22">Patient B</Link>
+      <Link to="?patientId=33">Patient C</Link>
+      <Link to="?patientId=22&visitId=202">Visit B</Link>
     </>
   );
 }
@@ -237,6 +240,66 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+});
+
+describe('cardiology header patient selection', () => {
+  it('replaces an earlier selection and ignores a late response after a second link', async () => {
+    const delayed = deferred<Response>();
+    vi.mocked(fetch).mockImplementation(async input => {
+      if (String(input).endsWith('/patients/22')) return delayed.promise;
+      if (String(input).endsWith('/patients/33')) return Response.json({ id: 33, last_name: 'SYNTHETIC-C' });
+      return new Response(null, { status: 404 });
+    });
+    await mount('/doctor/cardiology?patientId=11&visitId=101');
+    fireEvent.click(screen.getByText('Patient B'));
+    await waitFor(() => expect(state.currentSelection).toBeNull());
+    fireEvent.click(screen.getByText('Patient C'));
+    await waitFor(() => expect(state.currentSelection?.patient_id).toBe(33));
+    await act(async () => delayed.resolve(Response.json({ id: 22, last_name: 'SYNTHETIC-B' })));
+    expect(state.currentSelection).toMatchObject({ patient_id: 33, visit_id: null });
+    expect(state.currentSelection).not.toHaveProperty('doctor_queue_entry_id');
+    expect(notify.info).not.toHaveBeenCalled();
+  });
+
+  it('rejects a response for the wrong patient', async () => {
+    vi.mocked(fetch).mockImplementation(async () => Response.json({ id: 33 }));
+    await mount();
+    await act(async () => fireEvent.click(screen.getByText('Patient B')));
+    expect(state.currentSelection).toBeNull();
+  });
+
+  it('does not attach an unverified visit to a patient', async () => {
+    vi.mocked(fetch).mockImplementation(async () => Response.json({ id: 22 }));
+    await mount();
+    await act(async () => fireEvent.click(screen.getByText('Visit B')));
+    expect(state.currentSelection).toBeNull();
+  });
+
+  it('loads a confirmed patient and visit pair without retaining the previous appointment', async () => {
+    vi.mocked(fetch).mockImplementation(async input => String(input).endsWith('/patients/22')
+      ? Response.json({ id: 22, last_name: 'SYNTHETIC-B' })
+      : new Response(null, { status: 404 }));
+    await mount();
+    vi.mocked(apiClient.get).mockImplementation(async url => ({
+      data: url === '/v2/emr/202' ? { visit_id: 202, patient_id: 22 } : {},
+    }) as never);
+    fireEvent.click(screen.getByText('Visit B'));
+    await waitFor(() => expect(state.currentSelection).toMatchObject({ patient_id: 22, visit_id: 202 }));
+    expect(state.currentSelection).not.toHaveProperty('doctor_queue_entry_id');
+    expect(state.activeTab).toBe('visit');
+  });
+
+  it('preserves a later manual choice while the new link is resolving', async () => {
+    const delayed = deferred<Response>();
+    vi.mocked(fetch).mockImplementation(async input => String(input).endsWith('/patients/22')
+      ? delayed.promise : new Response(null, { status: 404 }));
+    await mount();
+    fireEvent.click(screen.getByText('Patient B'));
+    await waitFor(() => expect(state.currentSelection).toBeNull());
+    await act(async () => state.changeSelection?.(A));
+    await act(async () => delayed.resolve(Response.json({ id: 22 })));
+    expect(state.currentSelection).toMatchObject({ patient_id: 11, visit_id: 101 });
+  });
 });
 
 describe('DOCFLOW-FE-004 — deferred cardiology completion ACK respects live selection', () => {

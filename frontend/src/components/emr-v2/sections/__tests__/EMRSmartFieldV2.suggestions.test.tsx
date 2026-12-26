@@ -48,6 +48,21 @@ function focusField(): HTMLElement {
     return field;
 }
 
+it('settles when dermatology omits suggestions and displays the next visit value', () => {
+    let commits = 0;
+    const field = (value: string) => (
+        <React.Profiler id="dermatology" onRender={() => {
+            // Bound a regression so the synchronous effect loop cannot hang the test runner.
+            if (++commits > 10) throw new Error('Field keeps committing without user input');
+        }}>
+            <EMRSmartFieldV2 id="dermatology-localization" value={value} showAIButton={false} />
+        </React.Profiler>
+    );
+    const { rerender } = render(field('SYNTHETIC-FIRST'));
+    rerender(field('SYNTHETIC-SECOND'));
+    expect(screen.getByRole('textbox')).toHaveValue('SYNTHETIC-SECOND');
+});
+
 describe('EMRSMART-FE-001: label and required reach the editable field', () => {
     it('R05: the textarea is reachable by role with the supplied label and required semantics', () => {
         renderField();
