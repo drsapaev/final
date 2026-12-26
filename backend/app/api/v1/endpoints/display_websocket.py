@@ -22,6 +22,7 @@ from fastapi import (
     WebSocketDisconnect,
     status,
 )
+from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_db, require_roles
@@ -50,11 +51,16 @@ from app.schemas.display_device import (
     DisplayBoardDeviceTokenRequest,
     DisplayBoardDeviceTokenResponse,
 )
-from app.schemas.misc_endpoints import AnnouncementRequest, CallPatientRequest
+from app.schemas.misc_endpoints import (
+    AnnouncementRequest,
+    CallPatientRequest,
+    DisplayTestAck,
+)
 from app.services.display_device_credentials import (
     DISPLAY_DEVICE_SESSION_TTL_SECONDS,
     DISPLAY_DEVICE_TOKEN_TTL_SECONDS,
     DISPLAY_DEVICE_TOKEN_TYPE,
+    DisplayDevicePrincipal,
     authenticate_display_device_token,
     display_device_session_cookie_name,
     display_device_session_cookie_prefix,
@@ -380,7 +386,10 @@ async def websocket_display_board(
         # idempotent; the finally below keeps failure paths covered).
         db.close()
 
-        await manager.connect(websocket, board_id, authenticated_user)
+        if isinstance(principal, DisplayDevicePrincipal):
+            await manager.connect(websocket, board_id, device_id=principal.device_id)
+        else:
+            await manager.connect(websocket, board_id, authenticated_user)
 
         try:
             loop = asyncio.get_running_loop()
@@ -425,6 +434,25 @@ async def websocket_display_board(
                 elif message.get("type") == "request_update":
                     # Запрос обновления состояния
                     await manager._send_current_state(websocket, board_id)
+                elif message.get("type") == "display_test_ack" and isinstance(
+                    principal, DisplayDevicePrincipal
+                ):
+                    try:
+                        ack = DisplayTestAck.model_validate(message.get("data"))
+                    except ValidationError:
+                        continue
+                    current_principal = _reauthorize_display_socket(
+                        token, board_name=board_id, allow_device=True
+                    )
+                    if not isinstance(current_principal, DisplayDevicePrincipal):
+                        await websocket.close(
+                            code=status.WS_1008_POLICY_VIOLATION,
+                            reason="Display authorization expired or revoked",
+                        )
+                        break
+                    await manager.acknowledge_display_test(
+                        websocket, board_id, current_principal.device_id, ack
+                    )
 
         except WebSocketDisconnect:
             pass
