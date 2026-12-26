@@ -186,6 +186,7 @@ describe('useDoctorPanelData (PR-UI-15-1)', () => {
 
 describe('Doctor patient links from the header', () => {
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
@@ -203,13 +204,25 @@ describe('Doctor patient links from the header', () => {
       return { ...tabs, ...data, navigate: useNavigate(), location: useLocation() };
     }, { wrapper: withRouter(['/doctor']) });
     const go = (to: string) => act(() => { void hook.result.current.navigate(to); });
-    const respond = async (index: number, id: number) => {
+    const respond = async (index: number, id: number, birthDate?: string) => {
       await act(async () => {
-        requests[index].resolve(Response.json({ id, last_name: 'SYNTHETIC-' + id }));
+        requests[index].resolve(Response.json({ id, last_name: 'SYNTHETIC-' + id, birth_date: birthDate }));
       });
     };
     return { ...hook, requests, go, respond };
   }
+
+  it.each([
+    ['2025-03-16', 0], ['2025-03-15', 1], ['2025-03-14', 1],
+    ['2026-03-15', 0], ['2026-03-16', null], ['2025-02-29', null], ['invalid', null],
+  ] as const)('uses completed calendar years for %s', async (birthDate, age) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2026, 2, 15, 12));
+    const { result, go, respond } = mountPatientLink();
+    go('/doctor?patientId=9101');
+    await respond(0, 9101, birthDate);
+    expect(result.current.linkedPatient?.age).toBe(age);
+  });
 
   it('keeps only the latest patient when two selections complete in reverse order', async () => {
     const { result, requests, go, respond } = mountPatientLink();

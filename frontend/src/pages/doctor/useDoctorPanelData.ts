@@ -7,6 +7,18 @@ import tokenManager from '../../utils/tokenManager';
 import { getApiOrigin } from '../../api/runtime';
 import type { AppointmentDto, PatientRecord, TranslateFn } from './doctorStatus';
 
+// Interpret the calendar components locally to avoid shifting a birthday across time zones.
+function completedYears(birthDate: unknown, today = new Date()): number | null {
+  if (typeof birthDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(birthDate)) return null;
+  const [year, month, day] = birthDate.split('-').map(Number);
+  const birth = new Date(year, month - 1, day);
+  if (birth.getFullYear() !== year || birth.getMonth() !== month - 1 ||
+      birth.getDate() !== day || birth > today) return null;
+  const currentMonth = today.getMonth() + 1;
+  const beforeBirthday = currentMonth < month || (currentMonth === month && today.getDate() < day);
+  return today.getFullYear() - year - Number(beforeBirthday);
+}
+
 /**
  * PR-UI-15-1: panel data lifecycle extracted verbatim from
  * pages/DoctorPanel.tsx (registrar/cashier decomposition precedent).
@@ -133,7 +145,7 @@ export function useDoctorPanelData({
           gender: String(data.sex ?? ''),
           diagnosis: '',
           status: 'active',
-          age: data.birth_date ? new Date().getFullYear() - new Date(data.birth_date).getFullYear() : null,
+          age: completedYears(data.birth_date),
         };
         setPatients(prev => [patient, ...prev.filter(p => p.id !== patient.id)]);
         setSearchQuery(patient.name ?? '');
