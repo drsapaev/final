@@ -174,7 +174,35 @@ describe('HeaderNew chrome (HDR-FX-1)', () => {
     expect(screen.getByRole('banner')).toHaveAttribute('data-role', 'admin');
     expect(screen.getByTestId('global-search')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Выбрать тему' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Профиль пользователя' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'QA User — Профиль пользователя' })).toHaveTextContent('QA User');
+  });
+
+  it.each([
+    ['MacIntel', '⌘K'],
+    ['Win32', 'Ctrl+K'],
+  ])('uses the same visible and accessible palette shortcut on %s', (platform, shortcut) => {
+    const platformSpy = vi.spyOn(navigator, 'platform', 'get').mockReturnValue(platform);
+    try {
+      renderHeader();
+      const button = screen.getByRole('button', { name: `${shortcut} — Открыть командную палитру` });
+      expect(button).toHaveTextContent(shortcut);
+    } finally {
+      platformSpy.mockRestore();
+    }
+  });
+
+  it.each([
+    ['qa', 'qa'],
+    ['', 'Профиль'],
+  ])('keeps the profile name when the label collapses for username "%s"', (username, displayName) => {
+    renderHeader({ profile: { role: 'Admin', full_name: '', username } });
+    const name = `${displayName} — Профиль пользователя`;
+    const button = screen.getByRole('button', { name });
+    const label = screen.getByText(displayName);
+    expect(button).toContainElement(label);
+    // jsdom does not apply the narrow-screen media query.
+    label.hidden = true;
+    expect(button).toHaveAccessibleName(name);
   });
 
   it('overflow menu: Escape from a focused child closes it and restores trigger focus', () => {
@@ -191,6 +219,28 @@ describe('HeaderNew chrome (HDR-FX-1)', () => {
     fireEvent.keyDown(child, { key: 'Escape' });
     expect(trigger).toHaveAttribute('aria-expanded', 'false');
     expect(trigger).toHaveFocus();
+  });
+
+  it.each([
+    ['Язык', 'option'],
+    ['Выбрать тему', 'menuitemradio'],
+  ])('Escape closes the nested %s menu before the overflow', async (label, itemRole) => {
+    renderHeader();
+    const more = screen.getByRole('button', { name: 'Ещё' });
+    fireEvent.click(more);
+    const child = screen.getByRole('button', { name: label });
+    fireEvent.click(child);
+    const item = screen.getByRole(itemRole, itemRole === 'option' ? { selected: true } : { checked: true });
+    await waitFor(() => expect(item).toHaveFocus());
+
+    fireEvent.keyDown(item, { key: 'Escape' });
+    expect(child).toHaveFocus();
+    expect(child).toHaveAttribute('aria-expanded', 'false');
+    expect(more).toHaveAttribute('aria-expanded', 'true');
+
+    fireEvent.keyDown(child, { key: 'Escape' });
+    expect(more).toHaveAttribute('aria-expanded', 'false');
+    expect(more).toHaveFocus();
   });
 
   it('theme menu: ArrowDown opens, items are menuitemradio with aria-checked, Escape closes and restores focus (P1-3)', async () => {
@@ -234,9 +284,10 @@ describe('HeaderNew chrome (HDR-FX-1)', () => {
 
   it('profile menu: opens with focus on the first item, arrows navigate, Escape closes and restores focus (P1-2)', async () => {
     renderHeader({ role: 'Admin', path: '/admin' });
-    const trigger = screen.getByRole('button', { name: 'Профиль пользователя' });
+    const trigger = screen.getByRole('button', { name: 'QA User — Профиль пользователя' });
 
     fireEvent.click(trigger);
+    expect(screen.getByRole('menu', { name: 'Меню профиля' })).toHaveTextContent('QA User');
     const firstItem = await screen.findByRole('menuitem', { name: 'Профиль' });
     await waitFor(() => expect(firstItem).toHaveFocus());
 
@@ -260,7 +311,7 @@ describe('HeaderNew chrome (HDR-FX-1)', () => {
 
   it('profile menu: logout clears the auth token (P1-2 surface)', () => {
     renderHeader({ role: 'Admin', path: '/admin' });
-    fireEvent.click(screen.getByRole('button', { name: 'Профиль пользователя' }));
+    fireEvent.click(screen.getByRole('button', { name: 'QA User — Профиль пользователя' }));
     fireEvent.click(screen.getByRole('menuitem', { name: 'Выйти' }));
     expect(vi.mocked(auth.clearToken)).toHaveBeenCalled();
     expect(screen.queryByRole('menu', { name: 'Меню профиля' })).not.toBeInTheDocument();

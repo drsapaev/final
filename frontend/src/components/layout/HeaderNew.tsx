@@ -469,6 +469,10 @@ export default function HeaderNew() {
     };
   }, [moreOpen, showThemeMenu]);
 
+  const profileName = String(user?.full_name ?? '') || String(user?.username ?? '');
+  const profileDisplayName = profileName || t('legacy.hn_profile_fallback');
+  const paletteShortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘K' : 'Ctrl+K';
+
   const controls =
     <div className="hdr-controls">
       {/* divider for clearer separation in dark mode */}
@@ -690,7 +694,7 @@ export default function HeaderNew() {
             }
           }}
             title={t('legacy.hn_profile_title')}
-            aria-label={t('legacy.hn_profile_title')}
+            aria-label={`${profileDisplayName} — ${t('legacy.hn_profile_title')}`}
             aria-haspopup="menu"
             aria-expanded={showProfileMenu}
             style={{
@@ -705,7 +709,7 @@ export default function HeaderNew() {
             }}>
             <User size={16} aria-hidden="true" style={{ color: 'var(--mac-text-primary)' }} />
             <span className="hdr-user-name" style={{ fontWeight: 'var(--mac-font-weight-semibold)' }}>
-              {String(user?.full_name ?? '') || String(user?.username ?? '') || t('legacy.hn_profile_fallback')}
+              {profileDisplayName}
             </span>
           </Button>
           {showProfileMenu && (
@@ -722,6 +726,7 @@ export default function HeaderNew() {
               />
               <div
                 ref={profileMenuRef}
+                className="hdr-profile-menu"
                 role="menu"
                 aria-label={t('legacy.hn_profile_menu')}
                 // Focus lives on the menuitem children; tabIndex={-1} satisfies
@@ -739,8 +744,10 @@ export default function HeaderNew() {
                   boxShadow: 'var(--mac-shadow-md)',
                   zIndex: PROFILE_MENU_Z,
                   minWidth: '180px',
-                  overflow: 'hidden',
                 }}>
+                {profileName && (
+                  <div className="hdr-profile-name" aria-hidden="true">{profileDisplayName}</div>
+                )}
                 <button
                   type="button"
                   role="menuitem"
@@ -835,7 +842,7 @@ export default function HeaderNew() {
         <button
           type="button"
           title={t('legacy.hn_command_palette_title')}
-          aria-label={t('legacy.hn_command_palette_aria')}
+          aria-label={`${paletteShortcut} — ${t('legacy.hn_command_palette_aria')}`}
           onClick={() => {
             // PR-50: dispatch a custom event instead of a synthetic KeyboardEvent
             document.dispatchEvent(new CustomEvent('open-command-palette'));
@@ -873,7 +880,7 @@ export default function HeaderNew() {
             e.currentTarget.style.background = 'var(--mac-bg-tertiary, #d7e1ee)';
           }}
         >
-          {/Mac|iPhone|iPad/.test(navigator.platform) ? '⌘K' : 'Ctrl+K'}
+          {paletteShortcut}
         </button>
         {roleNav}
       </div>

@@ -36,14 +36,9 @@
    bottom 57px, paint probe on main f9a6eca). Grid auto columns default to
    min-width:auto, so the two side columns refuse to shrink below their
    content and the 1fr center absorbs all squeeze.
-   Codex round 6: the horizontal escape must be unconditional. Side columns
-   auto-size to unbounded content (the profile full_name span has no
-   max-width), so at any width above 900px a long name or localized label can
-   starve the center: the search wrapper exhausts first and the incompressible
-   nav then overflowed a pure clip — the CTA tail was unreachable. Horizontal
-   overflow now pans instead of clipping (scrollbar-width none keeps the old
-   clean paint); vertical stays clipped as the safety net. No popover lives
-   inside this box — the GSB dropdown is portaled to document.body and the
+   The profile label is capped and collapses on smaller screens. Keep the
+   center scrollable in case localized actions still exceed the available
+   space. No popover lives inside this box. The search dropdown is portaled to document.body and the
    profile menu paints from hdr-right — so the scroll container clips nothing. */
 .hdr-center {
   display: flex;
@@ -62,8 +57,7 @@
   flex-wrap: nowrap;
   min-width: 0;
   /* P1-1: desktop keeps this cluster incompressible so the CTA tail can
-     never be silently squeezed (the old shrink+invisible-scroll combo was
-     the clipping path); label collapse below 1200px is the degradation. */
+     never be silently squeezed. Labels collapse at 1320px. */
   flex-shrink: 0;
 }
 
@@ -118,6 +112,21 @@ html {
 .hdr-more, .hdr-tools { display: contents; }
 .app-header .hdr-more-trigger, .hdr-search-shrink:empty, .hdr-nav-scroll:empty { display: none; }
 .hdr-user-name { max-width: 140px; overflow: hidden; text-overflow: ellipsis; }
+
+.hdr-profile-menu {
+  width: max-content;
+  max-width: min(280px, 100vw - 32px);
+  max-height: calc(100dvh - 64px);
+  overflow-y: auto;
+}
+
+.hdr-profile-name {
+  padding: 10px 16px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-weight: var(--mac-font-weight-semibold, 600);
+  border-bottom: 1px solid var(--mac-border, currentColor);
+}
 
 @media (max-width: 1320px) {
   .hdr-hide-nav-label, .hdr-user-name, .hdr-hide-xs { display: none; }
