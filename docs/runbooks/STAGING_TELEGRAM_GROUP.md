@@ -11,9 +11,19 @@ run with secrets. No live execution is implied by preparing this workflow.
   consenting accounts, the forum and topic, and temporary registration
   and removal on @kosmed_staging_bot. Quiesce other staging traffic and
   webhook managers for the whole window. Do not run a polling consumer.
-- Use a closed synthetic forum. Record the old keyboard state on accounts A
-  and B and in a control topic. Do not create a real patient or share a
-  contact. A missing pre-existing keyboard makes removal inconclusive.
+- Use a closed synthetic forum with two consenting accounts and two distinct
+  topics. Record the original keyboard state before placing any test buttons.
+  Do not replace an unrelated keyboard. Do not create a patient or share a contact.
+- With separate authorization, verify the staging bot and forum, then place
+  distinct synthetic reply keyboards in the two approved topics. This is
+  separate from the workflow. In Cloud final, confirm STAGING_TELEGRAM_FORUM_ID
+  and STAGING_TELEGRAM_TOPIC_ID match the approved staging forum and target.
+  STAGING_TELEGRAM_CONTROL_TOPIC_ID must identify a different topic in the
+  same forum. Never send a control command to the webhook.
+  Both participants must see SYNTHETIC A in the
+  target topic and SYNTHETIC B in the control topic. Check the actual keyboard
+  below the input, without pressing a button. Stop before dispatch if any of
+  the four baselines is missing or ambiguous.
 - In staging-integrations provision STAGING_TELEGRAM_FORUM_ID (negative),
   STAGING_TELEGRAM_TOPIC_ID and STAGING_TELEGRAM_ACTOR_ID (positive, A).
   Do not substitute the private chat automatically. Use the dedicated
@@ -22,7 +32,7 @@ run with secrets. No live execution is implied by preparing this workflow.
 - Verify no other connector serves miniapp-staging.finalclinic.fyi and its
   dedicated tunnel targets http://127.0.0.1:18086. Use no production DNS,
   token, tunnel, deployment, database, data or worker.
-- The reviewed application pin is e7ab04206a327f77a4ce8cbfe4838c8cd089206c.
+- The reviewed application pin is 7d98aa48f74f7b74eba3ad43ae38b5d61cc8771f.
   Verify current PR checks and review before use. If HEAD moves, update
   all pins through review. Do not accept a caller-supplied checkout ref.
 
@@ -34,15 +44,29 @@ Wait for READY in the Actions log. In the authorized topic, A sends
 `/start@kosmed_staging_bot` once. B and the control topic stay idle.
 Do not retry manually or use messages with personal details.
 
-Expected result is one neutral bilingual reply to that exact message in
-that topic with the staging bot's private link. No profile, language
-keyboard or private details may appear. Check the old keyboard is removed
-only for A in that topic. Check B and the control topic remain unchanged.
+Expect one neutral bilingual reply to that exact message in the target topic
+with the staging bot's private link. No profile, language menu, personal
+details or reply in the control topic may appear. Telegram can hide a
+sender's keyboard across topics, so forum replies must omit reply_markup.
+
+| Account | Target topic | Control topic |
+| --- | --- | --- |
+| A, command sender | SYNTHETIC A remains | SYNTHETIC B remains |
+| B, observer | SYNTHETIC A remains | SYNTHETIC B remains |
+
+Reopen both topics on both clients and check the keyboard toggle. Any
+lost or replaced keyboard fails acceptance. An unobserved
+cell is inconclusive. Do not resend the command.
 Record only pass, fail or inconclusive for each observation, plus SHA and
 run link. Backend acknowledgement alone cannot certify Telegram rendering
 or delivery. No automatic retry on an uncertain send.
 
 ## Shutdown and recovery
+
+After observations or an aborted run, verify the temporary webhook is absent.
+With the authorized staging bot, remove only the synthetic keyboards placed
+for this test in the verified topics. Confirm both clients return to the
+original state. Report pending updates separately and never drop them here.
 
 Only the unique URL for the current run may be removed. The controller
 starts cleanup on acceptance, interruption, error or 25 minutes from
