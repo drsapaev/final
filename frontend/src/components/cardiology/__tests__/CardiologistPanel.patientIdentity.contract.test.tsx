@@ -45,7 +45,7 @@ describe('CARDPAT-FE-001: no ID-threshold demo shortcut in patient hydration', (
 
   it('still fetches the canonical patient endpoint with the requested id (control)', () => {
     // Control assertion — green before AND after the fix.
-    expect(panel).toContain('`${API_V1_BASE}/patients/${patientId}`');
+    expect(panel).toContain('apiClient.get(`/patients/${patientId}`');
   });
 });
 
@@ -105,11 +105,12 @@ describe('CARDVISIT-FE-001: latest navigation intent wins the visit selection', 
     // invalidate outstanding tickets (+= 1) — search pick, queue start-visit,
     // completion deselect, explicit cancel, unmount and URL target change. The synchronous
     // URL-appointment sync deliberately does NOT bump (a background status
-    // refresh must never cancel an in-flight human click). 14 post-await
-    // rechecks cover every async boundary including loadEMR's catch block
+    // refresh must never cancel an in-flight human click). 12 post-await
+    // rechecks cover every async boundary (the client decodes EMR before
+    // resolving), including loadEMR's catch block
     // and the RETRO-3969-02 hydration catch.
     expect((panel.match(/\+\+navigationEpochRef\.current/g) ?? []).length).toBe(4);
-    expect((panel.match(/epoch !== navigationEpochRef\.current/g) ?? []).length).toBe(14);
+    expect((panel.match(/epoch !== navigationEpochRef\.current/g) ?? []).length).toBe(12);
     expect((panel.match(/navigationEpochRef\.current \+= 1/g) ?? []).length).toBe(6);
     const urlChange = panel.slice(panel.indexOf('const previousTarget'), panel.indexOf('const hydratePatientFromUrl'));
     expect(urlChange).toContain('if (previousTarget.current === linkTarget) return;');
