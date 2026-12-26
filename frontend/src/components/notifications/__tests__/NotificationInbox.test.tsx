@@ -141,6 +141,31 @@ describe('NotificationInbox routing', () => {
     });
   });
 
+  it.each(['button', 'Escape'])('returns focus to the inbox trigger on close by %s', method => {
+    const trigger = document.createElement('button');
+    trigger.setAttribute('data-inbox-trigger', 'true');
+    document.body.appendChild(trigger);
+    try {
+      trigger.focus();
+      renderInbox();
+      const close = screen.getByRole('button', { name: 'Закрыть центр уведомлений' });
+      expect(close).toHaveFocus();
+      if (method === 'button') fireEvent.click(close);
+      else fireEvent.keyDown(close, { key: 'Escape' });
+      expect(trigger).toHaveFocus();
+    } finally {
+      trigger.remove();
+    }
+  });
+
+  it('localizes notification controls and the empty state', async () => {
+    await act(async () => { await i18n.changeLanguage('en'); });
+    renderInbox();
+    expect(screen.getByRole('dialog', { name: 'Notification center' })).toBeTruthy();
+    expect(screen.getByText('No notifications match these filters.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Mark all as read' })).toBeTruthy();
+  });
+
   const notificationRoutes: Array<{
     role: string;
     type: string;
