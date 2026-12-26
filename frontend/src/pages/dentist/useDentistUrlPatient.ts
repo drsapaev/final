@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef } from 'react';
 import logger from '../../utils/logger';
 import { apiClient } from '../../api/client';
 import type { Appointment } from '../../types/domain/clinic';
-import { dentistCache, type SelectedPatient } from './dentistContracts';
+import { dentistCache, resolveDoctorQueueEntryId, type SelectedPatient } from './dentistContracts';
 
 function normalizeNumericId(value: unknown): number | null {
   return /^[1-9]\d*$/.test(String(value)) && Number.isSafeInteger(Number(value)) ? Number(value) : null;
@@ -149,6 +149,7 @@ export function useDentistUrlPatient({
             id: (matchingAppointment.appointment_id as string | number | undefined) || matchingAppointment.id || patientIdFromUrl || visitIdFromUrl,
             patient_id: normalizeNumericId(matchingAppointment.patient_id),
             appointment_id: (matchingAppointment.appointment_id as string | number | null | undefined) || null,
+            doctor_queue_entry_id: resolveDoctorQueueEntryId(matchingAppointment as Record<string, unknown>),
             visit_id: visitIdFromUrl || normalizeNumericId(matchingAppointment.visit_id) || null,
             patient_name: patientName,
             patient_fio: patientName,

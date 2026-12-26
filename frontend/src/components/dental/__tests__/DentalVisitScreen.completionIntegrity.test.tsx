@@ -13,7 +13,7 @@
  *  - DENTHIST-FE-001: the visit-history widget renders the summary DTO's
  *    `diagnosis_main` field, not the absent `diagnosis` key.
  */
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { apiClient } from '../../../api/client';
@@ -184,14 +184,20 @@ describe('DentalVisitScreen completion integrity (audit 3892 round 3)', () => {
   });
 
   it('DENTVISIT-FE-002: an explicitly failed completion callback surfaces a visible error with a completion-only retry', async () => {
-    const onCompleteVisit = vi.fn(async () => false);
-    renderVisit(41, onCompleteVisit);
+    let settle!: (ok: boolean) => void;
+    const response = new Promise<boolean>(resolve => { settle = resolve; });
+    const onCompleteVisit = vi.fn(() => response);
+    const { rerender } = renderVisit(41, onCompleteVisit);
 
     const textarea = await screen.findByRole('textbox', { name: TEXTAREA_NAME });
     fireEvent.change(textarea, { target: { value: 'completion failure case' } });
     fireEvent.click(getCompleteButton());
 
     await waitFor(() => expect(onCompleteVisit).toHaveBeenCalledTimes(1));
+    rerender(<DentalVisitScreen patient={patient(41)} onCompleteVisit={onCompleteVisit} loading />);
+    expect(getCompleteButton()).toHaveProperty('disabled', true);
+    await act(async () => { settle(false); });
+    rerender(<DentalVisitScreen patient={patient(41)} onCompleteVisit={onCompleteVisit} loading={false} />);
     expect(await screen.findByText('dental2.visit_completion_failed')).toBeTruthy();
     // The EMR draft was persisted exactly once before the callback failed.
     expect(apiClient.post).toHaveBeenCalledTimes(1);

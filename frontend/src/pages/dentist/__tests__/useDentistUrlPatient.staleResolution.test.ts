@@ -64,6 +64,18 @@ beforeEach(() => {
 });
 
 describe('useDentistUrlPatient stale resolution (DENTURL-FE-002, audit 3892 round 3)', () => {
+  it.each([91, null])('carries only the explicit queue entry of the exact linked visit (%s)', entryId => {
+    const row = Object.assign({}, appointmentFor(7, 41), { doctor_queue_entry_id: entryId });
+    const args = makeArgs({
+      locationSearch: '?patientId=7&visitId=41', visitIdFromUrl: 41,
+      appointmentsTableData: [appointmentFor(7, 42), row],
+    });
+    renderHook(() => useDentistUrlPatient(args));
+    expect(args.setSelectedPatient).toHaveBeenCalledWith(expect.objectContaining({
+      patient_id: 7, visit_id: 41, doctor_queue_entry_id: entryId,
+    }));
+  });
+
   it('does not reopen a dismissed URL on a late response or a worklist refresh', async () => {
     const lookup = deferred<never[]>();
     const patientSelectionEpoch = { current: 0 };

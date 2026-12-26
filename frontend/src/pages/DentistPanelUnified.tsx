@@ -496,7 +496,10 @@ const DentistPanelUnified = () => {
     }
   };
 
-  if (loading) {
+  // The visit owns its pending save and completion-only retry. A panel-wide
+  // skeleton would unmount the editor before a delayed queue response arrives.
+  const showingVisit = (activeTab === 'visit' || activeTab === 'visits') && selectedPatient;
+  if (loading && !showingVisit) {
     return (
       <div className="dental-p-8">
         <div className="dental-flex-col dental-gap-24">
