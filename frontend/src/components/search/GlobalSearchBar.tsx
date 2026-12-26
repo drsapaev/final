@@ -123,6 +123,7 @@ function GlobalSearchBarInner({ className = '' }: GlobalSearchBarProps) {
   const navigate = useGuardedLabNavigate();
   const location = useLocation();
   const keyboardSelection = useRef(false);
+  const inputRef = useRef<HTMLInputElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
   const [dropdownPos, setDropdownPos] = useState({ top: 0, left: 0, width: 0 });
@@ -216,6 +217,12 @@ function GlobalSearchBarInner({ className = '' }: GlobalSearchBarProps) {
     return items;
   };
 
+  const retrySearch = () => {
+    // The retry button unmounts as soon as the request starts.
+    inputRef.current?.focus({ preventScroll: true });
+    search(query);
+  };
+
   // Handle keyboard navigation
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
@@ -241,7 +248,9 @@ function GlobalSearchBarInner({ className = '' }: GlobalSearchBarProps) {
       }
       case 'Enter':
         e.preventDefault();
-        if (selectedIndex >= 0 && items[selectedIndex]) {
+        if (failed) {
+          retrySearch();
+        } else if (selectedIndex >= 0 && items[selectedIndex]) {
           handleItemClick(items[selectedIndex].type, items[selectedIndex].data);
         }
         break;
@@ -330,7 +339,7 @@ function GlobalSearchBarInner({ className = '' }: GlobalSearchBarProps) {
       background: 'var(--mac-bg-primary, white)',
       border: '1px solid var(--mac-border, #e2e8f0)',
       borderRadius: 'var(--mac-radius-lg)',
-      boxShadow: '0 10px 40px rgba(0,0,0,0.25)',
+      boxShadow: 'var(--mac-shadow-md, none)',
       // HDR-FX-1 (P2-3): shared header-portal layer instead of INT32_MAX
       // (which painted this dropdown above the session-expiry modal).
       zIndex: HEADER_PORTAL_Z,
@@ -415,6 +424,7 @@ function GlobalSearchBarInner({ className = '' }: GlobalSearchBarProps) {
             <div style={styles.inputWrapper as CSSProperties}>
                 <span style={styles.searchIcon as CSSProperties}>🔍</span>
                 <Input
+          ref={inputRef}
           type="text"
           value={query}
           onChange={(e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => search(e.target.value)}
@@ -437,6 +447,12 @@ function GlobalSearchBarInner({ className = '' }: GlobalSearchBarProps) {
         <div
           id={listboxId}
           role="listbox"
+          tabIndex={-1}
+          onKeyDown={event => {
+            if (event.key !== 'Escape' || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+            inputRef.current?.focus({ preventScroll: true });
+            search(query, false);
+          }}
           aria-busy={isLoading}
           aria-label={t('misc.gsb_rezultaty_globalnogo_poiska')}
           style={styles.dropdown as CSSProperties}
@@ -449,7 +465,7 @@ function GlobalSearchBarInner({ className = '' }: GlobalSearchBarProps) {
           <div style={styles.noResults as CSSProperties}>{t('misc.gsb_nachnite_vvod_minimum_2_simv_2')}</div>
           }
 
-                    {failed && <div role="alert">{t('misc.gsb_error')} <button type="button" onClick={() => search(query)}>{t('misc.gsb_retry')}</button></div>}
+                    {failed && <div role="alert">{t('misc.gsb_error')} <button type="button" onClick={retrySearch}>{t('misc.gsb_retry')}</button></div>}
           {!failed && !isLoading && !hasResults && query.trim().length >= 2 &&
           <div style={styles.noResults as CSSProperties}>{t('misc.gsb_nichego_ne_naydeno_2')}</div>
           }
