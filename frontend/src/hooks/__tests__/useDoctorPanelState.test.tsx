@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
-import { screen, waitFor } from '@testing-library/react';
-import { useLocation } from 'react-router-dom';
+import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { Link, useLocation } from 'react-router-dom';
 import { describe, expect, it } from 'vitest';
 
 import { renderWithProviders } from '../../test/renderWithProviders';
@@ -44,6 +44,50 @@ function DermatologyPanelStateProbe() {
 
   return <output data-testid="dermatology-panel-state">{`${activeTab}|${location.search}`}</output>;
 }
+
+function SelectionProbe({ query }: { query: string }) {
+  const { selectedPatient, setSelectedPatient, handleTabChange } = useDoctorPanelState();
+  const { search } = useLocation();
+  return (
+    <>
+      <button type="button" onClick={() => setSelectedPatient({ patient_id: 23, visit_id: 98 } as never)}>Select</button>
+      <button type="button" onClick={() => handleTabChange('visit')}>Open visit</button>
+      <Link to={'?tab=visit' + query}>Next</Link>
+      <output data-testid="current-query">{search}</output>
+      <output data-testid="selection">{selectedPatient ? 'active' : 'empty'}</output>
+    </>
+  );
+}
+
+describe('shared specialist selection across visit links', () => {
+  it.each([
+    ['&patientId=40&visitId=98x', 'empty'],
+    ['&patientId=23&patientId=40&visitId=98', 'empty'],
+    ['&visitId=98&visit_id=98', 'empty'],
+    ['&patientId=', 'empty'],
+    ['', 'active'],
+    ['&patientId=23&visit_id=98', 'active'],
+  ])('handles a subsequent visit tab with "%s"', async (query, expected) => {
+    renderWithProviders(<SelectionProbe query={query} />, {
+      routerProps: { initialEntries: ['/doctor/dentistry?patientId=23&visitId=98'] },
+    });
+    fireEvent.click(screen.getByText('Select'));
+    expect(screen.getByTestId('selection')).toHaveTextContent('active');
+    fireEvent.click(screen.getByText('Next'));
+    await waitFor(() => expect(screen.getByTestId('current-query').textContent).toBe('?tab=visit' + query));
+    await waitFor(() => expect(screen.getByTestId('selection')).toHaveTextContent(expected));
+  });
+
+  it('drops rejected IDs when the clinician opens a new manual selection', async () => {
+    renderWithProviders(<SelectionProbe query="" />, {
+      routerProps: { initialEntries: ['/doctor/dentistry?tab=patients&patientId=40&visitId=98x&visit_id=55&view=day'] },
+    });
+    fireEvent.click(screen.getByText('Select'));
+    fireEvent.click(screen.getByText('Open visit'));
+    await waitFor(() => expect(screen.getByTestId('current-query').textContent).toBe('?tab=visit&view=day'));
+    expect(screen.getByTestId('selection')).toHaveTextContent('active');
+  });
+});
 
 describe('useDoctorPanelState dentist legacy tabs', () => {
   it.each(['patientId=12x', 'patientId=42&patientId=43', 'patientId=12&visitId=77x',

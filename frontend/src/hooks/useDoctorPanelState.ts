@@ -16,7 +16,7 @@
  *   - Dentistry: visitId in URL opens 'visits' tab (plural)
  *   - All: patientId in URL opens 'appointments' tab
  */
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useLabDirtyGuard } from '../components/laboratory/LabDirtyGuardContext';
 
@@ -44,15 +44,15 @@ export function useDoctorPanelState({
 
   const searchParams = useMemo(() => new URLSearchParams(location.search), [location.search]);
 
-  const [patientIdFromUrl, visitIdFromUrl] = useMemo(() => {
+  const [patientIdFromUrl, visitIdFromUrl, invalidPatientLink] = useMemo(() => {
     const patients = searchParams.getAll('patientId');
     const visits = [...searchParams.getAll('visitId'), ...searchParams.getAll('visit_id')];
     const valid = (ids: string[]) => !ids.length || (
       ids.length === 1 && /^[1-9]\d*$/.test(ids[0]) && Number.isSafeInteger(Number(ids[0]))
     );
     // A malformed pair must never degrade to a different, single-ID lookup.
-    if (!valid(patients) || !valid(visits)) return [null, null];
-    return [patients.length ? Number(patients[0]) : null, visits.length ? Number(visits[0]) : null];
+    if (!valid(patients) || !valid(visits)) return [null, null, true] as const;
+    return [patients.length ? Number(patients[0]) : null, visits.length ? Number(visits[0]) : null, false] as const;
   }, [searchParams]);
 
   const resolveTabFromUrl = useCallback(() => {
@@ -115,15 +115,28 @@ export function useDoctorPanelState({
       beforeTransition?.();
       setActiveTab(resolvedTab);
       const params = new URLSearchParams(location.search);
+      // A deliberate tab change must not replay a rejected identity over
+      // the clinician's next manual selection.
+      if (invalidPatientLink) {
+        params.delete('patientId');
+        params.delete('visitId');
+        params.delete('visit_id');
+      }
       params.set('tab', resolvedTab);
       // P-029 (UX audit): use push instead of replace so the browser Back
       // button navigates between tabs intuitively. Previously used replace:
       // true, which meant Back always exited the panel entirely.
       navigate({ pathname: location.pathname, search: params.toString() }, { replace: false });
     });
-  }, [defaultTab, location.pathname, location.search, navigate, tabAliases, validTabs]);
+  }, [defaultTab, invalidPatientLink, location.pathname, location.search, navigate, tabAliases, validTabs]);
 
   const [selectedPatient, setSelectedPatient] = useState(null);
+
+  // An explicit but invalid identity revokes the old editor before paint.
+  // Ordinary tab URLs without IDs keep the current manual selection.
+  useLayoutEffect(() => {
+    if (invalidPatientLink) setSelectedPatient(null);
+  }, [invalidPatientLink, location.search]);
 
   return {
     activeTab,
@@ -131,6 +144,7 @@ export function useDoctorPanelState({
     handleTabChange,
     patientIdFromUrl,
     visitIdFromUrl,
+    invalidPatientLink,
     searchParams,
     selectedPatient,
     setSelectedPatient,

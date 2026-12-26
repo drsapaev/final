@@ -99,6 +99,7 @@ type DoctorPanelState = {
   handleTabChange: (tab: string, beforeTransition?: () => void) => void;
   patientIdFromUrl: number | null;
   visitIdFromUrl: number | null;
+  invalidPatientLink: boolean;
   selectedPatient: SelectedPatient | null;
   setSelectedPatient: React.Dispatch<React.SetStateAction<SelectedPatient | null>>;
 };
@@ -129,6 +130,7 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
     handleTabChange: goToTab,
     patientIdFromUrl,
     visitIdFromUrl,
+    invalidPatientLink,
     selectedPatient,
     setSelectedPatient,
   } = useDoctorPanelState({
@@ -675,7 +677,7 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
 
   // Only a new URL target can retire the previous selection. A tab change
   // or a queue refresh must not challenge a later manual row selection.
-  const linkTarget = `${patientIdFromUrl ?? ''}|${visitIdFromUrl ?? ''}`;
+  const linkTarget = invalidPatientLink ? location.search : `${patientIdFromUrl ?? ''}|${visitIdFromUrl ?? ''}`;
   const previousTarget = useRef(linkTarget);
   useLayoutEffect(() => {
     if (previousTarget.current === linkTarget) return;

@@ -425,6 +425,7 @@ const DermatologistPanelUnified = () => {
     handleTabChange,
     patientIdFromUrl,
     visitIdFromUrl,
+    invalidPatientLink,
     selectedPatient,
     setSelectedPatient,
   } = useDoctorPanelState({
@@ -440,6 +441,7 @@ const DermatologistPanelUnified = () => {
     handleTabChange: (tab: string) => void;
     patientIdFromUrl: number | null;
     visitIdFromUrl: number | null;
+    invalidPatientLink: boolean;
     selectedPatient: DermatologyPatient | null;
     setSelectedPatient: (patient: DermatologyPatient | null) => void;
   };
@@ -927,13 +929,19 @@ const DermatologistPanelUnified = () => {
     error: patientHistoryError,
   } = patientHistory;
 
+  // The shared hook clears the selection. This panel also holds a
+  // separate reference to the appointment used by the visit editor.
+  useLayoutEffect(() => {
+    if (invalidPatientLink) setCurrentAppointment(null);
+  }, [invalidPatientLink, location.search]);
+
   // D-5 (UX audit): auto-promote selectedPatient to currentAppointment
   // so the first visit branch (with EMRContainerV2) renders correctly.
   useEffect(() => {
-    if (selectedPatient && !currentAppointment && activeTab === 'visit') {
+    if (!invalidPatientLink && selectedPatient && !currentAppointment && activeTab === 'visit') {
       setCurrentAppointment(selectedPatient);
     }
-  }, [selectedPatient, currentAppointment, activeTab]);
+  }, [invalidPatientLink, selectedPatient, currentAppointment, activeTab]);
 
   // ✅ Автоматическая загрузка пациента из URL параметра patientId / visitId
   useLayoutEffect(() => {

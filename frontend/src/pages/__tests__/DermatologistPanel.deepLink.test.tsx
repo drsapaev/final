@@ -233,6 +233,29 @@ describe('DERMAURL-FE-001 — contradictory patientId + visitId deep link fails 
 });
 
 describe('DERMAURL-FE-002 — a manual selection survives the applied deep link', () => {
+  it.each([
+    'patientId=40&visitId=98x',
+    'patientId=23&patientId=40&visitId=98',
+    'patientId=23&visitId=98&visit_id=55',
+  ])('retires an active editor on an invalid explicit visit link (%s)', async (query) => {
+    mountPanel('/doctor/dermatology?patientId=23&visitId=98', [ROW_PATIENT_23, ROW_PATIENT_40]);
+    expect((await screen.findByTestId('emr-editor')).getAttribute('data-visit')).toBe('98');
+    await act(async () => holder.navigate?.('/doctor/dermatology?tab=visit&' + query));
+    expect(emrEditor()).toBeNull();
+    expect(mockedGet).not.toHaveBeenCalledWith('/appointments/41/status');
+    await act(async () => holder.navigate?.('/doctor/dermatology?tab=visit&patientId=40&visitId=55'));
+    expect((await screen.findByTestId('emr-editor')).getAttribute('data-patient')).toBe('40');
+  });
+
+  it('preserves the current visit on ordinary tab navigation without identity parameters', async () => {
+    mountPanel('/doctor/dermatology?patientId=23&visitId=98', [ROW_PATIENT_23]);
+    await screen.findByTestId('emr-editor');
+    await act(async () => holder.navigate?.('/doctor/dermatology?tab=patients'));
+    await act(async () => holder.navigate?.('/doctor/dermatology?tab=visit'));
+    expect(emrEditor()?.getAttribute('data-patient')).toBe('23');
+    expect(emrEditor()?.getAttribute('data-visit')).toBe('98');
+  });
+
   it('replaces an open visit when the header selects another patient and visit', async () => {
     vi.mocked(notify.info).mockClear();
     mountPanel('/doctor/dermatology?patientId=23&visitId=98', [ROW_PATIENT_23, ROW_PATIENT_40]);
