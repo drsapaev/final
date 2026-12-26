@@ -665,7 +665,7 @@
       "id": "Q01",
       "area": "Конфликты",
       "source": "backend/app/services/queue_claim_service.py",
-      "catalog_intent": "чтение активных заявок, дневных очередей и реестра, видимость клиентов в утверждённом контексте",
+      "catalog_intent": "чтение активных талонов queue_entries, дневных очередей и реестра для сопоставления пациента в пределах тега и дня",
       "behavior_intent": "две заявки на один тег, legacy и один телефон у разных пациентов",
       "metadata_complete": false,
       "checks": [
@@ -685,8 +685,9 @@
           "privilege": "SELECT"
         },
         {
-          "kind": "table",
-          "table": "queue_join_sessions",
+          "kind": "columns",
+          "table": "queue_entries",
+          "columns": ["id", "queue_id", "status", "patient_id", "phone", "patient_name", "telegram_id"],
           "privilege": "SELECT"
         },
         {
@@ -806,8 +807,8 @@
       "id": "Q05",
       "area": "Нумерация",
       "source": "backend/app/services/queue_session.py",
-      "catalog_intent": "полная область занятых номеров, резервов и переводов по применимой ветке, session_id и день",
-      "behavior_intent": "скрытый занятый номер, два конкурентных источника, запрет повторного использования",
+      "catalog_intent": "занятые номера, резервы и переводы по применимой ветке, повторное использование queue_entries.session_id по пациенту и очереди с проверкой daily_queues.day",
+      "behavior_intent": "не выдавать занятый номер повторно даже при конкуренции двух источников, сохранять session_id активного талона того же пациента в той же очереди за тот же день",
       "metadata_complete": false,
       "checks": [
         {
@@ -821,13 +822,20 @@
           "privilege": "SELECT"
         },
         {
-          "kind": "table",
-          "table": "queue_join_sessions",
+          "kind": "columns",
+          "table": "daily_queues",
+          "columns": ["id", "day"],
           "privilege": "SELECT"
         },
         {
           "kind": "unproven",
           "reason": "QUEUE_NUMBER_VISIBILITY_UNPROVEN"
+        },
+        {
+          "kind": "columns",
+          "table": "queue_entries",
+          "columns": ["patient_id", "queue_id", "status", "session_id"],
+          "privilege": "SELECT"
         }
       ]
     },
