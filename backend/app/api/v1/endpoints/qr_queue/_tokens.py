@@ -7,6 +7,7 @@ from app.api.v1.endpoints.qr_queue._helpers import (
     _ensure_doctor_can_mutate_specialist_queue,
     router,
 )
+from app.crud.clinic import clinic_today
 
 
 @router.post("/admin/qr-tokens/generate", response_model=QRTokenResponse)
@@ -89,9 +90,11 @@ def generate_clinic_qr_token(
     Доступно только администраторам и регистраторам
     """
     try:
-        target_date = date.today()
-        if request.target_date:
-            target_date = datetime.strptime(request.target_date, "%Y-%m-%d").date()
+        target_date = (
+            datetime.strptime(request.target_date, "%Y-%m-%d").date()
+            if request.target_date
+            else clinic_today(db)
+        )
 
         token, token_data = queue_service.assign_queue_token(
             db,
