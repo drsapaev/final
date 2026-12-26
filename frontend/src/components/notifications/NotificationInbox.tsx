@@ -1,3 +1,4 @@
+import { HEADER_PORTAL_Z } from '../../theme/zLayers';
 
 import { useMemo, useState } from 'react';
 import {
@@ -266,16 +267,40 @@ export default function NotificationInbox({ userRole, onClose }: NotificationInb
     }
   };
 
+  const dialog = React.useRef<HTMLDivElement>(null);
+  React.useEffect(() => {
+    const trigger = document.querySelector<HTMLElement>('[data-inbox-trigger]');
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        onClose();
+        trigger?.focus();
+      }
+    };
+    const outside = (event: Event) => {
+      if (!dialog.current?.contains(event.target as Node) && !trigger?.contains(event.target as Node)) onClose();
+    };
+    document.addEventListener('keydown', escape);
+    document.addEventListener('pointerdown', outside);
+    document.addEventListener('focusin', outside);
+    return () => {
+      document.removeEventListener('keydown', escape);
+      document.removeEventListener('pointerdown', outside);
+      document.removeEventListener('focusin', outside);
+    };
+  }, [onClose]);
+
   return (
     <div
+      ref={dialog}
       role="dialog"
       aria-label={t('misc.ni_tsentr_uvedomleniy')}
       style={{
-        position: 'absolute',
-        top: 52,
-        right: 0,
-        width: 420,
-        maxHeight: 560,
+        position: 'fixed',
+        top: 'var(--inbox-offset, 60px)',
+        right: 8,
+        boxSizing: 'border-box',
+        width: 'min(420px, 100vw - 16px)',
+        maxHeight: 'min(560px, 100dvh - var(--inbox-offset, 60px) - 8px)',
         overflow: 'hidden',
         display: 'flex',
         flexDirection: 'column',
@@ -283,7 +308,7 @@ export default function NotificationInbox({ userRole, onClose }: NotificationInb
         border: '1px solid var(--mac-border)',
         background: 'var(--mac-bg-primary)',
         boxShadow: 'var(--mac-shadow-lg)',
-        zIndex: 30
+        zIndex: HEADER_PORTAL_Z
       }}
     >
       <div

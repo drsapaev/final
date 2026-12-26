@@ -36,15 +36,10 @@
    bottom 57px, paint probe on main f9a6eca). Grid auto columns default to
    min-width:auto, so the two side columns refuse to shrink below their
    content and the 1fr center absorbs all squeeze.
-   Codex round 6: the horizontal escape must be unconditional. Side columns
-   auto-size to unbounded content (the profile full_name span has no
-   max-width), so at any width above 900px a long name or localized label can
-   starve the center: the search wrapper exhausts first and the incompressible
-   nav then overflowed a pure clip — the CTA tail was unreachable. Horizontal
-   overflow now pans instead of clipping (scrollbar-width none keeps the old
-   clean paint); vertical stays clipped as the safety net. No popover lives
-   inside this box — the GSB dropdown is portaled to document.body and the
-   profile menu paints from hdr-right — so the scroll container clips nothing. */
+   The profile label is capped and collapses on smaller screens. Keep the
+   center scrollable in case localized actions still exceed the available
+   space. The search dropdown is portaled to document.body and the profile
+   menu paints from hdr-right, outside this scroll container. */
 .hdr-center {
   display: flex;
   align-items: center;
@@ -62,8 +57,7 @@
   flex-wrap: nowrap;
   min-width: 0;
   /* P1-1: desktop keeps this cluster incompressible so the CTA tail can
-     never be silently squeezed (the old shrink+invisible-scroll combo was
-     the clipping path); label collapse below 1200px is the degradation. */
+     never be silently squeezed. Labels collapse at 1320px. */
   flex-shrink: 0;
 }
 
@@ -114,87 +108,94 @@ html {
   overflow-x: hidden;
 }
 
-/* Улучшенная адаптивность: visibility utilities (inline styles cannot
-   express media queries, so these remain the single CSS-owned behavior).
-   HDR-POLISH-2: dead utilities removed — .hdr-hide-md had zero usages and
-   .hdr-hide-sm sat only on buttons whose inline display:flex always
-   out-ranked the rule (the rendered behaviour — controls visible — is what
-   the baselines already capture). The brand-text span is the only live
-   .hdr-hide-xs consumer. */
-@media (max-width: 480px) {
-  .hdr-hide-xs { display: none; }
+
+.hdr-more, .hdr-tools { display: contents; }
+.app-header .hdr-more-trigger, .hdr-search-shrink:empty, .hdr-nav-scroll:empty { display: none; }
+/* The shared Button wraps its children in a span. An inline label inside
+   that wrapper would ignore max-width and push the search off screen. */
+.hdr-user-name {
+  display: inline-block;
+  max-width: 140px;
+  vertical-align: middle;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-/* P1 (Codex round 4): below ~900px the 1fr center is narrower than the fixed
-   nav cluster (measured: side chrome costs ~666px, so center = W - 746), and
-   pure clipping left the registrar CTA unreachable. Below this line the
-   cluster shrinks and pans instead of being cut off; touch scrolling shows
-   native indicators, so the pan stays discoverable on the devices that need
-   it. Above 900px the unconditional hdr-center pan (Codex round 6) is the
-   equivalent escape whenever side columns exhaust the center. In-panel
-   affordances (RegistrarPanel CTA, breadcrumb quick links, command palette)
-   remain the primary narrow-width paths. */
-@media (max-width: 900px) {
-  .hdr-nav-scroll {
-    flex-shrink: 1;
-    overflow-x: auto;
-    scrollbar-width: none;
-  }
+.hdr-profile-menu {
+  width: max-content;
+  max-width: min(280px, 100vw - 32px);
+  max-height: calc(100dvh - 64px);
+  overflow-y: auto;
+}
 
-  /* Admin pages need the full command/search surface at narrow widths, but
-     the intrinsic brand + controls columns can exceed the viewport even
-     after the center navigation starts panning. Stack the existing regions
-     inside the header so document scrolling stays within the page width. */
-  .app-header[data-role="admin"] {
+.hdr-profile-name {
+  padding: 10px 16px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-weight: var(--mac-font-weight-semibold, 600);
+  border-bottom: 1px solid var(--mac-border, currentColor);
+}
+
+@media (max-width: 1320px) {
+  .hdr-hide-nav-label, .hdr-user-name, .hdr-hide-xs { display: none; }
+}
+
+@media (max-width: 1100px) {
+  .app-header { padding: 0 8px; column-gap: 6px; }
+  .hdr-controls, .hdr-center { gap: 6px; }
+  .hdr-controls > [aria-hidden="true"] { display: none; }
+  .hdr-connection > span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .hdr-more { display: block; position: relative; }
+  .app-header .hdr-more-trigger {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 36px;
+    height: 36px;
+    background: var(--mac-bg-secondary, transparent);
+    color: var(--mac-text-primary, currentColor);
+    border-radius: var(--mac-radius-md, 8px);
+    border: 1px solid var(--mac-border, currentColor);
+    cursor: pointer;
+  }
+  .hdr-tools { display: none; }
+  .hdr-tools[data-expanded="true"] {
     display: flex;
-    flex-wrap: wrap;
-    row-gap: 8px;
+    gap: 8px;
+    align-items: center;
+    padding: 8px;
+    position: absolute;
+    right: 0;
+    top: calc(100% + 6px);
+    z-index: 10;
+    background: var(--mac-bg-primary, transparent);
+    border-radius: var(--mac-radius-md, 8px);
+    border: 1px solid var(--mac-border, currentColor);
+    box-shadow: var(--mac-shadow-md, none);
+  }
+}
+
+@media (max-width: 650px) {
+  :root { --inbox-offset: 104px; }
+  .app-header {
+    grid-template-columns: 1fr auto;
     height: auto;
     min-height: 54px;
-    padding: 8px 12px;
+    padding-block: 6px;
+    row-gap: 6px;
   }
-
-  .app-header[data-role="admin"] > .hdr-left {
-    flex: 1 1 auto;
-    min-width: 0;
-    max-width: 100%;
+  .hdr-left { grid-area: 1 / 1; }
+  .hdr-right { grid-area: 1 / 2; }
+  .hdr-center { grid-area: 2 / 1 / 3 / -1; }
+  .hdr-search-shrink { flex-grow: 1; }
+  .hdr-left button, .hdr-controls button[aria-haspopup="menu"] {
+    min-width: 36px;
+    padding-inline: 6px !important;
   }
-
-  .app-header[data-role="admin"] > .hdr-center {
-    flex: 1 0 100%;
-    order: 2;
-    min-width: 0;
-    max-width: 100%;
-  }
-
-  .app-header[data-role="admin"] > .hdr-right {
-    flex: 1 0 100%;
-    order: 3;
-    min-width: 0;
-    max-width: 100%;
-    justify-content: flex-end;
-  }
-
-  .app-header[data-role="admin"] .hdr-controls {
-    width: 100%;
-    min-width: 0;
-    flex-wrap: wrap;
-    justify-content: flex-end;
-    white-space: normal;
-  }
-
-  .app-header[data-role="admin"] .hdr-controls > [aria-hidden="true"] {
-    display: none;
-  }
-}
-
-/* P1-1: roleNav label collapse (Кассир link + CTA text). Measured on main
-   f9a6eca: left+right chrome costs 666px, so the 1fr center is W-746 and
-   full labels (219px nav cluster + 44px cmd chip + 32px gaps + search
-   flex-basis) only fit at >= 1191px. Between ~1025 and 1310 the header
-   center clipped the CTA tail with no scroll indicator (the audit's dead
-   zone: pr18-registrar baseline showed the CTA cut to "+ На" at 1280).
-   Below 1200px both labels collapse to icon-only (title/aria-label kept). */
-@media (max-width: 1200px) {
-  .hdr-hide-nav-label { display: none; }
 }
