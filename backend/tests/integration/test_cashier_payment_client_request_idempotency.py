@@ -1132,6 +1132,28 @@ def test_postgres_cashier_mark_paid_closes_invoice_atomically(pg_cashier, monkey
             conn.exec_driver_sql(
                 f"GRANT UPDATE (status,payment_method,paid_at) ON {qs}.payment_invoices TO {qr}"
             )
+            # A SELECT policy can expose the invoice while the runtime role
+            # silently loses it from SELECT FOR UPDATE. Keep the link visible.
+            conn.exec_driver_sql(
+                f"CREATE POLICY synthetic_hide_invoice_lock ON {qs}.payment_invoices "
+                f"AS RESTRICTIVE FOR UPDATE TO {qr} USING (false)"
+            )
+        with runtime.connect() as conn:
+            query = f"SELECT id FROM {qs}.payment_invoices WHERE id = :id"
+            params = {"id": invoice_id}
+            assert conn.execute(text(query), params).scalar_one() == invoice_id
+            assert conn.execute(text(query + " FOR UPDATE"), params).first() is None
+
+        hidden = http.post(path, headers=headers)
+        assert hidden.status_code == 409, hidden.text
+        assert hidden.json()["detail"] == "Не удалось заблокировать все связанные счета"
+        check_ledger(["4.00"], "pending")
+        check_totals(http, "4.00", "6.00")
+        sender.assert_not_awaited()
+        with owner.begin() as conn:
+            conn.exec_driver_sql(
+                f"DROP POLICY synthetic_hide_invoice_lock ON {qs}.payment_invoices"
+            )
         settled = http.post(path, headers=headers)
         assert settled.status_code == 200, (settled.text, errors)
         assert Decimal(str(settled.json()["amount"])) == Decimal("6.00")

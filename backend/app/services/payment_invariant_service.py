@@ -904,9 +904,18 @@ class PaymentInvariantService:
         """Lock each linked invoice once, in ID order, after staging all receipts."""
         if not visit_ids:
             return
-        invoice_ids = self.db.query(PaymentInvoiceVisit.invoice_id).filter(
-            PaymentInvoiceVisit.visit_id.in_(visit_ids)
-        )
+        # The financial preflight verifies link visibility. An UPDATE policy
+        # can still hide a readable invoice from the runtime role's row lock.
+        invoice_ids = [
+            invoice_id
+            for (invoice_id,) in self.db.query(PaymentInvoiceVisit.invoice_id)
+            .filter(PaymentInvoiceVisit.visit_id.in_(visit_ids))
+            .distinct()
+            .order_by(PaymentInvoiceVisit.invoice_id)
+            .all()
+        ]
+        if not invoice_ids:
+            return
         invoices = (
             self.db.query(PaymentInvoice)
             .filter(PaymentInvoice.id.in_(invoice_ids))
@@ -915,6 +924,11 @@ class PaymentInvariantService:
             .populate_existing()
             .all()
         )
+        if [invoice.id for invoice in invoices] != invoice_ids:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Не удалось заблокировать все связанные счета",
+            )
         for invoice in invoices:
             if invoice.status not in {"pending", "processing", "paid"}:
                 continue
