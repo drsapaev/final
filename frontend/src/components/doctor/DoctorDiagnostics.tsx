@@ -6,6 +6,8 @@ import { Button } from '../ui/macos';
 import type { QueueVisitTarget } from './queueVisitIdentity';
 
 type StudyServiceDto = { id: number; name: string; price?: string | number | null; currency?: string | null };
+// An appointment or a direct link can open a verified chart without a queue ticket.
+type VisitTarget = Omit<QueueVisitTarget, 'entryId'> & { entryId?: number };
 type Result = {
   id: number; source_visit_id: number; patient_id: number; patient_name: string;
   service_name: string; conclusion: string; signed_at: string; version: number; acknowledged: boolean;
@@ -14,14 +16,14 @@ type Result = {
 const validId = (id: unknown) => typeof id === 'number' && Number.isSafeInteger(id) && id > 0;
 const hasText = (value: unknown) => typeof value === 'string' && Boolean(value.trim());
 
-function isResult(item: Result, target?: QueueVisitTarget): boolean {
+function isResult(item: Result, target?: VisitTarget): boolean {
   return Boolean(item) && validId(item.id) && validId(item.version) && validId(item.patient_id)
     && validId(item.source_visit_id) && hasText(item.patient_name) && hasText(item.service_name)
     && hasText(item.conclusion) && hasText(item.signed_at) && typeof item.acknowledged === 'boolean'
     && (!target || (item.patient_id === target.patientId && item.source_visit_id === target.visitId));
 }
 
-type Props = { target?: QueueVisitTarget; canRefer?: boolean };
+type Props = { target?: VisitTarget; canRefer?: boolean };
 
 /** Mount a fresh request scope for every chart, session and inbox. */
 export default function DoctorDiagnostics({ target, canRefer }: Props) {

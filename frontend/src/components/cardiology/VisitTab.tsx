@@ -3,6 +3,7 @@
 import { Calendar } from 'lucide-react';
 import { Button, Card, AppEmpty } from '../ui/macos';
 import { EMRContainerV2 } from '../emr-v2/EMRContainerV2';
+import DoctorDiagnostics from '../doctor/DoctorDiagnostics';
 import { useTranslation } from '../../i18n/useTranslation';
 import React from 'react';
 
@@ -33,6 +34,13 @@ export function VisitTab({
 }): React.JSX.Element | null {
   const { t } = useTranslation();
   const isCompleted = ['served', 'completed', 'done', 'closed'].includes(String(selectedPatient?.status ?? '').toLowerCase());
+  const patientId = selectedPatient?.patient?.id ?? selectedPatient?.patient_id;
+  const visitId = selectedPatient?.visit_id;
+  const consistentPatient = selectedPatient?.patient == null || (selectedPatient.patient.id != null
+    && (selectedPatient.patient_id == null || String(selectedPatient.patient_id) === String(selectedPatient.patient.id)));
+  const diagnosticTarget = React.useMemo(() => consistentPatient && patientId && visitId
+    ? { patientId: Number(patientId), visitId: Number(visitId), completed: isCompleted } : null,
+  [consistentPatient, patientId, visitId, isCompleted]);
   // Empty state: no patient selected
   if (!selectedPatient) {
     return (
@@ -67,6 +75,9 @@ export function VisitTab({
         onComplete={isCompleted ? undefined : onComplete}
         onCompletionBlocked={onCompletionBlocked}
         onOpenCardiacStudy={onOpenStudy}
+        renderVisitActions={diagnosticTarget ? canRefer => (
+          <DoctorDiagnostics target={diagnosticTarget} canRefer={canRefer} />
+        ) : undefined}
       />
       <div className="flex justify-end">
         <Button variant="outline" onClick={onCancel} disabled={loading}>

@@ -5,10 +5,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { setProfile } from '../../../stores/auth';
 import { renderWithProviders } from '../../../test/renderWithProviders';
 import { EMRContainerV2 } from '../EMRContainerV2';
+import { VisitTab } from '../../cardiology/VisitTab';
 
 const mocks = vi.hoisted(() => ({
   data: {} as Record<string, unknown>,
-  emr: { id: 1, visit_id: 11, patient_id: 22, status: 'in_progress' },
+  emr: { id: 1, visit_id: 11, patient_id: 22, status: 'in_progress' } as {
+    id?: number; visit_id?: number; patient_id?: number; status: string;
+  },
   dirty: false,
   serverFinalized: false,
   leaveGuard: vi.fn<(options: UseEMRLeaveGuardOptions) => void>(),
@@ -38,7 +41,7 @@ vi.mock('../../../hooks/useEMR', () => ({
     conflict: mocks.conflict,
     accessDenied: mocks.accessDenied,
     error: mocks.error,
-    rowVersion: 19,
+    rowVersion: mocks.emr.id == null ? 0 : 19,
     version: 7,
     setField: mocks.setField,
     saveEMR: mocks.saveEMR,
@@ -153,6 +156,60 @@ it('uses the active session for laboratory review and clears the reviewer on log
       setProfile(null);
     });
   }
+});
+
+describe('Cardiology diagnostics in a verified chart', () => {
+  const results = 'Результаты исследований';
+  const refer = 'Направить на исследование';
+
+  async function renderVisit(status = 'in_progress', nestedId = 22, busy = false) {
+    await act(async () => {
+      renderWithProviders(<VisitTab selectedPatient={{
+        patient_id: 22, patient: { id: nestedId }, visit_id: 11, status,
+      }} loading={busy} onComplete={vi.fn()} onCancel={vi.fn()} onGoToAppointments={vi.fn()} />);
+    });
+  }
+
+  it('offers a referral and results without requiring a queue ticket or reopening a signed document', async () => {
+    mocks.emr.status = 'signed';
+    await renderVisit();
+    expect(screen.getByText(results)).toBeInTheDocument();
+    expect(screen.getByText(refer)).toBeInTheDocument();
+  });
+
+  it('can refer from a verified workspace before the first chart save', async () => {
+    mocks.emr = { status: 'draft' };
+    await renderVisit();
+    expect(screen.getByText(refer)).toBeInTheDocument();
+  });
+
+  it.each([
+    ['served', 'open', false],
+    ['in_progress', 'closed', false],
+    ['in_progress', 'unknown', false],
+    ['in_progress', 'open', true],
+  ] as const)('allows only results for worklist=%s workspace=%s busy=%s', async (status, workspaceStatus, busy) => {
+    mocks.scope.visit.status = workspaceStatus;
+    await renderVisit(status, 22, busy);
+    expect(screen.getByText(results)).toBeInTheDocument();
+    expect(screen.queryByText(refer)).toBeNull();
+  });
+
+  it.each(['workspace visit', 'workspace patient', 'record patient', 'record visit', 'selection', 'denied'])(
+    'does not offer actions on an unverified identity (%s)', async mismatch => {
+      if (mismatch === 'workspace visit') mocks.scope.visit.id = 33;
+      if (mismatch === 'workspace patient') mocks.scope.patient.id = 44;
+      if (mismatch === 'record patient') mocks.emr.patient_id = 44;
+      if (mismatch === 'record visit') mocks.emr.visit_id = 33;
+      if (mismatch === 'denied') mocks.accessDenied = true;
+      if (mismatch === 'selection') {
+        mocks.emr.patient_id = 44;
+        mocks.scope.patient.id = 44;
+      }
+      await renderVisit('in_progress', mismatch === 'selection' ? 44 : 22);
+      expect(screen.queryByText(results)).toBeNull();
+      expect(screen.queryByText(refer)).toBeNull();
+    });
 });
 
 describe('Signed EMR corrections', () => {

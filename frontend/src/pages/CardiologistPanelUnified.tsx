@@ -31,6 +31,7 @@ import { printPanelTicket } from '../services/panelPrint';
 import { isAxiosError } from 'axios';
 import apiClient, { getAuthSessionGeneration } from '../api/client';
 import CardiologyQueueTab, { type CardiologyQueueEntry } from '../components/cardiology/CardiologyQueueTab';
+import DoctorDiagnostics from '../components/doctor/DoctorDiagnostics';
 import PatientSearch, { type PatientSearchResult } from '../components/cardiology/PatientSearch';
 import { getApiBaseUrl } from '../api/runtime';
 import { resolveCanonicalVisitId } from '../utils/canonicalVisit';
@@ -1782,6 +1783,7 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
           }
 
           {/* The queue screen reads only the authenticated doctor's own queue. */}
+          {activeTab === 'queue' && <DoctorDiagnostics />}
           {cardiologyQueuePanel}
 
           {/* Приём пациента — R-15: extracted to VisitTab component */}

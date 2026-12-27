@@ -133,6 +133,8 @@ interface EMRContainerV2Props {
     onPersisted?: () => void | Promise<void>;
     onDirtyChange?: (dirty: boolean) => void;
     onOpenCardiacStudy?: (study: 'ecg' | 'echo') => void;
+    /** Separate visit actions may read signed records without editing the document. */
+    renderVisitActions?: (canRefer: boolean) => React.ReactNode;
 }
 
 interface EMRDataShape {
@@ -331,6 +333,7 @@ export function EMRContainerV2({
     onPersisted,
     onDirtyChange,
     onOpenCardiacStudy,
+    renderVisitActions,
 }: EMRContainerV2Props) {
     // P-013 fix: shared ConfirmDialog hook (replaces 1 window.confirm() call).
     const [confirm, confirmDialog] = useConfirm();
@@ -398,6 +401,15 @@ export function EMRContainerV2({
     const signingScopeRef = useRef<object | null>(null);
     const completionScopeRef = useRef({ visitId, patientId, active: true });
     const editingDisabled = isReadOnly || isSigned || isAmended || isPreparingCompletion || completionBusy || isSigning || accessDenied || identityBlocked;
+    // useEMR represents a new, unsaved chart as an id-less 404 draft. Its
+    // identity comes only from the server workspace. Saved charts must agree.
+    const newDraft = emr?.status === 'draft' && rowVersion === 0 && emr.id == null
+        && emr.visit_id == null && emr.patient_id == null;
+    const verifiedVisit = workspace && emr && !accessDenied && !error && !identityBlocked
+        && Number.isSafeInteger(workspace.visit.id) && workspace.visit.id > 0
+        && Number.isSafeInteger(workspace.patient.id) && workspace.patient.id > 0
+        && String(workspace.visit.id) === String(visitId) && String(workspace.patient.id) === String(patientId)
+        && (newDraft || (workspace.visit.id === emr.visit_id && workspace.patient.id === emr.patient_id));
     // Issuing a separate prescription does not edit the signed document.
     const prescriptionBlocked = isSigned || isAmended
         ? isReadOnly || isPreparingCompletion || completionBusy || isSigning || accessDenied
@@ -1292,6 +1304,10 @@ export function EMRContainerV2({
                         preview={data && !accessDenied ? () => setShowPreview(true) : undefined}
                     />
                 </header>
+                {renderVisitActions && verifiedVisit
+                    && renderVisitActions(!isReadOnly && !isLoading && !completionBusy && !isPreparingCompletion
+                        && !isSigning && !conflict && !serverFinalized
+                        && ['open', 'in_progress', 'in_visit', 'started', 'confirmed', 'in_service'].includes(visitStatus ?? ''))}
                 {accessDenied && (
                     <div className="emr-v2-error" role="alert">
                         <Ban size={14} aria-hidden="true" /> {sessionEnded ? sessionNotice : t('misc.emr_no_access_save')}
