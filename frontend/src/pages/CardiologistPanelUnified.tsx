@@ -45,7 +45,7 @@ import tokenManager from '../utils/tokenManager';
 import { countAppointmentsByStatuses, SPECIALTY_KEYS, getAllPatientServices, makeEnsureCanonicalVisitId } from '../utils/doctorPanelShared';
 import { openPatientFilePreview } from '../utils/patientFilePreview';
 import { selectEntriesForSpecialist } from '../utils/cardiologyQueue';
-import { mergeCompletedDoctorQueueEntries } from '../utils/doctorQueueAppointments';
+import { mergeDoctorQueueEntries } from '../utils/doctorQueueAppointments';
 import { useVisitLifecycle } from '../hooks/useVisitLifecycle';
 import { emrTextValue } from '../components/emr-v2/emrCompletion';
 
@@ -177,7 +177,7 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
     };
   }, [location]);
 
-  // The committed selection owns the patient and EMR requests.
+  // The committed selection owns link verification. The editor owns the EMR.
   const navigationEpochRef = useRef(0);
   useEffect(() => () => { navigationEpochRef.current += 1; }, []);
   const [selectedServices, setSelectedServices] = useState<unknown[]>([]);
@@ -214,16 +214,15 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
   const [settings, setSettings] = useLocalStorage('cardio.settings', {
     ldlThreshold: 100,
   });
-  const [emr, setEmr] = useState<Record<string, unknown> | null>(null);
 
-  // Ref для отслеживания предыдущего пациента для очистки EMR
+  // Ref для отслеживания предыдущего пациента для очистки данных
   const prevSelectedPatientRef = useRef<string | number | null>(null);
 
   // Состояния для таблицы записей
   const [appointments, setAppointments] = useState<Record<string, unknown>[]>([]);
   const [appointmentsLoading, setAppointmentsLoading] = useState(false);
   const [appointmentsError, setAppointmentsError] = useState(false);
-  const currentDoctorIdRef = useRef<number | null>(null);
+  const currentDoctorIdRef = useRef<{ generation: number; doctorId: number } | null>(null);
   const [services, setServices] = useState({} as Record<string, unknown>); // ✅ Добавлено: состояние для услуг
 
   // P-021 (UX audit): session timeout warning state. When the JWT is
@@ -277,7 +276,6 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
   const [visitHistory, setVisitHistory] = useState<Record<string, unknown>[]>([]);
   const [historyFilter, setHistoryFilter] = useState('all');
   const [authRefreshTick, setAuthRefreshTick] = useState(0);
-  const filesAccessDeniedRef = useRef(false);
   // CARDIO-FE-002 (audit 3886 round 20): request-generation guard for the
   // four cross-patient data stores below (ecgResults, bloodTests,
   // patientFiles, visitHistory). Every loadPatientData run takes a
@@ -302,11 +300,7 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
   //   1. aborts all in-flight requests via AbortController
   //   2. calls cacheService.invalidateByVisit(prevVisitId)
   //   3. calls cacheService.invalidateByPatient(prevPatientId)
-  //   4. invokes our onCleanup callback (resets the local EMR state)
-  //
-  // This is a non-breaking change: existing loadEMR / loadPatientData
-  // functions are untouched. The lifecycle hook only adds cache hygiene
-  // on top of the existing data flow.
+  // The keyed visit editor owns its document, including all save acknowledgements.
   const currentVisitId = selectedPatient?.visit_id || visitIdFromUrl || null;
   const currentPatientId =
     selectedPatient?.patient?.id ||
@@ -318,12 +312,6 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
     currentPatientId as unknown as string | number,
     {
       invalidateCacheOnChange: true,
-      onCleanup: () => {
-        // Reset local EMR state so stale data does not bleed into the
-        // next visit's view. loadEMR will be re-invoked by the existing
-        // useEffect when selectedPatient changes.
-        setEmr(null);
-      },
     });
 
   const getEmptyBloodTestForm = useCallback((overrides: Record<string, unknown> = {}) => ({
@@ -468,11 +456,12 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
     setShowForm({ open: true, type: 'blood' });
   };
 
-  // Canonical Doctor.id of the authenticated doctor (cached per mount).
+  // Cache the canonical Doctor.id across token refreshes, never across logins.
   // Cardioplan slice 4: also used to scope the visit-history query — the
   // backend allows doctor roles to list only their own visits.
   const resolveCurrentDoctorId = useCallback(async (): Promise<number> => {
-    if (currentDoctorIdRef.current !== null) return currentDoctorIdRef.current;
+    const generation = getAuthSessionGeneration();
+    if (currentDoctorIdRef.current?.generation === generation) return currentDoctorIdRef.current.doctorId;
 
     const { data: profile } = await apiClient.get<{ doctor?: { id?: unknown } }>('/doctor/my-info');
     const doctorId = Number(profile?.doctor?.id);
@@ -480,7 +469,8 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
       throw new Error('Current doctor profile has no canonical Doctor.id');
     }
 
-    currentDoctorIdRef.current = doctorId;
+    if (generation !== getAuthSessionGeneration()) throw new Error('Doctor session changed');
+    currentDoctorIdRef.current = { generation, doctorId };
     return doctorId;
   }, []);
 
@@ -495,7 +485,9 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
     }
 
     const epoch = ++patientDataEpochRef.current;
-    const isStale = () => epoch !== patientDataEpochRef.current;
+    const sessionAtLaunch = getAuthSessionGeneration();
+    const isStale = () => epoch !== patientDataEpochRef.current
+      || sessionAtLaunch !== getAuthSessionGeneration();
 
     try {
       const ecgData = await loadStudyList('/cardio/ecg', patientId);
@@ -511,10 +503,10 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
 
       const mergedFiles = new Map<unknown, Record<string, unknown>>();
       for (const query of fileQueries) {
-        if (filesAccessDeniedRef.current) break;
         let fileData;
         try {
-          const response = await apiClient.get('/files', {
+          // The canonical list URL avoids redirects through the API proxy.
+          const response = await apiClient.get<{ files: unknown[] }>('/files/', {
             params: { ...query, page: 1, size: 50 },
             silent: true,
           });
@@ -522,11 +514,10 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
           fileData = response.data;
         } catch (error) {
           if (isStale()) return;
-          if (!isAxiosError(error) || !error.response) throw error;
-          if (error.response.status === 403) {
-            filesAccessDeniedRef.current = true;
-            break;
-          }
+          // Attachments are optional. A denial applies to this lookup only
+          // and must not block visit history or another patient's requests.
+          notify.error(tI18nRef.current('admin2.rm_load_files_error'));
+          if (!isAxiosError(error) || !error.response || error.response.status === 403) break;
           continue;
         }
         const files: unknown[] = Array.isArray(fileData?.files) ? fileData.files : [];
@@ -559,13 +550,12 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
         setVisitHistory([]);
       }
     } catch (error: unknown) {
-      if (epoch === patientDataEpochRef.current) {
-        notify.error(getErrorMessage(error, tI18nRef.current('cardio.cardio_panel_patient_data_update_failed')));
-      }
+      if (isStale()) return;
+      notify.error(getErrorMessage(error, tI18nRef.current('cardio.cardio_panel_patient_data_update_failed')));
     }
   }, [getSelectedPatientContext, resolveCurrentDoctorId]);
 
-  // ✅ Очистка EMR при смене пациента
+  // Clear patient-scoped results on selection changes. The editor owns its draft.
   useEffect(() => {
     if (selectedPatient) {
       const currentPatientId = (selectedPatient.patient_id ?? selectedPatient.id ?? selectedPatient.appointment_id) as string | number | null | undefined;
@@ -573,7 +563,6 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
 
       // Если это новый пациент (не просто обновление того же)
       if (previousPatientId !== null && previousPatientId !== currentPatientId) {
-        setEmr(null);
         // CARDIO-FE-002 (audit 3886 round 20): a selection change must also
         // invalidate any in-flight loads for the PREVIOUS patient and clear
         // the four cross-patient data stores, so no late A response can land
@@ -601,7 +590,6 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
       // Если пациента нет, очищаем всё
       prevSelectedPatientRef.current = null;
       patientDataEpochRef.current += 1;
-      setEmr(null);
       setEcgResults([]);
       setBloodTests([]);
       setPatientFiles([]);
@@ -762,8 +750,7 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
       // RETRO-3969-02 (P3 hygiene, ledger comment 3 inventory): the failure
       // path owns the same epoch/live-selection guard as every async
       // boundary above — a hydration fetch that failed AFTER the operator
-      // moved on must not toast a stale failure (sibling of the fixed
-      // loadEMR catch).
+      // moved on must not toast a stale failure.
       if (epoch !== navigationEpochRef.current) return;
       if (liveSelectionIsOtherPatient() || liveSelectionContradictsVisit()) return;
       notify.error(getErrorMessage(error, tI18nRef.current('cardio.cardio_panel_patient_load_failed')));
@@ -946,7 +933,7 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
         if (!response || !isCurrent()) return;
         setAppointments((current) => {
           if (!isCurrent()) return current;
-          const merged = mergeCompletedDoctorQueueEntries(current, response.data, 'cardiology', currentDoctorId);
+          const merged = mergeDoctorQueueEntries(current, response.data, 'cardiology', currentDoctorId);
           return merged.length === current.length
             ? current
             : [...current, ...enrichAppointments(merged.slice(current.length))];
@@ -1115,12 +1102,10 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
   // Обработчики для таблицы записей
   const commitManualSelection = (patient: SelectedPatient | null) => {
     // Router navigation can commit after the local state update. Retire
-    // the outgoing link immediately so its effects cannot rehydrate it,
-    // and its removal will not invalidate the new patient's EMR request.
+    // the outgoing link immediately so its effects cannot rehydrate it.
     previousTarget.current = null;
     lookupEpochRef.current += 1;
     navigationEpochRef.current += 1;
-    setEmr(null);
     setSelectedServices([]);
     setSelectedPatient(patient);
   };
@@ -1265,20 +1250,6 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
     }
   };
 
-  // P-019 (UX audit): load EMR when a patient is selected so the audit
-  // badge on the visit tab can show status, version, last-modified, and
-  // signed-by. Previously EMR was only loaded when the doctor clicked a
-  // specific action (call/complete/view_emr), not on initial patient
-  // selection — so the doctor had no visibility into who last touched
-  // the record.
-  // MUST be above the isDemoMode early return to satisfy the
-  // rules-of-hooks lint rule (no conditional hook calls).
-  useEffect(() => {
-    const { visitId } = getSelectedPatientContext();
-    if (visitId && selectedPatient) {
-      loadEMR(visitId);
-    }
-  }, [selectedPatient, authRefreshTick]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Обработка сохранения визита
   const handleSaveVisit = async (savedEMRData: Record<string, unknown>) => {
@@ -1479,166 +1450,6 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
       setPendingVisitActions(count => count - 1);
     }
   };
-
-  // Загрузка EMR для просмотра
-  //
-  // P-021 (workflow audit): previously this function had three issues:
-  //   1. 401/403 surfaced as a generic 'EMR load failed' toast — the
-  //      doctor had no way to tell their session had expired vs the
-  //      backend being unreachable.
-  //   2. Network errors were caught but the user-visible message did
-  //      not distinguish 'no connection' from 'server error'.
-  //   3. The local \`error\` variable was assigned but only its
-  //      \`detail\` field reached getErrorMessage, losing HTTP status.
-  //
-  // Now:
-  //   - 401/403 → 'Сессия истекла, войдите снова' toast + log auth event
-  //   - 404 → silent (EMR not yet created is a normal state)
-  //   - 5xx → 'Сервер недоступен, попробуйте позже'
-  //   - Network/AbortError → silent (component unmounted or visit changed)
-  //   - Other → generic fallback via getErrorMessage
-  const loadEMR = async (visitId: string | number | null | undefined) => {
-    if (!visitId) {
-      notify.error(tI18n('cardio.emr_v2_no_visit_id'));
-      return null;
-    }
-
-    const token = tokenManager.getAccessToken();
-    if (!token) {
-      logger.warn('[Cardiology] loadEMR: no auth token, skipping EMR load', { visitId });
-      notify.error(tI18n('cardio.session_expired_short'));
-      return null;
-    }
-
-    // RETRO-3963-01 (review 3968 + independent re-review): the fetched EMR
-    // belongs to the navigation intent that requested it. If the doctor
-    // switched the selected patient while this fetch was in flight, a late
-    // setEmr would display the previous patient's record under the new
-    // selection — every post-await branch rechecks the ticket, including
-    // the catch block (no error toast for a patient the doctor left).
-    const epoch = navigationEpochRef.current;
-    try {
-      const { data: emrData } = await apiClient.get(`/v2/emr/${visitId}`, { silent: true });
-      if (epoch !== navigationEpochRef.current) return null;
-      setEmr(emrData);
-      return emrData;
-    } catch (error: unknown) {
-      if (epoch !== navigationEpochRef.current) return null;
-      if ((error as Error)?.name === 'AbortError' || (isAxiosError(error) && error.code === 'ERR_CANCELED')) return null;
-
-      const status = isAxiosError(error) ? error.response?.status : undefined;
-      setEmr(null);
-      if (status === 404) return null; // EMR ещё не создана
-      if (status === 401 || status === 403) {
-        notify.error(tI18n('cardio.emr_no_permission'));
-      } else if (status && status >= 500) {
-        notify.error(tI18n('cardio.server_unavailable'));
-      } else {
-        notify.error(getErrorMessage(error, tI18n('cardio.cardio_panel_emr_load_failed')));
-      }
-      return null;
-    }
-  };
-
-  // Сохранение EMR
-  // (P-019 useEffect was moved above the isDemoMode early return
-  //  to satisfy the rules-of-hooks lint rule — see the effect that calls
-  //  loadEMR(visitId) on selectedPatient/authRefreshTick changes above
-  //  handleSaveVisit.)
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
   // Обработка завершения приема через EMR
   const handleCompleteVisitFromEMR = async (savedEMRData: Record<string, unknown>) => {
@@ -1984,7 +1795,6 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
                   visit_id?: number | string;
                   status?: string | null;
                 } | null}
-                emr={emr}
                 loading={pendingVisitActions > 0}
                 onCancel={() => {
                   goToTab('queue', () => commitManualSelection(null), { clearPatientLink: true });
@@ -1993,8 +1803,6 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
                 onCompletionBlocked={handleEMRCompletionBlocked}
                 onGoToAppointments={() => goToTab('patients')}
                 onOpenStudy={study => goToTab('ecg', () => setFocusStudy(study))}
-                getColor={getColor}
-                getFontSize={getFontSize}
               />
             </Suspense>
           }

@@ -1,9 +1,9 @@
 
 /**
  * DiagnosisSection - Диагноз с МКБ-10
- * 
+ *
  * Phase 4.3: Connected to external component (ICD10 autocomplete)
- * 
+ *
  * Note: ICD10 autocomplete is passed as prop, not imported
  * to keep section independent from specific implementation
  */
@@ -23,7 +23,7 @@ import { emrTextValue } from '../emrCompletion';
 
 /**
  * DiagnosisSection Component
- * 
+ *
  * @param {Object} props
  * @param {string} props.diagnosis - Main diagnosis text
  * @param {string} props.icd10Code - ICD-10 code
@@ -99,6 +99,7 @@ export function DiagnosisSection({
 
     return (
         <EMRSection
+            sectionKey="diagnosis"
             title={t('misc.ds_diagnoz')}
             icon="🩺"
             required

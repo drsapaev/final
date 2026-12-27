@@ -10,7 +10,7 @@ import { useTranslation } from '@/i18n/useTranslation';
 
 /**
  * RecommendationsSection Component
- * 
+ *
  * @param {Object} props
  * @param {string} props.value - Current value
  * @param {Function} props.onChange - Change handler
@@ -34,6 +34,7 @@ export function RecommendationsSection({
   defaultOpen = true,
   icd10Code = ''
 }: RecommendationsSectionProps) {
+  const { t } = useTranslation();
   const [showMyExperience, setShowMyExperience] = useState(false);
 
   // Get templates from hook
@@ -58,7 +59,8 @@ export function RecommendationsSection({
 
   return (
     <EMRSection
-      title="Рекомендации"
+      sectionKey="recommendations"
+      title={t('emr_workspace.recommendations')}
       icon="💡"
       disabled={disabled}
       defaultOpen={defaultOpen}
@@ -70,16 +72,16 @@ export function RecommendationsSection({
         count={templates.length} />
 
       }>
-      
+
             <EMRTextField
         value={value}
         onValueChange={onChange}
-        placeholder="Рекомендации пациенту, режим, диета..."
+        placeholder={t('emr_workspace.recommendations_hint')}
         multiline
         rows={2}
         disabled={disabled}
         id="emr-recommendations" />
-      
+
 
             {/* My Experience Panel */}
             <DoctorTemplatesPanel
@@ -88,10 +90,9 @@ export function RecommendationsSection({
         onApply={handleApplyTemplate}
         onClose={() => setShowMyExperience(false)}
         isOpen={showMyExperience} />
-      
+
         </EMRSection>);
 
 }
 
 export default RecommendationsSection;
-

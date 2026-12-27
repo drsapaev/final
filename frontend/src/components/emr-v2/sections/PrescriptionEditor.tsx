@@ -1,7 +1,7 @@
 
 /**
  * PrescriptionEditor - Виджет назначений
- * 
+ *
  * Позволяет врачу:
  * 1. Добавлять препараты из списка (или драфт)
  * 2. Указывать дозировку, кратность, длительность
@@ -216,7 +216,7 @@ const PrescriptionEditor = ({
               onClick={() => handleDeleteItem(p)}
               title={t('misc.pe_udalit')}
               aria-label={t('misc.pe_udalit_naznachenie')}>
-              
+
                                         <Trash2 size={14} />
                                     </button>
                                 </div>
@@ -233,9 +233,9 @@ const PrescriptionEditor = ({
         <button
           className="prescription-toggle-btn"
           onClick={() => { setEditedItem(undefined); setNewItem(emptyItem); setIsAdding(true); }}>
-          
+
                             <Plus size={14} />
-                            Добавить назначение
+                            {t('misc.pe_add_prescription')}
                         </button> :
 
         <div className="prescription-form">
@@ -249,7 +249,7 @@ const PrescriptionEditor = ({
                 onChange={(e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => handleInputChange('name', e.target.value)}
                 placeholder={t('misc.pe_nazvanie')}
                 autoFocus />
-              
+
                                     {suggestions.length > 0 &&
               <div className="prescription-suggestions">
                                             {suggestions.map((s, i) =>
@@ -265,7 +265,7 @@ const PrescriptionEditor = ({
                       handleSelectDrug(s);
                     }
                   }}>
-                  
+
                                                     {s.name}
                                                 </div>
                 )}
@@ -283,7 +283,7 @@ const PrescriptionEditor = ({
                 value={newItem.dose}
                 onChange={(e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => handleInputChange('dose', e.target.value)}
                 placeholder={t('misc.pe_500_mg')} />
-              
+
                                 </div>
                                 <div className="prescription-input-group">
                                     <label className="prescription-label">{t('misc.pe_kratnost')}</label>
@@ -293,7 +293,7 @@ const PrescriptionEditor = ({
                 value={newItem.frequency}
                 onChange={(e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => handleInputChange('frequency', e.target.value)}
                 placeholder={t('misc.pe_3_r_d')} />
-              
+
                                 </div>
                                 <div className="prescription-input-group prescription-input-group--small">
                                     <label className="prescription-label">{t('misc.pe_dlit')}</label>
@@ -303,7 +303,7 @@ const PrescriptionEditor = ({
                 value={newItem.duration}
                 onChange={(e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => handleInputChange('duration', e.target.value)}
                 placeholder={t('misc.pe_7_dney')} />
-              
+
                                 </div>
                             </div>
 
@@ -321,7 +321,7 @@ const PrescriptionEditor = ({
                                 {t(editedItem ? 'common.save' : 'emr_workspace.add')}
                             </button>
                             <button className="prescription-cancel-btn" onClick={() => setIsAdding(false)}>
-                                Отмена
+                                {t('misc.cancel')}
                             </button>
                         </div>
         }
@@ -332,4 +332,3 @@ const PrescriptionEditor = ({
 };
 
 export default PrescriptionEditor;
-

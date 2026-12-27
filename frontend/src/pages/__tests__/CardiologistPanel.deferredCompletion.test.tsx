@@ -96,7 +96,6 @@ vi.mock('../../components/common/ConfirmDialog', () => ({
 vi.mock('../../components/cardiology/VisitTab', () => ({
   default: (props: {
     selectedPatient: TestSelection | null;
-    emr?: { id: number };
     onCancel: () => void;
     onComplete: (saved: Record<string, unknown>) => Promise<void>;
     loading?: boolean;
@@ -105,7 +104,6 @@ vi.mock('../../components/cardiology/VisitTab', () => ({
       data-testid="cardio-visit"
       data-patient={String(props.selectedPatient?.patient_id ?? 'none')}
       data-entry={String(props.selectedPatient?.doctor_queue_entry_id ?? 'none')}
-      data-emr={String(props.emr?.id ?? 'none')}
       data-loading={String(props.loading ?? false)}
     >
       <button type="button" onClick={props.onCancel}>Cancel synthetic visit</button>
@@ -290,16 +288,15 @@ describe('cardiology header patient selection', () => {
     expect(screen.getByTestId('cardio-route-query').textContent).toContain('patientId=11');
 
     fireEvent.click(screen.getByText('Allow navigation'));
-    const delayed = deferred<{ id: number }>();
-    visitRead.mockReturnValue(delayed.promise);
     await act(async () => fireEvent.click(button));
     await waitFor(() => expect(screen.getByTestId('cardio-route-query').textContent).toBe(`?tab=${tab}&filter=test`));
     expect(state.currentSelection).toMatchObject({ patient_id: patient, visit_id: visit });
-    await act(async () => delayed.resolve({ id: 909 }));
     if (visit) {
-      expect(screen.getByTestId('cardio-visit').dataset.emr).toBe('909');
-      expect(visitRead.mock.calls.filter(([url]) => url === '/v2/emr/202')).toHaveLength(1);
+      expect(screen.getByTestId('cardio-visit').dataset.patient).toBe(String(patient));
     }
+    // The keyed editor is mocked here. The panel must never fetch a second
+    // copy of a manually selected visit or retry the outgoing link.
+    expect(visitRead).not.toHaveBeenCalled();
   });
 
   it('keeps a later search pick when an appointment resolves on the same unlinked tab', async () => {
@@ -430,6 +427,26 @@ describe('cardiology header patient selection', () => {
     await act(async () => state.changeSelection?.(A));
     await act(async () => delayed.resolve({ id: 22 }));
     expect(state.currentSelection).toMatchObject({ patient_id: 11, visit_id: 101 });
+  });
+});
+
+describe('cardiology visit deep links', () => {
+  it('keeps the requested visit when an earlier queue row belongs to the same patient', async () => {
+    vi.mocked(apiClient.get).mockImplementation(async (url: unknown) => {
+      if (url === '/doctor/my-info') return { data: { doctor: { id: 1 } } } as never;
+      if (url === '/registrar/queues/today') return { data: { queues: [{
+        specialist_id: 1, specialty: 'cardiology', entries: [
+          { id: 1000, patient_id: 11, visit_id: 100, patient_name: 'SYNTHETIC A' },
+          { id: 1001, patient_id: 11, visit_id: 101, patient_name: 'SYNTHETIC A' },
+        ],
+      }] } } as never;
+      return { data: {} } as never;
+    });
+
+    await mount('/doctor/cardiology?tab=visit&patientId=11&visitId=101');
+    await waitFor(() => expect(state.currentSelection?.source).toBe('appointments'));
+    expect(state.currentSelection?.patient_id).toBe(11);
+    expect(state.currentSelection?.visit_id).toBe(101);
   });
 });
 

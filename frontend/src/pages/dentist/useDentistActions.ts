@@ -3,7 +3,7 @@ import { useCallback, useLayoutEffect, useRef } from 'react';
 import notify from '../../services/notify';
 import { reportVisitCompletionCall } from '../../utils/visitCompletionChoice';
 import logger from '../../utils/logger';
-import { apiClient } from '../../api/client';
+import { apiClient, getAuthSessionGeneration } from '../../api/client';
 import { queueService } from '../../services/queue';
 import { printPanelTicket } from '../../services/panelPrint';
 import { getErrorMessage } from '../../utils/type-guards';
@@ -46,6 +46,7 @@ function validClinicalId(value: unknown): value is string | number {
 
 export type UseDentistActionsParams = {
   navigationKey: string;
+  locationSearch?: string;
   tI18n: (key: string, params?: Record<string, unknown>) => string;
   confirm: (options: Record<string, unknown>) => Promise<boolean>;
   setLoading: (value: boolean) => void;
@@ -71,6 +72,7 @@ export type UseDentistActionsParams = {
 
 export function useDentistActions({
   navigationKey,
+  locationSearch,
   tI18n,
   confirm,
   setLoading,
@@ -90,6 +92,14 @@ export function useDentistActions({
   setDentalChartData,
   setProtocolTemplateDraft,
 }: UseDentistActionsParams) {
+  // Manual choices, including Escape with no selection, revoke URL hydration.
+  // A URL-driven change of the loaded patient must not revoke its own lookup.
+  const patientSelectionEpoch = useRef(0);
+  const clearPatientSelection = useCallback(() => {
+    patientSelectionEpoch.current += 1;
+    setSelectedPatient(null);
+  }, [setSelectedPatient]);
+
   const resolvePatientId = useCallback((patient: SelectedPatient | Record<string, unknown> | null | undefined) => {
     const record = (patient ?? {}) as Record<string, unknown>;
     const nestedPatient = record.patient as { id?: string | number; [k: string]: unknown } | undefined;
@@ -104,15 +114,18 @@ export function useDentistActions({
   // A server response can outlive its history entry, patient or visit.
   // Invalidate on every committed switch (including away and back), on
   // unmount, and synchronously when the clinician chooses another target.
-  const selectionEpoch = useRef(0);
+  const actionEpoch = useRef(0);
   const owner = JSON.stringify([
-    navigationKey, resolvePatientId(selectedPatient), selectedPatient?.visit_id,
+    navigationKey, locationSearch, resolvePatientId(selectedPatient), selectedPatient?.visit_id,
     resolveDoctorQueueEntryId(selectedPatient),
   ]);
-  useLayoutEffect(() => () => { selectionEpoch.current += 1; }, [owner]);
+  useLayoutEffect(() => () => { actionEpoch.current += 1; }, [owner]);
   const beginSelection = () => {
-    const epoch = ++selectionEpoch.current;
-    return () => epoch === selectionEpoch.current;
+    const action = ++actionEpoch.current;
+    const selection = ++patientSelectionEpoch.current;
+    const session = getAuthSessionGeneration();
+    return (acknowledgeAfterClear = false) => action === actionEpoch.current &&
+      session === getAuthSessionGeneration() && (acknowledgeAfterClear || selection === patientSelectionEpoch.current);
   };
 
   // Обработчики для таблицы записей
@@ -233,19 +246,64 @@ export function useDentistActions({
   };
 
   // Обработчики
-  const handlePatientSelect = (patient: SelectedPatient | Record<string, unknown> | null) => {
+  const handlePatientSelect = async (patient: SelectedPatient | Record<string, unknown> | null) => {
+    if (!patient) return clearPatientSelection();
+    const isCurrent = beginSelection();
     const normalizedPatient: SelectedPatient = {
       ...(patient as Record<string, unknown>),
       patient_id: resolvePatientId(patient),
       patient_name: resolvePatientName(patient),
       patient_fio: resolvePatientName(patient)
     } as SelectedPatient;
-    const current = beginSelection();
-    handleTabChange(normalizedPatient.visit_id ? 'visit' : 'patients', () => {
-      if (!current()) return;
-      setSelectedPatient(normalizedPatient);
-      if (!normalizedPatient.visit_id) notify.info(tI18n('dental.no_active_visit'));
-    });
+    // A patient search may outlive the current tab, and a leave decision may
+    // outlive the search. Commit only after both boundaries have been checked.
+    const select = (target: SelectedPatient, lookupFailed = false) => {
+      if (!isCurrent()) return;
+      handleTabChange(target.visit_id ? 'visit' : 'patients', () => {
+        if (!isCurrent()) return;
+        setSelectedPatient(target);
+        if (lookupFailed) notify.error(tI18n('dental.dental_dpt_search_error'));
+        else if (!target.visit_id) notify.info(tI18n('dental.no_active_visit'));
+      });
+    };
+
+    if (normalizedPatient.visit_id) {
+      select(normalizedPatient);
+      return;
+    }
+
+    const patientId = normalizedPatient.patient_id;
+    if (validClinicalId(patientId)) {
+      try {
+        // Patient search returns demographics. Resolve visits only from the
+        // authenticated dentist's own queue, which owns the visit mapping.
+        const response = await apiClient.get('/doctor/dentistry/queue/today');
+        if (!isCurrent()) return;
+        const snapshot = response.data as { doctor?: { id?: unknown }; entries?: unknown };
+        if (!validClinicalId(snapshot?.doctor?.id) || !Array.isArray(snapshot.entries)) throw new Error('Invalid queue response');
+        const matches = snapshot.entries.filter((entry: Record<string, unknown>) =>
+          entry && validClinicalId(entry.patient_id) && String(entry.patient_id) === String(patientId) &&
+          (entry.status === 'in_progress' || entry.status === 'diagnostics') &&
+          validClinicalId(entry.id) && validClinicalId(entry.visit_id)
+        ) as Record<string, unknown>[];
+        if (matches.length > 1) throw new Error('Ambiguous active visit');
+        if (matches.length === 1) {
+          const entry = matches[0];
+          select({
+            ...normalizedPatient,
+            visit_id: Number(entry.visit_id),
+            doctor_queue_entry_id: Number(entry.id),
+            source: 'queue',
+            status: String(entry.status),
+          });
+          return;
+        }
+      } catch {
+        select(normalizedPatient, true);
+        return;
+      }
+    }
+    select(normalizedPatient);
   };
 
   const handleStartQueueVisit = async (calledPatient: Record<string, unknown> | null | undefined): Promise<boolean> => {
@@ -258,16 +316,18 @@ export function useDentistActions({
     const queueEntryId = calledPatient.id;
     try {
       const response = await queueService.startVisit(queueEntryId) as Record<string, unknown>;
-      if (!current()) return false;
       const patientId = response.patient_id as string | number | null | undefined;
       const visitId = response.visit_id as string | number | null | undefined;
       if (response.success !== true || !validClinicalId(patientId) || !validClinicalId(visitId)
         || (response.entry_id != null && String(response.entry_id) !== String(queueEntryId))
         || (calledPatient.patient_id != null && String(calledPatient.patient_id) !== String(patientId))
         || (calledPatient.visit_id != null && String(calledPatient.visit_id) !== String(visitId))) {
-        notify.error(tI18n('dental.dental_panel_start_visit_failed'));
+        if (current()) notify.error(tI18n('dental.dental_panel_start_visit_failed'));
         return false;
       }
+      // Escape can dismiss this selection while its start is in flight.
+      // Acknowledge the validated start without reopening the dismissed visit.
+      if (!current()) return current(true);
 
       const patientName = (calledPatient.name as string | undefined) || tI18n('dental.dental_panel_patient_default');
       handlePatientSelect({
@@ -396,13 +456,14 @@ export function useDentistActions({
       return;
     }
 
-    // DOCFLOW-FE-002 (audit 3886): snapshot the queue-entry/patient identity
+    // DOCFLOW-FE-002 (audit 3886): snapshot the queue-entry/patient/visit identity
     // BEFORE the async confirm boundary so the completion can be re-verified
     // against the live selection after the dialog resolves.
     const isCurrent = beginSelection();
     const completionIdentity = {
       queueEntryId,
       patientId: resolvePatientId(selectedPatient),
+      visitId: selectedPatient.visit_id,
     };
 
     // C-1 + C-3 (UX audit): tiered confirmation before completing the visit.
@@ -458,7 +519,9 @@ export function useDentistActions({
     // otherwise a stale handler could complete A and wipe B's state.
     const stillCurrent = () => {
       const current = selectedPatientRef.current;
-      return isCurrent() && String(resolveDoctorQueueEntryId(current)) === String(completionIdentity.queueEntryId) &&
+      return current !== null && isCurrent() &&
+        String(current.visit_id) === String(completionIdentity.visitId) &&
+        String(resolveDoctorQueueEntryId(current)) === String(completionIdentity.queueEntryId) &&
         String(resolvePatientId(current)) === String(completionIdentity.patientId);
     };
     if (!stillCurrent()) {
@@ -503,6 +566,9 @@ export function useDentistActions({
       // branch additionally reconciles the visible queue with the canonical
       // server snapshot instead of blindly retrying.
       const completionAck = await queueService.completeVisit(queueEntryId, visitPayload);
+      // Preserve the result for the caller without notifying, resetting or
+      // calling the next patient over a different visit.
+      if (!stillCurrent()) return completionAck?.success === true;
       if (completionAck?.success !== true) {
         const ackMessage = (completionAck as { message?: unknown } | undefined)?.message;
         notify.error(
@@ -516,10 +582,6 @@ export function useDentistActions({
         // DENTVISIT-FE-002 (audit 3892): report the failure so the visit
         // screen can surface its persistent completion-failed state.
         return false;
-      }
-      if (!stillCurrent()) {
-        // Completion belongs to the former selection. Never reset or call over the current one.
-        return true;
       }
       logger.info('[Dentistry] Queue visit completed');
       notify.success(tI18n('dental.visit_completed'));
@@ -542,6 +604,7 @@ export function useDentistActions({
       // report completion even if the best-effort next-patient call failed.
       return true;
     } catch (error: unknown) {
+      if (!stillCurrent()) return false;
       logger.error('[Dentistry] Failed to complete queue visit');
       notify.error(
         getErrorMessage(error) || tI18n('dental.dental_panel_complete_failed')
@@ -738,6 +801,8 @@ export function useDentistActions({
   };
 
   return {
+    patientSelectionEpoch,
+    clearPatientSelection,
     resolvePatientId,
     resolvePatientName,
     handleAppointmentRowClick,

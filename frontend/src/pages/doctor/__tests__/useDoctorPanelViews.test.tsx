@@ -3,7 +3,7 @@
  * renders (verbatim extraction from DoctorPanel — registrar/cashier
  * decomposition precedent).
  */
-import { screen } from '@testing-library/react';
+import { fireEvent, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { renderWithProviders } from '../../../test/renderWithProviders';
@@ -13,6 +13,7 @@ import DoctorEmptyState from '../views/DoctorEmptyState';
 import DoctorDashboardTab from '../views/DoctorDashboardTab';
 import DoctorTabsNav from '../views/DoctorTabsNav';
 import DoctorPatientInfo from '../views/DoctorPatientInfo';
+import DoctorPatientsTab from '../views/DoctorPatientsTab';
 
 const t = (key: string, params?: Record<string, unknown>) =>
   params ? `${key}:${JSON.stringify(params)}` : key;
@@ -22,6 +23,17 @@ describe('doctorViewmodel (PR-UI-15-2)', () => {
     { id: 1, name: 'SYNTHETIC-Patient-One', phone: 'SYNTHETIC-PHONE-1', status: 'active' },
     { id: 2, name: 'SYNTHETIC-Patient-Two', phone: 'SYNTHETIC-PHONE-2', status: 'critical' },
   ];
+
+  it('offers one named view action per patient with no duplicate edit or inactive delete', () => {
+    const open = vi.fn();
+    const styles = { getColor: () => 'inherit' } as unknown as Parameters<typeof DoctorPatientsTab>[0]['styles'];
+    renderWithProviders(<DoctorPatientsTab filteredPatients={patients} loading={false} loadError={null}
+      searchQuery="" filterStatus="all" onSearchQueryChange={vi.fn()} onFilterStatusChange={vi.fn()}
+      onPatientClick={open} onRetry={vi.fn()} styles={styles} t={t} />);
+    expect(screen.getAllByRole('button', { name: /SYNTHETIC-Patient/ })).toHaveLength(2);
+    fireEvent.click(screen.getByRole('button', { name: 'doctor.view_patient — SYNTHETIC-Patient-Two (2)' }));
+    expect(open).toHaveBeenCalledExactlyOnceWith(patients[1]);
+  });
 
   it('filterPatients matches by name (case-insensitive) or phone', () => {
     expect(filterPatients(patients, 'synthetic-patient-one', 'all')).toHaveLength(1);
@@ -120,6 +132,8 @@ describe('doctor views (PR-UI-15-2)', () => {
     );
     expect(screen.getByRole('dialog')).toBeInTheDocument();
     expect(screen.getByText('SYNTHETIC-Patient-Seven')).toBeInTheDocument();
+    expect(screen.queryByText('SYNTHETIC-PHONE-7')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { expanded: false }));
     expect(screen.getByText('SYNTHETIC-PHONE-7')).toBeInTheDocument();
     screen.getByRole('button', { name: 'doctor.aria_close_patient_info' }).click();
     expect(onClose).toHaveBeenCalledTimes(1);

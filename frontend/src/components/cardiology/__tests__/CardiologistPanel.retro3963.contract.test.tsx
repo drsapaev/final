@@ -9,17 +9,10 @@
  *  - handlePatientSearchPick, handleDoctorQueueStartVisit, completion
  *    deselect, the explicit cancel and unmount are authoritative selection
  *    changes: each invalidates outstanding navigation tickets.
- *  - URL hydration rechecks its ticket after every await and bails when the
- *    live committed selection is a DIFFERENT patient than the deep link
- *    (independent re-review: a shared ticket let the URL merge produce a
- *    hybrid record over a newer human selection).
- *  - loadEMR rechecks its ticket after each await (including the catch
- *    block), so a late EMR payload cannot be displayed under a newer
- *    patient selection.
- *  - Appointment and queue actions cannot start an EMR load before the
- *    guard commits the selection. The selection effect owns the only load.
- *  - The synchronous URL-appointment sync never touches the epoch: a
- *    background status refresh must not cancel an in-flight human click.
+ *  - The panel never awaits a second, competing document request. The
+ *    keyed editor owns the document load. Opening a queue entry is
+ *    synchronous and invalidates older lookups, while URL hydration and
+ *    the three appointment lookups still check their navigation tickets.
  *
  * Repo-precedent source-contract pattern (see
  * CardiologistPanel.patientIdentity.contract.test.tsx and
@@ -50,6 +43,7 @@ describe('RETRO-3963-01: every authoritative selection invalidates or owns the n
     expect(fn).not.toContain('setSelectedPatient(');
     expect(fn).not.toContain('loadEMR(');
     expect(fn).not.toContain('setEmr(');
+    if (handler === 'handleDoctorQueueOpenVisit') expect(fn).not.toMatch(/\bawait\b/);
   });
 
   it('guards delayed queue callbacks and defers state writes to the confirmed transition', () => {
@@ -59,45 +53,38 @@ describe('RETRO-3963-01: every authoritative selection invalidates or owns the n
     expect(fn.indexOf('goToTab(tab, () => commitManualSelection(patient), { clearPatientLink: true })')).toBeGreaterThan(guard);
   });
 
-  it('invalidates both pending lookups and EMR requests before committing any manual selection', () => {
+  it('invalidates pending appointment lookups and link verification before committing any manual selection', () => {
     const fn = panel.slice(panel.indexOf('const commitManualSelection'), panel.indexOf('const requestPatientSelection'));
     const selection = fn.indexOf('setSelectedPatient(patient)');
-    for (const line of ['previousTarget.current = null', 'lookupEpochRef.current += 1', 'navigationEpochRef.current += 1', 'setEmr(null)']) {
+    for (const line of ['previousTarget.current = null', 'lookupEpochRef.current += 1', 'navigationEpochRef.current += 1']) {
       expect(fn.indexOf(line)).toBeGreaterThan(-1);
       expect(selection).toBeGreaterThan(fn.indexOf(line));
     }
   });
 
-  it('loadEMR rechecks its ticket after every await — including the catch block — so a late EMR cannot land on a newer selection', () => {
-    const fn = panel.slice(
-      panel.indexOf('const loadEMR = async'),
-      panel.indexOf('// Сохранение EMR'),
-    );
-    // the epoch is captured OUTSIDE the try so the catch block can recheck too
-    const epochDecl = fn.indexOf('const epoch = navigationEpochRef.current');
-    const tryIdx = fn.indexOf('try {');
-    expect(epochDecl).toBeGreaterThan(-1);
-    expect(tryIdx).toBeGreaterThan(epochDecl);
-    // The client resolves only after decoding the response. Both success
-    // and rejection must pass the epoch check before the first write.
-    expect((fn.match(/epoch !== navigationEpochRef\.current/g) ?? []).length).toBe(2);
-    const fetchIdx = fn.indexOf('await apiClient.get(');
-    expect(fetchIdx).toBeGreaterThan(tryIdx);
-    const firstGuard = fn.indexOf('epoch !== navigationEpochRef.current');
-    expect(firstGuard).toBeGreaterThan(fetchIdx);
-    expect(fn.indexOf('setEmr(emrData)')).toBeGreaterThan(firstGuard);
-    // the catch block rechecks before toasting (stale failure ≠ user-visible)
-    const catchIdx = fn.indexOf('} catch (error: unknown) {');
-    const catchGuard = fn.indexOf('epoch !== navigationEpochRef.current', catchIdx);
-    const catchNotify = fn.indexOf('notify.error(', catchIdx);
-    expect(catchGuard).toBeGreaterThan(catchIdx);
-    expect(fn.indexOf('setEmr(null)', catchIdx)).toBeGreaterThan(catchGuard);
-    expect(catchNotify).toBeGreaterThan(catchGuard);
+  it('keeps one document owner keyed to the selected visit', () => {
+    const tab = readSource('components/cardiology/VisitTab.tsx');
+    // URL hydration still verifies the patient/visit pair before selecting.
+    // Only the editor may own a copy of the document or its draft.
+    expect(panel.match(/\/v2\/emr\//g)).toHaveLength(1);
+    expect(panel).toContain('String(visit?.data?.patient_id) !== String(patientIdFromUrl)');
+    expect(panel).not.toContain('const loadEMR =');
+    expect(panel).not.toContain('setEmr(');
+    expect(tab).not.toContain('cardio-emr-audit-badge');
+    expect(tab).toContain('key={selectedPatient?.visit_id ?? \'no-visit\'}');
+    expect(tab).toContain('visitId={selectedPatient?.visit_id ?? \'\'}');
   });
 
-  it('loads the audit badge only from the committed selection effect', () => {
-    expect(panel.match(/^\s*(?:await )?loadEMR\(/gm)).toHaveLength(1);
-    expect(panel).toMatch(/if \(visitId && selectedPatient\) \{\s*loadEMR\(visitId\);/);
+  it('commits the selection and tab together after the last checked appointment lookup', () => {
+    const start = panel.indexOf('const handleAppointmentRowClick');
+    const open = panel.indexOf('requestPatientSelection({', start);
+    const beforeOpen = panel.slice(start, open);
+    const lastAwait = beforeOpen.lastIndexOf('await ');
+    const guard = beforeOpen.lastIndexOf('epoch !== lookupEpochRef.current');
+    expect(open).toBeGreaterThan(start);
+    expect(lastAwait).toBeGreaterThan(0);
+    expect(guard).toBeGreaterThan(lastAwait);
+    expect(beforeOpen).not.toContain('setSelectedPatient(');
   });
 
   it('URL hydration bails when a newer human selection exists — live-selection guard plus epoch (independent re-review)', () => {

@@ -22,12 +22,14 @@ vi.mock('../../ui/macos', () => ({
 vi.mock('../../emr-v2/EMRContainerV2', () => ({
   EMRContainerV2: ({
     isReadOnly,
+    readOnlyActions,
     onComplete,
   }: {
     isReadOnly?: boolean;
+    readOnlyActions?: string;
     onComplete?: (savedData: Record<string, unknown>) => Promise<void> | void;
   }) => (
-    <div data-testid="emr-container" data-read-only={String(Boolean(isReadOnly))}>
+    <div data-testid="emr-container" data-read-only={String(Boolean(isReadOnly))} data-actions={readOnlyActions}>
       {onComplete && !isReadOnly && (
         <button onClick={() => { void onComplete({ complaints: 'saved complaint' }); }}>
           {completionButtonName}
@@ -40,8 +42,8 @@ vi.mock('../../emr-v2/EMRContainerV2', () => ({
 import { VisitTab } from '../VisitTab';
 
 describe('VisitTab completion ownership', () => {
-  const getColor = (key: string) => key;
-  const getFontSize = (key: string) => key;
+
+
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -56,8 +58,6 @@ describe('VisitTab completion ownership', () => {
         onCancel={onBackToQueue}
         onComplete={onComplete}
         onGoToAppointments={vi.fn()}
-        getColor={getColor}
-        getFontSize={getFontSize}
       />,
     );
 
@@ -76,12 +76,11 @@ describe('VisitTab completion ownership', () => {
         onCancel={vi.fn()}
         onComplete={vi.fn()}
         onGoToAppointments={vi.fn()}
-        getColor={getColor}
-        getFontSize={getFontSize}
       />,
     );
 
     expect(screen.getByTestId('emr-container')).toHaveAttribute('data-read-only', 'true');
+    expect(screen.getByTestId('emr-container')).toHaveAttribute('data-actions', 'completed');
     expect(screen.queryByRole('button', { name: completionButtonName })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'cardio.cardio_visit_back_to_queue' })).toBeInTheDocument();
   });

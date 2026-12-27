@@ -23,7 +23,7 @@ import { queueService } from '../../services/queue';
 // UX Audit Stage 3 (Queue issue 7.1):
 // WebSocket подписка для мгновенных обновлений очереди вместо 30s polling.
 import { useQueueWebSocket } from '../../hooks/useQueueWebSocket';
-import QueueTable, { type QueueTableData } from './QueueTable';
+import QueueTable, { type QueueTableData, type QueueTableEntry } from './QueueTable';
 // RQ-11: честный показ срока действия QR (F-10) — классификация expires_at
 // из серверного ответа и подписи для скачиваемого PNG (pure-хелпер).
 import { buildQrDownloadCaptions, resolveQrExpiryView } from './qrExpiry';
@@ -60,6 +60,8 @@ export interface ModernQueueManagerProps {
   /** Specialty of the authenticated doctor queue for visit actions. */
   doctorQueueSpecialty?: string;
   /** Called when a doctor explicitly starts a server-confirmed called entry. */
+  onOpenVisit?: (patientId: number, visitId: number) => void;
+  onReviewVisit?: (patientId: number, visitId: number) => void;
   onStartVisit?: (patient: NonNullable<QueueActionResponse['patient']>) => boolean | void | Promise<boolean | void>;
   /** Active UI language. */
   language?: string;
@@ -83,17 +85,12 @@ export interface ModernQueueManagerProps {
 const EMPTY_DOCTORS: ModernQueueManagerDoctor[] = [];
 
 interface DoctorQueueActionSnapshot {
+  queue_exists?: boolean;
   doctor?: { id?: number };
   date?: string;
-  entries?: Array<{
-    id?: unknown;
-    status?: unknown;
-    can_start_visit?: unknown;
-    patient_name?: unknown;
-    number?: unknown;
-  }>;
+  entries?: Array<QueueTableEntry & { can_start_visit?: unknown }>;
+  stats?: { total?: number; waiting?: number; served?: number };
 }
-
 const ModernQueueManager = ({
   mode,
   selectedDate,
@@ -104,6 +101,8 @@ const ModernQueueManager = ({
   selectedDoctor,
   onQueueUpdate,
   doctorQueueSpecialty,
+  onOpenVisit,
+  onReviewVisit,
   onStartVisit,
   language = 'ru',
   // PR-3856 review follow-up: a stable module-level default — a fresh `[]`
@@ -161,7 +160,30 @@ const ModernQueueManager = ({
   } | null>(null);
   // Never render a previous doctor's or date's clinical actions while loading.
   const calledPatients = actionSnapshot?.selectionKey === selectionKey ? actionSnapshot.patients : [];
+  const [doctorQueueSnapshot, setDoctorQueueSnapshot] = useState<{
+    selectionKey: string;
+    queue: DoctorQueueActionSnapshot;
+  } | null>(null);
   const [queueLoadError, setQueueLoadError] = useState<string | null>(null);
+  const isCurrentDoctorDay = Boolean(actionSpecialty && effectiveDoctor && (!clinicDay || effectiveDate === clinicDay));
+  const currentDoctorSnapshot = doctorQueueSnapshot?.selectionKey === selectionKey ? doctorQueueSnapshot.queue : null;
+  // The authenticated doctor endpoint owns current entries and their identities.
+  // The registrar view can omit linked in-progress entries entirely.
+  const doctorTableData: QueueTableData | null = currentDoctorSnapshot?.queue_exists === true
+    ? {
+      entries: (currentDoctorSnapshot.entries ?? [])
+        .filter((entry) => entry && typeof entry.id === 'number' && Number.isSafeInteger(entry.id) && entry.id > 0)
+        .map((entry) => ({ ...entry, status: entry.status === 'served' ? 'completed' : entry.status })),
+    }
+    : null;
+  const displayedQueueData = isCurrentDoctorDay ? doctorTableData : queueData as unknown as QueueTableData | null;
+  const doctorStats = currentDoctorSnapshot?.stats;
+  const displayedStatistics = isCurrentDoctorDay
+    ? doctorStats && typeof doctorStats.total === 'number' && typeof doctorStats.waiting === 'number'
+      && typeof doctorStats.served === 'number'
+      ? { total_entries: doctorStats.total, waiting: doctorStats.waiting, completed: doctorStats.served }
+      : null
+    : statistics;
 
   // RQ-11 (F-10): классификация срока из серверного expires_at (valid/expired/
   // unspecified). Пересчитывается при открытии диалога, чтобы истекший код
@@ -247,6 +269,7 @@ const ModernQueueManager = ({
         // historical selection keeps its table and never borrows live actions.
         if (queue.date > effectiveDate || (!selectedDate && !internalDate && queue.date !== effectiveDate)) {
           setActionSnapshot(null);
+          setDoctorQueueSnapshot(null);
           setQueueLoadError(null);
           return;
         }
@@ -264,12 +287,14 @@ const ModernQueueManager = ({
             number: typeof entry.number === 'number' ? entry.number : undefined,
           }];
         });
+        setDoctorQueueSnapshot({ selectionKey, queue });
         setActionSnapshot({ selectionKey, patients });
       }
       setQueueLoadError(null);
     } catch (error) {
       if (!isCurrent()) return;
       setActionSnapshot(null);
+      setDoctorQueueSnapshot(null);
       // QMAN-FE-001 (audit 3886): a failed load of the CURRENT selection is
       // surfaced as a recoverable error with a retry — the hook has already
       // cleared the previous selection's data, so nothing stale is
@@ -631,14 +656,14 @@ const ModernQueueManager = ({
   return (
     <div className="modern-queue-manager">
       {/* Статистические карточки */}
-      {statistics &&
+      {displayedStatistics &&
       <div className="mqm-stats-grid">
           <div className="mqm-card mqm-stat-card">
             <div className="mqm-stat-icon primary">
               <User size={20} color="white" aria-hidden="true" />
             </div>
             <div>
-              <div className="mqm-stat-value">{statistics.total_entries}</div>
+              <div className="mqm-stat-value">{displayedStatistics.total_entries}</div>
               <div className="mqm-stat-label">{t('misc.mqm_total_entries')}</div>
             </div>
           </div>
@@ -648,7 +673,7 @@ const ModernQueueManager = ({
               <QrCode size={20} color="white" aria-hidden="true" />
             </div>
             <div>
-              <div className="mqm-stat-value">{statistics.waiting}</div>
+              <div className="mqm-stat-value">{displayedStatistics.waiting}</div>
               <div className="mqm-stat-label">{t('misc.mqm_waiting')}</div>
             </div>
           </div>
@@ -658,7 +683,7 @@ const ModernQueueManager = ({
               <CheckCircle size={20} color="white" aria-hidden="true" />
             </div>
             <div>
-              <div className="mqm-stat-value">{statistics.completed}</div>
+              <div className="mqm-stat-value">{displayedStatistics.completed}</div>
               <div className="mqm-stat-label">{t('misc.mqm_completed')}</div>
             </div>
           </div>
@@ -887,6 +912,22 @@ const ModernQueueManager = ({
             doctor={doctorOptions.find((item) => String(item.id) === effectiveDoctor)}
           />
         )}
+        {/* Use only linked visits on the authenticated doctor's day. Viewing
+            a closed record must never call, start or reopen a queue entry. */}
+        {(onOpenVisit || onReviewVisit) && isCurrentDoctorDay && !loading && !queueLoadError &&
+          doctorTableData?.entries?.map(({ id, status, patient_id, visit_id, number }) => {
+            const resume = status === 'in_progress' ? onOpenVisit : undefined;
+            const open = resume ?? (status === 'in_progress' || status === 'completed' ? onReviewVisit : undefined);
+            if (!open ||
+              typeof patient_id !== 'number' || !Number.isSafeInteger(patient_id) || patient_id <= 0 ||
+              typeof visit_id !== 'number' || !Number.isSafeInteger(visit_id) || visit_id <= 0) return null;
+            return (
+              <Button key={String(id)} variant={resume ? 'primary' : 'outline'} disabled={starting}
+                onClick={() => open(patient_id, visit_id)}>
+                {t(resume ? 'doctor.resume_visit' : 'doctor.review_emr')} №{String(number ?? '—')}
+              </Button>
+            );
+          })}
         {!isRegistrarMode && onStartVisit && calledPatients.length > 0 && (
           <section className="mqm-called-visits" aria-label={t('dental.dental_panel_called_waiting')}>
             <h4 className="mqm-called-visits-title">{t('dental.dental_panel_called_waiting')}</h4>
@@ -922,7 +963,7 @@ const ModernQueueManager = ({
             <h3 className="mqm-title">
               {t('misc.mqm_current_queue')}
             </h3>
-            {queueData &&
+            {!isCurrentDoctorDay && queueData &&
             <Badge variant={queueData.is_open ? 'success' : 'secondary'}>
                 {queueData.is_open ? t('misc.mqm_reception_open') : queueData.online_start_time ? t('misc.mqm_will_open_at', { time: queueData.online_start_time }) : t('misc.mqm_will_open')}
               </Badge>
@@ -946,10 +987,10 @@ const ModernQueueManager = ({
           )}
 
           <QueueTable
-            queueData={queueData as unknown as QueueTableData | null}
+            queueData={displayedQueueData}
             effectiveDoctor={String(effectiveDoctor ?? '')}
             onGenerateQR={isRegistrarMode ? generateQR : undefined}
-            loading={loading}
+            loading={loading || Boolean(isCurrentDoctorDay && !currentDoctorSnapshot && !queueLoadError)}
             t={queueTableT} />
 
         </CardContent>

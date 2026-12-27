@@ -120,13 +120,14 @@ describe('DentalVisitScreen contract (Phase 4+ minimalist visit screen)', () => 
     expect(source).toContain('useState(false)');
   });
 
-  it('completes only through the save-before-queue handler', () => {
+  it('saves editable drafts before queue completion and never resaves a locked chart', () => {
     const source = readSource('DentalVisitScreen.tsx');
 
     expect(source).toContain('onCompleteVisit={handleCompleteVisit}');
-    expect(source.indexOf('await persistDraft(targetVisitId, snapshot)')).toBeLessThan(
-      source.indexOf('await onCompleteVisit?.(snapshot)'),
-    );
+    const saveDraft = source.indexOf('if (!recordLocked) await persistDraft(targetVisitId, snapshot)');
+    const complete = source.indexOf('await onCompleteVisit?.(finalCompletionData ?? snapshot)');
+    expect(saveDraft).toBeGreaterThan(-1);
+    expect(complete).toBeGreaterThan(saveDraft);
     expect(source).toContain('Завершить визит');
   });
 

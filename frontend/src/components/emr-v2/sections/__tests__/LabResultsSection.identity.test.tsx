@@ -496,6 +496,21 @@ describe('Lab results refresh within the same encounter', () => {
 });
 
 describe('critical communications in the physician workspace', () => {
+  it('shows matched reports and critical warnings without mutations in view-only mode', async () => {
+    getWorkspaceLabsMock.mockResolvedValue(workspaceLabs([report(12, 'SYNTHETIC result')]));
+    listInstancesMock.mockResolvedValue([
+      { ...finalized(12, 'SYNTHETIC result'), patient_id: 1, visit_id: 5 },
+      finalized(13, 'SYNTHETIC missing identity'),
+    ]);
+    listCriticalMock.mockResolvedValue([task(51, 12)]);
+    render(<ThemeProvider><LabResultsSection patientId={1} visitId={5} viewOnly /></ThemeProvider>);
+    fireEvent.click(screen.getByRole('button', { name: /Результаты анализов/ }));
+    expect(await screen.findByRole('region', { name: 'Критические сообщения' })).toBeVisible();
+    expect(screen.getByText('SYNTHETIC result')).toBeVisible();
+    expect(screen.queryByText('SYNTHETIC missing identity')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Подтвердить получение|Заказать анализы/ })).toBeNull();
+  });
+
   function task(id: number, reportInstanceId: number): LabCriticalTask {
     return {
       id, report_instance_id: reportInstanceId, state: 'pending', available_actions: ['acknowledge'],

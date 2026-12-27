@@ -24,6 +24,10 @@ vi.mock('../../../i18n/useTranslation', () => {
 vi.mock('../../../contexts/ThemeContext', () => ({
   useTheme: () => ({}),
 }));
+vi.mock('../../emr-v2/sections/LabResultsSection', () => ({
+  default: ({ patientId, visitId, viewOnly }: { patientId: number; visitId: number; viewOnly: boolean }) =>
+    <div data-testid="visit-labs">{String(patientId)}/{String(visitId)}/{String(viewOnly)}</div>,
+}));
 vi.mock('../TeethChart', () => ({ default: () => null }));
 vi.mock('../ToothModal', () => ({ default: () => null }));
 vi.mock('../../ai/AIAssistant', () => ({ default: () => null }));
@@ -193,6 +197,17 @@ describe('DentalVisitScreen guarded navigation', () => {
 });
 
 describe('DentalVisitScreen EMR persistence', () => {
+  it('binds results to the loaded visit and removes them immediately on patient change', async () => {
+    const view = renderVisit();
+    expect((await screen.findByTestId('visit-labs')).textContent).toBe('7/41/true');
+    view.rerender(<DentalVisitScreen patient={patient(42, 8)} />);
+    expect(screen.queryByTestId('visit-labs')).toBeNull();
+    expect((await screen.findByTestId('visit-labs')).textContent).toBe('8/42/true');
+    view.rerender(<DentalVisitScreen patient={{ id: 7, visit_id: 43 }} />);
+    await screen.findByRole('textbox', { name: TEXTAREA_NAME });
+    expect(screen.queryByTestId('visit-labs')).toBeNull();
+  });
+
   it('does not refetch the visit EMR when a render receives a fresh translation function', async () => {
     renderVisit();
     const textarea = await screen.findByRole('textbox', { name: TEXTAREA_NAME });

@@ -18,6 +18,18 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ComplaintsField from '../ComplaintsField';
 
+describe('ComplaintsField document status', () => {
+    it('does not label a disabled draft as signed', () => {
+        render(<ComplaintsField value="SYNTHETIC" isEditable={false} />);
+        expect(screen.queryByText(/Подписан[оа]/)).not.toBeInTheDocument();
+    });
+
+    it('shows the signed label only for an explicitly signed document', () => {
+        render(<ComplaintsField value="SYNTHETIC" isEditable={false} isSigned />);
+        expect(screen.getByText(/Подписана/)).toBeInTheDocument();
+    });
+});
+
 function deferred<T>() {
     let resolve!: (value: T) => void;
     const promise = new Promise<T>((res) => { resolve = res; });
