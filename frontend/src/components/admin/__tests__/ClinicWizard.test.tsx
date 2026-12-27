@@ -1,0 +1,170 @@
+import '@testing-library/jest-dom';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ClinicSnapshot } from '../../../api/clinicWizard';
+import type { AdminRegistrarTabsResponse, ResolvedRegistrarTab } from '../../../api/registrarTabs';
+import ClinicWizard from '../ClinicWizard';
+import ClinicWizardStaff, { DiagnosticStaff } from '../ClinicWizardStaff';
+import { proposeTabs } from '../ClinicWizardTabs';
+
+const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), put: vi.fn() }));
+vi.mock('../../../api/client', () => ({ api }));
+vi.mock('../../../i18n/useTranslation', () => ({
+  useTranslation: () => ({ t: (key: string) => key, language: 'ru' }),
+}));
+
+const initial: ClinicSnapshot = {
+  version: 0, mode: 'existing', step: 1, selected: [], tabs_mode: 'legacy',
+  clinic: { name: 'SYNTHETIC-Clinic', timezone: 'UTC', currency: 'UZS' },
+  checks: [{ code: 'nurse_assignments', status: 'blocked', count: 1 }],
+  profiles: [{
+    key: 'xray', title: 'X-ray', kind: 'resource', active: true,
+    doctors: 0, resources: 1, nurses: 0, services: 5, bookable: 4, registration_ready: true,
+    service_ready: false, result_ready: false, qr_ready: false, issues: ['no_nurse', 'diagnostic_signer'],
+  }],
+};
+
+const profile: ResolvedRegistrarTab = {
+  target_kind: 'profile', target_id: 3, profile_key: 'xray', custom_title: null,
+  title: 'X-ray', title_ru: null, icon: null, queue_tags: ['xr'], color: null,
+  visible: true, available: true, reason_code: null,
+};
+const doctor: ResolvedRegistrarTab = {
+  ...profile, target_kind: 'doctor', profile_key: null, title: 'SYNTHETIC', custom_title: 'SYNTHETIC',
+};
+const desk: AdminRegistrarTabsResponse = {
+  mode: 'configured', version: 12, tabs: [doctor], options: [doctor, profile], profile_filters: [],
+};
+const saved: ClinicSnapshot = { ...initial, version: 4, step: 6, selected: ['xray'] };
+const button = (name: string) => screen.getByRole('button', { name });
+const wizard = () => render(<ClinicWizard directions={[]} onRefresh={vi.fn()} />);
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  api.get.mockResolvedValue({ data: initial });
+});
+afterEach(cleanup);
+
+describe('Clinic setup', () => {
+  it('requires explicit mode and active profiles, opens the real editors and saves only on request', async () => {
+    wizard();
+    expect(await screen.findByText(/SYNTHETIC-Clinic/)).toBeInTheDocument();
+    expect(button('admin2.sdx_next')).toBeDisabled();
+    fireEvent.click(button('clinicWizard.new'));
+    fireEvent.click(button('admin2.sdx_next'));
+    expect(button('admin2.sdx_next')).toBeDisabled();
+    expect(screen.getByRole('link', { name: /clinicWizard.ent/ })).toHaveAttribute('target', '_blank');
+    expect(screen.getByRole('link', { name: /admin2.qp_page_title/ })).toHaveAttribute('href',
+      '/admin/services?servicesTab=queue-profiles');
+    fireEvent.click(screen.getByRole('checkbox', { name: /X-ray/ }));
+    fireEvent.click(button('admin2.sdx_next'));
+    expect(api.put).not.toHaveBeenCalled();
+    expect(api.post).not.toHaveBeenCalled();
+    api.put.mockResolvedValueOnce({ data: { ...saved, mode: 'new', step: 3 } });
+    fireEvent.click(button('clinicWizard.save'));
+    await screen.findByText('clinicWizard.saved');
+    expect(api.put).toHaveBeenCalledWith('/admin/clinic-wizard',
+      { expected_version: 0, mode: 'new', step: 3, selected: ['xray'] });
+  });
+
+  it('resumes a saved step and checks actual readiness without a booking', async () => {
+    api.get.mockResolvedValue({ data: saved });
+    api.post.mockResolvedValueOnce({ data: {
+      ready: false, profiles: saved.profiles, service_count: 5, bookable_count: 4,
+    } });
+    wizard();
+    fireEvent.click(await screen.findByRole('button', { name: 'clinicWizard.run' }));
+    await screen.findByText('clinicWizard.notReady');
+    expect(screen.getByText('clinicWizard.diagnostic_signer')).toBeVisible();
+    expect(api.post).toHaveBeenCalledTimes(1);
+    expect(api.post).toHaveBeenCalledWith('/admin/clinic-wizard/check', { selected: ['xray'] });
+    expect(api.put).not.toHaveBeenCalled();
+  });
+
+  it('preserves unsaved choices on refresh, then requires explicit conflict resolution', async () => {
+    wizard();
+    fireEvent.click(await screen.findByRole('button', { name: 'clinicWizard.add' }));
+    fireEvent.click(button('admin2.sdx_next'));
+    fireEvent.click(screen.getByRole('checkbox', { name: /X-ray/ }));
+    fireEvent.click(button('admin2.sdx_refresh'));
+    await waitFor(() => expect(button('admin2.sdx_next')).toBeEnabled());
+    api.put.mockRejectedValueOnce({ response: { status: 409 } });
+    fireEvent.click(button('clinicWizard.save'));
+    await screen.findByText('clinicWizard.conflict');
+    expect(button('clinicWizard.save')).toBeDisabled();
+    api.get.mockResolvedValueOnce({ data: saved });
+    fireEvent.click(button('clinicWizard.resume'));
+    await screen.findByRole('button', { name: 'clinicWizard.run' });
+    expect(api.put).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not replace personal tabs or reveal other hidden profiles when adding a department', () => {
+    const hidden = { ...profile, target_id: 20, profile_key: 'other', visible: false };
+    const choice = { ...saved, mode: 'add' as const };
+    const proposal = proposeTabs({ ...desk, tabs: [doctor, hidden] }, choice);
+    expect(proposal.next).toEqual([doctor, hidden, profile]);
+    expect(proposeTabs({ ...desk, mode: 'legacy' }, { ...saved, mode: 'new' }).next).toEqual([profile]);
+    expect(proposeTabs({ ...desk, options: [] }, choice).unmatched).toEqual(['xray']);
+  });
+
+  it('shows a comparison and requires consent before updating versioned registrar tabs', async () => {
+    api.get.mockResolvedValueOnce({ data: { ...saved, step: 5 } }).mockResolvedValueOnce({ data: desk })
+      .mockResolvedValue({ data: { ...saved, step: 5 } });
+    api.put.mockResolvedValueOnce({ data: { ...desk, tabs: [doctor, profile], version: 13 } });
+    wizard();
+    await screen.findByText('clinicWizard.after');
+    expect(button('clinicWizard.apply')).toBeDisabled();
+    fireEvent.click(screen.getByRole('checkbox', { name: 'clinicWizard.confirmTabs' }));
+    expect(api.put).not.toHaveBeenCalled();
+    fireEvent.click(button('clinicWizard.apply'));
+    await screen.findByText('clinicWizard.applied');
+    expect(api.put).toHaveBeenCalledWith('/admin/registrar-tabs', {
+      expected_version: 12, reason: 'configure_registrar_tabs',
+      tabs: [{ target_kind: 'doctor', target_id: 3, visible: true, title: 'SYNTHETIC' },
+        { target_kind: 'profile', target_id: 3, visible: true, title: null }],
+    });
+  });
+
+  it('requires confirmation before assigning an active nurse to the selected resource', async () => {
+    api.get.mockResolvedValueOnce({ data: [
+      { id: 7, active: true, code: 'xr', display_name: 'SYNTHETIC XR' },
+      { id: 8, active: true, code: 'other', display_name: 'Other room' },
+    ] }).mockResolvedValueOnce({ data: { users: [{ id: 22, role: 'Nurse', is_active: true, username: 'SYNTHETIC N' }],
+      total_pages: 1 } }).mockResolvedValue({ data: { total: 0, items: [] } });
+    api.post.mockResolvedValueOnce({ data: {} });
+    render(<ClinicWizardStaff resourceIds={[7]} locked={false} onSaved={vi.fn()} onBusy={vi.fn()} />);
+    fireEvent.click(await screen.findByText('clinicWizard.choose'));
+    expect(screen.queryByText(/Other room/)).not.toBeInTheDocument();
+    fireEvent.click(await screen.findByText(/SYNTHETIC XR/));
+    fireEvent.click(await screen.findByText('clinicWizard.choose'));
+    fireEvent.click(await screen.findByText('SYNTHETIC N'));
+    fireEvent.click(button('clinicWizard.assign'));
+    expect(api.post).not.toHaveBeenCalled();
+    fireEvent.click(button('clinicWizard.confirm'));
+    expect(api.post).toHaveBeenCalledWith('/admin/nurse-workplace-assignments',
+      { queue_resource_id: 7, user_id: 22, cabinet_override: null });
+  });
+});
+
+it.each([true, false])('only changes the selected diagnostic signing assignment after confirmation (active=%s)', async active => {
+  const options = {
+    doctors: [{ id: 14, name: 'SYNTHETIC Dr' }],
+    rooms: [{ id: 6, name: 'SYNTHETIC X', doctor_ids: active ? [] : [14] },
+      { id: 8, name: 'Other room', doctor_ids: [] }],
+  };
+  api.get.mockResolvedValueOnce({ data: options });
+  api.put.mockResolvedValueOnce({ data: { ...options,
+    rooms: [{ id: 6, name: 'SYNTHETIC X', doctor_ids: active ? [14] : [] }] } });
+  render(<DiagnosticStaff resourceIds={[6]} locked={false} onSaved={vi.fn()} onBusy={vi.fn()} />);
+  fireEvent.click(await screen.findByText('clinicWizard.choose'));
+  expect(screen.queryByText(/Other room/)).not.toBeInTheDocument();
+  fireEvent.click(await screen.findByText('SYNTHETIC X'));
+  fireEvent.click(await screen.findByText('clinicWizard.choose'));
+  fireEvent.click(await screen.findByText(/SYNTHETIC Dr ·/));
+  fireEvent.click(button(active ? 'clinicWizard.assign' : 'clinicWizard.remove'));
+  expect(api.put).not.toHaveBeenCalled();
+  fireEvent.click(button('clinicWizard.confirm'));
+  await screen.findByText('clinicWizard.applied');
+  expect(api.put).toHaveBeenCalledWith('/diagnostics/assignments',
+    { queue_resource_id: 6, doctor_id: 14, active });
+});

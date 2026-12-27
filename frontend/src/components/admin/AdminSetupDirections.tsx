@@ -5,7 +5,7 @@ import { useTranslation } from '../../i18n/useTranslation';
  * QueueResource CRUD and permanent-address writes remain in their existing
  * surfaces; this page presents their backend facts and safe entry points.
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
     CheckCircle2,
@@ -40,6 +40,8 @@ import {
     type ChecklistServiceDto,
     readPermanentAddressSupported,
 } from './setupDirectionsReadiness';
+
+const ClinicWizard = lazy(() => import('./ClinicWizard'));
 
 type ScreenView = QueueSetupSection;
 
@@ -172,6 +174,7 @@ const AdminSetupDirections = () => {
     const selectedProfileKey = setupPageContext.profileKey;
     const [services, setServices] = useState<ChecklistServiceDto[]>([]);
     const [profiles, setProfiles] = useState<ChecklistProfileDto[]>([]);
+    const [wizardOpened, setWizardOpened] = useState(false);
     const [directions, setDirections] = useState<QueueAdminDirections | null>(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
@@ -523,6 +526,16 @@ const AdminSetupDirections = () => {
                     </Button>
                 </div>
             </div>
+
+            <details onToggle={event => { if (event.currentTarget.open) setWizardOpened(true); }}>
+                <summary className="admin-sdx-link">{t('clinicWizard.title')}</summary>
+                {wizardOpened && (
+                    <Suspense fallback={<p role="status">{t('common.loading')}</p>}>
+                        <ClinicWizard directions={directions?.directions ?? []}
+                            onRefresh={() => void loadCore(selectedDay || undefined)} />
+                    </Suspense>
+                )}
+            </details>
 
             <p className="admin-sdx-subtitle">{t('admin2.sdx_subtitle')}</p>
 
