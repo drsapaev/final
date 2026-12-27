@@ -1,4 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type MouseEvent } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { z } from 'zod';
 import { ExternalLink } from 'lucide-react';
 import {
   checkClinicSetup, readClinicSetup, saveClinicProgress, writeFailure,
@@ -16,6 +18,11 @@ import './ClinicWizard.css';
 const suggested = clinicPresets.map(item => item.key);
 const steps = ['clinic', 'profiles', 'staff', 'services', 'desk', 'check'];
 const modes = ['new', 'existing', 'add'] as const;
+const navigationState = z.object({
+  version: z.number().int().nonnegative(), mode: z.enum(modes), modePicked: z.boolean(),
+  step: z.number().int().min(1).max(6), selected: z.array(z.string().min(1).max(128)).max(500),
+});
+
 const editors: Record<number, [string, string][]> = {
   1: [['clinicWizard.clinic', '/admin/clinic-settings']],
   2: [['admin2.spec_catalog_title', '/admin/doctors'], ['admin2.cm_tab_departments', departmentEditor],
@@ -53,6 +60,8 @@ interface Props {
 
 export default function ClinicWizard({ directions, onRefresh }: Props) {
   const { t } = useTranslation();
+  const navigate = useNavigate();
+  const location = useLocation();
   const [snapshot, setSnapshot] = useState<ClinicSnapshot>();
   const [draft, setDraft] = useState<ClinicSelection>();
   const [modePicked, setModePicked] = useState(false);
@@ -68,11 +77,20 @@ export default function ClinicWizard({ directions, onRefresh }: Props) {
     readClinicSetup().then(data => {
       if (!active) return;
       setSnapshot(data);
-      setModePicked(data.version > 0);
-      setDraft({ mode: data.mode, step: data.version > 0 ? data.step : 1, selected: data.selected });
+      const restored = navigationState.safeParse(location.state?.clinicWizard);
+      // Only navigation choices survive a round trip. Always read current facts,
+      // and let newer saved progress supersede the temporary history entry.
+      if (!reload && restored.success && restored.data.version === data.version) {
+        const { mode, modePicked: picked, step, selected } = restored.data;
+        setModePicked(picked);
+        setDraft({ mode, step: picked ? step : 1, selected: [...new Set(selected)] });
+      } else {
+        setModePicked(data.version > 0);
+        setDraft({ mode: data.mode, step: data.version > 0 ? data.step : 1, selected: data.selected });
+      }
     }).catch(() => { if (active) setFailure('clinicWizard.readFailed'); });
     return () => { active = false; };
-  }, [reload]);
+  }, [reload, location.state]);
 
   function resume() {
     setDraft(undefined);
@@ -100,6 +118,16 @@ export default function ClinicWizard({ directions, onRefresh }: Props) {
       .map(item => item.owner_id));
   const missing = [...new Set([...selected, ...(mode !== 'existing' ? suggested : [])])]
     .filter(key => !profiles.some(p => p.key === key));
+  function openEditor(event: MouseEvent<HTMLAnchorElement>, path: string) {
+    event.preventDefault();
+    if (locked || !draft) return;
+    // Sign-in is tab-scoped. Retain only step and scope on this history entry.
+    navigate({ pathname: location.pathname, search: location.search }, {
+      replace: true, state: { clinicWizard: { ...draft, modePicked, version } },
+    });
+    navigate(path, { state: { clinicWizardEditor: true } });
+  }
+
   function change(patch: Partial<ClinicSelection>) {
     if (!draft || locked) return;
     setDraft({ ...draft, ...patch });
@@ -162,7 +190,7 @@ export default function ClinicWizard({ directions, onRefresh }: Props) {
       </>}
       {editors[step] && <div className="cw-links">
         {editors[step].map(([label, path]) =>
-          <a href={path} target="_blank" rel="noopener noreferrer" key={path}>
+          <a href={path} aria-disabled={locked} onClick={event => openEditor(event, path)} key={path}>
             {t(label)} <ExternalLink size={14} aria-hidden="true" />
           </a>)}
         <small>{t('clinicWizard.return')}</small>
@@ -176,7 +204,8 @@ export default function ClinicWizard({ directions, onRefresh }: Props) {
         {missing.length > 0 && <div className="cw-task"><h4>{t('clinicWizard.missing')}</h4>
           <div className="cw-grid">{missing.map(key => selected.includes(key)
             ? <Checkbox key={key} disabled={locked} checked label={key} onChange={() => select(key, false)} />
-            : <a key={key} href={departmentEditor + '&firstService=' + encodeURIComponent(key)} target="_blank" rel="noopener noreferrer">
+            : <a key={key} href={departmentEditor + '&firstService=' + encodeURIComponent(key)}
+              aria-disabled={locked} onClick={event => openEditor(event, event.currentTarget.pathname + event.currentTarget.search)}>
               {t('clinicWizard.' + key)} · {key} <ExternalLink size={14} aria-hidden="true" />
             </a>)}</div>
         </div>}

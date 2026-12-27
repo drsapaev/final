@@ -1,6 +1,7 @@
 import '@testing-library/jest-dom';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
 import type { ClinicSnapshot } from '../../../api/clinicWizard';
 import type { AdminRegistrarTabsResponse, ResolvedRegistrarTab } from '../../../api/registrarTabs';
 import ClinicWizardNames from '../ClinicWizardNames';
@@ -39,7 +40,18 @@ const desk: AdminRegistrarTabsResponse = {
 };
 const saved: ClinicSnapshot = { ...initial, version: 4, step: 6, selected: ['xray'] };
 const button = (name: string) => screen.getByRole('button', { name });
-const wizard = () => render(<ClinicWizard directions={[]} onRefresh={vi.fn()} />);
+function ExampleEditor() {
+  const navigate = useNavigate();
+  return <button type="button" onClick={() => navigate(-1)}>Back to wizard</button>;
+}
+const wizard = () => render(
+  <MemoryRouter initialEntries={['/admin/setup-directions']}>
+    <Routes>
+      <Route path="/admin/setup-directions" element={<ClinicWizard directions={[]} onRefresh={vi.fn()} />} />
+      <Route path="/admin/clinic-management" element={<ExampleEditor />} />
+    </Routes>
+  </MemoryRouter>,
+);
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -56,7 +68,7 @@ describe('Clinic setup', () => {
     fireEvent.click(button('admin2.sdx_next'));
     expect(button('admin2.sdx_next')).toBeDisabled();
     const newEnt = screen.getByRole('link', { name: /clinicWizard.ent/ });
-    expect(newEnt).toHaveAttribute('target', '_blank');
+    expect(newEnt).not.toHaveAttribute('target');
     expect(newEnt).toHaveAttribute('href', '/admin/clinic-management?clinicTab=departments&firstService=ent');
     expect(screen.getByRole('link', { name: /admin2.qp_page_title/ })).toHaveAttribute('href',
       '/admin/services?servicesTab=queue-profiles');
@@ -69,6 +81,23 @@ describe('Clinic setup', () => {
     await screen.findByText('clinicWizard.saved');
     expect(api.put).toHaveBeenCalledWith('/admin/clinic-wizard',
       { expected_version: 0, mode: 'new', step: 3, selected: ['xray'] });
+  });
+
+  it('returns from the editor to the unsaved step and selection, using fresh server facts', async () => {
+    wizard();
+    fireEvent.click(await screen.findByRole('button', { name: 'clinicWizard.new' }));
+    fireEvent.click(button('admin2.sdx_next'));
+    fireEvent.click(screen.getByRole('checkbox', { name: /X-ray/ }));
+    fireEvent.click(screen.getByRole('link', { name: /clinicWizard.ent/ }));
+    const back = await screen.findByRole('button', { name: 'Back to wizard' });
+    api.get.mockResolvedValueOnce({ data: { ...initial, profiles: [
+      ...initial.profiles, { ...initial.profiles[0], key: 'ent', title: 'SYNTHETIC ENT' },
+    ] } });
+    fireEvent.click(back);
+    expect(await screen.findByRole('checkbox', { name: /SYNTHETIC ENT/ })).toHaveAttribute('aria-checked', 'false');
+    expect(screen.getByRole('checkbox', { name: /X-ray/ })).toHaveAttribute('aria-checked', 'true');
+    expect(api.put).not.toHaveBeenCalled();
+    expect(api.post).not.toHaveBeenCalled();
   });
 
   it('resumes a saved step and checks actual readiness without a booking', async () => {

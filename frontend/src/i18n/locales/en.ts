@@ -3382,7 +3382,7 @@ const en = {
     new: "Set up a new clinic",
     existing: "Review an existing clinic",
     add: "Add a specialty or service area",
-    return: "Editors open in a new tab. After saving, return here and select Refresh.",
+    return: "After saving, use your browser’s Back button to return to the wizard. Data will refresh automatically.",
     templates: "Laboratory forms",
     display: "Queue display",
     queue: "Queue settings",

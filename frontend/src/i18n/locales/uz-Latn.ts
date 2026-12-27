@@ -3382,7 +3382,7 @@ const uzLatn = {
     new: "Yangi klinikani sozlash",
     existing: "Mavjud klinikani tekshirish",
     add: "Yo‘nalish qo‘shish",
-    return: "Muharrir yangi varaqda ochiladi. Saqlab, bu yerga qayting va yangilang.",
+    return: "Saqlagach, brauzerdagi «Orqaga» tugmasi bilan ustaga qayting. Ma’lumot avtomatik yangilanadi.",
     templates: "Laboratoriya blanklari",
     display: "Tablo",
     queue: "Navbat sozlamalari",

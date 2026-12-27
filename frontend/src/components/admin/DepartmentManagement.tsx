@@ -1445,7 +1445,7 @@ const DepartmentManagement = ({ preset }: { preset?: ClinicPreset }) => {
                     </div>
                 </div>
 
-                <a href="/admin/services?servicesTab=catalog" target="_blank" rel="noopener noreferrer">
+                <a href="/admin/services?servicesTab=catalog">
                     {t('admin2.asv_tab_catalog')}
                 </a>
 
