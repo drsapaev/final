@@ -12057,6 +12057,18 @@ const uzLatn = {
     template: 'Shablon'
   },
   registrarPanel: {
+    referrals_title: 'Yoʻllanmalar',
+    referrals_ticket: 'Talon',
+    referrals_room: 'Xona',
+    referrals_source: 'Dastlabki qabul',
+    referrals_confirm: 'Narxni tasdiqlash va talon berish',
+    referrals_back: 'Yoʻllanmalarga qaytish',
+    referrals_empty: 'Kutilayotgan yoʻllanmalar yoʻq.',
+    referrals_refresh: 'Yoʻllanmalarni yangilash',
+    referrals_load: 'Yoʻllanmalar yuklanmadi.',
+    referrals_price: 'Narxni tekshirib boʻlmadi. Roʻyxatni yangilang.',
+    referrals_changed: 'Yoʻllanma yoki narx oʻzgardi. Roʻyxatni yangilang va tekshiring.',
+    referrals_uncertain: 'Natija tasdiqlanmadi. Navbatni tekshiring yoki shu soʻrovni takrorlang.',
     patient_prefill_error: 'Tanlangan bemorni yuklab boʻlmadi. Qayta urinib koʻring.',
     patient_prefill_retry: 'Qayta urinish',
     transferReason: "O‘tkazish sababi",

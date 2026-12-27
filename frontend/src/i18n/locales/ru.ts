@@ -12204,6 +12204,18 @@ const ru = {
   },
 
   registrarPanel: {
+    referrals_title: 'Направления',
+    referrals_ticket: 'Талон',
+    referrals_room: 'Кабинет',
+    referrals_source: 'Исходный визит',
+    referrals_confirm: 'Подтвердить стоимость и выдать талон',
+    referrals_back: 'К списку направлений',
+    referrals_empty: 'Нет направлений для оформления.',
+    referrals_refresh: 'Обновить направления',
+    referrals_load: 'Не удалось загрузить направления.',
+    referrals_price: 'Не удалось проверить стоимость. Обновите список.',
+    referrals_changed: 'Направление или цена изменились. Обновите список и проверьте данные.',
+    referrals_uncertain: 'Результат не подтверждён. Проверьте очередь или повторите тот же запрос.',
     patient_prefill_error: 'Не удалось загрузить выбранного пациента. Повторите попытку.',
     patient_prefill_retry: 'Повторить',
     transferReason: "Причина перевода",

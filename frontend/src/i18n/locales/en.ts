@@ -12061,6 +12061,18 @@ const en = {
     template: 'Template'
   },
   registrarPanel: {
+    referrals_title: 'Referrals',
+    referrals_ticket: 'Ticket',
+    referrals_room: 'Room',
+    referrals_source: 'Original visit',
+    referrals_confirm: 'Confirm price and issue ticket',
+    referrals_back: 'Back to referrals',
+    referrals_empty: 'No pending referrals.',
+    referrals_refresh: 'Refresh referrals',
+    referrals_load: 'Could not load referrals.',
+    referrals_price: 'Could not verify the price. Refresh the list.',
+    referrals_changed: 'The referral or price changed. Refresh and review.',
+    referrals_uncertain: 'Result unconfirmed. Check the queue or retry the same request.',
     patient_prefill_error: 'Could not load the selected patient. Try again.',
     patient_prefill_retry: 'Try again',
     transferReason: "Transfer reason",

@@ -31,6 +31,7 @@ import {
 import { doctorTabButtonIdFor, tabButtonIdFor } from '../../../components/navigation/Tabs';
 import { ArrowUpDown, AlertTriangle, FileText, Plus, Search, X } from 'lucide-react';
 import QueueTransferForm from './QueueTransferForm';
+import DiagnosticReferrals from './DiagnosticReferrals';
 
 interface WorklistViewProps {
   // presentation inputs
@@ -211,6 +212,9 @@ const WorklistView = ({
             </Badge>
           }
           {appointmentsLoading && <Badge variant="info">{tI18n('registrarPanel.loading')}</Badge>}
+          {dataSource === 'api' && selectedDate === today && (
+            <DiagnosticReferrals disabled={viewOnly} onRegistered={onRetry} t={tI18n} />
+          )}
           <span className="registrar-local-create">
           <Button
           variant="primary"

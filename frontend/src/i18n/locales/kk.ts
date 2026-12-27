@@ -12057,6 +12057,18 @@ const kk = {
     template: 'Үлгі'
   },
   registrarPanel: {
+    referrals_title: 'Жолдамалар',
+    referrals_ticket: 'Талон',
+    referrals_room: 'Кабинет',
+    referrals_source: 'Бастапқы қабылдау',
+    referrals_confirm: 'Бағаны растау және талон беру',
+    referrals_back: 'Жолдамаларға оралу',
+    referrals_empty: 'Күтудегі жолдамалар жоқ.',
+    referrals_refresh: 'Жолдамаларды жаңарту',
+    referrals_load: 'Жолдамалар жүктелмеді.',
+    referrals_price: 'Баға расталмады. Тізімді жаңартыңыз.',
+    referrals_changed: 'Жолдама немесе баға өзгерді. Тізімді жаңартып, деректерді тексеріңіз.',
+    referrals_uncertain: 'Нәтиже расталмады. Кезекті тексеріңіз немесе сол сұрауды қайталаңыз.',
     patient_prefill_error: 'Таңдалған пациентті жүктеу мүмкін болмады. Қайталап көріңіз.',
     patient_prefill_retry: 'Қайталау',
     transferReason: "Ауыстыру себебі",

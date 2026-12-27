@@ -1,0 +1,90 @@
+import '@testing-library/jest-dom';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ThemeProvider } from '@/contexts/ThemeContext';
+import { api } from '@/api/client';
+import { createRegistrarCart } from '@/api/patients';
+import DiagnosticReferrals from '../DiagnosticReferrals';
+
+vi.mock('@/api/client', () => ({ api: { get: vi.fn(), post: vi.fn() } }));
+vi.mock('@/api/patients', () => ({ createRegistrarCart: vi.fn() }));
+const pending = {
+  id: 12, source_visit_id: 45, patient_id: 7, patient_name: 'SYNTHETIC-Patient',
+  service_id: 32, service_name: 'SYNTHETIC-Xray', queue_tag: 'xray', visit_date: '2026-12-28',
+  price: '90000', currency: 'UZS',
+};
+const quote = {
+  items: [{ service_id: 32, service_name: pending.service_name, quantity: 1, final_price: '92000.00' }],
+  total_amount: '92000.00', currency: 'UZS', approval_status: 'approved', quote_token: 'synthetic-quote',
+};
+const receipt = {
+  success: true, visit_ids: [71],
+  queue_numbers: { '71': [{ queue_tag: 'xray', queue_cabinet: '104', number: 8 }] },
+};
+const done = vi.fn();
+
+async function preview() {
+  render(<ThemeProvider><DiagnosticReferrals t={(k) => k} disabled={false} onRegistered={done} /></ThemeProvider>);
+  expect(api.get).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText('registrarPanel.referrals_title'));
+  fireEvent.click(await screen.findByText(/SYNTHETIC-Patient/));
+  expect(api.get).toHaveBeenCalledWith('/diagnostics/pending');
+  expect(api.post).toHaveBeenCalledWith('/registrar/cart/quote', {
+    items: [{ service_id: 32, quantity: 1 }], pricing_mode: 'cart', discount_mode: 'none', all_free: false,
+  });
+}
+
+describe('Paid diagnostic referrals', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(api.get).mockResolvedValueOnce({ data: [pending] } as never)
+      .mockResolvedValue({ data: [] } as never);
+    vi.mocked(api.post).mockResolvedValue({ data: quote } as never);
+    vi.mocked(createRegistrarCart).mockResolvedValue(receipt);
+  });
+
+  it('shows the authoritative price and creates one separate visit only after confirmation', async () => {
+    await preview();
+    expect(await screen.findByText('92000.00 UZS')).toBeVisible();
+    expect(createRegistrarCart).not.toHaveBeenCalled();
+    const confirm = screen.getByText('registrarPanel.referrals_confirm');
+    fireEvent.click(confirm);
+    fireEvent.click(confirm);
+    expect(await screen.findByText(/№ 8/)).toHaveTextContent('104');
+    expect(createRegistrarCart).toHaveBeenCalledTimes(1);
+    expect(createRegistrarCart).toHaveBeenCalledWith({
+      diagnostic_referral_id: 12, patient_id: 7, today_only: true, quote_token: 'synthetic-quote',
+      visits: [{ visit_date: '2026-12-28', department: 'xray', services: [{ service_id: 32, quantity: 1 }] }],
+    }, { idempotencyKey: expect.any(String) });
+    await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+    expect(done).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not confirm a different service', async () => {
+    vi.mocked(api.post).mockResolvedValue({ data: { ...quote, items: [{ ...quote.items[0], service_id: 99 }] } } as never);
+    await preview();
+    expect(await screen.findByRole('alert')).toHaveTextContent('registrarPanel.referrals_price');
+    expect(createRegistrarCart).not.toHaveBeenCalled();
+  });
+
+  it('requires a new selection after a conflict', async () => {
+    vi.mocked(createRegistrarCart).mockRejectedValueOnce({ response: { status: 409 } });
+    await preview();
+    fireEvent.click(await screen.findByText('registrarPanel.referrals_confirm'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('registrarPanel.referrals_changed');
+    expect(screen.queryByText('registrarPanel.referrals_confirm')).toBeNull();
+    expect(done).not.toHaveBeenCalled();
+  });
+
+  it('reuses the identical key and payload after losing a response', async () => {
+    vi.mocked(createRegistrarCart).mockRejectedValueOnce(new Error('offline'));
+    await preview();
+    fireEvent.click(await screen.findByText('registrarPanel.referrals_confirm'));
+    fireEvent.click(await screen.findByText('registrarPanel.ds_retry'));
+    expect(await screen.findByText(/№ 8/)).toBeVisible();
+    const [first, retry] = vi.mocked(createRegistrarCart).mock.calls;
+    expect(first[1]?.idempotencyKey).toBeTruthy();
+    expect(retry).toEqual(first);
+    expect(done).toHaveBeenCalledTimes(1);
+  });
+});

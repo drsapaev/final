@@ -12068,6 +12068,18 @@ const uzCyrl = {
     template: 'Шаблон'
   },
   registrarPanel: {
+    referrals_title: 'Йўлланмалар',
+    referrals_ticket: 'Талон',
+    referrals_room: 'Хона',
+    referrals_source: 'Дастлабки қабул',
+    referrals_confirm: 'Нархни тасдиқлаш ва талон бериш',
+    referrals_back: 'Йўлланмаларга қайтиш',
+    referrals_empty: 'Кутилаётган йўлланмалар йўқ.',
+    referrals_refresh: 'Йўлланмаларни янгилаш',
+    referrals_load: 'Йўлланмалар юкланмади.',
+    referrals_price: 'Нархни текшириб бўлмади. Рўйхатни янгиланг.',
+    referrals_changed: 'Йўлланма ёки нарх ўзгарди. Рўйхатни янгиланг ва текширинг.',
+    referrals_uncertain: 'Натижа тасдиқланмади. Навбатни текширинг ёки шу сўровни такрорланг.',
     patient_prefill_error: 'Танланган беморни юклаб бўлмади. Қайта уриниб кўринг.',
     patient_prefill_retry: 'Қайта уриниш',
     transferReason: "Ўтказиш сабаби",
