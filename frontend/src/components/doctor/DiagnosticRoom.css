@@ -1,0 +1,23 @@
+.diagnostic-room,
+.diagnostic-room__form {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.diagnostic-room {
+  padding: 16px;
+  margin-block: 12px 20px;
+  background: var(--mac-bg-primary);
+  border: 1px solid var(--mac-border);
+  border-radius: 16px;
+}
+.diagnostic-room__row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.diagnostic-room__row > span { flex: 1 1 230px; }
+.diagnostic-room p { margin: 0; }
+.diagnostic-room__form label { display: grid; gap: 8px; }

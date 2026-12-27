@@ -3,6 +3,7 @@ import { Calendar, CheckCircle, Clock, User } from 'lucide-react';
 
 import { Card, AnimatedTransition } from '../../../components/ui/macos';
 import type { DoctorStyles } from '../useDoctorStyles';
+import DiagnosticRoom from '../../../components/doctor/DiagnosticRoom';
 
 /**
  * PR-UI-15-2: the dashboard stats grid extracted verbatim from
@@ -26,6 +27,7 @@ export default function DoctorDashboardTab({
     <AnimatedTransition type="fade" delay={100}>
       <div>
         {/* Статистика */}
+        <DiagnosticRoom />
         <div style={dashboardGridStyle}>
           <AnimatedTransition type="scale" delay={200}>
             <Card

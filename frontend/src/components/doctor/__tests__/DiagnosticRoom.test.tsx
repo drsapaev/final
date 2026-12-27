@@ -1,0 +1,40 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { beforeEach, expect, it, vi } from 'vitest';
+import DiagnosticRoom from '../DiagnosticRoom';
+
+const { get, post } = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
+vi.mock('../../../api/client', () => ({ api: { get, post }, getAuthSessionGeneration: () => 1 }));
+vi.mock('../../../i18n/useTranslation', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('../../ui/macos', () => ({ Button: 'button', Textarea: 'textarea' }));
+
+beforeEach(() => {
+  get.mockReset().mockResolvedValue({ data: [] });
+  post.mockReset().mockResolvedValue({ data: {} });
+});
+it('binds the reviewed version to the selected study, including days without a queue', async () => {
+  get.mockResolvedValueOnce({ data: [{ id: 9, name: 'Room A' }] })
+    .mockRejectedValueOnce(new Error('closed'))
+    .mockResolvedValueOnce({ data: [{ execution_id: 57, patient_id: 1, patient_name: 'Synthetic',
+      visit_id: 22, service_name: 'Study', version: 2, conclusion: 'prior' }] });
+  render(<DiagnosticRoom />);
+  fireEvent.click(await screen.findByText('Room A'));
+  fireEvent.click(await screen.findByText(/imaging.amend/));
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'corrected' } });
+  fireEvent.click(screen.getByText('imaging.review'));
+  expect(post).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText('imaging.sign'));
+  await waitFor(() => expect(post).toHaveBeenCalledWith('/diagnostics/rooms/9/studies/57/sign',
+    { expected_version: 2, conclusion: 'corrected' }));
+});
+it('uses the room claim and does not offer a colleague’s active ticket', async () => {
+  get.mockResolvedValueOnce({ data: [{ id: 7, name: 'Scan' }] })
+    .mockResolvedValueOnce({ data: { queue_resource_id: 7, waiting: [], active: [
+      { id: 3, patient_name: 'Other', is_my_claim: false, status: 'called' },
+      { id: 8, patient_name: 'Mine', is_my_claim: true, status: 'called' },
+    ] } }).mockResolvedValueOnce({ data: [] });
+  render(<DiagnosticRoom />);
+  fireEvent.click(await screen.findByText('Scan'));
+  fireEvent.click(await screen.findByText('imaging.start'));
+  expect(screen.queryByText(/Other/)).toBeNull();
+  await waitFor(() => expect(post).toHaveBeenCalledWith('/diagnostics/rooms/7/start/8', undefined));
+});
