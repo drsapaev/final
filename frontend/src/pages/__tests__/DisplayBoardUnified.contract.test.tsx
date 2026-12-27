@@ -40,10 +40,14 @@ describe('DisplayBoardUnified contract', () => {
     vi.useRealTimers();
   });
 
-  it.each([true, false])('uses a silent first snapshot for each queue day (sound enabled %s)', async (soundInitial) => {
+  it.each([true, false])('keeps REST counter polls silent, including a new ticket and clinic day (sound enabled %s)', async (soundInitial) => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-21T12:00:00Z'));
-    let snapshot = { date_str: '2026-12-21', last_ticket: 47 };
+    let snapshot = { date_str: '2026-12-21', last_ticket: 47, stats_available: true, sound_enabled: true, volume_level: 70, voice_announcements: true };
+    const audioContext = vi.fn();
+    const speak = vi.fn();
+    vi.stubGlobal('AudioContext', audioContext);
+    vi.stubGlobal('speechSynthesis', { getVoices: () => [{ lang: 'ru-RU' }], speak, cancel: vi.fn() });
     apiMock.api.get.mockImplementation(async (url: string) => ({
       data: url === '/board/state' ? snapshot : [],
     }));
@@ -55,15 +59,19 @@ describe('DisplayBoardUnified contract', () => {
         view = render(<DisplayBoardUnified department="Reg" boardId="main_board" soundInitial={soundInitial} />);
       });
       expect(play).not.toHaveBeenCalled();
-      snapshot = { date_str: '2026-12-22', last_ticket: 1 };
+      snapshot = { ...snapshot, date_str: '2026-12-22', last_ticket: 1 };
       await act(async () => { await vi.advanceTimersByTimeAsync(30000); });
       expect(play).not.toHaveBeenCalled();
       snapshot = { ...snapshot, last_ticket: 2 };
       await act(async () => { await vi.advanceTimersByTimeAsync(30000); });
-      expect(play).toHaveBeenCalledTimes(soundInitial ? 1 : 0);
+      expect(play).not.toHaveBeenCalled();
+      expect(audioContext).not.toHaveBeenCalled();
+      expect(speak).not.toHaveBeenCalled();
+      expect(apiMock.api.get.mock.calls.filter(([url]) => url === '/board/state').length).toBeGreaterThanOrEqual(3);
       expect(wsMock.openDisplayBoardWS).toHaveBeenCalledTimes(1);
     } finally {
       view?.unmount();
+      vi.unstubAllGlobals();
     }
   });
 
@@ -155,11 +163,13 @@ describe('DisplayBoardUnified contract', () => {
         department: 'Reg',
         date_str: '2026-05-23',
         is_open: true,
+        show_patient_names: 'full',
         start_number: 1,
         last_ticket: 17,
         waiting: 4,
         serving: 2,
         done: 1,
+        stats_available: true,
         queue_entries: [
           { number: 99, patient_name: 'REST Patient', status: 'waiting' },
         ],
@@ -190,7 +200,8 @@ describe('DisplayBoardUnified contract', () => {
         params: { department: 'Reg', date: '2026-05-23', board: 'main_board' },
       });
     });
-    expect(screen.getByText('17')).toBeInTheDocument();
+    expect(screen.queryByText('17')).not.toBeInTheDocument();
+    expect(screen.queryByText('4')).not.toBeInTheDocument();
     expect(screen.queryByText('REST Patient')).not.toBeInTheDocument();
     expect(screen.queryByText('REST Call')).not.toBeInTheDocument();
     expect(screen.queryByText(/REST Announcement/)).not.toBeInTheDocument();
@@ -216,6 +227,7 @@ describe('DisplayBoardUnified contract', () => {
 
     expect(await screen.findByText('WS Call')).toBeInTheDocument();
     expect(screen.getByText(/WS Announcement/)).toBeInTheDocument();
+    expect(screen.getByText('4')).toBeInTheDocument();
   });
 });
 
@@ -229,11 +241,13 @@ describe('DisplayBoardUnified row distinctness (RQ-24.a.2)', () => {
         department: 'Reg',
         date_str: '2026-05-23',
         is_open: true,
+        show_patient_names: 'full',
         last_ticket: 0,
       },
     });
-    let wsMessageHandler: ((data: unknown) => void) | null = null;
-    wsMock.openDisplayBoardWS.mockImplementation((_boardId: string, onMessage: (data: unknown) => void, onConnect?: () => void) => {
+    let wsMessageHandler: ((data: unknown, reply?: undefined, requestSnapshot?: () => boolean) => void) | null = null;
+    const requestSnapshot = vi.fn(() => true);
+    wsMock.openDisplayBoardWS.mockImplementation((_boardId: string, onMessage: (data: unknown, reply?: undefined, requestSnapshot?: () => boolean) => void, onConnect?: () => void) => {
       wsMessageHandler = onMessage;
       onConnect?.();
       return vi.fn();
@@ -255,7 +269,12 @@ describe('DisplayBoardUnified row distinctness (RQ-24.a.2)', () => {
         params: { department: 'Reg', date: '2026-05-23', board: 'main_board' },
       });
     });
-    return { view, push: (msg: unknown) => act(() => { wsMessageHandler!(msg); }) };
+    const push = (msg: unknown) => act(() => { wsMessageHandler!(msg, undefined, requestSnapshot); });
+    const confirmRows = async (queue_entries: unknown[]) => {
+      await waitFor(() => expect(requestSnapshot).toHaveBeenCalledTimes(1));
+      push({ type: 'initial_state', data: { queue_entries, current_call: null } });
+    };
+    return { view, push, confirmRows };
   };
 
   beforeEach(() => {
@@ -264,8 +283,10 @@ describe('DisplayBoardUnified row distinctness (RQ-24.a.2)', () => {
     window.HTMLMediaElement.prototype.play = vi.fn().mockResolvedValue(undefined);
   });
 
-  it('attaches queue-level owner/specialty/cabinet from queue_update to rows', async () => {
-    const { push } = await renderBoard();
+  it('shows owner/specialty/cabinet from the authoritative snapshot after queue_update', async () => {
+    const { push, confirmRows } = await renderBoard();
+
+    push({ type: 'initial_state', data: { queue_entries: [], current_call: null } });
 
     push({
       type: 'queue_update',
@@ -279,8 +300,10 @@ describe('DisplayBoardUnified row distinctness (RQ-24.a.2)', () => {
       },
     });
 
-    // Row renders the owner and cabinet that the backend attaches per queue message
-    // (the row div prefixes values with an emoji glyph — match by substring).
+    expect(screen.queryByText(/Synthetic Doctor A/)).not.toBeInTheDocument();
+    await confirmRows([{ id: 7, queue_id: 1, number: 7, patient_name: 'Synthetic Patient 1', status: 'waiting',
+      doctor_name: 'Synthetic Doctor A', specialty: 'cardiology', cabinet: '203' }]);
+    // Owner and cabinet come from the authoritative board snapshot.
     expect(await screen.findByText(/Synthetic Doctor A/)).toBeInTheDocument();
     expect(screen.getByText(/203/)).toBeInTheDocument();
   });
@@ -332,21 +355,22 @@ describe('DisplayBoardUnified row distinctness (RQ-24.a.2)', () => {
 
 // QR-FE-008: a queue_update payload describes exactly ONE daily queue
 // (backend display_websocket broadcasts a per-queue subset to every board).
-// The board must merge by the backend-owned queue_id instead of replacing
-// the whole read-model — rows of untouched queues must survive a foreign
-// queue's update. Synthetic fixtures only.
-describe('DisplayBoardUnified queue-scoped merge (QR-FE-008)', () => {
+// Without a comparable revision the payload invalidates the board; a full
+// WS snapshot preserves backend-owned queue identity for all queues.
+describe('DisplayBoardUnified queue-scoped reconciliation (QR-FE-008)', () => {
   const renderBoard = async () => {
     apiMock.api.get.mockResolvedValueOnce({
       data: {
         department: 'Reg',
         date_str: '2026-05-23',
         is_open: true,
+        show_patient_names: 'full',
         last_ticket: 0,
       },
     });
-    let wsMessageHandler: ((data: unknown) => void) | null = null;
-    wsMock.openDisplayBoardWS.mockImplementation((_boardId: string, onMessage: (data: unknown) => void, onConnect?: () => void) => {
+    let wsMessageHandler: ((data: unknown, reply?: undefined, requestSnapshot?: () => boolean) => void) | null = null;
+    const requestSnapshot = vi.fn(() => true);
+    wsMock.openDisplayBoardWS.mockImplementation((_boardId: string, onMessage: (data: unknown, reply?: undefined, requestSnapshot?: () => boolean) => void, onConnect?: () => void) => {
       wsMessageHandler = onMessage;
       onConnect?.();
       return vi.fn();
@@ -367,7 +391,12 @@ describe('DisplayBoardUnified queue-scoped merge (QR-FE-008)', () => {
         params: { department: 'Reg', date: '2026-05-23', board: 'main_board' },
       });
     });
-    return { view, push: (msg: unknown) => act(() => { wsMessageHandler!(msg); }) };
+    const push = (msg: unknown) => act(() => { wsMessageHandler!(msg, undefined, requestSnapshot); });
+    const confirmRows = async (queue_entries: unknown[]) => {
+      await waitFor(() => expect(requestSnapshot).toHaveBeenCalledTimes(1));
+      push({ type: 'initial_state', data: { queue_entries, current_call: null } });
+    };
+    return { view, push, confirmRows };
   };
 
   beforeEach(() => {
@@ -376,9 +405,9 @@ describe('DisplayBoardUnified queue-scoped merge (QR-FE-008)', () => {
     window.HTMLMediaElement.prototype.play = vi.fn().mockResolvedValue(undefined);
   });
 
-  it('queue_update scoped to queue A keeps queue B rows visible', async () => {
+  it('queue_update scoped to queue A keeps queue B rows visible after authoritative reconciliation', async () => {
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const { push } = await renderBoard();
+    const { push, confirmRows } = await renderBoard();
 
     // Board-wide snapshot: queue A (queue_id 1) and queue B (queue_id 2),
     // both showing ticket №7 with distinct entry ids and owners.
@@ -412,6 +441,12 @@ describe('DisplayBoardUnified queue-scoped merge (QR-FE-008)', () => {
       },
     });
 
+    expect(screen.queryByText('Synthetic Patient A7-called')).not.toBeInTheDocument();
+    expect(screen.getByText('Synthetic Patient B7')).toBeInTheDocument();
+    await confirmRows([
+      { id: 11, queue_id: 1, number: 7, patient_name: 'Synthetic Patient A7-called', status: 'called', doctor_name: 'Synthetic Doctor A', cabinet: '203' },
+      { id: 12, queue_id: 2, number: 7, patient_name: 'Synthetic Patient B7', status: 'waiting', doctor_name: 'Synthetic Doctor B' },
+    ]);
     // A is updated in place…
     expect(await screen.findByText('Synthetic Patient A7-called')).toBeInTheDocument();
     // …and B survives the foreign queue's update (no cross-queue wipe).
@@ -428,7 +463,7 @@ describe('DisplayBoardUnified queue-scoped merge (QR-FE-008)', () => {
   });
 
   it('scoped update drops completed rows of its queue but keeps other queues', async () => {
-    const { push } = await renderBoard();
+    const { push, confirmRows } = await renderBoard();
 
     push({
       type: 'initial_state',
@@ -459,14 +494,14 @@ describe('DisplayBoardUnified queue-scoped merge (QR-FE-008)', () => {
       },
     });
 
-    await waitFor(() => {
-      expect(screen.queryByText('Synthetic Patient A3')).not.toBeInTheDocument();
-    });
+    expect(screen.getByText('Synthetic Patient A3')).toBeInTheDocument();
+    await confirmRows([{ id: 22, queue_id: 2, number: 4, patient_name: 'Synthetic Patient B4', status: 'waiting', doctor_name: 'Synthetic Doctor B' }]);
+    expect(screen.queryByText('Synthetic Patient A3')).not.toBeInTheDocument();
     expect(screen.getByText('Synthetic Patient B4')).toBeInTheDocument();
   });
 
-  it('queue_update without queue_id falls back to full replace (contract-drift guard)', async () => {
-    const { push } = await renderBoard();
+  it('queue_update without queue_id does not guess scope and reconciles from the board snapshot', async () => {
+    const { push, confirmRows } = await renderBoard();
 
     push({
       type: 'initial_state',
@@ -481,9 +516,8 @@ describe('DisplayBoardUnified queue-scoped merge (QR-FE-008)', () => {
     });
     expect(await screen.findByText('Synthetic Patient A7')).toBeInTheDocument();
 
-    // Legacy backend payload without queue_id: previous full-replace
-    // behavior is kept deliberately — ownership is never guessed from
-    // ticket numbers or specialty labels.
+    // Legacy unscoped payload must never be used to erase other queues.
+    // Ownership is taken from the full authoritative state, not guessed.
     push({
       type: 'queue_update',
       data: {
@@ -494,8 +528,14 @@ describe('DisplayBoardUnified queue-scoped merge (QR-FE-008)', () => {
       },
     });
 
+    expect(screen.queryByText('Synthetic Patient A7-v2')).not.toBeInTheDocument();
+    expect(screen.getByText('Synthetic Patient B8')).toBeInTheDocument();
+    await confirmRows([
+      { id: 31, queue_id: 1, number: 7, patient_name: 'Synthetic Patient A7-v2', status: 'called', doctor_name: 'Synthetic Doctor A' },
+      { id: 32, queue_id: 2, number: 8, patient_name: 'Synthetic Patient B8', status: 'waiting', doctor_name: 'Synthetic Doctor B' },
+    ]);
     expect(await screen.findByText('Synthetic Patient A7-v2')).toBeInTheDocument();
-    expect(screen.queryByText('Synthetic Patient B8')).not.toBeInTheDocument();
+    expect(screen.getByText('Synthetic Patient B8')).toBeInTheDocument();
   });
 });
 
@@ -515,7 +555,9 @@ describe('DisplayBoardUnified stale-WS banner (QR-FE-009)', () => {
     });
     let onConnectCb: (() => void) | null = null;
     let onDisconnectCb: (() => void) | null = null;
-    wsMock.openDisplayBoardWS.mockImplementation((_boardId: string, _onMessage: (data: unknown) => void, onConnect?: () => void, onDisconnect?: () => void) => {
+    let onMessageCb: ((data: unknown) => void) | null = null;
+    wsMock.openDisplayBoardWS.mockImplementation((_boardId: string, onMessage: (data: unknown) => void, onConnect?: () => void, onDisconnect?: () => void) => {
+      onMessageCb = onMessage;
       onConnectCb = onConnect ?? null;
       onDisconnectCb = onDisconnect ?? null;
       return vi.fn();
@@ -540,6 +582,7 @@ describe('DisplayBoardUnified stale-WS banner (QR-FE-009)', () => {
       view,
       connect: () => act(() => { onConnectCb?.(); }),
       disconnect: () => act(() => { onDisconnectCb?.(); }),
+      snapshot: () => act(() => { onMessageCb?.({ type: 'initial_state', data: { queue_entries: [] } }); }),
     };
   };
 
@@ -550,12 +593,13 @@ describe('DisplayBoardUnified stale-WS banner (QR-FE-009)', () => {
   });
 
   it('shows the stale banner after a dropped WS session and hides it on reconnect', async () => {
-    const { connect, disconnect } = await renderBoardWithLifecycle();
+    const { connect, disconnect, snapshot } = await renderBoardWithLifecycle();
 
     // Initial mount: not connected yet, never connected — no banner.
     expect(screen.queryByTestId('dbu-stale-banner')).not.toBeInTheDocument();
 
     connect();
+    snapshot();
     expect(screen.queryByTestId('dbu-stale-banner')).not.toBeInTheDocument();
 
     disconnect();
@@ -563,6 +607,8 @@ describe('DisplayBoardUnified stale-WS banner (QR-FE-009)', () => {
 
     // WS reconnects → server initial_state heals the board → banner hides.
     connect();
+    expect(screen.getByTestId('dbu-stale-banner')).toBeInTheDocument();
+    snapshot();
     expect(screen.queryByTestId('dbu-stale-banner')).not.toBeInTheDocument();
   });
 });

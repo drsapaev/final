@@ -31115,6 +31115,48 @@
         ]
       }
     },
+    "/api/v1/display/devices/token/pair": {
+      "post": {
+        "tags": [
+          "display-websocket"
+        ],
+        "summary": "Start Tv Pairing",
+        "operationId": "start_tv_pairing_api_v1_display_devices_token_pair_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PairingCode"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/display/devices/token/pair/poll": {
+      "post": {
+        "tags": [
+          "display-websocket"
+        ],
+        "summary": "Poll Tv Pairing",
+        "operationId": "poll_tv_pairing_api_v1_display_devices_token_pair_poll_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PairingStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/display/devices/token": {
       "post": {
         "tags": [
@@ -36867,6 +36909,159 @@
         }
       }
     },
+    "/api/v1/admin/display/cabinets": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Display Cabinets",
+        "operationId": "display_cabinets_api_v1_admin_display_cabinets_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array",
+                  "title": "Response Display Cabinets Api V1 Admin Display Cabinets Get"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/admin/display/boards/{board_id}/devices/pair": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Approve Tv Pairing",
+        "operationId": "approve_tv_pairing_api_v1_admin_display_boards__board_id__devices_pair_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "board_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Board Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApproveMonitor"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PairingStatus"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/display/boards/{board_id}/devices/{device_id}/cabinets": {
+      "put": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Change Tv Cabinets",
+        "operationId": "change_tv_cabinets_api_v1_admin_display_boards__board_id__devices__device_id__cabinets_put",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "board_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Board Id"
+            }
+          },
+          {
+            "name": "device_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Device Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MonitorRooms"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MonitorRooms"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/admin/display/boards/{board_id}/devices": {
       "get": {
         "tags": [
@@ -37300,7 +37495,7 @@
           "admin"
         ],
         "summary": "Test Display Board",
-        "description": "Тестировать табло",
+        "description": "Проверить выбранное зарегистрированное устройство.",
         "operationId": "test_display_board_api_v1_admin_display_boards__board_id__test_post",
         "security": [
           {
@@ -37334,9 +37529,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "additionalProperties": true,
-                  "title": "Response Test Display Board Api V1 Admin Display Boards  Board Id  Test Post"
+                  "$ref": "#/components/schemas/DisplayTestResponse"
                 }
               }
             }
@@ -37385,9 +37578,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "additionalProperties": true,
-                  "title": "Response Get Display Stats Api V1 Admin Display Stats Get"
+                  "$ref": "#/components/schemas/DisplayStatsResponse"
                 }
               }
             }
@@ -84374,6 +84565,44 @@
         "type": "object",
         "title": "AppointmentUpdate"
       },
+      "ApproveMonitor": {
+        "properties": {
+          "device_name": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Device Name"
+          },
+          "cabinets": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 100,
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cabinets"
+          },
+          "verification_code": {
+            "type": "string",
+            "pattern": "^[0-9]{6}$",
+            "title": "Verification Code"
+          }
+        },
+        "type": "object",
+        "required": [
+          "device_name",
+          "cabinets",
+          "verification_code"
+        ],
+        "title": "ApproveMonitor"
+      },
       "ApproveRegistrarBenefitRequest": {
         "properties": {
           "invoice_id": {
@@ -93799,6 +94028,20 @@
               }
             ],
             "title": "Rotated At"
+          },
+          "cabinets": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cabinets"
           }
         },
         "type": "object",
@@ -94073,36 +94316,169 @@
         "type": "object",
         "title": "DisplayBoardUpdate"
       },
-      "DisplayTestRequest": {
+      "DisplayProfileStats": {
         "properties": {
-          "test_type": {
-            "type": "string",
-            "maxLength": 50,
-            "title": "Test Type",
-            "description": "Test type: call, announcement, etc.",
-            "default": "call"
-          },
-          "board_ids": {
+          "calls": {
             "anyOf": [
               {
-                "items": {
-                  "type": "integer"
-                },
-                "type": "array",
-                "maxItems": 50
+                "type": "integer"
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Board Ids",
-            "description": "Specific board IDs to test"
+            "title": "Calls"
+          },
+          "announcements": {
+            "type": "integer",
+            "title": "Announcements"
+          },
+          "uptime": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uptime"
           }
         },
-        "additionalProperties": true,
         "type": "object",
+        "required": [
+          "calls",
+          "announcements",
+          "uptime"
+        ],
+        "title": "DisplayProfileStats"
+      },
+      "DisplayStatsResponse": {
+        "properties": {
+          "total_boards": {
+            "type": "integer",
+            "title": "Total Boards"
+          },
+          "active_boards": {
+            "type": "integer",
+            "title": "Active Boards"
+          },
+          "total_calls_today": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Calls Today"
+          },
+          "total_announcements": {
+            "type": "integer",
+            "title": "Total Announcements"
+          },
+          "total_banners": {
+            "type": "integer",
+            "title": "Total Banners"
+          },
+          "uptime_percentage": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uptime Percentage"
+          },
+          "by_board": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/DisplayProfileStats"
+            },
+            "type": "object",
+            "title": "By Board"
+          }
+        },
+        "type": "object",
+        "required": [
+          "total_boards",
+          "active_boards",
+          "total_calls_today",
+          "total_announcements",
+          "total_banners",
+          "uptime_percentage",
+          "by_board"
+        ],
+        "title": "DisplayStatsResponse"
+      },
+      "DisplayTestRequest": {
+        "properties": {
+          "device_id": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Device Id"
+          },
+          "test_type": {
+            "type": "string",
+            "enum": [
+              "call",
+              "announcement"
+            ],
+            "title": "Test Type",
+            "default": "call"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "device_id"
+        ],
         "title": "DisplayTestRequest",
         "description": "Request body for POST /display/boards/{board_id}/test."
+      },
+      "DisplayTestResponse": {
+        "properties": {
+          "test_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Test Id"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "displayed",
+              "busy",
+              "unconfirmed",
+              "dispatch_failed"
+            ],
+            "title": "Status"
+          },
+          "audio_status": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "started",
+                  "blocked",
+                  "disabled",
+                  "unavailable"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Audio Status"
+          }
+        },
+        "type": "object",
+        "required": [
+          "test_id",
+          "status"
+        ],
+        "title": "DisplayTestResponse"
       },
       "DoctorContext": {
         "properties": {
@@ -110864,6 +111240,32 @@
         "title": "MobileTelegramSelfTestResponse",
         "description": "Concrete response contract for the mobile self-test endpoint."
       },
+      "MonitorRooms": {
+        "properties": {
+          "cabinets": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 100,
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cabinets"
+          }
+        },
+        "type": "object",
+        "required": [
+          "cabinets"
+        ],
+        "title": "MonitorRooms",
+        "description": "Explicit null opts into the whole hall. An empty selection is invalid."
+      },
       "MonitoringThresholds": {
         "properties": {
           "cpu_usage": {
@@ -113778,6 +114180,48 @@
           "pages"
         ],
         "title": "PaginatedResponse[PaymentHistoryItem]"
+      },
+      "PairingCode": {
+        "properties": {
+          "verification_code": {
+            "type": "string",
+            "title": "Verification Code"
+          },
+          "expires_in": {
+            "type": "integer",
+            "title": "Expires In"
+          }
+        },
+        "type": "object",
+        "required": [
+          "verification_code",
+          "expires_in"
+        ],
+        "title": "PairingCode"
+      },
+      "PairingStatus": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "board_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Board Name"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "title": "PairingStatus"
       },
       "PasswordChangeRequest": {
         "properties": {

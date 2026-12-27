@@ -364,6 +364,26 @@
   gap: 5px;
 }
 
+/* Distance-readable ticket cards; leave compact layouts unchanged. */
+@media (min-width: 1024px) {
+  .displayboard-queue-grid {
+    grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  }
+
+  .displayboard-queue-number {
+    font-size: 3rem;
+  }
+
+  .displayboard-queue-owner,
+  .displayboard-queue-cabinet,
+  .displayboard-queue-patient,
+  .displayboard-queue-badge,
+  .displayboard-queue-time,
+  .displayboard-queue-source {
+    font-size: 1.25rem;
+  }
+}
+
 /* ─── Windows / cabinets ─── */
 .displayboard-windows-wrap { margin-bottom: 30px; }
 .displayboard-windows-title {
@@ -468,4 +488,26 @@
 @keyframes displayboard-scroll {
   0%   { transform: translateX(100%); }
   100% { transform: translateX(-100%); }
+}
+
+.display-device-provisioning__card.tv-pairing {
+  width: min(92vw, 64rem);
+  text-align: center;
+  font-size: clamp(1.1rem, 2.2vw, 2.25rem);
+  line-height: 1.4;
+}
+
+.tv-pairing h1 {
+  font-size: 1.5em;
+  margin: 0 0 0.6em;
+}
+
+.tv-pairing-code {
+  display: block;
+  font-variant-numeric: tabular-nums;
+  font-size: clamp(2rem, min(13vw, 20vh), 9rem);
+  letter-spacing: 0.045em;
+  line-height: 1.2;
+  margin-block: 0.28em;
+  white-space: nowrap;
 }

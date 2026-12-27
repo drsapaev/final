@@ -213,7 +213,7 @@ class TestRegistrarStartVisitOwnership:
 
 @pytest.mark.integration
 class TestDoctorStartVisitPatientBinding:
-    def test_inconsistent_link_rejected_no_mutation(self, client, db_session):
+    def test_inconsistent_link_rejected_no_mutation(self, client, db_session, monkeypatch):
         """DOCSTART-BE-001 RED: queue entry belongs to P1 but visit_id
         anchors P2's visit — doctor start must 409 with no mutation."""
         user_d = _mk_user(db_session)
@@ -226,6 +226,12 @@ class TestDoctorStartVisitPatientBinding:
         entry_bad = _mk_entry(db_session, queue, p1, visit=v2, number=1)
         db_session.commit()
 
+        from unittest.mock import AsyncMock
+
+        from app.services import display_websocket
+
+        refresh = AsyncMock()
+        monkeypatch.setattr(display_websocket, "broadcast_display_queue_state_for_entry", refresh)
         headers = _login(client, user_d)
         response = client.post(
             f"/api/v1/doctor/queue/{entry_bad.id}/start-visit", headers=headers
@@ -235,8 +241,9 @@ class TestDoctorStartVisitPatientBinding:
         assert _visit_state(db_session, v2.id) == "open"
         assert _entry_state(db_session, entry_bad.id) == "called"
         assert _visit_state(db_session, v1.id) == "open"
+        refresh.assert_not_awaited()
 
-    def test_correct_binding_starts_own_visit(self, client, db_session):
+    def test_correct_binding_starts_own_visit(self, client, db_session, monkeypatch):
         """Positive: the correct P1↔V1 binding starts V1 normally."""
         user_d = _mk_user(db_session)
         doctor_d = _mk_doctor(db_session, user_d, "cardiology")
@@ -246,12 +253,100 @@ class TestDoctorStartVisitPatientBinding:
         entry = _mk_entry(db_session, queue, p1, visit=v1, number=1)
         db_session.commit()
 
+        from app.services import display_websocket
+
+        observed = []
+
+        async def record_refresh(entry_id):
+            observed.append((entry_id, _entry_state(db_session, entry_id)))
+
+        monkeypatch.setattr(display_websocket, "broadcast_display_queue_state_for_entry", record_refresh)
         headers = _login(client, user_d)
         response = client.post(
             f"/api/v1/doctor/queue/{entry.id}/start-visit", headers=headers
         )
         assert response.status_code == 200, response.text
         assert _visit_state(db_session, v1.id) == "in_progress"
+        assert observed == [(entry.id, "in_progress")]
+
+
+    def test_display_refresh_failure_preserves_linked_visit_through_diagnostics(
+        self, client, db_session, monkeypatch
+    ):
+        """Best-effort display delivery cannot undo clinical start or restart a visit."""
+        from datetime import datetime, time
+
+        from app.crud.clinic import clinic_today
+        from app.models.appointment import Appointment
+        from app.services import display_websocket
+
+        db = db_session
+        user = _mk_user(db)
+        doctor = _mk_doctor(db, user, "general")
+        patient = _mk_patient(db)
+        day = clinic_today(db)
+        visit = _mk_visit(db, patient, doctor)
+        visit.visit_date = day
+        visit.visit_time = "09:15"
+        visit.department = "general"
+        visit.notes = "SYNTHETIC unchanged note"
+        queue = _mk_queue(db, doctor)
+        queue.day = day
+        queue.queue_tag = "general"
+        entry = _mk_entry(db, queue, patient, visit=visit, number=1)
+        original = Appointment(
+            patient_id=patient.id, doctor_id=doctor.id,
+            appointment_date=day, appointment_time="09:15",
+            status="paid", visit_type="paid", payment_type="cash",
+            services=["consultation"],
+        )
+        db.add(original)
+        db.commit()
+        entry_id, visit_id, original_id = entry.id, visit.id, original.id
+        count_before = db.query(Visit).count()
+        failures = []
+
+        def unavailable_display_session():
+            failures.append(True)
+            raise RuntimeError("synthetic display connection unavailable")
+
+        monkeypatch.setattr(display_websocket, "SessionLocal", unavailable_display_session)
+        monkeypatch.setattr(
+            "app.api.v1.endpoints.doctor_integration._queue_ops._clinic_now",
+            lambda _db: datetime.combine(day, time(13)),
+        )
+        headers = _login(client, user)
+        start_url = f"/api/v1/doctor/queue/{entry_id}/start-visit"
+        started = client.post(start_url, headers=headers)
+        assert started.status_code == 200, started.text
+        assert started.json()["visit_id"] == visit_id
+        assert failures == [True]
+        db.expire_all()
+        saved = db.get(Visit, visit_id)
+        assert saved.status == "in_progress"
+        assert saved.started_appointment_checked is True
+        assert saved.started_appointment_id == original_id
+        assert saved.visit_time == "13:00"
+        stamped_note, started_at = saved.notes, saved.updated_at
+
+        pause = client.post(f"/api/v1/queue/entry/{entry_id}/diagnostics", headers=headers)
+        assert pause.status_code == 200, pause.text
+        assert pause.json()["new_status"] == "diagnostics"
+        resumed = client.post(start_url, headers=headers)
+        assert resumed.status_code == 200, resumed.text
+        assert resumed.json()["visit_id"] == visit_id
+        assert failures == [True]
+        db.expire_all()
+        saved = db.get(Visit, visit_id)
+        assert db.get(OnlineQueueEntry, entry_id).status == "in_progress"
+        assert db.get(OnlineQueueEntry, entry_id).visit_id == visit_id
+        assert saved.status == "in_progress"
+        assert saved.visit_time == "13:00"
+        assert saved.notes == stamped_note
+        assert saved.updated_at == started_at
+        assert saved.started_appointment_id == original_id
+        assert db.get(Appointment, original_id).status == "paid"
+        assert db.query(Visit).count() == count_before
 
 
 @pytest.mark.integration

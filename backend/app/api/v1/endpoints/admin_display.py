@@ -4,14 +4,24 @@ API endpoints для управления табло в админ панели
 
 import logging
 import shutil
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    HTTPException,
+    Request,
+    Response,
+    UploadFile,
+    status,
+)
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_db, require_roles
+from app.core.rate_limiter import limiter
 from app.crud.display_config import (
     ensure_default_display_config,
 )
@@ -38,16 +48,27 @@ from app.models.display_config import (
 from app.models.user import User
 from app.schemas.display_config import DisplayBoardUpdate
 from app.schemas.display_device import (
-    DisplayBoardDeviceCreateRequest,
+    ApproveMonitor,
     DisplayBoardDeviceCreatedResponse,
+    DisplayBoardDeviceCreateRequest,
     DisplayBoardDeviceResponse,
+    MonitorRooms,
+    PairingStatus,
 )
-from app.schemas.misc_endpoints import DisplayBannerRequest, DisplayTestRequest
+from app.schemas.misc_endpoints import (
+    DisplayBannerRequest,
+    DisplayStatsResponse,
+    DisplayTestRequest,
+    DisplayTestResponse,
+)
+from app.services import display_pairing, display_rooms
 from app.services.display_device_credentials import (
+    DISPLAY_DEVICE_ACTIVE,
     create_display_board_device,
     revoke_display_board_device,
     rotate_display_board_device,
 )
+from app.services.display_websocket import get_display_manager
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -226,8 +247,6 @@ def update_display_board(
         # воркеры получают best-effort control-сообщение (nameformat_ctl).
         if "show_patient_names" in payload:
             try:
-                from app.services.display_websocket import get_display_manager
-
                 get_display_manager().invalidate_name_format_cache(updated_board.name)
             except Exception as hook_exc:
                 logger.warning(
@@ -245,6 +264,58 @@ def update_display_board(
         raise
     except Exception as e:
         raise _admin_display_http_error(e) from e
+
+
+@router.get("/display/cabinets", response_model=list[str])
+def display_cabinets(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(*DISPLAY_DEVICE_ADMIN_ROLES)),
+):
+    return display_rooms.cabinet_catalog(db)
+
+
+@router.post("/display/boards/{board_id}/devices/pair", response_model=PairingStatus)
+@limiter.limit("10/minute")
+def approve_tv_pairing(
+    board_id: int,
+    body: ApproveMonitor,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(*DISPLAY_DEVICE_ADMIN_ROLES)),
+):
+    response.headers["Cache-Control"] = "no-store"
+    board = crud_get_display_board(db, board_id)
+    if not board or not board.active:
+        raise HTTPException(404, "Active board not found")
+    display_rooms.validate_rooms(db, body.cabinets)
+    display_pairing.approve(
+        body.verification_code, board_id=board.id, admin_id=current_user.id,
+        name=body.device_name, cabinets=body.cabinets,
+    )
+    return PairingStatus(status="approved", board_name=board.name)
+
+
+@router.put("/display/boards/{board_id}/devices/{device_id}/cabinets", response_model=MonitorRooms)
+async def change_tv_cabinets(
+    board_id: int,
+    device_id: int,
+    body: MonitorRooms,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(*DISPLAY_DEVICE_ADMIN_ROLES)),
+):
+    device = db.query(DisplayBoardDevice).filter_by(
+        id=device_id, board_id=board_id, status=DISPLAY_DEVICE_ACTIVE
+    ).with_for_update().first()
+    if device is None or not device.board.active:
+        raise HTTPException(404, "Active device not found")
+    board_name = device.board.name
+    display_rooms.validate_rooms(db, body.cabinets)
+    display_rooms.save_rooms(db, device_id, body.cabinets, current_user.id)
+    db.commit()
+    # A data-free invalidation forces an authoritative snapshot on every worker.
+    await get_display_manager().broadcast_to_board(board_name, {"type": "queue_update", "data": {}})
+    return body
 
 
 @router.get(
@@ -266,8 +337,10 @@ def list_display_board_devices(
         .order_by(DisplayBoardDevice.id)
         .all()
     )
+    rooms = display_rooms.load_rooms(db, {device.id for device in devices})
     return [
         DisplayBoardDeviceResponse(
+            cabinets=rooms[device.id],
             id=device.id,
             board_id=device.board_id,
             device_name=device.device_name,
@@ -605,52 +678,41 @@ def get_display_themes(
 # ===================== ТЕСТИРОВАНИЕ ТАБЛО =====================
 
 
-@router.post("/display/boards/{board_id}/test", response_model=dict[str, Any])
-def test_display_board(
+@router.post("/display/boards/{board_id}/test", response_model=DisplayTestResponse)
+async def test_display_board(
     board_id: int,
     test_data: DisplayTestRequest,
     db: Session = Depends(get_db),
     current_user: User = Depends(require_roles("Admin")),
-):
-    """Тестировать табло"""
-    try:
-        ensure_default_display_config(db)
-        test_type = test_data.test_type
+) -> DisplayTestResponse:
+    """Проверить выбранное зарегистрированное устройство."""
+    target = (
+        db.query(DisplayBoard.name, DisplayBoard.active, DisplayBoardDevice.status)
+        .join(DisplayBoardDevice, DisplayBoardDevice.board_id == DisplayBoard.id)
+        .filter(DisplayBoard.id == board_id, DisplayBoardDevice.id == test_data.device_id)
+        .first()
+    )
+    if target is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Display device not found")
+    board_name, board_active, device_status = target
+    if not board_active or device_status != DISPLAY_DEVICE_ACTIVE:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Display device is inactive")
 
-        if test_type == "call":
-            # Тестовый вызов пациента
-            return {
-                "success": True,
-                "message": "Тестовый вызов отправлен на табло",
-                "test_data": {
-                    "ticket_number": "A007",
-                    "patient_name": "Тестовый П.",
-                    "doctor_name": "Доктор Тест",
-                    "cabinet": "101",
-                    "call_time": datetime.now(UTC).isoformat(),
-                },
-            }
-        elif test_type == "announcement":
-            # Тестовое объявление
-            return {
-                "success": True,
-                "message": "Тестовое объявление отправлено",
-                "test_data": {
-                    "announcement": "Тестовое объявление от админ панели",
-                    "type": "info",
-                },
-            }
-        else:
-            return {"success": True, "message": f"Тест типа {test_type} выполнен"}
-
-    except Exception as e:
-        raise _admin_display_http_error(e) from e
+    rooms = display_rooms.load_rooms(db, {test_data.device_id})[test_data.device_id]
+    if rooms == []:
+        raise HTTPException(409, "Select cabinets for this monitor")
+    # The wait for a browser acknowledgment does not need a DB transaction.
+    db.close()
+    return await get_display_manager().test_device(
+        board_name, test_data.device_id, test_data.test_type,
+        **({"cabinet": rooms[0]} if rooms and test_data.test_type == "call" else {}),
+    )
 
 
 # ===================== СТАТИСТИКА ТАБЛО =====================
 
 
-@router.get("/display/stats", response_model=dict[str, Any])
+@router.get("/display/stats", response_model=DisplayStatsResponse)
 def get_display_stats(
     days_back: int = 7,
     db: Session = Depends(get_db),
@@ -664,24 +726,23 @@ def get_display_stats(
         active_boards = len([board for board in boards if board.active])
         total_banners = db.query(DisplayBanner).count()
         total_announcements = db.query(DisplayAnnouncement).count()
-        total_calls_today = total_boards * 45 if total_boards else 0
         by_board = {
             board.name: {
-                "calls": 45 if board.active else 0,
+                "calls": None,
                 "announcements": db.query(DisplayAnnouncement)
                 .filter(DisplayAnnouncement.board_id == board.id)
                 .count(),
-                "uptime": 99.8 if board.active else 0.0,
+                "uptime": None,
             }
             for board in boards
         }
         return {
             "total_boards": total_boards,
             "active_boards": active_boards,
-            "total_calls_today": total_calls_today,
+            "total_calls_today": None,
             "total_announcements": total_announcements,
             "total_banners": total_banners,
-            "uptime_percentage": 99.8 if active_boards else 0.0,
+            "uptime_percentage": None,
             "by_board": by_board,
         }
     except Exception as e:

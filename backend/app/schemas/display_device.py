@@ -60,3 +60,33 @@ class DisplayBoardDeviceResponse(BaseModel):
     last_connected_at: datetime | None = None
     created_at: datetime | None = None
     rotated_at: datetime | None = None
+    cabinets: list[str] | None = None
+
+
+class MonitorRooms(BaseModel):
+    """Explicit null opts into the whole hall. An empty selection is invalid."""
+
+    cabinets: list[str] | None = Field(..., min_length=1, max_length=100)
+
+    @field_validator("cabinets")
+    @classmethod
+    def distinct_rooms(cls, rooms: list[str] | None) -> list[str] | None:
+        if rooms is None:
+            return None
+        if any(not room.strip() or len(room) > 20 for room in rooms):
+            raise ValueError("Invalid cabinet")
+        return sorted({room.strip() for room in rooms})
+
+
+class ApproveMonitor(MonitorRooms, DisplayBoardDeviceCreateRequest):
+    verification_code: str = Field(pattern=r"^[0-9]{6}$", repr=False)
+
+
+class PairingCode(BaseModel):
+    verification_code: str
+    expires_in: int
+
+
+class PairingStatus(BaseModel):
+    status: str
+    board_name: str | None = None

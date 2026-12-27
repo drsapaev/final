@@ -133,6 +133,7 @@ def _real_manager(
     cache: dict[str, str] | None = None,
 ) -> DisplayWebSocketManager:
     mgr = DisplayWebSocketManager.__new__(DisplayWebSocketManager)
+    mgr._device_ids = {}  # These fixtures model authenticated staff sockets.
     mgr.connections = {name: set(socks) for name, socks in (rooms or {}).items()}
     mgr.board_states = {}
     mgr._redis_handlers = {}

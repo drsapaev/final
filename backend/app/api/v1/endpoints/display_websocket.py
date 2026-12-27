@@ -22,6 +22,7 @@ from fastapi import (
     WebSocketDisconnect,
     status,
 )
+from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_db, require_roles
@@ -49,13 +50,22 @@ from app.repositories.display_websocket_api_repository import (
 from app.schemas.display_device import (
     DisplayBoardDeviceTokenRequest,
     DisplayBoardDeviceTokenResponse,
+    PairingCode,
+    PairingStatus,
 )
-from app.schemas.misc_endpoints import AnnouncementRequest, CallPatientRequest
+from app.schemas.misc_endpoints import (
+    AnnouncementRequest,
+    CallPatientRequest,
+    DisplayTestAck,
+)
+from app.services import display_pairing, display_rooms
 from app.services.display_device_credentials import (
     DISPLAY_DEVICE_SESSION_TTL_SECONDS,
     DISPLAY_DEVICE_TOKEN_TTL_SECONDS,
     DISPLAY_DEVICE_TOKEN_TYPE,
+    DisplayDevicePrincipal,
     authenticate_display_device_token,
+    create_paired_session,
     display_device_session_cookie_name,
     display_device_session_cookie_prefix,
     exchange_display_device_secret,
@@ -184,6 +194,50 @@ def _reauthorize_display_socket(
         )
     finally:
         db.close()
+
+
+@router.post("/devices/token/pair", response_model=PairingCode)
+@limiter.limit("10/minute")
+def start_tv_pairing(request: Request, response: Response):
+    same_site, secure = _display_device_cookie_policy(request)
+    code, nonce = display_pairing.begin()
+    response.headers["Cache-Control"] = "no-store"
+    response.set_cookie(
+        display_pairing.COOKIE, nonce, max_age=display_pairing.TTL,
+        path=display_pairing.PAIR_PATH, secure=secure, httponly=True, samesite=same_site,
+    )
+    return PairingCode(verification_code=code, expires_in=display_pairing.TTL)
+
+
+@router.post("/devices/token/pair/poll", response_model=PairingStatus)
+@limiter.limit("240/minute")
+def poll_tv_pairing(request: Request, response: Response, db: Session = Depends(get_db)):
+    response.headers["Cache-Control"] = "no-store"
+    grant = display_pairing.redeem(request.cookies.get(display_pairing.COOKIE))
+    if grant is None:
+        return PairingStatus(status="pending")
+    board = crud_display.get_display_board(db, grant["board_id"])
+    if not board or not board.active:
+        raise HTTPException(410, "Display pairing expired")
+    display_rooms.validate_rooms(db, grant["cabinets"])
+    name = board.name
+    device_id, session = create_paired_session(
+        db, board=board, device_name=grant["name"],
+        created_by=grant["admin_id"], cabinets=grant["cabinets"],
+    )
+    same_site, secure = _display_device_cookie_policy(request)
+    response.delete_cookie(
+        display_pairing.COOKIE, path=display_pairing.PAIR_PATH,
+        secure=secure, httponly=True, samesite=same_site,
+    )
+    for cookie in request.cookies:
+        if cookie.startswith(display_device_session_cookie_prefix(name)):
+            response.delete_cookie(cookie, path="/api/v1/display/devices/token",
+                                   secure=secure, httponly=True, samesite=same_site)
+    _set_display_device_session_cookie(
+        request, response, device_id=device_id, board_name=name, session_token=session
+    )
+    return PairingStatus(status="connected", board_name=name)
 
 
 @router.post("/devices/token", response_model=DisplayBoardDeviceTokenResponse)
@@ -380,7 +434,10 @@ async def websocket_display_board(
         # idempotent; the finally below keeps failure paths covered).
         db.close()
 
-        await manager.connect(websocket, board_id, authenticated_user)
+        if isinstance(principal, DisplayDevicePrincipal):
+            await manager.connect(websocket, board_id, device_id=principal.device_id)
+        else:
+            await manager.connect(websocket, board_id, authenticated_user)
 
         try:
             loop = asyncio.get_running_loop()
@@ -425,6 +482,25 @@ async def websocket_display_board(
                 elif message.get("type") == "request_update":
                     # Запрос обновления состояния
                     await manager._send_current_state(websocket, board_id)
+                elif message.get("type") == "display_test_ack" and isinstance(
+                    principal, DisplayDevicePrincipal
+                ):
+                    try:
+                        ack = DisplayTestAck.model_validate(message.get("data"))
+                    except ValidationError:
+                        continue
+                    current_principal = _reauthorize_display_socket(
+                        token, board_name=board_id, allow_device=True
+                    )
+                    if not isinstance(current_principal, DisplayDevicePrincipal):
+                        await websocket.close(
+                            code=status.WS_1008_POLICY_VIOLATION,
+                            reason="Display authorization expired or revoked",
+                        )
+                        break
+                    await manager.acknowledge_display_test(
+                        websocket, board_id, current_principal.device_id, ack
+                    )
 
         except WebSocketDisconnect:
             pass

@@ -140,6 +140,7 @@ def _real_manager(
     cache: dict[str, str] | None = None,
 ) -> DisplayWebSocketManager:
     mgr = DisplayWebSocketManager.__new__(DisplayWebSocketManager)
+    mgr._device_ids = {}  # These fixtures model authenticated staff sockets.
     mgr.connections = {name: set(socks) for name, socks in (rooms or {}).items()}
     mgr.board_states = {}
     mgr._redis_handlers = {}
@@ -623,10 +624,14 @@ def test_patient_call_message_masks_when_resolution_fails(monkeypatch):
     mgr = _real_manager(_StubPubSub(), rooms={})
     entry = SimpleNamespace(
         id=1,
+        queue_id=2,
         number=3,
         patient_name="SYNTHETIC-Petrov Ivan",
         called_at=None,
-        queue=SimpleNamespace(specialist=SimpleNamespace(specialty="cardiology")),
+        queue=SimpleNamespace(
+            cabinet_number="10",
+            specialist=SimpleNamespace(specialty="cardiology", user=None, cabinet="9"),
+        ),
     )
 
     message = mgr.build_patient_call_message(

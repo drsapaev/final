@@ -1,0 +1,44 @@
+import { api } from './client';
+
+const endpoint = '/display/devices/token/pair';
+
+export type Monitor = {
+  id: number;
+  device_name: string;
+  status: string;
+  cabinets: string[] | null;
+};
+
+type Challenge = { verification_code: string; expires_in: number };
+type Receipt = { status: 'pending' | 'connected'; board_name: string | null };
+
+export async function requestCode(signal: AbortSignal) {
+  const { data } = await api.post<Challenge>(endpoint, {}, { withCredentials: true, signal });
+  if (!/^\d{6}$/.test(data.verification_code) || !(data.expires_in > 0)) {
+    throw new Error('Invalid pairing response');
+  }
+  return data;
+}
+
+export async function checkApproval(signal: AbortSignal) {
+  const { data } = await api.post<Receipt>(endpoint + '/poll', {}, { withCredentials: true, signal });
+  return data.status === 'connected' ? data.board_name : null;
+}
+
+export const monitorPath = (board: number | string) => '/admin/display/boards/' + board + '/devices';
+
+export async function activeMonitors(board: number | string) {
+  const { data } = await api.get<Monitor[]>(monitorPath(board));
+  return Array.isArray(data) ? data.filter((device) => device.status === 'active') : [];
+}
+
+export async function approveMonitor(board: number | string, name: string, code: string, cabinets: string[] | null) {
+  const { data } = await api.post<{ status: 'approved' }>(monitorPath(board) + '/pair', {
+    verification_code: code, device_name: name, cabinets,
+  });
+  if (data.status !== 'approved') throw new Error('Missing pairing approval');
+}
+
+export async function saveCabinets(board: number | string, id: number, cabinets: string[] | null) {
+  await api.put(monitorPath(board) + '/' + id + '/cabinets', { cabinets });
+}
