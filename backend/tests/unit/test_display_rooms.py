@@ -1,6 +1,8 @@
 import json
-from datetime import UTC, datetime
+import os
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
+from uuid import uuid4
 
 import pytest
 from sqlalchemy.orm import sessionmaker
@@ -24,10 +26,8 @@ def test_restricted_monitor_receives_only_its_own_calls():
     assert scoped_message({"type": "queue_event", "data": {}}, rooms) is None
 
 
-@pytest.mark.asyncio
-async def test_two_monitors_same_profile_isolate_live_and_recovered_calls(
-    db_session, monkeypatch
-):
+@pytest.fixture
+def paired_monitors(db_session, monkeypatch):
     from app.crud.clinic import clinic_today
     from app.models.clinic import Doctor
     from app.models.display_config import DisplayBoard
@@ -38,13 +38,13 @@ async def test_two_monitors_same_profile_isolate_live_and_recovered_calls(
     from tests.unit.test_display_ws_queue_scope import _FakePubSubBridge, _FakeWebSocket
 
     db = db_session
-    name = "SYNTHETIC-hall"
+    name = f"SYNTHETIC-hall-{uuid4()}"
     db.add(DisplayBoard(name=name, display_name=name, show_patient_names="none"))
     monkeypatch.setattr(
         display_websocket, "SessionLocal", sessionmaker(bind=db.get_bind())
     )
     manager = display_websocket.DisplayWebSocketManager(
-        pubsub=_FakePubSubBridge(), call_store=DisplayCallStore(None)
+        pubsub=_FakePubSubBridge(), call_store=DisplayCallStore(os.getenv("TEST_DISPLAY_REDIS_URL"))
     )
     sockets = [_FakeWebSocket(), _FakeWebSocket()]
     rooms = ["207", "208"]
@@ -71,6 +71,15 @@ async def test_two_monitors_same_profile_isolate_live_and_recovered_calls(
         entries.append(entry)
     db.commit()
 
+    return db, manager, name, entries, sockets
+
+
+@pytest.mark.asyncio
+async def test_two_monitors_same_profile_isolate_live_and_recovered_calls(paired_monitors):
+    from app.services.display_rooms import save_rooms
+
+    db, manager, name, entries, sockets = paired_monitors
+    rooms = ["207", "208"]
     for entry in entries:
         await manager.broadcast_patient_call(entry, "SYNTHETIC", board_ids=[name])
     for socket, room in zip(sockets, rooms, strict=True):
@@ -111,3 +120,68 @@ async def test_targeted_diagnostic_uses_configured_room_and_requires_ack(monkeyp
     assert not task.done()
     await manager.acknowledge_display_test(first, "hall", 1, ack)
     assert (await task).status == "displayed"
+
+
+@pytest.mark.asyncio
+async def test_delayed_call_reaches_its_room_once_without_replacing_hall(paired_monitors):
+    from app.services.display_websocket import DisplayWebSocketManager
+    from tests.unit.test_display_ws_queue_scope import _FakePubSubBridge, _FakeWebSocket
+
+    _, manager, name, entries, sockets = paired_monitors
+    hall = _FakeWebSocket()
+    manager.connections[name].add(hall)
+    # A second worker serves another 207 screen and a paired all-room screen.
+    remote = DisplayWebSocketManager(pubsub=_FakePubSubBridge())
+    remote_room, remote_hall = _FakeWebSocket(), _FakeWebSocket()
+    remote.connections[name] = {remote_room, remote_hall}
+    remote._device_ids = {remote_room: 1, remote_hall: 3}
+
+    async def relay(channel, payload):
+        assert channel == manager._board_channel(name)
+        await remote._broadcast_to_board_local(name, json.loads(json.dumps(payload)))
+        return True
+
+    manager._pubsub.publish = relay
+    first, second = [
+        manager.build_patient_call_message(entry, "SYNTHETIC", board_ids=[name])
+        for entry in entries
+    ]
+    first["data"]["issued_at"] = (
+        datetime.fromisoformat(second["data"]["issued_at"]) - timedelta(seconds=1)
+    ).isoformat(timespec="microseconds")
+    for event in (second, first, first, second):
+        await manager.broadcast_patient_call_data(event, [name])
+
+    assert remote_room.messages == sockets[0].messages
+    assert remote_hall.messages == hall.messages
+    assert "_rooms_only" not in remote_room.messages[0]
+    for socket, room in zip([*sockets, hall], ["207", "208", "208"], strict=True):
+        assert [m["data"]["cabinet"] for m in socket.messages] == [room]
+        await manager._send_current_state(socket, name)
+        assert socket.messages[-1]["data"]["current_call"]["cabinet"] == room
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pinned", [False, True])
+async def test_recovery_after_room_move_respects_explicit_destination(paired_monitors, pinned):
+    db, manager, name, entries, sockets = paired_monitors
+    await manager.broadcast_patient_call(
+        entries[0], "SYNTHETIC", "207", board_ids=[name], preserve_cabinet=pinned
+    )
+    live = sockets[0].messages[-1]["data"]
+    entries[0].queue.cabinet_number = "208"
+    entries[1].queue.cabinet_number = "209"
+    db.commit()
+    # Another queue now owns the latest hall event.
+    await manager.broadcast_patient_call(entries[1], "SYNTHETIC", board_ids=[name])
+    for socket, room in zip(sockets, ["207", "208"], strict=True):
+        await manager._send_current_state(socket, name)
+        state = socket.messages[-1]["data"]
+        if room == ("207" if pinned else "208"):
+            assert state["current_call"]["cabinet"] == room
+            assert state["current_call"]["event_id"] == live["event_id"]
+            assert state["current_call"]["expires_at"] == live["expires_at"]
+            assert [row["cabinet"] for row in state["queue_entries"]] == [room]
+        else:
+            assert state["current_call"] is None
+            assert state["queue_entries"] == []

@@ -6018,6 +6018,8 @@ const uzLatn = {
     tv_pair: "Monitorni ulash",
     tv_saved: "Xonalar saqlandi",
     tv_approved: "Kod qabul qilindi. Monitor sinov ro‘yxatida paydo bo‘lishini kuting.",
+    tv_connected: "Monitor ro‘yxatga qo‘shildi. Sinov chaqiruvini yuborish mumkin.",
+    tv_timeout: "Monitor hali ko‘rinmadi. Televizor tarmog‘ini tekshiring va ro‘yxatni yangilang.",
     tv_invalid: "Kod noto‘g‘ri, eskirgan yoki ishlatilgan.",
     db_test_device: 'Sinov uchun monitor',
     db_test_select_device: 'Monitorni tanlang',

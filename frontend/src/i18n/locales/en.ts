@@ -6018,6 +6018,8 @@ const en = {
     tv_pair: "Pair monitor",
     tv_saved: "Rooms saved",
     tv_approved: "Code accepted. Wait for the monitor to appear in the test list.",
+    tv_connected: "Monitor listed. You can now send a test call.",
+    tv_timeout: "The monitor has not appeared yet. Check the TV network and refresh the list.",
     tv_invalid: "Incorrect, expired or already used code.",
     db_test_device: 'Device to test',
     db_test_select_device: 'Select a display',

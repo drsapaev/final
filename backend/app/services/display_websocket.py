@@ -241,7 +241,12 @@ class DisplayWebSocketManager:
             return 0
 
         sockets = self.connections[board_id].copy()
+        # Internal relay flag only. Never replay an older call to the whole hall.
+        rooms_only = message.get("_rooms_only") is True
         outgoing = message
+        if rooms_only:
+            outgoing = dict(message)
+            del outgoing["_rooms_only"]
         is_test = message.get("type") == "display_test"
         if is_test:
             # Only the authenticated device identity is considered, including
@@ -255,7 +260,7 @@ class DisplayWebSocketManager:
             if expires_at <= now:
                 return 0
             outgoing = {"type": "display_test", "data": test_data}
-        else:
+        elif not rooms_only:
             self.board_states[board_id] = {
                 **self.board_states.get(board_id, {}),
                 **message,
@@ -271,6 +276,8 @@ class DisplayWebSocketManager:
         payload = json.dumps(outgoing, ensure_ascii=False)
 
         async def send_one(websocket: WebSocket) -> bool:
+            if rooms_only and (websocket not in targets or scopes[targets[websocket]] is None):
+                return False
             wire = payload
             if websocket in targets and not is_test:
                 filtered = scoped_message(outgoing, scopes[targets[websocket]])
@@ -618,8 +625,10 @@ class DisplayWebSocketManager:
                                 is True,
                                 cabinet=data.get("cabinet"),
                             )
+                            hall = True
                             try:
-                                if not await self._call_store.remember(board_id, ref):
+                                hall, room = await self._call_store.remember(board_id, ref)
+                                if not hall and not room:
                                     return None
                             except Exception as exc:
                                 # A definite state-store failure does not undo the clinical commit.
@@ -636,6 +645,8 @@ class DisplayWebSocketManager:
                                 "data": {**data, "expires_at": expires_at},
                                 "display_duration": duration,
                             }
+                            if not hall:
+                                outgoing["_rooms_only"] = True
                         return await self.broadcast_to_board(board_id, outgoing)
                 except Exception as exc:
                     # No retry: delivery may already have reached a socket.
@@ -911,17 +922,6 @@ class DisplayWebSocketManager:
             rooms = None
             if device_id is not None:
                 rooms = (await asyncio.to_thread(self._device_rooms, {device_id}))[device_id]
-            call_state_available = True
-            try:
-                ref = (
-                    await self._call_store.latest(board_id) if rooms is None
-                    else await self._call_store.latest_for_rooms(board_id, rooms)
-                )
-            except Exception as exc:
-                logger.warning("Display call state read failed: %s", type(exc).__name__)
-                ref = None
-                call_state_available = False
-
             # Получаем актуальные данные из базы
             db = SessionLocal()
             try:
@@ -942,9 +942,8 @@ class DisplayWebSocketManager:
                     .all()
                 )
 
-                queue_entries = []
-                current_call = None
-                name_format = self._resolve_name_format([board_id], use_cache=False)
+                groups = []
+                called_ids = []
                 for queue in queues:
                     # Codex P2 (round-14): resource-ось — владелец из
                     # реестра (display_name), не «Врач #None» при NULL
@@ -959,23 +958,50 @@ class DisplayWebSocketManager:
                         .all()
                     )
 
-                    owner_label, cabinet, specialty = display_destination(queue)
-                    for entry in entries:
-                        is_current = ref is not None and ref.matches(
-                            queue.id, entry, datetime.now(UTC)
+                    groups.append((queue, display_destination(queue), entries))
+                    called_ids.extend(entry.id for entry in entries if entry.status == "called")
+            finally:
+                db.close()
+
+            # Resolve scoped calls against today's destinations, including
+            # explicitly pinned calls and moves since the original broadcast.
+            call_state_available = True
+            refs = {}
+            try:
+                if rooms is None:
+                    latest = await self._call_store.latest(board_id)
+                    if latest:
+                        refs[latest.queue_entry_id] = latest
+                elif rooms:
+                    refs = await self._call_store.for_entries(board_id, called_ids)
+            except Exception as exc:
+                logger.warning("Display call state read failed: %s", type(exc).__name__)
+                call_state_available = False
+
+            queue_entries = []
+            current_call = None
+            current_order = None
+            name_format = self._resolve_name_format([board_id], use_cache=False)
+            for queue, (owner_label, cabinet, specialty), entries in groups:
+                for entry in entries:
+                    ref = refs.get(entry.id)
+                    is_current = ref is not None and ref.matches(
+                        queue.id, entry, datetime.now(UTC)
+                    )
+                    entry_cabinet = cabinet
+                    if (
+                        queue.queue_resource_id is not None
+                        and entry.status == "called"
+                    ):
+                        entry_cabinet = None
+                    if is_current:
+                        entry_cabinet = (
+                            ref.cabinet if ref.preserve_cabinet else cabinet
                         )
-                        entry_cabinet = cabinet
-                        if (
-                            queue.queue_resource_id is not None
-                            and entry.status == "called"
-                        ):
-                            entry_cabinet = None
-                        if is_current:
-                            entry_cabinet = (
-                                ref.cabinet if ref.preserve_cabinet else cabinet
-                            )
-                            if not allowed(entry_cabinet, rooms):
-                                continue
+                        if not allowed(entry_cabinet, rooms):
+                            continue
+                        if current_order is None or ref.order > current_order:
+                            current_order = ref.order
                             current_call = {
                                 **self._call_details(
                                     entry,
@@ -989,58 +1015,55 @@ class DisplayWebSocketManager:
                                 "called_at": ref.called_at,
                                 "expires_at": ref.expires_at,
                             }
-                        if not allowed(entry_cabinet, rooms):
-                            continue
-                        queue_entries.append(
-                            {
-                                "id": entry.id,
-                                # QR-FE-008: очередь-владелец каждой строки
-                                # снапшота — зеркало scoped-обновлений.
-                                "queue_id": queue.id,
-                                "number": entry.number,
-                                "patient_name": self._format_patient_name(
-                                    entry.patient_name or "Пациент", name_format
-                                ),
-                                "status": entry.status,
-                                "source": entry.source,
-                                "specialist_id": queue.specialist_id,
-                                "specialist_name": owner_label,
-                                "doctor_name": owner_label,
-                                "cabinet": entry_cabinet,
-                                "specialty": specialty,
-                                "created_at": (
-                                    entry.created_at.isoformat()
-                                    if entry.created_at
-                                    else None
-                                ),
-                                "called_at": (
-                                    entry.called_at.isoformat()
-                                    if entry.called_at
-                                    else None
-                                ),
-                            }
-                        )
+                    if not allowed(entry_cabinet, rooms):
+                        continue
+                    queue_entries.append(
+                        {
+                            "id": entry.id,
+                            # QR-FE-008: очередь-владелец каждой строки
+                            # снапшота — зеркало scoped-обновлений.
+                            "queue_id": queue.id,
+                            "number": entry.number,
+                            "patient_name": self._format_patient_name(
+                                entry.patient_name or "Пациент", name_format
+                            ),
+                            "status": entry.status,
+                            "source": entry.source,
+                            "specialist_id": queue.specialist_id,
+                            "specialist_name": owner_label,
+                            "doctor_name": owner_label,
+                            "cabinet": entry_cabinet,
+                            "specialty": specialty,
+                            "created_at": (
+                                entry.created_at.isoformat()
+                                if entry.created_at
+                                else None
+                            ),
+                            "called_at": (
+                                entry.called_at.isoformat()
+                                if entry.called_at
+                                else None
+                            ),
+                        }
+                    )
 
-                current_state = {
-                    "type": "initial_state",
-                    "data": {
-                        "queue_entries": queue_entries,
-                        "current_call": current_call,
-                        "call_state_available": call_state_available,
-                        "announcements": self.board_states.get(board_id, {}).get(
-                            "announcements", []
-                        ),
-                        "last_update": snapshot_started_at,
-                        "board_id": board_id,
-                        "total_entries": len(queue_entries),
-                        "waiting_entries": len(
-                            [e for e in queue_entries if e["status"] == "waiting"]
-                        ),
-                    },
-                }
-
-            finally:
-                db.close()
+            current_state = {
+                "type": "initial_state",
+                "data": {
+                    "queue_entries": queue_entries,
+                    "current_call": current_call,
+                    "call_state_available": call_state_available,
+                    "announcements": self.board_states.get(board_id, {}).get(
+                        "announcements", []
+                    ),
+                    "last_update": snapshot_started_at,
+                    "board_id": board_id,
+                    "total_entries": len(queue_entries),
+                    "waiting_entries": len(
+                        [e for e in queue_entries if e["status"] == "waiting"]
+                    ),
+                },
+            }
 
             await websocket.send_text(json.dumps(current_state, ensure_ascii=False))
             logger.info("Sent display state entries=%s", len(queue_entries))

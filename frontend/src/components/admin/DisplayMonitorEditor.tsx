@@ -21,7 +21,7 @@ export default function DisplayMonitorEditor({ board, devices, onDevices }: Prop
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const [failed, setFailed] = useState(false);
-  const [refresh, setRefresh] = useState(0);
+  const [pending, setPending] = useState<{ name: string; known: Set<number> } | null>(null);
 
   useEffect(() => {
     let stale = false;
@@ -32,15 +32,40 @@ export default function DisplayMonitorEditor({ board, devices, onDevices }: Prop
   }, []);
 
   useEffect(() => {
-    if (!refresh) return;
+    if (!pending) return;
     let stale = false;
-    const timer = setTimeout(() => {
-      void activeMonitors(board).then((data) => {
-        if (!stale) onDevices(data);
-      }).catch(() => { if (!stale) setFailed(true); });
-    }, 5000);
-    return () => { stale = true; clearTimeout(timer); };
-  }, [board, onDevices, refresh]);
+    let timer: ReturnType<typeof setTimeout>;
+    const deadline = setTimeout(() => {
+      stale = true;
+      clearTimeout(timer);
+      setPending(null);
+      setNotice((current) => current === 'tv_approved' ? 'tv_timeout' : current);
+    }, 60000);
+
+    async function refresh() {
+      try {
+        const data = await activeMonitors(board);
+        if (stale || !pending) return;
+        if (data.some((device) => !pending.known.has(device.id) && device.device_name === pending.name)) {
+          clearTimeout(deadline);
+          onDevices(data);
+          setPending(null);
+          setNotice((current) => current === 'tv_approved' ? 'tv_connected' : current);
+          return;
+        }
+      } catch {
+        // A transient network error should not end the wait for the TV.
+      }
+      if (!stale) timer = setTimeout(refresh, 3000);
+    }
+
+    timer = setTimeout(refresh, 3000);
+    return () => {
+      stale = true;
+      clearTimeout(timer);
+      clearTimeout(deadline);
+    };
+  }, [board, onDevices, pending]);
 
   function select(value: string) {
     const device = devices.find((row) => String(row.id) === value);
@@ -67,7 +92,7 @@ export default function DisplayMonitorEditor({ board, devices, onDevices }: Prop
         await approveMonitor(board, name.trim(), code, rooms);
         select('');
         setNotice('tv_approved');
-        setRefresh((version) => version + 1);
+        setPending({ name: name.trim(), known: new Set(devices.map((device) => device.id)) });
       }
     } catch (reason) {
       const status = (reason as { response?: { status?: number } }).response?.status;

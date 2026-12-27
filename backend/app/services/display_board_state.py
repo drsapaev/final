@@ -99,19 +99,24 @@ class DisplayCallStore:
     def _key(board_name: str) -> str:
         return f"display_ws:latest_call:{board_name}"
 
-    async def remember(self, board_name: str, call: DisplayCallReference) -> bool:
-        if call.cabinet:
-            await self._remember_key(self._room_key(board_name, call.cabinet), call)
-        return await self._remember_key(self._key(board_name), call)
-
     @staticmethod
-    def _room_key(board_name: str, room: str) -> str:
-        return "display_ws:room_call:" + json.dumps([board_name, room.strip()])
+    def _entry_key(board_name: str, entry_id: int) -> str:
+        return "display_ws:entry_call:" + json.dumps([board_name, entry_id])
 
-    async def _remember_key(self, key: str, call: DisplayCallReference) -> bool:
+    async def remember(
+        self, board_name: str, call: DisplayCallReference
+    ) -> tuple[bool, bool]:
+        """Return independent hall and room delivery decisions.
+
+        Index recovery by stable entry identity so a daily assignment can move.
+        Commit all ordered writes in one Redis transaction across workers.
+        """
+        keys = [self._key(board_name), self._entry_key(board_name, call.queue_entry_id)]
+        if call.cabinet:
+            keys.append("display_ws:room_call:" + json.dumps([board_name, call.cabinet.strip()]))
         now = datetime.now(UTC)
         if call.has_expired(now):
-            return False
+            return False, False
 
         # Keep the ordering watermark for the maximum presentation window.
         # A delayed older event with a longer duration cannot replace it.
@@ -120,15 +125,19 @@ class DisplayCallStore:
         )
         ttl_ms = max(1, int((retain_until - now).total_seconds() * 1000))
         if self._redis is not None:
-            result = await self._redis.eval(
-                _REMEMBER_CALL,
-                1,
-                key,
-                json.dumps(asdict(call)),
-                ttl_ms,
-            )
-            return bool(result)
+            payload = json.dumps(asdict(call))
+            async with self._redis.pipeline(transaction=True) as pipe:
+                for key in keys:
+                    pipe.eval(_REMEMBER_CALL, 1, key, payload, ttl_ms)
+                accepted = await pipe.execute()
+        else:
+            self._expire_local(now)
+            accepted = [self._remember_local(key, call) for key in keys]
 
+        hall, entry, *room = accepted
+        return bool(hall), bool(entry and room and room[0])
+
+    def _expire_local(self, now: datetime) -> None:
         for name, saved in tuple(self._local.items()):
             if (
                 datetime.fromisoformat(saved.issued_at)
@@ -136,6 +145,8 @@ class DisplayCallStore:
                 <= now
             ):
                 self._local.pop(name)
+
+    def _remember_local(self, key: str, call: DisplayCallReference) -> bool:
         previous = self._local.get(key)
         if previous is not None:
             # Distinct random UUIDs cannot order replays of the same call
@@ -158,13 +169,15 @@ class DisplayCallStore:
             return DisplayCallReference(**json.loads(value)) if value else None
         return self._local.get(key)
 
-    async def latest_for_rooms(self, board_name: str, rooms: list[str]) -> DisplayCallReference | None:
-        if not rooms:
-            return None
-        keys = [self._room_key(board_name, room) for room in rooms]
+    async def for_entries(
+        self, board_name: str, entry_ids: list[int]
+    ) -> dict[int, DisplayCallReference]:
+        if not entry_ids:
+            return {}
+        keys = [self._entry_key(board_name, entry_id) for entry_id in entry_ids]
         if self._redis is not None:
             values = await self._redis.mget(keys)
             calls = [DisplayCallReference(**json.loads(value)) for value in values if value]
         else:
             calls = [self._local[key] for key in keys if key in self._local]
-        return max(calls, key=lambda call: call.order, default=None)
+        return {call.queue_entry_id: call for call in calls}
