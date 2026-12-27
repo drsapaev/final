@@ -24,6 +24,7 @@ else:
 REPO = "drsapaev/final"
 JOBS = {
     "Frontend lint", "Frontend build", "Frontend unit tests", "Frontend e2e",
+    "Frontend release (ubuntu-24.04)", "Frontend release (windows-latest)",
     "🐍 Backend тесты", "📚 Генерация документации", "🔄 Frontend-Backend Parity",
     "🔗 Интеграционные тесты", "Production readiness report",
 }
@@ -54,9 +55,13 @@ def check_ci(revision: str) -> int:
     return run["id"]
 
 
-def check(candidate: str, live: str, alias_updated_ms: int) -> dict:
+def check(candidate: str, live: str, alias_updated_ms: int, worker_marker: str) -> dict:
     if not all(re.fullmatch("[a-f0-9]{40}", sha) for sha in (candidate, live)):
         raise ValueError("Invalid revision")
+    if worker_marker != f"// FinalClinic-API {candidate} https://api.finalclinic.fyi/api/v1":
+        raise ValueError("Unexpected service worker API marker")
+    if type(alias_updated_ms) is not int or not 10**12 <= alias_updated_ms < 10**13:
+        raise ValueError("Expected the Vercel alias update time in milliseconds")
     if candidate == live or git("rev-parse", "--verify", "HEAD").strip() != candidate.encode():
         raise ValueError("No new matching candidate")
     if git("status", "--porcelain", "--untracked-files=all"):
@@ -75,11 +80,12 @@ def check(candidate: str, live: str, alias_updated_ms: int) -> dict:
         probe.get("ready") is not True or type(verified) is not int
         or not 0 <= time.time() - verified < 86400
         # A later reassignment (including rollback) consumes the receipt.
-        or not 0 < alias_updated_ms < verified * 1000
+        or alias_updated_ms >= verified * 1000
     ):
         raise ValueError("Missing, expired or already consumed release")
     return {
         "revision": candidate, "instance": instance, "schema_sha256": digest,
+        "database_sha256": probe["database_sha256"], "launch_sha256": probe["launch_sha256"],
         "verified_at": verified, "ci_run": run_id, "previous": live,
         "alias_updated_ms": alias_updated_ms,
     }
@@ -89,10 +95,14 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--candidate", required=True)
     parser.add_argument("--live", required=True)
-    parser.add_argument("--alias-updated-ms", type=int, required=True)
+    parser.add_argument("--alias-updated-ms", required=True)
+    parser.add_argument("--worker-marker", required=True)
     args = parser.parse_args()
     try:
-        proof = check(args.candidate, args.live, args.alias_updated_ms)
+        # int() alone accepts signs, padding and separators.
+        if not re.fullmatch("[1-9][0-9]{12}", args.alias_updated_ms):
+            raise ValueError("Invalid alias timestamp")
+        proof = check(args.candidate, args.live, int(args.alias_updated_ms), args.worker_marker)
     except Exception:
         print("Hold finalclinic.fyi. Release checks did not pass.", file=sys.stderr)
         return 1

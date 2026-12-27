@@ -16,6 +16,9 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
+import urllib.request
+from hashlib import sha256
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -62,12 +65,11 @@ def check_database(connection) -> None:
         or url.host not in ("127.0.0.1", "localhost")
         or url.port != PORT
         or url.database != DATABASE
-        or connection.exec_driver_sql("SELECT current_database()").scalar_one() != DATABASE
     ):
         raise ValueError("Unexpected migration target")
 
 
-def verify_migrations() -> None:
+def verify_migrations() -> str:
     """Use the same env.py as upgrade, without stamping or running any revision."""
     # The read-only cloud check also uses the contract and HTTP helpers.
     # Only the Windows deploy needs the database packages.
@@ -77,45 +79,76 @@ def verify_migrations() -> None:
 
     config = Config("alembic.ini")
     script = ScriptDirectory.from_config(config)
-    checked = False
+    database = None
 
     def inspect(current, context):
-        nonlocal checked
-        if checked:
+        nonlocal database
+        if database is not None:
             raise ValueError("Multiple migration contexts")
         check_database(context.connection)
         # env.py adds the trusted backend directory to sys.path. Several
         # revisions import app modules, which are unavailable before run_env
         # when Python is launched with -I.
         check_heads(script.get_heads(), current)
-        checked = True
+        # Check the actual PostgreSQL target, public schema and singleton
+        # version on this very connection, even if the configured URL matched.
+        database = _shared["database_digest"](context.connection, expected_head=current[0])
         return []
 
     with EnvironmentContext(config, script, fn=inspect, dont_mutate=True):
         script.run_env()
-    if not checked:
+    if database is None:
         raise ValueError("Missing migration evidence")
+    return database
+
+
+class _NoRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _read_response(response) -> dict:
+    if response.status != 200 or response.headers.get_content_type() != "application/json":
+        raise ValueError("Health probe unavailable")
+    raw = response.read(8193)
+    if len(raw) > 8192:
+        raise ValueError("Invalid health response")
+    return json.loads(raw, object_pairs_hook=_shared["_unique_fields"])
 
 
 def read_health(*, public: bool, challenge: str) -> dict:
-    # No redirects, proxies, user-supplied hosts or authentication headers.
-    conn = (
-        http.client.HTTPSConnection("api.finalclinic.fyi", timeout=10)
-        # The first loopback challenge generates the full schema on a cold API.
-        if public else http.client.HTTPConnection("127.0.0.1", 18000, timeout=60)
-    )
+    if not re.fullmatch("[0-9a-f]{32}", challenge):
+        raise ValueError("Invalid release challenge")
+    path = "/api/v1/health?frontend_release=" + challenge
+    headers = {
+        "Cache-Control": "no-cache",
+        "Accept": "application/json",
+        "User-Agent": "FinalClinic-Release/1.0",
+    }
+    if public:
+        request = urllib.request.Request("https://api.finalclinic.fyi" + path, headers=headers)
+        client_id = os.getenv("FINALCLINIC_CF_ACCESS_CLIENT_ID")
+        secret = os.getenv("FINALCLINIC_CF_ACCESS_CLIENT_SECRET")
+        if client_id is not None or secret is not None:
+            if not all(value and re.fullmatch("[!-~]+", value) for value in (client_id, secret)):
+                raise ValueError("Invalid Cloudflare Access configuration")
+            request.add_unredirected_header("CF-Access-Client-Id", client_id)
+            request.add_unredirected_header("CF-Access-Client-Secret", secret)
+        # Keep urllib's system proxy discovery and verified TLS. No redirect
+        # can qualify, including one to an access provider's sign-in page.
+        opener = urllib.request.build_opener(_NoRedirects())
+        try:
+            with opener.open(request, timeout=10) as response:
+                return _read_response(response)
+        except urllib.error.HTTPError as error:
+            error.close()
+            raise ValueError("Health probe unavailable") from None
+
+    # Direct loopback only. The first challenge generates the cold API schema.
+    conn = http.client.HTTPConnection("127.0.0.1", 18000, timeout=60)
     try:
-        conn.request(
-            "GET", "/api/v1/health?frontend_release=" + challenge,
-            headers={"Cache-Control": "no-cache", "Accept": "application/json"},
-        )
-        response = conn.getresponse()
-        if response.status != 200 or response.headers.get_content_type() != "application/json":
-            raise ValueError("Health probe unavailable")
-        raw = response.read(8193)
-        if len(raw) > 8192:
-            raise ValueError("Invalid health response")
-        return json.loads(raw)
+        conn.request("GET", path, headers=headers)
+        return _read_response(conn.getresponse())
     finally:
         conn.close()
 
@@ -129,6 +162,10 @@ def validate_probe(data: dict, revision: str, digest: str, challenge: str) -> st
         or data.get("revision") != revision
         or probe.get("challenge") != challenge
         or probe.get("schema_sha256") != digest
+        or not all(
+            isinstance(probe.get(field), str) and re.fullmatch("[0-9a-f]{64}", probe[field])
+            for field in ("database_sha256", "launch_sha256")
+        )
         or not isinstance(probe.get("instance"), str)
         or not re.fullmatch("[0-9a-f]{32}", probe["instance"])
     ):
@@ -136,9 +173,12 @@ def validate_probe(data: dict, revision: str, digest: str, challenge: str) -> st
     return probe["instance"]
 
 
-def verify_and_publish(revision: str) -> None:
+def verify_and_publish(revision: str, launch_id: str) -> None:
+    if not re.fullmatch("[0-9a-f]{32}", launch_id):
+        raise ValueError("Invalid launch identifier")
+    launch = sha256(launch_id.encode("ascii")).hexdigest()
     digest = verify_checkout(revision)
-    verify_migrations()
+    database = verify_migrations()
     instance = None
     # The public API must reach the very same service instance. Recheck locally
     # in case a restart happened while waiting for the public response.
@@ -146,6 +186,9 @@ def verify_and_publish(revision: str) -> None:
         challenge = secrets.token_hex(16)
         data = read_health(public=public, challenge=challenge)
         current = validate_probe(data, revision, digest, challenge)
+        probe = data["frontend_release"]
+        if probe["database_sha256"] != database or probe["launch_sha256"] != launch:
+            raise ValueError("Live database or launch differs from the verified deployment")
         if instance is not None and instance != current:
             raise ValueError("Listener changed during verification")
         instance = current
@@ -154,23 +197,34 @@ def verify_and_publish(revision: str) -> None:
 
     receipt = {
         "revision": revision, "instance": instance,
+        "database_sha256": database, "launch_sha256": launch,
         "schema_sha256": digest, "verified_at": int(time.time()),
     }
     RECEIPT_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=RECEIPT_PATH.parent) as staging:
-        tmp = Path(staging) / "receipt.json"
-        tmp.write_text(json.dumps(receipt), encoding="utf-8")
+    fd, tmp = tempfile.mkstemp(dir=RECEIPT_PATH.parent)
+    try:
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", closefd=False) as stream:
+                json.dump(receipt, stream)
+        finally:
+            # Even a failed fdopen must release the Windows file handle.
+            os.close(fd)
+        # No fallible cleanup after the API can see the new receipt.
         os.replace(tmp, RECEIPT_PATH)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--revision", required=True)
+    parser.add_argument("--launch-id", required=True)
     args = parser.parse_args()
     try:
         if os.name != "nt" or ROOT != Path(r"C:\final") or Path.cwd() != BACKEND:
             raise ValueError("Wrong host or working directory")
-        verify_and_publish(args.revision)
+        verify_and_publish(args.revision, args.launch_id)
     except Exception:
         # Native driver / Alembic errors can contain connection details.
         print("Frontend release evidence could not be verified.", file=sys.stderr)

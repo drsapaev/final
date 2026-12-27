@@ -301,45 +301,87 @@ From the authorized production checkout, use the existing command:
 .\scripts\deploy_restart.ps1 -Deploy -ExpectedRevision $reviewedSha
 ```
 
-1. After `upgrade head` and verified startup, the launcher retains the deploy
-   lock while `verify_frontend_release.py` reads the clinic database's
-   Alembic heads through the same environment. Exactly one head must match
-   the checkout. A restart, unpinned deployment or skipped migrations
-   cannot issue a receipt.
-2. Fresh loopback and public API challenges must reach the same process
-   at the reviewed SHA. Its generated OpenAPI digest must match
-   `backend/openapi.json` at that SHA, ignoring only top-level `info` and
-   `servers`. The helper atomically writes a local, ignored
-   `.scratch/runtime/frontend-release.json` valid for that instance for
-   24 hours. An API restart invalidates it. Do not copy or edit receipts.
-   A failed check leaves a healthy API running and holds the frontend.
-3. The task reads `/api/v1/health?frontend_release=<32 random lowercase hex digits>`
-   on `api.finalclinic.fyi`. Only a fresh echo with `ready=true` qualifies.
-   It checks the existing direct alias and the production Git deployment
-   of `drsapaev/final` in Vercel project `v0-final`. From an isolated clean
-   checkout at the API SHA with full history and read-only GitHub CLI
-   access, run the gate before smoke and immediately before assignment:
+1. Only a pinned deploy with migrations passes a new launch identifier
+   to both the Windows launcher and verifier. Autostart and watchdog
+   clear inherited markers. The script holds the deploy mutex until the
+   new listener, migration target and API agree.
+2. Both database connections must resolve to the same primary,
+   loopback address, port 5432, clinic_prod_local, public schema,
+   database and version-table OIDs, and one visible revision in
+   `public.alembic_version`. Verify visibility for both roles during
+   staging. Do not grant extra privileges to clear a failed check.
+   Every challenged response checks the current API connection.
+3. Fresh loopback, public and loopback challenges must match the launch,
+   running instance, database fingerprint, revision and OpenAPI digest.
+   The digest ignores only top-level `info` and `servers` in the committed
+   schema. The final operation is atomic replacement of
+   `.scratch/runtime/frontend-release.json`. A restart, database change
+   or 24-hour expiry invalidates the receipt. Never copy or edit it.
+   Failed verification leaves a healthy API running and holds the alias.
+
+#### Cloudflare and the production build
+
+Use `scripts/verify_frontend_release.py`'s `read_health` on the API origin.
+It sends a single uncached GET with a fresh random challenge and an explicit
+`FinalClinic-Release/1.0` identity. HTTPS uses the system proxy, standard
+certificate checks and no redirects. Loopback never receives Access headers.
+If the health route requires Cloudflare Access, bind both
+`FINALCLINIC_CF_ACCESS_CLIENT_ID` and `FINALCLINIC_CF_ACCESS_CLIENT_SECRET`
+through the operator's approved secret store for this route only. An
+incomplete pair, denial or login redirect blocks publication. Never grant
+access based on the User-Agent or turn off domain protection.
+
+Vercel production builds require the resolved `VITE_API_BASE_URL` to be
+`https://api.finalclinic.fyi`. Read both the Git build version and the
+entire first line of the candidate's immutable `/sw.js`. The latter must
+be `// FinalClinic-API <SHA> https://api.finalclinic.fyi/api/v1`. Reject
+missing or duplicate markers. The anonymous clinic shell and server-rendered
+catalog have separate API settings. Verify both during staging.
+
+#### Single publisher and recovery
+
+Use a single persistent volume outside the checkout. The operator initializes
+an empty journal once with `python3 -I -B scripts/frontend_cutover_state.py init
+--journal "$journal"` and pins its returned store ID in the task. The schedule
+must never reinitialize it. Stop on a missing store, ID mismatch or busy lock.
+Do not log the input or full connector responses.
+
+1. At the start of every run invoke `recover --journal "$journal" --store-id
+   "$store_id"` with the state script. Reconcile an interrupted assignment
+   or rollback **before** checking for a new candidate, expired proof or
+   equal SHAs. Only `idle` permits a fresh publication. Resolve uncertain
+   outcomes with the operator using Vercel history, never a blind retry.
+2. Require a fresh API challenge with `ready=true`, a direct alias in
+   Vercel project `v0-final` and matching previous SHA in the public service
+   worker and deployment metadata. Select the unique READY production build
+   for the exact backend SHA on `drsapaev/final` main. In an isolated clean
+   checkout at that SHA with full history and read-only GitHub CLI access,
+   run the following before anonymous smoke and again after smoke.
 
    ```sh
-   python3 -I -B scripts/check_frontend_cutover.py --candidate "$api_sha" --live "$live_sha" --alias-updated-ms "$alias_updated_ms"
+   python3 -I -B scripts/check_frontend_cutover.py --candidate "$api_sha" --live "$live_sha" --alias-updated-ms "$alias_updated_ms" --worker-marker "$worker_marker"
    ```
 
-   The alias timestamp comes from Vercel `get_alias.updatedAt`. Both
-   calls must exit zero with identical JSON. The gate checks forward
-   ancestry, the exact successful Unified main push including API parity,
-   the checked-in schema and a fresh live receipt. Never substitute the
-   latest build. A later alias change, including rollback, consumes a receipt.
-4. Confirm the candidate `/sw.js` build SHA and anonymous RU/UZ and clinic
-   routes. Recheck both deployment IDs and the unchanged alias immediately
-   before assigning **only** `finalclinic.fyi`. Verify the alias, served SHA,
-   API and anonymous routes after propagation. On confirmed failure restore
-   only the previous verified deployment if the new assignment still owns
-   the alias. Never overwrite a concurrent reassignment.
-
-To hold future switches, pause the external task and check for an active
-run before intervening. Missing checks, expired evidence or unavailable
-integrations must leave the domain in place. Investigate the hold and use
-a newly authorized pinned rollout when a new receipt is needed.
+   Require two successful, identical JSON replies. This includes forward
+   ancestry, the exact main push, both release test platforms, contract
+   checks and unchanged evidence. Use Vercel's 13-digit `updatedAt` as-is.
+3. Invoke `publish` with the same journal and store ID. Keep that process
+   alive for the complete exchange. Each request and reply occupies one
+   JSON line. For `proposal`, supply `old` and `new` deployment IDs and
+   both parsed proofs as `first` and `second`. For `get_alias` and
+   `assign_if_current`, use the reviewed `guardedAlias` in
+   `scripts/vercel_alias_bridge.mjs` with the connected Vercel tools.
+   Return only the direct alias snapshot. It re-reads the owner immediately
+   before a single assignment and verifies the result. Vercel has no
+   conditional alias write. All publishers must share the lock. Pause
+   the task and let any active run finish before manual intervention.
+4. For `smoke`, verify the requested public SHA and anonymous RU/UZ,
+   clinic, sitemap, robots and media checks after propagation. For a new
+   release recheck the API too. Reply with the JSON string `"pass"`,
+   `"fail"` for a confirmed failure, or `"unknown"`. Only a confirmed
+   failure with unchanged ownership permits the guarded rollback and a
+   second smoke of the previous deployment. Lost replies remain journaled.
+   On uncertainty, stop and reconcile through `recover`.
 
 ### Trusted capability-owner allowlist
 

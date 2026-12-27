@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -27,6 +28,7 @@ $script:LocalRevision = $script:Revision
 $script:Started = $false
 $script:Migrated = $false
 $script:FreshHealth = $false
+$script:LaunchId = $null
 $script:Listener = 12001
 $script:Now = [datetime]'2026-01-01T00:00:00Z'
 if ($env:PROBE_SCENARIO -eq 'no-listener') { $script:Listener = $null }
@@ -105,19 +107,27 @@ function Invoke-MigrationProbe {
     if (-not $script:InBackend) { throw 'Python must run from backend' }
     $command = $args -join ' '
     $helper = Join-Path $env:PROBE_ROOT 'scripts\verify_frontend_release.py'
-    if ($command -ceq "-I -B $helper --revision $script:Revision" -and $args.Count -eq 5) {
+    if ($script:LaunchId -and $args.Count -eq 7 -and
+        $command -ceq "-I -B $helper --revision $script:Revision --launch-id $script:LaunchId") {
         if (-not $script:DeployMutex -or -not $script:Migrated -or -not $script:FreshHealth) {
             throw 'Release proof before verified rollout'
         }
         Record-Probe 'verify-release'
-        $global:LASTEXITCODE = 0
         switch ($env:PROBE_SCENARIO) {
             'release-launch-failure' { throw 'private diagnostic' }
+            'release-no-exit-code' {
+                Write-Error 'private diagnostic'
+                return
+            }
+            # Windows PowerShell 5.1 maps redirected native stderr (including
+            # informational messages) to this nonterminating error stream.
+            'release-stderr' { Write-Error 'private diagnostic' }
             'release-rejected' {
                 $global:LASTEXITCODE = 1
                 return 'private diagnostic'
             }
         }
+        $global:LASTEXITCODE = 0
         return
     }
     if ($command -ceq '-I -B -m alembic -c alembic.ini --version') {
@@ -125,6 +135,7 @@ function Invoke-MigrationProbe {
         $global:LASTEXITCODE = 0
         switch ($env:PROBE_SCENARIO) {
             'blocked-launch' { throw 'private diagnostic' }
+            'preflight-stderr' { Write-Error 'private diagnostic' }
             'module-failure' { $global:LASTEXITCODE = 1 }
             'invalid-version' { return 'private diagnostic' }
         }
@@ -140,6 +151,19 @@ function Invoke-MigrationProbe {
 }
 function Start-Process {
     param($FilePath, $ArgumentList, $WorkingDirectory, $WindowStyle)
+    $launcher = Join-Path $env:PROBE_ROOT 'scripts\run_uvicorn_prod.ps1'
+    if ($FilePath -cne 'powershell.exe' -or
+        ($ArgumentList[0..4] -join ' ') -cne "-NoProfile -ExecutionPolicy Bypass -File $launcher") {
+        throw 'Unexpected launcher'
+    }
+    if ($env:PROBE_SCENARIO -in @('deploy', 'default-deploy', 'no-listener', 'restart', 'skip-migrations', 'pinned-skip')) {
+        if ($ArgumentList.Count -ne 5) { throw 'Unexpected frontend launch parameter' }
+    } else {
+        if (-not $script:Migrated -or $ArgumentList.Count -ne 7 -or $ArgumentList[5] -cne '-FrontendLaunchId' -or
+            $ArgumentList[6] -cnotmatch '\A[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}\z' -or
+            $ArgumentList[6] -eq $env:APP_FRONTEND_LAUNCH_ID) { throw 'Missing fresh launch ID' }
+        $script:LaunchId = $ArgumentList[6]
+    }
     Record-Probe 'start'
     $script:Started = $true
     $script:Listener = 12002
@@ -176,7 +200,7 @@ foreach ($anchor in @($rootAssignment, $mutexAssignment, $pythonAssignment)) {
     if (-not $text.Contains($anchor)) { throw "Test anchor missing; refuse execution" }
 }
 $text = $text.Replace($rootAssignment, ("`$MainTree = '" + $env:PROBE_ROOT + "'"))
-$text = $text.Replace($mutexAssignment, ("`$MutexName = 'review-test-" + [guid]::NewGuid().ToString('N') + "'"))
+$text = $text.Replace($mutexAssignment, ("`$MutexName = 'review-test-" + [guid]::NewGuid().ToString('D') + "'"))
 $text = $text.Replace($pythonAssignment, "`$python = 'Invoke-MigrationProbe'")
 $block = [scriptblock]::Create($text)
 switch ($env:PROBE_SCENARIO) {
@@ -203,6 +227,9 @@ switch ($env:PROBE_SCENARIO) {
         ('default-deploy', 0, ['fetch', 'preflight', 'stop', 'migrate', 'start']),
         ('pinned-deploy', 0, ['fetch', 'merge', 'preflight', 'stop', 'migrate', 'start', 'verify-release']),
         ('pinned-synced', 0, ['fetch', 'preflight', 'stop', 'migrate', 'start', 'verify-release']),
+        ('preflight-stderr', 0, ['fetch', 'preflight', 'stop', 'migrate', 'start', 'verify-release']),
+        ('release-stderr', 0, ['fetch', 'preflight', 'stop', 'migrate', 'start', 'verify-release']),
+        ('release-no-exit-code', 1, ['fetch', 'preflight', 'stop', 'migrate', 'start', 'verify-release']),
         ('release-launch-failure', 1, ['fetch', 'preflight', 'stop', 'migrate', 'start', 'verify-release']),
         ('release-rejected', 1, ['fetch', 'preflight', 'stop', 'migrate', 'start', 'verify-release']),
         ('pin-abbreviated', 1, []),
@@ -250,7 +277,7 @@ def test_deploy_migration_order(tmp_path, scenario, expected_exit, expected_even
     harness = tmp_path / 'harness.ps1'
     harness.write_text(HARNESS)
     log = tmp_path / 'events.log'
-    env = dict(os.environ, PROBE_SCENARIO=scenario, PROBE_SOURCE=str(SOURCE),
+    env = dict(os.environ, PROBE_SCENARIO=scenario, PROBE_SOURCE=str(SOURCE), APP_FRONTEND_LAUNCH_ID="c" * 32,
                PROBE_ROOT=str(tmp_path), PROBE_LOG=str(log))
     result = subprocess.run(
         [pwsh, '-NoProfile', '-File', str(harness)],
@@ -259,11 +286,12 @@ def test_deploy_migration_order(tmp_path, scenario, expected_exit, expected_even
     events = log.read_text().splitlines() if log.exists() else []
     evidence = json.dumps({'scenario': scenario, 'exit': result.returncode, 'events': events})
     output = result.stdout + result.stderr
+    assert not re.search(r"\b[0-9a-f]{32}\b", output), "Launch identifier in deploy output"
     assert result.returncode == expected_exit, evidence + output
     assert events == expected_events, evidence
     assert 'private diagnostic' not in output
     assert ('frontend readiness verified' in output) == (expected_exit == 0 and 'verify-release' in expected_events)
-    if scenario in ('release-launch-failure', 'release-rejected'):
+    if scenario in ('release-launch-failure', 'release-no-exit-code', 'release-rejected'):
         assert 'API running, frontend promotion held' in output
     if scenario in ('missing-config', 'missing-env', 'blocked-launch', 'module-failure', 'invalid-version'):
         assert 'Alembic preflight failed' in output

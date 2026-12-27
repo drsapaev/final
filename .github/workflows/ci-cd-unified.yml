@@ -55,6 +55,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       guardrails_required: ${{ steps.scope.outputs.guardrails_required }}
+      release_required: ${{ github.event_name != 'pull_request' || steps.changes.outputs.release == 'true' }}
       backend_required: ${{ steps.scope.outputs.backend_required }}
       frontend_required: ${{ steps.scope.outputs.frontend_required }}
       metadata_required: ${{ steps.scope.outputs.metadata_required }}
@@ -82,6 +83,24 @@ jobs:
       uses: dorny/paths-filter@v3
       with:
         filters: |
+          release:
+            - '.github/workflows/ci-cd-unified.yml'
+            - 'scripts/deploy_restart.ps1'
+            - 'scripts/run_uvicorn_prod.ps1'
+            - 'scripts/*frontend*cutover*.py'
+            - 'scripts/vercel_alias_bridge.mjs'
+            - 'scripts/tests/vercel_alias_bridge.test.mjs'
+            - 'scripts/verify_frontend_release.py'
+            - 'scripts/tests/test_*frontend*py'
+            - 'scripts/tests/test_deploy_migration_order.py'
+            - 'scripts/tests/test_uvicorn_launch_revision.py'
+            - 'backend/app/core/frontend_release.py'
+            - 'backend/app/api/v1/endpoints/health.py'
+            - 'backend/tests/unit/test_health_revision.py'
+            - 'frontend/vite.config.ts'
+            - 'frontend/scripts/verify-production-api.*'
+            - 'frontend/src/api/runtime.ts'
+            - 'vercel.json'
           guardrails:
             - 'backend/**'
             - 'frontend/**'
@@ -1085,6 +1104,43 @@ jobs:
         if-no-files-found: ignore
 
   # --- Backend тесты ---
+  frontend-release:
+    name: Frontend release (${{ matrix.os }})
+    needs: [ci-scope]
+    if: needs.ci-scope.outputs.release_required == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Require host test prerequisites
+        shell: pwsh
+        run: |
+          Get-Command pwsh, git -ErrorAction Stop | Out-Null
+          if ($IsWindows) { Get-Command powershell.exe, pwsh.exe, git.exe -ErrorAction Stop | Out-Null }
+          if ($IsLinux) { Get-Command sh -ErrorAction Stop | Out-Null }
+      - run: python -m pip install "pytest>=8,<10" "alembic>=1.13,<2"
+      - name: Verify the host and publisher with synthetic data
+        run: >-
+          python -m pytest -q -rs
+          scripts/tests/test_deploy_migration_order.py
+          scripts/tests/test_verify_frontend_release.py
+          scripts/tests/test_check_frontend_cutover.py
+          scripts/tests/test_frontend_cutover_state.py
+          scripts/tests/test_uvicorn_launch_revision.py
+      - run: node --test frontend/scripts/verify-production-api.test.mjs scripts/tests/vercel_alias_bridge.test.mjs
+
   backend-tests:
     name: 🐍 Backend тесты
     runs-on: ubuntu-24.04
@@ -2482,6 +2538,7 @@ jobs:
     runs-on: ubuntu-latest
     needs:
       - ci-scope
+      - frontend-release
       - metadata-checks
       - code-quality
       - frontend-lint
@@ -2500,6 +2557,8 @@ jobs:
       shell: bash
       env:
         METADATA_RESULT: ${{ needs.metadata-checks.result }}
+        RELEASE_RESULT: ${{ needs.frontend-release.result }}
+        RELEASE_REQUIRED: ${{ needs.ci-scope.outputs.release_required }}
         CODE_QUALITY_RESULT: ${{ needs.code-quality.result }}
         FRONTEND_LINT_RESULT: ${{ needs.frontend-lint.result }}
         FRONTEND_UNIT_RESULT: ${{ needs.frontend-unit-tests.result }}
@@ -2561,6 +2620,7 @@ jobs:
         }
 
         check_result "metadata" "$METADATA_REQUIRED" "$METADATA_RESULT"
+        check_result "frontend-release" "$RELEASE_REQUIRED" "$RELEASE_RESULT"
         check_result "code-quality" "$CODE_QUALITY_REQUIRED" "$CODE_QUALITY_RESULT"
         check_result "frontend-lint" "$FRONTEND_CHECKS_REQUIRED" "$FRONTEND_LINT_RESULT"
         check_result "frontend-unit-tests" "$FRONTEND_CHECKS_REQUIRED" "$FRONTEND_UNIT_RESULT"

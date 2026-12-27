@@ -27,6 +27,52 @@ def schema_digest(schema: dict) -> str:
     return sha256(encoded).hexdigest()
 
 
+def database_digest(connection, *, expected_head: str | None = None) -> str:
+    """Bind both roles to one live production database and visible revision."""
+    if connection.dialect.name != "postgresql":
+        raise ValueError("Expected PostgreSQL")
+    # One snapshot, including the unqualified lookup Alembic uses. Missing
+    # SELECT or an RLS-hidden revision cannot establish release readiness.
+    rows = connection.exec_driver_sql(
+        """
+        SELECT pg_catalog.host(pg_catalog.inet_server_addr()),
+               pg_catalog.inet_server_port(), pg_catalog.current_database(),
+               pg_catalog.current_schema(), d.oid,
+               pg_catalog.to_regclass('public.alembic_version')::pg_catalog.oid,
+               pg_catalog.to_regclass('alembic_version') =
+                   pg_catalog.to_regclass('public.alembic_version'),
+               NOT pg_catalog.pg_is_in_recovery(), v.version_num
+        FROM public.alembic_version AS v
+        JOIN pg_catalog.pg_database AS d ON d.datname = pg_catalog.current_database()
+        LIMIT 2
+        """
+    ).all()
+    if len(rows) != 1:
+        raise ValueError("A single visible public revision is required")
+    host, port, database, schema, db_oid, table_oid, visible, primary, head = rows[0]
+    if (
+        host not in ("127.0.0.1", "::1")
+        or port != 5432
+        or database != "clinic_prod_local"
+        or schema != "public"
+        or type(db_oid) is not int
+        or db_oid <= 0
+        or type(table_oid) is not int
+        or table_oid <= 0
+        or visible is not True
+        or primary is not True
+        or not isinstance(head, str)
+        or not head.strip()
+        or (expected_head is not None and head != expected_head)
+    ):
+        raise ValueError("Unexpected database target or revision")
+    # OIDs also distinguish a replacement database or version table at the
+    # same address. Do not include login names, which differ between roles.
+    identity = [host, port, database, schema, db_oid, table_oid, head]
+    encoded = json.dumps(identity, separators=(",", ":")).encode("utf-8")
+    return sha256(encoded).hexdigest()
+
+
 def _unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
     fields = dict(pairs)
     if len(fields) != len(pairs):
@@ -34,7 +80,14 @@ def _unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
     return fields
 
 
-def verified_at(revision: str, instance: str, schema_sha256: str) -> int | None:
+def verified_at(
+    *,
+    revision: str,
+    instance: str,
+    schema_sha256: str,
+    database_sha256: str,
+    launch_sha256: str,
+) -> int | None:
     """Return the host's verification time only for a current, matching receipt."""
     try:
         if RECEIPT_PATH.is_symlink() or not RECEIPT_PATH.is_file():
@@ -55,6 +108,8 @@ def verified_at(revision: str, instance: str, schema_sha256: str) -> int | None:
             "revision": revision,
             "instance": instance,
             "schema_sha256": schema_sha256,
+            "database_sha256": database_sha256,
+            "launch_sha256": launch_sha256,
         }:
             return None
         return timestamp

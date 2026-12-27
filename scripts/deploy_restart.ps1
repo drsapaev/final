@@ -197,12 +197,18 @@ try {
             }
         }
         Push-Location $backendDir
+        $previousPreference = $ErrorActionPreference
         try {
+            # Windows PowerShell 5.1 reports redirected stderr as errors.
+            # Accept only the validated version and an explicit zero exit.
+            $global:LASTEXITCODE = -1
+            $ErrorActionPreference = 'Continue'
             $version = @(& $python @alembicArgs --version 2>$null)
             $probeExit = $LASTEXITCODE
         } catch {
             Fail 'Alembic preflight failed: could not launch backend Python.'
         } finally {
+            $ErrorActionPreference = $previousPreference
             Pop-Location
         }
         if ($probeExit -ne 0 -or $version.Count -ne 1 -or $version[0] -cnotmatch '^alembic [0-9]+\.[0-9]+(\.[0-9]+)?$') {
@@ -263,13 +269,19 @@ try {
     # Single launch point with persistent logging (tools\uvicorn_backend.log):
     # the same script the logon autostart uses, so the command line and the
     # log destination live in exactly one place.
+    $verifyFrontend = $runMigrations -and $ExpectedRevision
+    $launcherArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $launcher)
+    if ($verifyFrontend) {
+        # A later restart at the same commit cannot inherit this launch.
+        $frontendLaunchId = [guid]::NewGuid().ToString('N')
+        $launcherArgs += @('-FrontendLaunchId', $frontendLaunchId)
+    }
     Start-Process -FilePath 'powershell.exe' `
-        -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $launcher `
+        -ArgumentList $launcherArgs `
         -WorkingDirectory $MainTree `
         -WindowStyle Hidden
 
     # --- Health poll -----------------------------------------------------------
-    $verifyFrontend = $runMigrations -and $ExpectedRevision
     $healthOptions = @{}
     if ($verifyFrontend) {
         $healthOptions.MaximumRedirection = 0
@@ -323,10 +335,18 @@ try {
         if ($verifyFrontend) {
             try {
                 Push-Location $backendDir
+                $previousPreference = $ErrorActionPreference
                 try {
-                    & $python -I -B (Join-Path $MainTree 'scripts\verify_frontend_release.py') --revision $deployRevision *> $null
+                    $verifier = Join-Path $MainTree 'scripts\verify_frontend_release.py'
+                    # Windows PowerShell 5.1 wraps redirected native stderr
+                    # (even Alembic INFO) as errors. Only an explicit zero
+                    # from this invocation proves success.
+                    $global:LASTEXITCODE = -1
+                    $ErrorActionPreference = 'Continue'
+                    & $python -I -B $verifier --revision $deployRevision --launch-id $frontendLaunchId *> $null
                     $verified = $LASTEXITCODE -eq 0
                 } finally {
+                    $ErrorActionPreference = $previousPreference
                     Pop-Location
                 }
             } catch {

@@ -9,6 +9,7 @@ import { visualizer } from "rollup-plugin-visualizer";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { productionApiMarker } from "./scripts/verify-production-api";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -18,9 +19,18 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 function serviceWorkerCacheBustingPlugin(): Plugin {
   const version =
     process.env.VERCEL_GIT_COMMIT_SHA || `local-${Date.now().toString(36)}`;
+  let releaseMarker = "";
   return {
     name: "clinic-sw-cache-busting",
     apply: "build",
+    configResolved(config) {
+      releaseMarker = productionApiMarker(
+        process.env.VERCEL_ENV,
+        version,
+        config.env.VITE_API_BASE_URL,
+        config.define?.["import.meta.env.VITE_API_BASE_URL"],
+      );
+    },
     generateBundle() {
       const template = fs.readFileSync(
         path.resolve(__dirname, "sw.template.js"),
@@ -29,7 +39,7 @@ function serviceWorkerCacheBustingPlugin(): Plugin {
       this.emitFile({
         type: "asset",
         fileName: "sw.js",
-        source: template.replaceAll("__SW_BUILD_VERSION__", version),
+        source: releaseMarker + template.replaceAll("__SW_BUILD_VERSION__", version),
       });
     },
   };

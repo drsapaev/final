@@ -21,9 +21,16 @@
     grows past a few MB.
 #>
 [CmdletBinding()]
-param()
+param([string]$FrontendLaunchId)
 
 $ErrorActionPreference = 'Stop'
+
+# Explicitly block both an inherited marker and a backend/.env default on
+# logon and watchdog launches. Only a pinned deploy supplies a valid ID.
+$env:APP_FRONTEND_LAUNCH_ID = 'unverified'
+if ($PSBoundParameters.ContainsKey('FrontendLaunchId') -and $FrontendLaunchId -cnotmatch '\A[0-9a-f]{32}\z') {
+    throw 'Invalid frontend launch identifier.'
+}
 
 $Repo   = 'C:\final'
 $Python = Join-Path $Repo 'backend\.venv\Scripts\python.exe'
@@ -65,6 +72,7 @@ function Get-StartupGitRevision {
 $env:APP_GIT_REVISION = 'unverified'
 $startupRevision = Get-StartupGitRevision
 if ($startupRevision) { $env:APP_GIT_REVISION = $startupRevision }
+if ($FrontendLaunchId) { $env:APP_FRONTEND_LAUNCH_ID = $FrontendLaunchId }
 
 Set-Location (Join-Path $Repo 'backend')
 
