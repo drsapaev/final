@@ -1262,10 +1262,22 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
     // against the live selection after the dialog resolves.
     const completionIdentity = {
       queueEntryId: resolveDoctorQueueEntryId(selectedPatient),
-      patientId: selectedPatient.patient?.id ?? selectedPatient.patient_id ?? selectedPatient.id ?? null,
+      patientId: selectedPatient.patient?.id ?? selectedPatient.patient_id ?? null,
+      visitId: selectedPatient.visit_id,
+      epoch: navigationEpochRef.current,
+      session: getAuthSessionGeneration(),
     };
     if (completionIdentity.queueEntryId === null) {
       notify.error(tI18n('cardio.no_queue_id_for_visit'));
+      return;
+    }
+
+    const validId = (value: unknown): boolean =>
+      (typeof value === 'number' || typeof value === 'string') &&
+      /^[1-9]\d*$/.test(String(value)) && Number.isSafeInteger(Number(value));
+    if (!validId(completionIdentity.queueEntryId) || !validId(completionIdentity.patientId)
+        || !validId(completionIdentity.visitId)) {
+      notify.error(tI18n('cardio.no_visit_id_for_complete'));
       return;
     }
 
@@ -1274,7 +1286,10 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
       const live = selectedPatientRef.current;
       return (
         String(resolveDoctorQueueEntryId(live)) === String(completionIdentity.queueEntryId) &&
-        String(live?.patient?.id ?? live?.patient_id ?? live?.id ?? null) === String(completionIdentity.patientId)
+        String(live?.patient?.id ?? live?.patient_id ?? null) === String(completionIdentity.patientId) &&
+        String(live?.visit_id) === String(completionIdentity.visitId) &&
+        navigationEpochRef.current === completionIdentity.epoch &&
+        getAuthSessionGeneration() === completionIdentity.session
       );
     };
 
@@ -1359,6 +1374,7 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
     // (dermatology's isSameDermatologyVisit recheck is the repo reference).
     const currentSelection = selectedPatientRef.current;
     if (
+      !completionStillOwned() ||
       String(resolveDoctorQueueEntryId(currentSelection)) !== String(completionIdentity.queueEntryId) ||
       String(currentSelection?.patient?.id ?? currentSelection?.patient_id ?? currentSelection?.id ?? null) !== String(completionIdentity.patientId)
     ) {
@@ -1393,6 +1409,7 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
       // repo reference).
       const postCompletionSelection = selectedPatientRef.current;
       if (
+        !completionStillOwned() ||
         String(resolveDoctorQueueEntryId(postCompletionSelection)) !== String(completionIdentity.queueEntryId) ||
         String(postCompletionSelection?.patient?.id ?? postCompletionSelection?.patient_id ?? postCompletionSelection?.id ?? null) !== String(completionIdentity.patientId)
       ) {
