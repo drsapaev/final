@@ -509,6 +509,8 @@ const uzCyrl = {
     lastPage: 'Охирги саҳифа',
   },
   imaging: {
+    absent: "Келмади",
+    confirmAbsent: "Келмаганини тасдиқлаш",
     title: "Диагностика хоналари",
     retry: "Хоналарни қайта юклаш",
     update: "Янгилаш",

@@ -505,6 +505,8 @@ const uzLatn = {
     lastPage: 'Oxirgi sahifa',
   },
   imaging: {
+    absent: "Kelmadi",
+    confirmAbsent: "Kelmaganini tasdiqlash",
     title: "Diagnostika xonalari",
     retry: "Xonalarni qayta yuklash",
     update: "Yangilash",

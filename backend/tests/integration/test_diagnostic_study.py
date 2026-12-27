@@ -126,6 +126,8 @@ def test_imaging_workflow(
     prefix = "/api/v1/nurse/serving" if via_nurse else BASE
     station = prefix + f"/queue-resources/{resource.id}" if via_nurse else room
     send(actor, "POST", station + ("/call-next" if via_nurse else "/call"))
+    if via_nurse:
+        send(signer, "POST", room + f"/no-show/{entry.id}", expected=(409,))
     send(
         actor,
         "POST",
@@ -160,5 +162,12 @@ def test_imaging_workflow(
     assert db.query(DiagnosticAcknowledgement).count() == 1
     assert db.query(DiagnosticResult).count() == 2
     assert visit.status == "closed"
+    from tests.integration.test_nurse_serving_endpoints import _entry
+
+    waiting = _entry(db, entry.queue, 2, patient)
+    send(signer, "POST", room + "/call")
+    send(signer, "POST", room + f"/no-show/{waiting.id}")
+    db.expire_all()
+    assert waiting.status == "no_show" and entry.status == "served"
     send(admin_user, "PUT", BASE + "/assignments", {**assignment, "active": False})
     send(signer, "GET", room + "/studies", expected=(403,))

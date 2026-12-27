@@ -13,6 +13,7 @@ from app.models.user import User
 from app.schemas import diagnostic_study as dto
 from app.schemas.nurse_serving import (
     NurseServingCallNextResponse,
+    NurseServingEntryActionResponse,
     NurseServingExecutionCreateRequest,
     NurseServingExecutionResponse,
     NurseServingStartResponse,
@@ -90,6 +91,18 @@ async def call(room_id: int, db: DB, actor: Physician, audit: Audit):
         )
     )
     return await notify_station_call(db, result, surface="diagnostics")
+
+
+@router.post(
+    "/rooms/{room_id}/no-show/{entry_id}",
+    response_model=NurseServingEntryActionResponse,
+)
+def absent(room_id: int, entry_id: int, db: DB, actor: Physician, audit: Audit):
+    return _run(
+        lambda: service.DiagnosticStation(db).mark_called_absent(
+            actor, room_id, entry_id, audit
+        )
+    )
 
 
 @router.post(

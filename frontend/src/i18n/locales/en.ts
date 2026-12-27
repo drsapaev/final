@@ -505,6 +505,8 @@ const en = {
     lastPage: 'Last page',
   },
   imaging: {
+    absent: "No-show",
+    confirmAbsent: "Confirm no-show",
     title: "Diagnostic rooms",
     retry: "Retry loading rooms",
     update: "Refresh",

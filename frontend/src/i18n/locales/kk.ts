@@ -505,6 +505,8 @@ const kk = {
     lastPage: 'Соңғы бет',
   },
   imaging: {
+    absent: "Келмеді",
+    confirmAbsent: "Келмегенін растау",
     title: "Диагностика кабинеттері",
     retry: "Кабинеттерді қайта жүктеу",
     update: "Жаңарту",

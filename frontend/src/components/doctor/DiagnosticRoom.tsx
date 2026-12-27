@@ -64,12 +64,14 @@ function RoomPanel({ room, session }: {room: Room; session: number}) {
   const [queueError, setQueueError] = useState(false);
   const [editing, setEditing] = useState<Study>();
   const [text, setText] = useState('');
+  const [absent, setAbsent] = useState<number>();
   const [confirm, setConfirm] = useState(false);
   const pending = useRef(false);
 
   useEffect(() => {
     const abort = new AbortController();
     const config = { signal: abort.signal };
+    setAbsent(undefined);
     setQueueError(false);
     setFailure(false);
     setStation(undefined);
@@ -142,7 +144,14 @@ function RoomPanel({ room, session }: {room: Room; session: number}) {
         <div key={entry.id} className="diagnostic-room__row">
           <strong>№{entry.number} · {entry.patient_name}</strong>
           {entry.status === 'called' ?
-            <Button disabled={busy} onClick={() => void action(url + '/start/' + entry.id)}>{t('imaging.start')}</Button>
+            <>
+              <Button disabled={busy} onClick={() => void action(url + '/start/' + entry.id)}>{t('imaging.start')}</Button>
+              <Button disabled={busy} variant={absent === entry.id ? 'danger' : 'outline'}
+                onClick={() => absent === entry.id ? void action(url + '/no-show/' + entry.id) : setAbsent(entry.id)}>
+                {t(absent === entry.id ? 'imaging.confirmAbsent' : 'imaging.absent')}
+              </Button>
+              {absent === entry.id && <Button disabled={busy} variant="ghost" onClick={() => setAbsent(undefined)}>{t('imaging.back')}</Button>}
+            </>
             : entry.services.filter(line => line.pending || line.in_progress_execution_id).map(line =>
               <Button key={line.visit_service_id} disabled={busy} onClick={() =>
                 line.in_progress_execution_id ?
