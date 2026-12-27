@@ -16,6 +16,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ThemeProvider } from '@/contexts/ThemeContext';
 import DepartmentManagement from '../DepartmentManagement';
+import { parseDepartmentLaunch } from '../clinicWizardPresets';
 import { api } from '@/api/client';
 import { toast } from 'react-toastify';
 
@@ -142,6 +143,21 @@ describe('DepartmentManagement create-form key contract (rounds 2 and 5 review P
     },
   );
 
+
+  it.each([
+    ['xray', 'Рентген', 'Кабинет с общей очередью', ''],
+    ['ent', 'ЛОР', 'Консультация врача', 'Консультация врача · ЛОР'],
+  ])('starts an editable %s draft without creating records', async (key, name, kind, service) => {
+    const { preset } = parseDepartmentLaunch('?clinicTab=departments&firstService=' + key);
+    render(<ThemeProvider><DepartmentManagement preset={preset} /></ThemeProvider>);
+    expect(await screen.findByPlaceholderText('Название (русский)')).toHaveValue(name);
+    expect(screen.getByPlaceholderText('Ключ (например, cardio)')).toHaveValue(key);
+    expect(screen.getByLabelText('Кто оказывает услугу')).toHaveTextContent(kind);
+    expect(screen.getByLabelText('Название услуги')).toHaveValue(service);
+    expect(screen.getByLabelText('Тег направления')).toHaveAttribute('placeholder', key);
+    expect(screen.getByLabelText(/Цена услуги/)).toHaveValue(null);
+    expect(mockedPost).not.toHaveBeenCalled();
+  });
 
   it('asks for the service owner and sends exactly one department request with the service', async () => {
     const user = userEvent.setup();

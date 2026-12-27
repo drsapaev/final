@@ -1,4 +1,6 @@
 import { useTranslation } from '../../i18n/useTranslation';
+import ru from '../../i18n/locales/ru';
+import type { ClinicPreset } from './clinicWizardPresets';
 /**
  * DepartmentManagement Component
  * Управление отделениями, вкладками и интеграциями очередей/услуг
@@ -142,7 +144,7 @@ const PAGE_SIZE_OPTIONS = [
 { value: 20, label: '20' },
 { value: 50, label: '50' }];
 
-const DepartmentManagement = () => {
+const DepartmentManagement = ({ preset }: { preset?: ClinicPreset }) => {
   const { t: rawT } = useTranslation();
   const t = rawT;
   // P-013 fix: shared ConfirmDialog hook (replaces 2 window.confirm() calls).
@@ -157,11 +159,25 @@ const DepartmentManagement = () => {
   const [loading, setLoading] = useState(true);
   const [, setError] = useState<string | null>(null);
 
-  const [formData, setFormData] = useState(DEFAULT_FORM);
+  // Draft only. Do not use query values as free text, infer a price, or submit on mount.
+  const [formData, setFormData] = useState(() => preset ? {
+    ...DEFAULT_FORM,
+    key: preset.key,
+    name_ru: ru.clinicWizard[preset.key],
+  } : DEFAULT_FORM);
   const [integrationForm, setIntegrationForm] = useState(DEFAULT_INTEGRATION_OPTIONS);
-  const [serviceMapping, setServiceMapping] = useState(DEFAULT_SERVICE_MAPPING);
+  const [serviceMapping, setServiceMapping] = useState(() => preset ? {
+    ...DEFAULT_SERVICE_MAPPING,
+    create_service: true,
+    service_kind: preset.kind,
+    service_category_code: preset.category,
+    // A room can host many exams. Let the administrator name the actual service.
+    service_name: preset.kind === 'doctor'
+      ? ru.admin2.fo_cat_consultation + ' · ' + ru.clinicWizard[preset.key]
+      : '',
+  } : DEFAULT_SERVICE_MAPPING);
   const [creating, setCreating] = useState(false);
-  const [showAddForm, setShowAddForm] = useState(false);
+  const [showAddForm, setShowAddForm] = useState(Boolean(preset));
   const [showEditModal, setShowEditModal] = useState(false);
   const [editingDepartment, setEditingDepartment] = useState<Record<string, unknown> | null>(null);
   const [validationErrors, setValidationErrors] = useState<Record<string, string>>({});
@@ -941,6 +957,7 @@ const DepartmentManagement = () => {
                             <div className="admin-grid-2col">
                                 <div>
                                     <Input
+                  aria-label={t('admin2.dept_name_ru_ph')}
                   placeholder={t('admin2.dept_name_ru_ph')}
                   value={String(formData.name_ru ?? '')}
                   onChange={(e: React.ChangeEvent<HTMLInputElement>) => setFormData({ ...formData, name_ru: e.target.value })}
@@ -967,6 +984,7 @@ const DepartmentManagement = () => {
                                 </div>
                                 <div>
                                     <Input
+                  aria-label={t('admin2.dept_key_ph')}
                   placeholder={t('admin2.dept_key_ph')}
                   value={String(formData.key ?? '')}
                   onChange={(e: React.ChangeEvent<HTMLInputElement>) => setFormData({ ...formData, key: e.target.value })}

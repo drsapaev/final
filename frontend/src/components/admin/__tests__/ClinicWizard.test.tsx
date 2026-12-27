@@ -5,6 +5,7 @@ import type { ClinicSnapshot } from '../../../api/clinicWizard';
 import type { AdminRegistrarTabsResponse, ResolvedRegistrarTab } from '../../../api/registrarTabs';
 import ClinicWizardNames from '../ClinicWizardNames';
 import ClinicWizard from '../ClinicWizard';
+import { clinicPresets, parseDepartmentLaunch } from '../clinicWizardPresets';
 import ClinicWizardStaff, { DiagnosticStaff } from '../ClinicWizardStaff';
 import { proposeTabs } from '../ClinicWizardTabs';
 
@@ -54,7 +55,9 @@ describe('Clinic setup', () => {
     fireEvent.click(button('clinicWizard.new'));
     fireEvent.click(button('admin2.sdx_next'));
     expect(button('admin2.sdx_next')).toBeDisabled();
-    expect(screen.getByRole('link', { name: /clinicWizard.ent/ })).toHaveAttribute('target', '_blank');
+    const newEnt = screen.getByRole('link', { name: /clinicWizard.ent/ });
+    expect(newEnt).toHaveAttribute('target', '_blank');
+    expect(newEnt).toHaveAttribute('href', '/admin/clinic-management?clinicTab=departments&firstService=ent');
     expect(screen.getByRole('link', { name: /admin2.qp_page_title/ })).toHaveAttribute('href',
       '/admin/services?servicesTab=queue-profiles');
     fireEvent.click(screen.getByRole('checkbox', { name: /X-ray/ }));
@@ -185,4 +188,17 @@ it('repairs only the explicitly confirmed private doctor name', async () => {
     repair_doctor_name: 4, full_name: 'SYNTHETIC-B',
   });
   cleanup();
+});
+
+it('limits department launch to one known template and the departments tab', () => {
+  expect(clinicPresets.filter(item => item.kind === 'doctor')).toHaveLength(6);
+  expect(clinicPresets.filter(item => item.kind === 'resource')).toHaveLength(5);
+  for (const preset of clinicPresets) {
+    expect(parseDepartmentLaunch('?clinicTab=departments&firstService=' + preset.key)).toEqual({
+      departments: true, preset,
+    });
+  }
+  expect(parseDepartmentLaunch('?firstService=xray')).toEqual({ departments: false, preset: undefined });
+  expect(parseDepartmentLaunch('?clinicTab=departments&firstService=unknown').preset).toBeUndefined();
+  expect(parseDepartmentLaunch('?clinicTab=departments&firstService=xray&firstService=ent').preset).toBeUndefined();
 });

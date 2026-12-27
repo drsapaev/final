@@ -1,4 +1,5 @@
 import type { CSSProperties } from 'react';
+import { parseDepartmentLaunch } from './clinicWizardPresets';
 
 import { useState, useEffect } from 'react';
 import { api } from '../../api/client';
@@ -67,7 +68,11 @@ interface ClinicStats {
 
 const ClinicManagement = () => {
   const { t: rawT } = useTranslation(); const t = rawT;
-  const [activeTab, setActiveTab] = useState('overview');
+  const [launch] = useState(() => parseDepartmentLaunch(
+    typeof window === 'undefined' ? '' : window.location.search
+  ));
+  const [preset, setPreset] = useState(launch.preset);
+  const [activeTab, setActiveTab] = useState(launch.departments ? 'departments' : 'overview');
   const [systemHealth, setSystemHealth] = useState<SystemHealthData | null>(null);
   const [stats, setStats] = useState<ClinicStats | null>(null);
   const [loading, setLoading] = useState(true);
@@ -389,7 +394,10 @@ const ClinicManagement = () => {
           <SegmentedControl
             aria-label={t('admin2.cm_tabs_aria')}
             value={activeTab}
-            onChange={(v: unknown) => setActiveTab(String(v))}
+            onChange={(v: unknown) => {
+              if (v !== 'departments') setPreset(undefined);
+              setActiveTab(String(v));
+            }}
             options={tabs.map((tab) => {
               const IconComponent = tab.icon;
               return {
@@ -409,7 +417,7 @@ const ClinicManagement = () => {
         {/* Содержимое вкладок */}
         {activeTab === 'overview' && renderOverview()}
         {activeTab === 'branches' && <BranchManagement />}
-        {activeTab === 'departments' && <DepartmentManagement />}
+        {activeTab === 'departments' && <DepartmentManagement preset={preset} />}
         {activeTab === 'equipment' && <EquipmentManagement />}
         {activeTab === 'licenses' && <LicenseManagement />}
         {activeTab === 'backups' && <BackupManagement />}

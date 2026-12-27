@@ -10,15 +10,15 @@ import { Button, Checkbox } from '../ui/macos';
 import ClinicWizardNames from './ClinicWizardNames';
 import ClinicWizardStaff, { DiagnosticStaff } from './ClinicWizardStaff';
 import ClinicWizardTabs from './ClinicWizardTabs';
+import { clinicPresets, departmentEditor } from './clinicWizardPresets';
 import './ClinicWizard.css';
 
-const suggested = ['cardiology', 'neurology', 'endocrinology', 'pediatrics', 'ent', 'gynecology',
-  'xray', 'ultrasound', 'laboratory', 'physiotherapy', 'procedures'];
+const suggested = clinicPresets.map(item => item.key);
 const steps = ['clinic', 'profiles', 'staff', 'services', 'desk', 'check'];
 const modes = ['new', 'existing', 'add'] as const;
 const editors: Record<number, [string, string][]> = {
   1: [['clinicWizard.clinic', '/admin/clinic-settings']],
-  2: [['admin2.spec_catalog_title', '/admin/doctors'], ['admin2.cm_tab_departments', '/admin/clinic-management'],
+  2: [['admin2.spec_catalog_title', '/admin/doctors'], ['admin2.cm_tab_departments', departmentEditor],
     ['admin2.qp_page_title', '/admin/services?servicesTab=queue-profiles']],
   3: [['admin2.sdx_axis_doctor_link', '/admin/users'], ['admin2.sdx_assignment_fix_doctors', '/admin/doctors'],
     ['admin2.sdx_view_resources', '/admin/setup-directions?section=resources']],
@@ -176,7 +176,7 @@ export default function ClinicWizard({ directions, onRefresh }: Props) {
         {missing.length > 0 && <div className="cw-task"><h4>{t('clinicWizard.missing')}</h4>
           <div className="cw-grid">{missing.map(key => selected.includes(key)
             ? <Checkbox key={key} disabled={locked} checked label={key} onChange={() => select(key, false)} />
-            : <a key={key} href="/admin/clinic-management" target="_blank" rel="noopener noreferrer">
+            : <a key={key} href={departmentEditor + '&firstService=' + encodeURIComponent(key)} target="_blank" rel="noopener noreferrer">
               {t('clinicWizard.' + key)} · {key} <ExternalLink size={14} aria-hidden="true" />
             </a>)}</div>
         </div>}
