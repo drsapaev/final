@@ -137,7 +137,12 @@ def test_registrar_uses_the_reviewed_limited_worker_before_any_send():
     )
     assert "enable_registrar_decisions=False" in bootstrap
     assert "exec -T -e TELEGRAM_BOT_TOKEN= backend" in bootstrap
-    assert f'registrar = sys.argv[1] == "{SHA}"' in bootstrap
+    role_list = bootstrap.split("registrar = sys.argv[1] in (", 1)[1].split(")", 1)[0]
+    assert re.findall(r'"([a-f0-9]{40})"', role_list) == [
+        SHA,
+        REGISTRAR_11,
+        LAB_RELEASE,
+    ]
     step = PROTECTED.split("- name: Process one versioned visit reminder", 1)[1]
     guard = 'if [[ "$RUN_LAB_ARQ_ACCEPTANCE" == true || "$RUN_REGISTRAR_ARQ" == true ]]; then'
     assert step.count(guard) == 2
@@ -161,11 +166,72 @@ def test_registrar_uses_the_reviewed_limited_worker_before_any_send():
     )
 
 
+REGISTRAR_11 = "60cfad8a4e1241c8d86beea56291940983593130"
+REGISTRAR_11_TREE = "fee27f463a79d1123ba72738a987236043e50a69"
 LAB_RELEASE = "354175777cccda4563ee3e46965e720911e2290f"
 LAB_TREE = "07486aaa92bdf5e731677dd5da590471dda1b762"
 REGISTRY_BLOB = "093968f1364b9eb8004d6c5bf6bfa753e6f85045"
 LAB_CANDIDATE = "de42cd5325b8e33a022355c78ca5e55566984e91"
 LAB_CANDIDATE_TREE = "5ba60203dcaa46c61987417c37641e8ed2ad5a49"
+
+
+def test_stage11_owner_and_exact_candidate_required_through_delivery():
+    mode = "registrar-60cfad8a-arq"
+    assert f"- {mode}" in DISPATCH
+    for key in ("native-arq", "native-registrar-arq", "native-registrar-candidate"):
+        assert (
+            f"inputs.acceptance == '{mode}'"
+            in DISPATCH.split(f"      {key}: ", 1)[1].splitlines()[0]
+        )
+    selector = DISPATCH.split(f"(inputs.acceptance != '{mode}' ||", 1)[1].split(
+        ")) &&", 1
+    )[0]
+    guard = PROTECTED.split("(!inputs.native-registrar-candidate ||", 1)[1].split(
+        ")) &&", 1
+    )[0]
+    for rule in (selector, guard):
+        for required in (
+            "github.actor == github.repository_owner",
+            "github.triggering_actor == github.repository_owner",
+            "github.run_attempt == '1'",
+            "github.ref == 'refs/heads/main'",
+            "github.workflow_sha == github.sha",
+            "!inputs.clear-staging-menu-queue",
+            f"inputs.source-sha == '{REGISTRAR_11}'",
+        ):
+            assert required in rule
+    for forbidden in (
+        "native-lab-arq",
+        "native-lab-release",
+        "native-lab-candidate",
+        "native-live",
+        "native-live-merged",
+        "native-menu",
+        "native-booking",
+        "native-protected",
+        "native-queue-clear",
+        "confirm-queue-clear",
+    ):
+        assert f"!inputs.{forbidden}" in guard
+    assert "inputs.native-registrar-arq && inputs.native-arq" in guard
+    assert "github.event_name == 'workflow_dispatch'" in guard
+    assert "staging-miniapp-native-live.yml@refs/heads/main" in guard
+    recheck = 'bash "$d/verify-registrar-candidate.sh" "$d/source" "$REVIEWED_SHA" "$WORKFLOW_SHA" runtime'
+    assert PROTECTED.count(recheck) == 3
+    assert PROTECTED.index(recheck) < PROTECTED.index(
+        "- name: Start protected synthetic stack"
+    )
+    expose = PROTECTED.split("- name: Expose only the verified Mini App gateway", 1)[1]
+    assert expose.index(recheck) < expose.index('test -n "${TUNNEL_TOKEN:-}"')
+    process = PROTECTED.split("- name: Process one versioned visit reminder", 1)[1]
+    assert process.index(recheck) < process.index('test -n "$ARQ_STAGING_BOT_TOKEN"')
+    assert process.index('cat "$d/recheck-bot.py"') < process.index(
+        'enqueue "$REVIEWED_SHA"'
+    )
+    assert (
+        "refs/heads/codex/registrar-candidate-60cfad8a:refs/remotes/origin/registrar"
+        in PROTECTED
+    )
 
 
 def test_merged_lab_candidate_is_an_owner_only_separate_mode():
@@ -222,6 +288,7 @@ def test_merged_lab_candidate_is_an_owner_only_separate_mode():
         "ancestor",
         "tree",
         "registry",
+        "candidate_worker",
         "worker",
         "helper",
         "trusted_diff",
@@ -231,15 +298,58 @@ def test_merged_lab_candidate_is_an_owner_only_separate_mode():
     ],
 )
 def test_merged_lab_candidate_checkout_fails_closed(tmp_path, bad_field):
+    _check_candidate(tmp_path, "lab", LAB_CANDIDATE, LAB_CANDIDATE_TREE, bad_field)
+
+
+@pytest.mark.parametrize(
+    "bad_field",
+    [
+        None,
+        "sha",
+        "workflow",
+        "repository",
+        "event",
+        "ref",
+        "attempt",
+        "actor",
+        "trigger",
+        "event_sha",
+        "workflow_ref",
+        "fetch",
+        "main",
+        "candidate",
+        "tree",
+        "worker",
+        "helper",
+        "trusted_diff",
+        "head",
+        "dirty",
+        "phase",
+        "runtime_worker",
+        "runtime_helper",
+    ],
+)
+def test_stage11_rejects_drift_before_delivery(tmp_path, bad_field):
+    _check_candidate(tmp_path, "registrar", REGISTRAR_11, REGISTRAR_11_TREE, bad_field)
+
+
+def _check_candidate(tmp_path, kind, candidate, tree, bad_field):
     shell = "C:/Program Files/Git/bin/bash.exe" if os.name == "nt" else "bash"
     executable = shutil.which(shell)
     if not executable:
         pytest.skip("Bash is required for the Actions checkout")
-    fragment = PROTECTED.split('cat > "$d/verify-lab-candidate.sh" <<\'SH\'\n', 1)[
-        1
-    ].split("\n          SH\n", 1)[0]
+    marker = f"cat > \"$d/verify-{kind}-candidate.sh\" <<'SH'\n"
+    fragment = PROTECTED.split(marker, 1)[1].split("\n          SH\n", 1)[0]
     stub = r"""
         git() {
+            if [[ "$1" == hash-object ]]; then
+                case "$3" in
+                    */limited-worker.py) [[ "$BAD" == runtime_worker ]] && echo wrong || echo "$WORKER" ;;
+                    */arq-check.py) [[ "$BAD" == runtime_helper ]] && echo wrong || echo "$HELPER" ;;
+                    *) return 1 ;;
+                esac
+                return
+            fi
             case "$3" in
                 fetch) [[ "$BAD" != fetch ]] ;;
                 merge-base) [[ "$BAD" != ancestor ]] ;;
@@ -250,7 +360,9 @@ def test_merged_lab_candidate_checkout_fails_closed(tmp_path, bad_field):
                     case "$4" in
                         refs/remotes/origin/main) [[ "$BAD" == main ]] && echo wrong || echo "$WORKFLOW" ;;
                         "$CANDIDATE^{tree}") [[ "$BAD" == tree ]] && echo wrong || echo "$TREE" ;;
+                        refs/remotes/origin/registrar) [[ "$BAD" == candidate ]] && echo wrong || echo "$CANDIDATE" ;;
                         "$CANDIDATE:docs/audit-registry/registry.json") [[ "$BAD" == registry ]] && echo wrong || echo "$REGISTRY" ;;
+                        "$CANDIDATE:ops/scripts/staging_lab_arq_worker.py") [[ "$BAD" == candidate_worker ]] && echo wrong || echo "$OLD_WORKER" ;;
                         "$WORKFLOW:ops/scripts/staging_lab_arq_worker.py") [[ "$BAD" == worker ]] && echo wrong || echo "$WORKER" ;;
                         "$WORKFLOW:ops/scripts/staging_miniapp_arq_check.py") [[ "$BAD" == helper ]] && echo wrong || echo "$HELPER" ;;
                         HEAD) [[ "$BAD" == head ]] && echo wrong || echo "$CANDIDATE" ;;
@@ -263,11 +375,12 @@ def test_merged_lab_candidate_checkout_fails_closed(tmp_path, bad_field):
     workflow = "b" * 40
     env = {
         "BAD": bad_field or "",
-        "CANDIDATE": LAB_CANDIDATE,
+        "CANDIDATE": candidate,
         "WORKFLOW": workflow,
-        "TREE": LAB_CANDIDATE_TREE,
+        "TREE": tree,
         "REGISTRY": REGISTRY_BLOB,
-        "WORKER": "56c7180509e4d4398ecd7cb69bd10ff4a88a941c",
+        "OLD_WORKER": "56c7180509e4d4398ecd7cb69bd10ff4a88a941c",
+        "WORKER": "18ea5817a158cc43f544b78b17097bf04813b274",
         "HELPER": HELPER,
         "GITHUB_REPOSITORY": "drsapaev/final",
         "GITHUB_EVENT_NAME": "workflow_dispatch",
@@ -291,7 +404,7 @@ def test_merged_lab_candidate_checkout_fails_closed(tmp_path, bad_field):
     }
     if bad_field in overrides:
         env[overrides[bad_field]] = "wrong"
-    sha = "0" * 40 if bad_field == "sha" else LAB_CANDIDATE
+    sha = "0" * 40 if bad_field == "sha" else candidate
     workflow_arg = "invalid" if bad_field == "workflow" else workflow
     phase = "invalid" if bad_field == "phase" else "runtime"
     result = subprocess.run(
@@ -351,7 +464,7 @@ def test_lab_release_is_owner_only_and_bound_to_the_restricted_worker():
     assert (
         "!inputs.native-queue-clear" in guard and "!inputs.confirm-queue-clear" in guard
     )
-    assert f' or sys.argv[1] == "{LAB_RELEASE}"' in PROTECTED
+    assert f'"{LAB_RELEASE}",' in PROTECTED
     step = PROTECTED.split("- name: Process one versioned visit reminder", 1)[1]
     before_send = step.split('if [[ "$RUN_LAB_RELEASE" == true ]]; then', 1)[1].split(
         "else", 1
@@ -484,7 +597,7 @@ def test_lab_release_rechecks_files_and_source_before_private_send(tmp_path, dri
         pytest.skip("Bash and Git are required for the pre-send guard")
     step = PROTECTED.split("- name: Process one versioned visit reminder", 1)[1]
     fragment = step.split('if [[ "$RUN_LAB_RELEASE" == true ]]; then\n', 1)[1].split(
-        "            else\n", 1
+        '            elif [[ "$RUN_REGISTRAR_CANDIDATE" == true ]]; then\n', 1
     )[0]
     scripts = WORKFLOWS.parents[1] / "ops" / "scripts"
     for name, path in (

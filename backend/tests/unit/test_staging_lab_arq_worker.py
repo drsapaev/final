@@ -1,4 +1,4 @@
-"""Offline checks for the protected Lab staging worker. No Telegram or Redis access."""
+"""Lab and Registrar worker checks without Telegram or Redis access."""
 
 from __future__ import annotations
 
@@ -94,6 +94,7 @@ def test_shared_source_is_pinned_before_import():
     [
         (SHA, worker.ROLE),
         (worker.REGISTRAR_SHA, worker.REGISTRAR_ROLE),
+        (worker.REGISTRAR_11_SHA, worker.REGISTRAR_ROLE),
         (worker.LAB_RELEASE_SHA, worker.REGISTRAR_ROLE),
     ],
 )
@@ -151,16 +152,24 @@ def test_only_verified_worker_can_dispatch(phase, failure, sha, role):
         db.commit.assert_not_called()
 
 
+def test_registrar_11_role_requires_the_full_candidate_sha():
+    sha = "60cfad8a4e1241c8d86beea56291940983593130"
+    assert worker.REGISTRAR_11_SHA == sha
+    assert worker.runtime_role(sha) == worker.REGISTRAR_ROLE
+    assert worker.runtime_role(sha[:-1] + "1") != worker.REGISTRAR_ROLE
+
+
+@pytest.mark.parametrize("sha", [worker.REGISTRAR_SHA, worker.REGISTRAR_11_SHA])
 @pytest.mark.parametrize("bad_role", [worker.ROLE, worker.DB, "postgres"])
-def test_registrar_rejects_other_roles_even_when_settings_agree(bad_role):
+def test_registrar_rejects_other_roles_even_when_settings_agree(sha, bad_role):
     env = environment()
     env.update(
-        APP_VERSION=worker.REGISTRAR_SHA,
+        APP_VERSION=sha,
         TRUSTED_DB_RUNTIME_ROLE=bad_role,
         DATABASE_URL=URL.replace(worker.ROLE, bad_role),
     )
     with pytest.raises(ValueError):
-        worker.check_environment("preflight", worker.REGISTRAR_SHA, env)
+        worker.check_environment("preflight", sha, env)
 
 
 @pytest.mark.parametrize(
@@ -178,16 +187,17 @@ def test_registrar_rejects_other_roles_even_when_settings_agree(bad_role):
         ),
     ],
 )
-def test_registrar_preflight_rejects_misconfiguration(key, value):
+@pytest.mark.parametrize("sha", [worker.REGISTRAR_SHA, worker.REGISTRAR_11_SHA])
+def test_registrar_preflight_rejects_misconfiguration(sha, key, value):
     env = environment()
     env.update(
-        APP_VERSION=worker.REGISTRAR_SHA,
+        APP_VERSION=sha,
         TRUSTED_DB_RUNTIME_ROLE=worker.REGISTRAR_ROLE,
         DATABASE_URL=URL.replace(worker.ROLE, worker.REGISTRAR_ROLE),
     )
     env[key] = value
     with pytest.raises(ValueError):
-        worker.check_environment("preflight", worker.REGISTRAR_SHA, env)
+        worker.check_environment("preflight", sha, env)
 
 
 def test_registrar_refuses_extra_reads_before_checking_the_visit():
