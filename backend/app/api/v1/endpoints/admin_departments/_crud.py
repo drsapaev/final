@@ -11,6 +11,10 @@ from app.api.v1.endpoints.admin_departments._helpers import (
     router,
 )  # noqa: F401
 from app.api.v1.endpoints.admin_doctors import _reject_sentinel_linked_doctor  # QD-1.1
+from app.crud.queue_owner_invariant import (
+    OwnerInvariantViolation,
+    lock_profile_link_scopes,
+)
 
 
 @router.get("", response_model=dict)
@@ -95,6 +99,16 @@ def create_department(
 
     Доступно только для администраторов
     """
+    options = department_data.integration
+    custom_service = bool(options and options.service_kind)
+    if options and options.service_kind:
+        # Match profile and service creation lock order, before any INSERT.
+        lock_profile_link_scopes(
+            db,
+            queue_tags=[department_data.key, options.queue_tag or department_data.key],
+            department_keys=[department_data.key],
+        )
+
     # Проверяем уникальность ключа
     existing = (
         db.query(Department).filter(Department.key == department_data.key).first()
@@ -114,16 +128,21 @@ def create_department(
     # сбой между commit'ами оставлял навсегда «полунастроенное» отделение,
     # а повтор блокировался «already exists».
     department = Department(**payload)
-    db.add(department)
-    db.flush()
-
-    integration_result = _ensure_department_integrations(
-        db, department, department_data.integration
-    )
-
     try:
+        db.add(department)
+        db.flush()
+        integration_result = _ensure_department_integrations(db, department, options)
         db.commit()
+    except OwnerInvariantViolation as exc:
+        db.rollback()
+        raise HTTPException(409, detail="first_service_queue_conflict") from exc
+    except HTTPException:
+        db.rollback()
+        raise
     except IntegrityError:
+        if custom_service:
+            db.rollback()
+            raise HTTPException(409, detail="department_integration_conflict") from None
         # Гонка с параллельным созданием того же key: уникальный индекс
         # departments.key — финальная инстанция после предварительной
         # проверки выше; откат и согласованный конфликт.
