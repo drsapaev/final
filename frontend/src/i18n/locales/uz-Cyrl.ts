@@ -3234,6 +3234,9 @@ const uzCyrl = {
   },
 
   doctor: {
+    queue_identity_error: 'Бемор ва ташрифни тасдиқлаб бўлмади. Навбатни янгиланг ва ёзувни текширинг.',
+    queue_save_required: 'Қабулни якунлаш учун ЭМКни сақланг.',
+    queue_sign_required: 'Қабулни якунлаш учун ЭМКни имзоланг.',
     review_emr: 'ЭМКни очиш',
     review_only: 'Фақат кўриш',
     just_now: 'только что',

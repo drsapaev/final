@@ -175,10 +175,8 @@ const DoctorPanel = () => {
           <AnimatedTransition type="fade" delay={100}>
             <DoctorQueuePanel
               specialty={doctorSpecialty}
-              onPatientSelect={(entry: Record<string, unknown>) => {
-                // Open patient modal when selecting from queue
-                handlePatientClick(entry);
-              }}
+              onPatientSelect={setManualPatient}
+              onVisitChanged={loadData}
             />
           </AnimatedTransition>
           }

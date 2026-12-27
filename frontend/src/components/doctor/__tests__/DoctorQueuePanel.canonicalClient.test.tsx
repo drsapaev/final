@@ -44,6 +44,7 @@ vi.mock('../../utils/tokenManager', () => ({
 }));
 vi.mock('../../../api/client', () => ({
   api: { get: apiGet, post: apiPost },
+  getAuthSessionGeneration: () => 1,
 }));
 
 const {
@@ -237,6 +238,8 @@ const QUEUE_IN_PROGRESS = {
     entries: [
       {
         id: 12,
+        patient_id: 32,
+        visit_id: 41,
         number: 'A002',
         patient_name: 'Синтетический Пациент Два',
         status: 'in_progress',

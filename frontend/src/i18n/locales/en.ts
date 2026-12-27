@@ -3223,6 +3223,9 @@ const en = {
   },
 
   doctor: {
+    queue_identity_error: 'Could not verify the patient and visit. Refresh the queue and check the entry.',
+    queue_save_required: 'Save the EMR to complete the visit.',
+    queue_sign_required: 'Sign the EMR to complete the visit.',
     review_emr: 'Open EMR',
     review_only: 'View only',
     just_now: 'только что',

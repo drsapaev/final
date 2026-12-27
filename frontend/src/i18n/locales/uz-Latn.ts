@@ -3223,6 +3223,9 @@ const uzLatn = {
   },
 
   doctor: {
+    queue_identity_error: 'Bemor va tashrifni tasdiqlab bo‘lmadi. Navbatni yangilang va yozuvni tekshiring.',
+    queue_save_required: 'Qabulni yakunlash uchun EMKni saqlang.',
+    queue_sign_required: 'Qabulni yakunlash uchun EMKni imzolang.',
     review_emr: 'EMKni ochish',
     review_only: 'Faqat ko‘rish',
     just_now: 'только что',

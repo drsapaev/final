@@ -7,8 +7,9 @@ const VisitRecord = lazy(() => import('./EMRContainerV2').then(({ EMRContainerV2
 
 export type ReviewTarget = { patientId: number; visitId: number };
 
-export function EMRVisitReview({ patientId, visitId, specialty, onBack }: ReviewTarget & {
+export function EMRVisitReview({ patientId, visitId, specialty, onBack, completed = false }: ReviewTarget & {
   specialty: string;
+  completed?: boolean;
   onBack: () => void;
 }) {
   const { t } = useTranslation();
@@ -25,7 +26,7 @@ export function EMRVisitReview({ patientId, visitId, specialty, onBack }: Review
       <Suspense fallback={<div role="status">{t('common.loading')}</div>}>
         <VisitRecord key={`${specialty}:${patientId}:${visitId}`}
           visitId={visitId} patientId={patientId} specialty={specialty}
-          isReadOnly readOnlyActions="review" />
+          isReadOnly readOnlyActions={completed ? 'completed' : 'review'} />
       </Suspense>
     </>
   );

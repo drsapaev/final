@@ -63,11 +63,11 @@ export default function DoctorAppointmentsTab({
   t: TranslateFn;
 }) {
   const { isMobile, patientsTableStyle, tableHeaderStyle, tableStyle } = styles;
-  const [review, setReview] = useState<{ target: ReviewTarget; session: number } | null>(null);
+  const [review, setReview] = useState<{ target: ReviewTarget; completed: boolean; session: number } | null>(null);
   // The worklist can refresh or roll over at midnight. The open document
   // owns its access checks and must not unmount with an unsaved amendment.
   if (review && review.session === getAuthSessionGeneration()) {
-    return <EMRVisitReview {...review.target} specialty="general" onBack={() => setReview(null)} />;
+    return <EMRVisitReview {...review.target} specialty="general" completed={review.completed} onBack={() => setReview(null)} />;
   }
 
   const getStatusVariant = getDoctorStatusVariant;
@@ -176,7 +176,7 @@ export default function DoctorAppointmentsTab({
                       className="doctor-action-btn doctor-action-btn-primary"
                       onClick={() => {
                         const target = reviewTarget(appointment);
-                        if (target) setReview({ target, session: getAuthSessionGeneration() });
+                        if (target) setReview({ target, completed: appointment.status === 'completed', session: getAuthSessionGeneration() });
                       }}>
                       <FileText size={16} aria-hidden="true" />
                     </button>

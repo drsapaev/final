@@ -10,8 +10,8 @@ vi.mock('../../../components/laboratory/LabDirtyGuardContext', async importOrigi
   useLabDirtyGuard: () => ({ guardTransition: guard, hasPendingOperations: false }),
 }));
 vi.mock('../../../components/emr-v2/EMRContainerV2', () => ({
-  EMRContainerV2: ({ visitId, patientId }: { visitId: number; patientId: number }) =>
-    <textarea aria-label="SYNTHETIC" defaultValue={`${visitId}/${patientId}`} />,
+  EMRContainerV2: ({ visitId, patientId, readOnlyActions }: { visitId: number; patientId: number; readOnlyActions: string }) =>
+    <textarea aria-label="SYNTHETIC" data-actions={readOnlyActions} defaultValue={`${visitId}/${patientId}`} />,
 }));
 
 it('opens only a linked visit and never treats a booking or patient ID as the visit', async () => {
@@ -26,9 +26,11 @@ it('opens only a linked visit and never treats a booking or patient ID as the vi
   expect(screen.getAllByRole('button', { name: /doctor.review_emr/ })).toHaveLength(2);
   fireEvent.click(screen.getByRole('button', { name: 'doctor.review_emr №31' }));
   expect(await screen.findByLabelText('SYNTHETIC')).toHaveValue('31/42');
+  expect(screen.getByLabelText('SYNTHETIC')).toHaveAttribute('data-actions', 'completed');
   fireEvent.click(screen.getByRole('button'));
   fireEvent.click(screen.getByRole('button', { name: 'doctor.review_emr №32' }));
   expect(await screen.findByLabelText('SYNTHETIC')).toHaveValue('32/42');
+  expect(screen.getByLabelText('SYNTHETIC')).toHaveAttribute('data-actions', 'review');
 });
 
 it('retains the selected chart on day rollover and waits for the visit guard before going back', async () => {
