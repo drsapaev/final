@@ -26,6 +26,8 @@
                        runtime. -SkipMigrations skips the alembic step for
                        a deliberate code-only deploy. -ExpectedRevision
                        requires the fetched main to match a tested Git SHA.
+                       Only a pinned deploy with migrations can attest frontend
+                       readiness. A failed attestation leaves the API running.
       -RestartRuntime  restart the CURRENTLY DEPLOYED runtime only — no git
                        fetch/pull/mutation, no migrations. This is the only
                        mode a watchdog may call (it must never deploy).
@@ -42,7 +44,7 @@ param(
     [switch]$RestartRuntime,
     [switch]$Deploy,
     [switch]$SkipMigrations,
-    [ValidatePattern('^[0-9a-fA-F]{40}$')]
+    [ValidatePattern('\A[0-9a-fA-F]{40}\z')]
     [string]$ExpectedRevision
 )
 
@@ -267,6 +269,12 @@ try {
         -WindowStyle Hidden
 
     # --- Health poll -----------------------------------------------------------
+    $verifyFrontend = $runMigrations -and $ExpectedRevision
+    $healthOptions = @{}
+    if ($verifyFrontend) {
+        $healthOptions.MaximumRedirection = 0
+        $healthOptions.Headers = @{ 'Cache-Control' = 'no-cache' }
+    }
     $deadline = (Get-Date).AddSeconds($HealthTimeoutSec)
     $healthFailure = 'no healthy HTTP response'
     do {
@@ -277,10 +285,16 @@ try {
             continue
         }
         try {
-            $health = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/api/v1/health" -TimeoutSec 5
+            $health = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/api/v1/health" -TimeoutSec 5 @healthOptions
         } catch {
             $healthFailure = 'no healthy HTTP response'
             continue
+        }
+        # A string "false" is truthy in PowerShell. Array comparisons can
+        # also produce an empty result that looks like a successful match.
+        if ($verifyFrontend -and ($health.ok -isnot [bool] -or
+                $health.db -isnot [string] -or $health.revision -isnot [string])) {
+            Fail 'Cannot verify frontend readiness from the runtime health response.'
         }
         if (-not $health.ok) {
             $healthFailure = 'no healthy HTTP response'
@@ -302,6 +316,24 @@ try {
                 continue
             }
             Write-Host "deploy_restart: verified revision $deployRevision."
+        }
+        # Keep the deploy mutex while the isolated helper verifies the DB
+        # head and both API origins for this exact revision. Never retry a
+        # failed attestation by restarting an already healthy backend.
+        if ($verifyFrontend) {
+            try {
+                Push-Location $backendDir
+                try {
+                    & $python -I -B (Join-Path $MainTree 'scripts\verify_frontend_release.py') --revision $deployRevision *> $null
+                    $verified = $LASTEXITCODE -eq 0
+                } finally {
+                    Pop-Location
+                }
+            } catch {
+                $verified = $false
+            }
+            if (-not $verified) { Fail 'API running, frontend promotion held.' }
+            Write-Host "deploy_restart: frontend readiness verified for $deployRevision."
         }
         Write-Host "deploy_restart: healthy (db=$($health.db)) on port $Port (listener pid=$listenerPid)."
         exit 0

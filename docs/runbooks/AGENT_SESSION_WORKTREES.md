@@ -263,9 +263,8 @@ a hidden window, then polls `/api/v1/health` (90s budget).
 
 Set `$reviewedSha` to the full commit tested in release staging. With
 `-ExpectedRevision`, a different fetched main stops the deploy before
-fast-forward, stopping the listener, or running migrations. An authorized
-`-Deploy` succeeds after a new loopback listener reports `db: "ok"` and the
-selected Git SHA in `revision`.
+fast-forward, stopping the listener, or running migrations. The new loopback
+listener must report `db: "ok"` and the selected Git SHA in `revision`.
 
 The common Uvicorn launcher records the revision when Git can verify a clean
 `main` checkout. The health response omits `revision` when the launcher
@@ -279,6 +278,68 @@ and at the API's public origin and compare both revisions with the selected SHA.
 Deploy window: after clinic hours (~18:00+) unless the operator says
 otherwise. A restart drops active sessions — doctors/cashiers get kicked
 to login.
+
+### Automatic frontend switch for finalclinic.fyi
+
+Keep automatic production domain assignment **off** in Vercel. Every
+`main` push, including a backend-only change, should produce a staged
+production build. A push alone cannot release it. The external hourly
+ChatGPT task **Автопубликация finalclinic.fyi** uses the connected GitHub
+and Vercel accounts. The clinic host needs no Vercel token.
+
+Before the first release, install the updated launcher and verification
+scripts using the authorized idle sync above. An old, already loaded
+`deploy_restart.ps1` cannot emit a release receipt. Complete staging and
+[candidate acceptance](../plans/2026-12-19-kosmed-public-site-completion-plan.md)
+**before** authorizing the pinned deploy. Confirm that the Windows venv
+reproduces the committed OpenAPI schema. Even a dependency change can
+alter field constraints. This workflow does not enable public booking.
+
+From the authorized production checkout, use the existing command:
+
+```powershell
+.\scripts\deploy_restart.ps1 -Deploy -ExpectedRevision $reviewedSha
+```
+
+1. After `upgrade head` and verified startup, the launcher retains the deploy
+   lock while `verify_frontend_release.py` reads the clinic database's
+   Alembic heads through the same environment. Exactly one head must match
+   the checkout. A restart, unpinned deployment or skipped migrations
+   cannot issue a receipt.
+2. Fresh loopback and public API challenges must reach the same process
+   at the reviewed SHA. Its generated OpenAPI digest must match
+   `backend/openapi.json` at that SHA, ignoring only top-level `info` and
+   `servers`. The helper atomically writes a local, ignored
+   `.scratch/runtime/frontend-release.json` valid for that instance for
+   24 hours. An API restart invalidates it. Do not copy or edit receipts.
+   A failed check leaves a healthy API running and holds the frontend.
+3. The task reads `/api/v1/health?frontend_release=<32 random lowercase hex digits>`
+   on `api.finalclinic.fyi`. Only a fresh echo with `ready=true` qualifies.
+   It checks the existing direct alias and the production Git deployment
+   of `drsapaev/final` in Vercel project `v0-final`. From an isolated clean
+   checkout at the API SHA with full history and read-only GitHub CLI
+   access, run the gate before smoke and immediately before assignment:
+
+   ```sh
+   python3 -I -B scripts/check_frontend_cutover.py --candidate "$api_sha" --live "$live_sha" --alias-updated-ms "$alias_updated_ms"
+   ```
+
+   The alias timestamp comes from Vercel `get_alias.updatedAt`. Both
+   calls must exit zero with identical JSON. The gate checks forward
+   ancestry, the exact successful Unified main push including API parity,
+   the checked-in schema and a fresh live receipt. Never substitute the
+   latest build. A later alias change, including rollback, consumes a receipt.
+4. Confirm the candidate `/sw.js` build SHA and anonymous RU/UZ and clinic
+   routes. Recheck both deployment IDs and the unchanged alias immediately
+   before assigning **only** `finalclinic.fyi`. Verify the alias, served SHA,
+   API and anonymous routes after propagation. On confirmed failure restore
+   only the previous verified deployment if the new assignment still owns
+   the alias. Never overwrite a concurrent reassignment.
+
+To hold future switches, pause the external task and check for an active
+run before intervening. Missing checks, expired evidence or unavailable
+integrations must leave the domain in place. Investigate the hold and use
+a newly authorized pinned rollout when a new receipt is needed.
 
 ### Trusted capability-owner allowlist
 
