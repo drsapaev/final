@@ -5,6 +5,10 @@ import { ThemeProvider } from '@/contexts/ThemeContext';
 import { api } from '@/api/client';
 import { createRegistrarCart } from '@/api/patients';
 import DiagnosticReferrals from '../DiagnosticReferrals';
+import WorklistView from '../WorklistView';
+
+vi.mock('@/components/tables/EnhancedAppointmentsTable', () => ({ default: () => null }));
+vi.mock('@/components/ui', () => ({ AnimatedLoader: { TableSkeleton: () => null } }));
 
 vi.mock('@/api/client', () => ({ api: { get: vi.fn(), post: vi.fn() } }));
 vi.mock('@/api/patients', () => ({ createRegistrarCart: vi.fn() }));
@@ -58,6 +62,32 @@ describe('Paid diagnostic referrals', () => {
     }, { idempotencyKey: expect.any(String) });
     await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
     expect(done).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the issued ticket through the non-silent worklist reload', async () => {
+    const worklist = (dataSource: string) => (
+      <ThemeProvider>
+        <WorklistView activeTab={null} currentWorklistLabel="SYNTHETIC" statusFilterLabel={null}
+          selectedDate={pending.visit_date} loadedDate={pending.visit_date} today={pending.visit_date}
+          historyDate={pending.visit_date} showCalendar={false} language="ru-RU" legacyLanguage="ru"
+          isMobile={false} services={{}} filteredAppointments={[]} dataSource={dataSource}
+          appointmentsLoading={dataSource === 'loading'} paginationInfo={{ total: 0, hasMore: false, loadingMore: false }}
+          onActionClick={vi.fn()} loadMoreAppointments={vi.fn()} onNewAppointment={vi.fn()}
+          onEmptyStateCta={vi.fn()} onRetry={done} tI18n={(key) => key} />
+      </ThemeProvider>
+    );
+    const { rerender } = render(worklist('api'));
+    const trigger = screen.getByRole('button', { name: 'registrarPanel.referrals_title' });
+    fireEvent.click(trigger);
+    fireEvent.click(await screen.findByText(/SYNTHETIC-Patient/));
+    fireEvent.click(await screen.findByText('registrarPanel.referrals_confirm'));
+    await waitFor(() => expect(done).toHaveBeenCalledTimes(1));
+    rerender(worklist('loading'));
+    expect(screen.getByText(/№ 8/)).toHaveTextContent('104');
+    expect(trigger).toBeDisabled();
+    rerender(worklist('api'));
+    expect(screen.getByText(/№ 8/)).toBeVisible();
+    expect(createRegistrarCart).toHaveBeenCalledTimes(1);
   });
 
   it('does not confirm a different service', async () => {

@@ -212,8 +212,9 @@ const WorklistView = ({
             </Badge>
           }
           {appointmentsLoading && <Badge variant="info">{tI18n('registrarPanel.loading')}</Badge>}
-          {dataSource === 'api' && selectedDate === today && (
-            <DiagnosticReferrals disabled={viewOnly} onRegistered={onRetry} t={tI18n} />
+          {/* The receipt stays open while onRetry reloads the worklist. */}
+          {selectedDate === today && (
+            <DiagnosticReferrals disabled={viewOnly || dataSource !== 'api'} onRegistered={onRetry} t={tI18n} />
           )}
           <span className="registrar-local-create">
           <Button
