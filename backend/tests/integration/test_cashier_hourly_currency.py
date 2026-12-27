@@ -1,18 +1,21 @@
 """Hourly reports must not add or relabel different currencies."""
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import Decimal
 
+from app.models.clinic import ClinicSettings
 from app.models.payment import Payment
 from app.models.visit import Visit
 from tests.integration.test_staff_confirmation_guard_pg import guarded_pg  # noqa: F401
 
 
 def _payment(db, patient, amount, currency, *, hour=10):
+    if not db.query(ClinicSettings).filter_by(key="timezone").first():
+        db.add(ClinicSettings(category="queue", key="timezone", value="UTC"))
     visit = Visit(patient_id=patient.id, status="open")
     db.add(visit)
     db.flush()
     db.add(Payment(visit_id=visit.id, amount=Decimal(amount), currency=currency, method="cash",
-                   status="paid", created_at=datetime(2099, 1, 1, hour, 30)))
+                   status="paid", created_at=datetime(2099, 1, 1, hour, 30, tzinfo=UTC)))
     db.commit()
 
 
@@ -76,11 +79,14 @@ def test_hourly_http_pins_auth_and_proves_nonowner_force_rls(guarded_pg, monkeyp
     for key in ("DOCTOR_PRICE_DB_SCHEMA", "DOCTOR_PRICE_DB_SCHEMA_OWNER",
                 "INVITATION_DB_SCHEMA", "INVITATION_DB_SCHEMA_OWNER"):
         monkeypatch.setattr(settings, key, None)
+    with engine.begin() as conn:
+        conn.exec_driver_sql(f"GRANT SELECT ON {qs}.clinic_settings TO {qr}")
     with Session(engine) as db:
+        db.add(ClinicSettings(category="queue", key="timezone", value="UTC"))
         actor = db.get(User, ids["stage"])
         token = mint_access_token(actor)
         db.add(Payment(visit_id=ids["visit"], amount=Decimal("10.25"), currency="USD", method="cash",
-                       status="paid", created_at=datetime(2099, 1, 1, 10, 30)))
+                       status="paid", created_at=datetime(2099, 1, 1, 10, 30, tzinfo=UTC)))
         db.commit()
     app = FastAPI()
     app.include_router(router, prefix="/api/v1/cashier")

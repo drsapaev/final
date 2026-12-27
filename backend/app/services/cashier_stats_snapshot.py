@@ -21,6 +21,7 @@ from app.models.refund_deposit import (
     RefundRequest,
 )
 from app.models.visit import Visit
+from app.services.cashier_clinic_day import as_utc, cashier_bounds
 from app.services.encounter_benefit_net import (
     BenefitQuoteError,
     _sqlite_snapshot,
@@ -133,16 +134,16 @@ def _postgres_snapshot(db: Session, start: datetime | None, end: datetime | None
       WITH selected_visits AS (
         SELECT v.id,v.patient_id FROM {schema}.visits v
         WHERE v.status IS NOT NULL AND NOT (v.status=ANY(CAST(:excluded AS text[])))
-          AND (CAST(:start_at AS timestamp) IS NULL OR v.created_at>=CAST(:start_at AS timestamp))
-          AND (CAST(:end_at AS timestamp) IS NULL OR v.created_at<=CAST(:end_at AS timestamp))
+          AND (CAST(:start_at AS timestamptz) IS NULL OR v.created_at>=CAST(:start_at AS timestamptz))
+          AND (CAST(:end_at AS timestamptz) IS NULL OR v.created_at<CAST(:end_at AS timestamptz))
       ), selected_payments AS (
         SELECT p.id,p.visit_id,p.amount,p.refunded_amount,p.currency,p.method,p.status,p.created_at,
           v.patient_id AS primary_patient,
-          ((CAST(:start_at AS timestamp) IS NULL OR p.created_at>=CAST(:start_at AS timestamp))
-            AND (CAST(:end_at AS timestamp) IS NULL OR p.created_at<=CAST(:end_at AS timestamp))) AS in_period
+          ((CAST(:start_at AS timestamptz) IS NULL OR p.created_at>=CAST(:start_at AS timestamptz))
+            AND (CAST(:end_at AS timestamptz) IS NULL OR p.created_at<CAST(:end_at AS timestamptz))) AS in_period
         FROM {schema}.payments p LEFT JOIN {schema}.visits v ON v.id=p.visit_id
-        WHERE ((CAST(:start_at AS timestamp) IS NULL OR p.created_at>=CAST(:start_at AS timestamp))
-          AND (CAST(:end_at AS timestamp) IS NULL OR p.created_at<=CAST(:end_at AS timestamp)))
+        WHERE ((CAST(:start_at AS timestamptz) IS NULL OR p.created_at>=CAST(:start_at AS timestamptz))
+          AND (CAST(:end_at AS timestamptz) IS NULL OR p.created_at<CAST(:end_at AS timestamptz)))
           OR (p.status IN ('paid','completed') AND (p.visit_id IN (SELECT id FROM selected_visits)
             OR EXISTS (SELECT 1 FROM {schema}.payment_visits pv
               WHERE pv.payment_id=p.id AND pv.visit_id IN (SELECT id FROM selected_visits))))
@@ -195,14 +196,15 @@ def _sqlite_snapshot_report(db: Session, start: datetime | None, end: datetime |
     if start is not None:
         visits = visits.filter(Visit.created_at >= start)
     if end is not None:
-        visits = visits.filter(Visit.created_at <= end)
+        visits = visits.filter(Visit.created_at < end)
     visit_rows = visits.order_by(Visit.id).populate_existing().all()
     visit_ids = {v.id for v in visit_rows}
     # SQLite writer reservation makes the following reads one stable snapshot.
     payments = db.query(Payment).populate_existing().all()
     links = db.query(PaymentVisit).populate_existing().all()
-    relevant = {p.id for p in payments if (start is None or p.created_at >= start)
-                and (end is None or p.created_at <= end)}
+    in_period = {p.id for p in payments if (start is None or as_utc(p.created_at) >= start)
+                 and (end is None or as_utc(p.created_at) < end)}
+    relevant = in_period.copy()
     relevant.update(p.id for p in payments if p.status in ("paid", "completed") and p.visit_id in visit_ids)
     relevant.update(link.payment_id for link in links if link.visit_id in visit_ids)
     selected = [p for p in payments if p.id in relevant]
@@ -236,7 +238,7 @@ def _sqlite_snapshot_report(db: Session, start: datetime | None, end: datetime |
         "payments": [{"id": p.id, "visit": p.visit_id, "patient": patient_by_visit.get(p.visit_id),
                       "amount": p.amount, "refund": p.refunded_amount, "currency": p.currency,
                       "method": p.method, "status": p.status,
-                      "period": (start is None or p.created_at >= start) and (end is None or p.created_at <= end)}
+                      "period": p.id in in_period}
                      for p in selected],
         "links": [{"payment": link.payment_id, "visit": link.visit_id, "patient": patient_by_visit.get(link.visit_id),
                    "amount": link.amount} for link in links if link.payment_id in payment_ids],
@@ -428,13 +430,10 @@ def daily_stats_from_snapshot(snapshot: object) -> list[dict]:
 
 def cashier_daily_stats(db: Session, *, date_from: date | None, date_to: date | None,
                         excluded: tuple[str, ...]) -> list[dict]:
-    if date_from and date_to and date_from > date_to:
-        raise HTTPException(status_code=422, detail="Некорректный период")
     if db.new or db.dirty or db.deleted:
         raise HTTPException(status_code=409, detail="Сначала сохраните изменения")
-    start = datetime.combine(date_from, datetime.min.time()) if date_from else None
-    end = datetime.combine(date_to, datetime.max.time()) if date_to else None
     with db.no_autoflush:
+        start, end = cashier_bounds(db, date_from, date_to)
         dialect = db.get_bind().dialect.name
         if dialect == "postgresql":
             snapshot = _postgres_snapshot(db, start, end, list(excluded))

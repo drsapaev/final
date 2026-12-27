@@ -41,6 +41,7 @@ from app.api.v1.endpoints.cashier._helpers import (  # noqa: F401
     get_patient_name,
     router,
 )
+from app.services.cashier_clinic_day import as_utc, cashier_bounds, cashier_timezone
 from app.services.encounter_financial_fence import (
     FinancialFenceError,
 )
@@ -145,14 +146,11 @@ async def get_pending_payments(
         )
 
         # Фильтр по датам
-        if date_from:
-            query = query.filter(
-                Visit.created_at >= datetime.combine(date_from, datetime.min.time())
-            )
-        if date_to:
-            query = query.filter(
-                Visit.created_at <= datetime.combine(date_to, datetime.max.time())
-            )
+        start, end = cashier_bounds(db, date_from, date_to)
+        if start is not None:
+            query = query.filter(Visit.created_at >= start)
+        if end is not None:
+            query = query.filter(Visit.created_at < end)
 
         # Поиск по пациенту (Join с Patient)
         if search and search.startswith("patient:"):
@@ -417,15 +415,11 @@ async def get_payments(
             )
 
         # Фильтр по датам
-        if date_from:
-            # При поиске может быть join, поэтому явно указываем Payment.created_at
-            query = query.filter(
-                Payment.created_at >= datetime.combine(date_from, datetime.min.time())
-            )
-        if date_to:
-            query = query.filter(
-                Payment.created_at <= datetime.combine(date_to, datetime.max.time())
-            )
+        start, end = cashier_bounds(db, date_from, date_to)
+        if start is not None:
+            query = query.filter(Payment.created_at >= start)
+        if end is not None:
+            query = query.filter(Payment.created_at < end)
 
         # Получаем общее количество ДО пагинации
         total_count = query.count()
@@ -490,6 +484,8 @@ async def get_payments(
             pages=math.ceil(total_count / size) if size > 0 else 0,
         )
 
+    except HTTPException:
+        raise
     except Exception:
         logger.exception("Unhandled cashier endpoint error")
         raise HTTPException(
@@ -1180,14 +1176,12 @@ async def export_payments(
     try:
         query = db.query(Payment)
 
-        if date_from:
-            query = query.filter(
-                Payment.created_at >= datetime.combine(date_from, datetime.min.time())
-            )
-        if date_to:
-            query = query.filter(
-                Payment.created_at <= datetime.combine(date_to, datetime.max.time())
-            )
+        zone = cashier_timezone(db)
+        start, end = cashier_bounds(db, date_from, date_to, zone=zone)
+        if start is not None:
+            query = query.filter(Payment.created_at >= start)
+        if end is not None:
+            query = query.filter(Payment.created_at < end)
 
         query = query.order_by(Payment.created_at.desc()).limit(10000)
         payments = query.all()
@@ -1230,8 +1224,9 @@ async def export_payments(
                 patient = patients_map.get(visit.patient_id)
                 patient_name = get_patient_name(patient, visit.patient_id)
 
-            date_str = p.created_at.strftime("%d.%m.%Y") if p.created_at else ""
-            time_str = p.created_at.strftime("%H:%M") if p.created_at else ""
+            local = as_utc(p.created_at).astimezone(zone) if p.created_at else None
+            date_str = local.strftime("%d.%m.%Y") if local else ""
+            time_str = local.strftime("%H:%M") if local else ""
             method_str = (
                 "Наличные"
                 if p.method == "cash"
@@ -1270,6 +1265,8 @@ async def export_payments(
             headers={"Content-Disposition": f"attachment; filename={filename}"},
         )
 
+    except HTTPException:
+        raise
     except Exception:
         logger.exception("Unhandled cashier endpoint error")
         raise HTTPException(
