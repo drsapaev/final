@@ -19,7 +19,7 @@ from pathlib import Path
 DOMAIN = "finalclinic.fyi"
 PROJECT = "prj_QQmq4y7N7KoTKWKXXOcPrfcERUnB"
 TEAM = "team_X2m0ic4NS292Ma0HsD1T6eDf"
-TERMINAL = ("published", "rolled_back", "conflict")
+TERMINAL = ("published", "rolled_back")
 
 
 def initialize(path: Path) -> str:
@@ -88,7 +88,7 @@ def validate(proposal: dict) -> dict:
 
 def _pending(db):
     rows = db.execute(
-        "SELECT phase, data FROM releases WHERE phase NOT IN (?, ?, ?)", TERMINAL
+        "SELECT phase, data FROM releases WHERE phase NOT IN (?, ?)", TERMINAL
     ).fetchall()
     if len(rows) > 1:
         raise ValueError("Ambiguous journal")
@@ -136,6 +136,10 @@ def run(path: Path, store_id: str, bridge, proposal=None) -> str:
             # Commit old and new identities before the first possible write.
             phase = _persist(db, op, "assigning")
             current = _assign(bridge, owner, op["new"])
+            # Only a successful connector response confirms our own write.
+            # After a lost reply the same target could have been chosen by
+            # an operator as the connector rejected a stale precondition.
+            op["acknowledged"] = True
         else:
             current = _read(bridge)
         if phase == "assigning":
@@ -155,6 +159,8 @@ def run(path: Path, store_id: str, bridge, proposal=None) -> str:
                 return _persist(db, op, "published")
             if verdict != "fail":
                 raise ValueError("Public check inconclusive")
+            if op.get("acknowledged") is not True:
+                raise ValueError("Unconfirmed ownership, manual review required")
             phase = _persist(db, op, "restoring")
             current = _assign(bridge, current, op["old"])
         if phase == "restoring":

@@ -84,7 +84,7 @@ def test_publish_once_and_refuse_replayed_proof_even_with_stale_alias_snapshot(r
     assert bridge.writes == [NEW]
 
 
-@pytest.mark.parametrize("interrupt", [None, NEW, OLD])
+@pytest.mark.parametrize("interrupt", [None, OLD])
 def test_rollback_checks_previous_revision_and_recovers_lost_assignment_reply(rollout, interrupt):
     path, store, bridge, proposal = rollout
     bridge.outcomes[REVISION] = "fail"
@@ -113,6 +113,42 @@ def test_recover_after_switch_without_assigning_twice(rollout):
     assert state.run(path, store, bridge) == "published"
     assert bridge.smokes == [REVISION]
     assert bridge.writes == [NEW]
+
+
+def test_recovery_cannot_roll_back_a_manual_switch_to_the_same_candidate(rollout):
+    path, store, bridge, proposal = rollout
+
+    def operator_won(request):
+        if request["action"] == "assign_if_current":
+            bridge.change(NEW)
+            raise Interrupted
+        return bridge(request)
+
+    with pytest.raises(Interrupted):
+        state.run(path, store, operator_won, proposal)
+    bridge.outcomes[REVISION] = "fail"
+    for _ in range(2):
+        with pytest.raises(ValueError, match="ownership"):
+            state.run(path, store, bridge)
+        assert bridge.alias["deploymentId"] == NEW
+        assert not bridge.writes
+    bridge.outcomes[REVISION] = "pass"
+    assert state.run(path, store, bridge) == "published"
+
+
+def test_interruption_after_persisting_confirmed_write_allows_guarded_rollback(rollout):
+    path, store, bridge, proposal = rollout
+
+    def crash_before_smoke(request):
+        if request["action"] == "smoke":
+            raise Interrupted
+        return bridge(request)
+
+    with pytest.raises(Interrupted):
+        state.run(path, store, crash_before_smoke, proposal)
+    bridge.outcomes[REVISION] = "fail"
+    assert state.run(path, store, bridge) == "rolled_back"
+    assert bridge.writes == [NEW, OLD]
 
 
 @pytest.mark.parametrize(("inconclusive", "outcome"), [

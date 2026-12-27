@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { productionApiMarker } from './verify-production-api.ts';
+import { productionApiMarker } from '../src/api/productionBuild.ts';
 
 const sha = 'c'.repeat(40);
 const origin = 'https://api.finalclinic.fyi';

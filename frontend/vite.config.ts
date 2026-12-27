@@ -9,7 +9,7 @@ import { visualizer } from "rollup-plugin-visualizer";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { productionApiMarker } from "./scripts/verify-production-api";
+import { productionApiMarker } from "./src/api/productionBuild";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 

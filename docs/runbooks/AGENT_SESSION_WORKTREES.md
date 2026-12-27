@@ -379,9 +379,11 @@ Do not log the input or full connector responses.
    clinic, sitemap, robots and media checks after propagation. For a new
    release recheck the API too. Reply with the JSON string `"pass"`,
    `"fail"` for a confirmed failure, or `"unknown"`. Only a confirmed
-   failure with unchanged ownership permits the guarded rollback and a
-   second smoke of the previous deployment. Lost replies remain journaled.
-   On uncertainty, stop and reconcile through `recover`.
+   failure after a durably acknowledged assignment with unchanged ownership
+   permits the guarded rollback and a second smoke of the previous deployment.
+   A lost assignment reply allows read-only verification on recovery. If that
+   verification fails, stop for operator review. An operator might have
+   selected the same target independently.
 
 ### Trusted capability-owner allowlist
 
