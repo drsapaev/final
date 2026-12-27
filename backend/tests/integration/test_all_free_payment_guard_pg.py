@@ -27,6 +27,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.schema import CreateSchema, DropSchema
 
 from app.db.base_class import Base
+from app.db.capability_namespace import capability_schema_name
 from app.models.all_free_request import AllFreeRequest
 from app.models.encounter import Encounter
 from app.models.patient import Patient
@@ -50,6 +51,7 @@ def pg_case():
         pytest.skip("requires disposable clinic_test PostgreSQL")
     suffix = uuid4().hex
     schema = "test_payment_guard_" + suffix
+    private = capability_schema_name(schema)
     runtime = "guard_runtime_" + suffix
     role_created = False
     runtime_engine = None
@@ -59,7 +61,12 @@ def pg_case():
     engine = sa.create_engine(url, connect_args={"options": f"-csearch_path={schema} -cstatement_timeout=15000 -clock_timeout=10000"})
     try:
         import app.db.base  # noqa: F401
-        Base.metadata.create_all(engine)
+        # These 0181 foreign keys require the 0107 composite index that this
+        # fixture recreates. Build their tables immediately after that migration.
+        later_tables = {"diagnostic_referrals", "diagnostic_results", "diagnostic_acknowledgements"}
+        Base.metadata.create_all(engine, tables=[
+            table for name, table in Base.metadata.tables.items() if name not in later_tables
+        ])
         path = Path(__file__).resolve().parents[2] / "alembic/versions/0107_all_free_requests.py"
         spec = importlib.util.spec_from_file_location("synthetic_payment_guard_0107", path)
         assert spec and spec.loader
@@ -73,6 +80,16 @@ def pg_case():
             connection.execute(sa.text("ALTER TABLE visits DROP COLUMN allfree_encounter_identity"))
             with Operations.context(MigrationContext.configure(connection)):
                 migration.upgrade()
+                Base.metadata.create_all(connection, tables=[Base.metadata.tables[n] for n in sorted(later_tables)])
+                # 0114 installs its reviewed function in the private namespace
+                # created by 0112, not in the application schema.
+                spec_0112 = importlib.util.spec_from_file_location(
+                    "synthetic_guard_namespace", path.with_name("0112_doctor_price_context.py")
+                )
+                assert spec_0112 and spec_0112.loader
+                bootstrap = importlib.util.module_from_spec(spec_0112)
+                spec_0112.loader.exec_module(bootstrap)
+                bootstrap._bootstrap_capability_namespace(schema)
                 path_0114 = path.with_name("0114_all_free_visibility.py")
                 spec_0114 = importlib.util.spec_from_file_location("synthetic_payment_guard_0114", path_0114)
                 assert spec_0114 and spec_0114.loader
@@ -91,7 +108,8 @@ def pg_case():
             for table in ("visits", "visit_services", "payment_invoices", "payment_invoice_visits", "payments", "payment_visits"):
                 connection.execute(sa.text(f'GRANT SELECT, INSERT, UPDATE ON "{schema}".{table} TO "{runtime}"'))
             connection.execute(sa.text(f'GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA "{schema}" TO "{runtime}"'))
-            connection.execute(sa.text(f'GRANT EXECUTE ON FUNCTION "{schema}".all_free_pending_exists(integer) TO "{runtime}"'))
+            connection.execute(sa.text(f'GRANT USAGE ON SCHEMA "{private}" TO "{runtime}"'))
+            connection.execute(sa.text(f'GRANT EXECUTE ON FUNCTION "{private}".all_free_pending_exists(integer) TO "{runtime}"'))
         runtime_engine = sa.create_engine(url.set(username=runtime, password=password), connect_args={"options": f"-csearch_path={schema} -cstatement_timeout=15000 -clock_timeout=10000"}, hide_parameters=True)
         with Session(engine, expire_on_commit=False) as db:
             actor = User(username="synthetic-guard", hashed_password="!", role="Admin", is_active=True, auth_epoch=0)
@@ -119,6 +137,7 @@ def pg_case():
             if role_created:
                 connection.execute(sa.text(f'DROP OWNED BY "{runtime}"'))
                 connection.execute(sa.text(f'DROP ROLE "{runtime}"'))
+            connection.execute(DropSchema(private, cascade=True, if_exists=True))
             connection.execute(DropSchema(schema, cascade=True))
         admin.dispose()
 
