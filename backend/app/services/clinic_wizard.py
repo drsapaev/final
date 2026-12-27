@@ -29,6 +29,7 @@ from app.schemas.clinic_wizard import (
     WizardSave,
     WizardState,
 )
+from app.services.diagnostic_study import IMAGING_TAGS, signers
 from app.services.queue_admin_directions_read_service import (
     build_admin_queue_directions,
 )
@@ -71,6 +72,7 @@ def _facts(db: Session):
             Schedule.weekday.between(0, 6),
         )
     }
+    room_doctors = signers(db)
     nurses = defaultdict(set)
     for assignment in (
         db.query(NurseWorkplaceAssignment)
@@ -185,9 +187,11 @@ def _facts(db: Session):
             ):
                 issues.append("lab_template")
             result = not {"lab_config", "lab_template"}.intersection(issues)
-        elif tags & {"ultrasound", "uzi", "usg", "xray", "x_ray", "radiology"}:
-            issues.append("diagnostic_signer")
-            result = False
+        elif tags & IMAGING_TAGS:
+            staff.update(set().union(*(room_doctors[r] for r in resources)))
+            result = bool(resources) and all(room_doctors[r] for r in resources)
+            if not result:
+                issues.append("diagnostic_signer")
         elif resources and any(not nurses[room] for room in resources):
             issues.append("no_nurse")
         profiles.append(

@@ -127,6 +127,7 @@ class VisitRequest(BaseModel):
 
 
 class CartRequest(BaseModel):
+    diagnostic_referral_id: int | None = Field(default=None, gt=0)
     patient_id: int
     visits: list[VisitRequest]
     today_only: bool = Field(

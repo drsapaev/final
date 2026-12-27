@@ -357,7 +357,20 @@ class NurseServingApiService:
             )
             .all()
         )
-        return {
+        # A diagnostic doctor can own the same station claim as a nurse.
+        # Never offer a live doctor's patient to the next caller as abandoned.
+        from app.services.diagnostic_study import IMAGING_TAGS, signers
+        from app.models.clinic import Doctor
+
+        physician_ids = set()
+        if resource.queue_tag in IMAGING_TAGS:
+            physician_ids = {
+                uid for (uid,) in self.db.query(Doctor.user_id).filter(
+                    Doctor.id.in_(signers(self.db)[resource.id]),
+                    Doctor.user_id.in_(claim_owner_ids),
+                )
+            }
+        return physician_ids | {
             user_id
             for user_id, is_active, is_superuser, role in owner_rows
             if is_active

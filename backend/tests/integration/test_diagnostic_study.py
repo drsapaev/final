@@ -1,0 +1,164 @@
+"""No mock orders, tickets, execution attempts or reports."""
+
+from uuid import uuid4
+
+import pytest
+
+from app.crud.clinic import clinic_today
+from app.models.clinic import Doctor
+from app.models.diagnostic_study import (
+    DiagnosticAcknowledgement,
+    DiagnosticReferral,
+    DiagnosticResult,
+)
+from app.models.online_queue import OnlineQueueEntry
+from app.models.service import Service
+from app.models.visit import Visit
+from tests.integration.test_nurse_serving_endpoints import (
+    _assignment,
+    _headers,
+    _patient,
+    _queue,
+    _resource,
+    _user,
+)
+
+BASE = "/api/v1/diagnostics"
+
+
+@pytest.mark.parametrize(("tag", "via_nurse"), [("ultrasound", True), ("xray", False)])
+def test_imaging_workflow(
+    client, db_session, admin_user, registrar_user, tag, via_nurse
+):
+    db = db_session
+    source = _user(db, "referring", "Doctor")
+    signer = _user(db, "imaging", "Doctor")
+    nurse = _user(db, "acquisition", "Nurse")
+    resource = _resource(db, tag)
+    resource.queue_tag = tag
+    patient = _patient(db, "Synthetic")
+    doctor = Doctor(user_id=source.id, specialty="cardiology")
+    radiologist = Doctor(user_id=signer.id, specialty=tag)
+    service = Service(
+        name="Study",
+        queue_tag=tag,
+        price=24000,
+        currency="UZS",
+        active=True,
+        requires_doctor=False,
+    )
+    db.add_all([doctor, radiologist, service])
+    db.flush()
+    visit = Visit(
+        patient_id=patient.id,
+        doctor_id=doctor.id,
+        visit_date=clinic_today(db),
+        status="open",
+    )
+    db.add(visit)
+    db.commit()
+    _assignment(db, nurse, resource)
+    _queue(db, resource)
+
+    def send(role, method, url, body=None, expected=(200, 201), key=None):
+        headers = _headers(db, role)
+        if key:
+            headers["Idempotency-Key"] = key
+        response = client.request(method, url, headers=headers, json=body)
+        assert response.status_code in expected, (
+            url,
+            response.status_code,
+            response.text,
+        )
+        return response.json()
+
+    room = BASE + f"/rooms/{resource.id}"
+    send(source, "GET", room + "/queue", expected=(403,))
+    assert not send(source, "GET", BASE + "/services")
+    assignment = {
+        "queue_resource_id": resource.id,
+        "doctor_id": radiologist.id,
+        "active": True,
+    }
+    send(admin_user, "PUT", BASE + "/assignments", assignment)
+    assert send(source, "GET", BASE + "/services")[0]["id"] == service.id
+    payload = {"source_visit_id": visit.id, "service_id": service.id}
+    send(signer, "POST", BASE + "/referrals", payload, (404,))
+    response = send(source, "POST", BASE + "/referrals", payload)
+    assert response["status"] == "pending"
+    assert send(source, "POST", BASE + "/referrals", payload) == response
+    assert db.query(OnlineQueueEntry).count() == 0
+    visit.status = "closed"
+    db.commit()
+    referral = send(registrar_user, "GET", BASE + "/pending")[0]
+    assert referral["id"] == response["id"]
+    cart = "/api/v1/registrar/cart"
+    items = [{"service_id": service.id, "quantity": 1}]
+    token = send(registrar_user, "POST", cart + "/quote", {"items": items})[
+        "quote_token"
+    ]
+    booking = {
+        "patient_id": patient.id,
+        "diagnostic_referral_id": referral["id"],
+        "quote_token": token,
+        "today_only": True,
+        "visits": [{"visit_date": referral["visit_date"], "services": items}],
+    }
+    send(
+        registrar_user,
+        "POST",
+        cart,
+        {**booking, "diagnostic_referral_id": 99999},
+        (409,),
+        str(uuid4()),
+    )
+    assert db.query(OnlineQueueEntry).count() == 0
+    send(registrar_user, "POST", cart, booking, key=str(uuid4()))
+    db.expire_all()
+    order = db.get(DiagnosticReferral, referral["id"])
+    assert order.visit_id != visit.id and order.price == 24000
+    entry = db.query(OnlineQueueEntry).one()
+    assert entry.visit_id == order.visit_id and not send(
+        registrar_user, "GET", BASE + "/pending"
+    )
+    assert not send(source, "GET", BASE + "/inbox")
+    actor = nurse if via_nurse else signer
+    prefix = "/api/v1/nurse/serving" if via_nurse else BASE
+    station = prefix + f"/queue-resources/{resource.id}" if via_nurse else room
+    send(actor, "POST", station + ("/call-next" if via_nurse else "/call"))
+    send(
+        actor,
+        "POST",
+        station + (f"/entries/{entry.id}/start" if via_nurse else f"/start/{entry.id}"),
+    )
+    execution = send(
+        actor,
+        "POST",
+        station + "/executions",
+        {"queue_entry_id": entry.id, "visit_service_id": order.visit_service_id},
+    )
+    eid = execution["id"]
+    sign = room + f"/studies/{eid}/sign"
+    data = {"conclusion": "Synthetic report", "expected_version": 0}
+    send(signer, "POST", sign, data, (409,))
+    send(actor, "POST", prefix + f"/executions/{eid}/complete")
+    assert send(signer, "GET", room + "/studies")[0]["execution_id"] == eid
+    send(nurse, "POST", sign, data, (403,))
+    send(source, "POST", sign, data, (403,))
+    send(signer, "POST", sign, data)
+    send(signer, "POST", sign, data, (409,))
+    result = send(source, "GET", BASE + "/inbox")[0]
+    assert not result["acknowledged"] and result["version"] == 1
+    assert send(source, "GET", BASE + f"/visits/{visit.id}/results") == [result]
+    assert not send(signer, "GET", BASE + "/inbox")
+    ack = BASE + f"/referrals/{order.id}/acknowledge"
+    send(source, "POST", ack, {"version": 1})
+    assert send(source, "GET", BASE + "/inbox")[0]["acknowledged"]
+    send(signer, "POST", sign, {"conclusion": "Amended", "expected_version": 1})
+    send(source, "POST", ack, {"version": 1}, (409,))
+    assert not send(source, "GET", BASE + "/inbox")[0]["acknowledged"]
+    assert db.query(DiagnosticAcknowledgement).count() == 1
+    assert db.query(DiagnosticResult).count() == 2
+    assert visit.status == "closed"
+    send(admin_user, "PUT", BASE + "/assignments", {**assignment, "active": False})
+    send(signer, "GET", room + "/studies", expected=(403,))

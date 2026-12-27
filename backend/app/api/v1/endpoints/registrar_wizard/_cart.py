@@ -796,6 +796,10 @@ def create_cart_appointments(
                 ):
                     raise FinancialFenceError("Состав счёта изменился")
 
+        if cart_data.diagnostic_referral_id is not None:
+            from app.services.diagnostic_study import confirm_in_cart
+
+            confirm_in_cart(db, current_user, cart_data, created_visits)
         _attach_issued_ticket_prices(db, invoice_id, created_visits, queue_numbers)
         if all_free_bearer is not None:
             check_bearer_expiry(all_free_bearer)
