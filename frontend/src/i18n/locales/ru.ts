@@ -138,6 +138,8 @@ const ru = {
     prescription_draft: "Черновик рецепта №{id}",
     prescription_legacy: "Рецепт №{id}",
     prescription_incomplete: "Для каждого препарата укажите дозу, кратность, длительность и количество.",
+    lab_select_code: 'Выберите код лабораторной услуги',
+    lab_visit_service_required: 'Для услуг этого приёма нет доступных бланков. Проверьте, что анализ добавлен именно в этот визит и связан с бланком.',
     lab_order_created: "Лабораторный заказ создан",
     lab_previous_version: "Предыдущая версия результата",
     service_executions: "Выполнение услуг визита",

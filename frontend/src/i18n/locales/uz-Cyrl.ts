@@ -101,6 +101,8 @@ const uzCyrl = {
     prescription_draft: "{id}-ретсепт қораламаси",
     prescription_legacy: "{id}-ретсепт",
     prescription_incomplete: "Ҳар бир дори учун доза, қабул қилиш сони, давомийлик ва миқдорни киритинг.",
+    lab_select_code: 'Лаборатория хизмати кодини танланг',
+    lab_visit_service_required: 'Бу қабул учун бланклар мавжуд эмас. Таҳлил шу қабулга қўшилганини ва бланкка боғланганини текширинг.',
     lab_order_created: "Лаборатория буюртмаси яратилди",
     lab_previous_version: "Натижанинг олдинги версияси",
     service_executions: "Ташриф хизматларининг бажарилиши",

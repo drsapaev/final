@@ -74,6 +74,21 @@ interface LabTemplate {
   code?: string;
   family?: string;
   published_version_id?: string | number | null;
+  is_active?: boolean;
+}
+
+interface TemplateResolution {
+  patient_id?: number | null;
+  visit_id?: number | null;
+  matched_service_codes?: string[];
+  allowed_templates?: LabTemplate[];
+}
+
+function publishedChoices(resolution: TemplateResolution) {
+  if (!Array.isArray(resolution.allowed_templates)) throw new Error('Invalid laboratory resolution');
+  return resolution.allowed_templates.filter(item => item && item.is_active !== false
+    && Number.isSafeInteger(item.id) && Number(item.id) > 0
+    && Number.isSafeInteger(item.published_version_id) && Number(item.published_version_id) > 0);
 }
 
 interface LabResultsSectionProps {
@@ -106,6 +121,11 @@ export function LabResultsSection({ patientId, visitId, disabled = false, review
   const [resultList, setResultList] = useState<LabResultList>();
   const [showOrderModal, setShowOrderModal] = useState(false);
   const [templates, setTemplates] = useState<LabTemplate[]>([]);
+  const [serviceCodes, setServiceCodes] = useState<string[]>([]);
+  const [serviceCode, setServiceCode] = useState('');
+  const [resolutionFailed, setResolutionFailed] = useState(false);
+  const visitTemplates = useRef<LabTemplate[]>([]);
+  const templateRequest = useRef(0);
   const [templatesLoading, setTemplatesLoading] = useState(false);
   const [ordering, setOrdering] = useState(false);
   const orderIntentRef = useRef<number | null>(null);
@@ -276,53 +296,77 @@ export function LabResultsSection({ patientId, visitId, disabled = false, review
   // not survive into the new context's UI. (The confirm promise itself is
   // resolved by the shared dialog; the recheck in handleOrder drops it.)
   useEffect(() => {
+    templateRequest.current += 1;
     setShowOrderModal(false);
+    setServiceCodes([]);
+    setServiceCode('');
     setTemplates([]);
     setTemplatesLoading(false);
     setOrdering(false);
     setPdfDownloads(undefined);
-  }, [patientId, visitId]);
+  }, [patientId, visitId, disabled, viewOnly]);
 
-  // P1 fix: Order lab tests — opens a modal listing published templates.
-  const handleOpenOrderModal = async () => {
-    const startContext = contextRef.current;
-    setShowOrderModal(true);
+  // The visit is authoritative. For mixed visits narrow that list by the
+  // selected service only. Passing visit_id on the second lookup would UNION
+  // the other lines back in (LabReportingService._collect_service_context).
+  const loadOrderChoices = async (code?: string) => {
+    if (!patientId || !visitId || disabled || viewOnly || (code && !serviceCodes.includes(code))) return;
+    const request = ++templateRequest.current;
+    const epoch = contextEpoch.current;
+    const current = () => templateRequest.current === request && epoch === contextEpoch.current
+      && contextRef.current.patientId === patientId && contextRef.current.visitId === visitId;
+    if (!code) {
+      setShowOrderModal(true);
+      setServiceCodes([]);
+      visitTemplates.current = [];
+    }
+    setServiceCode(code ?? '');
+    setTemplates([]);
+    setResolutionFailed(false);
     setTemplatesLoading(true);
     try {
-      const result = await labReportingApi.listTemplates();
-      // EMRORDER-FE-001: the modal was (re)opened under `startContext` —
-      // a template list resolving after a context switch stays attached to
-      // the old visit and is dropped.
-      if (contextRef.current.patientId !== startContext.patientId
-        || contextRef.current.visitId !== startContext.visitId) {
-        return;
+      const result = await labReportingApi.resolveTemplateOptions(code
+        ? { service_codes: [code] }
+        : { patient_id: patientId, visit_id: visitId }) as TemplateResolution;
+      if (!current()) return;
+      const codes = result?.matched_service_codes;
+      if (!Array.isArray(codes) || !codes.every(value => typeof value === 'string' && value.trim())) {
+        throw new Error('Invalid service choices');
       }
-      const list = Array.isArray(result) ? result : ((result as Record<string, unknown>)?.items || []);
-      // Only show templates that have a published version.
-      setTemplates((list as LabTemplate[]).filter((tpl) => tpl.published_version_id));
-    } catch (err: unknown) {
-      if (contextRef.current.patientId !== startContext.patientId
-        || contextRef.current.visitId !== startContext.visitId) {
-        return;
+      const choices = publishedChoices(result);
+      if (code) {
+        if (codes.length !== 1 || codes[0] !== code || result.visit_id != null || result.patient_id != null) {
+          throw new Error('Unexpected service scope');
+        }
+        setTemplates(choices.filter(item => visitTemplates.current.some(allowed =>
+          allowed.id === item.id && allowed.published_version_id === item.published_version_id)));
+      } else {
+        if (String(result.patient_id) !== String(patientId) || String(result.visit_id) !== String(visitId)) {
+          throw new Error('Unexpected visit scope');
+        }
+        visitTemplates.current = choices;
+        setServiceCodes(codes);
+        if (codes.length === 1) setTemplates(choices);
       }
-      const errShape = err as { message?: string };
-      logger.warn('[LabResultsSection] Failed to load templates', { error: errShape?.message });
-      setTemplates([]);
+    } catch {
+      if (current()) setResolutionFailed(true);
     } finally {
-      setTemplatesLoading(false);
+      if (current()) setTemplatesLoading(false);
     }
   };
 
   const handleOrder = async (templateId: string | number, templateName: string) => {
     const startContext = contextRef.current;
     const epoch = contextEpoch.current;
-    if (orderIntentRef.current === epoch || disabled || viewOnly || !patientId || !visitId) return;
+    const request = templateRequest.current;
+    if (orderIntentRef.current === epoch || disabled || viewOnly || !patientId || !visitId
+      || !templates.some(template => template.id === templateId)) return;
     orderIntentRef.current = epoch;
     setOrdering(true);
     const contextChanged = () =>
       contextRef.current.patientId !== startContext.patientId
       || contextRef.current.visitId !== startContext.visitId
-      || contextEpoch.current !== epoch;
+      || contextEpoch.current !== epoch || templateRequest.current !== request;
 
     try {
       const ok = await confirm({
@@ -474,7 +518,7 @@ export function LabResultsSection({ patientId, visitId, disabled = false, review
           <Button type="button" variant="ghost" size="small" onClick={refreshLabs} disabled={loading}>
             {t(resultsFailed || metadataFailed ? 'emr_workspace.retry' : 'emr_workspace.lab_refresh')}
           </Button>
-          {!disabled && !viewOnly && patientId && <Button variant="outline" size="small" onClick={handleOpenOrderModal}>
+          {!disabled && !viewOnly && patientId && visitId && <Button variant="outline" size="small" onClick={() => void loadOrderChoices()}>
             <Plus size={14} style={{ marginRight: 4 }} aria-hidden="true" />
             {t('misc.order_labs')}
           </Button>}
@@ -496,14 +540,24 @@ export function LabResultsSection({ patientId, visitId, disabled = false, review
       </EMRSection>
 
       {/* P1 fix: Order lab tests modal */}
-      {!viewOnly && showOrderModal && (
+      {!viewOnly && !disabled && showOrderModal && (
         <Dialog open={showOrderModal} onClose={() => setShowOrderModal(false)} maxWidth="sm" fullWidth>
           <DialogTitle>{t('misc.order_labs')}</DialogTitle>
           <DialogContent className="emr-workspace-dialog-body">
             <div style={{ paddingTop: '8px', display: 'grid', gap: '8px' }}>
+              {serviceCodes.length > 1 && <label className="flex flex-col gap-1">
+                {t('emr_workspace.lab_select_code')}
+                <select value={serviceCode} disabled={ordering}
+                  onChange={event => void loadOrderChoices(event.target.value)}>
+                  <option value="" disabled>—</option>
+                  {serviceCodes.map(code => <option key={code} value={code}>{code}</option>)}
+                </select>
+              </label>}
               {templatesLoading ? (
                 <div style={{ color: 'var(--mac-text-secondary)' }}>{t('empty.loading_templates')}</div>
-              ) : templates.length === 0 ? (
+              ) : resolutionFailed ? <p role="alert">{t('emr_workspace.load_error')}</p>
+                : serviceCodes.length === 0 ? <p role="status">{t('emr_workspace.lab_visit_service_required')}</p>
+                : serviceCodes.length > 1 && !serviceCode ? null : templates.length === 0 ? (
                 <div style={{ color: 'var(--mac-text-secondary)' }}>
                   {t('empty.no_templates')}
                 </div>

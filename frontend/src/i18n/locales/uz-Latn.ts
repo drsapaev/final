@@ -101,6 +101,8 @@ const uzLatn = {
     prescription_draft: "{id}-retsept qoralamasi",
     prescription_legacy: "{id}-retsept",
     prescription_incomplete: "Har bir dori uchun doza, qabul qilish soni, davomiylik va miqdorni kiriting.",
+    lab_select_code: 'Laboratoriya xizmati kodini tanlang',
+    lab_visit_service_required: 'Bu qabul uchun blanklar mavjud emas. Tahlil shu qabulga qo‘shilganini va blankka bog‘langanini tekshiring.',
     lab_order_created: "Laboratoriya buyurtmasi yaratildi",
     lab_previous_version: "Natijaning oldingi versiyasi",
     service_executions: "Tashrif xizmatlarining bajarilishi",

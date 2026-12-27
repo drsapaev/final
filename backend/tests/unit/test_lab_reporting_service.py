@@ -611,6 +611,33 @@ class TestLabReportingService:
         ]
         assert resolution["default_template"].code == "urinalysis_oam"
 
+    def test_binding_reseed_preserves_disabled_and_reordered_clinic_choices(
+        self, db_session
+    ):
+        from app.services.lab_reporting._base import reset_lab_seed_cache
+
+        service = LabReportingService(db_session)
+        service.resolve_template_options(service_codes=["L01", "L25"])
+        disabled = service.repository.get_service_binding(
+            service_code="L01", template_code="cbc_oak"
+        )
+        reordered = service.repository.get_service_binding(
+            service_code="L25", template_code="urinalysis_oam"
+        )
+        disabled.is_active = False
+        reordered.sort_order = 573
+        reordered.is_default = False
+        db_session.commit()
+
+        reset_lab_seed_cache()
+        resolution = service.resolve_template_options(service_codes=["L01", "L25"])
+        db_session.expire_all()
+        assert disabled.is_active is False
+        assert reordered.sort_order == 573
+        assert reordered.is_default is False
+        assert resolution["unmapped_service_codes"] == ["L01"]
+        assert [item.code for item in resolution["allowed_templates"]] == ["urinalysis_oam"]
+
     def test_real_catalog_code_l01_resolves_to_cbc_oak(
         self, db_session, test_patient
     ):

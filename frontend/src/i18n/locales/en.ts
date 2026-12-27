@@ -101,6 +101,8 @@ const en = {
     prescription_draft: 'Prescription draft #{id}',
     prescription_legacy: 'Prescription #{id}',
     prescription_incomplete: 'Enter a dose, frequency, duration and quantity for each medication.',
+    lab_select_code: 'Select a laboratory service code',
+    lab_visit_service_required: 'No forms are available for this visit. Check that the test is included in this visit and linked to a form.',
     lab_order_created: 'Lab order created',
     lab_previous_version: 'Previous result version',
     service_executions: 'Visit service performance',

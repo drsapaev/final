@@ -298,10 +298,12 @@ class PayloadMixin(LabReportingServiceMixinBase):
             template.code: template
             for template in self.repository.list_templates_by_codes(binding_template_codes)
         }
-        existing_bindings = {
-            (binding.service_code, binding.template_code): binding
-            for binding in self.repository.list_service_bindings()
-        }
+        # Inactive bindings are explicit clinic choices too. Seeding fills
+        # missing pairs only, without promoting a second default over a
+        # manually selected report when the shipped catalog grows.
+        bindings = self.repository.list_service_bindings()
+        existing_pairs = {(item.service_code, item.template_code) for item in bindings}
+        defaults = {item.service_code for item in bindings if item.is_default}
         for definition in DEFAULT_LAB_TEMPLATE_BINDING_DEFINITIONS:
             service_code = normalize_service_code(definition["service_code"])
             template_code = definition["template_code"]
@@ -314,20 +316,23 @@ class PayloadMixin(LabReportingServiceMixinBase):
                     template_code,
                 )
                 continue
-            binding = existing_bindings.get((service_code, template_code))
-            if binding is None:
-                binding = LabTemplateServiceBinding(
-                    service_code=service_code,
-                    template_code=template_code,
-                )
-                self.repository.add_service_binding(binding)
-            binding.sort_order = definition.get("sort_order", 0)
-            binding.is_default = definition.get("is_default", False)
-            binding.is_active = definition.get("is_active", True)
+            if (service_code, template_code) in existing_pairs:
+                continue
+            binding = LabTemplateServiceBinding(
+                service_code=service_code,
+                template_code=template_code,
+                sort_order=definition.get("sort_order", 0),
+                is_default=definition.get("is_default", False) and service_code not in defaults,
+                is_active=definition.get("is_active", True),
+            )
+            self.repository.add_service_binding(binding)
+            existing_pairs.add((service_code, template_code))
+            if binding.is_default:
+                defaults.add(service_code)
             touched += 1
-        _mark_seed_ensured(bind, "bindings")
         if touched:
             self.repository.commit()
+        _mark_seed_ensured(bind, "bindings")
 
 
     def _replace_version_sections(
