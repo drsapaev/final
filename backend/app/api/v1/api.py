@@ -45,6 +45,7 @@ from app.api.v1.endpoints import (
     cardio,
     cashier,
     clinic_management,
+    clinic_wizard,
     cloud_printing,
     dental,
     departments,
@@ -355,6 +356,7 @@ api_router.include_router(
 api_router.include_router(admin_ai.router, prefix="/admin", tags=["admin"])
 api_router.include_router(admin_appointments.router, tags=["admin-appointments"])
 api_router.include_router(admin_clinic.router, prefix="/admin", tags=["admin"])
+api_router.include_router(clinic_wizard.router, prefix="/admin", tags=["clinic-wizard"])
 api_router.include_router(
     admin_public_booking_calendar.router,
     prefix="/admin",

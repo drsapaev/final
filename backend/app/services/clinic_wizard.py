@@ -1,0 +1,344 @@
+"""Read live queue/catalog facts. Saving a draft never provisions a clinic."""
+
+from collections import defaultdict
+
+from fastapi import HTTPException
+from pydantic import ValidationError
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app.core.specialties import expand_queue_tags
+from app.crud.clinic import clinic_today, get_queue_settings
+from app.models.audit import AuditLog
+from app.models.clinic import ClinicSettings, Doctor, Schedule
+from app.models.lab import (
+    LabClinicalConfigurationVersion,
+    LabReportTemplate,
+    LabReportTemplateVersion,
+    LabTemplateServiceBinding,
+)
+from app.models.nurse_workplace import NurseWorkplaceAssignment
+from app.models.service import Service
+from app.models.user import User
+from app.schemas.clinic_wizard import (
+    Check,
+    ClinicInfo,
+    Readiness,
+    StoredProgress,
+    WizardPreview,
+    WizardSave,
+    WizardState,
+)
+from app.services.queue_admin_directions_read_service import (
+    build_admin_queue_directions,
+)
+from app.services.registrar_doctor_eligibility import (
+    accepted_specialty_variants_for_department_key,
+    doctor_booking_unavailable_reason,
+    is_named_eligible_real_doctor,
+    resource_routed_tags_for_day,
+)
+from app.services.registrar_tabs import RegistrarTabsService
+
+_KEY = "clinic_wizard_progress"
+
+
+def _progress(row, existing: bool) -> StoredProgress:
+    if row is None:
+        return StoredProgress(
+            version=0, mode="existing" if existing else "new", step=1, selected=[]
+        )
+    try:
+        return StoredProgress.model_validate(row.value)
+    except ValidationError as exc:
+        raise HTTPException(409, "invalid_wizard_progress") from exc
+
+
+def _facts(db: Session):
+    directions = build_admin_queue_directions(db).directions
+    doctors = {}
+    missing_names = 0
+    for doctor, user in db.query(Doctor, User).join(User, Doctor.user_id == User.id):
+        if is_named_eligible_real_doctor(doctor, user):
+            doctors[doctor.id] = doctor.specialty.strip().lower()
+        elif doctor.active and user.is_active and not (user.full_name or "").strip():
+            missing_names += 1
+    scheduled = {
+        ident
+        for (ident,) in db.query(Schedule.doctor_id).filter(
+            Schedule.active.is_(True),
+            Schedule.start_time < Schedule.end_time,
+            Schedule.weekday.between(0, 6),
+        )
+    }
+    nurses = defaultdict(set)
+    for assignment in (
+        db.query(NurseWorkplaceAssignment)
+        .join(User, User.id == NurseWorkplaceAssignment.user_id)
+        .filter(
+            NurseWorkplaceAssignment.is_active.is_(True),
+            User.is_active.is_(True),
+            User.role == "Nurse",
+        )
+    ):
+        nurses[assignment.queue_resource_id].add(assignment.user_id)
+    approval = (
+        db.query(LabClinicalConfigurationVersion.id)
+        .filter_by(status="APPROVED")
+        .first()
+    )
+    templates = {
+        code
+        for (code,) in db.query(LabTemplateServiceBinding.service_code)
+        .join(
+            LabReportTemplate,
+            LabReportTemplate.code == LabTemplateServiceBinding.template_code,
+        )
+        .join(
+            LabReportTemplateVersion,
+            LabReportTemplateVersion.template_id == LabReportTemplate.id,
+        )
+        .filter(
+            LabTemplateServiceBinding.is_active.is_(True),
+            LabReportTemplate.is_active.is_(True),
+            LabReportTemplateVersion.status == "PUBLISHED",
+        )
+    }
+    resource_tags = resource_routed_tags_for_day(db, clinic_today(db))
+    catalog = db.query(Service).filter(Service.active.is_(True)).all()
+    profiles = []
+    # Overlapping profiles can expose the same service. Preview totals count it once.
+    ids = {}
+    for direction in directions:
+        profile = direction.profile
+        tags = set(expand_queue_tags(profile.queue_tags or [profile.key]))
+        active = direction.effective_availability == "available" and profile.is_active
+        services = [s for s in catalog if s.queue_tag in tags]
+        rooms = defaultdict(set)
+        clinicians = defaultdict(set)
+        for target in direction.booking_targets:
+            if not target.is_active or not target.eligible_for_new_booking:
+                continue
+            if target.owner_type == "resource":
+                rooms[target.queue_tag].add(target.owner_id)
+            elif target.owner_id in doctors:
+                clinicians[target.queue_tag].add(target.owner_id)
+        staff = set().union(*clinicians.values())
+        resources = set().union(*rooms.values())
+        assigned = set().union(*(nurses[room] for room in resources))
+        kind = "unresolved"
+        if resources or tags & resource_tags:
+            kind = "resource"
+        elif staff or any(
+            s.requires_doctor or s.is_consultation or s.doctor_id for s in services
+        ):
+            kind = "doctor"
+        issues = []
+        if not active:
+            issues.append("inactive")
+        if (staff and resources) or any(len(r) > 1 for r in rooms.values()):
+            issues.append("ambiguous")
+            kind = "unresolved"
+        elif kind == "doctor":
+            if not staff:
+                issues.append("no_doctor")
+            elif staff - scheduled:
+                issues.append("no_schedule")
+        elif not resources:
+            issues.append("no_resource")
+        if not services:
+            issues.append("no_services")
+        bookable = set()
+        for service in services:
+            if (
+                not active
+                or kind == "unresolved"
+                or service.price is None
+                or service.price < 0
+            ):
+                continue
+            if doctor_booking_unavailable_reason(service, resource_tags):
+                continue
+            if kind == "resource":
+                if rooms.get(service.queue_tag):
+                    bookable.add(service.id)
+                continue
+            variants = accepted_specialty_variants_for_department_key(
+                service.department_key
+            )
+            if any(
+                (not service.doctor_id or service.doctor_id == ident)
+                and (variants is None or doctors[ident] in variants)
+                for ident in clinicians.get(service.queue_tag, ())
+            ):
+                bookable.add(service.id)
+        if len(bookable) != len(services):
+            issues.append("unbookable")
+        ids[profile.key] = ({s.id for s in services}, bookable)
+        registration = bool(services and len(bookable) == len(services))
+        result = None
+        if tags & {"lab", "laboratory"}:
+            if not approval:
+                issues.append("lab_config")
+            if not services or any(
+                (s.service_code or s.code) not in templates for s in services
+            ):
+                issues.append("lab_template")
+            result = not {"lab_config", "lab_template"}.intersection(issues)
+        elif tags & {"ultrasound", "uzi", "usg", "xray", "x_ray", "radiology"}:
+            issues.append("diagnostic_signer")
+            result = False
+        elif resources and any(not nurses[room] for room in resources):
+            issues.append("no_nurse")
+        profiles.append(
+            Readiness(
+                key=profile.key,
+                title=profile.title_ru or profile.title,
+                kind=kind,
+                active=active,
+                doctors=len(staff),
+                resources=len(resources),
+                nurses=len(assigned),
+                services=len(services),
+                bookable=len(bookable),
+                registration_ready=registration,
+                service_ready=registration
+                and not {"no_nurse", "no_schedule", "diagnostic_signer"}.intersection(
+                    issues
+                ),
+                result_ready=result,
+                qr_ready=direction.public_availability
+                and direction.permanent_address_exists,
+                issues=issues,
+            )
+        )
+    return profiles, ids, missing_names
+
+
+def _selected(keys, profiles):
+    by_key = {profile.key: profile for profile in profiles}
+    if set(keys) - by_key.keys():
+        raise HTTPException(422, "unknown_wizard_profile")
+    return [by_key[key] for key in keys]
+
+
+def preview(db: Session, keys: list[str]) -> WizardPreview:
+    profiles, ids, _ = _facts(db)
+    chosen = _selected(keys, profiles)
+    return WizardPreview(
+        profiles=chosen,
+        ready=bool(chosen)
+        and all(p.service_ready and p.result_ready is not False for p in chosen),
+        service_count=len(set().union(*(ids[key][0] for key in keys))),
+        bookable_count=len(set().union(*(ids[key][1] for key in keys))),
+    )
+
+
+def read(db: Session) -> WizardState:
+    profiles, _, missing = _facts(db)
+    settings = {
+        s.key: s
+        for s in db.query(ClinicSettings).filter(
+            ClinicSettings.key.in_((_KEY, "clinic_name", "currency", "clinic_currency"))
+        )
+    }
+
+    def value(key):
+        return settings[key].value if key in settings else None
+
+    progress = _progress(settings.get(_KEY), bool(profiles or value("clinic_name")))
+    tabs = RegistrarTabsService(db).read(admin=True)
+    shown = set().union(
+        *(set(t.queue_tags) for t in tabs.tabs if t.visible and t.available)
+    )
+    hidden = sum(
+        1
+        for t in tabs.options
+        if t.available
+        and t.target_kind == "profile"
+        and not shown.intersection(t.queue_tags)
+    )
+
+    def check(code, count, severity="blocked"):
+        return Check(code=code, count=count, status=severity if count else "ok")
+
+    return WizardState(
+        **progress.model_dump(),
+        profiles=profiles,
+        tabs_mode=tabs.mode,
+        clinic=ClinicInfo(
+            name=value("clinic_name") or "",
+            timezone=get_queue_settings(db)["timezone"],
+            currency=value("clinic_currency") or value("currency") or "UZS",
+        ),
+        checks=[
+            check("missing_names", missing),
+            check(
+                "lab_configuration",
+                sum(
+                    bool({"lab_config", "lab_template"}.intersection(p.issues))
+                    for p in profiles
+                ),
+            ),
+            check("nurse_assignments", sum("no_nurse" in p.issues for p in profiles)),
+            check("registrar_tabs", hidden, "warning"),
+        ],
+    )
+
+
+def save(db: Session, data: WizardSave, actor: User) -> WizardState:
+    try:
+        row = (
+            db.query(ClinicSettings)
+            .filter_by(key=_KEY)
+            .populate_existing()
+            .with_for_update()
+            .first()
+        )
+        current = _progress(row, False)
+        if current.version != data.expected_version:
+            raise HTTPException(409, "wizard_version_conflict")
+        _selected(
+            data.selected,
+            [d.profile for d in build_admin_queue_directions(db).directions],
+        )
+        if row is None:
+            row = ClinicSettings(key=_KEY, category="setup")
+            db.add(row)
+        row.value = dict(
+            data.model_dump(exclude={"expected_version"}), version=current.version + 1
+        )
+        row.updated_by = actor.id
+        db.flush()
+        db.add(
+            AuditLog(
+                action="clinic_wizard_saved",
+                event_type="CLINIC_WIZARD_SAVED",
+                entity_type="clinic_settings",
+                entity_id=row.id,
+                actor_user_id=actor.id,
+                actor_type="staff",
+                actor_role=actor.role,
+                outcome="success",
+                payload={
+                    "version": current.version + 1,
+                    "step": data.step,
+                    "mode": data.mode,
+                },
+            )
+        )
+        db.flush()
+        output = read(db)
+        db.commit()
+        return output
+    except IntegrityError as exc:
+        db.rollback()
+        if (
+            db.query(ClinicSettings).filter_by(key=_KEY).first()
+            and data.expected_version == 0
+        ):
+            raise HTTPException(409, "wizard_version_conflict") from exc
+        raise
+    except Exception:
+        db.rollback()
+        raise
