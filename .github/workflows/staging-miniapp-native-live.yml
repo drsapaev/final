@@ -10,6 +10,7 @@ on:
           - pr-4118-sessions
           - pr-4118-merged-sessions
           - registrar-6032573-arq
+          - registrar-60cfad8a-arq
           - lab-35417577-arq
           - lab-de42cd53-arq
           - pr-4195-arq-reminder
@@ -41,6 +42,11 @@ jobs:
        (github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
         github.run_attempt == '1' && !inputs.clear-staging-menu-queue &&
         inputs.source-sha == '6032573b5324ea9229d9ebf6c145b04570976dd3')) &&
+      (inputs.acceptance != 'registrar-60cfad8a-arq' ||
+       (github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
+        github.ref == 'refs/heads/main' && github.workflow_sha == github.sha &&
+        github.run_attempt == '1' && !inputs.clear-staging-menu-queue &&
+        inputs.source-sha == '60cfad8a4e1241c8d86beea56291940983593130')) &&
       (inputs.acceptance != 'lab-35417577-arq' ||
        (github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
         github.run_attempt == '1' && !inputs.clear-staging-menu-queue && github.ref == 'refs/heads/main' &&
@@ -67,8 +73,9 @@ jobs:
       native-live: ${{ inputs.acceptance == 'pr-4118-sessions' || inputs.acceptance == 'pr-4118-merged-sessions' }}
       native-live-merged: ${{ inputs.acceptance == 'pr-4118-merged-sessions' }}
       native-lab-release: ${{ inputs.acceptance == 'lab-35417577-arq' }}
-      native-registrar-arq: ${{ inputs.acceptance == 'registrar-6032573-arq' || inputs.acceptance == 'lab-35417577-arq' }}
-      native-arq: ${{ inputs.acceptance == 'registrar-6032573-arq' || inputs.acceptance == 'lab-35417577-arq' || inputs.acceptance == 'pr-4195-arq-reminder' || inputs.acceptance == 'pr-4251-arq-reminder' || inputs.acceptance == 'lab-de42cd53-arq' }}
+      native-registrar-candidate: ${{ inputs.acceptance == 'registrar-60cfad8a-arq' }}
+      native-registrar-arq: ${{ inputs.acceptance == 'registrar-6032573-arq' || inputs.acceptance == 'registrar-60cfad8a-arq' || inputs.acceptance == 'lab-35417577-arq' }}
+      native-arq: ${{ inputs.acceptance == 'registrar-6032573-arq' || inputs.acceptance == 'registrar-60cfad8a-arq' || inputs.acceptance == 'lab-35417577-arq' || inputs.acceptance == 'pr-4195-arq-reminder' || inputs.acceptance == 'pr-4251-arq-reminder' || inputs.acceptance == 'lab-de42cd53-arq' }}
       native-lab-arq: ${{ inputs.acceptance == 'pr-4251-arq-reminder' || inputs.acceptance == 'lab-de42cd53-arq' }}
       native-lab-candidate: ${{ inputs.acceptance == 'lab-de42cd53-arq' }}
       native-menu: ${{ inputs.acceptance == 'pr-4271-patient-menu' }}

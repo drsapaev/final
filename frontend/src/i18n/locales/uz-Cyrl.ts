@@ -842,6 +842,7 @@ const uzCyrl = {
     empty_inReview: 'Текширув кутилаётган буюртмалар йўқ.',
     empty_ready: 'Тайёр ҳисоботлар йўқ.',
     empty_dateRange: 'Бу сана оралиғида буюртмалар йўқ.',
+    empty_today: 'Бугун учун буюртмалар йўқ.',
     empty_actionable: 'Ҳозир амал талаб қиладиган буюртмалар йўқ.',
     view_actionable: 'Амал талаб этилади',
     view_today: 'Бугун',
