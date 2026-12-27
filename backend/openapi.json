@@ -25060,7 +25060,8 @@
                   "type": "number"
                 },
                 {
-                  "type": "string"
+                  "type": "string",
+                  "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
                 },
                 {
                   "type": "null"
@@ -33189,6 +33190,893 @@
         }
       }
     },
+    "/api/v1/diagnostics/assignments": {
+      "get": {
+        "tags": [
+          "diagnostics"
+        ],
+        "summary": "Get Assignments",
+        "operationId": "get_assignments_api_v1_diagnostics_assignments_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Assignments"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "diagnostics"
+        ],
+        "summary": "Assign",
+        "operationId": "assign_api_v1_diagnostics_assignments_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Assignment"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Assignments"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/diagnostics/services": {
+      "get": {
+        "tags": [
+          "diagnostics"
+        ],
+        "summary": "Services",
+        "operationId": "services_api_v1_diagnostics_services_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/StudyService"
+                  },
+                  "type": "array",
+                  "title": "Response Services Api V1 Diagnostics Services Get"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/diagnostics/referrals": {
+      "post": {
+        "tags": [
+          "diagnostics"
+        ],
+        "summary": "Refer",
+        "operationId": "refer_api_v1_diagnostics_referrals_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Order"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Referral"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/diagnostics/pending": {
+      "get": {
+        "tags": [
+          "diagnostics"
+        ],
+        "summary": "Pending",
+        "operationId": "pending_api_v1_diagnostics_pending_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Pending"
+                  },
+                  "type": "array",
+                  "title": "Response Pending Api V1 Diagnostics Pending Get"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/diagnostics/inbox": {
+      "get": {
+        "tags": [
+          "diagnostics"
+        ],
+        "summary": "Inbox",
+        "operationId": "inbox_api_v1_diagnostics_inbox_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Result"
+                  },
+                  "type": "array",
+                  "title": "Response Inbox Api V1 Diagnostics Inbox Get"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/diagnostics/visits/{visit_id}/results": {
+      "get": {
+        "tags": [
+          "diagnostics"
+        ],
+        "summary": "Visit Results",
+        "operationId": "visit_results_api_v1_diagnostics_visits__visit_id__results_get",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "visit_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Visit Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Result"
+                  },
+                  "title": "Response Visit Results Api V1 Diagnostics Visits  Visit Id  Results Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/diagnostics/referrals/{referral_id}/acknowledge": {
+      "post": {
+        "tags": [
+          "diagnostics"
+        ],
+        "summary": "Acknowledge",
+        "operationId": "acknowledge_api_v1_diagnostics_referrals__referral_id__acknowledge_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "referral_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Referral Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Version"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Version"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/diagnostics/rooms": {
+      "get": {
+        "tags": [
+          "diagnostics"
+        ],
+        "summary": "Rooms",
+        "operationId": "rooms_api_v1_diagnostics_rooms_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Person"
+                  },
+                  "type": "array",
+                  "title": "Response Rooms Api V1 Diagnostics Rooms Get"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/diagnostics/rooms/{room_id}/queue": {
+      "get": {
+        "tags": [
+          "diagnostics"
+        ],
+        "summary": "Queue",
+        "operationId": "queue_api_v1_diagnostics_rooms__room_id__queue_get",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "room_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Room Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NurseServingStationResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/diagnostics/rooms/{room_id}/call": {
+      "post": {
+        "tags": [
+          "diagnostics"
+        ],
+        "summary": "Call",
+        "operationId": "call_api_v1_diagnostics_rooms__room_id__call_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "room_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Room Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NurseServingCallNextResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/diagnostics/rooms/{room_id}/no-show/{entry_id}": {
+      "post": {
+        "tags": [
+          "diagnostics"
+        ],
+        "summary": "Absent",
+        "operationId": "absent_api_v1_diagnostics_rooms__room_id__no_show__entry_id__post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "room_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Room Id"
+            }
+          },
+          {
+            "name": "entry_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Entry Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NurseServingEntryActionResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/diagnostics/rooms/{room_id}/start/{entry_id}": {
+      "post": {
+        "tags": [
+          "diagnostics"
+        ],
+        "summary": "Start",
+        "operationId": "start_api_v1_diagnostics_rooms__room_id__start__entry_id__post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "room_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Room Id"
+            }
+          },
+          {
+            "name": "entry_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Entry Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NurseServingStartResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/diagnostics/rooms/{room_id}/executions": {
+      "post": {
+        "tags": [
+          "diagnostics"
+        ],
+        "summary": "Execute",
+        "operationId": "execute_api_v1_diagnostics_rooms__room_id__executions_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "room_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Room Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NurseServingExecutionCreateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NurseServingExecutionResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/diagnostics/executions/{execution_id}/complete": {
+      "post": {
+        "tags": [
+          "diagnostics"
+        ],
+        "summary": "Complete",
+        "operationId": "complete_api_v1_diagnostics_executions__execution_id__complete_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "execution_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Execution Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NurseServingExecutionResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/diagnostics/rooms/{room_id}/studies": {
+      "get": {
+        "tags": [
+          "diagnostics"
+        ],
+        "summary": "Studies",
+        "operationId": "studies_api_v1_diagnostics_rooms__room_id__studies_get",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "room_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Room Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Study"
+                  },
+                  "title": "Response Studies Api V1 Diagnostics Rooms  Room Id  Studies Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/diagnostics/rooms/{room_id}/studies/{execution_id}/sign": {
+      "post": {
+        "tags": [
+          "diagnostics"
+        ],
+        "summary": "Sign",
+        "operationId": "sign_api_v1_diagnostics_rooms__room_id__studies__execution_id__sign_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "room_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Room Id"
+            }
+          },
+          {
+            "name": "execution_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Execution Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Sign"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Version"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/clinic-wizard": {
+      "get": {
+        "tags": [
+          "clinic-wizard"
+        ],
+        "summary": "Get Wizard",
+        "operationId": "get_wizard_api_v1_admin_clinic_wizard_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WizardState"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "clinic-wizard"
+        ],
+        "summary": "Save Progress",
+        "operationId": "save_progress_api_v1_admin_clinic_wizard_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WizardSave"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WizardState"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/admin/clinic-wizard/check": {
+      "post": {
+        "tags": [
+          "clinic-wizard"
+        ],
+        "summary": "Check Routes",
+        "operationId": "check_routes_api_v1_admin_clinic_wizard_check_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Selection"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WizardPreview"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/admin/public-booking-calendar/{year}": {
       "get": {
         "tags": [
@@ -37721,7 +38609,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "$ref": "#/components/schemas/SpecialtyVocabularyItem"
+                    "$ref": "#/components/schemas/SpecialtyCatalogItem"
                   },
                   "type": "array",
                   "title": "Response Admin List Medical Specialties Api V1 Admin Doctors Catalog Get"
@@ -37759,7 +38647,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/SpecialtyVocabularyItem"
+                  "$ref": "#/components/schemas/SpecialtyCatalogItem"
                 }
               }
             }
@@ -37811,9 +38699,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "additionalProperties": true,
-                "title": "Payload"
+                "$ref": "#/components/schemas/SpecialtyCatalogUpdateIn"
               }
             }
           }
@@ -37824,7 +38710,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/SpecialtyVocabularyItem"
+                  "$ref": "#/components/schemas/SpecialtyCatalogItem"
                 }
               }
             }
@@ -81564,7 +82450,8 @@
                 "exclusiveMinimum": 0.0
               },
               {
-                "type": "string"
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*(?:\\d{0,10}|(?=[\\d.]{1,13}0*$)\\d{0,10}\\.\\d{0,2}0*$)"
               }
             ],
             "title": "Amount"
@@ -82412,6 +83299,7 @@
           },
           "total_original_amount": {
             "type": "string",
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Total Original Amount"
           },
           "doctor_name": {
@@ -84410,6 +85298,32 @@
         ],
         "title": "AssignRoleRequest"
       },
+      "Assignment": {
+        "properties": {
+          "queue_resource_id": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Queue Resource Id"
+          },
+          "doctor_id": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Doctor Id"
+          },
+          "active": {
+            "type": "boolean",
+            "title": "Active"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "queue_resource_id",
+          "doctor_id",
+          "active"
+        ],
+        "title": "Assignment"
+      },
       "AssignmentStatsResponse": {
         "properties": {
           "date": {
@@ -84442,6 +85356,30 @@
           "pending_processing"
         ],
         "title": "AssignmentStatsResponse"
+      },
+      "Assignments": {
+        "properties": {
+          "doctors": {
+            "items": {
+              "$ref": "#/components/schemas/Person"
+            },
+            "type": "array",
+            "title": "Doctors"
+          },
+          "rooms": {
+            "items": {
+              "$ref": "#/components/schemas/Room"
+            },
+            "type": "array",
+            "title": "Rooms"
+          }
+        },
+        "type": "object",
+        "required": [
+          "doctors",
+          "rooms"
+        ],
+        "title": "Assignments"
       },
       "AuditOut": {
         "properties": {
@@ -88599,7 +89537,8 @@
                 "type": "number"
               },
               {
-                "type": "string"
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*(?:\\d{0,10}|(?=[\\d.]{1,13}0*$)\\d{0,10}\\.\\d{0,2}0*$)"
               },
               {
                 "type": "null"
@@ -88648,6 +89587,7 @@
           },
           "unit_price": {
             "type": "string",
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Unit Price"
           },
           "quantity": {
@@ -88660,6 +89600,7 @@
           },
           "final_price": {
             "type": "string",
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Final Price"
           }
         },
@@ -88744,6 +89685,7 @@
           },
           "total_amount": {
             "type": "string",
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Total Amount"
           },
           "currency": {
@@ -88778,6 +89720,18 @@
       },
       "CartRequest": {
         "properties": {
+          "diagnostic_referral_id": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Diagnostic Referral Id"
+          },
           "patient_id": {
             "type": "integer",
             "title": "Patient Id"
@@ -88863,6 +89817,7 @@
           },
           "total_amount": {
             "type": "string",
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Total Amount"
           },
           "queue_numbers": {
@@ -88916,36 +89871,43 @@
         "properties": {
           "total_amount": {
             "type": "string",
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Total Amount",
             "description": "Валовые поступления: исходные суммы paid/completed, БЕЗ вычета возвратов"
           },
           "cash_amount": {
             "type": "string",
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Cash Amount",
             "description": "Валовые поступления наличными (gross, без вычета возвратов)"
           },
           "card_amount": {
             "type": "string",
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Card Amount",
             "description": "Валовые поступления картой (gross, без вычета возвратов)"
           },
           "refunded_amount": {
             "type": "string",
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Refunded Amount",
             "description": "Сумма возвратов по платежам, входящим в gross (частичные возвраты при статусе paid/completed)"
           },
           "net_total_amount": {
             "type": "string",
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Net Total Amount",
             "description": "Поступления за вычетом возвратов: total_amount − refunded_amount"
           },
           "net_cash_amount": {
             "type": "string",
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Net Cash Amount",
             "description": "Наличные за вычетом возвратов"
           },
           "net_card_amount": {
             "type": "string",
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Net Card Amount",
             "description": "Карта за вычетом возвратов"
           },
@@ -88955,6 +89917,7 @@
           },
           "pending_amount": {
             "type": "string",
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Pending Amount",
             "description": "Ожидаемая задолженность; с CSH-FE-028 (#3814) считается за вычетом возвратов"
           },
@@ -89249,6 +90212,34 @@
         "title": "ChatSessionResponse",
         "description": "Ответ с информацией о сессии"
       },
+      "Check": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "warning",
+              "blocked"
+            ],
+            "title": "Status"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "status",
+          "count"
+        ],
+        "title": "Check"
+      },
       "CleanupResponse": {
         "properties": {
           "success": {
@@ -89366,6 +90357,29 @@
         },
         "type": "object",
         "title": "ClickConfig"
+      },
+      "ClinicInfo": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "timezone": {
+            "type": "string",
+            "title": "Timezone"
+          },
+          "currency": {
+            "type": "string",
+            "title": "Currency"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "timezone",
+          "currency"
+        ],
+        "title": "ClinicInfo"
       },
       "ClinicQRTokenGenerateRequest": {
         "properties": {
@@ -90412,7 +91426,8 @@
                 "exclusiveMinimum": 0.0
               },
               {
-                "type": "string"
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
               }
             ],
             "title": "Amount",
@@ -90443,7 +91458,8 @@
                 "minimum": 0.0
               },
               {
-                "type": "string"
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
               },
               {
                 "type": "null"
@@ -90459,7 +91475,8 @@
                 "minimum": 0.0
               },
               {
-                "type": "string"
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
               },
               {
                 "type": "null"
@@ -90535,7 +91552,8 @@
                 "exclusiveMinimum": 0.0
               },
               {
-                "type": "string"
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
               }
             ],
             "title": "Amount",
@@ -90566,7 +91584,8 @@
                 "minimum": 0.0
               },
               {
-                "type": "string"
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
               },
               {
                 "type": "null"
@@ -90582,7 +91601,8 @@
                 "minimum": 0.0
               },
               {
-                "type": "string"
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
               },
               {
                 "type": "null"
@@ -91168,7 +92188,8 @@
                 "minimum": 0.0
               },
               {
-                "type": "string"
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
               }
             ],
             "title": "New Price"
@@ -91221,12 +92242,14 @@
           },
           "original_price": {
             "type": "string",
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Original Price"
           },
           "visit_price_before": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
               },
               {
                 "type": "null"
@@ -91236,6 +92259,7 @@
           },
           "new_price": {
             "type": "string",
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "New Price"
           },
           "reason": {
@@ -91613,7 +92637,8 @@
                 "type": "number"
               },
               {
-                "type": "string"
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
               },
               {
                 "type": "null"
@@ -91645,6 +92670,34 @@
               }
             ],
             "title": "Service Category Code"
+          },
+          "service_kind": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "doctor",
+                  "resource"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service Kind"
+          },
+          "queue_tag": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 32,
+                "pattern": "^[a-z][a-z0-9_]*$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Queue Tag"
           }
         },
         "type": "object",
@@ -91872,7 +92925,8 @@
                 "type": "number"
               },
               {
-                "type": "string"
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
               },
               {
                 "type": "null"
@@ -94282,7 +95336,8 @@
                 "minimum": 0.0
               },
               {
-                "type": "string"
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
               },
               {
                 "type": "null"
@@ -94895,6 +95950,19 @@
             "type": "boolean",
             "title": "Can Complete"
           },
+          "completion_policy": {
+            "type": "string",
+            "enum": [
+              "optional",
+              "saved",
+              "signed"
+            ],
+            "title": "Completion Policy"
+          },
+          "emr_requirement_met": {
+            "type": "boolean",
+            "title": "Emr Requirement Met"
+          },
           "can_notify_diagnostics_return": {
             "type": "boolean",
             "title": "Can Notify Diagnostics Return"
@@ -94926,6 +95994,8 @@
           "can_no_show",
           "can_send_to_diagnostics",
           "can_complete",
+          "completion_policy",
+          "emr_requirement_met",
           "can_notify_diagnostics_return",
           "can_mark_incomplete",
           "can_restore_next"
@@ -95627,7 +96697,8 @@
                 "minimum": 0.0
               },
               {
-                "type": "string"
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
               },
               {
                 "type": "null"
@@ -97898,6 +98969,7 @@
           },
           "total_amount": {
             "type": "string",
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Total Amount",
             "default": "0"
           },
@@ -98105,14 +99177,17 @@
           },
           "gross_total": {
             "type": "string",
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Gross Total"
           },
           "benefit_total": {
             "type": "string",
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Benefit Total"
           },
           "total_amount": {
             "type": "string",
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Total Amount"
           }
         },
@@ -98373,7 +99448,8 @@
                 "minimum": 0.0
               },
               {
-                "type": "string"
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
               },
               {
                 "type": "null"
@@ -98450,7 +99526,8 @@
                 "minimum": 0.0
               },
               {
-                "type": "string"
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
               },
               {
                 "type": "null"
@@ -98532,7 +99609,8 @@
           "cost": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
               },
               {
                 "type": "null"
@@ -98683,7 +99761,8 @@
           "cost": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
               },
               {
                 "type": "null"
@@ -98916,7 +99995,8 @@
                 "minimum": 0.0
               },
               {
-                "type": "string"
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
               },
               {
                 "type": "null"
@@ -101350,14 +102430,17 @@
           },
           "amount": {
             "type": "string",
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Amount"
           },
           "remaining_before": {
             "type": "string",
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Remaining Before"
           },
           "remaining_after": {
             "type": "string",
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Remaining After"
           }
         },
@@ -101380,6 +102463,7 @@
           },
           "amount": {
             "type": "string",
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Amount"
           },
           "currency": {
@@ -101551,6 +102635,7 @@
           },
           "amount": {
             "type": "string",
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Amount"
           }
         },
@@ -103562,7 +104647,8 @@
           "low": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
               },
               {
                 "type": "null"
@@ -103573,7 +104659,8 @@
           "high": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
               },
               {
                 "type": "null"
@@ -103584,7 +104671,8 @@
           "warning_low": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
               },
               {
                 "type": "null"
@@ -103595,7 +104683,8 @@
           "warning_high": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
               },
               {
                 "type": "null"
@@ -103606,7 +104695,8 @@
           "critical_low": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
               },
               {
                 "type": "null"
@@ -103617,7 +104707,8 @@
           "critical_high": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
               },
               {
                 "type": "null"
@@ -103737,7 +104828,8 @@
           "value_numeric": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
               },
               {
                 "type": "null"
@@ -104091,7 +105183,8 @@
                 "type": "number"
               },
               {
-                "type": "string"
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
               },
               {
                 "type": "null"
@@ -105788,7 +106881,8 @@
           "value_numeric": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
               },
               {
                 "type": "null"
@@ -106604,7 +107698,8 @@
                 "type": "number"
               },
               {
-                "type": "string"
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
               },
               {
                 "type": "null"
@@ -108790,7 +109885,8 @@
                 "minimum": 0.0
               },
               {
-                "type": "string"
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
               },
               {
                 "type": "null"
@@ -108925,7 +110021,8 @@
           "cost": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
               },
               {
                 "type": "null"
@@ -109120,7 +110217,8 @@
                 "minimum": 0.0
               },
               {
-                "type": "string"
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
               },
               {
                 "type": "null"
@@ -109676,7 +110774,8 @@
                 "exclusiveMinimum": 0.0
               },
               {
-                "type": "string"
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d{0,2}0*$"
               },
               {
                 "type": "null"
@@ -111085,6 +112184,39 @@
           "qr_code_base64"
         ],
         "title": "MorningPosterResponse"
+      },
+      "NameCandidate": {
+        "properties": {
+          "doctor_id": {
+            "type": "integer",
+            "title": "Doctor Id"
+          },
+          "user_id": {
+            "type": "integer",
+            "title": "User Id"
+          },
+          "username": {
+            "type": "string",
+            "title": "Username"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "specialty": {
+            "type": "string",
+            "title": "Specialty"
+          }
+        },
+        "type": "object",
+        "required": [
+          "doctor_id",
+          "user_id",
+          "username",
+          "name",
+          "specialty"
+        ],
+        "title": "NameCandidate"
       },
       "NonDoctorUserCreateRequest": {
         "properties": {
@@ -113656,6 +114788,27 @@
         ],
         "title": "OnboardingSearchResponse"
       },
+      "Order": {
+        "properties": {
+          "source_visit_id": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Source Visit Id"
+          },
+          "service_id": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Service Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source_visit_id",
+          "service_id"
+        ],
+        "title": "Order"
+      },
       "PWAConfirmRequest": {
         "properties": {
           "token": {
@@ -116152,7 +117305,8 @@
                 "exclusiveMinimum": 0.0
               },
               {
-                "type": "string"
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
               }
             ],
             "title": "Amount"
@@ -116397,6 +117551,7 @@
           },
           "amount": {
             "type": "string",
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Amount"
           },
           "currency": {
@@ -117223,6 +118378,69 @@
         "title": "PaymentStatusResponse",
         "description": "Ответ на запрос статуса платежа"
       },
+      "Pending": {
+        "properties": {
+          "source_visit_id": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Source Visit Id"
+          },
+          "service_id": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Service Id"
+          },
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "patient_id": {
+            "type": "integer",
+            "title": "Patient Id"
+          },
+          "patient_name": {
+            "type": "string",
+            "title": "Patient Name"
+          },
+          "service_name": {
+            "type": "string",
+            "title": "Service Name"
+          },
+          "queue_tag": {
+            "type": "string",
+            "title": "Queue Tag"
+          },
+          "price": {
+            "type": "string",
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "title": "Price"
+          },
+          "currency": {
+            "type": "string",
+            "title": "Currency"
+          },
+          "visit_date": {
+            "type": "string",
+            "format": "date",
+            "title": "Visit Date"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source_visit_id",
+          "service_id",
+          "id",
+          "patient_id",
+          "patient_name",
+          "service_name",
+          "queue_tag",
+          "price",
+          "currency",
+          "visit_date"
+        ],
+        "title": "Pending"
+      },
       "PermissionOverrideRequest": {
         "properties": {
           "user_id": {
@@ -117320,6 +118538,24 @@
           "is_active"
         ],
         "title": "PermissionResponse"
+      },
+      "Person": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "Person"
       },
       "PhoneResetErrorResponse": {
         "properties": {
@@ -118359,16 +119595,19 @@
           },
           "original_price": {
             "type": "string",
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Original Price"
           },
           "new_price": {
             "type": "string",
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "New Price"
           },
           "visit_price_before": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
               },
               {
                 "type": "null"
@@ -118379,7 +119618,8 @@
           "visit_price_difference": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
               },
               {
                 "type": "null"
@@ -118478,7 +119718,8 @@
                 "minimum": 0.0
               },
               {
-                "type": "string"
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
               }
             ],
             "title": "New Price"
@@ -118526,12 +119767,14 @@
           },
           "original_price": {
             "type": "string",
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Original Price"
           },
           "visit_price_before": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
               },
               {
                 "type": "null"
@@ -118541,6 +119784,7 @@
           },
           "new_price": {
             "type": "string",
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "New Price"
           },
           "reason": {
@@ -122344,7 +123588,8 @@
           "price": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
               },
               {
                 "type": "null"
@@ -122410,7 +123655,8 @@
           "price": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
               },
               {
                 "type": "null"
@@ -125736,6 +126982,99 @@
         "title": "QuickTicketRequest",
         "description": "Схема для быстрой печати талона"
       },
+      "Readiness": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "doctor",
+              "resource",
+              "unresolved"
+            ],
+            "title": "Kind"
+          },
+          "active": {
+            "type": "boolean",
+            "title": "Active"
+          },
+          "doctors": {
+            "type": "integer",
+            "title": "Doctors"
+          },
+          "resources": {
+            "type": "integer",
+            "title": "Resources"
+          },
+          "nurses": {
+            "type": "integer",
+            "title": "Nurses"
+          },
+          "services": {
+            "type": "integer",
+            "title": "Services"
+          },
+          "bookable": {
+            "type": "integer",
+            "title": "Bookable"
+          },
+          "registration_ready": {
+            "type": "boolean",
+            "title": "Registration Ready"
+          },
+          "service_ready": {
+            "type": "boolean",
+            "title": "Service Ready"
+          },
+          "result_ready": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result Ready"
+          },
+          "qr_ready": {
+            "type": "boolean",
+            "title": "Qr Ready"
+          },
+          "issues": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Issues"
+          }
+        },
+        "type": "object",
+        "required": [
+          "key",
+          "title",
+          "kind",
+          "active",
+          "doctors",
+          "resources",
+          "nurses",
+          "services",
+          "bookable",
+          "registration_ready",
+          "service_ready",
+          "result_ready",
+          "qr_ready",
+          "issues"
+        ],
+        "title": "Readiness"
+      },
       "ReadinessResponse": {
         "properties": {
           "ready": {
@@ -125919,6 +127258,28 @@
         ],
         "title": "RedeemPointsRequest"
       },
+      "Referral": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "confirmed"
+            ],
+            "title": "Status"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "status"
+        ],
+        "title": "Referral"
+      },
       "RefreshTokenRequest": {
         "properties": {
           "refresh_token": {
@@ -125972,7 +127333,8 @@
                 "exclusiveMinimum": 0.0
               },
               {
-                "type": "string"
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
               }
             ],
             "title": "Amount",
@@ -126146,6 +127508,7 @@
           },
           "original_amount": {
             "type": "string",
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Original Amount"
           },
           "currency": {
@@ -126161,10 +127524,12 @@
           },
           "refunded_amount": {
             "type": "string",
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Refunded Amount"
           },
           "remaining_amount": {
             "type": "string",
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Remaining Amount"
           },
           "reason": {
@@ -126633,14 +127998,17 @@
         "properties": {
           "total_amount": {
             "type": "string",
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Total Amount"
           },
           "paid_amount": {
             "type": "string",
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Paid Amount"
           },
           "remaining_amount": {
             "type": "string",
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Remaining Amount"
           },
           "payment_status": {
@@ -126866,7 +128234,8 @@
                 "exclusiveMinimum": 0.0
               },
               {
-                "type": "string"
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d{0,2}0*$"
               },
               {
                 "type": "null"
@@ -127140,14 +128509,17 @@
           },
           "total_amount": {
             "type": "string",
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Total Amount"
           },
           "paid_amount": {
             "type": "string",
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Paid Amount"
           },
           "remaining_amount": {
             "type": "string",
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Remaining Amount"
           },
           "payment_status": {
@@ -127789,6 +129161,82 @@
         "title": "RestoreToNextRequest",
         "description": "Запрос на восстановление пациента следующим в очереди"
       },
+      "Result": {
+        "properties": {
+          "execution_id": {
+            "type": "integer",
+            "title": "Execution Id"
+          },
+          "visit_id": {
+            "type": "integer",
+            "title": "Visit Id"
+          },
+          "patient_id": {
+            "type": "integer",
+            "title": "Patient Id"
+          },
+          "patient_name": {
+            "type": "string",
+            "title": "Patient Name"
+          },
+          "service_name": {
+            "type": "string",
+            "title": "Service Name"
+          },
+          "version": {
+            "type": "integer",
+            "title": "Version"
+          },
+          "conclusion": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conclusion"
+          },
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "source_visit_id": {
+            "type": "integer",
+            "title": "Source Visit Id"
+          },
+          "signed_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Signed At"
+          },
+          "acknowledged": {
+            "type": "boolean",
+            "title": "Acknowledged"
+          },
+          "signed_by": {
+            "type": "integer",
+            "title": "Signed By"
+          }
+        },
+        "type": "object",
+        "required": [
+          "execution_id",
+          "visit_id",
+          "patient_id",
+          "patient_name",
+          "service_name",
+          "version",
+          "conclusion",
+          "id",
+          "source_visit_id",
+          "signed_at",
+          "acknowledged",
+          "signed_by"
+        ],
+        "title": "Result"
+      },
       "ReviewedPrescriptionText": {
         "properties": {
           "expected_token": {
@@ -127993,6 +129441,32 @@
         "type": "object",
         "title": "RoleUpdate",
         "description": "Schema for updating a role"
+      },
+      "Room": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "doctor_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Doctor Ids"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "doctor_ids"
+        ],
+        "title": "Room"
       },
       "SMSProviderInfo": {
         "properties": {
@@ -128431,7 +129905,8 @@
                 "type": "number"
               },
               {
-                "type": "string"
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
               },
               {
                 "type": "null"
@@ -128710,6 +130185,26 @@
         ],
         "title": "SecurityStatsResponse",
         "description": "Статистика безопасности"
+      },
+      "Selection": {
+        "properties": {
+          "selected": {
+            "items": {
+              "type": "string",
+              "maxLength": 128,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 500,
+            "title": "Selected"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "selected"
+        ],
+        "title": "Selection"
       },
       "SendAppointmentReminderIntegrationRequest": {
         "properties": {
@@ -129948,7 +131443,8 @@
                 "type": "number"
               },
               {
-                "type": "string"
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
               },
               {
                 "type": "null"
@@ -130099,7 +131595,8 @@
                 "type": "number"
               },
               {
-                "type": "string"
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*(?:\\d{0,10}|(?=[\\d.]{1,13}0*$)\\d{0,10}\\.\\d{0,2}0*$)"
               },
               {
                 "type": "null"
@@ -130836,7 +132333,8 @@
                 "type": "number"
               },
               {
-                "type": "string"
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
               },
               {
                 "type": "null"
@@ -131418,6 +132916,28 @@
         ],
         "title": "SetupStatusOut"
       },
+      "Sign": {
+        "properties": {
+          "expected_version": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Expected Version"
+          },
+          "conclusion": {
+            "type": "string",
+            "maxLength": 20000,
+            "minLength": 1,
+            "title": "Conclusion"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "expected_version",
+          "conclusion"
+        ],
+        "title": "Sign"
+      },
       "SimulatorCheckOut": {
         "properties": {
           "version_id": {
@@ -131460,6 +132980,16 @@
       },
       "SpecialtyCatalogCreateIn": {
         "properties": {
+          "completion_policy": {
+            "type": "string",
+            "enum": [
+              "optional",
+              "saved",
+              "signed"
+            ],
+            "title": "Completion Policy",
+            "default": "saved"
+          },
           "code": {
             "type": "string",
             "maxLength": 100,
@@ -131513,6 +133043,165 @@
           "title_ru"
         ],
         "title": "SpecialtyCatalogCreateIn"
+      },
+      "SpecialtyCatalogItem": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "title_ru": {
+            "type": "string",
+            "title": "Title Ru"
+          },
+          "title_uz": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title Uz"
+          },
+          "title_en": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title En"
+          },
+          "active": {
+            "type": "boolean",
+            "title": "Active"
+          },
+          "sort_order": {
+            "type": "integer",
+            "title": "Sort Order"
+          },
+          "completion_policy": {
+            "type": "string",
+            "enum": [
+              "optional",
+              "saved",
+              "signed"
+            ],
+            "title": "Completion Policy"
+          },
+          "policy_version": {
+            "type": "integer",
+            "title": "Policy Version"
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "title_ru",
+          "active",
+          "sort_order",
+          "completion_policy",
+          "policy_version"
+        ],
+        "title": "SpecialtyCatalogItem"
+      },
+      "SpecialtyCatalogUpdateIn": {
+        "properties": {
+          "completion_policy": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "optional",
+                  "saved",
+                  "signed"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completion Policy"
+          },
+          "policy_version": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Policy Version"
+          },
+          "title_ru": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title Ru"
+          },
+          "title_uz": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title Uz"
+          },
+          "title_en": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title En"
+          },
+          "active": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Active"
+          },
+          "sort_order": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sort Order"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "SpecialtyCatalogUpdateIn"
       },
       "SpecialtyVocabularyItem": {
         "properties": {
@@ -131619,7 +133308,8 @@
                 "type": "number"
               },
               {
-                "type": "string"
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
               },
               {
                 "type": "null"
@@ -131766,6 +133456,90 @@
         ],
         "title": "StructuredErrorResponse",
         "description": "Structured error response for batch operations.\n\nReturned as HTTP 400 detail when error_code is present (e.g.\nambiguous_entry_id, entry_not_found). When error_code is None,\nthe detail is a plain string for backward compatibility."
+      },
+      "Study": {
+        "properties": {
+          "execution_id": {
+            "type": "integer",
+            "title": "Execution Id"
+          },
+          "visit_id": {
+            "type": "integer",
+            "title": "Visit Id"
+          },
+          "patient_id": {
+            "type": "integer",
+            "title": "Patient Id"
+          },
+          "patient_name": {
+            "type": "string",
+            "title": "Patient Name"
+          },
+          "service_name": {
+            "type": "string",
+            "title": "Service Name"
+          },
+          "version": {
+            "type": "integer",
+            "title": "Version"
+          },
+          "conclusion": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conclusion"
+          }
+        },
+        "type": "object",
+        "required": [
+          "execution_id",
+          "visit_id",
+          "patient_id",
+          "patient_name",
+          "service_name",
+          "version",
+          "conclusion"
+        ],
+        "title": "Study"
+      },
+      "StudyService": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "queue_tag": {
+            "type": "string",
+            "title": "Queue Tag"
+          },
+          "price": {
+            "type": "string",
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "title": "Price"
+          },
+          "currency": {
+            "type": "string",
+            "title": "Currency"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "queue_tag",
+          "price",
+          "currency"
+        ],
+        "title": "StudyService"
       },
       "SuggestICD10IntegrationRequest": {
         "properties": {
@@ -134813,7 +136587,8 @@
                 "exclusiveMinimum": 0.0
               },
               {
-                "type": "string"
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*(?:\\d{0,10}|(?=[\\d.]{1,13}0*$)\\d{0,10}\\.\\d{0,2}0*$)"
               }
             ],
             "title": "Amount"
@@ -137401,6 +139176,19 @@
       },
       "UserUpdateRequest": {
         "properties": {
+          "repair_doctor_name": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Repair Doctor Name",
+            "description": "Only fill a blank account name for this private Doctor from the reviewed profile."
+          },
           "username": {
             "anyOf": [
               {
@@ -137575,6 +139363,21 @@
           "method"
         ],
         "title": "VerificationMethodRequest"
+      },
+      "Version": {
+        "properties": {
+          "version": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Version"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "version"
+        ],
+        "title": "Version"
       },
       "VisitCreate": {
         "properties": {
@@ -140385,6 +142188,80 @@
         "title": "WeeklyScheduleUpdate",
         "description": "Обновление расписания на всю неделю"
       },
+      "WizardPreview": {
+        "properties": {
+          "ready": {
+            "type": "boolean",
+            "title": "Ready"
+          },
+          "profiles": {
+            "items": {
+              "$ref": "#/components/schemas/Readiness"
+            },
+            "type": "array",
+            "title": "Profiles"
+          },
+          "service_count": {
+            "type": "integer",
+            "title": "Service Count"
+          },
+          "bookable_count": {
+            "type": "integer",
+            "title": "Bookable Count"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ready",
+          "profiles",
+          "service_count",
+          "bookable_count"
+        ],
+        "title": "WizardPreview"
+      },
+      "WizardSave": {
+        "properties": {
+          "selected": {
+            "items": {
+              "type": "string",
+              "maxLength": 128,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 500,
+            "title": "Selected"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "new",
+              "existing",
+              "add"
+            ],
+            "title": "Mode"
+          },
+          "step": {
+            "type": "integer",
+            "maximum": 6.0,
+            "minimum": 1.0,
+            "title": "Step"
+          },
+          "expected_version": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Expected Version"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "selected",
+          "mode",
+          "step",
+          "expected_version"
+        ],
+        "title": "WizardSave"
+      },
       "WizardSettingsRequest": {
         "properties": {
           "use_new_wizard": {
@@ -140396,6 +142273,82 @@
         },
         "type": "object",
         "title": "WizardSettingsRequest"
+      },
+      "WizardState": {
+        "properties": {
+          "selected": {
+            "items": {
+              "type": "string",
+              "maxLength": 128,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 500,
+            "title": "Selected"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "new",
+              "existing",
+              "add"
+            ],
+            "title": "Mode"
+          },
+          "step": {
+            "type": "integer",
+            "maximum": 6.0,
+            "minimum": 1.0,
+            "title": "Step"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Version"
+          },
+          "names": {
+            "items": {
+              "$ref": "#/components/schemas/NameCandidate"
+            },
+            "type": "array",
+            "title": "Names"
+          },
+          "profiles": {
+            "items": {
+              "$ref": "#/components/schemas/Readiness"
+            },
+            "type": "array",
+            "title": "Profiles"
+          },
+          "clinic": {
+            "$ref": "#/components/schemas/ClinicInfo"
+          },
+          "tabs_mode": {
+            "type": "string",
+            "title": "Tabs Mode"
+          },
+          "checks": {
+            "items": {
+              "$ref": "#/components/schemas/Check"
+            },
+            "type": "array",
+            "title": "Checks"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "selected",
+          "mode",
+          "step",
+          "version",
+          "names",
+          "profiles",
+          "clinic",
+          "tabs_mode",
+          "checks"
+        ],
+        "title": "WizardState"
       },
       "WorkspaceExecution": {
         "properties": {
@@ -141357,6 +143310,7 @@
           },
           "amount": {
             "type": "string",
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Amount"
           },
           "currency": {
@@ -142496,7 +144450,8 @@
           "price_default": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
               },
               {
                 "type": "null"

@@ -10631,6 +10631,314 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/diagnostics/assignments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Assignments */
+        get: operations["get_assignments_api_v1_diagnostics_assignments_get"];
+        /** Assign */
+        put: operations["assign_api_v1_diagnostics_assignments_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/diagnostics/services": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Services */
+        get: operations["services_api_v1_diagnostics_services_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/diagnostics/referrals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Refer */
+        post: operations["refer_api_v1_diagnostics_referrals_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/diagnostics/pending": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Pending */
+        get: operations["pending_api_v1_diagnostics_pending_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/diagnostics/inbox": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Inbox */
+        get: operations["inbox_api_v1_diagnostics_inbox_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/diagnostics/visits/{visit_id}/results": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Visit Results */
+        get: operations["visit_results_api_v1_diagnostics_visits__visit_id__results_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/diagnostics/referrals/{referral_id}/acknowledge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Acknowledge */
+        post: operations["acknowledge_api_v1_diagnostics_referrals__referral_id__acknowledge_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/diagnostics/rooms": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Rooms */
+        get: operations["rooms_api_v1_diagnostics_rooms_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/diagnostics/rooms/{room_id}/queue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Queue */
+        get: operations["queue_api_v1_diagnostics_rooms__room_id__queue_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/diagnostics/rooms/{room_id}/call": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Call */
+        post: operations["call_api_v1_diagnostics_rooms__room_id__call_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/diagnostics/rooms/{room_id}/no-show/{entry_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Absent */
+        post: operations["absent_api_v1_diagnostics_rooms__room_id__no_show__entry_id__post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/diagnostics/rooms/{room_id}/start/{entry_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Start */
+        post: operations["start_api_v1_diagnostics_rooms__room_id__start__entry_id__post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/diagnostics/rooms/{room_id}/executions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Execute */
+        post: operations["execute_api_v1_diagnostics_rooms__room_id__executions_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/diagnostics/executions/{execution_id}/complete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Complete */
+        post: operations["complete_api_v1_diagnostics_executions__execution_id__complete_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/diagnostics/rooms/{room_id}/studies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Studies */
+        get: operations["studies_api_v1_diagnostics_rooms__room_id__studies_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/diagnostics/rooms/{room_id}/studies/{execution_id}/sign": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Sign */
+        post: operations["sign_api_v1_diagnostics_rooms__room_id__studies__execution_id__sign_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/clinic-wizard": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Wizard */
+        get: operations["get_wizard_api_v1_admin_clinic_wizard_get"];
+        /** Save Progress */
+        put: operations["save_progress_api_v1_admin_clinic_wizard_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/clinic-wizard/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Check Routes */
+        post: operations["check_routes_api_v1_admin_clinic_wizard_check_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/public-booking-calendar/{year}": {
         parameters: {
             query?: never;
@@ -26941,6 +27249,15 @@ export type components = {
             /** Role Id */
             role_id: number;
         };
+        /** Assignment */
+        Assignment: {
+            /** Queue Resource Id */
+            queue_resource_id: number;
+            /** Doctor Id */
+            doctor_id: number;
+            /** Active */
+            active: boolean;
+        };
         /** AssignmentStatsResponse */
         AssignmentStatsResponse: {
             /** Date */
@@ -26953,6 +27270,13 @@ export type components = {
             queue_entries: number;
             /** Pending Processing */
             pending_processing: number;
+        };
+        /** Assignments */
+        Assignments: {
+            /** Doctors */
+            doctors: components["schemas"]["Person"][];
+            /** Rooms */
+            rooms: components["schemas"]["Room"][];
         };
         /** AuditOut */
         AuditOut: {
@@ -28412,6 +28736,8 @@ export type components = {
         };
         /** CartRequest */
         CartRequest: {
+            /** Diagnostic Referral Id */
+            diagnostic_referral_id?: number | null;
             /** Patient Id */
             patient_id: number;
             /** Visits */
@@ -28630,6 +28956,18 @@ export type components = {
             /** Updated At */
             updated_at: string;
         };
+        /** Check */
+        Check: {
+            /** Code */
+            code: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ok" | "warning" | "blocked";
+            /** Count */
+            count: number;
+        };
         /**
          * CleanupResponse
          * @description Результат очистки истекших токенов
@@ -28690,6 +29028,15 @@ export type components = {
              * @default https://api.click.uz/v2
              */
             base_url: string;
+        };
+        /** ClinicInfo */
+        ClinicInfo: {
+            /** Name */
+            name: string;
+            /** Timezone */
+            timezone: string;
+            /** Currency */
+            currency: string;
         };
         /**
          * ClinicQRTokenGenerateRequest
@@ -29569,6 +29916,10 @@ export type components = {
             service_currency: string | null;
             /** Service Category Code */
             service_category_code?: string | null;
+            /** Service Kind */
+            service_kind?: ("doctor" | "resource") | null;
+            /** Queue Tag */
+            queue_tag?: string | null;
         };
         /**
          * DepartmentListResponse
@@ -30571,6 +30922,13 @@ export type components = {
             can_send_to_diagnostics: boolean;
             /** Can Complete */
             can_complete: boolean;
+            /**
+             * Completion Policy
+             * @enum {string}
+             */
+            completion_policy: "optional" | "saved" | "signed";
+            /** Emr Requirement Met */
+            emr_requirement_met: boolean;
             /** Can Notify Diagnostics Return */
             can_notify_diagnostics_return: boolean;
             /** Can Mark Incomplete */
@@ -36481,6 +36839,19 @@ export type components = {
             /** Qr Code Base64 */
             qr_code_base64: string;
         };
+        /** NameCandidate */
+        NameCandidate: {
+            /** Doctor Id */
+            doctor_id: number;
+            /** User Id */
+            user_id: number;
+            /** Username */
+            username: string;
+            /** Name */
+            name: string;
+            /** Specialty */
+            specialty: string;
+        };
         /**
          * NonDoctorUserCreateRequest
          * @description Every non-canonical-Doctor role variant (POST /users).
@@ -37564,6 +37935,13 @@ export type components = {
              * @enum {string}
              */
             topRiskLevel: "low" | "medium" | "high";
+        };
+        /** Order */
+        Order: {
+            /** Source Visit Id */
+            source_visit_id: number;
+            /** Service Id */
+            service_id: number;
         };
         /** PWAConfirmRequest */
         PWAConfirmRequest: {
@@ -38809,6 +39187,32 @@ export type components = {
                 [key: string]: unknown;
             } | null;
         };
+        /** Pending */
+        Pending: {
+            /** Source Visit Id */
+            source_visit_id: number;
+            /** Service Id */
+            service_id: number;
+            /** Id */
+            id: number;
+            /** Patient Id */
+            patient_id: number;
+            /** Patient Name */
+            patient_name: string;
+            /** Service Name */
+            service_name: string;
+            /** Queue Tag */
+            queue_tag: string;
+            /** Price */
+            price: string;
+            /** Currency */
+            currency: string;
+            /**
+             * Visit Date
+             * Format: date
+             */
+            visit_date: string;
+        };
         /** PermissionOverrideRequest */
         PermissionOverrideRequest: {
             /** User Id */
@@ -38836,6 +39240,13 @@ export type components = {
             category: string | null;
             /** Is Active */
             is_active: boolean;
+        };
+        /** Person */
+        Person: {
+            /** Id */
+            id: number;
+            /** Name */
+            name: string;
         };
         /** PhoneResetErrorResponse */
         PhoneResetErrorResponse: {
@@ -42175,6 +42586,40 @@ export type components = {
              */
             source: string;
         };
+        /** Readiness */
+        Readiness: {
+            /** Key */
+            key: string;
+            /** Title */
+            title: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "doctor" | "resource" | "unresolved";
+            /** Active */
+            active: boolean;
+            /** Doctors */
+            doctors: number;
+            /** Resources */
+            resources: number;
+            /** Nurses */
+            nurses: number;
+            /** Services */
+            services: number;
+            /** Bookable */
+            bookable: number;
+            /** Registration Ready */
+            registration_ready: boolean;
+            /** Service Ready */
+            service_ready: boolean;
+            /** Result Ready */
+            result_ready: boolean | null;
+            /** Qr Ready */
+            qr_ready: boolean;
+            /** Issues */
+            issues: string[];
+        };
         /**
          * ReadinessResponse
          * @description Результат проверки готовности
@@ -42243,6 +42688,16 @@ export type components = {
             visit_id?: number | null;
             /** Invoice Id */
             invoice_id?: number | null;
+        };
+        /** Referral */
+        Referral: {
+            /** Id */
+            id: number;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "pending" | "confirmed";
         };
         /**
          * RefreshTokenRequest
@@ -42880,6 +43335,36 @@ export type components = {
              */
             reason?: string | null;
         };
+        /** Result */
+        Result: {
+            /** Execution Id */
+            execution_id: number;
+            /** Visit Id */
+            visit_id: number;
+            /** Patient Id */
+            patient_id: number;
+            /** Patient Name */
+            patient_name: string;
+            /** Service Name */
+            service_name: string;
+            /** Version */
+            version: number;
+            /** Conclusion */
+            conclusion: string | null;
+            /** Id */
+            id: number;
+            /** Source Visit Id */
+            source_visit_id: number;
+            /**
+             * Signed At
+             * Format: date-time
+             */
+            signed_at: string;
+            /** Acknowledged */
+            acknowledged: boolean;
+            /** Signed By */
+            signed_by: number;
+        };
         /** ReviewedPrescriptionText */
         ReviewedPrescriptionText: {
             /** Expected Token */
@@ -42957,6 +43442,15 @@ export type components = {
             level?: number | null;
             /** Is Active */
             is_active?: boolean | null;
+        };
+        /** Room */
+        Room: {
+            /** Id */
+            id: number;
+            /** Name */
+            name: string;
+            /** Doctor Ids */
+            doctor_ids: number[];
         };
         /**
          * SMSProviderInfo
@@ -43230,6 +43724,11 @@ export type components = {
             suspicious_activity_blocks: number;
             /** Expired Tokens Cleaned */
             expired_tokens_cleaned: number;
+        };
+        /** Selection */
+        Selection: {
+            /** Selected */
+            selected: string[];
         };
         /**
          * SendAppointmentReminderIntegrationRequest
@@ -44209,6 +44708,13 @@ export type components = {
             /** Initialized */
             initialized: boolean;
         };
+        /** Sign */
+        Sign: {
+            /** Expected Version */
+            expected_version: number;
+            /** Conclusion */
+            conclusion: string;
+        };
         /** SimulatorCheckOut */
         SimulatorCheckOut: {
             /** Version Id */
@@ -44227,6 +44733,12 @@ export type components = {
         };
         /** SpecialtyCatalogCreateIn */
         SpecialtyCatalogCreateIn: {
+            /**
+             * Completion Policy
+             * @default saved
+             * @enum {string}
+             */
+            completion_policy: "optional" | "saved" | "signed";
             /** Code */
             code: string;
             /** Title Ru */
@@ -44245,6 +44757,45 @@ export type components = {
              * @default 0
              */
             sort_order: number;
+        };
+        /** SpecialtyCatalogItem */
+        SpecialtyCatalogItem: {
+            /** Code */
+            code: string;
+            /** Title Ru */
+            title_ru: string;
+            /** Title Uz */
+            title_uz?: string | null;
+            /** Title En */
+            title_en?: string | null;
+            /** Active */
+            active: boolean;
+            /** Sort Order */
+            sort_order: number;
+            /**
+             * Completion Policy
+             * @enum {string}
+             */
+            completion_policy: "optional" | "saved" | "signed";
+            /** Policy Version */
+            policy_version: number;
+        };
+        /** SpecialtyCatalogUpdateIn */
+        SpecialtyCatalogUpdateIn: {
+            /** Completion Policy */
+            completion_policy?: ("optional" | "saved" | "signed") | null;
+            /** Policy Version */
+            policy_version?: number | null;
+            /** Title Ru */
+            title_ru?: string | null;
+            /** Title Uz */
+            title_uz?: string | null;
+            /** Title En */
+            title_en?: string | null;
+            /** Active */
+            active?: boolean | null;
+            /** Sort Order */
+            sort_order?: number | null;
         };
         /**
          * SpecialtyVocabularyItem
@@ -44327,6 +44878,36 @@ export type components = {
              * @description Human-readable error message
              */
             message: string;
+        };
+        /** Study */
+        Study: {
+            /** Execution Id */
+            execution_id: number;
+            /** Visit Id */
+            visit_id: number;
+            /** Patient Id */
+            patient_id: number;
+            /** Patient Name */
+            patient_name: string;
+            /** Service Name */
+            service_name: string;
+            /** Version */
+            version: number;
+            /** Conclusion */
+            conclusion: string | null;
+        };
+        /** StudyService */
+        StudyService: {
+            /** Id */
+            id: number;
+            /** Name */
+            name: string;
+            /** Queue Tag */
+            queue_tag: string;
+            /** Price */
+            price: string;
+            /** Currency */
+            currency: string;
         };
         /**
          * SuggestICD10IntegrationRequest
@@ -46395,6 +46976,11 @@ export type components = {
          * @description Схема обновления пользователя
          */
         UserUpdateRequest: {
+            /**
+             * Repair Doctor Name
+             * @description Only fill a blank account name for this private Doctor from the reviewed profile.
+             */
+            repair_doctor_name?: number | null;
             /** Username */
             username?: string | null;
             /** Email */
@@ -46434,6 +47020,11 @@ export type components = {
              * @enum {string}
              */
             method: "sms" | "email";
+        };
+        /** Version */
+        Version: {
+            /** Version */
+            version: number;
         };
         /** VisitCreate */
         VisitCreate: {
@@ -47374,6 +47965,31 @@ export type components = {
             /** Schedules */
             schedules: components["schemas"]["ScheduleBase"][];
         };
+        /** WizardPreview */
+        WizardPreview: {
+            /** Ready */
+            ready: boolean;
+            /** Profiles */
+            profiles: components["schemas"]["Readiness"][];
+            /** Service Count */
+            service_count: number;
+            /** Bookable Count */
+            bookable_count: number;
+        };
+        /** WizardSave */
+        WizardSave: {
+            /** Selected */
+            selected: string[];
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "new" | "existing" | "add";
+            /** Step */
+            step: number;
+            /** Expected Version */
+            expected_version: number;
+        };
         /** WizardSettingsRequest */
         WizardSettingsRequest: {
             /**
@@ -47382,6 +47998,29 @@ export type components = {
              * @default false
              */
             use_new_wizard: boolean;
+        };
+        /** WizardState */
+        WizardState: {
+            /** Selected */
+            selected: string[];
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "new" | "existing" | "add";
+            /** Step */
+            step: number;
+            /** Version */
+            version: number;
+            /** Names */
+            names: components["schemas"]["NameCandidate"][];
+            /** Profiles */
+            profiles: components["schemas"]["Readiness"][];
+            clinic: components["schemas"]["ClinicInfo"];
+            /** Tabs Mode */
+            tabs_mode: string;
+            /** Checks */
+            checks: components["schemas"]["Check"][];
         };
         /** WorkspaceExecution */
         WorkspaceExecution: {
@@ -68825,6 +69464,583 @@ export interface operations {
             };
         };
     };
+    get_assignments_api_v1_diagnostics_assignments_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Assignments"];
+                };
+            };
+        };
+    };
+    assign_api_v1_diagnostics_assignments_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Assignment"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Assignments"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    services_api_v1_diagnostics_services_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StudyService"][];
+                };
+            };
+        };
+    };
+    refer_api_v1_diagnostics_referrals_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Order"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Referral"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    pending_api_v1_diagnostics_pending_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Pending"][];
+                };
+            };
+        };
+    };
+    inbox_api_v1_diagnostics_inbox_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Result"][];
+                };
+            };
+        };
+    };
+    visit_results_api_v1_diagnostics_visits__visit_id__results_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                visit_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Result"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    acknowledge_api_v1_diagnostics_referrals__referral_id__acknowledge_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                referral_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Version"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Version"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    rooms_api_v1_diagnostics_rooms_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Person"][];
+                };
+            };
+        };
+    };
+    queue_api_v1_diagnostics_rooms__room_id__queue_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                room_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NurseServingStationResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    call_api_v1_diagnostics_rooms__room_id__call_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                room_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NurseServingCallNextResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    absent_api_v1_diagnostics_rooms__room_id__no_show__entry_id__post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                room_id: number;
+                entry_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NurseServingEntryActionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    start_api_v1_diagnostics_rooms__room_id__start__entry_id__post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                room_id: number;
+                entry_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NurseServingStartResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    execute_api_v1_diagnostics_rooms__room_id__executions_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                room_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NurseServingExecutionCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NurseServingExecutionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    complete_api_v1_diagnostics_executions__execution_id__complete_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                execution_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NurseServingExecutionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    studies_api_v1_diagnostics_rooms__room_id__studies_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                room_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Study"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    sign_api_v1_diagnostics_rooms__room_id__studies__execution_id__sign_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                room_id: number;
+                execution_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Sign"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Version"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_wizard_api_v1_admin_clinic_wizard_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WizardState"];
+                };
+            };
+        };
+    };
+    save_progress_api_v1_admin_clinic_wizard_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WizardSave"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WizardState"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    check_routes_api_v1_admin_clinic_wizard_check_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Selection"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WizardPreview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     admin_get_public_booking_calendar_year: {
         parameters: {
             query?: never;
@@ -71597,7 +72813,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SpecialtyVocabularyItem"][];
+                    "application/json": components["schemas"]["SpecialtyCatalogItem"][];
                 };
             };
         };
@@ -71621,7 +72837,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SpecialtyVocabularyItem"];
+                    "application/json": components["schemas"]["SpecialtyCatalogItem"];
                 };
             };
             /** @description Validation Error */
@@ -71646,9 +72862,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["SpecialtyCatalogUpdateIn"];
             };
         };
         responses: {
@@ -71658,7 +72872,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SpecialtyVocabularyItem"];
+                    "application/json": components["schemas"]["SpecialtyCatalogItem"];
                 };
             };
             /** @description Validation Error */
