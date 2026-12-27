@@ -63,7 +63,10 @@ describe('DOCFLOW-FE-001/002 — cardiology visit completion honesty (source con
     // (post-confirm) recheck alone does not cover this window.
     const ackAt = completionHandler.indexOf('const completionAck = await queueService.completeVisit');
     const recheckMarkerAt = completionHandler.indexOf('Stale completion response ignored for a changed selection');
-    const resetAt = completionHandler.indexOf('setSelectedPatient(null)');
+    const resetAt = completionHandler.indexOf('commitManualSelection(null)');
+    const clearLinkAt = completionHandler.indexOf('clearPatientLinkParams(completedTabParams)');
+    expect(clearLinkAt).toBeGreaterThan(resetAt);
+    expect(completionHandler).not.toContain('setSelectedPatient(null)');
     const autoCallAt = completionHandler.indexOf('callNextWaiting');
     expect(ackAt).toBeGreaterThanOrEqual(0);
     expect(recheckMarkerAt).toBeGreaterThan(ackAt);

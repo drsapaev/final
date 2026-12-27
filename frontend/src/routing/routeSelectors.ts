@@ -1,6 +1,7 @@
 import { generatePath, matchPath, type PathMatch } from 'react-router-dom';
 import type { LucideIcon } from 'lucide-react';
 import { buildRouteDocsSnapshot, type RouteDocsSnapshot } from './routeDocsSnapshot';
+import { currentPanelTab } from './panelTabs';
 import { ROLE_ALIASES, ROLE_HOME_PRIORITY, ROUTE_REGISTRY, SIDEBAR_PRESETS } from './routeRegistry';
 
 // P-003 fix: added 'Настройки' section to surface the 8 previously orphaned
@@ -134,6 +135,7 @@ interface RouteChromeState {
   hideSidebar: boolean;
   fullscreen: boolean;
   sidebarPreset: SidebarPreset | null;
+  sidebarPresetKey: string | null;
   sidebarItems: SidebarItem[];
   sidebarSections: SidebarSection[] | null;
   activeSidebarItem: string | null;
@@ -294,6 +296,7 @@ export function getRoleHomeRoute(roleOrProfile: string | RouteProfile | null | u
         'cardio': '/doctor/cardiology',
         'dermatology': '/doctor/dermatology',
         'derma': '/doctor/dermatology',
+        'dentist': '/doctor/dentistry',
         'dentistry': '/doctor/dentistry',
         'dental': '/doctor/dentistry',
         'stomatology': '/doctor/dentistry',
@@ -405,7 +408,7 @@ export function getAdminNavSections(
       return sections;
     }
 
-    sections.push({ title: sectionName, items: [item] });
+    sections.push({ title: sectionName, titleKey: routeNav?.sectionKey, items: [item] });
     return sections;
   }, []);
 }
@@ -465,22 +468,8 @@ export function getRouteChromeState(
     sidebarItems = sidebarPreset.sections.flatMap((section) => section.items || []);
   }
   if (sidebarPresetKey === 'admin') {
-    sidebarItems = getAdminNavRoutes(profile, { internalDemoEnabled: isInternalDemoEnabled() }).map((navRoute) => {
-      const navMeta = typeof navRoute.nav === 'object' ? navRoute.nav : null;
-      return {
-        id: navRoute.id,
-        labelKey: navMeta?.labelKey,
-        label: navMeta?.label || navRoute.title,
-        icon: navMeta?.icon,
-        badge: navMeta?.badge,
-        badgeKey: navMeta?.badgeKey,
-        tooltip: navMeta?.tooltip,
-        tooltipKey: navMeta?.tooltipKey,
-        ariaLabel: navMeta?.ariaLabel,
-        ariaLabelKey: navMeta?.ariaLabelKey,
-        to: navRoute.path,
-      };
-    });
+    sidebarSections = getAdminNavSections(profile, { internalDemoEnabled: isInternalDemoEnabled() });
+    sidebarItems = sidebarSections.flatMap(section => section.items);
   }
   if (sidebarPresetKey === 'default') {
     sidebarItems = getClinicalNavRoutes(profile, { internalDemoEnabled: isInternalDemoEnabled() }).map((navRoute) => {
@@ -501,18 +490,24 @@ export function getRouteChromeState(
     });
   }
 
-  const activeSidebarItem = routeLayout.activeSidebarItem ||
-    searchParams.get(sidebarPreset?.queryParam || '') ||
-    sidebarPreset?.defaultItem ||
-    null;
+  const tab = sidebarPreset?.navigation === 'query' && sidebarPresetKey
+    ? currentPanelTab(sidebarPresetKey, searchParams) : null;
+  const parentTab = sidebarPresetKey === 'cardiology' && tab
+    ? ['history', 'appointments'].includes(tab) ? 'patients' : ['blood', 'ecg'].includes(tab) ? 'visit' : tab
+    : tab;
+  // Contextual pages such as pickup do not have a sidebar destination.
+  const candidate = routeLayout.activeSidebarItem || parentTab ||
+    (sidebarPreset?.navigation === 'query' ? sidebarPreset.defaultItem : null);
+  const activeSidebarItem = sidebarItems.some(item => item.id === candidate) ? candidate ?? null : null;
 
   return {
     route,
     pageTitle: (route?.layout?.pageTitle as string) || route?.title || 'Clinic OS',
     hideHeader: Boolean(routeLayout.hideHeader),
-    hideSidebar: Boolean(routeLayout.hideSidebar || !sidebarPreset),
+    hideSidebar: Boolean(routeLayout.hideSidebar || !sidebarPreset || sidebarItems.length === 0),
     fullscreen: Boolean(routeLayout.fullscreen),
     sidebarPreset,
+    sidebarPresetKey,
     sidebarItems,
     sidebarSections,
     activeSidebarItem,

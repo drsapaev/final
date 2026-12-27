@@ -268,6 +268,16 @@ describe('DERMAURL-FE-002 — a stale deep-link continuation loses to a newer UR
     expect(aToasts).toHaveLength(0);
   });
 
+  it('keeps Patients active when the visit resolves after switching tabs', async () => {
+    const panel = mountPanel('/doctor/dermatology?patientId=23&visitId=98', { rows: [ROW_PATIENT_23] });
+    await panel.waitForQueueCalls(1);
+    await act(async () => holder.navigate?.('/doctor/dermatology?tab=patients&patientId=23&visitId=98'));
+    await act(async () => panel.releaseRefresh());
+    await waitFor(() => expect(mockedGet).toHaveBeenCalledWith('/appointments/40/status'));
+    expect(screen.getByTestId('patients-tab')).toBeInTheDocument();
+    expect(screen.queryByTestId('emr-editor')).toBeNull();
+  });
+
   it('positive control: the same held refresh released while the URL still points at A applies A', async () => {
     const panel = mountPanel('/doctor/dermatology?patientId=23&visitId=98', {
       rows: [ROW_PATIENT_23, ROW_PATIENT_40],

@@ -1,7 +1,9 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { MemoryRouter, useLocation } from 'react-router-dom';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { apiClient } from '../../../api/client';
+import { isGuardedRoutePath, LabDirtyGuardProvider, useGuardedLabNavigate } from '../../laboratory/LabDirtyGuardContext';
 import DentalVisitScreen from '../DentalVisitScreen';
 
 vi.mock('../../../api/client', () => ({
@@ -60,6 +62,138 @@ beforeEach(() => {
       : loadedEMR(),
   ) as never);
   vi.mocked(apiClient.post).mockResolvedValue({ data: { row_version: 2 } } as never);
+});
+
+function DentalRoute() {
+  const { search } = useLocation();
+  const navigate = useGuardedLabNavigate();
+  return search === '?tab=visit' ? (
+    <>
+      <button type="button" onClick={() => navigate('/doctor/dentistry?tab=patients')}>Patients</button>
+      <DentalVisitScreen patient={patient(41)} onCompleteVisit={vi.fn()} />
+    </>
+  ) : <div>Patients list</div>;
+}
+
+describe('DentalVisitScreen guarded navigation', () => {
+  const leave = () => fireEvent.click(screen.getByRole('button', { name: 'Patients' }));
+  const choose = (key: string) => fireEvent.click(screen.getByRole('button', { name: `confirm.${key}` }));
+  const edit = (value = 'SYNTHETIC-EDIT') => fireEvent.change(getTextarea(), { target: { value } });
+  const open = async () => {
+    render(
+      <MemoryRouter initialEntries={['/doctor/dentistry?tab=visit']}>
+        <LabDirtyGuardProvider><DentalRoute /></LabDirtyGuardProvider>
+      </MemoryRouter>,
+    );
+    await screen.findByRole('textbox', { name: TEXTAREA_NAME });
+    vi.useFakeTimers();
+    edit();
+  };
+
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('arms browser Back for the dental route, freezes autosave during the decision and resumes on Stay', async () => {
+    expect(isGuardedRoutePath('/doctor/dentistry')).toBe(true);
+    await open();
+    leave();
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    expect(apiClient.post).not.toHaveBeenCalled();
+    choose('cancel');
+    expect(getTextarea()).toHaveProperty('value', 'SYNTHETIC-EDIT');
+    await act(async () => { await vi.advanceTimersByTimeAsync(1600); });
+    expect(apiClient.post).toHaveBeenCalledTimes(1);
+    leave();
+    expect(screen.getByText('Patients list')).toBeTruthy();
+  });
+
+  it('only leaves after a single acknowledged draft save and keeps newer edits on the original visit', async () => {
+    let resolveSave!: (response: SaveResponse) => void;
+    vi.mocked(apiClient.post).mockReturnValueOnce(new Promise((resolve) => { resolveSave = resolve; }) as never);
+    await open();
+    leave();
+    choose('unsaved_save_and_continue');
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    expect(apiClient.post).toHaveBeenCalledTimes(1);
+    expect(apiClient.post).toHaveBeenCalledWith('/v2/emr/41', expect.objectContaining({
+      row_version: 1, is_draft: true, data: expect.objectContaining({ anamnesis_morbi: 'SYNTHETIC-EDIT' }),
+    }));
+    expect(screen.queryByText('Patients list')).toBeNull();
+    // An asynchronous editor callback may arrive while the dialog owns focus.
+    edit('SYNTHETIC-NEWER');
+    await act(async () => { resolveSave({ data: { row_version: 2 } }); });
+    expect(screen.queryByText('Patients list')).toBeNull();
+    expect(getTextarea()).toHaveProperty('value', 'SYNTHETIC-NEWER');
+    await act(async () => { choose('unsaved_save_and_continue'); });
+    expect(apiClient.post).toHaveBeenLastCalledWith('/v2/emr/41', expect.objectContaining({
+      row_version: 2, data: expect.objectContaining({ anamnesis_morbi: 'SYNTHETIC-NEWER' }),
+    }));
+    expect(screen.getByText('Patients list')).toBeTruthy();
+    expect(apiClient.post).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps a failed draft on screen for explicit retry and never runs the canceled debounce', async () => {
+    vi.mocked(apiClient.post).mockRejectedValueOnce(new Error('offline'));
+    await open();
+    leave();
+    await act(async () => { choose('unsaved_save_and_continue'); });
+    expect(getTextarea()).toHaveProperty('value', 'SYNTHETIC-EDIT');
+    expect(screen.getByText('dental2.visit_protocol_save_failed')).toBeTruthy();
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    expect(apiClient.post).toHaveBeenCalledTimes(1);
+    await act(async () => { choose('unsaved_save_and_continue'); });
+    expect(screen.getByText('Patients list')).toBeTruthy();
+    expect(apiClient.post).toHaveBeenCalledTimes(2);
+  });
+
+  it('discards a pending edit without an autosave while the decision is open or after unmount', async () => {
+    await open();
+    leave();
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    choose('unsaved_discard_and_continue');
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    expect(screen.getByText('Patients list')).toBeTruthy();
+    expect(apiClient.post).not.toHaveBeenCalled();
+  });
+
+  it('does not leave on an acknowledgement for another patient or visit', async () => {
+    vi.mocked(apiClient.post).mockResolvedValueOnce({
+      data: { patient_id: 8, visit_id: 42, row_version: 3 },
+    } as never);
+    await open();
+    leave();
+    await act(async () => { choose('unsaved_save_and_continue'); });
+    expect(screen.getByText('dental2.visit_protocol_save_failed')).toBeTruthy();
+    choose('cancel');
+    expect(getTextarea()).toHaveProperty('value', 'SYNTHETIC-EDIT');
+    expect(apiClient.post).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not re-post a conflicted revision and honors explicit Discard', async () => {
+    vi.mocked(apiClient.post).mockRejectedValueOnce({ response: { status: 409 } });
+    await open();
+    leave();
+    await act(async () => { choose('unsaved_save_and_continue'); });
+    await act(async () => { choose('unsaved_save_and_continue'); });
+    expect(screen.getByText('dental2.visit_conflict_description')).toBeTruthy();
+    choose('unsaved_discard_and_continue');
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    expect(screen.getByText('Patients list')).toBeTruthy();
+    expect(apiClient.post).toHaveBeenCalledTimes(1);
+  });
+
+  it('blocks sidebar navigation while autosave is pending without a duplicate POST', async () => {
+    let resolveSave!: (response: SaveResponse) => void;
+    vi.mocked(apiClient.post).mockReturnValueOnce(new Promise((resolve) => { resolveSave = resolve; }) as never);
+    await open();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1600); });
+    leave();
+    expect(screen.queryByText('Patients list')).toBeNull();
+    expect(screen.queryByText('confirm.unsaved_title')).toBeNull();
+    await act(async () => { resolveSave({ data: { row_version: 2 } }); });
+    leave();
+    expect(screen.getByText('Patients list')).toBeTruthy();
+    expect(apiClient.post).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('DentalVisitScreen EMR persistence', () => {
@@ -274,6 +408,29 @@ describe('DentalVisitScreen EMR persistence', () => {
     await act(async () => { resolveSave?.({ data: { row_version: 2 } }); });
     await waitFor(() => expect(onBackToQueue).toHaveBeenCalledTimes(1));
     expect(onCompleteVisit).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'doctor.tab_queue' }));
+    await waitFor(() => expect(onBackToQueue).toHaveBeenCalledTimes(2));
+    expect(apiClient.post).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { success: false, row_version: 2 },
+    { finalized: true, row_version: 2 },
+    { row_version: 1.5 },
+    { patient_id: 8, visit_id: 41, row_version: 2 },
+  ])('recovers the outgoing draft on reopen after a rejected switch acknowledgment %j', async ack => {
+    vi.mocked(apiClient.post).mockResolvedValueOnce({ data: ack } as never);
+    const editor = (id: number, owner: number) => (
+      <DentalVisitScreen patient={patient(id, owner)} onCompleteVisit={vi.fn()} />
+    );
+    const view = render(editor(41, 7));
+    const textarea = await screen.findByRole('textbox', { name: TEXTAREA_NAME });
+    fireEvent.change(textarea, { target: { value: 'SYNTHETIC-RECOVER' } });
+    view.rerender(editor(42, 8));
+    await waitFor(() => expect(getTextarea()).toHaveProperty('value', ''));
+    expect(apiClient.post).toHaveBeenCalledTimes(1);
+    view.rerender(editor(41, 7));
+    await waitFor(() => expect(getTextarea()).toHaveProperty('value', 'SYNTHETIC-RECOVER'));
   });
 
   it('flushes patient A\'s unsaved draft to A\'s visit across a patient switch (audit 3892 DENTVISIT-FE-005)', async () => {

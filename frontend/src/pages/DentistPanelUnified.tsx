@@ -51,9 +51,7 @@ import ErrorBoundary from '../components/common/ErrorBoundary';
 import DentistVisitsView from './dentist/views/DentistVisitsView';
 import DentistDialogsLayer from './dentist/views/DentistDialogsLayer';
 import PhotoArchive from '../components/dental/PhotoArchive';
-
-const DENTIST_VALID_TABS = ['queue', 'visit', 'patients', 'photos'];
-const DENTIST_TAB_ALIASES = { visits: 'visit', appointments: 'patients', 'ai-assistant': 'visit' };
+import { DENTIST_VALID_TABS, DENTIST_TAB_ALIASES } from './dentist/dentistTabs';
 
 /**
  * Объединенная стоматологическая панель с полным функционалом
@@ -77,7 +75,6 @@ const DentistPanelUnified = () => {
   const user = authState.profile;
 
   // P-009 fix: use shared useDoctorPanelState hook for tab/URL/patient state.
-  // Dentistry uses 'visits' (plural) for visitDeepLinkTab.
   const {
     activeTab,
     handleTabChange,
@@ -239,7 +236,7 @@ const DentistPanelUnified = () => {
   );
   useEffect(() => {
     appointmentsTableDataRef.current = appointmentsTableData;
-  }, [appointmentsTableData]);
+  }, [appointmentsTableData, appointmentsTableDataRef]);
 
   // PR-UI-15-4: loadDentistVisitProtocolsForPatient +
   // loadDentistVisitProtocolByVisitId moved verbatim to
@@ -273,13 +270,16 @@ const DentistPanelUnified = () => {
     handleCompleteVisit,
     handleProtocolTemplateSelect,
   } = useDentistActions({
+    navigationKey: JSON.stringify([location.key, user?.id, user?.doctor_id]),
     locationSearch: location.search,
     tI18n,
     confirm,
     setLoading,
     selectedPatient,
     setSelectedPatient,
-    handleTabChange,
+    // These actions select a new patient or complete the current visit.
+    // Never carry a previous link over to that manual selection.
+    handleTabChange: (tab, onAccepted) => handleTabChange(tab, onAccepted, { clearPatientLink: true }),
     ensureCanonicalVisitId,
     loadDentistryAppointments,
     loadDentistVisitProtocolByVisitId,
@@ -311,7 +311,7 @@ const DentistPanelUnified = () => {
   useDentalHotkeys({
     handleTabChange,
     refreshData: () => loadDentistryAppointments(true),
-    clearSelection: clearPatientSelection,
+    clearSelection: () => handleTabChange(activeTab, clearPatientSelection, { clearPatientLink: true }),
   });
 
   // PR-UI-15-3: loadServices / loadDentistryAppointments / getAllPatientServicesCb
@@ -454,10 +454,7 @@ const DentistPanelUnified = () => {
       loading={loading}
       onCompleteVisit={handleCompleteVisit}
       onGoToPatients={() => handleTabChange('patients')}
-      onBackToQueue={() => {
-        clearPatientSelection();
-        handleTabChange('queue');
-      }}
+      onBackToQueue={() => handleTabChange('queue', clearPatientSelection, { clearPatientLink: true })}
       tI18n={tI18n} />;
 
   const renderPhotos = () => (

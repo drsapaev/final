@@ -67,6 +67,18 @@ describe('useDermaQueueVisit — start-visit handoff (DERMAQUEUE-FE-001)', () =>
     expect(notifyService.error).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { entry_id: 18 },
+    { patient_id: 0 },
+    { visit_id: '77x' },
+  ])('never opens an invalid or contradictory start response %j', async (invalid) => {
+    const selectPatient = vi.fn();
+    mockedStartVisit.mockResolvedValue({ success: true, entry_id: 17, patient_id: 9, visit_id: 77, ...invalid } as never);
+    const { result } = renderHook(() => useDermaQueueVisit({ selectPatient }));
+    expect(await result.current(CALLED_PATIENT)).toBe(false);
+    expect(selectPatient).not.toHaveBeenCalled();
+  });
+
   it('fails closed when the ack is not an explicit success', async () => {
     const selectPatient = vi.fn();
     mockedStartVisit.mockResolvedValue({ success: false } as never);

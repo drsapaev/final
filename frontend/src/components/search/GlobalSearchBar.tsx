@@ -5,7 +5,7 @@
  */
 import { useState, useEffect, useRef, useCallback, type CSSProperties } from 'react';
 import ReactDOM from 'react-dom';
-import { generatePath, useLocation } from 'react-router-dom';
+import { useLocation } from 'react-router-dom';
 // PR 3351: guarded navigate — глобальный поиск уводит с /lab на роуты
 // пациентов; при несохранённых lab-черновиках — dirty-guard.
 import { useGuardedLabNavigate } from '../laboratory/LabDirtyGuardContext';
@@ -16,17 +16,14 @@ import { api } from '../../api/client';
 import { useDebouncedValue } from '../../hooks/useDebouncedCallback';
 import auth from '../../stores/auth';
 import logger from '../../utils/logger';
-import { getCanonicalRouteById, getRoleHomeRoute, hasRouteAccess } from '../../routing/routeSelectors';
+import { destination, validId, type SearchResultType } from './searchDestination';
 import { Input } from '../ui/macos';
 import { useTranslation } from '../../i18n/useTranslation';
 import { HEADER_PORTAL_Z } from '../../theme/zLayers';
 import {
-  canReadLabReports,
   canUseGlobalSearch,
   type GlobalSearchAccessProfile,
 } from './globalSearchAccess';
-
-const clinicalPickupPath = getCanonicalRouteById('clinical-pickup')?.path || '/clinical/pickup/:patientId';
 
 interface GlobalSearchBarProps {
   className?: string;
@@ -65,8 +62,6 @@ interface SearchResults {
   labResults: LabResult[];
 }
 
-type SearchResultType = 'patient' | 'visit' | 'lab';
-
 type SearchItemData = PatientResult | VisitResult | LabResult;
 
 interface SearchItem {
@@ -74,49 +69,7 @@ interface SearchItem {
   data: SearchItemData;
 }
 
-function routeWithQuery(path: string, params: Record<string, string | number | undefined>) {
-  const searchParams = new URLSearchParams();
-  Object.entries(params).forEach(([key, value]) => {
-    if (value !== undefined && value !== null) {
-      searchParams.append(key, String(value));
-    }
-  });
-  return `${path}?${searchParams.toString()}`;
-}
-
-function patientPickupRoute(patientId: string | number) {
-  return generatePath(clinicalPickupPath, { patientId: String(patientId) });
-}
-
 const emptyResults: SearchResults = { patients: [], visits: [], labResults: [] };
-const validId = (id: unknown): id is number => typeof id === 'number' && Number.isSafeInteger(id) && id > 0;
-
-function destination(type: SearchResultType, item: SearchItemData) {
-  const user = auth.getState().profile;
-  const profile = user && {
-    ...user,
-    roles: Array.isArray(user.roles) ? user.roles.filter(role => typeof role === 'string') : [],
-    is_superuser: user.is_superuser === true,
-    is_admin: user.is_admin === true,
-    admin: user.admin === true,
-  };
-  if (!validId(item.id) || !profile) return null;
-  const home = getRoleHomeRoute(profile);
-  const patientId = type === 'patient' ? item.id : item.patient_id;
-  if (!validId(patientId)) return null;
-  const specialist = ['/doctor/cardiology', '/doctor/dermatology', '/doctor/dentistry'].includes(home);
-  if (type === 'visit') {
-    return specialist && hasRouteAccess(profile, home)
-      ? routeWithQuery(home, { patientId, visitId: item.id }) : null;
-  }
-  if (type === 'patient' && (specialist || ['/doctor', '/cashier', '/registrar'].includes(home))) {
-    return hasRouteAccess(profile, home) ? routeWithQuery(home, { patientId }) : null;
-  }
-  if (type === 'lab' && !canReadLabReports(profile)) return null;
-  const pickup = patientPickupRoute(patientId);
-  if (!hasRouteAccess(profile, pickup)) return null;
-  return type === 'lab' ? routeWithQuery(pickup, { tab: 'lab', orderId: item.id }) : pickup;
-}
 
 function GlobalSearchBarInner({ className = '' }: GlobalSearchBarProps) {
   const { t: rawT } = useTranslation(); const t = rawT;

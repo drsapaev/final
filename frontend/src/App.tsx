@@ -1,5 +1,4 @@
-import { useTranslation } from './i18n/useTranslation';
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { ToastContainer } from 'react-toastify';
@@ -14,9 +13,9 @@ import './styles/macos.css';
 import './styles/header-new.css';
 import 'react-toastify/dist/ReactToastify.css';
 import { bootstrapStoredColorScheme } from './theme/colorScheme';
-import {
-  Sidebar,
-} from './components/ui/macos';
+import PanelSidebar from './components/layout/PanelSidebar';
+import type { SidebarItemData } from './components/ui/macos/Sidebar';
+import { useTranslation } from './i18n/useTranslation';
 import HeaderNew from './components/layout/HeaderNew';
 // PR 3351 (review round 2, P1): route-level dirty guard для /lab — общий
 // реестр источников + диалог + sentinel против browser Back.
@@ -34,6 +33,7 @@ import auth from './stores/auth';
 import ResetPasswordPage from './pages/ResetPasswordPage';
 import { ROUTE_REGISTRY } from './routing/routeRegistry';
 import { ForbiddenPage, LegacyRouteRedirect, NotFoundPage, RouteAccessBoundary, UnauthorizedPage, resolveSetupRedirect } from './routing/routeGuards';
+import { sidebarTabSearch } from './routing/panelTabs';
 import { getRouteChromeState, type RouteProfile } from './routing/routeSelectors';
 import { sanitizeSpeedInsightsEvent } from './utils/speedInsightsPrivacy';
 import { clearPendingPublicBookingSelection } from './api/publicBooking';
@@ -196,52 +196,29 @@ function AppShell({ children }: { children: React.ReactNode }) {
   const { theme } = useTheme();
   const { isMobile } = useBreakpoint();
   const [authState, setAuthState] = useState(() => auth.getState());
-  const chrome = getRouteChromeState(location.pathname, location.search, authState.profile as unknown as RouteProfile) as unknown as Record<string, unknown> & {
-    sidebarItems?: unknown[]; sidebarSections?: unknown[]; activeSidebarItem?: string;
-    hideHeader?: boolean; hideSidebar?: boolean; route?: { id?: string; component?: string };
-    sidebarPreset?: { navigation?: string; queryParam?: string };
-  };
+  const { t } = useTranslation();
+  const chrome = getRouteChromeState(location.pathname, location.search, authState.profile as RouteProfile | null);
   const compactSidebar = isMobile && !chrome.hideSidebar;
+  const main = useRef<HTMLElement>(null);
 
-  // P-018 fix: allow mobile users to expand the sidebar via a hamburger toggle.
-  // Previously App.jsx:225 set collapsible={!compactSidebar} which hard-disabled
-  // expand on mobile — leaving users to tap icons with no visible labels.
-  // mobileSidebarExpanded now lets the user toggle the sidebar open/closed on
-  // narrow viewports; auto-collapse on route change for predictability.
-  const { t: translateChrome } = useTranslation();
-  const [mobileSidebarExpanded, setMobileSidebarExpanded] = useState(false);
-
-  // Auto-collapse the expanded mobile sidebar whenever the route changes,
-  // so navigating to a new section doesn't leave the sidebar blocking content.
-  useEffect(() => {
-    setMobileSidebarExpanded(false);
-  }, [location.pathname, location.search]);
+  useLayoutEffect(() => {
+    if (!chrome.hideSidebar && main.current) main.current.scrollTop = 0;
+  }, [location.pathname, chrome.hideSidebar]);
 
   useEffect(() => auth.subscribe(setAuthState), []);
 
-  const handleSidebarClick = (item: Record<string, unknown>) => {
-    if (chrome.sidebarPreset?.navigation === 'query') {
-      const params = new URLSearchParams(location.search);
-      params.set(String(chrome.sidebarPreset.queryParam), String(item.id));
-      // PR 3351 (review round 5, P1): replace — ТОЛЬКО для маршрута,
-      // рендерящего LabPanel. Doctor-панели (doctor/cardiology/dermatology/
-      // dentistry) делят этот query-код, но их контракт — PUSH (P-029,
-      // useDoctorPanelState): browser Back ходит между вкладками панели, а
-      // replace размонтировал бы панель целиком вместе с несохранёнными
-      // visitData/bloodTestForm/emr. Для LabPanel replace сохраняет
-      // sentinel-контракт «под вооружённым sentinel ровно одна настоящая
-      // /lab-запись» (подтверждённый уход = navigate(-2), после Save —
-      // один Back): внутренние /lab-переходы не создают history-записей.
-      const replaceQueryEntry = chrome.route?.component === 'LabPanel';
-      navigate({ pathname: location.pathname, search: `?${params.toString()}` }, { replace: replaceQueryEntry });
-      // Collapse after navigation on mobile
-      if (compactSidebar) setMobileSidebarExpanded(false);
-      return;
-    }
-
-    if (item.to) {
+  const handleSidebarClick = (item: SidebarItemData) => {
+    if (chrome.sidebarPreset?.navigation === 'query' && chrome.sidebarPresetKey) {
+      const search = sidebarTabSearch(chrome.sidebarPresetKey, location.search, String(item.id));
+      // Test before entering the leave guard. Clicking the current visit
+      // must not offer to discard its draft or push a duplicate history entry.
+      if (search === null) return;
+      navigate({ pathname: location.pathname, search: '?' + search }, {
+        // Lab owns its Back sentinel. Doctor panels keep tab-to-tab history.
+        replace: chrome.route?.component === 'LabPanel',
+      });
+    } else if (item.to && item.to !== location.pathname) {
       navigate(item.to);
-      if (compactSidebar) setMobileSidebarExpanded(false);
     }
   };
 
@@ -258,7 +235,7 @@ function AppShell({ children }: { children: React.ReactNode }) {
           zIndex: 9999,
           padding: '8px 16px',
           backgroundColor: 'var(--mac-accent-blue, #007aff)',
-          color: '#fff',
+          color: 'var(--mac-text-on-accent)',
           borderRadius: 'var(--mac-radius-md)',
           textDecoration: 'none',
           fontSize: '14px',
@@ -268,7 +245,7 @@ function AppShell({ children }: { children: React.ReactNode }) {
         onFocus={(e: React.FocusEvent<HTMLElement>) => { e.currentTarget.style.top = '8px'; }}
         onBlur={(e: React.FocusEvent<HTMLElement>) => { e.currentTarget.style.top = '-100px'; }}
       >
-        Перейти к содержимому
+        {t('misc.skip_to_content')}
       </a>
       {!chrome.hideHeader && (
         <div style={{ padding: 'var(--mac-spacing-3)', backgroundColor: 'transparent', width: '100%', maxWidth: '100%' }}>
@@ -280,111 +257,35 @@ function AppShell({ children }: { children: React.ReactNode }) {
         className="app-shell-grid"
         style={{
           display: 'grid',
-          // P-018 fix: when mobile sidebar is expanded, give it the full
-          // expanded width (220px) instead of the 72px compact column.
-          gridTemplateColumns: chrome.hideSidebar ? '1fr' : (compactSidebar && !mobileSidebarExpanded) ? '72px minmax(0, 1fr)' : (compactSidebar && mobileSidebarExpanded) ? '220px minmax(0, 1fr)' : 'auto minmax(0, 1fr)',
+          gridTemplateColumns: chrome.hideSidebar ? '1fr' : compactSidebar ? '72px minmax(0, 1fr)' : 'auto minmax(0, 1fr)',
+          gridTemplateRows: chrome.hideSidebar ? undefined : 'minmax(0, 1fr)',
           gap: compactSidebar ? '8px' : '16px',
           flex: 1,
           minHeight: 0,
           width: '100%',
           maxWidth: '100%',
           overflowX: 'hidden',
-          overflowY: 'auto',
+          overflowY: chrome.hideSidebar ? 'auto' : 'hidden',
           padding: chrome.hideHeader ? '0' : '0 0 16px 0',
         }}
       >
         {!chrome.hideSidebar && (
-          <div style={{ marginTop: '0', marginLeft: compactSidebar ? '4px' : '12px', minWidth: 0, position: 'relative' }}>
-            {/* P-018 fix: hamburger toggle button visible only on mobile, lets
-                the user expand the sidebar to see labels (previously impossible
-                because collapsible was hard-disabled on compactSidebar). */}
-            {compactSidebar && (
-              <button
-                type="button"
-                onClick={() => setMobileSidebarExpanded((v) => !v)}
-                aria-label={translateChrome(mobileSidebarExpanded ? 'misc.sidebar_collapse' : 'misc.sidebar_expand')}
-                aria-expanded={mobileSidebarExpanded}
-                title={translateChrome(mobileSidebarExpanded ? 'misc.sidebar_collapse' : 'misc.sidebar_expand')}
-                style={{
-                  position: 'absolute',
-                  top: '8px',
-                  right: '8px',
-                  zIndex: 10,
-                  width: '28px',
-                  height: '28px',
-                  borderRadius: 'var(--mac-radius-md)',
-                  border: '1px solid var(--mac-border, rgba(0,0,0,0.1))',
-                  backgroundColor: 'var(--mac-bg-secondary, rgba(0,0,0,0.04))',
-                  color: 'var(--mac-text-primary)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  cursor: 'pointer',
-                  padding: 0,
-                }}
-              >
-                {/* Inline hamburger / chevron icon (3 horizontal lines when collapsed, X when expanded) */}
-                <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
-                  {mobileSidebarExpanded ? (
-                    <>
-                      <line x1="3" y1="3" x2="11" y2="11" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-                      <line x1="11" y1="3" x2="3" y2="11" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-                    </>
-                  ) : (
-                    <>
-                      <line x1="2" y1="4" x2="12" y2="4" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-                      <line x1="2" y1="7" x2="12" y2="7" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-                      <line x1="2" y1="10" x2="12" y2="10" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-                    </>
-                  )}
-                </svg>
-              </button>
-            )}
-            <Sidebar
-              items={chrome.sidebarItems as never}
-              // P-010 fix: pass sectioned structure to Sidebar for grouped rendering.
-              sections={chrome.sidebarSections as never}
-              activeItem={chrome.activeSidebarItem}
-              onItemClick={handleSidebarClick}
-              // When mobile+expanded → show full sidebar (labels visible).
-              // When mobile+collapsed → compact icons-only (default).
-              // When desktop → defer to Sidebar's internal collapse logic.
-              collapsed={compactSidebar ? !mobileSidebarExpanded : undefined}
-              defaultCollapsed={compactSidebar ? !mobileSidebarExpanded : undefined}
-              collapsible={!compactSidebar}
-            />
-          </div>
-        )}
-
-        {/* PR-49: mobile sidebar overlay — when sidebar is expanded on mobile,
-            render a semi-transparent backdrop that closes the sidebar on click.
-            Previously the sidebar pushed content right (no overlay), which is
-            non-standard and makes it hard to dismiss on touch devices. */}
-        {compactSidebar && mobileSidebarExpanded && (
-          <div
-            onClick={() => setMobileSidebarExpanded(false)}
-            onKeyDown={(e: React.KeyboardEvent<HTMLElement>) => { if (e.key === 'Escape' || e.key === 'Enter') setMobileSidebarExpanded(false); }}
-            aria-label="Закрыть меню"
-            role="button"
-            tabIndex={-1}
-            style={{
-              position: 'fixed',
-              top: 0,
-              left: 0,
-              right: 0,
-              bottom: 0,
-              backgroundColor: 'rgba(0, 0, 0, 0.4)',
-              zIndex: 5,
-              cursor: 'pointer',
-            }}
+          <PanelSidebar
+            compact={compactSidebar}
+            items={chrome.sidebarItems}
+            sections={chrome.sidebarSections}
+            activeItem={chrome.activeSidebarItem ?? undefined}
+            onItemClick={handleSidebarClick}
           />
         )}
 
         <main
+          ref={main}
           id="main-content"
           className={`app-main${chrome.hideSidebar || chrome.fullscreen ? ' app-main--frameless' : ''}`}
           style={{
             ...macOSMainStyle,
+            ...(!chrome.hideSidebar && { minHeight: 0, alignSelf: 'stretch' }),
             ...(theme === 'light' && { boxShadow: 'none' }),
             ...(chrome.hideSidebar && {
               background: 'transparent',

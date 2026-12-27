@@ -31,6 +31,7 @@ vi.mock('../../../utils/logger', () => ({
 }));
 vi.mock('../../../api/client', () => ({
   apiClient: { post: vi.fn(async () => ({ status: 200 })) },
+  getAuthSessionGeneration: vi.fn(() => 1),
 }));
 vi.mock('../../../utils/tokenManager', () => ({
   default: { getAccessToken: vi.fn(() => 'test-token') },
@@ -52,12 +53,13 @@ const t = (key: string, params?: Record<string, unknown>) =>
 type Deps = Parameters<typeof useDentistActions>[0];
 
 const makeDeps = (overrides: Partial<Deps> = {}): Deps => ({
+  navigationKey: 'initial',
   tI18n: t,
   confirm: vi.fn(async () => true),
   setLoading: vi.fn(),
   selectedPatient: null,
   setSelectedPatient: vi.fn(),
-  handleTabChange: vi.fn(),
+  handleTabChange: vi.fn((_tab: string, accept: () => void) => accept()),
   ensureCanonicalVisitId: vi.fn(async () => null),
   loadDentistryAppointments: vi.fn(async () => []),
   loadDentistVisitProtocolByVisitId: vi.fn(async () => null),
@@ -239,7 +241,7 @@ describe('useDentistActions canonical completion (audit 3892 round 3)', () => {
     });
     expect(ack).toBe(false);
     expect(notify.error).toHaveBeenCalled();
-    expect(deps.handleTabChange).not.toHaveBeenCalledWith('queue');
+    expect(deps.handleTabChange).not.toHaveBeenCalledWith('queue', expect.any(Function));
   });
 
   it('DENTVISIT-FE-002 (ack): a user-cancelled confirmation reports an abort, not a failure', async () => {

@@ -132,7 +132,7 @@ function MeasurementValues({ values }: { values: ReturnType<typeof measurements>
 function HistoryDetails({
   document, patient, disabled, accept,
 }: { document: HistoryDocument; patient: EMRWorkspaceData['patient']; disabled: boolean;
-  accept: (fields: TransferField[], confirmed: boolean) => void }) {
+  accept: (fields: TransferField[], confirmed: boolean) => boolean }) {
   const { t } = useTranslation();
   const [chosen, setChosen] = useState<TransferField[]>([]);
   const [confirmed, setConfirmed] = useState(false);
@@ -172,11 +172,16 @@ function HistoryDetails({
       {!disabled && <>
         <label className="emr-workspace-check">
           <input type="checkbox" aria-label={t('emr_workspace.confirm_today')}
-            disabled={chosen.length === 0} checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />
+            disabled={chosen.length === 0}
+            checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />
           {t('emr_workspace.confirm_today')}
         </label>
         <Button type="button" size="small" disabled={chosen.length === 0}
-          onClick={() => { accept(chosen, confirmed); setChosen([]); setConfirmed(false); }}>
+          onClick={() => {
+            if (!accept(chosen, confirmed)) return;
+            setChosen([]);
+            setConfirmed(false);
+          }}>
           {t('emr_workspace.transfer')}
         </Button>
       </>}
@@ -299,7 +304,7 @@ export function WorkspaceSidePanel({
   }
 
   function transfer(fields: TransferField[], confirmed: boolean) {
-    if (readOnly || !workspace || !document) return;
+    if (readOnly || !workspace || !document) return false;
     const keep = (followUp.transferred_fields ?? []).filter(
       item => item.source_visit_id !== document.visit_id || item.source_version !== document.version || !fields.includes(item.field),
     );
@@ -315,10 +320,11 @@ export function WorkspaceSidePanel({
     }));
     if (keep.length + selected.length > 24) {
       setTransferLimit(true);
-      return;
+      return false;
     }
     setTransferLimit(false);
     onFollowUpChange({ ...followUp, transferred_fields: [...keep, ...selected] });
+    return true;
   }
 
   return (

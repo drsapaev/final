@@ -33,39 +33,33 @@ const readSource = (relPath: string) =>
 const panel = readSource('pages/CardiologistPanelUnified.tsx');
 
 describe('RETRO-3963-01: every authoritative selection invalidates or owns the navigation epoch', () => {
-  it('handlePatientSearchPick invalidates pending tickets before selecting', () => {
-    const fn = panel.slice(
-      panel.indexOf('const handlePatientSearchPick'),
-      panel.indexOf('const handleDoctorQueueStartVisit'),
-    );
-    const bumpIdx = fn.indexOf('navigationEpochRef.current += 1');
-    const selectIdx = fn.indexOf('setSelectedPatient({');
-    expect(bumpIdx).toBeGreaterThan(-1);
-    expect(selectIdx).toBeGreaterThan(bumpIdx);
+  it.each([
+    'handlePatientSearchPick', 'handleDoctorQueueStartVisit',
+    'handleDoctorQueueOpenVisit', 'handleAppointmentRowClick',
+  ])('%s defers the selection and EMR fetch to the leave guard', handler => {
+    const start = panel.indexOf(`const ${handler} =`);
+    const fn = panel.slice(start, panel.indexOf('\n  };', start));
+    expect(fn).toContain('requestPatientSelection({');
+    expect(fn).not.toContain('setSelectedPatient(');
+    expect(fn).not.toContain('loadEMR(');
+    expect(fn).not.toContain('setEmr(');
+    if (handler === 'handleDoctorQueueOpenVisit') expect(fn).not.toMatch(/\bawait\b/);
   });
 
-  it('handleDoctorQueueStartVisit invalidates pending tickets before selecting', () => {
-    const fn = panel.slice(
-      panel.indexOf('const handleDoctorQueueStartVisit'),
-      panel.indexOf('const handleDoctorQueueOpenVisit'),
-    );
-    const bumpIdx = fn.indexOf('navigationEpochRef.current += 1');
-    const selectIdx = fn.indexOf('setSelectedPatient({');
-    expect(bumpIdx).toBeGreaterThan(-1);
-    expect(selectIdx).toBeGreaterThan(bumpIdx);
+  it('guards delayed queue callbacks and defers state writes to the confirmed transition', () => {
+    const fn = panel.slice(panel.indexOf('const requestPatientSelection'), panel.indexOf('const handleAppointmentRowClick'));
+    const guard = fn.indexOf('if (currentLocation.current !== location) return;');
+    expect(guard).toBeGreaterThan(-1);
+    expect(fn.indexOf('goToTab(tab, () => commitManualSelection(patient), { clearPatientLink: true })')).toBeGreaterThan(guard);
   });
 
-  it('invalidates older tickets before opening a queue visit synchronously', () => {
-    const fn = panel.slice(
-      panel.indexOf('const handleDoctorQueueOpenVisit'),
-      panel.indexOf('const [focusStudy'),
-    );
-    const bump = fn.indexOf('navigationEpochRef.current += 1');
-    const select = fn.indexOf('setSelectedPatient({');
-    expect(bump).toBeGreaterThan(-1);
-    expect(select).toBeGreaterThan(bump);
-    expect(fn.indexOf('goToTab(\'visit\')')).toBeGreaterThan(select);
-    expect(fn).not.toMatch(/\bawait\b/);
+  it('invalidates pending appointment lookups and link verification before committing any manual selection', () => {
+    const fn = panel.slice(panel.indexOf('const commitManualSelection'), panel.indexOf('const requestPatientSelection'));
+    const selection = fn.indexOf('setSelectedPatient(patient)');
+    for (const line of ['previousTarget.current = null', 'lookupEpochRef.current += 1', 'navigationEpochRef.current += 1']) {
+      expect(fn.indexOf(line)).toBeGreaterThan(-1);
+      expect(selection).toBeGreaterThan(fn.indexOf(line));
+    }
   });
 
   it('keeps one document owner keyed to the selected visit', () => {
@@ -81,19 +75,17 @@ describe('RETRO-3963-01: every authoritative selection invalidates or owns the n
     expect(tab).toContain('visitId={selectedPatient?.visit_id ?? \'\'}');
   });
 
-  it.each(['const handleAppointmentRowClick', 'case \'view_emr\':', 'case \'complete\':'])(
-    'keeps selection and tab switch together after the last checked lookup in %s', start => {
-      const handler = panel.slice(panel.indexOf(start));
-      const open = handler.indexOf('goToTab(\'visit\')');
-      const branch = handler.slice(0, open);
-      const lastAwait = branch.lastIndexOf('await ');
-      const guard = branch.lastIndexOf('epoch !== navigationEpochRef.current');
-      expect(open).toBeGreaterThan(0);
-      expect(lastAwait).toBeGreaterThan(0);
-      expect(guard).toBeGreaterThan(lastAwait);
-      expect(branch.indexOf('setSelectedPatient(')).toBeGreaterThan(guard);
-    },
-  );
+  it('commits the selection and tab together after the last checked appointment lookup', () => {
+    const start = panel.indexOf('const handleAppointmentRowClick');
+    const open = panel.indexOf('requestPatientSelection({', start);
+    const beforeOpen = panel.slice(start, open);
+    const lastAwait = beforeOpen.lastIndexOf('await ');
+    const guard = beforeOpen.lastIndexOf('epoch !== lookupEpochRef.current');
+    expect(open).toBeGreaterThan(start);
+    expect(lastAwait).toBeGreaterThan(0);
+    expect(guard).toBeGreaterThan(lastAwait);
+    expect(beforeOpen).not.toContain('setSelectedPatient(');
+  });
 
   it('URL hydration bails when a newer human selection exists — live-selection guard plus epoch (independent re-review)', () => {
     const fn = panel.slice(
@@ -140,7 +132,7 @@ describe('RETRO-3963-01: every authoritative selection invalidates or owns the n
   it('URL-appointment sync stays pure and never bumps the epoch (independent re-review)', () => {
     const fn = panel.slice(
       panel.indexOf('const matchingAppointment'),
-      panel.indexOf('}, [appointments, patientIdFromUrl, visitIdFromUrl, setSelectedPatient]);'),
+      panel.indexOf('}, [appointments, linkTarget, patientIdFromUrl, visitIdFromUrl, setSelectedPatient]);'),
     );
     // the updater must be PURE: no render-phase side effects, and no epoch
     // bump — a background status refresh must not cancel an in-flight
@@ -155,22 +147,15 @@ describe('RETRO-3963-01: every authoritative selection invalidates or owns the n
       panel.indexOf('notify.success(tI18n(\'cardio.visit_completed\'))'),
       panel.indexOf('Автоматически вызвать следующего пациента'),
     );
-    expect(completion).toContain('navigationEpochRef.current += 1');
-    expect(completion.indexOf('navigationEpochRef.current += 1')).toBeLessThan(
-      completion.indexOf('setSelectedPatient(null)'),
-    );
+    expect(completion).toContain('commitManualSelection(null)');
+    expect(completion).toContain('clearPatientLinkParams(completedTabParams)');
 
     const cancel = panel.slice(
       panel.indexOf('onCancel={() => {'),
       panel.indexOf('onComplete={handleCompleteVisitFromEMR}'),
     );
-    const transition = cancel.indexOf('goToTab(\'queue\', () => {');
-    const bump = cancel.indexOf('navigationEpochRef.current += 1');
-    const clear = cancel.indexOf('setSelectedPatient(null)');
-    expect(transition).toBeGreaterThan(-1);
-    expect(bump).toBeGreaterThan(transition);
-    expect(clear).toBeGreaterThan(bump);
-    expect(cancel).not.toContain('setActiveTab(\'queue\')');
+    expect(cancel).toContain('goToTab(\'queue\', () => commitManualSelection(null), { clearPatientLink: true })');
+    expect(cancel).not.toContain('setSelectedPatient(');
   });
 
   it('unmount invalidates every in-flight navigation ticket', () => {
