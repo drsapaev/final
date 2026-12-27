@@ -777,15 +777,6 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
       return;
     }
 
-    const matchingAppointment = appointments.find((appointment: Record<string, unknown>) => {
-      return /^[1-9]\d*$/.test(String(appointment.patient_id)) && Number.isSafeInteger(Number(appointment.patient_id)) &&
-        (!visitIdFromUrl || String(appointment.visit_id) === String(visitIdFromUrl)) &&
-        (!patientIdFromUrl || String(appointment.patient_id) === String(patientIdFromUrl));
-    });
-    if (!matchingAppointment) {
-      return;
-    }
-
     setSelectedPatient((prev: SelectedPatient | null) => {
       const prevPatientId = prev?.patient?.id || prev?.patient_id || null;
       const prevVisitId = prev?.visit_id || null;
@@ -795,6 +786,17 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
       if (visitIdFromUrl && prevVisitId && prevVisitId !== visitIdFromUrl) {
         return prev;
       }
+
+      // A patient-only link may already own an open, dirty visit. A queue
+      // refresh can update its status, but must never change the editor's
+      // visit key or borrow a different appointment's status.
+      const pinnedVisitId = visitIdFromUrl ?? prevVisitId;
+      const matchingAppointment = appointments.find((appointment: Record<string, unknown>) => {
+        return /^[1-9]\d*$/.test(String(appointment.patient_id)) && Number.isSafeInteger(Number(appointment.patient_id)) &&
+          (!pinnedVisitId || String(appointment.visit_id) === String(pinnedVisitId)) &&
+          (!patientIdFromUrl || String(appointment.patient_id) === String(patientIdFromUrl));
+      });
+      if (!matchingAppointment) return prev;
 
       const nextAppointmentId = (matchingAppointment.appointment_id as string | number | null | undefined) || prev?.appointment_id || null;
       const nextVisitId = (matchingAppointment.visit_id as string | number | null | undefined) || visitIdFromUrl || prev?.visit_id || null;

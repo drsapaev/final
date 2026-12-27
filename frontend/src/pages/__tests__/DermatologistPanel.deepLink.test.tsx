@@ -83,7 +83,11 @@ vi.mock('../../components/dermatology/DermaVisitGallery', () => ({
   default: ({ readOnly }: { readOnly: boolean }) => <div data-testid="derma-gallery" data-readonly={String(readOnly)} />,
 }));
 vi.mock('../../components/QueueIntegration', () => ({
-  default: () => <div data-testid="queue-integration" />,
+  default: ({ onOpenVisit }: { onOpenVisit: (patientId: number, visitId: number) => void }) => (
+    <button data-testid="queue-integration" type="button" onClick={() => onOpenVisit(40, 55)}>
+      Open synthetic visit B
+    </button>
+  ),
 }));
 vi.mock('../../components/tables/EnhancedAppointmentsTable', () => ({
   default: () => <div data-testid="appointments-table" />,
@@ -113,7 +117,6 @@ vi.mock('../../components/common/ConfirmDialog', () => ({
 vi.mock('../../hooks/useSessionTimeoutWarning', () => ({
   useSessionTimeoutWarning: () => undefined,
 }));
-vi.mock('../../hooks/useDermaHotkeys', () => ({ useDermaHotkeys: vi.fn() }));
 vi.mock('../../hooks/useVisitLifecycle', () => ({ useVisitLifecycle: vi.fn() }));
 vi.mock('../../useDermatologyPatientHistory', () => ({
   useDermatologyPatientHistory: () => ({
@@ -409,6 +412,41 @@ describe('DERMAURL-FE-001 self-review — visit-only deep links never fabricate 
 });
 
 describe('dermatology persisted visit restoration', () => {
+  it('keeps a newly opened queue visit closed after immediate Escape', async () => {
+    mountPanel('/doctor/dermatology?tab=queue&patientId=23&visit_id=98&filter=test', [ROW_PATIENT_23, ROW_PATIENT_40]);
+    await waitFor(() => expect(mockedGet).toHaveBeenCalledWith('/appointments/40/status'));
+    fireEvent.click(screen.getByTestId('queue-integration'));
+    const editor = await screen.findByTestId('emr-editor');
+    expect(editor.dataset.patient).toBe('40');
+    expect(editor.dataset.visit).toBe('55');
+    const route = screen.getByTestId('current-route');
+    expect(Object.fromEntries(new URLSearchParams(route.textContent ?? ''))).toEqual({
+      tab: 'visit', patientId: '40', visitId: '55', filter: 'test',
+    });
+
+    // Fire before the effect from opening B has finished, while it can
+    // still see the previous selection.
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    await waitFor(() => expect(route.textContent).toBe('?tab=visit&filter=test'));
+    expect(emrEditor()).toBeNull();
+  });
+
+  it('ignores a pending visit lookup after Escape before the editor mounts', async () => {
+    let finish!: (value: Record<string, unknown>) => void;
+    const pending = new Promise<Record<string, unknown>>(resolve => { finish = resolve; });
+    mountPanel('/doctor/dermatology?tab=visit&patientId=23&visitId=77&filter=test', [], pending);
+    await waitFor(() => expect(mockedGet).toHaveBeenCalledWith('/visits/visits/77'));
+    expect(emrEditor()).toBeNull();
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    await waitFor(() => expect(screen.getByTestId('current-route').textContent).toBe('?tab=visit&filter=test'));
+    await act(async () => finish({
+      id: 77, patient_id: 23, doctor_id: 9, status: 'in_progress',
+      patient_name: 'SYNTHETIC PATIENT', doctor: { id: 9, specialty: 'dermatology' },
+    }));
+    expect(emrEditor()).toBeNull();
+    expect(screen.getByTestId('current-route').textContent).toBe('?tab=visit&filter=test');
+  });
+
   it.each(['closed', 'completed'])('restores a %s visit in review mode after a credential refresh', async (status) => {
     let resolveVisit!: (value: Record<string, unknown>) => void;
     const pending = new Promise<Record<string, unknown>>(resolve => { resolveVisit = resolve; });

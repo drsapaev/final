@@ -266,7 +266,10 @@ beforeEach(() => {
   });
   vi.mocked(queueService.callNextWaiting).mockResolvedValue({ success: false } as never);
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 
 describe('cardiology header patient selection', () => {
   it.each([
@@ -431,6 +434,38 @@ describe('cardiology header patient selection', () => {
 });
 
 describe('cardiology visit deep links', () => {
+  it.each([
+    { label: 'another visit moves first', otherVisitId: 102, keepOriginal: true },
+    { label: 'the only row has no visit', otherVisitId: null, keepOriginal: false },
+  ])('pins a visit opened through a patient-only link when $label', async ({ otherVisitId, keepOriginal }) => {
+    const original = { id: 1001, appointment_id: 501, patient_id: 11, visit_id: 101, patient_name: 'SYNTHETIC A', status: 'in_progress' };
+    const other = { ...original, id: 1002, appointment_id: 502, visit_id: otherVisitId, status: 'completed' };
+    let refreshed = false;
+    vi.mocked(apiClient.get).mockImplementation(async (url: unknown) => {
+      if (url === '/doctor/my-info') return { data: { doctor: { id: 1 } } } as never;
+      if (url === '/registrar/queues/today') {
+        const entries = refreshed
+          ? [other, ...(keepOriginal ? [{ ...original, status: 'diagnostics' }] : [])]
+          : [original];
+        return { data: { queues: [{ specialist_id: 1, specialty: 'cardiology', entries }] } } as never;
+      }
+      return { data: {} } as never;
+    });
+
+    await mount('/doctor/cardiology?tab=visit&patientId=11');
+    await waitFor(() => expect(state.currentSelection).toMatchObject({ appointment_id: 501, visit_id: 101 }));
+    refreshed = true;
+    vi.useFakeTimers();
+    await act(async () => {
+      window.dispatchEvent(new Event('queueUpdated'));
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(vi.mocked(apiClient.get).mock.calls.filter(([url]) => url === '/registrar/queues/today')).toHaveLength(2);
+    expect(state.currentSelection).toMatchObject({
+      appointment_id: 501, patient_id: 11, visit_id: 101, status: keepOriginal ? 'diagnostics' : 'in_progress',
+    });
+  });
+
   it('keeps the requested visit when an earlier queue row belongs to the same patient', async () => {
     vi.mocked(apiClient.get).mockImplementation(async (url: unknown) => {
       if (url === '/doctor/my-info') return { data: { doctor: { id: 1 } } } as never;

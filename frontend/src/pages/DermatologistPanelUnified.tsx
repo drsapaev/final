@@ -833,10 +833,11 @@ const DermatologistPanelUnified = () => {
   useEffect(() => {
     const retired = retiredLink.current;
     if (!retired) return;
+    // An effect from the previous render may still see a selected visit
+    // after Escape. Keep the link retired until deselection commits.
+    if (location.key === retired.key && (currentAppointment || selectedPatient)) return;
     retiredLink.current = null;
-    if (location.key === retired.key && !currentAppointment && !selectedPatient) {
-      clearVisitUrl(retired.tab);
-    }
+    if (location.key === retired.key) clearVisitUrl(retired.tab);
   }, [currentAppointment, selectedPatient, location.key, clearVisitUrl]);
 
   // A delayed row lookup must not replace a more recent selection.
