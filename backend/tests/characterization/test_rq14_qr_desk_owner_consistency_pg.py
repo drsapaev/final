@@ -818,3 +818,39 @@ def test_distinct_direction_tags_keep_separate_rows_without_raw_specialty(
     assert (
         drifted not in tags
     ), f"raw specialty spelling must not own a queue row: {tags}"
+
+
+@pytest.mark.integration
+@pytest.mark.queue
+def test_preloaded_queue_hidden_from_row_lock_cannot_issue_number(pg_session):
+    """A successful SELECT does not imply that FOR UPDATE locked the row."""
+    from app.models.online_queue import DailyQueue
+    from app.services.queue_service import queue_service
+    from app.services.queue_svc._base import QueueNotFoundError
+
+    db = pg_session
+    # The migrated scratch DB and its ACL stay untouched. Shadow only the
+    # allocator's relations in this session. Roll back even the NOLOGIN role.
+    if not db.scalar(text("SELECT rolsuper FROM pg_roles WHERE rolname=current_user")):
+        pytest.skip("requires a disposable administrator for the temporary RLS owner")
+    role = f"rq14_lock_{uuid.uuid4().hex}"
+    db.execute(text(f'CREATE ROLE "{role}" NOLOGIN NOSUPERUSER NOBYPASSRLS'))
+    for table in ("daily_queues", "queue_entries", "clinic_settings"):
+        db.execute(text(f"CREATE TEMP TABLE {table} AS TABLE public.{table} WITH NO DATA"))
+        db.execute(text(f'ALTER TABLE pg_temp.{table} OWNER TO "{role}"'))
+    db.execute(text("INSERT INTO pg_temp.daily_queues (id, start_number) VALUES (1, 1)"))
+    db.execute(text("ALTER TABLE pg_temp.daily_queues ENABLE ROW LEVEL SECURITY"))
+    db.execute(text("ALTER TABLE pg_temp.daily_queues FORCE ROW LEVEL SECURITY"))
+    db.execute(text("CREATE POLICY visible ON pg_temp.daily_queues FOR SELECT USING (true)"))
+    db.execute(text("CREATE POLICY filtered ON pg_temp.daily_queues FOR UPDATE USING (false)"))
+    db.execute(text(f'SET LOCAL ROLE "{role}"'))
+    assert db.scalar(text("SELECT row_security_active('pg_temp.daily_queues')"))
+    queue = db.get(DailyQueue, 1)
+    assert queue is not None
+    assert db.execute(text("SELECT id FROM daily_queues WHERE id=1 FOR UPDATE")).first() is None
+
+    with pytest.raises(QueueNotFoundError):
+        queue_service.get_next_queue_number(db, daily_queue=queue, live_numbering=True)
+
+    db.rollback()
+    assert not db.scalar(text("SELECT EXISTS (SELECT FROM pg_roles WHERE rolname=:role)"), {"role": role})

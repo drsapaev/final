@@ -85,7 +85,7 @@ describe('RETRO-3966-01: locked records open an inspection-only ToothModal', () 
     expect(actions).toContain('dental.dental_tm_save');
 
     // honest inspection banner
-    expect(modal).toContain("t('dental2.tooth_inspection_only')");
+    expect(modal).toContain('t(\'dental2.tooth_inspection_only\')');
     // editable controls are wrapped in a disabled fieldset
     expect(modal).toContain('disabled={readOnly}');
   });
@@ -118,7 +118,6 @@ describe('RETRO-3986-01: the dormant third ToothModal consumer carries the contr
     expect(panel).toContain('selectedVisitRecordLocked');
     expect(panel).toContain('toothModalReadOnly={selectedVisitRecordLocked}');
     // the lock derives from the visit protocol record's EMR status with the
-    // DENTVISIT-FE-001 semantics (`signed` is the read-only state)
-    expect(panel).toContain("toLowerCase() === 'signed'");
+    expect(panel).toContain('selectedVisitRecordLocked = [\'signed\', \'amended\'].includes(');
   });
 });

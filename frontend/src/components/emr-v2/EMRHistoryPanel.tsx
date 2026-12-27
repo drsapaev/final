@@ -1,12 +1,12 @@
 
 /**
  * EMRHistoryPanel - Read-only version history sidebar
- * 
+ *
  * Features:
  * - List of versions (version, date, doctor, action)
  * - Status badges: draft / signed / amended
  * - Click to select version (for diff comparison)
- * 
+ *
  * NOT included (by design):
  * - Inline diff
  * - Editing
@@ -14,28 +14,14 @@
  */
 
 import { useState, useEffect, useRef } from 'react';
-import type { ReactNode, ReactElement } from 'react';
+import type { ReactNode } from 'react';
 import React from 'react';
 import { FileText, Pencil, CheckCircle2, FilePenLine, RefreshCw, GitBranch } from 'lucide-react';
 import { apiClient } from '../../api/client';
-import logger from '../../utils/logger';
+import { amendmentReason } from './amendment';
+import { formatRegistrarDateTime } from '../../utils/dateUtils';
 import './EMRHistoryPanel.css';
 import { useTranslation } from '../../i18n/useTranslation';
-
-/**
- * Format date for display
- */
-function formatDate(dateStr: string | number | null | undefined): string {
-    if (!dateStr) return '—';
-    const date = new Date(dateStr);
-    return date.toLocaleDateString('ru-RU', {
-        day: '2-digit',
-        month: '2-digit',
-        year: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-    });
-}
 
 type ChangeType = 'created' | 'updated' | 'signed' | 'amended' | 'restored' | 'migrated' | string;
 
@@ -67,10 +53,9 @@ export interface EMRHistoryPanelProps {
 }
 
 /**
- * Get action label in Russian
+ * Localize action labels, including unknown action types
  */
 function getActionLabel(changeType: ChangeType | undefined, t: TranslateFn): string {
-    if (!changeType) return '';
     const labels: Record<string, string> = {
         created: t('misc.ehp_action_created'),
         updated: t('misc.ehp_action_updated'),
@@ -79,7 +64,7 @@ function getActionLabel(changeType: ChangeType | undefined, t: TranslateFn): str
         restored: t('misc.ehp_action_restored'),
         migrated: t('misc.ehp_action_migrated'),
     };
-    return labels[changeType] || changeType;
+    return changeType && Object.hasOwn(labels, changeType) ? labels[changeType] : t('misc.ehp_unknown');
 }
 
 /**
@@ -95,13 +80,13 @@ function getActionIcon(changeType: ChangeType | undefined): ReactNode {
         restored: RefreshCw,
         migrated: GitBranch,
     };
-    const Icon = changeType ? icons[changeType] : undefined;
+    const Icon = changeType && Object.hasOwn(icons, changeType) ? icons[changeType] : undefined;
     return Icon ? <Icon size={14} /> : null;
 }
 
 /**
  * EMRHistoryPanel Component
- * 
+ *
  * @param {Object} props
  * @param {number} props.visitId - Visit ID to load history for
  * @param {number} props.currentVersion - Currently displayed version
@@ -121,7 +106,11 @@ export function EMRHistoryPanel({
     const { t: rawT } = useTranslation(); const t = rawT as TranslateFn;
     const [history, setHistory] = useState<HistoryRevision[]>([]);
     const [loading, setLoading] = useState(false);
-    const [error, setError] = useState<string | null>(null);
+    const [error, setError] = useState(false);
+    const closeRef = useRef<HTMLButtonElement>(null);
+    useEffect(() => {
+        if (isOpen) closeRef.current?.focus();
+    }, [isOpen]);
 
     // EMRHIST-FE-002 (audit 3886, round 19): fetch results are bound to the
     // visit they were requested for. Every request takes an epoch; a
@@ -137,7 +126,7 @@ export function EMRHistoryPanel({
         if (!visitId) {
             // Cleared context — nothing to show, no stale rows may survive.
             setHistory([]);
-            setError(null);
+            setError(false);
             setLoading(false);
             return;
         }
@@ -147,7 +136,7 @@ export function EMRHistoryPanel({
         // Immediately drop the previous visit's rows while the new request
         // is in flight (they must not stay visible under the new context).
         setHistory([]);
-        setError(null);
+        setError(false);
         setLoading(true);
 
         const loadHistory = async () => {
@@ -155,10 +144,9 @@ export function EMRHistoryPanel({
                 const response = await apiClient.get(`/v2/emr/${visitId}/history`);
                 if (epoch !== fetchEpochRef.current) return;
                 setHistory(response.data.revisions || []);
-            } catch (err) {
+            } catch {
                 if (epoch !== fetchEpochRef.current) return;
-                logger.error('Failed to load history:', err);
-                setError((err instanceof Error ? err.message : String(err)) || t('misc.ehp_ne_udalos_zagruzit_istoriyu'));
+                setError(true);
             } finally {
                 if (epoch === fetchEpochRef.current) setLoading(false);
             }
@@ -168,19 +156,30 @@ export function EMRHistoryPanel({
         return () => {
             fetchEpochRef.current += 1;
         };
-    }, [visitId, isOpen]);
+    }, [visitId, isOpen, currentVersion]);
 
     if (!isOpen) return null;
+
+    const closeOnEscape = (event: React.KeyboardEvent<HTMLElement>) => {
+        if (event.key !== 'Escape' || !onClose) return;
+        event.preventDefault();
+        event.stopPropagation();
+        onClose();
+    };
 
     return (
         <div className="emr-history-panel">
             {/* Header */}
             <div className="emr-history-panel__header">
-                <h3>📜 История изменений</h3>
+                <h3>{t('misc.ehp_title')}</h3>
                 {onClose && (
                     <button
+                        ref={closeRef}
+                        type="button"
+                        aria-label={t('misc.ehp_zakryt')}
                         className="emr-history-panel__close"
                         onClick={onClose}
+                        onKeyDown={closeOnEscape}
                         title={t('misc.ehp_zakryt')}
                     >
                         ×
@@ -192,19 +191,19 @@ export function EMRHistoryPanel({
             <div className="emr-history-panel__content">
                 {loading && (
                     <div className="emr-history-panel__loading">
-                        Загрузка...
+                        {t('misc.ehp_loading')}
                     </div>
                 )}
 
                 {error && (
                     <div className="emr-history-panel__error">
-                        ❌ {error}
+                        {t('misc.ehp_ne_udalos_zagruzit_istoriyu')}
                     </div>
                 )}
 
                 {!loading && !error && history.length === 0 && (
                     <div className="emr-history-panel__empty">
-                        Нет истории изменений
+                        {t('misc.ehp_empty')}
                     </div>
                 )}
 
@@ -213,6 +212,10 @@ export function EMRHistoryPanel({
                         {history.map((revision: HistoryRevision) => {
                             const isCurrentVersion = revision.version === currentVersion;
                             const isSelected = revision.version === selectedVersion;
+                            const amended = revision.change_type === 'amended';
+                            const reason = revision.reason || (amended && amendmentReason(revision.change_summary));
+                            const repeatsAction = (revision.change_type === 'created' && revision.change_summary === 'Initial creation')
+                                || (revision.change_type === 'signed' && revision.change_summary === 'EMR signed and finalized');
 
                             return (
                                 <li
@@ -220,6 +223,7 @@ export function EMRHistoryPanel({
                                     className={`emr-history-panel__item ${isCurrentVersion ? 'emr-history-panel__item--current' : ''} ${isSelected ? 'emr-history-panel__item--selected' : ''}`}
                                     onClick={() => onSelectVersion?.(revision.version)}
                                     onKeyDown={(event: React.KeyboardEvent<HTMLElement>) => {
+                                        closeOnEscape(event);
                                         if (event.key === 'Enter' || event.key === ' ') {
                                             event.preventDefault();
                                             onSelectVersion?.(revision.version);
@@ -236,7 +240,7 @@ export function EMRHistoryPanel({
                                         </span>
                                         {isCurrentVersion && (
                                             <span className="emr-history-panel__current-badge">
-                                                текущая
+                                                {t('misc.ehp_current')}
                                             </span>
                                         )}
                                     </div>
@@ -252,16 +256,16 @@ export function EMRHistoryPanel({
                                     </div>
 
                                     {/* Summary (if available) */}
-                                    {revision.change_summary && (
+                                    {!amended && !repeatsAction && revision.change_summary && (
                                         <div className="emr-history-panel__summary">
                                             {revision.change_summary}
                                         </div>
                                     )}
 
                                     {/* Reason (for amendments) */}
-                                    {revision.reason && (
+                                    {reason && (
                                         <div className="emr-history-panel__reason">
-                                            💬 {revision.reason}
+                                            <strong>{t('emr_workspace.amendment_reason')}</strong> {reason}
                                         </div>
                                     )}
 
@@ -272,7 +276,7 @@ export function EMRHistoryPanel({
                                         fallback); no invented names. */}
                                     <div className="emr-history-panel__footer">
                                         <span className="emr-history-panel__date">
-                                            {formatDate(revision.created_at ?? revision.edited_at)}
+                                            {formatRegistrarDateTime(revision.created_at ?? revision.edited_at) || '—'}
                                         </span>
                                         {(() => {
                                             const author = revision.created_by ?? revision.edited_by;
@@ -292,11 +296,10 @@ export function EMRHistoryPanel({
 
             {/* Footer: hint */}
             <div className="emr-history-panel__hint">
-                Нажмите на версию для сравнения
+                {t('misc.ehp_hint')}
             </div>
         </div>
     );
 }
 
 export default EMRHistoryPanel;
-

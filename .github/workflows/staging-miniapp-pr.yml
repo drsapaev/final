@@ -49,6 +49,9 @@ on:
       native-arq:
         type: boolean
         default: false
+      native-registrar-candidate:
+        type: boolean
+        default: false
       native-registrar-arq:
         type: boolean
         default: false
@@ -56,6 +59,9 @@ on:
         type: boolean
         default: false
       native-lab-arq:
+        type: boolean
+        default: false
+      native-lab-candidate:
         type: boolean
         default: false
       native-booking:
@@ -753,13 +759,33 @@ jobs:
       (inputs.native-protected || inputs.native-live || inputs.native-arq || inputs.native-menu || inputs.native-booking) &&
       !inputs.native-rehearsal &&
       (!inputs.native-lab-arq || inputs.native-arq) &&
+      (!inputs.native-lab-candidate ||
+       (inputs.native-lab-arq && inputs.native-arq && !inputs.native-registrar-arq &&
+        !inputs.native-lab-release && !inputs.native-live && !inputs.native-live-merged &&
+        !inputs.native-menu && !inputs.native-booking && !inputs.native-protected &&
+        !inputs.native-queue-clear && !inputs.clear-staging-menu-queue && !inputs.confirm-queue-clear &&
+        github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
+        github.run_attempt == '1' && github.ref == 'refs/heads/main' && github.workflow_sha == github.sha &&
+        github.workflow_ref == 'drsapaev/final/.github/workflows/staging-miniapp-native-live.yml@refs/heads/main' &&
+        inputs.source-sha == 'de42cd5325b8e33a022355c78ca5e55566984e91')) &&
+      (!inputs.native-registrar-candidate ||
+       (inputs.native-registrar-arq && inputs.native-arq && !inputs.native-lab-arq &&
+        !inputs.native-lab-release && !inputs.native-lab-candidate && !inputs.native-protected &&
+        !inputs.native-live && !inputs.native-live-merged && !inputs.native-menu && !inputs.native-booking &&
+        !inputs.native-queue-clear && !inputs.clear-staging-menu-queue && !inputs.confirm-queue-clear &&
+        github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+        github.workflow_ref == 'drsapaev/final/.github/workflows/staging-miniapp-native-live.yml@refs/heads/main' &&
+        github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
+        github.run_attempt == '1' && github.workflow_sha == github.sha &&
+        inputs.source-sha == '60cfad8a4e1241c8d86beea56291940983593130')) &&
       (!inputs.native-lab-release || inputs.native-registrar-arq) &&
       (!inputs.native-registrar-arq ||
        (inputs.native-arq && !inputs.native-lab-arq && !inputs.native-queue-clear &&
         github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
         !inputs.clear-staging-menu-queue && !inputs.confirm-queue-clear &&
         github.run_attempt == '1' && github.ref == 'refs/heads/main' &&
-        ((!inputs.native-lab-release &&
+        (inputs.native-registrar-candidate ||
+         (!inputs.native-lab-release &&
           inputs.source-sha == '6032573b5324ea9229d9ebf6c145b04570976dd3') ||
          (inputs.native-lab-release &&
           inputs.source-sha == '354175777cccda4563ee3e46965e720911e2290f')))) &&
@@ -806,6 +832,8 @@ jobs:
       RUN_MERGED_LIVE_ACCEPTANCE: ${{ inputs.native-live-merged }}
       RUN_ARQ_ACCEPTANCE: ${{ inputs.native-arq }}
       RUN_LAB_ARQ_ACCEPTANCE: ${{ inputs.native-lab-arq }}
+      RUN_LAB_CANDIDATE: ${{ inputs.native-lab-candidate }}
+      RUN_REGISTRAR_CANDIDATE: ${{ inputs.native-registrar-candidate }}
       RUN_REGISTRAR_ARQ: ${{ inputs.native-registrar-arq }}
       RUN_LAB_RELEASE: ${{ inputs.native-lab-release }}
       USE_PRIVATE_ARQ_MENU: ${{ inputs.native-lab-arq || inputs.native-registrar-arq }}
@@ -971,7 +999,7 @@ jobs:
           fi
 
       - name: Verify the exact PR 4251 metadata
-        if: env.RUN_LAB_ARQ_ACCEPTANCE == 'true'
+        if: env.RUN_LAB_ARQ_ACCEPTANCE == 'true' && !inputs.native-lab-candidate
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1140,6 +1168,52 @@ jobs:
             printf 'CURRENT_MAIN_SHA=%s\n' "$main_sha" >> "$GITHUB_ENV"
             printf 'PR #4408 booking source verification: PASS at exact head %s on current main %s.\n' \
               "$sha" "$main_sha" >> "$GITHUB_STEP_SUMMARY"
+          elif [[ "$RUN_LAB_ARQ_ACCEPTANCE" == true && "$RUN_LAB_CANDIDATE" == true ]]; then
+            # The merged candidate is immutable. The workflow and its trusted
+            # helpers must still come from the current main revision.
+            cat > "$d/verify-lab-candidate.sh" <<'SH'
+          set -euo pipefail
+          source=$1 sha=$2 workflow=$3 phase=$4
+          test "$sha" = de42cd5325b8e33a022355c78ca5e55566984e91
+          [[ "$workflow" =~ ^[a-f0-9]{40}$ ]]
+          test "$GITHUB_REPOSITORY" = drsapaev/final
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$GITHUB_ACTOR" = "$GITHUB_REPOSITORY_OWNER"
+          test "$GITHUB_TRIGGERING_ACTOR" = "$GITHUB_REPOSITORY_OWNER"
+          test "$GITHUB_SHA" = "$workflow"
+          test "$WORKFLOW_REF" = 'drsapaev/final/.github/workflows/staging-miniapp-native-live.yml@refs/heads/main'
+          git -C "$source" fetch -q --no-tags --depth=64 https://github.com/drsapaev/final.git \
+            refs/heads/main:refs/remotes/origin/main
+          test "$(git -C "$source" rev-parse refs/remotes/origin/main)" = "$workflow"
+          git -C "$source" merge-base --is-ancestor "$sha" "$workflow"
+          test "$(git -C "$source" rev-parse "$sha^{tree}")" = 5ba60203dcaa46c61987417c37641e8ed2ad5a49
+          test "$(git -C "$source" rev-parse "$sha:docs/audit-registry/registry.json")" = 093968f1364b9eb8004d6c5bf6bfa753e6f85045
+          # Pin both revisions across the reviewed Registrar role mapping change.
+          test "$(git -C "$source" rev-parse "$sha:ops/scripts/staging_lab_arq_worker.py")" = 56c7180509e4d4398ecd7cb69bd10ff4a88a941c
+          test "$(git -C "$source" rev-parse "$workflow:ops/scripts/staging_lab_arq_worker.py")" = 18ea5817a158cc43f544b78b17097bf04813b274
+          test "$(git -C "$source" rev-parse "$workflow:ops/scripts/staging_miniapp_arq_check.py")" = 706ecb114ed1994c33ec552dd1514d9d6b787eaa
+          git -C "$source" diff --quiet --no-ext-diff --no-textconv --no-renames --ignore-submodules=none \
+            "$sha" "$workflow" -- ops/scripts/staging_miniapp_arq_check.py \
+            scripts/provision_encounter_benefit_role.py scripts/provision_all_free_backend_role.py \
+            scripts/provision_encounter_financial_role.py scripts/provision_capability_namespace.py \
+            backend/app/db/financial_capability_contract.py
+          case "$phase" in
+            checkout) ;;
+            runtime)
+              test "$(git -C "$source" rev-parse HEAD)" = "$sha"
+              git -C "$source" diff --quiet --no-ext-diff --no-textconv --ignore-submodules=none HEAD --
+              ;;
+            *) exit 1 ;;
+          esac
+          SH
+            bash "$d/verify-lab-candidate.sh" "$source" "$sha" "$WORKFLOW_SHA" checkout
+            helper=ops/scripts/staging_miniapp_arq_check.py
+            git -C "$source" show "$WORKFLOW_SHA:$helper" > "$d/arq-check.py"
+            test -s "$d/arq-check.py"
+            printf 'Lab merged candidate source verification: PASS at `%s` on workflow `%s`.\n' \
+              "$sha" "$WORKFLOW_SHA" >> "$GITHUB_STEP_SUMMARY"
           elif [[ "$RUN_LAB_ARQ_ACCEPTANCE" == true ]]; then
             # One explicitly pinned integration commit; it must also be the live PR head.
             pinned_app=f18538ea35d0f010d1238178237812b8af424d09
@@ -1220,6 +1294,52 @@ jobs:
             git -C "$source" show "$WORKFLOW_SHA:$helper" > "$d/arq-check.py"
             test -s "$d/arq-check.py"
             printf 'Lab release source, tree and restricted support delta verified at `%s`.\n' "$sha" >> "$GITHUB_STEP_SUMMARY"
+          elif [[ "$RUN_REGISTRAR_CANDIDATE" == true ]]; then
+            # Only this reviewed tree is permitted. Recheck before credentials,
+            # public ingress and the single reminder, even if the refs move.
+            cat > "$d/verify-registrar-candidate.sh" <<'SH'
+          set -euo pipefail
+          source=$1 sha=$2 workflow=$3 phase=$4
+          test "$sha" = 60cfad8a4e1241c8d86beea56291940983593130
+          [[ "$workflow" =~ ^[a-f0-9]{40}$ ]]
+          test "$GITHUB_REPOSITORY" = drsapaev/final
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$GITHUB_ACTOR" = "$GITHUB_REPOSITORY_OWNER"
+          test "$GITHUB_TRIGGERING_ACTOR" = "$GITHUB_REPOSITORY_OWNER"
+          test "$GITHUB_SHA" = "$workflow"
+          test "$WORKFLOW_REF" = 'drsapaev/final/.github/workflows/staging-miniapp-native-live.yml@refs/heads/main'
+          git -C "$source" fetch -q --no-tags --depth=1 https://github.com/drsapaev/final.git \
+            refs/heads/main:refs/remotes/origin/main \
+            refs/heads/codex/registrar-candidate-60cfad8a:refs/remotes/origin/registrar
+          test "$(git -C "$source" rev-parse refs/remotes/origin/main)" = "$workflow"
+          test "$(git -C "$source" rev-parse refs/remotes/origin/registrar)" = "$sha"
+          test "$(git -C "$source" rev-parse "$sha^{tree}")" = fee27f463a79d1123ba72738a987236043e50a69
+          worker=18ea5817a158cc43f544b78b17097bf04813b274
+          helper=706ecb114ed1994c33ec552dd1514d9d6b787eaa
+          test "$(git -C "$source" rev-parse "$workflow:ops/scripts/staging_lab_arq_worker.py")" = "$worker"
+          test "$(git -C "$source" rev-parse "$workflow:ops/scripts/staging_miniapp_arq_check.py")" = "$helper"
+          git -C "$source" diff --quiet --no-ext-diff --no-textconv --no-renames --ignore-submodules=none \
+            "$sha" "$workflow" -- ops/scripts/staging_miniapp_arq_check.py \
+            scripts/provision_encounter_benefit_role.py scripts/provision_all_free_backend_role.py \
+            scripts/provision_encounter_financial_role.py scripts/provision_capability_namespace.py \
+            backend/app/db/financial_capability_contract.py
+          case "$phase" in
+            checkout) ;;
+            runtime)
+              test "$(git -C "$source" rev-parse HEAD)" = "$sha"
+              git -C "$source" diff --quiet --no-ext-diff --no-textconv --ignore-submodules=none HEAD --
+              test "$(git hash-object --no-filters "$source/../limited-worker.py")" = "$worker"
+              test "$(git hash-object --no-filters "$source/../arq-check.py")" = "$helper"
+              ;;
+            *) exit 1 ;;
+          esac
+          SH
+            bash "$d/verify-registrar-candidate.sh" "$source" "$sha" "$WORKFLOW_SHA" checkout
+            git -C "$source" show "$WORKFLOW_SHA:ops/scripts/staging_miniapp_arq_check.py" > "$d/arq-check.py"
+            test -s "$d/arq-check.py"
+            printf 'Registrar stage 11 exact source and trusted helpers: PASS at %s.\n' "$sha" >> "$GITHUB_STEP_SUMMARY"
           elif [[ "$RUN_REGISTRAR_ARQ" == true ]]; then
             # Registrar release candidate. Always use the current protected dispatcher and helper.
             test "$sha" = 6032573b5324ea9229d9ebf6c145b04570976dd3
@@ -1286,7 +1406,7 @@ jobs:
           fi
           if [[ ( "$RUN_LAB_ARQ_ACCEPTANCE" == true || "$RUN_REGISTRAR_ARQ" == true ) && "$RUN_QUEUE_CLEAR" == false ]]; then
             worker_path=ops/scripts/staging_lab_arq_worker.py
-            test "$(git -C "$source" rev-parse "$WORKFLOW_SHA:$worker_path")" = 56c7180509e4d4398ecd7cb69bd10ff4a88a941c
+            test "$(git -C "$source" rev-parse "$WORKFLOW_SHA:$worker_path")" = 18ea5817a158cc43f544b78b17097bf04813b274
             git -C "$source" show "$WORKFLOW_SHA:$worker_path" > "$d/limited-worker.py"
             test -s "$d/limited-worker.py"
           fi
@@ -1910,6 +2030,14 @@ jobs:
           test "$main_sha" = "$CURRENT_MAIN_SHA"
           test "$main_sha" = "$REVIEWED_SHA"
 
+      - name: Recheck Registrar candidate before loading staging credentials
+        if: inputs.native-registrar-candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/miniapp-native-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          bash "$d/verify-registrar-candidate.sh" "$d/source" "$REVIEWED_SHA" "$WORKFLOW_SHA" runtime
+
       - name: Start protected synthetic stack with token only in sealed backend
         if: >-
           github.event_name == 'workflow_dispatch' &&
@@ -2078,6 +2206,7 @@ jobs:
           import sys
 
           d = Path(sys.argv[1])
+          arq, menu, lab, clear, booking = sys.argv[2:]
           root = "/usr/share/nginx/html"
           assets = sorted({p.removeprefix(root) for p in (d / "asset-list").read_text().splitlines()})
           assert 0 < len(assets) <= 1000
@@ -2085,9 +2214,9 @@ jobs:
           prefix = "/api/v1/telegram/mini-app/"
           exact_api = ("auth/exchange", "auth/refresh", "auth/logout", "sessions/list",
                        "sessions/revoke-all", "patient/manifest", "cabinet/summary")
-          if sys.argv[2] == "true":
+          if arq == "true":
               exact_api = ("auth/exchange", "patient/manifest", "cabinet/summary", "onboarding/requests")
-          elif sys.argv[6] == "true":
+          elif booking == "true":
               # Booking does not require the cabinet's queue or clinical data.
               exact_api = tuple(path for path in exact_api if path != "cabinet/summary")
               exact_api += ("booking-requests", "booking-requests/list")
@@ -2099,16 +2228,28 @@ jobs:
               *[f'    "GET:{path}" static;' for path in assets],
               *[f'    "POST:{prefix}{path}" api;' for path in exact_api],
           ]
-          # Only the pinned Lab release may read sessions during the reminder probe.
-          if (sys.argv[2:] == ["true", "false", "false", "false", "false"]
-                  and os.environ.get("RUN_LAB_RELEASE") == "true"
-                  and os.environ.get("RUN_REGISTRAR_ARQ") == "true"):
+          # Keep the Lab outcome log independent of the narrower session-list grant.
+          reminder_only = arq == "true" and menu == clear == booking == "false"
+          lab_probe = reminder_only and lab == "true"
+          release = os.environ.get("RUN_LAB_RELEASE")
+          registrar = os.environ.get("RUN_REGISTRAR_ARQ")
+          candidate = os.environ.get("RUN_LAB_CANDIDATE")
+          reviewed = os.environ.get("REVIEWED_SHA")
+          legacy_lab = (
+              reminder_only and lab == candidate == "false" and release == registrar == "true"
+              and reviewed == "354175777cccda4563ee3e46965e720911e2290f"
+          )
+          candidate_lab = (
+              lab_probe and candidate == "true" and release == registrar == "false"
+              and reviewed == "de42cd5325b8e33a022355c78ca5e55566984e91"
+          )
+          if legacy_lab or candidate_lab:
               routes.append(f'    ~^POST:{prefix}sessions/list$ api;')
-          if sys.argv[2] == "true":
+          if arq == "true":
               routes.append('    "GET:/telegram/mini-app/patient?section=appointments" static;')
           else:
               routes.append('    ~^POST:/api/v1/telegram/mini-app/sessions/[a-f0-9-][a-f0-9-]*/revoke$ api;')
-          if sys.argv[6] == "true":
+          if booking == "true":
               routes.extend([
                   '    "GET:/telegram/mini-app/patient?section=appointments" static;',
                   '    "GET:/api/v1/public-site/booking-options?locale=ru" api;',
@@ -2118,7 +2259,7 @@ jobs:
                   '    "GET:/api/v1/public-site/booking-options?locale=kk" api;',
                   r'    "~^GET:/api/v1/public-site/availability\?service_slug=synthetic-booking-service-[a-f0-9]{10}&doctor_slug=synthetic-booking-doctor-[a-f0-9]{10}&date=[0-9]{4}-[0-9]{2}-[0-9]{2}$" api;',
               ])
-          if sys.argv[3] == "true":
+          if menu == "true":
               routes.append('    "POST:/api/v1/telegram/webhook" webhook;')
           conf = r"""
           map_hash_bucket_size 256;
@@ -2155,7 +2296,7 @@ jobs:
               }
           }
           """
-          if sys.argv[4:] == ["true", "false"]:
+          if lab_probe:
               # Lab only. Never use the default request format, even for failures.
               # Keep just a fixed outcome in gateway shared memory until teardown.
               lab_maps = r"""
@@ -2179,7 +2320,7 @@ jobs:
           """
               conf = conf.replace("server {", lab_maps + "server {", 1).replace(
                   "access_log off;", "access_log /dev/shm/lab-submit lab_outcome if=$lab_submit;")
-          if sys.argv[6] == "true":
+          if booking == "true":
               # Record fixed method/path classes only for this synthetic booking endpoint.
               # $uri excludes query args; never log the URI, headers/body, IP, user agent or response.
               booking_maps = r"""
@@ -2416,7 +2557,11 @@ jobs:
                       == ("postgresql", "postgres", 5432, "miniapp_synthetic", "miniapp_synthetic"))
               require(not url.query)
               require(not os.environ.get("TELEGRAM_BOT_TOKEN"))
-              registrar = sys.argv[1] == "6032573b5324ea9229d9ebf6c145b04570976dd3" or sys.argv[1] == "354175777cccda4563ee3e46965e720911e2290f"
+              registrar = sys.argv[1] in (
+                  "6032573b5324ea9229d9ebf6c145b04570976dd3",
+                  "60cfad8a4e1241c8d86beea56291940983593130",
+                  "354175777cccda4563ee3e46965e720911e2290f",
+              )
               runtime = "registrar_reminder_runtime" if registrar else "lab_seed_runtime"
               capability = "registrar_finance_capability" if registrar else "lab_finance_capability"
               with tempfile.TemporaryDirectory(prefix="reminder-role-setup-") as temp:
@@ -2607,7 +2752,7 @@ jobs:
             # Never capture or forward backend output, including exception text and Telegram IDs.
             if printf '%s\n' "$STAGING_TELEGRAM_CHAT_ID" | \
               "$d/compose" exec -T backend python -c "$verify_bot" >/dev/null 2>&1; then
-              echo 'Lab Telegram preflight passed: approved bot and private chat, no webhook or pending updates.'
+              echo 'Telegram preflight passed: approved bot and private chat, no webhook or pending updates.'
             else
               case "$?" in
                 51) reason=backend_unavailable ;;
@@ -2624,7 +2769,7 @@ jobs:
                 63) reason=rate_limited ;;
                 *)  reason=backend_execution ;;
               esac
-              printf '::error::Lab Telegram preflight failed: %s.\n' "$reason"
+              printf '::error::Telegram preflight failed: %s.\n' "$reason"
               exit 1
             fi
             seed_output=''
@@ -2948,6 +3093,12 @@ jobs:
           unset BOOKING_BACKEND_TOKEN
           umask 077
           d="$RUNNER_TEMP/miniapp-native-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          if [[ "$RUN_REGISTRAR_CANDIDATE" == true ]]; then
+            bash "$d/verify-registrar-candidate.sh" "$d/source" "$REVIEWED_SHA" "$WORKFLOW_SHA" runtime
+          fi
+          if [[ "$RUN_LAB_CANDIDATE" == true ]]; then
+            bash "$d/verify-lab-candidate.sh" "$d/source" "$REVIEWED_SHA" "$WORKFLOW_SHA" runtime
+          fi
           host=miniapp-staging.finalclinic.fyi
           origin="https://$host"
           patient=/telegram/mini-app/patient
@@ -4450,6 +4601,13 @@ jobs:
           umask 077
           d="$RUNNER_TEMP/miniapp-native-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           project="miniapp-native-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          if [[ "$RUN_REGISTRAR_CANDIDATE" == true ]]; then
+            bash "$d/verify-registrar-candidate.sh" "$d/source" "$REVIEWED_SHA" "$WORKFLOW_SHA" runtime
+          fi
+          if [[ "$RUN_LAB_CANDIDATE" == true ]]; then
+            bash "$d/verify-lab-candidate.sh" "$d/source" "$REVIEWED_SHA" "$WORKFLOW_SHA" runtime
+            test ! -e "$d/menu-install-armed"
+          fi
           test -n "$ARQ_STAGING_BOT_TOKEN"
           token=$ARQ_STAGING_BOT_TOKEN
           unset ARQ_STAGING_BOT_TOKEN
@@ -4466,8 +4624,10 @@ jobs:
               test "$(git -C "$d/source" rev-parse HEAD)" = "$REVIEWED_SHA"
               test "$(git -C "$d/source" rev-list --parents -n1 "$WORKFLOW_SHA")" = "$WORKFLOW_SHA $REVIEWED_SHA"
               test "$(git -C "$d/source" rev-parse "HEAD^{tree}")" = 07486aaa92bdf5e731677dd5da590471dda1b762
-              test "$(git hash-object --no-filters "$d/limited-worker.py")" = 56c7180509e4d4398ecd7cb69bd10ff4a88a941c
+              test "$(git hash-object --no-filters "$d/limited-worker.py")" = 18ea5817a158cc43f544b78b17097bf04813b274
               test "$(git hash-object --no-filters "$d/arq-check.py")" = 706ecb114ed1994c33ec552dd1514d9d6b787eaa
+            elif [[ "$RUN_REGISTRAR_CANDIDATE" == true ]]; then
+              test "$REVIEWED_SHA" = 60cfad8a4e1241c8d86beea56291940983593130
             else
               git -C "$d/source" fetch -q --no-tags --depth=1 https://github.com/drsapaev/final.git \
                 refs/heads/main:refs/remotes/origin/main \

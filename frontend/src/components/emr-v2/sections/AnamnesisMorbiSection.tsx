@@ -1,7 +1,7 @@
 
 /**
  * AnamnesisMorbiSection - Анамнез заболевания с "Мой опыт"
- * 
+ *
  * Uses Doctor History (📜) + Section Templates.
  * History = personal phrases from doctor's past records.
  */
@@ -19,7 +19,7 @@ import { useTranslation } from '@/i18n/useTranslation';
 
 /**
  * AnamnesisMorbiSection Component
- * 
+ *
  * @param {Object} props
  * @param {string} props.value - Current value
  * @param {Function} props.onChange - Change handler
@@ -52,6 +52,7 @@ export function AnamnesisMorbiSection({
   doctorId,
   specialty = 'general'
 }: AnamnesisMorbiSectionProps) {
+  const { t } = useTranslation();
   const [showMyExperience, setShowMyExperience] = useState(false);
 
   // 📜 Doctor History (Personal Learning) - NOT AI
@@ -98,7 +99,8 @@ export function AnamnesisMorbiSection({
 
   return (
     <EMRSection
-      title="Анамнез заболевания"
+      sectionKey="anamnesis_morbi"
+      title={t('emr_workspace.anamnesis_morbi')}
       icon="📖"
       disabled={disabled}
       defaultOpen={defaultOpen}
@@ -110,11 +112,11 @@ export function AnamnesisMorbiSection({
         count={templates.length} />
 
       }>
-      
+
             <EMRSmartFieldV2
         value={value}
         onChange={onChange}
-        placeholder="История текущего заболевания..."
+        placeholder={t('emr_workspace.anamnesis_morbi_hint')}
         multiline
         rows={3}
         disabled={disabled}
@@ -125,7 +127,7 @@ export function AnamnesisMorbiSection({
         onApplySuggestion={onApplySuggestion}
         onDismissSuggestion={onDismissSuggestion}
         showAIButton={false} />
-      
+
 
             {/* My Experience Panel */}
             <DoctorTemplatesPanel
@@ -134,10 +136,9 @@ export function AnamnesisMorbiSection({
         onApply={handleApplyTemplate}
         onClose={() => setShowMyExperience(false)}
         isOpen={showMyExperience} />
-      
+
         </EMRSection>);
 
 }
 
 export default AnamnesisMorbiSection;
-

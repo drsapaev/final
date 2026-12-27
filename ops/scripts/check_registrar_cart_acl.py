@@ -210,13 +210,13 @@ def validate_contract(data: dict[str, Any]) -> None:
     ):
         raise ValueError("unsupported contract")
     # The proposal is explicitly bound to the canonical public capability
-    # namespace and reviewed migration revision; the actual DB revision is
-    # not proven by this catalogue-only checker.
+    # namespace and intended migration head; the actual DB revision and
+    # opt-in 0180 privileges are not proven by this catalogue-only checker.
     if (
         data.get("application_schema") != "public"
         or data.get("private_schema")
         != "clinic_internal_5fb2309029087ddd402703a4392c9faa"
-        or data.get("intended_alembic_head") != "0178_visit_start_patient"
+        or data.get("intended_alembic_head") != "0180_free_visit_guard"
     ):
         raise ValueError("unsupported schema or revision")
     ops = data["operations"]
@@ -242,6 +242,7 @@ def validate_contract(data: dict[str, Any]) -> None:
                 "ownership",
                 "rls",
                 "table",
+                "table_acl",
                 "columns",
                 "row_lock",
                 "lock_acl",
@@ -516,6 +517,14 @@ def evaluate(
         return result(FAIL, "REQUIRED_RELATION_MISSING")
     if rel["kind"] not in ("r", "p"):
         return result(FAIL, "UNEXPECTED_RELATION_KIND")
+    if kind == "table_acl":
+        # Trusted relation locks require a table-level privilege, not merely
+        # an equivalent SELECT grant on each currently existing column.
+        return (
+            result(PASS, "TABLE_LEVEL_ACL_PRESENT")
+            if check["privilege"] in rel["privileges"]
+            else result(FAIL, "TABLE_LEVEL_ACL_MISSING")
+        )
     if kind == "table":
         return (
             result(PASS, "REQUIRED_TABLE_OR_ALL_COLUMN_ACL_PRESENT")

@@ -55,6 +55,45 @@ beforeEach(async () => {
 });
 
 describe('EMRHIST-FE-001: canonical DTO keys created_at/created_by', () => {
+  it('uses clinic time and supports closing the localized history from the keyboard', async () => {
+    const onClose = vi.fn();
+    getMock.mockResolvedValueOnce({ data: { revisions: [{
+      ...revisionB(2), created_at: '2026-11-06T20:30:00Z', change_type: 'unknown_action',
+    }] } });
+    render(<ThemeProvider><EMRHistoryPanel visitId={5} currentVersion={2} isOpen onClose={onClose} /></ThemeProvider>);
+    expect(await screen.findByText(/07\.11\.2026.*01:30/)).toBeVisible();
+    expect(screen.queryByText('unknown_action')).not.toBeInTheDocument();
+    await act(async () => { await i18n.changeLanguage('uz-Latn'); });
+    expect(screen.getByRole('heading', { name: 'O‘zgarishlar tarixi' })).toBeVisible();
+    const close = screen.getByRole('button', { name: 'O‘zgarishlar tarixini yopish' });
+    expect(close).toHaveFocus();
+    fireEvent.keyDown(close, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(getMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not expose raw transport errors in the history', async () => {
+    getMock.mockRejectedValueOnce(new Error('SYNTHETIC-private-debug-info'));
+    render(<ThemeProvider><EMRHistoryPanel visitId={5} isOpen /></ThemeProvider>);
+    expect(await screen.findByText('Не удалось загрузить историю')).toBeVisible();
+    expect(screen.queryByText(/private-debug/)).not.toBeInTheDocument();
+  });
+
+  it('refreshes the open history after an amendment and renders the authored reason', async () => {
+    getMock.mockResolvedValueOnce({ data: { revisions: [revisionB(2)] } })
+      .mockResolvedValueOnce({ data: { revisions: [{ ...revisionB(3), change_type: 'amended',
+        change_summary: 'Changed: notes | Reason: DEV-DEMO correction' }, revisionB(2)] } });
+    const history = (version: number) => (
+      <ThemeProvider><EMRHistoryPanel visitId={5} currentVersion={version} isOpen /></ThemeProvider>
+    );
+    const { rerender } = render(history(2));
+    await screen.findByText('ревизия B2');
+    rerender(history(3));
+    expect(await screen.findByText('DEV-DEMO correction')).toBeVisible();
+    expect(screen.queryByText(/Changed: notes/)).toBeNull();
+    expect(getMock).toHaveBeenCalledTimes(2);
+  });
+
   it('renders the formatted date and the author id from the backend contract', async () => {
     getMock.mockResolvedValue({
       data: {

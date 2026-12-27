@@ -1,3 +1,6 @@
+import { VisitNavigation } from './workspace/VisitNavigation';
+import { VisitIdentity } from '../common/VisitIdentity';
+import { formatRegistrarDateTime } from '../../utils/dateUtils';
 import { useTranslation } from '../../i18n/useTranslation';
 /**
  * EMRContainerV2 - Modular EMR container using v2 sections
@@ -117,7 +120,12 @@ interface EMRContainerV2Props {
     patientId?: string | number | null;
     specialty?: string;
     patientName?: string;
+    patientPhone?: string;
     isReadOnly?: boolean;
+    /** A direct link may not have a matching row in today's worklist. */
+    requireVisitStatus?: boolean;
+    /** Opt-in for a doctor's own visits. Review surfaces cannot sign a draft. */
+    readOnlyActions?: 'review' | 'completed';
     completionBusy?: boolean;
     onComplete?: (savedData: Record<string, unknown>) => Promise<void> | void;
     onCompletionBlocked?: () => void;
@@ -273,6 +281,7 @@ interface EMRHookResult {
     version: number | null;
     rowVersion: number;
     canUndo: boolean;
+    canUndoTreatmentInsertion: boolean;
     canRedo: boolean;
     loadEMR: (forceRefresh?: boolean) => Promise<unknown>;
     saveEMR: (opts?: Record<string, unknown>) => Promise<unknown>;
@@ -310,8 +319,11 @@ export function EMRContainerV2({
     visitId,
     patientId = null,
     patientName,
+    patientPhone,
     specialty,
-    isReadOnly = false,
+    isReadOnly: requestedReadOnly = false,
+    readOnlyActions: requestedActions,
+    requireVisitStatus = false,
     completionBusy = false,
     onComplete,
     onCompletionBlocked,
@@ -329,6 +341,14 @@ export function EMRContainerV2({
     const canonicalSpecialty = normalizeSpecialty(specialty);
     const workspaceState = useEMRWorkspace(visitId, patientId);
     const workspace = workspaceState.status === 'ready' ? workspaceState.data : undefined;
+    // A document's status cannot tell us whether the visit is still active.
+    const visitStatus = workspace && String(workspace.visit.id) === String(visitId)
+        && String(workspace.patient.id) === String(patientId)
+        ? workspace.visit.status?.trim().toLowerCase() : undefined;
+    const closedVisit = ['closed', 'completed', 'served', 'done'].includes(visitStatus ?? '');
+    const awaitingActiveVisit = requireVisitStatus && visitStatus !== 'open' && visitStatus !== 'in_progress';
+    const isReadOnly = requestedReadOnly || closedVisit || awaitingActiveVisit;
+    const readOnlyActions = requestedReadOnly ? requestedActions : isReadOnly ? 'review' : undefined;
     const {
         emr,
         data,
@@ -347,6 +367,7 @@ export function EMRContainerV2({
         version,
         rowVersion,
         canUndo,
+        canUndoTreatmentInsertion,
         canRedo,
         loadEMR,
         saveEMR,
@@ -358,6 +379,9 @@ export function EMRContainerV2({
         redo,
         reloadFromServer,
     } = useEMR(visitId, { specialty: canonicalSpecialty, patientId }) as EMRHookResult;
+    const sessionEnded = accessDenied && typeof error === 'object' && error !== null
+        && 'status' in error && error.status === 401;
+    const sessionNotice = isDirty ? t('emr_workspace.session_ended_dirty') : t('emr_workspace.session_ended');
     const savedPatientAge = data?.patient_age;
     const patientAge = savedPatientAge !== undefined && savedPatientAge !== null && String(savedPatientAge).trim()
         ? String(savedPatientAge).trim()
@@ -395,11 +419,19 @@ export function EMRContainerV2({
     // container must render the amendment branch for exactly that window
     // (the stale-local draft is preserved; the reasoned amendment is the
     // sanctioned pathway onto the server's signed record).
-    const amendAllowed = (isSigned || isAmended || serverFinalized) && !isReadOnly && !isPreparingCompletion && !completionBusy && !accessDenied;
+    const reviewFinalized = isReadOnly && !!readOnlyActions && (isSigned || isAmended)
+        && !!workspace && ['in_progress', 'closed', 'completed', 'served', 'done'].includes(workspace.visit.status)
+        && String(workspace.visit.id) === String(visitId) && String(workspace.patient.id) === String(patientId)
+        && String(emr?.visit_id) === String(visitId) && String(emr?.patient_id) === String(patientId)
+        && rowVersion > 0;
+    const amendAllowed = (isSigned || isAmended || serverFinalized) && (!isReadOnly || reviewFinalized)
+        && !identityBlocked && !isPreparingCompletion && !completionBusy && !accessDenied;
     const savedEMRStatus = String(emr?.status ?? '').trim().toLowerCase();
     const saveActionId = useId();
     const requiresSave = isDirty || !emr?.id || savedEMRStatus === 'draft';
     const canSignReadOnly = isReadOnly
+        && readOnlyActions !== 'review'
+        && !isAmended
         && Boolean(emr?.id)
         && savedEMRStatus !== ''
         && savedEMRStatus !== 'draft'
@@ -438,67 +470,39 @@ export function EMRContainerV2({
         enabled: Boolean(emr) && !editingDisabled && !accessDenied,
     });
 
-    // RETRO-3971-04 residual (post-merge re-review of 4009): the unmount
-    // flush above is a best-effort safety net — a clinical draft must not
-    // depend on a fire-and-forget destructor. The container (the visit
-    // owner) registers its dirty draft in the SHARED App-level leave
-    // guard: SPA navigation / browser Back / logout pass through the
-    // explicit Stay / Retry / Discard dialog, and «Save and leave» is an
-    // AWAITED draft save that only proceeds on the server's acknowledged
-    // write of the current visit. Read-only observers and access-denied
-    // mounts register nothing — they own no draft.
-    useEMRLeaveGuard({
-        visitId,
-        isDirty,
-        isSaving,
-        saveEMR,
-        reloadFromServer,
-        // RETRO-3971-04 P1: route-level Discard синхронно подавляет
-        // PR-4009 unmount autosave ДО асинхронного reload — отброшенный
-        // врачом черновик не может уйти на сервер из деструктора.
-        onDiscard: suppressOnDiscard,
-        enabled: !isReadOnly && !accessDenied && !identityBlocked,
-    });
-
-    // Navigation guard
-    useBeforeUnload(isDirty);
-
-    // DERMAHOTKEY-FE-001 (audit 3892): expose the dirty flag so panel-level
-    // exits (e.g. the dermatologist Escape hotkey) can guard against
-    // silently discarding an unsaved draft. Optional and purely additive.
-    useEffect(() => {
-        onDirtyChange?.(isDirty);
-        return () => {
-            onDirtyChange?.(false);
-        };
-    }, [isDirty, onDirtyChange]);
-
     // Local UI state
+    const actionMenuTrigger = useRef<HTMLElement>(null);
     const [showHistory, setShowHistory] = useState(false);
     const [showHelp, setShowHelp] = useState(false);
     const [selectedVersion, setSelectedVersion] = useState<string | number | null>(null);
     const [showDiff, setShowDiff] = useState(false);
     const [amendReason, setAmendReason] = useState('');
     const [showAmendForm, setShowAmendForm] = useState(false);
+    const [confirmAmendDiscard, setConfirmAmendDiscard] = useState(false);
     const [amendField, setAmendField] = useState<'complaints' | 'examination' | 'recommendations' | 'notes'>('notes');
     const [amendPatch, setAmendPatch] = useState<Record<string, string>>({});
     const [amendError, setAmendError] = useState(false);
+    const [amendConflictVersion, setAmendConflictVersion] = useState<number | null>(null);
+    const amendConflict = amendConflictVersion !== null && amendConflictVersion === rowVersion;
+    const [amendReloading, setAmendReloading] = useState(false);
     const amending = useRef(false);
     const [showPreview, setShowPreview] = useState(false);
     const [experimentalGhostMode, setExperimentalGhostMode] = useState(false);
 
     useEffect(() => {
-        if (!identityBlocked) return;
         setShowHistory(false);
         setSelectedVersion(null);
         setShowDiff(false);
         setShowAmendForm(false);
+        setConfirmAmendDiscard(false);
         setAmendPatch({});
         setAmendReason('');
         setAmendError(false);
+        setAmendConflictVersion(null);
+        setAmendReloading(false);
         setShowPreview(false);
-        cacheService.invalidateByVisit(visitId);
-    }, [identityBlocked, visitId]);
+        if (identityBlocked) cacheService.invalidateByVisit(visitId);
+    }, [identityBlocked, visitId, patientId]);
 
     // AI Suggestions state — keyed by EMR field name (examination/diagnosis/treatment).
     const [aiSuggestions, setAiSuggestions] = useState<Record<string, unknown[]>>({});
@@ -873,7 +877,8 @@ export function EMRContainerV2({
     // Actions
     const handleSign = useCallback(async () => {
         const scope = completionScopeRef.current;
-        if ((isReadOnly && !canSignReadOnly) || isPreparingCompletion || completionBusy
+        if (isSigned || isAmended || serverFinalized || showAmendForm
+            || (isReadOnly && !canSignReadOnly) || isPreparingCompletion || completionBusy
             || isSaving || signingScopeRef.current === scope || accessDenied || conflict) return;
         signingScopeRef.current = scope;
         setIsSigning(true);
@@ -916,6 +921,10 @@ export function EMRContainerV2({
         signEMR,
         confirm,
         t,
+        isSigned,
+        isAmended,
+        serverFinalized,
+        showAmendForm,
         isReadOnly,
         isPreparingCompletion,
         completionBusy,
@@ -980,6 +989,93 @@ export function EMRContainerV2({
         visitId,
     ]);
 
+    const changedFields = Object.entries(amendPatch).filter(([key, value]) =>
+        value.trim() !== emrTextValue(data?.[key]).trim());
+    const amendmentDirty = showAmendForm && (changedFields.length > 0 || Boolean(amendReason.trim()));
+    const canAmend = amendAllowed && !isSaving && !isLoading && !amendReloading && !amendConflict
+        && changedFields.length > 0 && Array.from(amendReason.trim()).length >= 10;
+
+    const clearAmendment = () => {
+        setShowAmendForm(false);
+        setConfirmAmendDiscard(false);
+        setAmendPatch({});
+        setAmendReason('');
+        setAmendError(false);
+    };
+
+    const reloadAmendment = async () => {
+        const scope = completionScopeRef.current;
+        setAmendReloading(true);
+        setAmendError(false);
+        const refreshed = await reloadFromServer().catch(() => null);
+        if (!scope.active) return;
+        setAmendReloading(false);
+        if (isRejectedEMRWrite(refreshed) || (refreshed as { stale?: boolean }).stale) {
+            setAmendError(true);
+            return;
+        }
+        clearAmendment();
+        setAmendConflictVersion(null);
+        workspaceState.reload();
+    };
+
+    const handleAmend = async () => {
+        if (!canAmend || amending.current || !data) return;
+        const scope = completionScopeRef.current;
+        amending.current = true;
+        setAmendError(false);
+        try {
+            const result = await amendEMR(amendReason.trim(), { data: { ...data, ...Object.fromEntries(changedFields) } });
+            if (!scope.active) return;
+            if (result && typeof result === 'object' && 'conflict' in result && result.conflict) {
+                setAmendConflictVersion(rowVersion);
+                return;
+            }
+            if (isRejectedEMRWrite(result)) {
+                setAmendError(true);
+                return;
+            }
+            clearAmendment();
+            await refreshParentStatus();
+            return scope.active ? result : null;
+        } catch {
+            if (scope.active) setAmendError(true);
+        } finally {
+            amending.current = false;
+        }
+    };
+
+    const requestCloseAmendment = () => {
+        if (isSaving || amending.current || amendReloading) return;
+        if (amendmentDirty) setConfirmAmendDiscard(true);
+        else clearAmendment();
+    };
+
+    // An amendment is local to its dialog, even on a read-only review surface.
+    // Only explicit Save and leave may submit it, through the same validation
+    // and acknowledged amendment write as the dialog. Never autosave it as a draft.
+    const hasUnsavedChanges = isDirty || amendmentDirty;
+    useEMRLeaveGuard({
+        visitId,
+        isDirty: hasUnsavedChanges,
+        isSaving: isSaving || amendReloading,
+        saveEMR: amendmentDirty ? handleAmend : saveEMR,
+        reloadFromServer,
+        onDiscard: () => {
+            // Suppress unmount autosave synchronously, before baseline reload.
+            suppressOnDiscard();
+            if (showAmendForm) clearAmendment();
+        },
+        enabled: !identityBlocked && (amendmentDirty || (!isReadOnly && !accessDenied)),
+    });
+    useBeforeUnload(hasUnsavedChanges);
+    useEffect(() => {
+        onDirtyChange?.(hasUnsavedChanges);
+        return () => {
+            onDirtyChange?.(false);
+        };
+    }, [hasUnsavedChanges, onDirtyChange]);
+
     // Keyboard shortcuts (must be after handleSign declaration)
     useEMRKeyboard({
         onSave: () => saveManually(),
@@ -989,8 +1085,10 @@ export function EMRContainerV2({
         canUndo: canUndo && !editingDisabled,
         canRedo: canRedo && !editingDisabled,
         canSave: isDirty && !isSaving && !editingDisabled,
-        canSign: !isDirty && !isSaving && !isSigned && (!isReadOnly || canSignReadOnly) && !completionBusy,
-        enabled: (!isReadOnly || canSignReadOnly) && !isPreparingCompletion && !completionBusy && !conflict && !identityBlocked,
+        canSign: !isDirty && !isSaving && !isSigned && !isAmended && !serverFinalized
+            && (!isReadOnly || canSignReadOnly) && !completionBusy,
+        enabled: (!isReadOnly || canSignReadOnly) && !isPreparingCompletion && !completionBusy
+            && !conflict && !identityBlocked && !showAmendForm,
     });
 
     if (!visitId) {
@@ -1042,28 +1140,6 @@ export function EMRContainerV2({
             </div>
         );
     }
-    const handleAmend = async () => {
-        if (!amendAllowed || isSaving || amending.current || amendReason.trim().length < 10 || !data) return;
-        const scope = completionScopeRef.current;
-        amending.current = true;
-        setAmendError(false);
-        try {
-            const result = await amendEMR(amendReason, { data: { ...data, ...amendPatch } });
-            if (!scope.active) return;
-            if (isRejectedEMRWrite(result)) {
-                setAmendError(true);
-                return;
-            }
-            setShowAmendForm(false);
-            setAmendReason('');
-            await refreshParentStatus();
-        } catch {
-            if (scope.active) setAmendError(true);
-        } finally {
-            amending.current = false;
-        }
-    };
-
     // EMRRELOAD-FE-001 (audit 3886 round 17): the toolbar Refresh used to
     // call loadEMR() directly, which replaces the entire reducer state
     // (data + undo/redo history) with the cached/server snapshot — silently
@@ -1119,7 +1195,10 @@ export function EMRContainerV2({
                 setShowDiff(true);
             }}
             isOpen={showHistory}
-            onClose={() => setShowHistory(false)}
+            onClose={() => {
+                setShowHistory(false);
+                actionMenuTrigger.current?.focus();
+            }}
         />
     ) : null;
 
@@ -1130,20 +1209,24 @@ export function EMRContainerV2({
                 {/* Header */}
                 <header className="emr-v2-header">
                     <div className="emr-v2-header__left">
-                        <h2>{workspace?.patient.full_name || patientName || t('misc.emr_title')}</h2>
-                        <span className="emr-workspace-identity">
-                            {(workspace?.patient.id ?? patientId) && t('misc.emr_patient', { id: workspace?.patient.id ?? patientId })}
-                            {patientAge !== null && <span>{t('emr_workspace.patient_age', { age: patientAge })}</span>}
-                            <span>{t('emr_workspace.specialty')}: {t(`emr_workspace.specialty_${canonicalSpecialty}`)}</span>
-                            <span>{t('emr_workspace.visit_number', { id: visitId })} {workspace?.visit.date}</span>
-                        </span>
-                        {workspace?.allergy_state === 'specific' && (
-                            <strong className="emr-workspace-allergy">{t('emr_workspace.allergy_warning')}</strong>
+                        <VisitIdentity
+                            name={workspace?.patient.full_name || patientName}
+                            patientId={workspace?.patient.id ?? patientId}
+                            phone={patientPhone} age={patientAge} specialty={canonicalSpecialty}
+                            visitId={visitId} date={workspace?.visit.date} visitStatus={workspace?.visit.status}
+                        />
+                        {workspace && (
+                            <span className="emr-workspace-allergy">
+                                {workspace.allergy_state === 'specific'
+                                    ? t('emr_workspace.allergy_warning')
+                                    : [t('emr_workspace.allergy'), t(`emr_workspace.${workspace.allergy_state}`)].join(' · ')}
+                            </span>
                         )}
                     </div>
 
                     <div className="emr-v2-header__right">
                         <EMRStatusIndicator
+                            documentStatus={savedEMRStatus}
                             status={status as 'idle' | 'saving' | 'conflict' | 'error'}
                             isDirty={isDirty}
                             isSigned={isSigned}
@@ -1157,8 +1240,16 @@ export function EMRContainerV2({
                         />
 
                         <details className="emr-v2-action-menu">
-                            <summary>{t('emr_workspace.more_actions')}</summary>
+                            <summary ref={actionMenuTrigger}>{t('emr_workspace.more_actions')}</summary>
                             <div className="emr-v2-action-menu__items" role="group" aria-label={t('emr_workspace.more_actions')}>
+                                {emr?.id != null && (
+                                    <div className="emr-document-details">
+                                        <strong>{t('emr_workspace.document_number', { id: emr.id })}</strong>
+                                        {lastSaved && <span>{t('emr_workspace.saved_at', { time: formatRegistrarDateTime(lastSaved) })}</span>}
+                                        {emr.signed_at && <span>{t('emr_workspace.signature_time', { date: formatRegistrarDateTime(emr.signed_at) })}</span>}
+                                        {emr.signed_by != null && <span>{t('emr_workspace.signed_by_id', { id: emr.signed_by })}</span>}
+                                    </div>
+                                )}
                                 <Button variant="ghost" size="small" onClick={onActionMenuClick(undo)} disabled={!canUndo || editingDisabled}
                                     title={t('misc.emr_undo_title')} aria-label={t('misc.emr_undo_title')}>
                                     <Undo2 size={14} aria-hidden="true" /> {t('misc.emr_undo')}
@@ -1193,7 +1284,19 @@ export function EMRContainerV2({
                             </div>
                         </details>
                     </div>
+                    <VisitNavigation
+                        missing={editingDisabled || accessDenied ? {} : {
+                            complaints: !emrTextValue(data?.complaints).trim(),
+                            diagnosis: !emrTextValue(data?.diagnosis).trim(),
+                        }}
+                        preview={data && !accessDenied ? () => setShowPreview(true) : undefined}
+                    />
                 </header>
+                {accessDenied && (
+                    <div className="emr-v2-error" role="alert">
+                        <Ban size={14} aria-hidden="true" /> {sessionEnded ? sessionNotice : t('misc.emr_no_access_save')}
+                    </div>
+                )}
 
                 <div className="emr-workspace-layout">
                 <WorkspaceSidePanel key={workspaceState.scope} workspace={workspace}
@@ -1202,12 +1305,13 @@ export function EMRContainerV2({
                     readOnly={editingDisabled || accessDenied} followUp={followUp}
                     onFollowUpChange={handleFieldChange('follow_up')} />
                 <div className="emr-v2-sections">
-                    <FollowUpEditor value={followUp} disabled={editingDisabled}
+                    <FollowUpEditor value={followUp} disabled={editingDisabled} workspace={workspace}
                         onChange={handleFieldChange('follow_up')} />
                     <ComplaintsSection
                         value={data?.complaints}
                         onChange={handleFieldChange('complaints')}
                         disabled={editingDisabled}
+                        isSigned={isSigned || isAmended}
                         doctorId={doctorId}
                         specialty={canonicalSpecialty}
                     />
@@ -1244,7 +1348,7 @@ export function EMRContainerV2({
                         disabled={editingDisabled}
                         doctorId={doctorId}
                         specialty={canonicalSpecialty}
-                        icd10Code={data?.icd10_code || ''}
+                        icd10Code={canonicalIcd10Code}
                     />
 
                     <AnamnesisVitaeSection
@@ -1259,8 +1363,8 @@ export function EMRContainerV2({
                         value={data?.examination}
                         onChange={handleFieldChange('examination')}
                         disabled={editingDisabled}
-                        specialty={data?.specialty || 'general'}
-                        icd10Code={data?.icd10_code || ''}
+                        specialty={canonicalSpecialty}
+                        icd10Code={canonicalIcd10Code}
                         complaints={data?.complaints || ''}
                         doctorId={doctorId}
                         experimentalGhostMode={experimentalGhostMode}
@@ -1286,6 +1390,8 @@ export function EMRContainerV2({
                     />
 
                     <TreatmentSection
+                        key={visitId}
+                        onUndoInsertion={canUndoTreatmentInsertion && !editingDisabled ? undo : undefined}
                         value={medicationSection?.text || ''}
                         onChange={(text, source) => handleFieldChange('medications')({
                             ...medicationSection,
@@ -1296,8 +1402,8 @@ export function EMRContainerV2({
                             legacyMedicationList ? list : { ...medicationSection, list },
                         )}
                         disabled={editingDisabled}
-                        specialty={data?.specialty || 'general'}
-                        icd10Code={data?.icd10_code || ''}
+                        specialty={canonicalSpecialty}
+                        icd10Code={canonicalIcd10Code}
                         complaints={data?.complaints || ''}
                         experimentalGhostMode={experimentalGhostMode}
                         doctorId={doctorId}
@@ -1338,7 +1444,7 @@ export function EMRContainerV2({
                         value={data?.recommendations}
                         onChange={handleFieldChange('recommendations')}
                         disabled={editingDisabled}
-                        icd10Code={data?.icd10_code || ''}
+                        icd10Code={canonicalIcd10Code}
                         defaultOpen={false}
                     />
 
@@ -1421,15 +1527,13 @@ export function EMRContainerV2({
 
                 {/* Actions */}
                 <div className="emr-v2-actions">
-                    {accessDenied && (
-                        <div className="emr-v2-signed-badge" style={{ marginBottom: 8 }} role="alert">
-                            <Ban size={14} aria-hidden="true" /> {t('misc.emr_no_access_save')}
-                        </div>
-                    )}
                     {isReadOnly ? (
                         <>
                             <div className="emr-v2-signed-badge" role="status">
-                                <CheckCircle2 size={14} aria-hidden="true" /> {t('cardio.cardio_visit_readonly')}
+                                <CheckCircle2 size={14} aria-hidden="true" />
+                                {isSigned || isAmended
+                                    ? <>{t('misc.emr_signed')} {isAmended && t('misc.emr_with_amendments')}</>
+                                    : t(readOnlyActions === 'review' ? 'doctor.review_only' : 'cardio.cardio_visit_readonly')}
                             </div>
                             {canSignReadOnly && (
                                 <button
@@ -1463,7 +1567,7 @@ export function EMRContainerV2({
                                 className="emr-v2-btn emr-v2-btn--success"
                                 onClick={handleSign}
                                 disabled={isSaving || accessDenied || editingDisabled}
-                                title={accessDenied ? t('misc.emr_no_access_save_title') : t('misc.emr_save_sign_title')}
+                                title={sessionEnded ? sessionNotice : accessDenied ? t('misc.emr_no_access_save_title') : t('misc.emr_save_sign_title')}
                                 aria-label={t('misc.emr_save_sign_aria')}
                             >
                                 <CheckCircle2 size={14} aria-hidden="true" /> {t('misc.emr_save_sign')}
@@ -1473,8 +1577,13 @@ export function EMRContainerV2({
                         <>
                             <div className="emr-v2-signed-badge">
                                 <CheckCircle2 size={14} aria-hidden="true" /> {t('misc.emr_signed')} {isAmended && t('misc.emr_with_amendments')}
+                                {(workspace?.visit.status === 'open' || workspace?.visit.status === 'in_progress')
+                                    && !isReadOnly && <span>{t('emr_workspace.visit_still_open')}</span>}
                             </div>
 
+                        </>
+                    )}
+                    {(reviewFinalized || (!isReadOnly && (isSigned || isAmended || serverFinalized))) && (
                             <button className="emr-v2-btn emr-v2-btn--warning" type="button"
                                 onClick={() => {
                                     setAmendField('notes');
@@ -1485,7 +1594,6 @@ export function EMRContainerV2({
                                 }} disabled={!amendAllowed || isSaving} aria-label={t('misc.emr_amend_aria')}>
                                 <FilePenLine size={14} aria-hidden="true" /> {t('misc.emr_amend')}
                             </button>
-                        </>
                     )}
                     {!isReadOnly && onComplete && (
                         <button
@@ -1518,14 +1626,37 @@ export function EMRContainerV2({
                     status={emr?.status} dirty={isDirty} data={isSigned || isAmended ? emr?.data ?? data : data}
                     onClose={() => setShowPreview(false)} />
             )}
-            {showAmendForm && (
-                <Modal isOpen title={t('misc.emr_amend')} size="large"
-                    onClose={() => { if (!isSaving) setShowAmendForm(false); }} actions={<>
-                      <Button type="button" variant="ghost" disabled={isSaving}
-                          onClick={() => setShowAmendForm(false)}>{t('misc.cancel')}</Button>
-                      <Button type="button" disabled={amendReason.trim().length < 10 || isSaving || !amendAllowed}
-                          onClick={() => void handleAmend()}>{t('common.save')}</Button>
+            {showAmendForm && confirmAmendDiscard && (
+                <Modal isOpen title={t('misc.aw_discard_changes_title')}
+                    onClose={() => setConfirmAmendDiscard(false)} actions={<>
+                        <Button type="button" variant="ghost" onClick={() => setConfirmAmendDiscard(false)}>
+                            {t('misc.cancel')}
+                        </Button>
+                        <Button type="button" variant="danger" onClick={clearAmendment}>
+                            {t('misc.aw_discard_changes_confirm')}
+                        </Button>
                     </>}>
+                    <p>{t('misc.aw_discard_changes_message')}</p>
+                </Modal>
+            )}
+            {showAmendForm && !confirmAmendDiscard && (
+                <Modal isOpen title={t('misc.emr_amend')} size="large"
+                    onClose={requestCloseAmendment} actions={<>
+                      <Button type="button" variant="ghost" disabled={isSaving || amendReloading}
+                          onClick={requestCloseAmendment}>{t('misc.cancel')}</Button>
+                      {amendConflict ? (
+                          <Button type="button" disabled={amendReloading || isSaving || accessDenied}
+                              onClick={() => void reloadAmendment()}>{t('emr_workspace.version_conflict_reload')}</Button>
+                      ) : (
+                          <Button type="button" disabled={!canAmend}
+                              onClick={() => void handleAmend()}>{t('common.save')}</Button>
+                      )}
+                    </>}>
+                        {amendConflict && <div role="alert">
+                            <strong>{t('emr_workspace.version_conflict_title')}</strong>
+                            <p>{t('emr_workspace.amend_conflict')}</p>
+                            <p>{t('emr_workspace.version_conflict_discard')}</p>
+                        </div>}
                         <label>{t('emr_workspace.amend_field')}
                             <select value={amendField} disabled={isSaving} onChange={event => {
                                 const field = event.target.value as typeof amendField;
@@ -1537,15 +1668,17 @@ export function EMRContainerV2({
                             </select>
                         </label>
                         <label className="emr-workspace-field">{t(`emr_workspace.${amendField}`)}
-                            <Textarea value={amendPatch[amendField] ?? emrTextValue(data?.[amendField])} rows={5} disabled={isSaving}
+                            <Textarea value={amendPatch[amendField] ?? emrTextValue(data?.[amendField])} rows={5} disabled={isSaving} readOnly={amendConflict}
                                 aria-label={t(`emr_workspace.${amendField}`)}
                                 onChange={event => setAmendPatch({ ...amendPatch, [amendField]: event.target.value })} />
                         </label>
                         <label className="emr-workspace-field">{t('misc.emr_amend_reason_aria')}
-                            <Textarea aria-label={t('misc.emr_amend_reason_aria')} value={amendReason} maxLength={1000}
+                            <Textarea aria-label={t('misc.emr_amend_reason_aria')} value={amendReason} maxLength={1000} readOnly={amendConflict}
                                 rows={3} disabled={isSaving} onChange={event => setAmendReason(event.target.value)} />
+                            {!amendConflict && <small>{t('emr_workspace.amend_hint')}</small>}
                         </label>
-                        {amendError && <p role="alert">{t('emr_workspace.save_error')}</p>}
+                        {amendError && <p role="alert">{t(amendConflict
+                            ? 'emr_workspace.version_conflict_reload_error' : 'emr_workspace.save_error')}</p>}
                 </Modal>
             )}
 
@@ -1554,28 +1687,15 @@ export function EMRContainerV2({
 
             {/* Diff viewer modal */}
             {Boolean(showDiff && selectedVersion) && (
-                <div
-                    className="emr-v2-modal-overlay"
-                    onClick={() => setShowDiff(false)}
-                    onKeyDown={(e) => e.key === 'Escape' && setShowDiff(false)}
-                    role="button"
-                    tabIndex={0}
-                    aria-label="Close diff viewer"
-                >
-                    <div
-                        onClick={(e) => e.stopPropagation()}
-                        onKeyDown={(e) => e.stopPropagation()}
-                        role="dialog"
-                        aria-modal="true"
-                    >
-                        <EMRDiffViewer
-                            visitId={visitId}
-                            versionFrom={selectedVersion}
-                            versionTo={version}
-                            onClose={() => setShowDiff(false)}
-                        />
-                    </div>
-                </div>
+                <EMRDiffViewer
+                    visitId={visitId}
+                    key={JSON.stringify([visitId, patientId, selectedVersion, version, Boolean(conflict)])}
+                    patientId={patientId}
+                    localDraft={conflict ? data : undefined}
+                    versionFrom={selectedVersion}
+                    versionTo={version}
+                    onClose={() => setShowDiff(false)}
+                />
             )}
 
             {/* Conflict dialog */}

@@ -11,14 +11,12 @@
  *   - handleTabChange with URL update
  *
  * The hook consolidates these into one tested implementation. Specialty panels
- * pass their defaultTab and visitDeepLinkTab to control URL-driven routing:
- *   - Cardiology/Dermatology: visitId in URL opens 'visit' tab
- *   - Dentistry: visitId in URL opens 'visits' tab (plural)
- *   - All: patientId in URL opens 'appointments' tab
+ * declare their allowed tabs and deep-link destinations in concert with the sidebar.
  */
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
-import { useLabDirtyGuard } from '../components/laboratory/LabDirtyGuardContext';
+import { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } from 'react';
+import { useLocation, useNavigate, useNavigationType } from 'react-router-dom';
+import { clearPatientLinkParams, readPatientLink, resolveSpecialistTab } from '../routing/panelTabs';
+import { useGuardedLabNavigate, useLabDirtyGuard } from '../components/laboratory/LabDirtyGuardContext';
 
 const DEFAULT_DEFAULT_TAB = 'appointments';
 const DEFAULT_VISIT_DEEP_LINK_TAB = 'visit';
@@ -41,52 +39,33 @@ export function useDoctorPanelState({
 } = {}) {
   const location = useLocation();
   const navigate = useNavigate();
+  const navigationType = useNavigationType();
 
   const searchParams = useMemo(() => new URLSearchParams(location.search), [location.search]);
 
-  const patientIdFromUrl = useMemo(() => {
-    const raw = searchParams.get('patientId');
-    if (!raw) return null;
-    const parsed = parseInt(raw, 10);
-    return Number.isFinite(parsed) ? parsed : null;
-  }, [searchParams]);
+  const [patientIdFromUrl, visitIdFromUrl, invalidPatientLink] = useMemo(
+    () => readPatientLink(searchParams), [searchParams],
+  );
+  const urlTab = resolveSpecialistTab(
+    searchParams, validTabs, tabAliases, defaultTab, visitDeepLinkTab, patientDeepLinkTab,
+  );
+  const [activeTab, setActiveTab] = useState(initialTab || urlTab);
 
-  const visitIdFromUrl = useMemo(() => {
-    const raw = searchParams.get('visitId') || searchParams.get('visit_id');
-    if (!raw) return null;
-    const parsed = parseInt(raw, 10);
-    return Number.isFinite(parsed) ? parsed : null;
-  }, [searchParams]);
+  // The browser can go Back before a pending route update renders. Keep the
+  // visible tab in sync with the committed location, never a pending intent.
+  useLayoutEffect(() => {
+    setActiveTab(urlTab);
+  }, [urlTab, location.search]);
 
-  const resolveTabFromUrl = useCallback(() => {
-    const explicitTab = searchParams.get('tab');
-    if (explicitTab) {
-      const resolvedTab = tabAliases[explicitTab] || explicitTab;
-      return !validTabs || validTabs.includes(resolvedTab) ? resolvedTab : defaultTab;
-    }
-    if (visitIdFromUrl) return visitDeepLinkTab;
-    if (patientIdFromUrl) return patientDeepLinkTab;
-    return defaultTab;
-  }, [searchParams, visitIdFromUrl, patientIdFromUrl, visitDeepLinkTab, patientDeepLinkTab, defaultTab, tabAliases, validTabs]);
-
-  const [activeTab, setActiveTab] = useState(() => {
-    if (initialTab) return initialTab;
-    return resolveTabFromUrl();
-  });
-
+  // The router subscribes during layout, so normalize legacy links after mount.
   useEffect(() => {
-    const urlTab = resolveTabFromUrl();
     const explicitTab = searchParams.get('tab');
     if (explicitTab && explicitTab !== urlTab) {
-      const params = new URLSearchParams(location.search);
+      const params = new URLSearchParams(searchParams);
       params.set('tab', urlTab);
       navigate({ pathname: location.pathname, search: params.toString() }, { replace: true });
     }
-    if (urlTab !== activeTab) {
-      setActiveTab(urlTab);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [resolveTabFromUrl, searchParams, location.pathname, location.search, navigate]);
+  }, [urlTab, searchParams, location.pathname, navigate]);
 
   // RETRO-3971-04 P1 hotfix: таб-переключение (sidebar-клик И Ctrl+1..5 через
   // useCardiologistHotkeys → goToTab) размонтирует VisitTab с keyed
@@ -99,34 +78,53 @@ export function useDoctorPanelState({
   // dentistry панелями — гвард покрывает все три специализации; standalone
   // fallback (рендер без LabDirtyGuardProvider в тестах) деградирует в
   // прежнее поведение без диалога.
-  const guardRouteLeave = useLabDirtyGuard().guardRouteLeave;
-  const guardRouteLeaveRef = useRef(guardRouteLeave);
-  guardRouteLeaveRef.current = guardRouteLeave;
+  const guardedNavigate = useGuardedLabNavigate();
+  const { guardTransition, hasPendingOperations } = useLabDirtyGuard();
   const activeTabRef = useRef(activeTab);
   activeTabRef.current = activeTab;
 
   const handleTabChange = useCallback((
     tabId: string,
     beforeTransition?: () => void,
+    { clearPatientLink = false }: { clearPatientLink?: boolean } = {},
   ) => {
     const aliasedTab = tabAliases[tabId] || tabId;
     const resolvedTab = !validTabs || validTabs.includes(aliasedTab) ? aliasedTab : defaultTab;
     // Тот же таб: ни решения, ни дублирующей записи истории (прежний код
     // пушал дубликат URL при повторном клике на активную вкладку).
-    if (resolvedTab === activeTabRef.current) return;
-    guardRouteLeaveRef.current(() => {
-      beforeTransition?.();
-      setActiveTab(resolvedTab);
-      const params = new URLSearchParams(location.search);
-      params.set('tab', resolvedTab);
-      // P-029 (UX audit): use push instead of replace so the browser Back
-      // button navigates between tabs intuitively. Previously used replace:
-      // true, which meant Back always exited the panel entirely.
-      navigate({ pathname: location.pathname, search: params.toString() }, { replace: false });
+    const sameTab = resolvedTab === activeTabRef.current;
+    // Choosing another patient may keep the same tab. Retire the old
+    // deep link in that history entry before a later tab can replay it.
+    if (sameTab && !clearPatientLink) return;
+    if (sameTab && !invalidPatientLink && !patientIdFromUrl && !visitIdFromUrl) {
+      // Clearing a manual selection without changing the URL is local.
+      // A route-leave intent would wait forever for a new history location.
+      if (beforeTransition && !hasPendingOperations) guardTransition(beforeTransition, { intentPolicy: 'leave' });
+      return;
+    }
+    const params = new URLSearchParams(location.search);
+    if (invalidPatientLink || clearPatientLink) clearPatientLinkParams(params);
+    params.set('tab', resolvedTab);
+    // Internal actions and hotkeys must retire the same temporary Back
+    // entry as the sidebar when leaving a dirty editor.
+    guardedNavigate({ pathname: location.pathname, search: params.toString() }, {
+      replace: sameTab,
+      onLeave: beforeTransition,
     });
-  }, [defaultTab, location.pathname, location.search, navigate, tabAliases, validTabs]);
+  }, [defaultTab, guardedNavigate, guardTransition, hasPendingOperations, invalidPatientLink, location.pathname, location.search, patientIdFromUrl, tabAliases, validTabs, visitIdFromUrl]);
 
   const [selectedPatient, setSelectedPatient] = useState(null);
+
+  // Back/Forward into an unlinked entry cannot prove which patient it
+  // belonged to. A regular tab click can keep the current manual choice.
+  const linked = Boolean(patientIdFromUrl || visitIdFromUrl);
+  const previousLinked = useRef(linked);
+  useLayoutEffect(() => {
+    if (invalidPatientLink || (navigationType === 'POP' && previousLinked.current && !linked)) {
+      setSelectedPatient(null);
+    }
+    previousLinked.current = linked;
+  }, [invalidPatientLink, linked, navigationType, location.key]);
 
   return {
     activeTab,
@@ -134,6 +132,7 @@ export function useDoctorPanelState({
     handleTabChange,
     patientIdFromUrl,
     visitIdFromUrl,
+    invalidPatientLink,
     searchParams,
     selectedPatient,
     setSelectedPatient,

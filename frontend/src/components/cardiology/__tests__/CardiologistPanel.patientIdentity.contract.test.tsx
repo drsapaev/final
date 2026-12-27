@@ -45,7 +45,7 @@ describe('CARDPAT-FE-001: no ID-threshold demo shortcut in patient hydration', (
 
   it('still fetches the canonical patient endpoint with the requested id (control)', () => {
     // Control assertion — green before AND after the fix.
-    expect(panel).toContain('`${API_V1_BASE}/patients/${patientId}`');
+    expect(panel).toContain('apiClient.get(`/patients/${patientId}`');
   });
 });
 
@@ -98,55 +98,32 @@ describe('CARDPAT-FE-003: late edit fetch cannot overwrite or reopen the edit mo
 });
 
 describe('CARDVISIT-FE-001: latest navigation intent wins the visit selection', () => {
-  it('every async selection entry path captures or invalidates a navigation epoch (RETRO-3963-01)', () => {
-    // RETRO-3963-01 (review 3968 + independent re-review) widened the
-    // contract: the three appointment paths plus handleDoctorQueueOpenVisit
-    // take a ticket (++), and the remaining authoritative HUMAN selections
-    // invalidate outstanding tickets (+= 1) — search pick, queue start-visit,
-    // completion deselect, explicit cancel and unmount. The synchronous
-    // URL-appointment sync deliberately does NOT bump (a background status
-    // refresh must never cancel an in-flight human click). 14 post-await
-    // rechecks cover every async boundary including loadEMR's catch block
-    // and the RETRO-3969-02 hydration catch.
-    expect((panel.match(/\+\+navigationEpochRef\.current/g) ?? []).length).toBe(4);
-    expect((panel.match(/epoch !== navigationEpochRef\.current/g) ?? []).length).toBe(14);
-    expect((panel.match(/navigationEpochRef\.current \+= 1/g) ?? []).length).toBe(5);
+  it('invalidates pending appointment lookups on route changes and manual selections', () => {
+    const routeEffect = panel.slice(panel.indexOf('const currentLocation ='), panel.indexOf('const navigationEpochRef'));
+    expect(routeEffect).toContain('currentLocation.current = null;');
+    expect(routeEffect).toContain('lookupEpochRef.current += 1;');
+    expect(routeEffect).toContain('}, [location]);');
+    const selection = panel.slice(panel.indexOf('const commitManualSelection'), panel.indexOf('const requestPatientSelection'));
+    expect(selection).toContain('lookupEpochRef.current += 1;');
+    const urlChange = panel.slice(panel.indexOf('const previousTarget'), panel.indexOf('const hydratePatientFromUrl'));
+    expect(urlChange).toContain('if (previousTarget.current === linkTarget) return;');
+    expect(urlChange).toContain('navigationEpochRef.current += 1;');
   });
 
-  it('row-click branch rechecks before touching selection/EMR/tab', () => {
-    const fn = panel.slice(
-      panel.indexOf('const handleAppointmentRowClick'),
-      panel.indexOf('// C-3 fix'),
-    );
-    const awaitIdx = fn.indexOf('await ensureCanonicalVisitId(row)');
-    const guardIdx = fn.indexOf('epoch !== navigationEpochRef.current');
-    expect(awaitIdx).toBeGreaterThan(-1);
-    expect(guardIdx).toBeGreaterThan(awaitIdx);
-    expect(fn.indexOf('setSelectedPatient(patientData)')).toBeGreaterThan(guardIdx);
-  });
-
-  it('view_emr branch rechecks before selecting/loading EMR', () => {
-    const fn = panel.slice(
-      panel.indexOf('case \'view_emr\':'),
-      panel.indexOf('case \'call\':'),
-    );
-    const awaitIdx = fn.indexOf('await ensureCanonicalVisitId(row)');
-    const guardIdx = fn.indexOf('epoch !== navigationEpochRef.current');
-    expect(awaitIdx).toBeGreaterThan(-1);
-    expect(guardIdx).toBeGreaterThan(awaitIdx);
-    expect(fn.indexOf('setSelectedPatient(patientData)')).toBeGreaterThan(guardIdx);
-  });
-
-  it('complete branch rechecks before selecting/loading EMR', () => {
-    const fn = panel.slice(
-      panel.indexOf('case \'complete\':'),
-      panel.indexOf('case \'edit\':'),
-    );
-    const awaitIdx = fn.indexOf('await ensureCanonicalVisitId(row)');
-    const guardIdx = fn.indexOf('epoch !== navigationEpochRef.current');
-    expect(awaitIdx).toBeGreaterThan(-1);
-    expect(guardIdx).toBeGreaterThan(awaitIdx);
-    expect(fn.indexOf('setSelectedPatient(patient)')).toBeGreaterThan(guardIdx);
+  it('routes all three appointment actions through the same guarded canonical visit lookup', () => {
+    const actions = panel.slice(panel.indexOf('const handleAppointmentActionClick'));
+    expect(actions).toMatch(/case 'view':\s*case 'view_emr':\s*case 'complete':\s*await handleAppointmentRowClick\(row, action\)/);
+    expect(panel).toContain('onRowClick={(row) => { void handleAppointmentRowClick(');
+    const fn = panel.slice(panel.indexOf('const handleAppointmentRowClick'), panel.indexOf('// C-3 fix'));
+    const ticket = fn.indexOf('const epoch = ++lookupEpochRef.current');
+    const lookup = fn.indexOf('await ensureCanonicalVisitId(row)');
+    const guard = fn.indexOf('epoch !== lookupEpochRef.current');
+    expect(ticket).toBeGreaterThan(-1);
+    expect(lookup).toBeGreaterThan(ticket);
+    expect(guard).toBeGreaterThan(lookup);
+    expect(fn.indexOf('requestPatientSelection({')).toBeGreaterThan(guard);
+    expect(fn.slice(fn.indexOf('catch (error'))).toContain('if (epoch !== lookupEpochRef.current) return;');
+    expect(fn).not.toContain('setSelectedPatient(');
   });
 });
 

@@ -5,6 +5,7 @@ import { getEMRWorkspace, getWorkspaceHistoryDocument, type EMRWorkspaceData } f
 import { CardiologySection } from '../sections/specialty/CardiologySection';
 import { DocumentPreview } from '../workspace/DocumentPreview';
 import { WorkspaceSidePanel } from '../workspace/VisitHistory';
+import { formatRegistrarDate } from '@/utils/dateUtils';
 
 vi.mock('@/hooks/useLabReporting', () => ({ useLabReporting: () => ({}) }));
 vi.mock('@/api/emrWorkspace', () => ({
@@ -15,6 +16,7 @@ vi.mock('@/i18n/useTranslation', () => ({
     language: 'en',
     t: (key: string, options?: Record<string, unknown>) => {
       if (key === 'misc.cs_unit_mm') return 'mm';
+      if (key === 'emr_workspace.visit_number') return `Visit #${options?.id}`;
       if (key === 'emr_workspace.ef_value') return `EF ${options?.value}%, ${options?.method}`;
       return key;
     },
@@ -132,7 +134,9 @@ describe('Adult TTE clinical read surfaces', () => {
     const visitDetails = screen.getByText('emr_workspace.history_details').closest('details')!;
     const measurements = screen.getByText('emr_workspace.measurement_history').closest('details')!;
     expect(visitDetails.open).toBe(false);
-    fireEvent.click(within(measurements).getByRole('button', { name: /^2026-09-05$/ }));
+    fireEvent.click(within(measurements).getByRole('button', {
+      name: `Visit #98 · ${formatRegistrarDate(history.visit_date)}`,
+    }));
     expect(visitDetails.open).toBe(true);
 
     const details = within(visitDetails);

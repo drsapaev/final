@@ -4,6 +4,7 @@ import { render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import LoginFormStyled from '../LoginFormStyled';
+import { setSessionEnded } from '../../../api/refreshCoordination';
 
 const { useSetupStatusMock } = vi.hoisted(() => ({
   useSetupStatusMock: vi.fn(),
@@ -37,6 +38,14 @@ const renderLoginForm = () => {
 describe('LoginFormStyled setup CTA', () => {
   beforeEach(() => {
     useSetupStatusMock.mockReset();
+    setSessionEnded(false);
+  });
+
+  it('explains an expired session without displaying user or visit data', () => {
+    useSetupStatusMock.mockReturnValue({ initialized: true });
+    setSessionEnded(true);
+    renderLoginForm();
+    expect(screen.getByText(/Сеанс завершён|session_relogin/)).toBeVisible();
   });
 
   it('shows primary setup CTA when the system is not initialized', () => {

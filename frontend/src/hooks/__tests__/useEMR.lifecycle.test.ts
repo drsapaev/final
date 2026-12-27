@@ -108,6 +108,20 @@ describe('EMRSIGN-FE-001: write paths serialize the live document', () => {
         expect(payload.row_version).toBe(7);
     });
 
+    it('reports a stale amendment without routing it into ordinary draft recovery', async () => {
+        const { result } = await renderLoadedHook({ status: 'signed' });
+        apiClientMock.post.mockRejectedValueOnce({
+            response: { status: 409, data: { detail: { error: 'CONFLICT', current_version: 6, your_version: 5 } } },
+        });
+        await act(async () => {
+            expect(await result.current.amendEMR('DEV-DEMO reason')).toEqual({ conflict: true });
+        });
+        expect(result.current.error).toMatchObject({ status: 409 });
+        expect(result.current.hasConflict).toBe(false);
+        expect(result.current.rowVersion).toBe(5);
+        expect(result.current.isSaving).toBe(false);
+    });
+
     it('amendEMR sends the latest document', async () => {
         const utils = await renderLoadedHook({ status: 'signed' });
         apiClientMock.post.mockResolvedValue({ status: 200, data: serverEmr({ row_version: 6, status: 'amended' }) });
@@ -271,7 +285,10 @@ describe('EMR refresh while editing the same visit', () => {
         expect(result.current.error).toBeFalsy();
 
         unmount();
-        const reopened = renderHook(() => useEMR(visitId, { specialty: 'therapy' }));
+        // Check the explicit cache path. Automatic re-entry must revalidate
+        // because another tab can save a newer version after unmount.
+        const reopened = renderHook(() => useEMR(visitId, { specialty: 'therapy', autoLoad: false }));
+        await act(async () => { await reopened.result.current.loadEMR(); });
         expect(reopened.result.current.rowVersion).toBe(6);
         expect(reopened.result.current.data.complaints).toBe('newer saved text');
         expect(apiClientMock.get).toHaveBeenCalledTimes(2);

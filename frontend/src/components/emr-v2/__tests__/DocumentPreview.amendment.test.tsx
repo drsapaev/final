@@ -5,7 +5,10 @@ import { DocumentPreview } from '../workspace/DocumentPreview';
 
 const { get } = vi.hoisted(() => ({ get: vi.fn() }));
 vi.mock('@/api/client', () => ({ apiClient: { get } }));
-vi.mock('@/i18n/useTranslation', () => ({ useTranslation: () => ({ t: (key: string) => key, language: 'ru' }) }));
+vi.mock('@/i18n/useTranslation', () => ({ useTranslation: () => ({
+  t: (key: string, values?: { date?: string }) => values?.date ? `${key} ${values.date}` : key,
+  language: 'ru',
+}) }));
 vi.mock('../../ui/macos', () => ({
   Button: (props: ComponentProps<'button'>) => <button {...props} />,
   Modal: ({ children, actions }: { children: ReactNode; actions: ReactNode }) => <div>{children}{actions}</div>,
@@ -13,15 +16,69 @@ vi.mock('../../ui/macos', () => ({
 
 const base = { visitId: 22, status: 'amended', data: {}, dirty: false, onClose: () => {} };
 
+it('shows a late UTC signature on the following clinic day, including local time', () => {
+  render(<DocumentPreview {...base} status="signed" signedAt="2026-01-14T20:30:00Z" />);
+  expect(screen.getByText(/emr_workspace.signature_time/)).toHaveTextContent('15.01.2026 01:30');
+});
+
+it('distinguishes the source visit date from the time a field was copied', () => {
+  const field = {
+    field: 'treatment', source_visit_id: 12, source_version: 2, source_visit_date: '2026-01-14',
+    transferred_at: '2026-01-20T10:00:00Z', text: 'DEV-DEMO', confirmed_current: false,
+  };
+  render(<DocumentPreview {...base} status="draft" data={{ follow_up: { transferred_fields: [field] } }} />);
+  expect(screen.getByText(/14\.01\.2026/)).toHaveTextContent('emr_workspace.visit_number');
+  expect(screen.getByText('emr_workspace.historical_only')).toBeVisible();
+});
+
+describe('Diagnosis in the EMR preview', () => {
+  it.each([
+    { diagnosis_main: 'SYNTHETIC-value' },
+    { diagnosis: 'SYNTHETIC-value', diagnosis_main: 'SYNTHETIC-old' },
+    { diagnosis: { main: 'SYNTHETIC-value' }, diagnosis_main: 'SYNTHETIC-old' },
+  ])('shows the applicable value once without mixing formats %#', data => {
+    render(<DocumentPreview {...base} data={data} status="signed" version={2} />);
+    expect(screen.getByText('emr_workspace.diagnosis')).toBeVisible();
+    expect(screen.getByText('SYNTHETIC-value')).toBeVisible();
+    expect(screen.queryByText('SYNTHETIC-old')).toBeNull();
+  });
+
+  it.each([
+    { diagnosis: { main: '' }, diagnosis_main: 'SYNTHETIC-old' },
+    { diagnosis: '', diagnosis_main: 'SYNTHETIC-old' },
+    { diagnosis_main: { text: 'SYNTHETIC-invalid' } },
+    { diagnosis_main: '  ' },
+  ])('does not restore cleared text or display malformed legacy data %#', data => {
+    render(<DocumentPreview {...base} data={data} status="signed" version={2} />);
+    expect(screen.queryByText('emr_workspace.diagnosis')).toBeNull();
+    expect(screen.queryByText(/SYNTHETIC-/)).toBeNull();
+  });
+});
+
 describe('Printing an amended EMR', () => {
   beforeEach(() => get.mockReset());
+
+  it('renders only the authored reason and preserves a delimiter inside it', async () => {
+    get.mockResolvedValueOnce({ data: { version: 3, change_type: 'amended',
+      change_summary: 'Changed: notes | Reason: DEV-DEMO correction | Reason: two' } });
+    render(<DocumentPreview {...base} version={3} />);
+    expect(await screen.findByText('DEV-DEMO correction | Reason: two')).toBeVisible();
+    expect(screen.queryByText(/Changed: notes/)).toBeNull();
+  });
+
+  it('does not treat the generated change summary as the missing reason', async () => {
+    get.mockResolvedValueOnce({ data: { version: 3, change_type: 'amended', change_summary: 'Changed: notes | Reason: ' } });
+    render(<DocumentPreview {...base} version={3} />);
+    await screen.findByRole('button', { name: 'emr_workspace.retry' });
+    expect(screen.getByRole('button', { name: 'emr_workspace.print' })).toBeDisabled();
+  });
 
   it('identifies the amendment immediately and waits for the exact revision', async () => {
     let finish!: (value: { data: { version: number; change_type: string; change_summary: string } }) => void;
     get.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
     const { rerender } = render(<DocumentPreview {...base} version={3} />);
     const print = screen.getByRole('button', { name: 'emr_workspace.print' });
-    expect(screen.getByText('misc.visit_emr_status_amended')).toBeVisible();
+    expect(screen.getByText('emr_workspace.amended_after_signing')).toBeVisible();
     expect(print).toBeDisabled();
 
     await act(async () => finish({ data: { version: 3, change_type: 'amended', change_summary: 'SYNTHETIC correction' } }));

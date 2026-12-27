@@ -323,10 +323,11 @@ const AdminAppointments = () => {
           />
           <Select
             value={filterStatus}
-            onChange={(v: unknown) => setFilterStatus(String(v))}
+            onValueChange={(value) => setFilterStatus(String(value))}
             options={statusOptions}
+            placeholder={t('admin2.appt_filter_all_statuses')}
             size="large"
-            aria-label={t('admin2.appt_filter_status_aria')}
+            aria-label={`${statusOptions.find(({ value }) => value === filterStatus)?.label ?? t('admin2.appt_filter_all_statuses')} — ${t('admin2.appt_filter_status_aria')}`}
           />
           <Input
             type="date"
@@ -336,10 +337,11 @@ const AdminAppointments = () => {
           />
           <Select
             value={filterDoctor}
-            onChange={(v: unknown) => setFilterDoctor(String(v))}
+            onValueChange={(value) => setFilterDoctor(String(value))}
             options={doctorOptions}
+            placeholder={t('admin2.appt_filter_all_doctors')}
             size="large"
-            aria-label={t('admin2.appt_filter_doctor_aria')}
+            aria-label={`${doctorOptions.find(({ value }) => value === filterDoctor)?.label ?? t('admin2.appt_filter_all_doctors')} — ${t('admin2.appt_filter_doctor_aria')}`}
           />
         </div>
 

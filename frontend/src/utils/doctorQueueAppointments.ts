@@ -3,6 +3,7 @@ import { adaptTimeFields } from './registrarAggregation';
 type QueueEntryDto = Record<string, unknown>;
 
 const COMPLETED_QUEUE_STATUSES = new Set(['served', 'completed', 'done']);
+const IN_PROGRESS_QUEUE_STATUSES = new Set(['in_progress', 'diagnostics']);
 
 const asRecord = (value: unknown): Record<string, unknown> | null => (
   value && typeof value === 'object' && !Array.isArray(value)
@@ -16,12 +17,11 @@ const hasId = (value: unknown): value is string | number => (
 );
 
 /**
- * Adds completed visits from the authenticated doctor's own queue snapshot to
- * the shared registrar worklist. The registrar read model intentionally keeps
- * served queue entries out of its active rows, while the doctor queue endpoint
- * remains the owner-scoped source for those same-day completed visits.
+ * Adds missing in-progress and completed visits from the authenticated doctor's
+ * own queue snapshot. The registrar read model can omit linked in-progress
+ * entries as well as served entries. Existing registrar rows retain precedence.
  */
-export function mergeCompletedDoctorQueueEntries<T extends object>(
+export function mergeDoctorQueueEntries<T extends object>(
   appointments: T[],
   queueSnapshot: unknown,
   specialty: string,
@@ -53,7 +53,9 @@ export function mergeCompletedDoctorQueueEntries<T extends object>(
     if (!entry || !hasId(entry.id)) continue;
 
     const sourceStatus = String(entry.status ?? '').trim().toLowerCase();
-    if (!COMPLETED_QUEUE_STATUSES.has(sourceStatus)) continue;
+    const isCompleted = COMPLETED_QUEUE_STATUSES.has(sourceStatus);
+    const isInProgress = IN_PROGRESS_QUEUE_STATUSES.has(sourceStatus);
+    if (!isCompleted && !isInProgress) continue;
 
     const patient = asRecord(entry.patient);
     const patientId = entry.patient_id ?? patient?.id;
@@ -75,7 +77,7 @@ export function mergeCompletedDoctorQueueEntries<T extends object>(
 
     const birthDate = String(patient?.birth_date ?? '');
     const birthYear = /^\d{4}/.test(birthDate) ? Number(birthDate.slice(0, 4)) : undefined;
-    const completedRow: Record<string, unknown> = {
+    const queueRow: Record<string, unknown> = {
       id: entry.id,
       appointment_id: null,
       visit_id: visitId,
@@ -83,11 +85,11 @@ export function mergeCompletedDoctorQueueEntries<T extends object>(
       patient_fio: patientName,
       patient_phone: entry.phone ?? patient?.phone ?? '',
       ...(birthYear ? { patient_birth_year: birthYear } : {}),
-      available_actions: Array.isArray(entry.available_actions) ? entry.available_actions : [],
+      available_actions: isInProgress && Array.isArray(entry.available_actions) ? entry.available_actions : [],
       can_mark_paid: false,
-      can_start_visit: false,
+      can_start_visit: isInProgress && entry.can_start_visit === true,
       can_print_ticket: false,
-      can_complete: false,
+      can_complete: isInProgress && entry.can_complete === true,
       can_cancel: false,
       queue_entry_id: entry.id,
       doctor_queue_entry_id: entry.id,
@@ -109,7 +111,7 @@ export function mergeCompletedDoctorQueueEntries<T extends object>(
       ...adaptTimeFields(entry, payload ?? {}),
     };
 
-    merged.push(completedRow as T);
+    merged.push(queueRow as T);
     existingQueueEntryIds.add(String(entry.id));
     existingVisitIds.add(String(visitId));
   }

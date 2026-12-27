@@ -1,15 +1,13 @@
 
-import { useCallback, useRef } from 'react';
+import { useCallback, useRef, type KeyboardEvent } from 'react';
 import { Alert, Badge, Button, Card, CardContent, CardHeader, CardTitle } from '../ui/macos';
 import {
   formatLabStatus,
-  formatSeverityLabel,
   getLabStatusVariant,
 } from './labUiLabels';
 import { historySeverityState, matchesHistoryFilter } from './utils/labReportNormalize';
 // STRAT#21: t() для i18n — history panel strings мигрированы.
 import { useTranslation } from '../../i18n/useTranslation';
-import React from "react";
 import { History } from 'lucide-react';
 
 /**
@@ -40,6 +38,7 @@ interface HistoryItem {
   template?: { name?: string } | null;
   flagged_findings_count?: number;
   critical_findings_count?: number;
+  max_flag_severity?: number | null;
 }
 
 function sortHistoryItems(items: HistoryItem[]) {
@@ -72,7 +71,7 @@ export default function LabReportHistoryPanel({
   activeInstanceId = null,
   onOpenInstance,
 }: LabReportHistoryPanelProps) {
-  const { t: rawT } = useTranslation(); const t = rawT;
+  const { t, language } = useTranslation();
   const sourceItems = showRecentReportsBrowser ? recentReports : reportHistory;
   const filteredItems = sortHistoryItems(
     sourceItems.filter((item) => matchesHistoryFilter(item, historySeverityFilter))
@@ -82,14 +81,14 @@ export default function LabReportHistoryPanel({
     ? t('queue.history_recent_title')
     : t('queue.history_patient_title');
 
-  const emptyText = showRecentReportsBrowser
+  const emptyText = showRecentReportsBrowser && sourceItems.length === 0
     ? t('queue.history_no_saved')
     : t('queue.history_no_matches');
 
   // L-L-5 fix: keyboard-навигация между карточками (ArrowUp/Down).
   // Список карточек хранится в ref — при ArrowDown/Up перемещаем фокус.
   const cardRefsRef = useRef<Array<HTMLButtonElement | null>>([]);
-  const handleCardKeyDown = useCallback((event: React.KeyboardEvent<HTMLElement>, index: number) => {
+  const handleCardKeyDown = useCallback((event: KeyboardEvent<HTMLElement>, index: number) => {
     if (event.key === 'ArrowDown') {
       event.preventDefault();
       const next = Math.min(index + 1, filteredItems.length - 1);
@@ -122,6 +121,7 @@ export default function LabReportHistoryPanel({
             <Button
               key={filterId}
               variant={historySeverityFilter === filterId ? 'primary' : 'outline'}
+              aria-pressed={historySeverityFilter === filterId}
               onClick={() => onSeverityFilterChange(filterId)}
             >
               {t(SEVERITY_FILTER_KEY_MAP[filterId as keyof typeof SEVERITY_FILTER_KEY_MAP])}
@@ -134,7 +134,19 @@ export default function LabReportHistoryPanel({
         ) : (
           filteredItems.map((item, index) => {
             const severity = historySeverityState(item);
-            const patientLabel = item.patient_snapshot?.full_name || `${t('queue.history_patient_number')} #${item.patient_id}`;
+            const severityLabel = t(`queue.history_result_${severity.label}`);
+            const patientLabel = item.patient_snapshot?.full_name || (item.patient_id != null
+              ? `${t('queue.history_patient_number')} #${item.patient_id}` : t('queue.history_patient_number'));
+            const visitLabel = `${t('queue.history_visit')}: ${item.visit_id ?? t('queue.history_no_visit')}`;
+            const reportLabel = `${t('queue.history_report_number')} #${item.id}`;
+            const statusLabel = formatLabStatus(item.status ?? '', t);
+            const createdAt = new Date(item.created_at).toLocaleString(language);
+            const accessibleLabel = [
+              item.template?.name ? `${t('queue.history_report_number')} ${item.template.name}` : reportLabel,
+              patientLabel, statusLabel,
+              ...(item.template?.name ? [reportLabel] : []),
+              visitLabel, createdAt, severityLabel,
+            ].join(', ');
             // LABH-FE-001 (audit 3886 round 10): the active-report highlight
             // compares IDs through a stable string normalization so a numeric
             // activeInstanceId highlights a string-typed history row (and vice
@@ -149,8 +161,8 @@ export default function LabReportHistoryPanel({
                 ref={(el: HTMLButtonElement | null) => { cardRefsRef.current[index] = el; }}
                 onClick={() => onOpenInstance(item.id)}
                 // L-L-5 fix: ArrowUp/Down/Home/End для навигации между карточками.
-                onKeyDown={(e: React.KeyboardEvent<HTMLElement>) => handleCardKeyDown(e, index)}
-                aria-label={`${t('queue.history_report_number')} ${item.template?.name || `#${item.id}`}, ${patientLabel}, ${formatLabStatus(item.status ?? '', t)}`}
+                onKeyDown={(event) => handleCardKeyDown(event, index)}
+                aria-label={accessibleLabel}
                 aria-current={isActiveItem ? 'true' : undefined}
                 style={{
                   border: '1px solid var(--mac-border)',
@@ -168,16 +180,14 @@ export default function LabReportHistoryPanel({
               >
                 <div style={{ display: 'grid', gap: 'var(--mac-spacing-1)', textAlign: 'left' }}>
                   <div style={{ fontWeight: 'var(--mac-font-weight-semibold)', color: 'var(--mac-text-primary)' }}>
-                    {item.template?.name || `${t('queue.history_report_number')} #${item.id}`}
+                    {item.template?.name || reportLabel}
                   </div>
                   <div style={{ color: 'var(--mac-text-secondary)', fontSize: 'var(--mac-font-size-sm)' }}>
-                    {showRecentReportsBrowser
-                      ? `${patientLabel} | ${new Date(item.created_at).toLocaleString()}`
-                      : new Date(item.created_at).toLocaleString()}
+                    {showRecentReportsBrowser ? `${patientLabel} | ${createdAt}` : createdAt}
                   </div>
                   {showRecentReportsBrowser && (
                     <div style={{ color: 'var(--mac-text-secondary)', fontSize: 'var(--mac-font-size-xs)' }}>
-                      {t('queue.history_visit')}: {item.visit_id || t('queue.history_no_visit')}
+                      {visitLabel}
                     </div>
                   )}
                 </div>
@@ -189,10 +199,10 @@ export default function LabReportHistoryPanel({
                   justifyContent: 'flex-end',
                 }}>
                   <Badge variant={getLabStatusVariant(item.status ?? '')}>
-                    {formatLabStatus(item.status ?? '', t)}
+                    {statusLabel}
                   </Badge>
-                  <Badge variant={severity.variant as unknown as "default" | "primary" | "secondary" | "success" | "warning" | "danger" | "info" | "outline"}>
-                    {formatSeverityLabel(severity.label)}
+                  <Badge variant={severity.variant}>
+                    {severityLabel}
                   </Badge>
                   {item.flagged_findings_count != null && item.flagged_findings_count > 0 && (
                     <Badge variant="info">{item.flagged_findings_count} {t('queue.history_flags')}</Badge>

@@ -22,6 +22,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
 import { ThemeProvider } from '../../contexts/ThemeContext';
+import i18n from '../../i18n';
 import { LabDirtyGuardProvider } from '../../components/laboratory/LabDirtyGuardContext';
 
 const listQueueTodayMock = vi.hoisted(() => vi.fn());
@@ -172,6 +173,10 @@ it('refreshes the loaded worklist depth with fresh cursors before replacing queu
     </MemoryRouter>,
   );
   await settle();
+  const queueLabel = i18n.t('labWorkspace.title');
+  const queueTab = screen.getByRole('tab', { name: `${queueLabel} 125` });
+  expect(queueTab).toHaveAccessibleDescription(i18n.t('misc.lp_tab_label_statuscounters_tab', { label: queueLabel, id: 125 }));
+  expect(queueTab).toHaveAttribute('aria-selected', 'true');
   fireEvent.click(screen.getByTestId('vql-load-more'));
   await settle();
   expect(screen.getByTestId('vql-row-1051')).toHaveTextContent('SECOND-ROW-1');
@@ -186,7 +191,9 @@ it('refreshes the loaded worklist depth with fresh cursors before replacing queu
   expect(listWorklistMock.mock.calls.slice(-4).map(([, options]) => options?.cursor)).toEqual([
     undefined, 'initial-second-page', undefined, 'refresh-second-page',
   ]);
-});
+// The jsdom test renders two 50-row pages and a second 100-row snapshot.
+// Keep the complete cursor and atomic replacement assertions; allow slower CI.
+}, 15_000);
 
 describe('LABQ-FE-001 — a load-more page is owned by the queue generation it was launched in', () => {
   beforeEach(() => {

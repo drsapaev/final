@@ -655,6 +655,28 @@ def test_batch_create_registry_tag_lands_on_resource_queue(
 # ===================== F. numbering =====================
 
 
+@pytest.mark.parametrize("live_numbering", [False, True])
+def test_preloaded_queue_removed_before_lock_cannot_issue_number(
+    db_session: Session, live_numbering: bool
+) -> None:
+    from app.services.queue_svc._base import QueueNotFoundError
+
+    resource = _make_resource(db_session, code="lab", queue_tag="lab")
+    queue = _make_queue(
+        db_session, specialist_id=None, queue_resource_id=resource.id, queue_tag="lab"
+    )
+    queue_id = queue.id
+    db_session.execute(DailyQueue.__table__.delete().where(DailyQueue.id == queue_id))
+
+    with pytest.raises(QueueNotFoundError):
+        queue_service.get_next_queue_number(
+            db_session, daily_queue=queue, live_numbering=live_numbering
+        )
+
+    db_session.rollback()
+    assert db_session.get(DailyQueue, queue_id) is not None
+
+
 def test_get_next_queue_number_uses_resource_start(db_session: Session) -> None:
     """A resource queue's first ticket floors at the registry row's
     start_number_online (the value 0059 transferred from the LIVE

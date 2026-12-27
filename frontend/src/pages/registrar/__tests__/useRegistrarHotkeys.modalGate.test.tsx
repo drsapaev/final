@@ -57,10 +57,10 @@ describe('useRegistrarHotkeys — modal gate (E-054 leftover 1)', () => {
     expect(h.setShowWizard).not.toHaveBeenCalled();
   });
 
-  it('wizard closed: Ctrl+K по-прежнему открывает мастер (регрессия)', () => {
+  it('wizard closed: Ctrl+K оставлен палитре команд', () => {
     const h = setup();
     press('k', { ctrlKey: true });
-    expect(h.setShowWizard).toHaveBeenCalledWith(true);
+    expect(h.setShowWizard).not.toHaveBeenCalled();
   });
 
   it('wizard closed: Ctrl+2 по-прежнему переключает вкладку (регрессия)', () => {

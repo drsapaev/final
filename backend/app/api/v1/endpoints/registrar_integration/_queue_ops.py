@@ -1331,7 +1331,7 @@ def _process_legacy_appointments(
                     break
 
         if not specialty:
-            specialty = getattr(appointment, "department", None) or "general"
+            specialty = appointment.department_key or "general"
 
         visit_exists = False
         doctor_id = getattr(appointment, "doctor_id", None)

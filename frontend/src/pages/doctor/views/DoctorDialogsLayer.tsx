@@ -1,11 +1,9 @@
 import AIChatWidget from '../../../components/ai/AIChatWidget';
 import ScheduleNextModal from '../../../components/common/ScheduleNextModal';
-import RoleNotificationCenter from '../../../components/notifications/RoleNotificationCenter';
 import { useTheme } from '../../../contexts/ThemeContext';
 
 /**
- * PR-UI-15-2: the modal/widget surfaces (ScheduleNextModal + AI chat widget
- * + role notification center) extracted verbatim from
+ * PR-UI-15-2: the modal/widget surfaces (ScheduleNextModal + AI chat widget) from
  * pages/DoctorPanel.tsx (registrar/cashier decomposition precedent —
  * see cashier views/CashierDialogsLayer).
  */
@@ -49,7 +47,6 @@ export default function DoctorDialogsLayer({
         useWebSocket={false}
         position="bottom-right" />
 
-      <RoleNotificationCenter userRole="doctor" />
     </>
   );
 }

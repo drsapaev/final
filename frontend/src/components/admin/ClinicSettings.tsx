@@ -73,6 +73,8 @@ const ClinicSettings = () => {
     { value: 'Asia/Dubai', label: t('admin2.cset_tz_dubai') },
     { value: 'UTC', label: 'UTC (UTC+0)' }
   ];
+  const clinicTimezone = settings.clinic_timezone || 'Asia/Tashkent';
+  const clinicTimezoneLabel = timezones.find(({ value }) => value === clinicTimezone)?.label ?? clinicTimezone;
 
   useEffect(() => {
     loadSettings();
@@ -408,8 +410,9 @@ const ClinicSettings = () => {
                   {t('admin2.cset_label_timezone')}
                 </label>
                 <Select
-                  aria-label={t('admin2.cset_aria_timezone')}
-                  value={settings.clinic_timezone || 'Asia/Tashkent'}
+                  aria-label={`${clinicTimezoneLabel} — ${t('admin2.cset_aria_timezone')}`}
+                  value={clinicTimezone}
+                  placeholder={clinicTimezoneLabel}
                   onChange={(value) => handleInputChange('clinic_timezone', value.target.value)}
                   options={timezones}
                   size="large"

@@ -44,11 +44,36 @@
 
 .emr-section__header-wrapper {
     display: flex;
+    container: section-header / inline-size;
+    flex-wrap: wrap;
     align-items: stretch;
 }
 
 .emr-section__header-wrapper .emr-section__header {
     flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+@container section-header (max-width: 30rem) {
+    .emr-section__header-wrapper .emr-section__header {
+        flex-basis: 100%;
+        padding-inline: var(--mac-spacing-2, 8px);
+    }
+
+    .emr-section__header-action {
+        max-width: 100%;
+        padding: 0 var(--mac-spacing-2, 8px) var(--mac-spacing-2, 8px);
+    }
+
+    .emr-section__header-action > div {
+        flex-wrap: wrap;
+    }
+}
+
+.emr-section__header-wrapper .emr-section__header:focus-visible {
+    outline: 2px solid var(--mac-accent-blue);
+    outline-offset: -2px;
 }
 
 .emr-section__title {

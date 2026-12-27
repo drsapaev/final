@@ -94,6 +94,42 @@ beforeEach(() => {
 });
 
 describe('DentalVisitScreen write integrity (review 3903)', () => {
+  it('does not unlock a different final chart when the previous queue lookup returns late', async () => {
+    let resolveQueue!: (response: EmrResponse) => void;
+    const firstQueue = new Promise<EmrResponse>(resolve => { resolveQueue = resolve; });
+    let queueReads = 0;
+    vi.mocked(apiClient.get).mockImplementation((url: string) => {
+      if (url === '/doctor/dentistry/queue/today') {
+        queueReads += 1;
+        return (queueReads === 1
+          ? firstQueue
+          : Promise.resolve({ status: 200, data: { doctor: { id: 2 }, entries: [] } })) as never;
+      }
+      if (url !== '/v2/emr/41' && url !== '/v2/emr/42') return Promise.resolve({ status: 404, data: null }) as never;
+      const identity = url.endsWith('/41') ? patient(41, 7) : patient(42, 8);
+      const emr = loadedEMR({ anamnesis_morbi: `DEV-DEMO-${identity.visit_id}` }, 3, identity);
+      return Promise.resolve({ ...emr, data: { ...emr.data, status: 'signed' } }) as never;
+    });
+    const onCompleteVisit = vi.fn();
+    const view = render(<DentalVisitScreen patient={{ ...patient(41, 7), doctor_queue_entry_id: 91 }} onCompleteVisit={onCompleteVisit} />);
+    await waitFor(() => expect(queueReads).toBe(1));
+    // Even if the parent briefly retains the previous queue ID on navigation,
+    // the second chart must never receive the first authorization.
+    view.rerender(<DentalVisitScreen patient={{ ...patient(42, 8), doctor_queue_entry_id: 91 }} onCompleteVisit={onCompleteVisit} />);
+    await waitFor(() => expect(getTextarea()).toHaveValue('DEV-DEMO-42'));
+    await act(async () => {
+      resolveQueue({ status: 200, data: { doctor: { id: 2 }, entries: [
+        { id: 91, ...patient(41, 7), status: 'in_progress', can_complete: true, available_actions: ['complete'] },
+      ] } });
+      await firstQueue;
+    });
+    const complete = screen.getByRole('button', { name: COMPLETE_BUTTON_NAME });
+    expect(complete).toBeDisabled();
+    fireEvent.click(complete);
+    expect(onCompleteVisit).not.toHaveBeenCalled();
+    expect(apiClient.post).not.toHaveBeenCalled();
+  });
+
   it('P1 stale tooth save: a late ToothModal callback cannot write patient A\'s tooth into patient B\'s draft', async () => {
     vi.mocked(apiClient.get).mockImplementation((url: string) => Promise.resolve(
       url.includes('/patient/')

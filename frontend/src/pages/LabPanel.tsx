@@ -1823,9 +1823,7 @@ export default function LabPanel() {
                     role="tab"
                     aria-selected={activeTab === tab.id}
                     aria-controls={getLabPanelTabPanelId(tab.id)}
-                    aria-label={statusCounters[tab.id] == null ? tab.label : t('misc.lp_tab_label_statuscounters_tab', {
-                      label: tab.label, id: statusCounters[tab.id],
-                    })}
+                    aria-describedby={statusCounters[tab.id] == null ? undefined : `${getLabPanelTabId(tab.id)}-count-description`}
                     tabIndex={activeTab === tab.id ? 0 : -1}
                     variant={activeTab === tab.id ? 'primary' : 'outline'}
                     onClick={() => switchTab(tab.id)}
@@ -1833,8 +1831,8 @@ export default function LabPanel() {
                   >
                     <tab.icon size={16} aria-hidden="true" />
                     {tab.label}
+                    {statusCounters[tab.id] != null && ' '}
                     {statusCounters[tab.id] != null && <Badge
-                      aria-hidden="true"
                       variant={activeTab === tab.id ? 'success' : 'info'}
                     >
                       {statusCounters[tab.id]}
@@ -1842,6 +1840,13 @@ export default function LabPanel() {
                   </Button>
                 ))}
               </div>
+              {/* The tab name comes from its visible label and badge. The
+                  localized count meaning is a separate screen-reader description. */}
+              {tabs.map((tab) => statusCounters[tab.id] != null && (
+                <span key={tab.id} id={`${getLabPanelTabId(tab.id)}-count-description`} hidden>
+                  {t('misc.lp_tab_label_statuscounters_tab', { label: tab.label, id: statusCounters[tab.id] })}
+                </span>
+              ))}
               <Button
                 type="button"
                 variant={clinicalConfigOpen ? 'primary' : 'ghost'}

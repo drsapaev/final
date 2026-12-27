@@ -23,6 +23,21 @@ const TWO = [
     { id: 'b', content: 'S-two', source: 'ai', confidence: 0.8 },
 ];
 
+it('renders and accepts edits when no suggestions are supplied', () => {
+    const onChange = vi.fn();
+    let commits = 0;
+    render(
+        <React.Profiler id="field" onRender={() => {
+            if (++commits > 10) throw new Error('Unexpected field render loop');
+        }}>
+            <EMRSmartFieldV2 value="" onChange={onChange} label="Осмотр" />
+        </React.Profiler>,
+    );
+    fireEvent.change(screen.getByRole('textbox', { name: 'Осмотр' }), { target: { value: 'SYNTHETIC' } });
+    expect(onChange).toHaveBeenCalledWith('SYNTHETIC');
+    expect(commits).toBeLessThanOrEqual(10);
+});
+
 function renderField(overrides: Record<string, unknown> = {}) {
     const onChange = (overrides.onChange as Mock | undefined) ?? vi.fn();
     const props: Record<string, unknown> = { ...overrides, onChange: onChange as never };
@@ -47,6 +62,21 @@ function focusField(): HTMLElement {
     fireEvent.focus(field);
     return field;
 }
+
+it('settles when dermatology omits suggestions and displays the next visit value', () => {
+    let commits = 0;
+    const field = (value: string) => (
+        <React.Profiler id="dermatology" onRender={() => {
+            // Bound a regression so the synchronous effect loop cannot hang the test runner.
+            if (++commits > 10) throw new Error('Field keeps committing without user input');
+        }}>
+            <EMRSmartFieldV2 id="dermatology-localization" value={value} showAIButton={false} />
+        </React.Profiler>
+    );
+    const { rerender } = render(field('SYNTHETIC-FIRST'));
+    rerender(field('SYNTHETIC-SECOND'));
+    expect(screen.getByRole('textbox')).toHaveValue('SYNTHETIC-SECOND');
+});
 
 describe('EMRSMART-FE-001: label and required reach the editable field', () => {
     it('R05: the textarea is reachable by role with the supplied label and required semantics', () => {

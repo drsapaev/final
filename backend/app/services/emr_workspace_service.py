@@ -90,7 +90,9 @@ def prepare_workspace_document(
     for selection in selections:
         marker = key(selection.model_dump())
         if marker in retained:
-            verified[marker] = retained[marker].model_dump(mode="json")
+            verified[marker] = retained[marker].model_dump(
+                mode="json", exclude_unset=True
+            )
             continue
         visit, patient = service.context(visit_id, None)
         source_key = (selection.source_visit_id, selection.source_version)
@@ -106,6 +108,7 @@ def prepare_workspace_document(
             **selection.model_dump(),
             source_patient_id=patient.id,
             source_document_id=source.id,
+            source_visit_date=source.visit_date,
             text=text,
             transferred_by=actor_id,
             transferred_at=datetime.now(UTC),
@@ -187,7 +190,9 @@ class EMRWorkspaceService:
             visit.id: current_lab_values,
             **{item.visit_id: item.laboratory for item in history_items},
         }
-        for row in self.repository.workspace_lab_values(patient.id, list(labs_by_visit)):
+        for row in self.repository.workspace_lab_values(
+            patient.id, list(labs_by_visit)
+        ):
             value = row["value"]
             snapshot = row["evaluation_snapshot"]
             if not isinstance(snapshot, dict):
@@ -208,7 +213,11 @@ class EMRWorkspaceService:
             ):
                 comparison = WorkspaceLabComparison(
                     key=dumps(
-                        (row["template_version_id"], row["test_code"], *observation.context)
+                        (
+                            row["template_version_id"],
+                            row["test_code"],
+                            *observation.context,
+                        )
                     ),
                     field_key=row["test_code"],
                     template_name=row["template_name"],
@@ -314,14 +323,16 @@ class EMRWorkspaceService:
             source=payload.source,
             clinical_details=details,
             recorded_at=now,
-            confirmed_at=now
-            if payload.confirmed
-            else (
-                previous.confirmed_at
-                if previous
-                and previous.clinical_details == details
-                and previous.source == payload.source
-                else None
+            confirmed_at=(
+                now
+                if payload.confirmed
+                else (
+                    previous.confirmed_at
+                    if previous
+                    and previous.clinical_details == details
+                    and previous.source == payload.source
+                    else None
+                )
             ),
         )
         try:

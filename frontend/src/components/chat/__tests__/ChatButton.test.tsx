@@ -51,7 +51,7 @@ describe('ChatButton lazy window', () => {
     expect(screen.queryByTestId('chat-window')).not.toBeInTheDocument();
     expect(chatMock.windowLoads).toBe(0);
 
-    fireEvent.click(screen.getByRole('button', { name: 'chatOpen' }));
+    fireEvent.click(screen.getByRole('button', { name: 'legacy.chatOpen' }));
     expect(screen.getByRole('status')).toHaveTextContent('common.loading');
     await waitFor(() => expect(chatMock.releaseWindowImport).toBeTypeOf('function'));
     act(() => chatMock.releaseWindowImport?.());
@@ -66,7 +66,7 @@ describe('ChatButton lazy window', () => {
       expect(chatMock.setIsChatOpen).toHaveBeenLastCalledWith(false);
     });
 
-    fireEvent.click(screen.getByRole('button', { name: 'chatOpen' }));
+    fireEvent.click(screen.getByRole('button', { name: 'legacy.chatOpen' }));
     expect(screen.getByTestId('chat-window')).toHaveAttribute('data-open', 'true');
     expect(chatMock.windowLoads).toBe(1);
 
