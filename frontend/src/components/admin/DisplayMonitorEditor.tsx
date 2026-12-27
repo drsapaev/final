@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { Monitor as Screen } from 'lucide-react';
 import { api } from '../../api/client';
 import { activeMonitors, approveMonitor, saveCabinets, type Monitor } from '../../api/displayPairing';
@@ -8,7 +8,7 @@ import { Button, Card, Checkbox, Input, Select, type SelectChangeEvent } from '.
 type Props = {
   board: number | string;
   devices: Monitor[];
-  onDevices: (devices: Monitor[]) => void;
+  onDevices: Dispatch<SetStateAction<Monitor[]>>;
 };
 
 export default function DisplayMonitorEditor({ board, devices, onDevices }: Props) {
@@ -22,6 +22,11 @@ export default function DisplayMonitorEditor({ board, devices, onDevices }: Prop
   const [notice, setNotice] = useState('');
   const [failed, setFailed] = useState(false);
   const [pending, setPending] = useState<{ name: string; known: Set<number> } | null>(null);
+  const profileVersion = useRef(0);
+
+  // The parent keeps its device list when a keyed editor is replaced. Invalidate
+  // outstanding responses before they can write into a different profile.
+  useLayoutEffect(() => () => { profileVersion.current += 1; }, [board]);
 
   useEffect(() => {
     let stale = false;
@@ -33,6 +38,7 @@ export default function DisplayMonitorEditor({ board, devices, onDevices }: Prop
 
   useEffect(() => {
     if (!pending) return;
+    const version = profileVersion.current;
     let stale = false;
     let timer: ReturnType<typeof setTimeout>;
     const deadline = setTimeout(() => {
@@ -45,7 +51,7 @@ export default function DisplayMonitorEditor({ board, devices, onDevices }: Prop
     async function refresh() {
       try {
         const data = await activeMonitors(board);
-        if (stale || !pending) return;
+        if (stale || version !== profileVersion.current || !pending) return;
         if (data.some((device) => !pending.known.has(device.id) && device.device_name === pending.name)) {
           clearTimeout(deadline);
           onDevices(data);
@@ -81,15 +87,19 @@ export default function DisplayMonitorEditor({ board, devices, onDevices }: Prop
 
   async function submit() {
     if (!valid || busy) return;
+    const version = profileVersion.current;
     setBusy(true);
     setNotice('');
     try {
       if (id) {
         await saveCabinets(board, Number(id), rooms);
-        onDevices(devices.map((device) => String(device.id) === id ? { ...device, cabinets: rooms } : device));
+        if (version !== profileVersion.current) return;
+        onDevices((current) => current.map((device) =>
+          String(device.id) === id ? { ...device, cabinets: rooms } : device));
         setNotice('tv_saved');
       } else {
         await approveMonitor(board, name.trim(), code, rooms);
+        if (version !== profileVersion.current) return;
         select('');
         setNotice('tv_approved');
         setPending({ name: name.trim(), known: new Set(devices.map((device) => device.id)) });

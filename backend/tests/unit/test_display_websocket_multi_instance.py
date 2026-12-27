@@ -97,13 +97,22 @@ async def test_device_test_ack_crosses_workers_only_for_the_addressed_socket():
     await receiver.connect(other, board_name, device_id=102)
     await receiver.connect(staff, board_name)
 
-    test = asyncio.create_task(sender.test_device(board_name, 101, "call"))
+    audio = {
+        "sound_enabled": True,
+        "voice_announcements": True,
+        "voice_language": "uz",
+        "volume_level": 36,
+    }
+    test = asyncio.create_task(
+        sender.test_device(board_name, 101, "call", audio_profile=audio)
+    )
     await asyncio.wait_for(addressed.received.wait(), timeout=1)
     assert not other.messages
     assert not staff.messages
     message = addressed.messages[0]
     assert message["type"] == "display_test"
     assert message["data"]["queue_number"] == "T007"
+    assert message["data"]["audio_profile"] == audio
     assert "patient_name" not in message["data"]
     ack = DisplayTestAck(test_id=message["data"]["test_id"], status="displayed", audio_status="blocked")
     await receiver.acknowledge_display_test(other, board_name, 102, ack)

@@ -40,6 +40,29 @@ it('requires an explicit scope and edits the selected device by id', async () =>
   expect(api.put).toHaveBeenCalledWith('/admin/display/boards/5/devices/12/cabinets', { cabinets: null });
 });
 
+it('does not overwrite monitors of the next profile when a room save finishes after unmount', async () => {
+  const user = userEvent.setup();
+  const onDevices = vi.fn();
+  const { unmount } = render(<ThemeProvider><DisplayMonitorEditor board={5} devices={[
+    { id: 12, device_name: 'SYNTHETIC-TV', status: 'active', cabinets: ['207'] },
+  ]} onDevices={onDevices} /></ThemeProvider>);
+  await user.click(screen.getByRole('button', { name: 'Настройка монитора' }));
+  await user.click(await screen.findByRole('option', { name: /SYNTHETIC-TV/ }));
+  await user.click(screen.getByRole('checkbox', { name: 'Все кабинеты' }));
+  let finish!: () => void;
+  const waitForSave = new Promise<void>((resolve) => { finish = resolve; });
+  const put = vi.mocked(api.put).mockClear();
+  put.mockImplementationOnce(async () => {
+    await waitForSave;
+    return { data: { cabinets: null } } as Awaited<ReturnType<typeof api.put>>;
+  });
+  await user.click(screen.getByRole('button', { name: 'Сохранить кабинеты' }));
+  expect(put).toHaveBeenLastCalledWith('/admin/display/boards/5/devices/12/cabinets', { cabinets: null });
+  unmount();
+  await act(async () => { finish(); });
+  expect(onDevices).not.toHaveBeenCalled();
+});
+
 async function approveDelayedMonitor() {
   const onDevices = vi.fn();
   const view = render(<ThemeProvider><DisplayMonitorEditor board={5} devices={[

@@ -194,6 +194,7 @@ async def call_next_patient(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_active_roles("Nurse")),
     audit_context: dict[str, Any] = Depends(audit_log_dependency),
+    background_tasks: BackgroundTasks = None,
 ):
     """Atomically claim the next waiting patient (§6, idempotent per Nurse).
 
@@ -252,6 +253,11 @@ async def call_next_patient(
             from app.services.display_websocket import get_display_manager
 
             manager = get_display_manager()
+            # A waiting ticket can move from the queue's cabinet to a different
+            # nurse station. Invalidate after the call has been recorded so both
+            # monitors can reconcile without a second invitation.
+            if background_tasks is not None:
+                background_tasks.add_task(manager.invalidate_display_queues)
             if not entry:
                 from app.models.online_queue import OnlineQueueEntry
 

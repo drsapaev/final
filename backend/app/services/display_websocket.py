@@ -358,7 +358,13 @@ class DisplayWebSocketManager:
             )
 
     async def test_device(
-        self, board_id: str, device_id: int, test_type: str, *, cabinet: str = "101"
+        self,
+        board_id: str,
+        device_id: int,
+        test_type: str,
+        *,
+        cabinet: str = "101",
+        audio_profile: dict[str, bool | str | int] | None = None,
     ) -> DisplayTestResponse:
         test_id = uuid4()
         expires_at = datetime.now(UTC) + timedelta(seconds=DISPLAY_TEST_TIMEOUT_SECONDS)
@@ -386,6 +392,7 @@ class DisplayWebSocketManager:
                         "test_id": str(test_id),
                         "test_type": test_type,
                         "expires_at": utc_timestamp(expires_at),
+                        **({"audio_profile": audio_profile} if audio_profile is not None else {}),
                         **(
                             {"queue_number": "T007", "cabinet": cabinet}
                             if test_type == "call"
@@ -704,6 +711,18 @@ class DisplayWebSocketManager:
             logger.error(f"Ошибка трансляции вызова пациента: {e}")
         return statuses
 
+    async def invalidate_display_queues(self) -> None:
+        """Refresh all active TV profiles, including those on other workers."""
+        try:
+            await asyncio.gather(
+                *(
+                    self.broadcast_to_board(board_id, {"type": "queue_update", "data": {}})
+                    for board_id in self._resolve_untargeted_board_ids()
+                )
+            )
+        except Exception as exc:
+            logger.warning("Display queue invalidation failed: %s", type(exc).__name__)
+
     async def broadcast_daily_queue_state(
         self,
         daily_queue: DailyQueue,
@@ -816,42 +835,34 @@ class DisplayWebSocketManager:
                 },
             }
 
+            called = {entry.id: entry for entry in queue_entries if entry.status == "called"}
             for board_id in board_ids:
                 board_message = update_message
                 try:
-                    ref = await self._call_store.latest(board_id)
+                    refs = await self._call_store.for_entries(board_id, list(called))
                 except Exception as exc:
                     logger.warning(
                         "Display call state read failed: %s", type(exc).__name__
                     )
-                    ref = None
-                if ref is not None and ref.queue_id == daily_queue.id:
-                    current_entry = next(
-                        (
-                            entry
-                            for entry in queue_entries
-                            if ref.matches(daily_queue.id, entry, datetime.now(UTC))
-                        ),
-                        None,
-                    )
-                    if current_entry is not None:
-                        cabinet = (
-                            ref.cabinet if ref.preserve_cabinet else display_cabinet
-                        )
-                        board_message = {
-                            **update_message,
-                            "data": {
-                                **update_message["data"],
-                                "queue_entries": [
-                                    (
-                                        {**entry, "cabinet": cabinet}
-                                        if entry["id"] == current_entry.id
-                                        else entry
-                                    )
-                                    for entry in queue_data
-                                ],
-                            },
-                        }
+                    refs = {}
+                now = datetime.now(UTC)
+                cabinets = {
+                    key: ref.cabinet if ref.preserve_cabinet else display_cabinet
+                    for key, ref in refs.items()
+                    if ref.matches(daily_queue.id, called[key], now)
+                }
+                if cabinets:
+                    board_message = {
+                        **update_message,
+                        "data": {
+                            **update_message["data"],
+                            "queue_entries": [
+                                {**row, "cabinet": cabinets[row["id"]]}
+                                if row["id"] in cabinets else row
+                                for row in queue_data
+                            ],
+                        },
+                    }
                 await self.broadcast_to_board(board_id, board_message)
 
         except Exception as e:
@@ -967,13 +978,14 @@ class DisplayWebSocketManager:
             # explicitly pinned calls and moves since the original broadcast.
             call_state_available = True
             refs = {}
+            latest = None
             try:
+                # Every called row can have its own assigned nurse station.
+                # Only the large hall card is tied to the hall watermark.
+                if rooms is None or rooms:
+                    refs = await self._call_store.for_entries(board_id, called_ids)
                 if rooms is None:
                     latest = await self._call_store.latest(board_id)
-                    if latest:
-                        refs[latest.queue_entry_id] = latest
-                elif rooms:
-                    refs = await self._call_store.for_entries(board_id, called_ids)
             except Exception as exc:
                 logger.warning("Display call state read failed: %s", type(exc).__name__)
                 call_state_available = False
@@ -1000,7 +1012,9 @@ class DisplayWebSocketManager:
                         )
                         if not allowed(entry_cabinet, rooms):
                             continue
-                        if current_order is None or ref.order > current_order:
+                        if (rooms is not None or ref == latest) and (
+                            current_order is None or ref.order > current_order
+                        ):
                             current_order = ref.order
                             current_call = {
                                 **self._call_details(
@@ -1057,6 +1071,7 @@ class DisplayWebSocketManager:
                         "announcements", []
                     ),
                     "last_update": snapshot_started_at,
+                    "server_time": utc_timestamp(datetime.now(UTC)),
                     "board_id": board_id,
                     "total_entries": len(queue_entries),
                     "waiting_entries": len(

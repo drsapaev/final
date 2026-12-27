@@ -255,11 +255,16 @@ async def test_send_current_state_entries_carry_queue_scope(monkeypatch):
     manager = DisplayWebSocketManager(pubsub=_FakePubSubBridge())
     ws = _FakeWebSocket()
 
+    before = datetime.now(UTC)
     await manager._send_current_state(ws, "main_board")
+    after = datetime.now(UTC)
 
     snapshots = [m for m in ws.messages if m.get("type") == "initial_state"]
     assert snapshots, ws.messages
     data = snapshots[0]["data"]
+    assert before <= datetime.fromisoformat(data["last_update"]) <= datetime.fromisoformat(
+        data["server_time"]
+    ) <= after
     rows = data["queue_entries"]
     # Display read-model: waiting/called only (completed filtered by backend).
     assert [r["id"] for r in rows] == [9101, 9102]
@@ -483,6 +488,25 @@ async def test_nurse_station_cabinet_survives_live_updates_and_reconnect(
 
     await manager._send_current_state(websocket, "other_board")
     assert websocket.messages[-1]["data"]["queue_entries"][0]["cabinet"] is None
+
+    # Two nurses can call different tickets simultaneously in a shared queue.
+    await manager.broadcast_patient_call(
+        other_entry, "SYNTHETIC station", "506", [board_name], preserve_cabinet=True
+    )
+    await receiver._send_current_state(websocket, board_name)
+    state = websocket.messages[-1]["data"]
+    assert [row["cabinet"] for row in state["queue_entries"]] == [station_cabinet, "506"]
+    assert state["current_call"]["queue_entry_id"] == other_entry.id
+    await manager.broadcast_daily_queue_state(queue, board_ids=[board_name])
+    rows = websocket.messages[-1]["data"]["queue_entries"]
+    assert [row["cabinet"] for row in rows] == [station_cabinet, "506"]
+
+    # Removing the latest invitation must not reactivate the earlier card.
+    other_entry.status = "in_progress"
+    await receiver._send_current_state(websocket, board_name)
+    state = websocket.messages[-1]["data"]
+    assert state["current_call"] is None
+    assert [row["cabinet"] for row in state["queue_entries"]] == [station_cabinet]
     if redis_url:
         stored = await store._redis.get(store._key(board_name))
         assert b"SYNTHETIC Patient" not in stored

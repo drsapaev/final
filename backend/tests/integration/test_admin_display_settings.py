@@ -90,7 +90,13 @@ def test_display_diagnostics_require_an_active_device_of_the_chosen_board(
     from app.services.display_device_credentials import create_display_board_device
 
     headers = _login_admin(client, admin_user, admin_password)
-    board = DisplayBoard(name="synthetic-test-board", display_name="Synthetic test")
+    audio = {
+        "sound_enabled": False,
+        "voice_announcements": True,
+        "voice_language": "uz",
+        "volume_level": 0,
+    }
+    board = DisplayBoard(name="synthetic-test-board", display_name="Synthetic test", **audio)
     other = DisplayBoard(name="synthetic-other-board", display_name="Synthetic other")
     db_session.add_all([board, other])
     db_session.flush()
@@ -102,8 +108,8 @@ def test_display_diagnostics_require_an_active_device_of_the_chosen_board(
     attempts = []
 
     class DiagnosticManager:
-        async def test_device(self, board_id, device_id, test_type):
-            attempts.append((board_id, device_id, test_type))
+        async def test_device(self, board_id, device_id, test_type, *, audio_profile=None):
+            attempts.append((board_id, device_id, test_type, audio_profile))
             return DisplayTestResponse(test_id=result_id, status="unconfirmed")
 
     monkeypatch.setattr(admin_display, "get_display_manager", DiagnosticManager)
@@ -118,11 +124,21 @@ def test_display_diagnostics_require_an_active_device_of_the_chosen_board(
     response = client.post(path, headers=headers, json=request)
     assert response.status_code == 200
     assert response.json() == {"test_id": str(result_id), "status": "unconfirmed", "audio_status": None}
-    assert attempts == [(board.name, device.id, "announcement")]
+    assert attempts == [(board.name, device.id, "announcement", audio)]
+    assert client.post(
+        path, headers=headers, json={**request, "audio_profile": {"volume_level": 100}}
+    ).status_code == 422
+    updated = {**audio, "sound_enabled": True, "volume_level": 36}
+    saved = client.put(f"/api/v1/admin/display/boards/{board.id}", headers=headers, json=updated)
+    assert saved.status_code == 200
+    assert client.post(
+        path, headers=headers, json={**request, "test_type": "call"}
+    ).status_code == 200
+    assert attempts[-1] == (board.name, device.id, "call", updated)
     assert db_session.query(OnlineQueueEntry).count() == count_before
 
     device.status = "revoked"
     db_session.add(device)
     db_session.commit()
     assert client.post(path, headers=headers, json=request).status_code == 409
-    assert len(attempts) == 1
+    assert len(attempts) == 2

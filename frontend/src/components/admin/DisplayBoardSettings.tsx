@@ -571,7 +571,11 @@ const DisplayBoardSettings = () => {
             value={deviceId}
             options={[
               { value: '', label: t('admin2.db_test_select_device') },
-              ...devices.map((device) => ({ value: String(device.id), label: device.device_name })),
+              ...devices.map((device) => {
+                const scope = device.cabinets
+                  ? device.cabinets.join(', ') || t('admin2.tv_empty') : t('admin2.tv_all');
+                return { value: String(device.id), label: device.device_name + ' · #' + device.id + ' · ' + scope };
+              }),
             ]}
             onChange={(event: SelectChangeEvent) => {
               setDeviceId(event.target.value);

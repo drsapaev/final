@@ -99,6 +99,29 @@ describe('DisplayBoardUnified audit-3961 frontend plane', () => {
     push({ type: 'initial_state', data: { current_call, queue_entries, last_update: new Date(Date.now()).toISOString() } });
   };
 
+  const stubBoardAudio = (state: 'running' | 'suspended' = 'running') => {
+    const start = vi.fn();
+    const resume = vi.fn().mockResolvedValue(undefined);
+    const speak = vi.fn((utterance: { onstart?: () => void }) => utterance.onstart?.());
+    vi.stubGlobal('speechSynthesis', {
+      getVoices: () => [{ lang: 'ru-RU' }, { lang: 'uz-UZ' }], speak, cancel: vi.fn(),
+    });
+    vi.stubGlobal('SpeechSynthesisUtterance', class { constructor(public text: string) {} });
+    vi.stubGlobal('AudioContext', class {
+      state = state;
+      currentTime = 0;
+      resume = resume;
+      close = vi.fn().mockResolvedValue(undefined);
+      createOscillator() {
+        return { connect: vi.fn(), disconnect: vi.fn(), frequency: { setValueAtTime: vi.fn() }, start, stop: vi.fn() };
+      }
+      createGain() {
+        return { connect: vi.fn(), disconnect: vi.fn(), gain: { setValueAtTime: vi.fn(), linearRampToValueAtTime: vi.fn() } };
+      }
+    });
+    return { start, resume, speak };
+  };
+
   it('keeps the TV ticket and room together and drops stale or private details on recovery', async () => {
     const { view, push } = await renderBoard({}, { show_patient_names: 'none' });
     const content = () => view.container.querySelector('.displayboard-current-call--active .displayboard-call-content');
@@ -140,6 +163,54 @@ describe('DisplayBoardUnified audit-3961 frontend plane', () => {
 
     act(() => { vi.advanceTimersByTime(1); });
     expect(screen.queryByText(/№\s*11/)).not.toBeInTheDocument();
+  });
+
+  it.each([-60000, 60000])('uses server deadlines for tests and live calls with TV skew %i ms', async (skew) => {
+    const { push } = await renderBoard({}, { sound_enabled: false }, false);
+    const serverTime = (offset = 0) => new Date(Date.now() - skew + offset).toISOString();
+    push({ type: 'initial_state', data: {
+      server_time: serverTime(), last_update: serverTime(-3000), queue_entries: [], current_call: null,
+    } });
+    push({ type: 'display_test', data: {
+      test_id: 'synthetic-clock', test_type: 'call', queue_number: 'T007', cabinet: '207', expires_at: serverTime(5000),
+    } }, vi.fn());
+    expect(screen.getByTestId('display-board-test')).toHaveTextContent('T007');
+    act(() => { vi.advanceTimersByTime(4999); });
+    expect(screen.getByTestId('display-board-test')).toBeInTheDocument();
+    act(() => { vi.advanceTimersByTime(1); });
+    expect(screen.queryByTestId('display-board-test')).not.toBeInTheDocument();
+
+    push({ type: 'patient_call', display_duration: 30, data: {
+      event_id: 'synthetic-expired', queue_number: 17, issued_at: serverTime(-31000), expires_at: serverTime(-1000),
+    } });
+    expect(screen.queryByText(/№\s*17/)).not.toBeInTheDocument();
+    push({ type: 'patient_call', display_duration: 30, data: {
+      event_id: 'synthetic-live', queue_number: 18, issued_at: serverTime(), expires_at: serverTime(30000),
+    } });
+    expect(screen.getByText(/№\s*18/)).toBeInTheDocument();
+    act(() => { vi.advanceTimersByTime(29999); });
+    expect(screen.getByText(/№\s*18/)).toBeInTheDocument();
+    act(() => { vi.advanceTimersByTime(1); });
+    expect(screen.queryByText(/№\s*18/)).not.toBeInTheDocument();
+  });
+
+  it.each([-60000, 60000])('restores only the remaining call time with TV skew %i ms', async (skew) => {
+    const { push } = await renderBoard({}, {}, false);
+    const serverTime = (offset = 0) => new Date(Date.now() - skew + offset).toISOString();
+    const call = {
+      event_id: 'synthetic-recovery', queue_number: 19, issued_at: serverTime(-28000), expires_at: serverTime(2000),
+    };
+    const restore = () => push({ type: 'initial_state', data: {
+      server_time: serverTime(), last_update: serverTime(-3000), queue_entries: [], current_call: call,
+    } });
+    restore();
+    expect(screen.getByText(/№\s*19/)).toBeInTheDocument();
+    act(() => { vi.advanceTimersByTime(1999); });
+    expect(screen.getByText(/№\s*19/)).toBeInTheDocument();
+    act(() => { vi.advanceTimersByTime(1); });
+    expect(screen.queryByText(/№\s*19/)).not.toBeInTheDocument();
+    restore();
+    expect(screen.queryByText(/№\s*19/)).not.toBeInTheDocument();
   });
 
   it('clears the highlighted call when the entry reaches a terminal status', async () => {
@@ -621,6 +692,9 @@ describe('DisplayBoardUnified audit-3961 frontend plane', () => {
 
   it('speaks bundled Uzbek before the locale reload settles, without replay', async () => {
     const locale = 'uz-Latn';
+    // Finish any real import started by a prior voice test before simulating
+    // the delayed response. Otherwise that import can refill the removed bundle.
+    await act(async () => { await i18n.reloadResources([locale], ['translation']); });
     const connector = i18n.services.backendConnector as unknown as {
       state: Record<string, number>;
       backend: { read: (language: string, namespace: string, callback: (error: Error | null, data: object | null) => void) => void };
@@ -875,6 +949,66 @@ describe('DisplayBoardUnified audit-3961 frontend plane', () => {
       else connector.state[stateKey] = previousState;
       i18n.options.preload = previousPreload;
     }
+  });
+
+  it('defers speech without repeating the chime when a refresh interrupts the same call', async () => {
+    const { start, speak } = stubBoardAudio();
+    const { push } = await renderBoard({}, {
+      sound_enabled: true, voice_announcements: true, voice_language: 'uz', volume_level: 50,
+    });
+    const call = {
+      event_id: 'synthetic-chime', issued_at: new Date().toISOString(), expires_at: new Date(Date.now() + 30000).toISOString(),
+      queue_id: 1, queue_entry_id: 11, queue_number: 11, cabinet: '207',
+    };
+    push({ type: 'patient_call', data: call });
+    expect(start).toHaveBeenCalledTimes(1);
+    push({ type: 'queue_update', data: {} });
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    expect(speak).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    push({ type: 'initial_state', data: { current_call: { ...call }, queue_entries: [], last_update: new Date().toISOString() } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(speak).toHaveBeenCalledTimes(1);
+    expect(speak).toHaveBeenCalledWith(expect.objectContaining({ text: expect.stringMatching(/11.*207/) }));
+  });
+
+  it('honors the mute button even if autoplay suspended the chime', async () => {
+    const { resume, speak } = stubBoardAudio('suspended');
+    const { push } = await renderBoard({}, {
+      sound_enabled: true, voice_announcements: true, voice_language: 'uz', volume_level: 50,
+    });
+    push({ type: 'patient_call', data: { queue_number: 11, cabinet: '207' } });
+    expect(speak).toHaveBeenCalledTimes(1);
+    await userEvent.click(screen.getByRole('button', { name: /выключить звук|disable sound/i }));
+    expect(resume).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: /включить звук|enable sound/i })).toBeInTheDocument();
+    push({ type: 'patient_call', data: { queue_number: 12, cabinet: '208' } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(speak).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([false, true])('uses the saved audio profile for T007 before the next poll (manual mute: %s)', async (mute) => {
+    const { start, speak } = stubBoardAudio();
+    const { push } = await renderBoard({}, {
+      sound_enabled: true, voice_announcements: true, voice_language: 'ru', volume_level: 80,
+    });
+    if (mute) await userEvent.click(screen.getByRole('button', { name: /выключить звук|disable sound/i }));
+    const reply = vi.fn();
+    push({ type: 'display_test', data: {
+      test_id: 'synthetic-settings', test_type: 'call', queue_number: 'T007', cabinet: '207',
+      expires_at: new Date(Date.now() + 5000).toISOString(),
+      audio_profile: { sound_enabled: true, voice_announcements: true, voice_language: 'uz', volume_level: 25 },
+    } }, reply);
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(reply).toHaveBeenCalledWith({
+      test_id: 'synthetic-settings', status: 'displayed', audio_status: mute ? 'disabled' : 'started',
+    });
+    expect(start).toHaveBeenCalledTimes(mute ? 0 : 1);
+    expect(speak).toHaveBeenCalledTimes(mute ? 0 : 1);
+    if (!mute) expect(speak).toHaveBeenCalledWith(expect.objectContaining({
+      text: expect.stringMatching(/T007-raqamli talon.*207/), lang: 'uz-UZ', volume: 0.25,
+    }));
   });
 
   it('acknowledges a visibly rendered test and yields to an active clinical call', async () => {

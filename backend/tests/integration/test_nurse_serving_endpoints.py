@@ -143,17 +143,74 @@ def test_call_next_broadcasts_the_nurses_assigned_station(
     entry = _entry(db_session, queue, 51, patient)
     db_session.commit()
 
-    manager = SimpleNamespace(broadcast_patient_call=AsyncMock())
+    manager = SimpleNamespace(
+        broadcast_patient_call=AsyncMock(), invalidate_display_queues=AsyncMock()
+    )
     monkeypatch.setattr(display_websocket, "get_display_manager", lambda: manager)
     response = client.post(
         f"{_BASE}/queue-resources/{resource.id}/call-next", headers=_headers(db_session, nurse)
     )
     assert response.status_code == 200, response.text
     manager.broadcast_patient_call.assert_awaited_once()
+    manager.invalidate_display_queues.assert_awaited_once()
     kwargs = manager.broadcast_patient_call.await_args.kwargs
     assert kwargs["queue_entry"].id == entry.id
     assert kwargs["cabinet"] == "505"
     assert kwargs["preserve_cabinet"] is True
+
+
+def test_nurse_claim_refreshes_old_and_new_monitors_once(
+    client: TestClient, db_session: Session, monkeypatch
+) -> None:
+    import asyncio
+
+    from sqlalchemy.orm import sessionmaker
+
+    from app.models.display_config import DisplayBoard
+    from app.services import display_websocket
+    from app.services.display_rooms import save_rooms
+    from tests.unit.test_display_ws_queue_scope import _FakePubSubBridge, _FakeWebSocket
+
+    nurse = _user(db_session, "synthetic_display_transfer", "Nurse")
+    resource = _resource(db_session, "synthetic_transfer")
+    assignment = _assignment(db_session, nurse, resource)
+    assignment.cabinet_override = "505"
+    queue = _queue(db_session, resource)
+    queue.cabinet_number = "102"
+    _entry(db_session, queue, 51, _patient(db_session, "SYNTHETIC-Transfer"))
+    name = "SYNTHETIC-transfer"
+    db_session.add(DisplayBoard(name=name, display_name=name, show_patient_names="none"))
+    save_rooms(db_session, 1, ["102"], None)
+    save_rooms(db_session, 2, ["505"], None)
+    db_session.commit()
+    monkeypatch.setattr(
+        display_websocket, "SessionLocal", sessionmaker(bind=db_session.get_bind())
+    )
+    manager = display_websocket.DisplayWebSocketManager(pubsub=_FakePubSubBridge())
+    old, new, hall = _FakeWebSocket(), _FakeWebSocket(), _FakeWebSocket()
+    manager.connections[name] = {old, new, hall}
+    manager._device_ids = {old: 1, new: 2}
+    monkeypatch.setattr(display_websocket, "get_display_manager", lambda: manager)
+
+    asyncio.run(manager._send_current_state(old, name))
+    assert old.messages.pop()["data"]["queue_entries"][0]["cabinet"] == "102"
+    path = f"{_BASE}/queue-resources/{resource.id}/call-next"
+    for repeated in (False, True):
+        response = client.post(path, headers=_headers(db_session, nurse))
+        assert response.status_code == 200
+        assert response.json()["idempotent"] is repeated
+    refresh = {"type": "queue_update", "data": {}}
+    assert old.messages == [refresh]
+    for socket in (new, hall):
+        call, update = socket.messages
+        assert call["type"] == "patient_call" and call["data"]["cabinet"] == "505"
+        assert update == refresh
+    asyncio.run(manager._send_current_state(old, name))
+    assert old.messages[-1]["data"]["queue_entries"] == []
+    asyncio.run(manager._send_current_state(new, name))
+    state = new.messages[-1]["data"]
+    assert state["current_call"]["event_id"] == new.messages[0]["data"]["event_id"]
+    assert [row["cabinet"] for row in state["queue_entries"]] == ["505"]
 
 
 @pytest.mark.parametrize(

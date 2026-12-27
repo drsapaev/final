@@ -153,6 +153,13 @@ interface BoardSettingsState {
 }
 
 interface WSMessageData extends CurrentCall {
+  server_time?: string;
+  audio_profile?: {
+    sound_enabled: boolean;
+    voice_announcements: boolean;
+    voice_language: string;
+    volume_level: number;
+  };
   number?: number | string;
   queue_entries?: QueueEntryDto[];
   current_call?: CurrentCall | null;
@@ -224,11 +231,6 @@ function visiblePatientName(name: string | undefined, mode: BoardSettingsState['
   if (!parts.length) return undefined;
   if (parts.length === 1) return `${Array.from(parts[0])[0]}.`;
   return `${parts[0]} ${Array.from(parts[1])[0]}.`;
-}
-
-function eventDeadline(value: unknown, fallbackSeconds?: number) {
-  if (typeof value === 'string') return Date.parse(value);
-  return fallbackSeconds ? Date.now() + fallbackSeconds * 1000 : Number.NaN;
 }
 
 function sameId(a: unknown, b: unknown) {
@@ -426,7 +428,11 @@ function BoardScreen({
     snapshotRetryCountRef.current = 0;
     setQueueReconciling(false);
   }, [clearSnapshotRetryTimer, setQueueReconciling]);
+  // Map server UTC deadlines to a monotonic clock. TV wall time may be wrong,
+  // or change during a call. Refresh the anchor on each authoritative snapshot.
+  const serverClockOriginRef = useRef<number | null>(null);
   const currentCallRef = useRef<CurrentCall | null>(null);
+  const liveChimePlayedRef = useRef(false);
   const liveAudioCallRef = useRef<CurrentCall | null>(null);
   const pendingLiveAudioRef = useRef<CurrentCall | null>(null);
   const latestCallOrderRef = useRef('');
@@ -478,12 +484,46 @@ function BoardScreen({
   const [setupError, setSetupError] = useState('');
   const [setupSubmitting, setSetupSubmitting] = useState(false);
 
+  function applyAudioSettings(state: Record<string, unknown>, enabled: boolean) {
+    const voiceLanguage = state.voice_language === 'uz' || state.voice_language === 'en'
+      ? state.voice_language
+      : 'ru';
+    const volume = typeof state.volume_level === 'number' && Number.isFinite(state.volume_level)
+      ? Math.max(0, Math.min(100, state.volume_level)) / 100
+      : 0.7;
+    const previousAudio = audioProfileRef.current;
+    let voiceReady = previousAudio?.voiceLanguage === voiceLanguage ? previousAudio.voiceReady : undefined;
+    const locale = voiceLocale(voiceLanguage);
+    if (state.voice_announcements === true && !i18n.hasResourceBundle(locale, 'translation') && !voiceReady) {
+      // A failed i18next load remains marked as failed; reloadResources is
+      // required to retry it after connectivity returns.
+      const pending = i18n.reloadResources([locale], ['translation']).then(() => {}, () => {});
+      voiceReady = pending;
+      void pending.then(() => {
+        if (audioProfileRef.current?.voiceReady === pending) {
+          audioProfileRef.current.voiceReady = undefined;
+        }
+      });
+    }
+    audioProfileRef.current = {
+      enabled,
+      voiceEnabled: state.voice_announcements === true,
+      voiceLanguage,
+      volume,
+      voiceReady,
+    };
+    const soundEnabled = enabled && volume > 0 && soundOverrideRef.current !== false;
+    if (!soundEnabled) stopBoardAudio();
+    setBoardSettings((prev) => prev.soundEnabled === soundEnabled ? prev : { ...prev, soundEnabled });
+  }
+
   // /board/state is a stats/settings snapshot; live rows/calls/announcements come from WebSocket initial_state.
   // DISPLAYDEPT-FE-001: department уходит в params только когда валиден —
   // литеральный "undefined" не отправляется; DISPLAYCONFIG-FE-001:
   // снапшот настроек запрашивается для ТЕКУЩЕГО табло (board=...).
   async function loadBoardState() {
     const requestId = ++stateRequestRef.current;
+    const audioAtRequest = audioProfileRef.current;
     const cacheKey = 'board.state:' + JSON.stringify([currentBoardId, qs.department, qs.d]);
     try {
       const { data } = await api.get('/board/state', {
@@ -494,41 +534,13 @@ function BoardScreen({
       if (!state || typeof state !== 'object') throw new Error('Missing display state');
 
       const presentation = boardPresentation(state);
-      const voiceLanguage = state.voice_language === 'uz' || state.voice_language === 'en'
-        ? state.voice_language
-        : 'ru';
-      const volume = typeof state.volume_level === 'number' && Number.isFinite(state.volume_level)
-        ? Math.max(0, Math.min(100, state.volume_level)) / 100
-        : 0.7;
-      const previousAudio = audioProfileRef.current;
-      let voiceReady = previousAudio?.voiceLanguage === voiceLanguage ? previousAudio.voiceReady : undefined;
-      const locale = voiceLocale(voiceLanguage);
-      if (state.voice_announcements === true && !i18n.hasResourceBundle(locale, 'translation') && !voiceReady) {
-        // A failed i18next load remains marked as failed; reloadResources is
-        // required to retry it after connectivity returns.
-        const pending = i18n.reloadResources([locale], ['translation']).then(() => {}, () => {});
-        voiceReady = pending;
-        void pending.then(() => {
-          if (audioProfileRef.current?.voiceReady === pending) {
-            audioProfileRef.current.voiceReady = undefined;
-          }
-        });
-      }
-      audioProfileRef.current = {
-        enabled: presentation.sound_default,
-        voiceEnabled: state.voice_announcements === true,
-        voiceLanguage,
-        volume,
-        voiceReady,
-      };
+      // A test arriving during this request already supplied newer saved audio.
+      if (audioAtRequest === audioProfileRef.current) applyAudioSettings(state, presentation.sound_default);
       playPendingLiveCall();
       showAnnouncementsRef.current = state.show_announcements !== false;
-      const soundEnabled = presentation.sound_default && volume > 0 && soundOverrideRef.current !== false;
-      if (!soundEnabled) stopBoardAudio();
       const nameFormat = state.show_patient_names;
       setBoardSettings((prev) => ({
         ...prev,
-        soundEnabled,
         showPatientNames: nameFormat === 'none' || nameFormat === 'initials' || nameFormat === 'full'
           ? nameFormat : prev.showPatientNames === 'none' ? 'none' : 'initials',
         displayCount: typeof state.queue_display_count === 'number' && state.queue_display_count >= 1
@@ -663,8 +675,19 @@ function BoardScreen({
     }
   };
 
+  function eventDeadline(value: unknown, fallbackSeconds?: number) {
+    const now = performance.now();
+    if (typeof value === 'string') {
+      // Older servers omit the clock anchor. Retain their wall-clock fallback.
+      const origin = serverClockOriginRef.current ?? Date.now() - now;
+      return Date.parse(value) - origin;
+    }
+    return fallbackSeconds ? now + fallbackSeconds * 1000 : Number.NaN;
+  }
+
   function showCall(call: CurrentCall | null, deadline?: number) {
     clearCallExpiry();
+    if (!call || !sameCall(currentCallRef.current, call)) liveChimePlayedRef.current = false;
     const pending = pendingLiveAudioRef.current;
     if (!call || (pending && !sameCall(call, pending))) {
       pendingLiveAudioRef.current = null;
@@ -673,11 +696,11 @@ function BoardScreen({
     if (!call || (live && !sameCall(call, live))) liveAudioCallRef.current = null;
     currentCallRef.current = call;
     setCurrentCall(call);
-    if (call && deadline !== undefined && deadline > Date.now()) {
+    if (call && deadline !== undefined) {
       callExpiryRef.current = setTimeout(() => {
         showCall(null);
         stopBoardAudio();
-      }, deadline - Date.now());
+      }, Math.max(0, deadline - performance.now()));
     }
   }
 
@@ -725,13 +748,7 @@ function BoardScreen({
     void playBoardAudio((voiceLanguage) => {
       const current = currentCallRef.current;
       return callText(current && sameCall(current, pending) ? current : pending, voiceLanguage);
-    }, () => {
-      if (snapshotReadyRef.current) return true;
-      // A locale/tone delay can cross an invalidation. Defer a still-live
-      // invitation until an authoritative snapshot confirms its destination.
-      if (sameCall(currentCallRef.current, pending)) pendingLiveAudioRef.current = pending;
-      return false;
-    });
+    }, pending);
   }
 
   const handleWebSocketMessage = (messageRaw: unknown, replyToTest?: DisplayTestReply, requestSnapshot?: DisplaySnapshotRequest) => {
@@ -744,6 +761,10 @@ function BoardScreen({
 
     switch (message.type) {
       case 'initial_state': {
+        if (typeof data.server_time === 'string') {
+          const serverNow = Date.parse(data.server_time);
+          if (Number.isFinite(serverNow)) serverClockOriginRef.current = serverNow - performance.now();
+        }
         const wasResync = snapshotResyncRef.current;
         if (wasResync) {
           clearSnapshotRetryTimer();
@@ -773,7 +794,7 @@ function BoardScreen({
         const displayed = currentCallRef.current;
         // A live invitation may arrive while the server is making the snapshot.
         if (wasResync || !displayed?.issued_at || typeof data.last_update !== 'string' || displayed.issued_at <= data.last_update) {
-          const confirmed = call && deadline > Date.now() ? call : null;
+          const confirmed = call && deadline > performance.now() ? call : null;
           if (confirmed && displayTestRef.current) {
             displayTestRef.current.reply({ test_id: displayTestRef.current.id, status: 'busy' });
             dismissTest();
@@ -814,8 +835,14 @@ function BoardScreen({
 
       case 'patient_call': {
         if (typeof data.queue_number !== 'number' && typeof data.queue_number !== 'string') break;
+        // A live message may race the first snapshot. It stays pending until
+        // reconciliation confirms both the destination and original expiry.
+        if (!snapshotReadyRef.current && serverClockOriginRef.current === null && data.issued_at) {
+          const issued = Date.parse(data.issued_at);
+          if (Number.isFinite(issued)) serverClockOriginRef.current = issued - performance.now();
+        }
         const deadline = eventDeadline(data.expires_at, Number(message.display_duration ?? data.display_duration ?? 30));
-        if (!(deadline > Date.now())) break;
+        if (!(deadline > performance.now())) break;
         if (data.issued_at && data.event_id) {
           const order = data.issued_at + '|' + data.event_id;
           if (order <= latestCallOrderRef.current) break;
@@ -846,11 +873,12 @@ function BoardScreen({
       case 'display_test': {
         const id = data.test_id;
         const deadline = eventDeadline(data.expires_at);
-        if (!replyToTest || typeof id !== 'string' || !(deadline > Date.now()) || !snapshotReadyRef.current) break;
+        if (!replyToTest || typeof id !== 'string' || !(deadline > performance.now()) || !snapshotReadyRef.current) break;
         if (currentCallRef.current || displayTestRef.current) {
           replyToTest({ test_id: id, status: 'busy' });
           break;
         }
+        if (data.audio_profile) applyAudioSettings(data.audio_profile, data.audio_profile.sound_enabled);
         const test = {
           id,
           call: data.test_type === 'call' ? data : null,
@@ -879,7 +907,7 @@ function BoardScreen({
       case 'announcement': {
         const duration = Number(message.display_duration ?? data.display_duration ?? 0);
         const deadline = eventDeadline(data.expires_at, duration);
-        if (Number.isFinite(deadline) && deadline <= Date.now()) break;
+        if (Number.isFinite(deadline) && deadline <= performance.now()) break;
         const announcementKey = data.created_at ?? Date.now().toString();
         const newAnnouncement: Announcement = {
           created_at: announcementKey,
@@ -896,7 +924,7 @@ function BoardScreen({
           const timer = setTimeout(() => {
             setAnnouncements((items) => items.filter((item) => item !== newAnnouncement));
             announceTimersRef.current.delete(announcementKey);
-          }, deadline - Date.now());
+          }, deadline - performance.now());
           announceTimersRef.current.set(announcementKey, timer);
         }
         if ((snapshotReadyRef.current || queueReconcilingRef.current) && showAnnouncementsRef.current && !currentCallRef.current &&
@@ -945,7 +973,7 @@ function BoardScreen({
     });
   }
 
-  async function playBoardAudio(text?: (language: VoiceLanguage) => string, canSpeak?: () => boolean): Promise<DisplayTestAudioStatus> {
+  async function playBoardAudio(text?: (language: VoiceLanguage) => string, liveInvitation?: CurrentCall): Promise<DisplayTestAudioStatus> {
     const profile = audioProfileRef.current;
     if (!profile) return 'unavailable';
     if (!profile.enabled || soundOverrideRef.current === false || profile.volume === 0) return 'disabled';
@@ -955,7 +983,7 @@ function BoardScreen({
     try {
       const AudioContextClass = window.AudioContext ||
         (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-      if (AudioContextClass) {
+      if (AudioContextClass && !(liveInvitation && liveChimePlayedRef.current)) {
         const context = audioContextRef.current ?? new AudioContextClass();
         audioContextRef.current = context;
         if (context.state !== 'running') {
@@ -978,6 +1006,7 @@ function BoardScreen({
             if (activeToneRef.current === oscillator) activeToneRef.current = null;
           };
           oscillator.start(start);
+          if (liveInvitation) liveChimePlayedRef.current = true;
           oscillator.stop(start + 0.23);
           signal = 'started';
         }
@@ -1013,7 +1042,13 @@ function BoardScreen({
     }
     // The bounded voice retry already outlasted the 230ms chime.
     if (signal === 'started' && !waitingForVoice) await new Promise((resolve) => setTimeout(resolve, 250));
-    if (sequence !== audioSequenceRef.current || (canSpeak && !canSpeak())) return 'unavailable';
+    if (sequence !== audioSequenceRef.current) return 'unavailable';
+    if (liveInvitation && !snapshotReadyRef.current) {
+      // The chime may already have played. Resume just the pending speech
+      // after the snapshot confirms the destination of this same event.
+      if (sameCall(currentCallRef.current, liveInvitation)) pendingLiveAudioRef.current = liveInvitation;
+      return 'unavailable';
+    }
 
     return new Promise((resolve) => {
       const utterance = new SpeechSynthesisUtterance(text(profile.voiceLanguage));
@@ -1073,7 +1108,7 @@ function BoardScreen({
     if (!displayTest || !liveIndependentEvents) return;
     let audioDeadline: ReturnType<typeof setTimeout> | undefined;
     const frame = requestAnimationFrame(() => {
-      if (document.hidden || displayTest.expiresAt <= Date.now()) return;
+      if (document.hidden || displayTest.expiresAt <= performance.now()) return;
       const timeout = new Promise<DisplayTestAudioStatus>((resolve) => {
         audioDeadline = setTimeout(() => resolve('unavailable'), 1500);
       });
@@ -1081,7 +1116,7 @@ function BoardScreen({
       void Promise.race([audio, timeout]).then((audioStatus) => {
         clearTimeout(audioDeadline);
         if (document.hidden) return;
-        if (displayTestRef.current === displayTest && displayTest.expiresAt > Date.now()) {
+        if (displayTestRef.current === displayTest && displayTest.expiresAt > performance.now()) {
           displayTest.reply({
             test_id: displayTest.id, status: 'displayed', audio_status: audioStatus,
           });
@@ -1094,7 +1129,7 @@ function BoardScreen({
         setDisplayTest(null);
         stopBoardAudio();
       }
-    }, Math.max(0, displayTest.expiresAt - Date.now()));
+    }, Math.max(0, displayTest.expiresAt - performance.now()));
     return () => {
       cancelAnimationFrame(frame);
       clearTimeout(expiration);
@@ -1110,6 +1145,7 @@ function BoardScreen({
     setAnnouncements([]);
     setSnapshotError('');
     latestCallOrderRef.current = '';
+    serverClockOriginRef.current = null;
     audioProfileRef.current = null;
     window.speechSynthesis?.getVoices();
     const params = new URLSearchParams(window.location.search);
@@ -1234,10 +1270,6 @@ function BoardScreen({
     const profile = audioProfileRef.current;
     if (!profile?.enabled || profile.volume === 0) return;
     const context = audioContextRef.current;
-    if (context?.state === 'suspended' && boardSettings.soundEnabled) {
-      void context.resume().catch(() => {});
-      return;
-    }
     const enabled = !boardSettings.soundEnabled;
     soundOverrideRef.current = enabled;
     if (enabled && context) void context.resume().catch(() => {});

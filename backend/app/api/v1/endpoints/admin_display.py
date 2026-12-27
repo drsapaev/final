@@ -687,24 +687,33 @@ async def test_display_board(
 ) -> DisplayTestResponse:
     """Проверить выбранное зарегистрированное устройство."""
     target = (
-        db.query(DisplayBoard.name, DisplayBoard.active, DisplayBoardDevice.status)
+        db.query(DisplayBoard, DisplayBoardDevice.status)
         .join(DisplayBoardDevice, DisplayBoardDevice.board_id == DisplayBoard.id)
         .filter(DisplayBoard.id == board_id, DisplayBoardDevice.id == test_data.device_id)
         .first()
     )
     if target is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Display device not found")
-    board_name, board_active, device_status = target
-    if not board_active or device_status != DISPLAY_DEVICE_ACTIVE:
+    board, device_status = target
+    if not board.active or device_status != DISPLAY_DEVICE_ACTIVE:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Display device is inactive")
 
     rooms = display_rooms.load_rooms(db, {test_data.device_id})[test_data.device_id]
     if rooms == []:
         raise HTTPException(409, "Select cabinets for this monitor")
+    # A newly saved profile may not have reached the TV's settings poll yet.
+    board_name = board.name
+    audio_profile = {
+        "sound_enabled": board.sound_enabled,
+        "voice_announcements": board.voice_announcements,
+        "voice_language": board.voice_language,
+        "volume_level": board.volume_level,
+    }
     # The wait for a browser acknowledgment does not need a DB transaction.
     db.close()
     return await get_display_manager().test_device(
         board_name, test_data.device_id, test_data.test_type,
+        audio_profile=audio_profile,
         **({"cabinet": rooms[0]} if rooms and test_data.test_type == "call" else {}),
     )
 

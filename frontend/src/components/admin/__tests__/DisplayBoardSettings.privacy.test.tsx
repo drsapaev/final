@@ -49,8 +49,9 @@ vi.mock('@/api/client', () => {
       }
       if (url === '/admin/display/boards/2/devices') {
         return Promise.resolve({ status: 200, data: [
-          { id: 51, device_name: 'Синтетический монитор', status: 'active' },
+          { id: 51, device_name: 'Синтетический монитор', status: 'active', cabinets: ['207', '208'] },
           { id: 52, device_name: 'Отозванный монитор', status: 'revoked' },
+          { id: 53, device_name: 'Синтетический монитор', status: 'active', cabinets: null },
         ] });
       }
       return Promise.resolve({ status: 200, data: [] });
@@ -123,15 +124,16 @@ describe('DisplayBoardSettings privacy contract (QR-FE-013)', () => {
     expect(body.show_patient_names).not.toBe(false);
   });
 
-  it('tests only the chosen device and reports the actual acknowledgment', async () => {
+  it('distinguishes same-name monitors by ID and rooms, tests the chosen ID and reports its acknowledgment', async () => {
     await renderScreen();
     expect(screen.getAllByText('Данные пока не собираются')).toHaveLength(2);
     await userEvent.click(screen.getByRole('button', { name: 'Профиль табло' }));
     await userEvent.click(await screen.findByRole('option', { name: 'Синтетический кабинет' }));
     await waitFor(() => expect(api.get).toHaveBeenCalledWith('/admin/display/boards/2/devices'));
     await userEvent.click(screen.getByRole('button', { name: 'Монитор для теста' }));
-    expect(screen.queryByRole('option', { name: 'Отозванный монитор' })).not.toBeInTheDocument();
-    await userEvent.click(await screen.findByRole('option', { name: 'Синтетический монитор' }));
+    expect(screen.queryByRole('option', { name: /Отозванный монитор/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('option', { name: /Синтетический монитор · #53 · Все кабинеты/ })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('option', { name: /Синтетический монитор · #51 · 207, 208/ }));
 
     vi.mocked(api.post).mockResolvedValueOnce({ data: { status: 'unconfirmed' } });
     await userEvent.click(screen.getByRole('button', { name: 'Тест вызова' }));
@@ -140,8 +142,14 @@ describe('DisplayBoardSettings privacy contract (QR-FE-013)', () => {
     });
     expect(await screen.findByText('Подтверждение не получено')).toBeInTheDocument();
 
+    await userEvent.click(screen.getByRole('button', { name: 'Монитор для теста' }));
+    await userEvent.click(screen.getByRole('option', { name: /Синтетический монитор · #53 · Все кабинеты/ }));
+    expect(screen.queryByText('Подтверждение не получено')).not.toBeInTheDocument();
     vi.mocked(api.post).mockResolvedValueOnce({ data: { status: 'displayed', audio_status: 'blocked' } });
     await userEvent.click(screen.getByRole('button', { name: 'Тест вызова' }));
+    expect(api.post).toHaveBeenLastCalledWith('/admin/display/boards/2/test', {
+      device_id: 53, test_type: 'call',
+    });
     expect(await screen.findByText('Показ подтверждён')).toBeInTheDocument();
     expect(screen.getByText('Браузер заблокировал звук')).toBeInTheDocument();
   });
