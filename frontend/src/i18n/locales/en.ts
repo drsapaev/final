@@ -3363,6 +3363,9 @@ const en = {
     patient_delete_error: 'Ошибка при удалении пациента'
   },
   clinicWizard: {
+    checkName: "Review the profile name before copying it to the account. The website card will remain private.",
+    copyName: "Copy name",
+    confirmName: "Confirm name",
     title: "Clinic setup wizard",
     clinic: "Clinic",
     profiles: "Departments and specialties",

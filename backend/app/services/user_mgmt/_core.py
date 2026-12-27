@@ -422,6 +422,28 @@ class CoreMixin(UserManagementServiceMixinBase):
 
             # Обновляем основные поля
             update_data = user_data.model_dump(exclude_unset=True)
+            repair_id = update_data.pop("repair_doctor_name", None)
+            if repair_id is not None:
+                from app.core.roles import is_doctor_role_spelling
+
+                proposed = update_data.get("full_name")
+                if (
+                    set(update_data) != {"full_name"}
+                    or not (proposed or "").strip()
+                    or not profile
+                    or profile.full_name != proposed
+                    or (user.full_name or "").strip()
+                    or not user.is_active
+                    or not is_doctor_role_spelling(user.role)
+                ):
+                    return False, "Профиль изменился. Обновите данные мастера."
+                linked = (
+                    db.query(Doctor).filter(Doctor.user_id == user_id)
+                    .order_by(Doctor.id.asc()).with_for_update().populate_existing().all()
+                )
+                if (len(linked) != 1 or linked[0].id != repair_id
+                    or not linked[0].active or linked[0].show_on_website):
+                    return False, "Проверьте карточку врача в настройках."
             old_is_active = user.is_active
             old_role = user.role
 

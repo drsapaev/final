@@ -7,6 +7,7 @@ from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.core.roles import is_doctor_role_spelling
 from app.core.specialties import expand_queue_tags
 from app.crud.clinic import clinic_today, get_queue_settings
 from app.models.audit import AuditLog
@@ -20,9 +21,11 @@ from app.models.lab import (
 from app.models.nurse_workplace import NurseWorkplaceAssignment
 from app.models.service import Service
 from app.models.user import User
+from app.models.user_profile import UserProfile
 from app.schemas.clinic_wizard import (
     Check,
     ClinicInfo,
+    NameCandidate,
     Readiness,
     StoredProgress,
     WizardPreview,
@@ -266,7 +269,32 @@ def read(db: Session) -> WizardState:
     def check(code, count, severity="blocked"):
         return Check(code=code, count=count, status=severity if count else "ok")
 
+    candidates = (
+        db.query(Doctor, User, UserProfile)
+        .join(User, Doctor.user_id == User.id)
+        .join(UserProfile, UserProfile.user_id == User.id)
+        .filter(
+            Doctor.active.is_(True),
+            Doctor.show_on_website.is_(False),
+            User.is_active.is_(True),
+            UserProfile.full_name.isnot(None),
+        )
+        .order_by(Doctor.id)
+    )
     return WizardState(
+        names=[
+            NameCandidate(
+                doctor_id=d.id,
+                user_id=u.id,
+                username=u.username,
+                name=p.full_name,
+                specialty=d.specialty,
+            )
+            for d, u, p in candidates
+            if not (u.full_name or "").strip()
+            and (p.full_name or "").strip()
+            and is_doctor_role_spelling(u.role)
+        ],
         **progress.model_dump(),
         profiles=profiles,
         tabs_mode=tabs.mode,

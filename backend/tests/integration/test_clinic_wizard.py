@@ -94,3 +94,48 @@ def test_progress_key_reserved():
     with pytest.raises(HTTPException) as caught:
         _reject_reserved_public_booking_setting_key(key)
     assert caught.value.status_code == 409
+
+
+def test_preview_and_repair_only_reviewed_private_names(client, db_session, admin_user):
+    from app.models.clinic import Doctor
+    from app.models.user import User
+    from app.models.user_profile import UserProfile
+
+    actor = User(
+        username="synthetic_legacy",
+        email="legacy@example.invalid",
+        hashed_password="unused",
+        is_active=True,
+        role="Doctor",
+    )
+    db_session.add(actor)
+    db_session.flush()
+    profile = UserProfile(user_id=actor.id, full_name="SYNTHETIC-Legacy")
+    doctor = Doctor(user_id=actor.id, specialty="cardiology", active=True)
+    db_session.add_all([doctor, profile])
+    db_session.commit()
+    auth = headers(admin_user)
+    candidate = client.get(URL, headers=auth).json()["names"][0]
+    assert candidate["user_id"] == actor.id and not actor.full_name
+    path = f"/api/v1/users/users/{actor.id}"
+    data = {"repair_doctor_name": doctor.id, "full_name": candidate["name"]}
+    for change in (
+        {"full_name": "changed"},
+        {"role": "Admin"},
+        {"repair_doctor_name": doctor.id + 1000},
+    ):
+        assert (
+            client.put(path, headers=auth, json={**data, **change}).status_code == 400
+        )
+    assert not actor.full_name
+    doctor.show_on_website = True
+    db_session.commit()
+    assert not client.get(URL, headers=auth).json()["names"]
+    assert client.put(path, headers=auth, json=data).status_code == 400
+    doctor.show_on_website = False
+    db_session.commit()
+    fixed = client.put(path, headers=auth, json=data)
+    assert fixed.status_code == 200, fixed.text
+    assert actor.full_name == profile.full_name and not doctor.show_on_website
+    assert not client.get(URL, headers=auth).json()["names"]
+    assert client.put(path, headers=auth, json=data).status_code == 400

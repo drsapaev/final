@@ -9,7 +9,19 @@ const profile = z.object({
   registration_ready: z.boolean(), service_ready: z.boolean(), result_ready: z.boolean().nullable(),
   qr_ready: z.boolean(), issues: z.array(z.string()),
 });
+const nameCandidate = z.object({
+  doctor_id: z.number().int().positive(), user_id: z.number().int().positive(),
+  username: z.string(), name: z.string().min(1), specialty: z.string(),
+});
+export type NameCandidate = z.infer<typeof nameCandidate>;
+export async function repairName(candidate: NameCandidate) {
+  await api.put('/users/users/' + candidate.user_id, {
+    repair_doctor_name: candidate.doctor_id, full_name: candidate.name,
+  });
+}
+
 const snapshot = z.object({
+  names: z.array(nameCandidate).optional(),
   version: count, mode: z.enum(['new', 'existing', 'add']), step: z.number().int().min(1).max(6),
   selected: z.array(z.string()), profiles: z.array(profile),
   clinic: z.object({ name: z.string(), timezone: z.string(), currency: z.string() }),

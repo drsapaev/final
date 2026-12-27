@@ -63,7 +63,16 @@ class ClinicInfo(BaseModel):
     currency: str
 
 
+class NameCandidate(BaseModel):
+    doctor_id: int
+    user_id: int
+    username: str
+    name: str
+    specialty: str
+
+
 class WizardState(StoredProgress):
+    names: list[NameCandidate]
     profiles: list[Readiness]
     clinic: ClinicInfo
     tabs_mode: str

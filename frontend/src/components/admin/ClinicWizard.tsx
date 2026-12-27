@@ -7,6 +7,7 @@ import {
 import { useTranslation } from '../../i18n/useTranslation';
 import type { QueueAdminDirection } from '../../types/domain/adminQueueDirections';
 import { Button, Checkbox } from '../ui/macos';
+import ClinicWizardNames from './ClinicWizardNames';
 import ClinicWizardStaff, { DiagnosticStaff } from './ClinicWizardStaff';
 import ClinicWizardTabs from './ClinicWizardTabs';
 import './ClinicWizard.css';
@@ -181,6 +182,11 @@ export default function ClinicWizard({ directions, onRefresh }: Props) {
         </div>}
       </>}
       {step >= 2 && !valid && <p role="alert">{t('clinicWizard.pick')}</p>}
+      {step === 3 && valid && snapshot.names && <ClinicWizardNames
+        key={'names-' + revision + '-' + selected.join(',')} {...shared}
+        candidates={snapshot.names.filter(row => directions.some(d => selected.includes(d.profile.key) &&
+          (d.profile.queue_tags.includes(row.specialty) || d.profile.key === row.specialty)))}
+      />}
       {step === 3 && valid && resourceIds.length > 0 &&
         <>
           <ClinicWizardStaff key={'nurse-' + revision} resourceIds={resourceIds} {...shared} />

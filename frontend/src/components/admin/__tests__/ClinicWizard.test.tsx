@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ClinicSnapshot } from '../../../api/clinicWizard';
 import type { AdminRegistrarTabsResponse, ResolvedRegistrarTab } from '../../../api/registrarTabs';
+import ClinicWizardNames from '../ClinicWizardNames';
 import ClinicWizard from '../ClinicWizard';
 import ClinicWizardStaff, { DiagnosticStaff } from '../ClinicWizardStaff';
 import { proposeTabs } from '../ClinicWizardTabs';
@@ -167,4 +168,21 @@ it.each([true, false])('only changes the selected diagnostic signing assignment 
   await screen.findByText('clinicWizard.applied');
   expect(api.put).toHaveBeenCalledWith('/diagnostics/assignments',
     { queue_resource_id: 6, doctor_id: 14, active });
+});
+
+it('repairs only the explicitly confirmed private doctor name', async () => {
+  const saved = vi.fn();
+  api.put.mockResolvedValue({ data: {} });
+  render(<ClinicWizardNames candidates={[
+    { doctor_id: 3, user_id: 7, name: 'SYNTHETIC-A', specialty: 'ent', username: 'a' },
+    { doctor_id: 4, user_id: 8, name: 'SYNTHETIC-B', specialty: 'ent', username: 'b' },
+  ]} locked={false} onBusy={vi.fn()} onSaved={saved} />);
+  fireEvent.click(screen.getAllByText('clinicWizard.copyName')[1]);
+  expect(api.put).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText('clinicWizard.confirmName'));
+  await waitFor(() => expect(saved).toHaveBeenCalledOnce());
+  expect(api.put).toHaveBeenCalledExactlyOnceWith('/users/users/8', {
+    repair_doctor_name: 4, full_name: 'SYNTHETIC-B',
+  });
+  cleanup();
 });

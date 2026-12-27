@@ -3363,6 +3363,9 @@ const uzLatn = {
     patient_delete_error: 'Ошибка при удалении пациента'
   },
   clinicWizard: {
+    checkName: "Hisobga o‘tkazishdan oldin ismni tekshiring. Kartochka saytda e’lon qilinmaydi.",
+    copyName: "Ismni o‘tkazish",
+    confirmName: "O‘tkazishni tasdiqlash",
     title: "Klinikani sozlash ustasi",
     clinic: "Klinika",
     profiles: "Yo‘nalishlar",
