@@ -36,11 +36,12 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date
+from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
@@ -169,9 +170,9 @@ def test_cart_and_graphql_join_complete_without_deadlock(
         )
         seed.add(service)
         seed.flush()
-        # clinic day == host UTC day and an always-open online window: the
-        # cart computes its scope from date.today() while joinQueue uses the
-        # configured timezone — both must agree on the SAME (day, tag).
+        # An always-open online window with an explicit clinic timezone:
+        # the cart and joinQueue must agree on the same (clinic day, tag),
+        # even when the host and clinic calendar dates differ.
         seed.add_all(
             [
                 ClinicSettings(key="timezone", value="UTC", category="queue"),
@@ -179,6 +180,9 @@ def test_cart_and_graphql_join_complete_without_deadlock(
             ]
         )
         seed.commit()
+        from app.crud.clinic import clinic_today
+
+        clinic_day = clinic_today(seed)
         ids = {
             "admin": admin_user.id,
             "doctor": doctor.id,
@@ -243,6 +247,7 @@ def test_cart_and_graphql_join_complete_without_deadlock(
     # Pin the doctor lock MODE the mutation actually emits (FOR SHARE —
     # the FK-KEY-SHARE-compatible half of the fix pair).
     doctor_row_locks: list[str] = []
+    invoice_insert_columns: list[set[str]] = []
 
     @event.listens_for(cart_gql_engine, "before_cursor_execute")
     def _capture_doctor_row_locks(
@@ -252,6 +257,14 @@ def test_cart_and_graphql_join_complete_without_deadlock(
             "FOR SHARE" in statement or "FOR UPDATE" in statement
         ):
             doctor_row_locks.append(statement)
+        if getattr(thread_role, "value", None) == "a":
+            match = re.match(
+                r"^\s*INSERT INTO payment_invoices\s*\(([^)]+)\)", statement
+            )
+            if match:
+                invoice_insert_columns.append(
+                    {column.strip().strip('"') for column in match.group(1).split(",")}
+                )
 
     # ── worker B: the REAL GraphQL join (DB part) ──────────────────────
     def run_graphql_join():  # type: ignore[no-untyped-def]
@@ -291,7 +304,7 @@ def test_cart_and_graphql_join_complete_without_deadlock(
                     services=[
                         ServiceItemRequest(service_id=ids["service"], quantity=1)
                     ],
-                    visit_date=date.today(),
+                    visit_date=clinic_day,
                     visit_time="10:00",
                     department="cardiology",
                 )
@@ -373,6 +386,17 @@ def test_cart_and_graphql_join_complete_without_deadlock(
     assert cart_assignment["queue_tag"] == queue_tag
     assert cart_assignment["number"] != gql_number
 
+    # Registering a pending invoice must not write provider/settlement fields.
+    assert len(invoice_insert_columns) == 1
+    assert not invoice_insert_columns[0] & {
+        "provider",
+        "provider_payment_id",
+        "provider_transaction_id",
+        "payment_url",
+        "updated_at",
+        "paid_at",
+    }
+
     # the doctor row lock the mutation emitted is FOR SHARE, never
     # FOR UPDATE (FK KEY SHARE compatibility is part of the fix contract)
     assert doctor_row_locks, "no doctor row lock was captured for joinQueue"
@@ -384,7 +408,7 @@ def test_cart_and_graphql_join_complete_without_deadlock(
         queue = (
             verify.query(DailyQueue)
             .filter(
-                DailyQueue.day == date.today(),
+                DailyQueue.day == clinic_day,
                 DailyQueue.specialist_id == ids["doctor"],
                 DailyQueue.queue_tag == queue_tag,
             )
@@ -409,9 +433,17 @@ def test_cart_and_graphql_join_complete_without_deadlock(
         assert visit.patient_id == ids["cart_patient"]
         assert visit.status == "open"
         # the cart's invoice was committed with the same transaction
-        assert (
+        invoice = (
             verify.query(PaymentInvoice)
             .filter(PaymentInvoice.patient_id == ids["cart_patient"])
-            .count()
-            == 1
+            .one()
         )
+        assert invoice.id == outcome_a.invoice_id
+        assert invoice.status == "pending"
+        assert invoice.payment_method == "cash"
+        assert invoice.total_amount == outcome_a.total_amount == Decimal("100000.00")
+        assert invoice.registrar_encounter_id_snapshot == visit.encounter_id
+        assert invoice.registrar_encounter_generation_snapshot > 0
+        assert invoice.provider is None and invoice.provider_payment_id is None
+        assert invoice.provider_transaction_id is None and invoice.payment_url is None
+        assert invoice.paid_at is None and invoice.updated_at is None
