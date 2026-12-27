@@ -810,6 +810,75 @@ def test_actual_pg_c01_doctor_and_owner_lock_prerequisites(pg):
             )
 
 
+@pytest.mark.parametrize(
+    ("operation", "table"),
+    [
+        ("A01", "users"),
+        ("A01", "token_blacklist"),
+        ("A02", "patients"),
+        ("A02", "visits"),
+    ],
+)
+def test_actual_pg_auth_subject_table_select_prerequisite(pg, operation, table):
+    """All-column SELECT is not table SELECT for the trusted relation lock."""
+    import psycopg
+    from psycopg import sql
+
+    admin, dsn = pg
+    ident = sql.Identifier("public", table)
+    area = next(row for row in CONTRACT["operations"] if row["id"] == operation)
+    spec = next(
+        c
+        for c in area["checks"]
+        if c.get("table") == table and c.get("privilege") == "SELECT"
+    )
+    admin.execute(
+        sql.SQL("CREATE TABLE {} (id integer PRIMARY KEY, marker integer)").format(
+            ident
+        )
+    )
+    try:
+        admin.execute(sql.SQL("INSERT INTO {} VALUES (1, 1)").format(ident))
+        admin.execute(sql.SQL("ALTER TABLE {} ENABLE ROW LEVEL SECURITY").format(ident))
+        admin.execute(sql.SQL("ALTER TABLE {} FORCE ROW LEVEL SECURITY").format(ident))
+        admin.execute(
+            sql.SQL(
+                "CREATE POLICY acl_read ON {} FOR SELECT TO registrar_acl_demo USING (true)"
+            ).format(ident)
+        )
+        admin.execute(
+            sql.SQL("GRANT SELECT(id, marker) ON {} TO registrar_acl_demo").format(
+                ident
+            )
+        )
+        with psycopg.connect(dsn) as runtime:
+            assert runtime.execute(
+                sql.SQL("SELECT * FROM {}").format(ident)
+            ).fetchall() == [(1, 1)]
+            with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                runtime.execute(
+                    sql.SQL("LOCK TABLE {} IN ACCESS SHARE MODE").format(ident)
+                )
+            runtime.rollback()
+        snap = snapshot_pg(pg)
+        assert (
+            evaluate({"kind": "table", "table": table, "privilege": "SELECT"}, snap)[0]
+            == CHECK.PASS
+        )
+        assert evaluate(spec, snap) == (CHECK.FAIL, "TABLE_LEVEL_ACL_MISSING")
+        admin.execute(sql.SQL("GRANT SELECT ON {} TO registrar_acl_demo").format(ident))
+        with psycopg.connect(dsn) as runtime:
+            runtime.execute(sql.SQL("LOCK TABLE {} IN ACCESS SHARE MODE").format(ident))
+            runtime.rollback()
+        snap = snapshot_pg(pg)
+        assert evaluate(spec, snap) == (CHECK.PASS, "TABLE_LEVEL_ACL_PRESENT")
+        report = CHECK.assess(CONTRACT, snap, ROLE, DB)
+        assert op(report, operation)["behavior"] == CHECK.UNPROVEN
+        assert not report["release_ready"]
+    finally:
+        admin.execute(sql.SQL("DROP TABLE {}").format(ident))
+
+
 def test_actual_pg_sequence_and_exact_function(pg):
     admin, _ = pg
     seq = {"kind": "sequence", "table": "daily_queues", "column": "id"}

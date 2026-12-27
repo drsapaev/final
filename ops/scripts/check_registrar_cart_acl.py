@@ -242,6 +242,7 @@ def validate_contract(data: dict[str, Any]) -> None:
                 "ownership",
                 "rls",
                 "table",
+                "table_acl",
                 "columns",
                 "row_lock",
                 "lock_acl",
@@ -516,6 +517,14 @@ def evaluate(
         return result(FAIL, "REQUIRED_RELATION_MISSING")
     if rel["kind"] not in ("r", "p"):
         return result(FAIL, "UNEXPECTED_RELATION_KIND")
+    if kind == "table_acl":
+        # Trusted relation locks require a table-level privilege, not merely
+        # an equivalent SELECT grant on each currently existing column.
+        return (
+            result(PASS, "TABLE_LEVEL_ACL_PRESENT")
+            if check["privilege"] in rel["privileges"]
+            else result(FAIL, "TABLE_LEVEL_ACL_MISSING")
+        )
     if kind == "table":
         return (
             result(PASS, "REQUIRED_TABLE_OR_ALL_COLUMN_ACL_PRESENT")
