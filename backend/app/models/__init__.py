@@ -242,6 +242,9 @@ from .salary_history import SalaryHistory, SalaryPayment  # noqa: F401
 from .schedule import ScheduleTemplate
 from .service import Service, ServiceCatalog
 from .service_audit import ServiceAuditLog
+from .diagnostic_study import (  # noqa: F401
+    DiagnosticAcknowledgement, DiagnosticAssignment, DiagnosticReferral, DiagnosticResult,
+)
 from .service_execution import (  # noqa: F401  # NURSE-V2 N2-2 registry re-export
     SERVICE_EXECUTION_STATUSES,
     ServiceExecution,
@@ -281,6 +284,7 @@ from .visit import Visit, VisitService
 
 # Make sure all models are available
 __all__ = [
+    "DiagnosticAcknowledgement", "DiagnosticAssignment", "DiagnosticReferral", "DiagnosticResult",
     "ActivationRateBudget",
     "User",
     "Patient",
