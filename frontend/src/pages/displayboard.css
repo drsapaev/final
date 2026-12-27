@@ -232,6 +232,64 @@
   font-size: 1.1rem;
 }
 
+/* On TVs keep the destination beside the ticket, above optional details.
+ * Scaling the entire panel clips its edges on wide screens. */
+@media (min-width: 1024px) {
+  .displayboard-current-call--active {
+    padding: 2vw;
+    background: var(--displayboard-dark-card);
+    color: var(--displayboard-dark-ink);
+    box-shadow: none;
+    transform: none;
+    transition: none;
+    animation: none;
+  }
+
+  .displayboard-call-content {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 1vw 4vw;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+    line-height: 1.15;
+  }
+
+  .displayboard-call-number,
+  .displayboard-call-cabinet {
+    order: -1;
+    min-width: 0;
+    max-width: 100%;
+    font-weight: 700;
+    margin: 0;
+  }
+
+  /* Keep rem fallbacks for older TV browsers without clamp(). */
+  .displayboard-call-number {
+    font-size: 6.8rem;
+    font-size: clamp(6.8rem, 100vw / 15, 16rem);
+  }
+
+  .displayboard-call-cabinet {
+    font-size: 3.55rem;
+    font-size: clamp(3.55rem, 3.75vw, 9rem);
+    padding: 0.25em 0.6em;
+    border-radius: 0.25em;
+    background: var(--displayboard-light-card);
+    color: var(--displayboard-light-ink);
+  }
+
+  .displayboard-call-patient,
+  .displayboard-call-doctor {
+    flex-basis: 100%;
+    min-width: 0;
+    margin: 0;
+    font-size: 1.5rem;
+    font-size: clamp(1.5rem, 1.8vw, 4.5rem);
+  }
+}
+
 /* ─── No-call placeholder ─── */
 .displayboard-no-call-icon {
   color: var(--board-text-secondary);

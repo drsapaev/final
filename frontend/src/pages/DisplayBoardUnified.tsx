@@ -1535,7 +1535,7 @@ function BoardScreen({
       {/* Текущий вызов */}
       <div className={`displayboard-current-call${liveCall ? ' displayboard-current-call--active' : ''}`}>
         {liveCall ?
-        <div>
+          <div className="displayboard-call-content">
             <div className="displayboard-call-number">
               № {liveCall.queue_number}
             </div>
@@ -1544,14 +1544,14 @@ function BoardScreen({
             <div className="displayboard-call-patient">
               {visiblePatientName(liveCall.patient_name, boardSettings.showPatientNames)}
             </div>}
-            <div className="displayboard-call-doctor">
-              👨‍⚕️ {liveCall.doctor_name}
-            </div>
+            {liveCall.doctor_name &&
+              <div className="displayboard-call-doctor">
+                👨‍⚕️ {liveCall.doctor_name}
+              </div>}
             {liveCall.cabinet &&
-          <div className="displayboard-call-cabinet">
+              <div className="displayboard-call-cabinet">
                 🚪 {liveCall.cabinet}
-              </div>
-          }
+              </div>}
           </div> :
 
         <div>

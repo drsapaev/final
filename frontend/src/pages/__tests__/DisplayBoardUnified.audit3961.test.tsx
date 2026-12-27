@@ -99,6 +99,28 @@ describe('DisplayBoardUnified audit-3961 frontend plane', () => {
     push({ type: 'initial_state', data: { current_call, queue_entries, last_update: new Date(Date.now()).toISOString() } });
   };
 
+  it('keeps the TV ticket and room together and drops stale or private details on recovery', async () => {
+    const { view, push } = await renderBoard({}, { show_patient_names: 'none' });
+    const content = () => view.container.querySelector('.displayboard-current-call--active .displayboard-call-content');
+    expect(content()).toBeNull();
+    push({
+      type: 'patient_call',
+      data: { queue_number: 'A-012345', cabinet: '207-Б', doctor_name: 'SYNTHETIC-STAFF', patient_name: 'SYNTHETIC-HIDDEN' },
+    });
+    expect(content()?.querySelector('.displayboard-call-number')).toHaveTextContent('A-012345');
+    expect(content()?.querySelector('.displayboard-call-cabinet')).toHaveTextContent('207-Б');
+    expect(content()).toHaveTextContent('SYNTHETIC-STAFF');
+    expect(content()).not.toHaveTextContent('SYNTHETIC-HIDDEN');
+
+    push({ type: 'initial_state', data: { queue_entries: [], current_call: { queue_number: 'B-002' } } });
+    expect(content()?.querySelector('.displayboard-call-number')).toHaveTextContent('B-002');
+    expect(content()?.querySelector('.displayboard-call-cabinet')).toBeNull();
+    expect(content()?.querySelector('.displayboard-call-doctor')).toBeNull();
+
+    push({ type: 'initial_state', data: { queue_entries: [], current_call: null } });
+    expect(content()).toBeNull();
+  });
+
   // DISPLAYCALL-FE-001: the highlighted last call expires per the
   // backend-owned display_duration and clears on a real lifecycle update.
   it('clears the highlighted call after display_duration expires', async () => {
