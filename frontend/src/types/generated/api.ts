@@ -23596,7 +23596,7 @@ export type paths = {
         /**
          * Mark Visit As Paid
          * @description Отметить визит как оплаченный.
-         *     Создаёт платёж на полную сумму услуг визита.
+         *     Создаёт платёж на остаток задолженности по визиту.
          */
         post: operations["mark_visit_as_paid_api_v1_cashier_visits__visit_id__mark_paid_post"];
         delete?: never;
