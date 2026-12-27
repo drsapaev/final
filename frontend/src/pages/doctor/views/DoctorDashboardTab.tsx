@@ -2,6 +2,7 @@ import type { CSSProperties } from 'react';
 import { Calendar, CheckCircle, Clock, User } from 'lucide-react';
 
 import { Card, AnimatedTransition } from '../../../components/ui/macos';
+import DoctorDiagnostics from '../../../components/doctor/DoctorDiagnostics';
 import type { DoctorStyles } from '../useDoctorStyles';
 import DiagnosticRoom from '../../../components/doctor/DiagnosticRoom';
 
@@ -26,6 +27,7 @@ export default function DoctorDashboardTab({
   return (
     <AnimatedTransition type="fade" delay={100}>
       <div>
+        <DoctorDiagnostics />
         {/* Статистика */}
         <DiagnosticRoom />
         <div style={dashboardGridStyle}>

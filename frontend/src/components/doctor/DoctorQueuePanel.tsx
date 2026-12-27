@@ -598,6 +598,7 @@ const DoctorQueuePanel = ({
             ? t('doctor.queue_sign_required') : t('doctor.queue_save_required')}</p>
         )}
         <DoctorQueueVisit target={target} specialty={specialty} patientName={visit.patientName} busy={completing}
+          canRefer={!queueStale && current !== undefined && queueVisit(current)?.completed === false}
           onPersisted={async () => { await loadQueueData(); }}
           onCompletionBlocked={() => setMessage({ type: 'error', text: t('cardio.cardio_panel_complete_visit_emr_failed') })}
           onComplete={canComplete ? () => handleCompleteVisit(target) : undefined}
