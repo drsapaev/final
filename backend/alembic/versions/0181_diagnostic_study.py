@@ -1,6 +1,7 @@
 """Diagnostic room assignments, orders, signed versions and acknowledgements."""
 
 import sqlalchemy as sa
+
 from alembic import op
 
 revision = "0181_diagnostic_study"

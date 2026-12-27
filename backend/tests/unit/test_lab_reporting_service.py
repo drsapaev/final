@@ -12,8 +12,8 @@ from sqlalchemy import delete
 import app.services.lab_reporting_service as lab_reporting_service_module
 from app.models.appointment import Appointment
 from app.models.lab import (
-    LabClinicalConfigurationVersion,
     LabCatalogReferenceRange,
+    LabClinicalConfigurationVersion,
     LabOrder,
     LabReportFieldDef,
     LabReportSection,
@@ -25,11 +25,11 @@ from app.models.patient import Patient
 from app.models.service import Service
 from app.models.user import User
 from app.models.visit import Visit, VisitService
-from app.services.notifications import notification_sender_service
 from app.services.lab_reporting_service import (
     LabReportingDomainError,
     LabReportingService,
 )
+from app.services.notifications import notification_sender_service
 
 
 @pytest.mark.unit

@@ -22,12 +22,10 @@ import json
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy.orm import Session
+from pydantic import TypeAdapter, ValidationError
 
 from app.models.clinic import Doctor
 from app.models.user import User
-from pydantic import TypeAdapter, ValidationError
-
 from app.schemas.user_management import UserCreateRequest
 from app.services.user_mgmt._operations import get_user_management_service
 
@@ -47,7 +45,7 @@ _DOCTOR_PAYLOAD = {
 
 def _post_doctor(client: TestClient, **overrides) -> tuple[int, dict]:
     payload = {**_DOCTOR_PAYLOAD, **overrides}
-    for key, value in overrides.get("_remove", {}).items():  # type: ignore[union-attr]
+    for key, _value in overrides.get("_remove", {}).items():  # type: ignore[union-attr]
         payload.pop(key, None)
     payload.pop("_remove", None)
     response = client.post("/api/v1/users/users", json=payload)

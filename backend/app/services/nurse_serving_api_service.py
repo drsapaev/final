@@ -359,8 +359,8 @@ class NurseServingApiService:
         )
         # A diagnostic doctor can own the same station claim as a nurse.
         # Never offer a live doctor's patient to the next caller as abandoned.
-        from app.services.diagnostic_study import IMAGING_TAGS, signers
         from app.models.clinic import Doctor
+        from app.services.diagnostic_study import IMAGING_TAGS, signers
 
         physician_ids = set()
         if resource.queue_tag in IMAGING_TAGS:

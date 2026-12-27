@@ -59,6 +59,12 @@ from .department import (
 from .derma_examination import DermaExamination
 from .derma_history import DermaHistoryEntry  # noqa: F401
 from .derma_procedure import DermaProcedure
+from .diagnostic_study import (  # noqa: F401
+    DiagnosticAcknowledgement,
+    DiagnosticAssignment,
+    DiagnosticReferral,
+    DiagnosticResult,
+)
 
 # Временно отключены из-за проблем с relationships
 # from .payment_invoice import PaymentInvoice, PaymentInvoiceVisit
@@ -242,9 +248,6 @@ from .salary_history import SalaryHistory, SalaryPayment  # noqa: F401
 from .schedule import ScheduleTemplate
 from .service import Service, ServiceCatalog
 from .service_audit import ServiceAuditLog
-from .diagnostic_study import (  # noqa: F401
-    DiagnosticAcknowledgement, DiagnosticAssignment, DiagnosticReferral, DiagnosticResult,
-)
 from .service_execution import (  # noqa: F401  # NURSE-V2 N2-2 registry re-export
     SERVICE_EXECUTION_STATUSES,
     ServiceExecution,
