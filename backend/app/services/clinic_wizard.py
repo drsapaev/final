@@ -4,12 +4,14 @@ from collections import defaultdict
 
 from fastapi import HTTPException
 from pydantic import ValidationError
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.core.roles import is_doctor_role_spelling
 from app.core.specialties import expand_queue_tags
 from app.crud.clinic import clinic_today, get_queue_settings
+from app.db.trusted_schema import TrustedSchemaUnavailable, pin_application_schema
 from app.models.audit import AuditLog
 from app.models.clinic import ClinicSettings, Doctor, Schedule
 from app.models.lab import (
@@ -229,12 +231,57 @@ def _selected(keys, profiles):
     return [by_key[key] for key in keys]
 
 
+def _registrar_connection_ready(db: Session) -> bool:
+    """Probe the same schema and role prerequisites as idempotent cart writes.
+
+    Never create a ticket or modify the connection used by the caller.
+    PostgreSQL SET LOCAL is confined to a rolled-back savepoint.
+    """
+    dialect = db.get_bind().dialect
+    if dialect.name != "postgresql":
+        return False
+    schema, owner = settings.TRUSTED_DB_SCHEMA, settings.TRUSTED_DB_SCHEMA_OWNER
+    if (
+        not schema
+        or not owner
+        or schema != dialect.default_schema_name
+        or settings.DOCTOR_PRICE_DB_SCHEMA not in (None, schema)
+        or settings.INVITATION_DB_SCHEMA not in (None, schema)
+        or settings.DOCTOR_PRICE_DB_SCHEMA_OWNER not in (None, owner)
+        or settings.INVITATION_DB_SCHEMA_OWNER not in (None, owner)
+    ):
+        return False
+    try:
+        savepoint = db.begin_nested()
+        try:
+            pin_application_schema(
+                db,
+                schema=schema,
+                expected_owner=owner,
+                expected_runtime_role=settings.TRUSTED_DB_RUNTIME_ROLE,
+                trusted_owner_members=settings.TRUSTED_DB_OWNER_MEMBERS,
+                expected_auth_owner=settings.TRUSTED_AUTH_TABLE_OWNER,
+                trusted_auth_owner_members=settings.TRUSTED_AUTH_OWNER_MEMBERS,
+                trusted_auth_read_roles=settings.TRUSTED_AUTH_READ_ROLES,
+                trusted_auth_write_roles=settings.TRUSTED_AUTH_WRITE_ROLES,
+                expected_users_owner=settings.TRUSTED_AUTH_USERS_OWNER,
+                trusted_users_owner_members=settings.TRUSTED_AUTH_USERS_OWNER_MEMBERS,
+                trusted_users_write_roles=settings.TRUSTED_AUTH_USERS_WRITE_ROLES,
+            )
+        finally:
+            savepoint.rollback()
+    except (TrustedSchemaUnavailable, SQLAlchemyError):
+        return False
+    return True
+
+
 def preview(db: Session, keys: list[str]) -> WizardPreview:
     profiles, ids, _ = _facts(db)
     chosen = _selected(keys, profiles)
     return WizardPreview(
         profiles=chosen,
         ready=bool(chosen)
+        and _registrar_connection_ready(db)
         and all(p.service_ready and p.result_ready is not False for p in chosen),
         service_count=len(set().union(*(ids[key][0] for key in keys))),
         bookable_count=len(set().union(*(ids[key][1] for key in keys))),
@@ -304,6 +351,7 @@ def read(db: Session) -> WizardState:
             currency=value("clinic_currency") or value("currency") or "UZS",
         ),
         checks=[
+            check("registrar_connection", int(not _registrar_connection_ready(db))),
             check("missing_names", missing),
             check(
                 "lab_configuration",

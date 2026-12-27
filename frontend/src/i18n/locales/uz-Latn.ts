@@ -3365,6 +3365,7 @@ const uzLatn = {
     patient_delete_error: 'Ошибка при удалении пациента'
   },
   clinicWizard: {
+    registrar_connection: "Registraturaning PostgreSQL bilan ulanishi. Bloklansa, administratordan ilova roli va ishonchli sxemani tekshirishni so‘rang.",
     checkName: "Hisobga o‘tkazishdan oldin ismni tekshiring. Kartochka saytda e’lon qilinmaydi.",
     copyName: "Ismni o‘tkazish",
     confirmName: "O‘tkazishni tasdiqlash",

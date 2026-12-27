@@ -3365,6 +3365,7 @@ const en = {
     patient_delete_error: 'Ошибка при удалении пациента'
   },
   clinicWizard: {
+    registrar_connection: "Registrar PostgreSQL connection. If blocked, ask the administrator to verify the application role and trusted schema.",
     checkName: "Review the profile name before copying it to the account. The website card will remain private.",
     copyName: "Copy name",
     confirmName: "Confirm name",
