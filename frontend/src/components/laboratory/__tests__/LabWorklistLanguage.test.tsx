@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import { ThemeProvider } from '@/contexts/ThemeContext';
 import i18n from '@/i18n';
-import type { LabWorklistPage } from '@/types/features/labWorkspace';
+import { INITIAL_LAB_WORKLIST_QUERY, type LabWorklistPage } from '@/types/features/labWorkspace';
 import LabQueueWorkbench from '../LabQueueWorkbench';
 import LabReportHistoryPanel from '../LabReportHistoryPanel';
 
@@ -14,6 +14,50 @@ const emptyWorklist: LabWorklistPage = {
   date: '2026-11-24',
   timezone: 'Asia/Tashkent',
 };
+
+const todayQuery = { ...INITIAL_LAB_WORKLIST_QUERY, view: 'today' } as const;
+
+it.each([
+  ['ru', 'На сегодня заказов нет.'],
+  ['uz-Latn', 'Bugun uchun buyurtmalar yo‘q.'],
+  ['uz-Cyrl', 'Бугун учун буюртмалар йўқ.'],
+  ['kk', 'Бүгінге тапсырыстар жоқ.'],
+  ['en', 'No orders for today.'],
+])('describes an empty Today worklist in %s', async (language, message) => {
+  await i18n.changeLanguage(language);
+  try {
+    render(
+      <ThemeProvider>
+        <LabQueueWorkbench
+          appointments={[]} worklist={emptyWorklist} worklistQuery={todayQuery}
+          onOpenAppointment={vi.fn()} onQueryChange={vi.fn()}
+        />
+      </ThemeProvider>,
+    );
+    expect(screen.getByText(message)).toBeVisible();
+  } finally {
+    cleanup();
+    await i18n.changeLanguage('ru');
+  }
+});
+
+it.each([
+  { filter: { q: 'SYNTHETIC' }, message: 'По этому запросу заказов не найдено.' },
+  { filter: { barcode: 'SYNTHETIC-001' }, message: 'Проба с этим штрихкодом не найдена. Проверьте этикетку.' },
+  { filter: { fromDate: '2026-11-25' }, message: 'За этот период заказов нет.' },
+  { filter: { toDate: '2026-11-23' }, message: 'За этот период заказов нет.' },
+])('keeps the more specific empty state for Today with $filter', async ({ filter, message }) => {
+  await i18n.changeLanguage('ru');
+  render(
+    <ThemeProvider>
+      <LabQueueWorkbench
+        appointments={[]} worklist={emptyWorklist} worklistQuery={{ ...todayQuery, ...filter }}
+        scanned={'barcode' in filter} onOpenAppointment={vi.fn()} onQueryChange={vi.fn()}
+      />
+    </ThemeProvider>,
+  );
+  expect(screen.getByText(message)).toBeVisible();
+});
 
 const report = {
   id: 71,
