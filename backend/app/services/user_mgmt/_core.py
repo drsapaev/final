@@ -216,6 +216,10 @@ class CoreMixin(UserManagementServiceMixinBase):
             user = User(
                 username=user_data.username,
                 email=user_data.email,
+                # Doctor worklists read the account name, while the admin
+                # editor reads UserProfile. Mirror the explicit name on creation
+                # just as update_user does, without opting into publication.
+                full_name=user_data.full_name,
                 hashed_password=hashed_password,
                 role=user_data.role,
                 is_active=user_data.is_active,

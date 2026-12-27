@@ -128,6 +128,42 @@ class TestOnboardingValidationMatrix:
 
 
 class TestOnboardingSuccess:
+    def test_admin_display_name_stays_in_sync_without_website_publication(
+        self, client, auth_headers, db_session
+    ):
+        response = client.post(
+            "/api/v1/users/users",
+            headers=auth_headers,
+            json={
+                **_DOCTOR_PAYLOAD,
+                "username": "synthetic_display",
+                "email": "synthetic-display@example.invalid",
+                "full_name": "SYNTHETIC-Display",
+                "doctor_profile": {"specialty": "cardiology"},
+            },
+        )
+        assert response.status_code == 200
+        user = db_session.query(User).filter_by(username="synthetic_display").one()
+        user_id = user.id
+
+        def assert_private_name(expected: str | None) -> None:
+            db_session.expire_all()
+            assert user.full_name == user.profile.full_name == expected
+            doctor = db_session.query(Doctor).filter_by(user_id=user_id).one()
+            assert doctor.show_on_website is False
+
+        assert_private_name("SYNTHETIC-Display")
+        for changes, expected in (
+            ({"first_name": "SYNTHETIC-First"}, "SYNTHETIC-Display"),
+            ({"full_name": "SYNTHETIC-Renamed"}, "SYNTHETIC-Renamed"),
+            ({"full_name": None}, None),
+        ):
+            response = client.put(
+                f"/api/v1/users/users/{user_id}", headers=auth_headers, json=changes
+            )
+            assert response.status_code == 200
+            assert_private_name(expected)
+
     @pytest.mark.parametrize("specialty", ["cardiology", "dermatology", "dentistry"])
     def test_canonical_onboarding_creates_complete_doctor(
         self, client, auth_headers, db_session, specialty
