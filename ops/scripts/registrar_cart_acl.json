@@ -350,12 +350,12 @@
       "metadata_complete": false,
       "checks": [
         {
-          "kind": "table",
+          "kind": "table_acl",
           "table": "users",
           "privilege": "SELECT"
         },
         {
-          "kind": "table",
+          "kind": "table_acl",
           "table": "token_blacklist",
           "privilege": "SELECT"
         },
@@ -379,12 +379,12 @@
       "metadata_complete": false,
       "checks": [
         {
-          "kind": "table",
+          "kind": "table_acl",
           "table": "patients",
           "privilege": "SELECT"
         },
         {
-          "kind": "table",
+          "kind": "table_acl",
           "table": "visits",
           "privilege": "SELECT"
         },
