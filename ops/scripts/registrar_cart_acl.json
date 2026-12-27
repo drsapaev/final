@@ -406,8 +406,8 @@
       "id": "C01",
       "area": "Оценка и корзина",
       "source": "backend/app/api/v1/endpoints/registrar_wizard/_cart.py",
-      "catalog_intent": "SELECT ORM отделений, профилей, услуг, врачей и настроек, UPDATE-право и политика для блокировок, отказ прямой смены цены",
-      "behavior_intent": "конкурентная смена цены или врача после quote, NOWAIT",
+      "catalog_intent": "SELECT ORM отделений, профилей, услуг, врачей, владельцев учётных записей и настроек; ACL и применимые политики для блокировок, включая users → doctors FOR SHARE в _helpers.py; отказ прямой смены цены",
+      "behavior_intent": "конкурентная смена цены или врача после quote, NOWAIT; фактическая блокировка видимого владельца и врача, включая скрытие FORCE RLS",
       "metadata_complete": false,
       "checks": [
         {
@@ -485,6 +485,53 @@
         {
           "kind": "unproven",
           "reason": "PRICE_CHANGE_POLICY_UNPROVEN"
+        },
+        {
+          "kind": "table",
+          "table": "users",
+          "privilege": "SELECT"
+        },
+        {
+          "kind": "lock_acl",
+          "table": "users",
+          "columns": [
+            "id"
+          ]
+        },
+        {
+          "kind": "lock_policy",
+          "table": "users",
+          "columns": [
+            "id"
+          ]
+        },
+        {
+          "kind": "row_lock",
+          "table": "users",
+          "columns": [
+            "id"
+          ]
+        },
+        {
+          "kind": "lock_acl",
+          "table": "doctors",
+          "columns": [
+            "id"
+          ]
+        },
+        {
+          "kind": "lock_policy",
+          "table": "doctors",
+          "columns": [
+            "id"
+          ]
+        },
+        {
+          "kind": "row_lock",
+          "table": "doctors",
+          "columns": [
+            "id"
+          ]
         }
       ]
     },

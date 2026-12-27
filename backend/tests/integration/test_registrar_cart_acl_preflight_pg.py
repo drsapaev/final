@@ -728,6 +728,88 @@ def test_actual_pg_cases_09_10_hidden_row_and_competing_lock(pg):
         )
 
 
+def test_actual_pg_c01_doctor_and_owner_lock_prerequisites(pg):
+    """The cart preflight must not confuse readable rows with locked rows."""
+    import psycopg
+    from psycopg import sql
+
+    admin, dsn = pg
+    tables = (
+        "departments",
+        "queue_profiles",
+        "medical_specialties",
+        "services",
+        "doctors",
+        "clinic_settings",
+        "users",
+    )
+    lock_tables = {"services", "clinic_settings", "users", "doctors"}
+    for table in tables:
+        ident = sql.Identifier("public", table)
+        admin.execute(sql.SQL("CREATE TABLE {} (id integer PRIMARY KEY)").format(ident))
+        admin.execute(sql.SQL("INSERT INTO {} VALUES (1), (2)").format(ident))
+        admin.execute(sql.SQL("GRANT SELECT ON {} TO registrar_acl_demo").format(ident))
+        admin.execute(sql.SQL("ALTER TABLE {} ENABLE ROW LEVEL SECURITY").format(ident))
+        admin.execute(sql.SQL("ALTER TABLE {} FORCE ROW LEVEL SECURITY").format(ident))
+        admin.execute(
+            sql.SQL(
+                "CREATE POLICY c01_read ON {} FOR SELECT TO registrar_acl_demo USING (true)"
+            ).format(ident)
+        )
+        if table in lock_tables:
+            admin.execute(
+                sql.SQL("GRANT UPDATE(id) ON {} TO registrar_acl_demo").format(ident)
+            )
+            admin.execute(
+                sql.SQL(
+                    "CREATE POLICY c01_lock ON {} FOR UPDATE TO registrar_acl_demo USING (id=1) WITH CHECK (false)"
+                ).format(ident)
+            )
+    try:
+        for table in ("users", "doctors"):
+            ident = sql.Identifier("public", table)
+            admin.execute(
+                sql.SQL("REVOKE UPDATE(id) ON {} FROM registrar_acl_demo").format(ident)
+            )
+            result = op(CHECK.run(dsn, ROLE, DB), "C01")
+            assert result["metadata"] == CHECK.FAIL, table
+            assert "LOCK_UPDATE_ACL_MISSING" in {c["reason"] for c in result["checks"]}
+            admin.execute(
+                sql.SQL("GRANT UPDATE(id) ON {} TO registrar_acl_demo").format(ident)
+            )
+            admin.execute(sql.SQL("DROP POLICY c01_lock ON {}").format(ident))
+            result = op(CHECK.run(dsn, ROLE, DB), "C01")
+            assert result["metadata"] == CHECK.FAIL, table
+            assert "LOCK_POLICY_MISSING" in {c["reason"] for c in result["checks"]}
+            admin.execute(
+                sql.SQL(
+                    "CREATE POLICY c01_lock ON {} FOR UPDATE TO registrar_acl_demo USING (id=1) WITH CHECK (false)"
+                ).format(ident)
+            )
+            result = op(CHECK.run(dsn, ROLE, DB), "C01")
+            assert result["metadata"] == result["behavior"] == CHECK.UNPROVEN
+            assert all(c["status"] != CHECK.FAIL for c in result["checks"])
+            with psycopg.connect(dsn) as runtime:
+                assert runtime.execute(
+                    sql.SQL("SELECT id FROM {} WHERE id=2").format(ident)
+                ).fetchone() == (2,)
+                assert (
+                    runtime.execute(
+                        sql.SQL("SELECT id FROM {} WHERE id=2 FOR SHARE").format(ident)
+                    ).fetchone()
+                    is None
+                )
+                assert runtime.execute(
+                    sql.SQL("SELECT id FROM {} WHERE id=1 FOR SHARE").format(ident)
+                ).fetchone() == (1,)
+                runtime.rollback()
+    finally:
+        for table in reversed(tables):
+            admin.execute(
+                sql.SQL("DROP TABLE {}").format(sql.Identifier("public", table))
+            )
+
+
 def test_actual_pg_sequence_and_exact_function(pg):
     admin, _ = pg
     seq = {"kind": "sequence", "table": "daily_queues", "column": "id"}
