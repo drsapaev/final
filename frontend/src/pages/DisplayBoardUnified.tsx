@@ -415,7 +415,10 @@ function BoardScreen({
   }, []);
   const snapshotDirtyRef = useRef(false);
   const snapshotResyncRef = useRef(false);
+  const retryingCallOnlyRef = useRef(false);
   const snapshotRetryCountRef = useRef(0);
+  // A routine refresh may read a new invitation before its live packet arrives.
+  const awaitingLiveOrderRef = useRef('');
   const snapshotRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const clearSnapshotRetryTimer = useCallback(() => {
     if (snapshotRetryTimerRef.current !== null) clearTimeout(snapshotRetryTimerRef.current);
@@ -423,6 +426,9 @@ function BoardScreen({
   }, []);
   const resetSnapshotResync = useCallback(() => {
     clearSnapshotRetryTimer();
+    awaitingLiveOrderRef.current = '';
+    retryingCallOnlyRef.current = false;
+    setCallStateAvailable(true);
     snapshotDirtyRef.current = false;
     snapshotResyncRef.current = false;
     snapshotRetryCountRef.current = 0;
@@ -687,6 +693,7 @@ function BoardScreen({
 
   function showCall(call: CurrentCall | null, deadline?: number) {
     clearCallExpiry();
+    if (!call) awaitingLiveOrderRef.current = '';
     if (!call || !sameCall(currentCallRef.current, call)) liveChimePlayedRef.current = false;
     const pending = pendingLiveAudioRef.current;
     if (!call || (pending && !sameCall(call, pending))) {
@@ -755,12 +762,14 @@ function BoardScreen({
     if (!messageRaw || typeof messageRaw !== 'object') return;
     const message = messageRaw as WSMessage;
     const data = message.data ?? {};
+    const canReplaceCallRetry = retryingCallOnlyRef.current && !snapshotDirtyRef.current && !snapshotResyncRef.current;
     if (!snapshotReadyRef.current && ['patient_call', 'queue_update', 'call_completed'].includes(message.type)) {
       snapshotDirtyRef.current = true;
     }
 
     switch (message.type) {
       case 'initial_state': {
+        retryingCallOnlyRef.current = false;
         if (typeof data.server_time === 'string') {
           const serverNow = Date.parse(data.server_time);
           if (Number.isFinite(serverNow)) serverClockOriginRef.current = serverNow - performance.now();
@@ -788,7 +797,29 @@ function BoardScreen({
           scheduleSnapshotResync(requestSnapshot);
           break;
         }
+        setSnapshotError('');
+        setHasSnapshot(true);
+        setQueueData(data.queue_entries);
+        // Independent notices must survive refresh, even when the call store
+        // is unavailable. Only the initial snapshot supplies their baseline.
+        if (!wasResync) {
+          clearAnnounceTimers();
+          setAnnouncements(Array.isArray(data.announcements) ? data.announcements : []);
+        }
+        setCallStateAvailable(data.call_state_available !== false);
+        if (data.call_state_available === false) {
+          // Rows are valid, but a failed call-store read cannot confirm that
+          // the previous invitation ended. Hide it, keeping its original timer
+          // and audio history until the next authoritative response.
+          snapshotReadyRef.current = false;
+          setSnapshotReady(false);
+          retryingCallOnlyRef.current = true;
+          if (activeSpeechRef.current && currentCallRef.current) stopBoardAudio();
+          scheduleSnapshotResync(requestSnapshot);
+          break;
+        }
         snapshotRetryCountRef.current = 0;
+        if (displayTestRef.current && displayTestRef.current.expiresAt <= performance.now()) dismissTest();
         const call = data.current_call;
         const deadline = call ? eventDeadline(call.expires_at, 30) : Number.NaN;
         const displayed = currentCallRef.current;
@@ -813,23 +844,16 @@ function BoardScreen({
         }
         if (call?.issued_at && call.event_id) {
           const order = call.issued_at + '|' + call.event_id;
-          if (order > latestCallOrderRef.current) latestCallOrderRef.current = order;
+          if (order > latestCallOrderRef.current) {
+            latestCallOrderRef.current = order;
+            awaitingLiveOrderRef.current = queueReconcilingRef.current ? order : '';
+          }
         }
-        setCallStateAvailable(data.call_state_available !== false);
-        setSnapshotError('');
-        setHasSnapshot(true);
         snapshotReadyRef.current = true;
         setSnapshotReady(true);
         setQueueReconciling(false);
         playPendingLiveCall();
-        setQueueData(data.queue_entries);
-        // Queue reconciliation does not acknowledge or replace live
-        // announcements: their independent expiry/removal events still own
-        // their lifetime. The server snapshot may not retain those events.
-        if (!wasResync) {
-          clearAnnounceTimers();
-          setAnnouncements(Array.isArray(data.announcements) ? data.announcements : []);
-        }
+        if (displayTestRef.current && !currentCallRef.current) setDisplayTest(displayTestRef.current);
         break;
       }
 
@@ -845,8 +869,27 @@ function BoardScreen({
         if (!(deadline > performance.now())) break;
         if (data.issued_at && data.event_id) {
           const order = data.issued_at + '|' + data.event_id;
+          const confirmed = currentCallRef.current;
+          if (order === awaitingLiveOrderRef.current && confirmed && sameCall(confirmed, data)) {
+            // Acknowledge the first live delivery without replacing the room
+            // or expiry already confirmed by the snapshot. Never replay it.
+            awaitingLiveOrderRef.current = '';
+            stopBoardAudio();
+            liveAudioCallRef.current = confirmed;
+            pendingLiveAudioRef.current = confirmed;
+            playPendingLiveCall();
+            break;
+          }
           if (order <= latestCallOrderRef.current) break;
+          awaitingLiveOrderRef.current = '';
           latestCallOrderRef.current = order;
+        }
+        // A fresh targeted call supersedes a missing recovery result only
+        // while the rows remain current and no request is in flight.
+        if (canReplaceCallRetry) {
+          resetSnapshotResync();
+          snapshotReadyRef.current = true;
+          setSnapshotReady(true);
         }
         if (displayTestRef.current) {
           displayTestRef.current.reply({ test_id: displayTestRef.current.id, status: 'busy' });
@@ -873,8 +916,9 @@ function BoardScreen({
       case 'display_test': {
         const id = data.test_id;
         const deadline = eventDeadline(data.expires_at);
-        if (!replyToTest || typeof id !== 'string' || !(deadline > performance.now()) || !snapshotReadyRef.current) break;
-        if (currentCallRef.current || displayTestRef.current) {
+        if (!replyToTest || typeof id !== 'string' || !(deadline > performance.now())) break;
+        if (!snapshotReadyRef.current && !queueReconcilingRef.current) break;
+        if ((snapshotReadyRef.current && currentCallRef.current) || displayTestRef.current) {
           replyToTest({ test_id: id, status: 'busy' });
           break;
         }
@@ -886,7 +930,9 @@ function BoardScreen({
           reply: replyToTest,
         };
         displayTestRef.current = test;
-        setDisplayTest(test);
+        // Retain the original deadline during a room refresh. Only rendering
+        // the banner after the clinical call check can trigger a positive ACK.
+        if (snapshotReadyRef.current) setDisplayTest(test);
         break;
       }
 
@@ -1090,9 +1136,10 @@ function BoardScreen({
   loadWindowsRef.current = loadWindows;
   connectWebSocketRef.current = connectWebSocket;
 
-  const liveData = online && connected && snapshotReady;
+  const socketOnline = online && connected;
+  const liveData = socketOnline && snapshotReady;
   const liveCall = liveData ? currentCall : null;
-  const liveIndependentEvents = online && connected && (snapshotReady || queueReconciling);
+  const liveIndependentEvents = socketOnline && (snapshotReady || queueReconciling || !callStateAvailable);
   const playTestAudioRef = useRef<(test: DisplayTest) => Promise<DisplayTestAudioStatus>>(async () => 'unavailable');
   playTestAudioRef.current = (test) => {
     stopBoardAudio();
@@ -1462,10 +1509,10 @@ function BoardScreen({
         <div className="displayboard-flex-center-20">
           {/* Статус соединения */}
           <div className="displayboard-flex-center-8">
-            {liveData ? <Wifi size={20} color="var(--mac-success)" /> : <WifiOff size={20} color="var(--mac-error)" />}
+            {liveIndependentEvents ? <Wifi size={20} color="var(--mac-success)" /> : <WifiOff size={20} color="var(--mac-error)" />}
             <span className="displayboard-conn-status">
-              {liveData ? t('misc.dbu_conn_connected') :
-                connected ? t('misc.dbu_awaiting_data') : t('misc.dbu_conn_disconnected')}
+              {liveIndependentEvents ? t('misc.dbu_conn_connected') :
+                socketOnline ? t('misc.dbu_awaiting_data') : t('misc.dbu_conn_disconnected')}
             </span>
           </div>
 
@@ -1530,7 +1577,7 @@ function BoardScreen({
           WS initial_state при реконнекте. Пока WS лежит после успешной
           сессии — показываем заметный баннер вместо молчаливой выдачи
           возможно устаревших строк как живых. */}
-      {!liveData && hasSnapshot &&
+      {!liveIndependentEvents && hasSnapshot &&
       <div className="displayboard-banner displayboard-banner--warning" data-testid="dbu-stale-banner">
           {t('misc.dbu_stale_ws_banner')}
         </div>
@@ -1589,8 +1636,8 @@ function BoardScreen({
         <div>
             <Monitor size={64} className="displayboard-no-call-icon" />
             <div className="displayboard-no-call-title">
-              {!liveData ? t('misc.dbu_awaiting_data') : callStateAvailable
-                ? t('misc.dbu_no_active_call') : t('misc.dbu_call_unavailable')}
+              {socketOnline && !callStateAvailable ? t('misc.dbu_call_unavailable') : liveData
+                ? t('misc.dbu_no_active_call') : t('misc.dbu_awaiting_data')}
             </div>
           </div>
         }

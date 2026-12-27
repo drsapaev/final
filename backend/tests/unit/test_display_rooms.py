@@ -162,6 +162,100 @@ async def test_delayed_call_reaches_its_room_once_without_replacing_hall(paired_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("delayed", [False, True])
+@pytest.mark.parametrize("newer_room", ["207", "208"])
+async def test_scoped_card_never_returns_to_a_superseded_call(
+    paired_monitors, delayed, newer_room
+):
+    from app.services.display_rooms import save_rooms
+
+    db, manager, name, entries, sockets = paired_monitors
+    save_rooms(db, 2, ["207", "208"], None)
+    db.commit()
+    first, second = [
+        manager.build_patient_call_message(
+            entry, "SYNTHETIC", room, [name], preserve_cabinet=True
+        )
+        for entry, room in zip(entries, ["207", newer_room], strict=True)
+    ]
+    first["data"]["issued_at"] = (
+        datetime.fromisoformat(second["data"]["issued_at"]) - timedelta(seconds=1)
+    ).isoformat(timespec="microseconds")
+    for event in ((second, first) if delayed else (first, second)):
+        await manager.broadcast_patient_call_data(event, [name])
+
+    if delayed and newer_room == "207":
+        for socket in sockets:
+            assert [m["data"]["event_id"] for m in socket.messages] == [
+                second["data"]["event_id"]
+            ]
+    await manager._send_current_state(sockets[1], name)
+    current = sockets[1].messages[-1]["data"]["current_call"]
+    assert current["event_id"] == second["data"]["event_id"]
+
+    # The newer invitation leaves the list, but still orders the large card.
+    entries[1].status = "in_progress"
+    db.commit()
+    for socket in sockets:
+        await manager._send_current_state(socket, name)
+        state = socket.messages[-1]["data"]
+        assert state["call_state_available"]
+        assert [row["cabinet"] for row in state["queue_entries"]] == ["207"]
+        if socket is sockets[0] and newer_room != "207":
+            assert state["current_call"]["event_id"] == first["data"]["event_id"]
+        else:
+            assert state["current_call"] is None
+
+
+@pytest.mark.asyncio
+async def test_room_move_does_not_revive_superseded_ticket(paired_monitors):
+    db, manager, name, entries, sockets = paired_monitors
+    entries[1].queue.cabinet_number = "207"
+    db.commit()
+    first, second = [
+        manager.build_patient_call_message(entry, "SYNTHETIC", board_ids=[name])
+        for entry in entries
+    ]
+    first["data"]["issued_at"] = (
+        datetime.fromisoformat(second["data"]["issued_at"]) - timedelta(seconds=1)
+    ).isoformat(timespec="microseconds")
+    await manager.broadcast_patient_call_data(first, [name])
+    await manager.broadcast_patient_call_data(second, [name])
+    entries[1].status = "in_progress"
+    entries[0].queue.cabinet_number = "208"
+    db.commit()
+    await manager._send_current_state(sockets[1], name)
+    state = sockets[1].messages[-1]["data"]
+    assert [row["cabinet"] for row in state["queue_entries"]] == ["208"]
+    assert state["current_call"] is None
+
+
+@pytest.mark.asyncio
+async def test_room_order_read_failure_hides_card_until_retry(
+    paired_monitors, monkeypatch
+):
+    _, manager, name, entries, sockets = paired_monitors
+    await manager.broadcast_patient_call(entries[0], "SYNTHETIC", board_ids=[name])
+    socket = sockets[0]
+    live = socket.messages[-1]["data"]
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            manager._call_store, "room_watermarks", AsyncMock(side_effect=TimeoutError)
+        )
+        await manager._send_current_state(socket, name)
+    unavailable = socket.messages[-1]["data"]
+    assert unavailable["call_state_available"] is False
+    assert unavailable["current_call"] is None
+    assert [row["cabinet"] for row in unavailable["queue_entries"]] == ["207"]
+
+    await manager._send_current_state(socket, name)
+    restored = socket.messages[-1]["data"]
+    assert restored["call_state_available"] is True
+    assert restored["current_call"]["event_id"] == live["event_id"]
+    assert restored["current_call"]["expires_at"] == live["expires_at"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("pinned", [False, True])
 async def test_recovery_after_room_move_respects_explicit_destination(paired_monitors, pinned):
     db, manager, name, entries, sockets = paired_monitors

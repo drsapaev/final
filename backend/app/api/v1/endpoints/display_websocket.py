@@ -203,7 +203,7 @@ def start_tv_pairing(request: Request, response: Response):
     code, nonce = display_pairing.begin()
     response.headers["Cache-Control"] = "no-store"
     response.set_cookie(
-        display_pairing.COOKIE, nonce, max_age=display_pairing.TTL,
+        display_pairing.COOKIE, nonce, max_age=display_pairing.BROWSER_TTL,
         path=display_pairing.PAIR_PATH, secure=secure, httponly=True, samesite=same_site,
     )
     return PairingCode(verification_code=code, expires_in=display_pairing.TTL)

@@ -15,6 +15,7 @@ export default function TvPairing({ onPaired }: { onPaired: (board: string) => v
     let timer: ReturnType<typeof setTimeout>;
     let clock: ReturnType<typeof setInterval>;
     let deadline = 0;
+    let finalRetry = false;
     setCode('');
     setError(false);
 
@@ -22,11 +23,21 @@ export default function TvPairing({ onPaired }: { onPaired: (board: string) => v
       if (!signal.aborted) setCycle((value) => value + 1);
     }
 
+    // Only one poll can consume the approval. Never abort it just because
+    // the code timed out while the server was preparing the response.
+    function schedulePoll() {
+      const remaining = Math.max(0, deadline - Date.now());
+      timer = setTimeout(poll, Math.min(3000, remaining));
+    }
+
     async function poll() {
+      const finalPoll = Date.now() >= deadline;
       try {
         const board = await checkApproval(signal);
         if (signal.aborted) return;
         if (board) {
+          clearInterval(clock);
+          setCode('');
           onPaired(board);
           return;
         }
@@ -36,12 +47,19 @@ export default function TvPairing({ onPaired }: { onPaired: (board: string) => v
         const status = (reason as { response?: { status?: number } }).response?.status;
         if (status === 410 || status === 422) {
           setCode('');
+          if (finalPoll) return restart();
           setError(true);
+          timer = setTimeout(restart, Math.max(0, deadline - Date.now()));
           return;
         }
         setError(true);
       }
-      timer = setTimeout(poll, 3000);
+      if (!finalPoll) schedulePoll();
+      else if (!finalRetry) {
+        // An approval may still be finishing, or the last request failed.
+        finalRetry = true;
+        timer = setTimeout(poll, 1000);
+      } else restart();
     }
 
     async function start() {
@@ -53,10 +71,12 @@ export default function TvPairing({ onPaired }: { onPaired: (board: string) => v
         setSeconds(challenge.expires_in);
         clock = setInterval(() => {
           const left = Math.ceil((deadline - Date.now()) / 1000);
-          if (left <= 0) restart();
-          else setSeconds(left);
+          if (left <= 0) {
+            clearInterval(clock);
+            setCode('');
+          } else setSeconds(left);
         }, 1000);
-        timer = setTimeout(poll, 3000);
+        schedulePoll();
       } catch {
         if (signal.aborted) return;
         setError(true);

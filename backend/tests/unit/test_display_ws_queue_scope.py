@@ -489,10 +489,15 @@ async def test_nurse_station_cabinet_survives_live_updates_and_reconnect(
     await manager._send_current_state(websocket, "other_board")
     assert websocket.messages[-1]["data"]["queue_entries"][0]["cabinet"] is None
 
-    # Two nurses can call different tickets simultaneously in a shared queue.
-    await manager.broadcast_patient_call(
+    # Give the second invitation a definite order even on coarse system clocks.
+    second = manager.build_patient_call_message(
         other_entry, "SYNTHETIC station", "506", [board_name], preserve_cabinet=True
     )
+    second["data"]["issued_at"] = (
+        datetime.fromisoformat(snapshot["current_call"]["issued_at"])
+        + timedelta(microseconds=1)
+    ).isoformat(timespec="microseconds")
+    await manager.broadcast_patient_call_data(second, [board_name])
     await receiver._send_current_state(websocket, board_name)
     state = websocket.messages[-1]["data"]
     assert [row["cabinet"] for row in state["queue_entries"]] == [station_cabinet, "506"]

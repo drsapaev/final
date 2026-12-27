@@ -375,7 +375,10 @@ describe('DisplayBoardUnified audit-3961 frontend plane', () => {
     ] } };
     push(stale);
     push(stale);
-    expect(screen.getByTestId('dbu-stale-banner')).toBeInTheDocument();
+    // A normal invalidation hides the card, but the socket is still healthy.
+    expect(screen.queryByTestId('dbu-stale-banner')).not.toBeInTheDocument();
+    expect(document.querySelector('.displayboard-conn-status')).toHaveTextContent(i18n.t('misc.dbu_conn_connected'));
+    expect(document.querySelector('.lucide-wifi-off')).not.toBeInTheDocument();
     expect(screen.queryByText('🚪 506')).not.toBeInTheDocument();
     await act(async () => { await vi.advanceTimersByTimeAsync(500); });
     expect(requestSnapshot).toHaveBeenCalledTimes(1);
@@ -951,6 +954,101 @@ describe('DisplayBoardUnified audit-3961 frontend plane', () => {
     }
   });
 
+  it('voices the first live packet after a routine snapshot exactly once in the confirmed room', async () => {
+    const { start, speak } = stubBoardAudio();
+    const { push } = await renderBoard({}, {
+      sound_enabled: true, voice_announcements: true, voice_language: 'uz', volume_level: 50,
+    });
+    const call = {
+      event_id: 'synthetic-live-after-snapshot', issued_at: new Date().toISOString(),
+      expires_at: new Date(Date.now() + 5000).toISOString(), queue_number: 6, cabinet: '207',
+    };
+    push({ type: 'queue_update', data: {} });
+    await refreshSnapshot(push, { ...call, cabinet: '208' });
+    expect(start).not.toHaveBeenCalled();
+    push({ type: 'patient_call', data: call });
+    push({ type: 'patient_call', data: call });
+    await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(speak).toHaveBeenCalledTimes(1);
+    expect(speak).toHaveBeenCalledWith(expect.objectContaining({ text: expect.stringMatching(/6.*208/) }));
+    expect(screen.getByText('🚪 208')).toBeInTheDocument();
+  });
+
+  it('keeps a startup snapshot silent even when its event is redelivered after a refresh', async () => {
+    const { start, speak } = stubBoardAudio();
+    const { push } = await renderBoard({}, {
+      sound_enabled: true, voice_announcements: true, voice_language: 'uz', volume_level: 50,
+    }, false);
+    const call = {
+      event_id: 'synthetic-startup', issued_at: new Date().toISOString(),
+      expires_at: new Date(Date.now() + 5000).toISOString(), queue_number: 6, cabinet: '207',
+    };
+    push({ type: 'initial_state', data: { current_call: call, queue_entries: [] } });
+    push({ type: 'queue_update', data: {} });
+    await refreshSnapshot(push, call);
+    push({ type: 'patient_call', data: call });
+    await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+    expect(screen.getByText(/№\s*6/)).toBeInTheDocument();
+    expect(start).not.toHaveBeenCalled();
+    expect(speak).not.toHaveBeenCalled();
+  });
+
+  it('backs off unavailable call-state reads, restores the card silently and honors its original expiry', async () => {
+    const { start, speak } = stubBoardAudio();
+    const { push, requestSnapshot } = await renderBoard({}, {
+      sound_enabled: true, voice_announcements: true, voice_language: 'uz', volume_level: 50,
+    });
+    const call = {
+      event_id: 'synthetic-retry', issued_at: new Date().toISOString(),
+      expires_at: new Date(Date.now() + 5000).toISOString(), queue_number: 6, cabinet: '207',
+    };
+    push({ type: 'patient_call', data: call });
+    await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+    push({ type: 'queue_update', data: {} });
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    const unavailable = { type: 'initial_state', data: {
+      current_call: null, call_state_available: false, queue_entries: [],
+    } };
+    push(unavailable);
+    expect(screen.queryByText(/№\s*6/)).not.toBeInTheDocument();
+    expect(screen.getByText(i18n.t('misc.dbu_call_unavailable'))).toBeInTheDocument();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(requestSnapshot).toHaveBeenCalledTimes(2);
+    push(unavailable);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1200); });
+    expect(requestSnapshot).toHaveBeenCalledTimes(2);
+    await act(async () => { await vi.advanceTimersByTimeAsync(800); });
+    expect(requestSnapshot).toHaveBeenCalledTimes(3);
+    push({ type: 'initial_state', data: { current_call: call, call_state_available: true, queue_entries: [] } });
+    expect(screen.getByText(/№\s*6/)).toBeInTheDocument();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1200); });
+    expect(screen.queryByText(/№\s*6/)).not.toBeInTheDocument();
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(speak).toHaveBeenCalledTimes(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+    expect(requestSnapshot).toHaveBeenCalledTimes(3);
+  });
+
+  it('accepts a newer live call while waiting to retry a failed call-store read', async () => {
+    const { start, speak } = stubBoardAudio();
+    const { push, requestSnapshot } = await renderBoard({}, {
+      sound_enabled: true, voice_announcements: true, voice_language: 'uz', volume_level: 50,
+    });
+    push({ type: 'queue_update', data: {} });
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    push({ type: 'initial_state', data: { current_call: null, call_state_available: false, queue_entries: [] } });
+    push({ type: 'patient_call', data: {
+      event_id: 'synthetic-after-failure', issued_at: new Date().toISOString(),
+      expires_at: new Date(Date.now() + 5000).toISOString(), queue_number: 7, cabinet: '208',
+    } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1100); });
+    expect(screen.getByText(/№\s*7/)).toBeInTheDocument();
+    expect(requestSnapshot).toHaveBeenCalledTimes(1);
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(speak).toHaveBeenCalledTimes(1);
+  });
+
   it('defers speech without repeating the chime when a refresh interrupts the same call', async () => {
     const { start, speak } = stubBoardAudio();
     const { push } = await renderBoard({}, {
@@ -1031,6 +1129,33 @@ describe('DisplayBoardUnified audit-3961 frontend plane', () => {
     push(makeTest('test-two'), reply);
     expect(reply).toHaveBeenCalledWith({ test_id: 'test-two', status: 'busy' });
     expect(screen.getByText(/№\s*9/)).toBeInTheDocument();
+  });
+
+  it.each(['idle', 'busy', 'expired'])('holds T007 until the refreshed call state is known (%s)', async (outcome) => {
+    const { push } = await renderBoard({}, { sound_enabled: false });
+    const reply = vi.fn();
+    push({ type: 'queue_update', data: {} });
+    push({ type: 'display_test', data: {
+      test_id: 'synthetic-deferred', test_type: 'call', queue_number: 'T007', cabinet: '208',
+      expires_at: new Date(Date.now() + (outcome === 'expired' ? 300 : 5000)).toISOString(),
+    } }, reply);
+    expect(screen.queryByTestId('display-board-test')).not.toBeInTheDocument();
+    expect(reply).not.toHaveBeenCalled();
+    await refreshSnapshot(push, outcome === 'busy' ? { queue_number: 6, cabinet: '208' } : null);
+    await act(async () => { await vi.advanceTimersByTimeAsync(40); });
+    if (outcome === 'idle') {
+      expect(screen.getByTestId('display-board-test')).toHaveTextContent(/T007.*208/);
+      expect(reply).toHaveBeenCalledWith({ test_id: 'synthetic-deferred', status: 'displayed', audio_status: 'disabled' });
+      expect(reply).toHaveBeenCalledTimes(1);
+    } else {
+      expect(screen.queryByTestId('display-board-test')).not.toBeInTheDocument();
+      if (outcome === 'busy') {
+        expect(screen.getByText(/№\s*6/)).toBeInTheDocument();
+        expect(reply).toHaveBeenCalledWith({ test_id: 'synthetic-deferred', status: 'busy' });
+      } else {
+        expect(reply).not.toHaveBeenCalled();
+      }
+    }
   });
 
   it('does not replay a display test or duplicate its acknowledgement after a queue refresh', async () => {

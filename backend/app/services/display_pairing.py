@@ -14,6 +14,9 @@ from redis.exceptions import RedisError
 from app.core.config import settings
 
 TTL = 300
+# Only the originating browser can collect a grant during the final poll.
+# The visible code still closes at five minutes, even if it was never used.
+BROWSER_TTL = TTL + 10
 COOKIE = "clinic_tv_pair"
 PAIR_PATH = "/api/v1/display/devices/token/pair"
 
@@ -40,7 +43,7 @@ def begin() -> tuple[str, str]:
     browser = _key("browser", nonce)
     try:
         cache = store()
-        if not cache.set(browser, "pending", ex=TTL, nx=True):
+        if not cache.set(browser, "pending", ex=BROWSER_TTL, nx=True):
             raise unavailable()
         for _ in range(8):
             code = f"{secrets.randbelow(1_000_000):06d}"

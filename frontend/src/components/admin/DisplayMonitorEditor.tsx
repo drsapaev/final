@@ -23,6 +23,7 @@ export default function DisplayMonitorEditor({ board, devices, onDevices }: Prop
   const [failed, setFailed] = useState(false);
   const [pending, setPending] = useState<{ name: string; known: Set<number> } | null>(null);
   const profileVersion = useRef(0);
+  const roomVersion = useRef(0);
 
   // The parent keeps its device list when a keyed editor is replaced. Invalidate
   // outstanding responses before they can write into a different profile.
@@ -50,9 +51,11 @@ export default function DisplayMonitorEditor({ board, devices, onDevices }: Prop
 
     async function refresh() {
       try {
+        const roomsAtRequest = roomVersion.current;
         const data = await activeMonitors(board);
         if (stale || version !== profileVersion.current || !pending) return;
-        if (data.some((device) => !pending.known.has(device.id) && device.device_name === pending.name)) {
+        if (roomsAtRequest === roomVersion.current &&
+          data.some((device) => !pending.known.has(device.id) && device.device_name === pending.name)) {
           clearTimeout(deadline);
           onDevices(data);
           setPending(null);
@@ -94,15 +97,24 @@ export default function DisplayMonitorEditor({ board, devices, onDevices }: Prop
       if (id) {
         await saveCabinets(board, Number(id), rooms);
         if (version !== profileVersion.current) return;
+        roomVersion.current += 1;
         onDevices((current) => current.map((device) =>
           String(device.id) === id ? { ...device, cabinets: rooms } : device));
         setNotice('tv_saved');
       } else {
+        // The initial list may still be loading, have failed, or be stale.
+        // Only IDs absent immediately before approval can be new registrations.
+        const baseline = await activeMonitors(board).catch(() => null);
+        if (version !== profileVersion.current) return;
+        if (!baseline) {
+          setNotice('db_test_devices_error');
+          return;
+        }
         await approveMonitor(board, name.trim(), code, rooms);
         if (version !== profileVersion.current) return;
         select('');
         setNotice('tv_approved');
-        setPending({ name: name.trim(), known: new Set(devices.map((device) => device.id)) });
+        setPending({ name: name.trim(), known: new Set(baseline.map((device) => device.id)) });
       }
     } catch (reason) {
       const status = (reason as { response?: { status?: number } }).response?.status;

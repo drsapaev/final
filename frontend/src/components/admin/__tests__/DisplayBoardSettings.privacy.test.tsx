@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -47,6 +47,7 @@ vi.mock('@/api/client', () => {
       if (url === '/admin/display/stats') {
         return Promise.resolve({ status: 200, data: { total_boards: 2, total_calls_today: null, uptime_percentage: null } });
       }
+      if (url === '/admin/display/cabinets') return Promise.resolve({ status: 200, data: ['207', '208'] });
       if (url === '/admin/display/boards/2/devices') {
         return Promise.resolve({ status: 200, data: [
           { id: 51, device_name: 'Синтетический монитор', status: 'active', cabinets: ['207', '208'] },
@@ -122,6 +123,41 @@ describe('DisplayBoardSettings privacy contract (QR-FE-013)', () => {
     // boolean false for every choice and the backend rejects booleans (422).
     expect(body.show_patient_names).toBe(value);
     expect(body.show_patient_names).not.toBe(false);
+  });
+
+  it.each(['before', 'after'])('discards an acknowledgment received %s a cabinet change for the same device', async (timing) => {
+    await renderScreen();
+    fireEvent.click(screen.getByLabelText('Профиль табло'));
+    fireEvent.click(await screen.findByRole('option', { name: 'Синтетический кабинет' }));
+    await waitFor(() => expect(screen.getByLabelText('Монитор для теста')).toBeEnabled());
+    fireEvent.click(screen.getByLabelText('Монитор для теста'));
+    fireEvent.click(await screen.findByRole('option', { name: /#51 · 207, 208/ }));
+    let acknowledge!: () => void;
+    const reply = new Promise<void>((resolve) => { acknowledge = resolve; });
+    vi.mocked(api.post).mockImplementationOnce(async () => {
+      await reply;
+      return { data: { status: 'displayed', audio_status: 'blocked' } } as Awaited<ReturnType<typeof api.post>>;
+    });
+    fireEvent.click(screen.getByText('Тест вызова'));
+    expect(api.post).toHaveBeenCalledWith('/admin/display/boards/2/test', { device_id: 51, test_type: 'call' });
+    if (timing === 'before') {
+      await act(async () => { acknowledge(); });
+      expect(screen.getByText('Показ подтверждён')).toBeInTheDocument();
+    }
+
+    fireEvent.click(screen.getByLabelText('Настройка монитора'));
+    fireEvent.click(await screen.findByRole('option', { name: /#51/ }));
+    fireEvent.click(screen.getByLabelText('207'));
+    fireEvent.click(screen.getByText('Сохранить кабинеты'));
+    expect(api.put).toHaveBeenCalledWith('/admin/display/boards/2/devices/51/cabinets', { cabinets: ['208'] });
+    expect(await screen.findByText(/#51 · 208/)).toBeInTheDocument();
+    if (timing === 'after') await act(async () => { acknowledge(); });
+    expect(screen.queryByText('Показ подтверждён')).not.toBeInTheDocument();
+    expect(screen.queryByText('Браузер заблокировал звук')).not.toBeInTheDocument();
+
+    vi.mocked(api.post).mockResolvedValueOnce({ data: { status: 'displayed' } });
+    fireEvent.click(screen.getByText('Тест вызова'));
+    expect(await screen.findByText('Показ подтверждён')).toBeInTheDocument();
   });
 
   it('distinguishes same-name monitors by ID and rooms, tests the chosen ID and reports its acknowledgment', async () => {

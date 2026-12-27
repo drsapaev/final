@@ -7,7 +7,9 @@ import DisplayMonitorEditor from '../DisplayMonitorEditor';
 
 vi.mock('@/api/client', () => ({
   api: {
-    get: vi.fn(async () => ({ data: ['101', '207'] })),
+    get: vi.fn(async (url: string) => ({ data: url.endsWith('/devices')
+      ? [{ id: 12, device_name: 'SYNTHETIC-hall', status: 'active', cabinets: null }]
+      : ['101', '207'] })),
     post: vi.fn(async () => ({ data: { status: 'approved' } })),
     put: vi.fn(async () => ({ data: { cabinets: null } })),
   },
@@ -16,6 +18,7 @@ vi.mock('@/api/client', () => ({
 afterEach(() => {
   vi.useRealTimers();
   vi.mocked(api.get).mockReset();
+  vi.clearAllMocks();
 });
 
 it('requires an explicit scope and edits the selected device by id', async () => {
@@ -63,19 +66,69 @@ it('does not overwrite monitors of the next profile when a room save finishes af
   expect(onDevices).not.toHaveBeenCalled();
 });
 
-async function approveDelayedMonitor() {
+async function preparePairing(hasLoaded = true) {
   const onDevices = vi.fn();
-  const view = render(<ThemeProvider><DisplayMonitorEditor board={5} devices={[
+  const view = render(<ThemeProvider><DisplayMonitorEditor board={5} devices={hasLoaded ? [
     { id: 12, device_name: 'SYNTHETIC-hall', status: 'active', cabinets: null },
-  ]} onDevices={onDevices} /></ThemeProvider>);
+  ] : []} onDevices={onDevices} /></ThemeProvider>);
   await screen.findByRole('checkbox', { name: '207' });
   fireEvent.change(screen.getByLabelText('Код из 6 цифр'), { target: { value: '012345' } });
   fireEvent.change(screen.getByLabelText('Название монитора'), { target: { value: 'SYNTHETIC-hall' } });
   fireEvent.click(screen.getByRole('checkbox', { name: 'Все кабинеты' }));
-  vi.useFakeTimers();
-  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Подключить монитор' })); });
   return { onDevices, ...view };
 }
+
+async function approveDelayedMonitor(hasLoaded = true) {
+  const view = await preparePairing(hasLoaded);
+  vi.useFakeTimers();
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Подключить монитор' })); });
+  return view;
+}
+
+it('does not mistake an existing same-name monitor for a new one after an empty initial list', async () => {
+  const { onDevices, unmount } = await approveDelayedMonitor(false);
+  try {
+    expect(api.post).toHaveBeenCalledTimes(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+    expect(screen.getByText(/Код принят/)).toBeInTheDocument();
+    expect(onDevices).not.toHaveBeenCalled();
+    const added = { id: 13, device_name: 'SYNTHETIC-hall', status: 'active', cabinets: null };
+    vi.mocked(api.get).mockResolvedValueOnce({ data: [added] } as Awaited<ReturnType<typeof api.get>>);
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+    expect(onDevices).toHaveBeenCalledWith([added]);
+    expect(screen.getByText(/Монитор появился в списке/)).toBeInTheDocument();
+  } finally {
+    unmount();
+  }
+});
+
+it.each(['failure', 'invalid list', 'missing ID'])('does not approve with an unknown device baseline (%s)', async (kind) => {
+  await preparePairing(false);
+  if (kind === 'failure') vi.mocked(api.get).mockRejectedValueOnce(new Error('SYNTHETIC-offline'));
+  else vi.mocked(api.get).mockResolvedValueOnce({
+    data: kind === 'invalid list' ? {} : [{ status: 'active', device_name: 'SYNTHETIC-hall', cabinets: null }],
+  } as Awaited<ReturnType<typeof api.get>>);
+  const submit = screen.getByRole('button', { name: 'Подключить монитор' });
+  await act(async () => { fireEvent.click(submit); });
+  expect(api.post).not.toHaveBeenCalled();
+  expect(screen.getByLabelText('Код из 6 цифр')).toHaveValue('012345');
+  await act(async () => { fireEvent.click(submit); });
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+it('cancels approval if the profile is switched while fetching the device list', async () => {
+  const { unmount } = await preparePairing(false);
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve) => { finish = resolve; });
+  vi.mocked(api.get).mockImplementationOnce(async () => {
+    await pending;
+    return { data: [] } as Awaited<ReturnType<typeof api.get>>;
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Подключить монитор' }));
+  unmount();
+  await act(async () => { finish(); });
+  expect(api.post).not.toHaveBeenCalled();
+});
 
 it('waits past five seconds for a new active device, then stops polling', async () => {
   const { onDevices, unmount } = await approveDelayedMonitor();

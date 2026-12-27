@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useCallback, useState, useEffect, useRef, type SetStateAction } from 'react';
 import {
   Monitor,
   Palette,
@@ -97,6 +97,15 @@ const DisplayBoardSettings = () => {
   const [devicesLoading, setDevicesLoading] = useState(false);
   const [deviceLoadFailed, setDeviceLoadFailed] = useState(false);
   const [deviceId, setDeviceId] = useState('');
+  const testDevice = devices.find((device) => String(device.id) === deviceId);
+  const deviceListVersion = useRef(0);
+  const updateDevices = useCallback((update: SetStateAction<DisplayDevice[]>) => {
+    // A delayed initial list must not undo a registration or a room save.
+    deviceListVersion.current += 1;
+    setDevices(update);
+    setDevicesLoading(false);
+    setDeviceLoadFailed(false);
+  }, []);
   // DISPLAYBANNER-FE-001 (audit PR #3961): баннеры реальны — загружаются
   // с бэкенда (#4016 CRUD), форма Add действительно создаёт баннер
   // (POST), а мёртвые кнопки Edit/Delete без обработчиков убраны.
@@ -106,7 +115,9 @@ const DisplayBoardSettings = () => {
   const [bannerDescription, setBannerDescription] = useState('');
   const [bannerDuration, setBannerDuration] = useState('10');
   const [testing, setTesting] = useState<TestType | null>(null);
-  const [testResult, setTestResult] = useState<DisplayTestResult | null>(null);
+  // A room save replaces the device object, even if its numeric ID is unchanged.
+  // Only display the response for the exact selection that dispatched the test.
+  const [testResult, setTestResult] = useState<(DisplayTestResult & { device: DisplayDevice }) | null>(null);
   const [message, setMessage] = useState({ type: '', text: '' });
 
   // Опции конфиденциальности
@@ -169,12 +180,13 @@ const DisplayBoardSettings = () => {
     void api.get<{ banners?: DisplayBanner[] }>(path + '/banners').then(({ data }) => {
       if (!stale) setBanners(Array.isArray(data?.banners) ? data.banners : []);
     }).catch(() => logger.warn('Не удалось загрузить баннеры табло'));
+    const version = deviceListVersion.current;
     void activeMonitors(selectedBoardId).then((data) => {
-      if (!stale) setDevices(data);
+      if (!stale && version === deviceListVersion.current) setDevices(data);
     }).catch(() => {
-      if (!stale) setDeviceLoadFailed(true);
+      if (!stale && version === deviceListVersion.current) setDeviceLoadFailed(true);
     }).finally(() => {
-      if (!stale) setDevicesLoading(false);
+      if (!stale && version === deviceListVersion.current) setDevicesLoading(false);
     });
     return () => { stale = true; };
   }, [selectedBoardId, detailsVersion]);
@@ -249,17 +261,17 @@ const DisplayBoardSettings = () => {
   };
 
   const testBoard = async (testType: TestType) => {
-    if (!selectedBoard || !deviceId || testing) return;
+    if (!selectedBoard || !testDevice || testing) return;
     setTesting(testType);
     setTestResult(null);
     try {
       const { data } = await api.post<DisplayTestResult>('/admin/display/boards/' + selectedBoard.id + '/test', {
-        device_id: Number(deviceId),
+        device_id: testDevice.id,
         test_type: testType,
       });
-      setTestResult({ status: data?.status ?? 'unconfirmed', audio_status: data?.audio_status });
+      setTestResult({ device: testDevice, status: data?.status ?? 'unconfirmed', audio_status: data?.audio_status });
     } catch {
-      setTestResult({ status: 'dispatch_failed' });
+      setTestResult({ device: testDevice, status: 'dispatch_failed' });
     } finally {
       setTesting(null);
     }
@@ -556,7 +568,7 @@ const DisplayBoardSettings = () => {
       </div>
 
       <DisplayMonitorEditor key={selectedBoard.id} board={selectedBoard.id}
-        devices={devices} onDevices={setDevices} />
+        devices={devices} onDevices={updateDevices} />
 
       {/* Тестирование */}
       <Card className="p-6">
@@ -591,11 +603,11 @@ const DisplayBoardSettings = () => {
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          <Button onClick={() => testBoard('call')} disabled={!deviceId || testing !== null}>
+          <Button onClick={() => testBoard('call')} disabled={!testDevice || testing !== null}>
             {testing === 'call' ? <RefreshCw size={16} className="animate-spin mr-2" /> : <Play size={16} className="mr-2" />}
             {t('admin2.db_test_call')}
           </Button>
-          <Button onClick={() => testBoard('announcement')} disabled={!deviceId || testing !== null} variant="outline">
+          <Button onClick={() => testBoard('announcement')} disabled={!testDevice || testing !== null} variant="outline">
             {testing === 'announcement' ? <RefreshCw size={16} className="animate-spin mr-2" /> : <MessageCircle size={16} className="mr-2" />}
             {t('admin2.db_test_announcement')}
           </Button>
@@ -608,7 +620,7 @@ const DisplayBoardSettings = () => {
             {t('admin2.db_open_board')}
           </Button>
         </div>
-        {testResult &&
+        {testResult && testResult.device === testDevice &&
           <div className="mt-3 text-sm" role="status">
             {t('admin2.db_test_result_' + testResult.status)}
             {testResult.audio_status && <div>{t('admin2.db_test_audio_' + testResult.audio_status)}</div>}

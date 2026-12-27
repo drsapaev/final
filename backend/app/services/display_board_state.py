@@ -103,6 +103,10 @@ class DisplayCallStore:
     def _entry_key(board_name: str, entry_id: int) -> str:
         return "display_ws:entry_call:" + json.dumps([board_name, entry_id])
 
+    @staticmethod
+    def _room_key(board_name: str, cabinet: str) -> str:
+        return "display_ws:room_call:" + json.dumps([board_name, cabinet.strip()])
+
     async def remember(
         self, board_name: str, call: DisplayCallReference
     ) -> tuple[bool, bool]:
@@ -113,7 +117,7 @@ class DisplayCallStore:
         """
         keys = [self._key(board_name), self._entry_key(board_name, call.queue_entry_id)]
         if call.cabinet:
-            keys.append("display_ws:room_call:" + json.dumps([board_name, call.cabinet.strip()]))
+            keys.append(self._room_key(board_name, call.cabinet))
         now = datetime.now(UTC)
         if call.has_expired(now):
             return False, False
@@ -169,15 +173,24 @@ class DisplayCallStore:
             return DisplayCallReference(**json.loads(value)) if value else None
         return self._local.get(key)
 
+    async def _read_many(self, keys: list[str]) -> list[DisplayCallReference]:
+        if not keys:
+            return []
+        if self._redis is not None:
+            values = await self._redis.mget(keys)
+            return [DisplayCallReference(**json.loads(value)) for value in values if value]
+        return [self._local[key] for key in keys if key in self._local]
+
     async def for_entries(
         self, board_name: str, entry_ids: list[int]
     ) -> dict[int, DisplayCallReference]:
-        if not entry_ids:
-            return {}
         keys = [self._entry_key(board_name, entry_id) for entry_id in entry_ids]
-        if self._redis is not None:
-            values = await self._redis.mget(keys)
-            calls = [DisplayCallReference(**json.loads(value)) for value in values if value]
-        else:
-            calls = [self._local[key] for key in keys if key in self._local]
+        calls = await self._read_many(keys)
         return {call.queue_entry_id: call for call in calls}
+
+    async def room_watermarks(
+        self, board_name: str, rooms: set[str]
+    ) -> dict[str, DisplayCallReference]:
+        # A completed or expired invitation still supersedes earlier cards.
+        calls = await self._read_many([self._room_key(board_name, room) for room in rooms])
+        return {call.cabinet.strip(): call for call in calls if call.cabinet}

@@ -979,20 +979,33 @@ class DisplayWebSocketManager:
             call_state_available = True
             refs = {}
             latest = None
+            watermarks = {}
+            current_order = None
             try:
-                # Every called row can have its own assigned nurse station.
-                # Only the large hall card is tied to the hall watermark.
+                # Keep every called row's destination independent of the card.
                 if rooms is None or rooms:
                     refs = await self._call_store.for_entries(board_id, called_ids)
                 if rooms is None:
                     latest = await self._call_store.latest(board_id)
+                elif rooms and refs:
+                    # A screen may show several rooms. Do not fall back to an
+                    # older card when the latest call leaves the active rows.
+                    # Include original rooms so a move cannot revive a call
+                    # already superseded at the time of broadcast.
+                    origins = {ref.cabinet.strip() for ref in refs.values() if ref.cabinet}
+                    watermarks = await self._call_store.room_watermarks(
+                        board_id, origins.union(rooms)
+                    )
+                    current_order = max(
+                        (watermarks[room].order for room in rooms if room in watermarks),
+                        default=None,
+                    )
             except Exception as exc:
                 logger.warning("Display call state read failed: %s", type(exc).__name__)
                 call_state_available = False
 
             queue_entries = []
             current_call = None
-            current_order = None
             name_format = self._resolve_name_format([board_id], use_cache=False)
             for queue, (owner_label, cabinet, specialty), entries in groups:
                 for entry in entries:
@@ -1012,8 +1025,13 @@ class DisplayWebSocketManager:
                         )
                         if not allowed(entry_cabinet, rooms):
                             continue
-                        if (rooms is not None or ref == latest) and (
-                            current_order is None or ref.order > current_order
+                        is_latest = (
+                            ref == latest
+                            if rooms is None
+                            else not ref.cabinet or watermarks.get(ref.cabinet.strip()) == ref
+                        )
+                        if call_state_available and is_latest and (
+                            current_order is None or ref.order >= current_order
                         ):
                             current_order = ref.order
                             current_call = {
