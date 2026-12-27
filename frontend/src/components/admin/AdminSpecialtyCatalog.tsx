@@ -15,9 +15,13 @@ import { Plus, RefreshCw, Save, Stethoscope, Trash2 } from 'lucide-react';
 import { api } from '../../api/client';
 import notify from '../../services/notify';
 import logger from '../../utils/logger';
-import { Badge, Button, Card, Input, AppEmpty } from '../ui/macos';
+import { Badge, Button, Card, Input, Select, AppEmpty } from '../ui/macos';
+
+type CompletionPolicy = 'optional' | 'saved' | 'signed';
 
 interface CatalogRow {
+  completion_policy: CompletionPolicy;
+  policy_version: number;
   code: string;
   title_ru: string;
   title_uz: string | null;
@@ -29,6 +33,12 @@ interface CatalogRow {
 const AdminSpecialtyCatalog = () => {
   const { t: rawT } = useTranslation();
   const t = rawT;
+  const policyOptions = [
+    { value: 'saved', label: t('admin2.spec_policy_saved') },
+    { value: 'signed', label: t('admin2.spec_policy_signed') },
+    { value: 'optional', label: t('admin2.spec_policy_optional') },
+  ];
+  const [newPolicy, setNewPolicy] = useState<CompletionPolicy>('saved');
   const [rows, setRows] = useState<CatalogRow[]>([]);
   const [createForm, setCreateForm] = useState({ code: '', title_ru: '', title_en: '' });
   const [createFormError, setCreateFormError] = useState<string | null>(null);
@@ -44,6 +54,7 @@ const AdminSpecialtyCatalog = () => {
     try {
       const response = await api.get('/admin/doctors-catalog');
       setRows(response.data);
+      setDrafts({});
     } catch (loadError) {
       logger.error('Failed to load specialty catalog:', loadError);
       setError(t('admin2.spec_load_failed'));
@@ -73,8 +84,10 @@ const AdminSpecialtyCatalog = () => {
         code,
         title_ru,
         title_en: createForm.title_en.trim() || null,
+        completion_policy: newPolicy,
       });
-      setRows((prev) => [...prev, response.data].sort((a, b) => a.code.localeCompare(b.code)));
+      setRows((prev) => [...prev, response.data].sort((a, b) => a.sort_order - b.sort_order || a.code.localeCompare(b.code)));
+      setNewPolicy('saved');
       setCreateForm({ code: '', title_ru: '', title_en: '' });
       notify.success(t('admin2.spec_created'));
     } catch (createError) {
@@ -99,8 +112,8 @@ const AdminSpecialtyCatalog = () => {
       });
       notify.success(t('admin2.spec_saved'));
     } catch (saveError) {
-      logger.error('Failed to save specialty:', saveError);
-      notify.error(t('admin2.spec_save_failed'));
+      const conflict = (saveError as { response?: { status?: number } })?.response?.status === 409;
+      notify.error(conflict ? t('admin2.spec_policy_conflict') : t('admin2.spec_save_failed'));
     } finally {
       setSavingCode(null);
     }
@@ -144,12 +157,13 @@ const AdminSpecialtyCatalog = () => {
           <div>
             <h2 className="admin-title-20">{t('admin2.spec_catalog_title')}</h2>
             <p className="admin-patients-subtitle">{t('admin2.spec_catalog_subtitle')}</p>
+            <p className="admin-patients-subtitle">{t('admin2.spec_policy_hint')}</p>
           </div>
           <Button
             variant="secondary"
             startIcon={<RefreshCw size={16} />}
             onClick={load}
-            disabled={loading}
+            disabled={loading || !!savingCode || creating}
           >
             {t('admin2.ad_refresh')}
           </Button>
@@ -183,6 +197,15 @@ const AdminSpecialtyCatalog = () => {
             }
             aria-label={t('admin2.spec_create_title_en')}
           />
+          <Select
+            aria-label={t('admin2.spec_policy')}
+            label={t('admin2.spec_policy')}
+            value={newPolicy}
+            options={policyOptions}
+            onValueChange={(value) => setNewPolicy(value as CompletionPolicy)}
+            disabled={creating}
+            manageFocus
+          />
           <Button
             variant="primary"
             startIcon={<Plus size={16} />}
@@ -212,6 +235,7 @@ const AdminSpecialtyCatalog = () => {
                   <th className="admin-patients-th">{t('admin2.spec_col_code')}</th>
                   <th className="admin-patients-th">{t('admin2.spec_col_title_ru')}</th>
                   <th className="admin-patients-th">{t('admin2.spec_col_title_en')}</th>
+                  <th className="admin-patients-th">{t('admin2.spec_policy')}</th>
                   <th className="admin-patients-th">{t('admin2.spec_col_status')}</th>
                   <th className="admin-patients-th">{t('admin2.ad_th_actions')}</th>
                 </tr>
@@ -241,6 +265,19 @@ const AdminSpecialtyCatalog = () => {
                           onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
                             setDraft(row.code, { title_en: e.target.value })
                           }
+                        />
+                      </td>
+                      <td className="admin-p-12-16">
+                        <Select
+                          aria-label={`${t('admin2.spec_policy')} — ${row.title_ru}`}
+                          value={draft.completion_policy ?? row.completion_policy}
+                          options={policyOptions}
+                          disabled={savingCode === row.code}
+                          manageFocus
+                          onValueChange={(value) => setDraft(row.code, {
+                            completion_policy: value as CompletionPolicy,
+                            policy_version: draft.policy_version ?? row.policy_version,
+                          })}
                         />
                       </td>
                       <td className="admin-p-12-16">

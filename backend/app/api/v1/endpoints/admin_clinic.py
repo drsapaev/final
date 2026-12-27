@@ -29,6 +29,7 @@ from app.schemas.clinic import (
     TicketPrintSettingsUpdate,
 )
 from app.services.all_free_policy import ALL_FREE_AUTO_APPROVE_KEY, lock_all_free_policy
+from app.services.emr_completion_policy import is_completion_setting
 from app.services.public_booking_calendar_settings import (
     is_public_booking_calendar_setting_key,
 )
@@ -130,6 +131,7 @@ def _is_reserved_public_booking_setting_key(key: str) -> bool:
     return (
         is_registrar_tabs_setting_key(key)
         or key.strip().lower() == "clinic_wizard_progress"
+        or is_completion_setting(key)
         or is_public_booking_calendar_setting_key(key)
         or is_public_booking_settings_key(key)
     )
@@ -138,6 +140,11 @@ def _is_reserved_public_booking_setting_key(key: str) -> bool:
 def _reject_reserved_public_booking_setting_key(key: str) -> None:
     if key.strip().lower() == "clinic_wizard_progress":
         raise HTTPException(status_code=409, detail={"code": "use_clinic_wizard_endpoint"})
+    if is_completion_setting(key):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": "use_doctors_catalog_endpoint"},
+        )
     if is_registrar_tabs_setting_key(key):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,

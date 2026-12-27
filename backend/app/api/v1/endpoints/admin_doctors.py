@@ -3,8 +3,8 @@
 import logging
 from typing import Any
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -14,6 +14,7 @@ from app.core.roles import DOCTOR_ROLES, is_login_blocked_role
 from app.core.security import require_roles
 from app.core.specialties import specialty_variants
 from app.crud import clinic as crud_clinic
+from app.models.medical_specialty import MedicalSpecialty
 from app.models.user import User
 from app.schemas.clinic import (
     DoctorCreate,
@@ -32,6 +33,7 @@ from app.schemas.public_site_admin import (
 )
 from app.schemas.queue_profile_conflicts import QueueProfileBindingChangedResponse
 from app.services.admin_doctors_stats_service import AdminDoctorsStatsService
+from app.services.emr_completion_policy import CompletionPolicy, read_policies
 from app.services.medical_specialty_catalog import (
     MedicalSpecialtyCatalogError,
     MedicalSpecialtyCatalogService,
@@ -256,7 +258,27 @@ def get_doctors_stats(
     return _get_doctors_stats_payload(db)
 
 
+class SpecialtyCatalogItem(SpecialtyVocabularyItem):
+    active: bool
+    sort_order: int
+    completion_policy: CompletionPolicy
+    policy_version: int
+
+
+def _catalog_items(db: Session, rows: list[MedicalSpecialty]) -> list[SpecialtyCatalogItem]:
+    policies = read_policies(db, (row.code for row in rows))
+    return [
+        SpecialtyCatalogItem(
+            code=row.code, title_ru=row.title_ru, title_en=row.title_en, title_uz=row.title_uz,
+            active=row.active, sort_order=row.sort_order,
+            completion_policy=policies[row.code].at(), policy_version=policies[row.code].version,
+        )
+        for row in rows
+    ]
+
+
 class SpecialtyCatalogCreateIn(BaseModel):
+    completion_policy: CompletionPolicy = "saved"
     code: str = Field(..., min_length=2, max_length=100)
     title_ru: str = Field(..., min_length=1, max_length=200)
     title_uz: str | None = Field(None, max_length=200)
@@ -266,11 +288,22 @@ class SpecialtyCatalogCreateIn(BaseModel):
 
 
 class SpecialtyCatalogUpdateIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    completion_policy: CompletionPolicy | None = None
+    policy_version: int | None = Field(None, ge=0, strict=True)
     title_ru: str | None = Field(None, min_length=1, max_length=200)
     title_uz: str | None = Field(None, max_length=200)
     title_en: str | None = Field(None, max_length=200)
     active: bool | None = None
     sort_order: int | None = None
+
+    @model_validator(mode="after")
+    def validate_policy_edit(self):
+        if {"completion_policy", "policy_version"} & self.model_fields_set and (
+            self.completion_policy is None or self.policy_version is None
+        ):
+            raise ValueError("При изменении правила укажите его текущую версию")
+        return self
 
 
 @router.get(
@@ -318,7 +351,7 @@ def get_doctor_specialty_vocabulary(
     ]
 
 
-@router.get("/doctors-catalog", response_model=list[SpecialtyVocabularyItem])
+@router.get("/doctors-catalog", response_model=list[SpecialtyCatalogItem])
 def admin_list_medical_specialties(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_roles("Admin")),
@@ -326,19 +359,11 @@ def admin_list_medical_specialties(
     """Полный каталог специальностей (включая неактивные) — Admin UI."""
     from app.services.specialty_catalog_admin import list_all
 
-    return [
-        SpecialtyVocabularyItem(
-            code=row.code,
-            title_ru=row.title_ru,
-            title_uz=row.title_uz,
-            title_en=row.title_en,
-        )
-        for row in list_all(db)
-    ]
+    return _catalog_items(db, list_all(db))
 
 
 @router.post(
-    "/doctors-catalog", response_model=SpecialtyVocabularyItem, status_code=201
+    "/doctors-catalog", response_model=SpecialtyCatalogItem, status_code=201
 )
 def admin_create_medical_specialty(
     payload: SpecialtyCatalogCreateIn,
@@ -357,6 +382,8 @@ def admin_create_medical_specialty(
     try:
         row = catalog_create(
             db,
+            actor_id=current_user.id,
+            completion_policy=payload.completion_policy,
             code=payload.code,
             title_ru=payload.title_ru,
             title_uz=payload.title_uz,
@@ -368,18 +395,13 @@ def admin_create_medical_specialty(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except SpecialtyCatalogConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    return SpecialtyVocabularyItem(
-        code=row.code,
-        title_ru=row.title_ru,
-        title_uz=row.title_uz,
-        title_en=row.title_en,
-    )
+    return _catalog_items(db, [row])[0]
 
 
-@router.put("/doctors-catalog/{code}", response_model=SpecialtyVocabularyItem)
+@router.put("/doctors-catalog/{code}", response_model=SpecialtyCatalogItem)
 def admin_update_medical_specialty(
     code: str,
-    payload: dict = Body(...),
+    payload: SpecialtyCatalogUpdateIn,
     db: Session = Depends(get_db),
     current_user: User = Depends(require_roles("Admin")),
 ):
@@ -391,22 +413,11 @@ def admin_update_medical_specialty(
     from app.services.specialty_catalog_admin import update as catalog_update
 
     row = catalog_update(
-        db,
-        code,
-        title_ru=payload.get("title_ru"),
-        title_uz=payload.get("title_uz"),
-        title_en=payload.get("title_en"),
-        active=payload.get("active"),
-        sort_order=payload.get("sort_order"),
+        db, code, actor_id=current_user.id, **payload.model_dump(exclude_unset=True)
     )
     if row is None:
         raise HTTPException(status_code=404, detail="Специальность не найдена")
-    return SpecialtyVocabularyItem(
-        code=row.code,
-        title_ru=row.title_ru,
-        title_uz=row.title_uz,
-        title_en=row.title_en,
-    )
+    return _catalog_items(db, [row])[0]
 
 
 @router.delete("/doctors-catalog/{code}")

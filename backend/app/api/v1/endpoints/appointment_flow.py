@@ -24,6 +24,7 @@ from app.crud.appointment import appointment as crud_appointment
 from app.models.clinic import Doctor
 from app.models.enums import AppointmentStatus
 from app.models.user import User
+from app.models.visit import Visit
 from app.schemas.appointment import Appointment
 from app.schemas.emr import (
     EMR,
@@ -36,6 +37,12 @@ from app.services.appointment_flow_api_service import (
     AppointmentFlowApiService,
 )
 from app.services.canonical_visit_service import CanonicalVisitResolutionError
+from app.services.emr_completion_policy import (
+    EMR_SIGNATURE_DETAIL,
+    emr_evidence,
+    meets_policy,
+    read_policy,
+)
 from app.services.emr_contract import (
     canonical_emr_to_legacy_payload,
     legacy_emr_to_v2_data,
@@ -640,6 +647,20 @@ def get_prescription(
     return prescription
 
 
+def _completion_problem(db: Session, appointment: Any, visit_id: int) -> str | None:
+    visit = db.get(Visit, visit_id)
+    if visit is None or visit.patient_id != appointment.patient_id:
+        raise HTTPException(409, "Контекст записи изменился")
+    doctor = visit.doctor or appointment.doctor
+    history = read_policy(db, doctor.specialty if doctor else None)
+    # This workflow historically required a saved EMR for every specialty.
+    policy = history.at(visit.created_at, legacy_requires_emr=True)
+    pair = (visit_id, appointment.patient_id)
+    if policy == "optional" or meets_policy(policy, emr_evidence(db, [pair]).get(pair)):
+        return None
+    return EMR_SIGNATURE_DETAIL if policy == "signed" else "Нельзя завершить прием без сохраненной EMR"
+
+
 @router.post("/{appointment_id}/complete", response_model=Appointment)
 def complete_visit(
     appointment_id: int,
@@ -666,12 +687,9 @@ def complete_visit(
             detail=f"Нельзя завершить прием. Текущий статус: {appointment.status}",
         )
 
-    # Проверяем, что есть сохраненная EMR
-    canonical_emr = emr_v2_service.get_by_visit(db, visit_id)
-    if not _canonical_emr_ready(canonical_emr):
-        raise HTTPException(
-            status_code=400, detail="Нельзя завершить прием без сохраненной EMR"
-        )
+    problem = _completion_problem(db, appointment, visit_id)
+    if problem:
+        raise HTTPException(status_code=400, detail=problem)
 
     # Завершаем прием
     completed_appointment = crud_appointment.complete_visit(
@@ -728,15 +746,16 @@ def get_appointment_status(
     emr_ready = _canonical_emr_ready(canonical_emr)
 
     return {
-        "appointment": appointment,
+        "appointment": Appointment.model_validate(appointment),
         "visit_id": visit_id,
         "emr": emr,
-        "prescription": prescription,
+        "prescription": Prescription.model_validate(prescription) if prescription else None,
         "can_start_visit": appointment.status == AppointmentStatus.PAID,
         "can_create_emr": appointment.status
         in [AppointmentStatus.IN_VISIT, AppointmentStatus.COMPLETED],
         "can_create_prescription": emr_ready,
-        "can_complete": appointment.status == AppointmentStatus.IN_VISIT and emr_ready,
+        "can_complete": appointment.status == AppointmentStatus.IN_VISIT
+        and _completion_problem(db, appointment, visit_id) is None,
     }
 
 
