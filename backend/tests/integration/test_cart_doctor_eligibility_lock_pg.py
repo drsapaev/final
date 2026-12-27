@@ -618,3 +618,109 @@ def test_cart_locked_revalidation_no_deadlock_with_real_update_user(
         "cart locked Doctor rows before User rows — AB-BA inversion "
         "against update_user() (users FOR UPDATE → UPDATE doctors)"
     )
+
+
+@pytest.mark.parametrize("owner_lock_visible", [True, False])
+def test_cart_owner_lock_must_be_visible_under_force_rls(
+    cart_eligibility_engine, owner_lock_visible
+):
+    """A plain owner SELECT is not evidence that FOR SHARE locked it."""
+    from app.api.v1.endpoints.registrar_wizard._helpers import (
+        _revalidate_cart_doctor_eligibility_locked,
+    )
+
+    engine = cart_eligibility_engine
+    ids = _seed(engine)
+    role = f"test_cart_owner_lock_{uuid.uuid4().hex}"
+    password = uuid.uuid4().hex + uuid.uuid4().hex
+    quote = engine.dialect.identifier_preparer.quote
+    qr = quote(role)
+    with engine.begin() as connection:
+        schema = connection.execute(text("SELECT current_schema()")).scalar_one()
+        qs = quote(schema)
+        connection.exec_driver_sql(
+            f"CREATE ROLE {qr} LOGIN NOSUPERUSER NOBYPASSRLS "
+            "NOCREATEROLE NOCREATEDB NOREPLICATION"
+        )
+        connection.execute(
+            text("SELECT set_config('test.cart_lock_password', :password, true)"),
+            {"password": password},
+        )
+        connection.exec_driver_sql(
+            f"DO $$ BEGIN EXECUTE format('ALTER ROLE %%I PASSWORD %%L', "
+            f"'{role}', current_setting('test.cart_lock_password')); END $$"
+        )
+        connection.exec_driver_sql(f"GRANT USAGE ON SCHEMA {qs} TO {qr}")
+        connection.exec_driver_sql(f"GRANT SELECT ON ALL TABLES IN SCHEMA {qs} TO {qr}")
+        for table in ("users", "doctors"):
+            connection.exec_driver_sql(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY")
+            connection.exec_driver_sql(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY")
+            connection.exec_driver_sql(f"GRANT UPDATE (id) ON {table} TO {qr}")
+            connection.exec_driver_sql(
+                f"CREATE POLICY cart_owner_read ON {table} FOR SELECT "
+                f"TO {qr} USING (true)"
+            )
+            visible = "true" if table == "doctors" or owner_lock_visible else "false"
+            connection.exec_driver_sql(
+                f"CREATE POLICY cart_owner_lock ON {table} FOR UPDATE TO {qr} "
+                f"USING ({visible}) WITH CHECK (false)"
+            )
+
+    runtime = create_engine(
+        engine.url.set(username=role, password=password),
+        connect_args={"options": f"-csearch_path={schema} -clock_timeout=500ms"},
+    )
+    try:
+        with Session(runtime) as db:
+            assert db.execute(text("SELECT current_user, session_user")).one() == (
+                role,
+                role,
+            )
+            owner_id = {"id": ids["doctor_user"]}
+            assert (
+                db.execute(
+                    text("SELECT id FROM users WHERE id=:id"), owner_id
+                ).scalar_one()
+                == ids["doctor_user"]
+            )
+            locked_ids = (
+                db.execute(
+                    text("SELECT id FROM users WHERE id=:id FOR SHARE"), owner_id
+                )
+                .scalars()
+                .all()
+            )
+            assert locked_ids == ([ids["doctor_user"]] if owner_lock_visible else [])
+            db.rollback()  # the helper must acquire its own locks
+            if owner_lock_visible:
+                _revalidate_cart_doctor_eligibility_locked(
+                    db, _cart_request(ids).visits
+                )
+                with Session(engine) as other:
+                    with pytest.raises(OperationalError) as exc:
+                        other.execute(
+                            text("SELECT id FROM users WHERE id=:id FOR UPDATE NOWAIT"),
+                            owner_id,
+                        )
+                    assert exc.value.orig.sqlstate == "55P03"
+                    other.rollback()
+            else:
+                with pytest.raises(HTTPException) as exc:
+                    _revalidate_cart_doctor_eligibility_locked(
+                        db, _cart_request(ids).visits
+                    )
+                assert exc.value.status_code == 409
+            db.rollback()
+        with Session(engine) as verify:
+            assert verify.get(User, ids["doctor_user"]).is_active
+            assert verify.query(Visit).count() == 0
+            assert verify.query(PaymentInvoice).count() == 0
+            assert verify.query(OnlineQueueEntry).count() == 0
+    finally:
+        runtime.dispose()
+        with engine.begin() as connection:
+            for table in ("users", "doctors"):
+                connection.exec_driver_sql(f"DROP POLICY cart_owner_read ON {table}")
+                connection.exec_driver_sql(f"DROP POLICY cart_owner_lock ON {table}")
+            connection.exec_driver_sql(f"DROP OWNED BY {qr}")
+            connection.exec_driver_sql(f"DROP ROLE {qr}")
