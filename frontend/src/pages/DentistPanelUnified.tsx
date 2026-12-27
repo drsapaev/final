@@ -221,14 +221,12 @@ const DentistPanelUnified = () => {
   });
 
   // RETRO-3986-01 (post-merge review 4000): the dialogs-layer ToothModal
-  // performs a REAL /v2/emr POST (ToothModal.handleSave), so the signed
-  // record must open it inspection-only — the same read-only semantics as
-  // DentalVisitScreen's fieldsDisabled (DENTVISIT-FE-001: `signed` is the
-  // read-only state, `amended` stays editable). The panel's visit-protocol
+  // performs a REAL /v2/emr POST (ToothModal.handleSave), so both signed
+  // and amended records must open it inspection-only. The panel's visit-protocol
   // lifecycle already carries the EMR status per visit (`emr_status`), so
   // the lock is derived from that record instead of offering a permanently
   // writable modal. Server-side EMRSignedError remains the backstop.
-  const selectedVisitRecordLocked =
+  const selectedVisitRecordLocked = ['signed', 'amended'].includes(
     String(
       (savedVisitProtocols as Record<string, unknown>[]).find(
         (record) =>
@@ -237,7 +235,8 @@ const DentistPanelUnified = () => {
       )?.emr_status ?? '',
     )
       .trim()
-      .toLowerCase() === 'signed';
+      .toLowerCase(),
+  );
   useEffect(() => {
     appointmentsTableDataRef.current = appointmentsTableData;
   }, [appointmentsTableData]);
@@ -267,11 +266,14 @@ const DentistPanelUnified = () => {
   // panel callers were the unreachable Phase-4-reduced renders removed below
   // (the handlers stay available on the hook API).
   const {
+    patientSelectionEpoch,
+    clearPatientSelection,
     handlePatientSelect,
     handleStartQueueVisit,
     handleCompleteVisit,
     handleProtocolTemplateSelect,
   } = useDentistActions({
+    locationSearch: location.search,
     tI18n,
     confirm,
     setLoading,
@@ -309,7 +311,7 @@ const DentistPanelUnified = () => {
   useDentalHotkeys({
     handleTabChange,
     refreshData: () => loadDentistryAppointments(true),
-    clearSelection: () => setSelectedPatient(null),
+    clearSelection: clearPatientSelection,
   });
 
   // PR-UI-15-3: loadServices / loadDentistryAppointments / getAllPatientServicesCb
@@ -342,6 +344,7 @@ const DentistPanelUnified = () => {
   // PR-UI-15-6: the ?patientId/?visitId URL deep-link hydration moved
   // verbatim to ./dentist/useDentistUrlPatient (deps array preserved).
   useDentistUrlPatient({
+    patientSelectionEpoch,
     locationSearch: location.search,
     patientIdFromUrl,
     visitIdFromUrl,
@@ -452,7 +455,7 @@ const DentistPanelUnified = () => {
       onCompleteVisit={handleCompleteVisit}
       onGoToPatients={() => handleTabChange('patients')}
       onBackToQueue={() => {
-        setSelectedPatient(null);
+        clearPatientSelection();
         handleTabChange('queue');
       }}
       tI18n={tI18n} />;
@@ -493,7 +496,10 @@ const DentistPanelUnified = () => {
     }
   };
 
-  if (loading) {
+  // The visit owns its pending save and completion-only retry. A panel-wide
+  // skeleton would unmount the editor before a delayed queue response arrives.
+  const showingVisit = (activeTab === 'visit' || activeTab === 'visits') && selectedPatient;
+  if (loading && !showingVisit) {
     return (
       <div className="dental-p-8">
         <div className="dental-flex-col dental-gap-24">

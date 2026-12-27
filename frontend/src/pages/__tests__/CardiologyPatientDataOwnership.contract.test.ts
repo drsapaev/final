@@ -33,10 +33,20 @@ describe('CARDIO-FE-002 — patient-scoped data ownership (source contract)', ()
     expect(loadHandler).toContain('setVisitHistory');
   });
 
+  it('requests the canonical file list without a redirect and keeps visit history independent of attachments', () => {
+    expect(loadHandler).toMatch(/apiClient\.get[^\n]+\('\/files\/'/);
+    expect(loadHandler).toContain('{ patient_id: patientId }');
+    expect(loadHandler).toContain('{ visit_id: visitId }');
+    expect(loadHandler).not.toContain('/files?');
+    expect(loadHandler).not.toContain('filesAccessDeniedRef');
+  });
+
   it('takes a request-generation ticket and guards every store write', () => {
     // The generation ticket…
     expect(loadHandler).toMatch(/const epoch = \+\+patientDataEpochRef\.current/);
     expect(loadHandler).toMatch(/const isStale = \(\) => epoch !== patientDataEpochRef\.current/);
+    expect(loadHandler).toContain('sessionAtLaunch !== getAuthSessionGeneration()');
+    expect(loadHandler).not.toContain('tokenManager.getAccessToken()');
     // …checked after every await boundary, before each cross-patient write.
     const staleGuards = loadHandler.match(/if \(isStale\(\)\) return;|if \(epoch === patientDataEpochRef\.current\)/g) ?? [];
     expect(staleGuards.length).toBeGreaterThanOrEqual(8);
@@ -44,7 +54,7 @@ describe('CARDIO-FE-002 — patient-scoped data ownership (source contract)', ()
 
   it('invalidates in-flight loads when the selection changes and clears the four stores', () => {
     const selectionEffect =
-      source.match(/\/\/ ✅ Очистка EMR при смене пациента[\s\S]*?\n {2}\}, \[selectedPatient, loadPatientData, authRefreshTick\]\);/)?.[0] ?? '';
+      source.match(/const previousPatientId = prevSelectedPatientRef\.current;[\s\S]*?\n {2}\}, \[selectedPatient, loadPatientData, authRefreshTick\]\);/)?.[0] ?? '';
     expect(selectionEffect).not.toBe('');
     expect(selectionEffect).toContain('patientDataEpochRef.current += 1');
     expect(selectionEffect).toContain('setEcgResults([])');

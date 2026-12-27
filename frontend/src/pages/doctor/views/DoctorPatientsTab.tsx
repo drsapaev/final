@@ -1,5 +1,5 @@
 import type { CSSProperties } from 'react';
-import { AlertCircle, Edit, Eye, Plus, Search, Trash2, Users } from 'lucide-react';
+import { AlertCircle, Eye, Plus, Search, Users } from 'lucide-react';
 
 import {
   Badge,
@@ -14,7 +14,6 @@ import {
 import {
   getDoctorStatusText,
   getDoctorStatusVariant,
-  getPatientA11yContext,
   type PatientRecord,
   type TranslateFn,
 } from '../doctorStatus';
@@ -53,6 +52,8 @@ export default function DoctorPatientsTab({
 }) {
   const { isMobile, primaryColor, getColor, patientsTableStyle, tableHeaderStyle, tableStyle } = styles;
 
+  const patientLabel = (patient: PatientRecord) =>
+    (patient.name || t('doctor.patient_default')) + (patient.id ? ' (' + patient.id + ')' : '');
   const getStatusVariant = getDoctorStatusVariant;
   const getStatusText = (status: string | undefined) => getDoctorStatusText(status, t);
 
@@ -68,9 +69,9 @@ export default function DoctorPatientsTab({
               <div className="doctor-search-wrap">
                 <Search size={20} className="doctor-search-icon" />
                 <Input
-                  aria-label={t("doctor.aria_search_patients")}
+                  aria-label={t('doctor.aria_search_patients')}
                   type="text"
-                  placeholder={t("doctor.search_patients_placeholder")}
+                  placeholder={t('doctor.search_patients_placeholder')}
                   value={searchQuery}
                   onChange={(e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => onSearchQueryChange(e.target.value)}
                   className={`doctor-search-input ${isMobile ? 'doctor-search-w-mobile' : 'doctor-search-w-desktop'}`} />
@@ -81,18 +82,18 @@ export default function DoctorPatientsTab({
                 onChange={(e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => onFilterStatusChange(e.target.value)}
                 className="doctor-filter-select">
 
-                <option value="all">{t("doctor.filter_all_statuses")}</option>
-                <option value="active">{t("doctor.filter_active")}</option>
-                <option value="recovery">{t("doctor.filter_recovery")}</option>
-                <option value="critical">{t("doctor.filter_critical")}</option>
+                <option value="all">{t('doctor.filter_all_statuses')}</option>
+                <option value="active">{t('doctor.filter_active')}</option>
+                <option value="recovery">{t('doctor.filter_recovery')}</option>
+                <option value="critical">{t('doctor.filter_critical')}</option>
               </select>
               <Button
                 type="button"
                 variant="primary"
                 title="Add patient"
-                aria-label={t("doctor.aria_add_patient")}>
+                aria-label={t('doctor.aria_add_patient')}>
                 <Plus aria-hidden="true" size={16} />
-                {!isMobile && <span>{t("doctor.btn_add")}</span>}
+                {!isMobile && <span>{t('doctor.btn_add')}</span>}
               </Button>
             </div>
           </div>
@@ -106,7 +107,7 @@ export default function DoctorPatientsTab({
             title={t('doctor.doctor_data_not_loaded')}
             description={loadError}
             tone="error"
-            action={<Button variant="ghost" onClick={onRetry}>{t("doctor.btn_retry")}</Button>}
+            action={<Button variant="ghost" onClick={onRetry}>{t('doctor.btn_retry')}</Button>}
           /> :
           filteredPatients.length === 0 ?
           <DoctorEmptyState
@@ -121,12 +122,12 @@ export default function DoctorPatientsTab({
             <table style={tableStyle}>
               <thead>
                 <tr>
-                  <th className="doctor-th">{t("doctor.col_patient")}</th>
-                  <th className="doctor-th">{t("doctor.col_age")}</th>
-                  <th className="doctor-th">{t("doctor.col_phone")}</th>
-                  <th className="doctor-th">{t("doctor.col_diagnosis")}</th>
-                  <th className="doctor-th">{t("doctor.col_status")}</th>
-                  <th className="doctor-th">{t("doctor.col_actions")}</th>
+                  <th className="doctor-th">{t('doctor.col_patient')}</th>
+                  <th className="doctor-th">{t('doctor.col_age')}</th>
+                  <th className="doctor-th">{t('doctor.col_phone')}</th>
+                  <th className="doctor-th">{t('doctor.col_diagnosis')}</th>
+                  <th className="doctor-th">{t('doctor.col_status')}</th>
+                  <th className="doctor-th">{t('doctor.col_actions')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -134,10 +135,10 @@ export default function DoctorPatientsTab({
             <tr
               key={patient.id}
               className="doctor-table-row-hover"
-              aria-label={`Open ${getPatientA11yContext(patient)}`}
+              aria-label={`${t('doctor.view_patient')} ${patientLabel(patient)}`}
               onClick={() => onPatientClick(patient)}>
 
-                    <td className="doctor-td" aria-label={getPatientA11yContext(patient)}>
+                    <td className="doctor-td" aria-label={patientLabel(patient)}>
                       <div className="doctor-patient-cell">
                         <div className="doctor-avatar-sm" style={{ '--doctor-gradient-from': primaryColor, '--doctor-gradient-to': getColor('primary', 600) } as CSSProperties}>
                           {String(patient.name || t('doctor.patient_default')).split(' ').map((n) => n[0]).join('')}
@@ -155,43 +156,23 @@ export default function DoctorPatientsTab({
                     <td className="doctor-td">{patient.age ? t('doctor.age_years', { count: patient.age }) : '—'}</td>
                     <td className="doctor-td">{patient.phone || '—'}</td>
                     <td className="doctor-td">{patient.diagnosis || '—'}</td>
-                    <td className="doctor-td" aria-label={`${getPatientA11yContext(patient)} status`}>
+                    <td className="doctor-td" aria-label={`${patientLabel(patient)} ${t('doctor.col_status')}`}>
                       <Badge variant={getStatusVariant(patient.status)} size="default">
                         {getStatusText(patient.status)}
                       </Badge>
                     </td>
-                    <td className="doctor-td" aria-label={`${getPatientA11yContext(patient)} actions`}>
+                    <td className="doctor-td" aria-label={`${patientLabel(patient)} ${t('doctor.col_actions')}`}>
                       <button
-                  aria-label={`Edit ${getPatientA11yContext(patient)}`}
-                  className="doctor-action-btn doctor-action-btn-primary"
-                  onClick={(e: React.MouseEvent<HTMLElement>) => {
-                    e.stopPropagation();
-                    onPatientClick(patient);
-                  }}>
-
-                        <Edit size={16} />
-                      </button>
-                      {/* UX Audit Doctor H-02: View/Delete были заглушки (logger.log only).
-                          View → открывает модалку (дублирует клик по строке — оставляем).
-                          Delete → disabled (нет backend API + нужен ConfirmDialog). */}
-                      <button
-                  aria-label={`View ${getPatientA11yContext(patient)}`}
-                  className="doctor-action-btn doctor-action-btn-success"
-                  onClick={(e: React.MouseEvent<HTMLElement>) => {
-                    e.stopPropagation();
-                    onPatientClick(patient);
-                  }}>
-
-                        <Eye size={16} />
-                      </button>
-                      <button
-                  aria-label={`Delete ${getPatientA11yContext(patient)}`}
-                  className="doctor-action-btn doctor-action-btn-danger"
-                  disabled
-                  title={t("doctor.feature_in_development")}
-                  onClick={(e: React.MouseEvent<HTMLElement>) => e.stopPropagation()}>
-
-                        <Trash2 size={16} />
+                        type="button"
+                        aria-label={`${t('doctor.view_patient')} — ${patientLabel(patient)}`}
+                        title={t('doctor.view_patient')}
+                        className="doctor-action-btn doctor-action-btn-primary"
+                        onClick={event => {
+                          event.stopPropagation();
+                          onPatientClick(patient);
+                        }}
+                      >
+                        <Eye size={16} aria-hidden="true" />
                       </button>
                     </td>
                   </tr>

@@ -222,7 +222,7 @@ describe('HeaderNew chrome (HDR-FX-1)', () => {
   });
 
   it.each([
-    ['Язык', 'option'],
+    ['Выбрать язык', 'option'],
     ['Выбрать тему', 'menuitemradio'],
   ])('Escape closes the nested %s menu before the overflow', async (label, itemRole) => {
     renderHeader();

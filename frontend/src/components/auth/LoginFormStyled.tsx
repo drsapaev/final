@@ -5,6 +5,7 @@ import { ArrowRight, Eye, EyeOff, LogIn, CircleHelp, UserPlus, UserRound, AlertT
 import { useTheme } from '../../contexts/ThemeContext';
 import { api, setToken, setRefreshToken, ensureCSRFToken } from '../../api/client';
 import { setProfile } from '../../stores/auth';
+import { sessionEnded } from '../../api/refreshCoordination';
 import { getRouteForProfile } from '../../constants/routes';
 import { getCanonicalRouteById, getEffectiveRouteByPath } from '../../routing/routeSelectors';
 import { useSetupStatus } from '../../hooks/useSetupStatus';
@@ -130,7 +131,7 @@ const LoginFormStyled = () => {
       };
 
       logger.log('[AUTH] Login submit', {
-        
+
         rememberMe,
       });
 
@@ -160,7 +161,7 @@ const LoginFormStyled = () => {
       // Проверяем, требуется ли 2FA (в простом сервере 2FA отключено)
       if (data.requires_2fa && data.pending_2fa_token) {
         setRequires2FA(true);
-        setPending2FAToken(String(data.pending_2fa_token ?? ""));
+        setPending2FAToken(String(data.pending_2fa_token ?? ''));
         setTwoFactorMethod(String(data.two_factor_method || 'totp'));
         setLoading(false);
         return;
@@ -262,7 +263,7 @@ const LoginFormStyled = () => {
 
       if (rawMessage && /failed to fetch/i.test(rawMessage)) {
         logger.warn('[FIX:LOGIN] Network login failure normalized', {
-          
+
           hasIdentifier: Boolean(formData.username),
           rawMessage,
           normalizedMessage: LOGIN_ERROR_MESSAGES.NETWORK,
@@ -275,7 +276,7 @@ const LoginFormStyled = () => {
         error: errorMessage,
         rawMessage,
         timestamp: new Date().toISOString(),
-        
+
         hasIdentifier: Boolean(formData.username)
       });
 
@@ -768,6 +769,9 @@ const LoginFormStyled = () => {
               </Button>
             </div>
 
+            {sessionEnded && !error && (
+              <Alert variant="warning" style={{ marginBottom: 12 }}>{t('emr_workspace.session_relogin')}</Alert>
+            )}
             {error &&
             <Alert variant="danger" style={{ marginBottom: 12 }}>{error}</Alert>
             }

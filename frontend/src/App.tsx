@@ -1,3 +1,4 @@
+import { useTranslation } from './i18n/useTranslation';
 import { lazy, Suspense, useEffect, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
@@ -207,6 +208,7 @@ function AppShell({ children }: { children: React.ReactNode }) {
   // expand on mobile — leaving users to tap icons with no visible labels.
   // mobileSidebarExpanded now lets the user toggle the sidebar open/closed on
   // narrow viewports; auto-collapse on route change for predictability.
+  const { t: translateChrome } = useTranslation();
   const [mobileSidebarExpanded, setMobileSidebarExpanded] = useState(false);
 
   // Auto-collapse the expanded mobile sidebar whenever the route changes,
@@ -300,9 +302,9 @@ function AppShell({ children }: { children: React.ReactNode }) {
               <button
                 type="button"
                 onClick={() => setMobileSidebarExpanded((v) => !v)}
-                aria-label={mobileSidebarExpanded ? 'Свернуть меню' : 'Развернуть меню'}
+                aria-label={translateChrome(mobileSidebarExpanded ? 'misc.sidebar_collapse' : 'misc.sidebar_expand')}
                 aria-expanded={mobileSidebarExpanded}
-                title={mobileSidebarExpanded ? 'Свернуть меню' : 'Развернуть меню'}
+                title={translateChrome(mobileSidebarExpanded ? 'misc.sidebar_collapse' : 'misc.sidebar_expand')}
                 style={{
                   position: 'absolute',
                   top: '8px',

@@ -12,6 +12,7 @@
 import logger from './logger';
 import { safeJsonParse } from '../utils/safeJsonParse';
 import { decodeJwtClaims, numericClaim } from './jwt';
+import { changeRefreshGeneration } from '../api/refreshCoordination';
 
 const TOKEN_KEY = 'auth_token';
 const REFRESH_TOKEN_KEY = 'refresh_token';
@@ -116,10 +117,12 @@ export const tokenManager = {
   setRefreshToken(token: string | null | undefined): void {
     try {
       if (token) {
+        if (sessionStorage.getItem(REFRESH_TOKEN_KEY) === token) return;
         sessionStorage.setItem(REFRESH_TOKEN_KEY, token);
       } else {
         sessionStorage.removeItem(REFRESH_TOKEN_KEY);
       }
+      changeRefreshGeneration(Boolean(token));
     } catch (error) {
       logger.error('Error setting refresh token:', error);
     }
@@ -157,6 +160,7 @@ export const tokenManager = {
     try {
       sessionStorage.removeItem(TOKEN_KEY);
       sessionStorage.removeItem(REFRESH_TOKEN_KEY);
+      changeRefreshGeneration(false);
       sessionStorage.removeItem(USER_KEY);
     } catch (error) {
       logger.error('Error clearing tokens:', error);
