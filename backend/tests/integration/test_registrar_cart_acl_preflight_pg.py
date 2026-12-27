@@ -463,6 +463,36 @@ def test_case_19_incomplete_contract_has_no_green_verdict():
     assert report["release_ready"] is False
 
 
+def test_manifest_tracks_invoice_total_guard_without_approving_free_visit():
+    assert CONTRACT["intended_alembic_head"] == "0180_free_visit_guard"
+    cart = next(row for row in CONTRACT["operations"] if row["id"] == "C04")
+    spec = next(
+        check
+        for check in cart["checks"]
+        if check.get("name") == "trg_registrar_cart_total_verify"
+    )
+    assert spec == {
+        "kind": "trigger",
+        "table": "payment_invoices",
+        "name": "trg_registrar_cart_total_verify",
+        "deferrable": True,
+        "function_name": "verify_registrar_cart_total",
+        "function_schema": "public",
+    }
+    assert not cart["metadata_complete"]
+    free = next(row for row in CONTRACT["operations"] if row["id"] == "C05")
+    assert not free["metadata_complete"]
+    assert free["checks"] == [
+        {"kind": "unproven", "reason": "CONDITIONAL_FINANCE_CONTRACT_UNPROVEN"}
+    ]
+    report = CHECK.assess(CONTRACT, snapshot(), ROLE, DB)
+    assert report["behavior"] == CHECK.UNPROVEN and not report["release_ready"]
+    outdated = copy.deepcopy(CONTRACT)
+    outdated["intended_alembic_head"] = "0178_visit_start_patient"
+    with pytest.raises(ValueError):
+        CHECK.validate_contract(outdated)
+
+
 def test_proposed_manifest_cannot_mark_acl_as_authoritatively_approved():
     modified = copy.deepcopy(CONTRACT)
     modified["operations"][4]["metadata_complete"] = True
@@ -698,6 +728,88 @@ def test_actual_pg_cases_09_10_hidden_row_and_competing_lock(pg):
         )
 
 
+def test_actual_pg_c01_doctor_and_owner_lock_prerequisites(pg):
+    """The cart preflight must not confuse readable rows with locked rows."""
+    import psycopg
+    from psycopg import sql
+
+    admin, dsn = pg
+    tables = (
+        "departments",
+        "queue_profiles",
+        "medical_specialties",
+        "services",
+        "doctors",
+        "clinic_settings",
+        "users",
+    )
+    lock_tables = {"services", "clinic_settings", "users", "doctors"}
+    for table in tables:
+        ident = sql.Identifier("public", table)
+        admin.execute(sql.SQL("CREATE TABLE {} (id integer PRIMARY KEY)").format(ident))
+        admin.execute(sql.SQL("INSERT INTO {} VALUES (1), (2)").format(ident))
+        admin.execute(sql.SQL("GRANT SELECT ON {} TO registrar_acl_demo").format(ident))
+        admin.execute(sql.SQL("ALTER TABLE {} ENABLE ROW LEVEL SECURITY").format(ident))
+        admin.execute(sql.SQL("ALTER TABLE {} FORCE ROW LEVEL SECURITY").format(ident))
+        admin.execute(
+            sql.SQL(
+                "CREATE POLICY c01_read ON {} FOR SELECT TO registrar_acl_demo USING (true)"
+            ).format(ident)
+        )
+        if table in lock_tables:
+            admin.execute(
+                sql.SQL("GRANT UPDATE(id) ON {} TO registrar_acl_demo").format(ident)
+            )
+            admin.execute(
+                sql.SQL(
+                    "CREATE POLICY c01_lock ON {} FOR UPDATE TO registrar_acl_demo USING (id=1) WITH CHECK (false)"
+                ).format(ident)
+            )
+    try:
+        for table in ("users", "doctors"):
+            ident = sql.Identifier("public", table)
+            admin.execute(
+                sql.SQL("REVOKE UPDATE(id) ON {} FROM registrar_acl_demo").format(ident)
+            )
+            result = op(CHECK.run(dsn, ROLE, DB), "C01")
+            assert result["metadata"] == CHECK.FAIL, table
+            assert "LOCK_UPDATE_ACL_MISSING" in {c["reason"] for c in result["checks"]}
+            admin.execute(
+                sql.SQL("GRANT UPDATE(id) ON {} TO registrar_acl_demo").format(ident)
+            )
+            admin.execute(sql.SQL("DROP POLICY c01_lock ON {}").format(ident))
+            result = op(CHECK.run(dsn, ROLE, DB), "C01")
+            assert result["metadata"] == CHECK.FAIL, table
+            assert "LOCK_POLICY_MISSING" in {c["reason"] for c in result["checks"]}
+            admin.execute(
+                sql.SQL(
+                    "CREATE POLICY c01_lock ON {} FOR UPDATE TO registrar_acl_demo USING (id=1) WITH CHECK (false)"
+                ).format(ident)
+            )
+            result = op(CHECK.run(dsn, ROLE, DB), "C01")
+            assert result["metadata"] == result["behavior"] == CHECK.UNPROVEN
+            assert all(c["status"] != CHECK.FAIL for c in result["checks"])
+            with psycopg.connect(dsn) as runtime:
+                assert runtime.execute(
+                    sql.SQL("SELECT id FROM {} WHERE id=2").format(ident)
+                ).fetchone() == (2,)
+                assert (
+                    runtime.execute(
+                        sql.SQL("SELECT id FROM {} WHERE id=2 FOR SHARE").format(ident)
+                    ).fetchone()
+                    is None
+                )
+                assert runtime.execute(
+                    sql.SQL("SELECT id FROM {} WHERE id=1 FOR SHARE").format(ident)
+                ).fetchone() == (1,)
+                runtime.rollback()
+    finally:
+        for table in reversed(tables):
+            admin.execute(
+                sql.SQL("DROP TABLE {}").format(sql.Identifier("public", table))
+            )
+
+
 def test_actual_pg_sequence_and_exact_function(pg):
     admin, _ = pg
     seq = {"kind": "sequence", "table": "daily_queues", "column": "id"}
@@ -836,6 +948,47 @@ def test_actual_pg_deferred_trigger_identity_and_disabled_trigger(pg):
     finally:
         admin.execute("DROP TRIGGER acl_demo_verify ON public.daily_queues")
         admin.execute("DROP FUNCTION public.acl_demo_guard()")
+
+
+def test_actual_pg_invoice_total_trigger_catalogue_only(pg):
+    admin, _ = pg
+    cart = next(row for row in CONTRACT["operations"] if row["id"] == "C04")
+    spec = next(
+        check
+        for check in cart["checks"]
+        if check.get("name") == "trg_registrar_cart_total_verify"
+    )
+    admin.execute("CREATE TABLE public.payment_invoices (id integer PRIMARY KEY)")
+    try:
+        assert evaluate(spec, snapshot_pg(pg)) == (
+            CHECK.FAIL,
+            "REQUIRED_TRIGGER_MISSING_OR_DISABLED",
+        )
+        admin.execute(
+            "CREATE FUNCTION public.verify_registrar_cart_total() RETURNS trigger "
+            "LANGUAGE plpgsql AS 'BEGIN RETURN NULL; END'"
+        )
+        admin.execute(
+            "CREATE CONSTRAINT TRIGGER trg_registrar_cart_total_verify AFTER INSERT "
+            "ON public.payment_invoices DEFERRABLE INITIALLY DEFERRED FOR EACH ROW "
+            "EXECUTE FUNCTION public.verify_registrar_cart_total()"
+        )
+        snap = snapshot_pg(pg)
+        assert evaluate(spec, snap) == (
+            CHECK.UNPROVEN,
+            "TRIGGER_DEFINITION_AND_BEHAVIOR_UNPROVEN",
+        )
+        assert not CHECK.assess(CONTRACT, snap, ROLE, DB)["release_ready"]
+        admin.execute(
+            "ALTER TABLE public.payment_invoices DISABLE TRIGGER trg_registrar_cart_total_verify"
+        )
+        assert evaluate(spec, snapshot_pg(pg)) == (
+            CHECK.FAIL,
+            "REQUIRED_TRIGGER_MISSING_OR_DISABLED",
+        )
+    finally:
+        admin.execute("DROP TABLE public.payment_invoices")
+        admin.execute("DROP FUNCTION IF EXISTS public.verify_registrar_cart_total()")
 
 
 def test_connection_error_cannot_expose_secret(monkeypatch):

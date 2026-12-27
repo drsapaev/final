@@ -20,7 +20,7 @@
  */
 import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { renderWithProviders } from '../../test/renderWithProviders';
 
 const holder = vi.hoisted(() => ({
@@ -31,11 +31,12 @@ const holder = vi.hoisted(() => ({
 function NavigateProbe() {
   const navigate = useNavigate();
   holder.navigate = navigate as unknown as (to: string) => void;
-  return null;
+  return <output data-testid="current-route">{useLocation().search}</output>;
 }
 
 vi.mock('../../api/client', () => ({
   api: { get: vi.fn(), post: vi.fn() },
+  getAuthSessionGeneration: () => principalCounter,
 }));
 vi.mock('../../api/runtime', () => ({
   getApiBaseUrl: () => 'http://synthetic.test/api/v1',
@@ -67,9 +68,11 @@ vi.mock('../../stores/auth', () => ({
   subscribe: () => () => undefined,
 }));
 vi.mock('../../components/emr-v2/EMRContainerV2', () => ({
-  EMRContainerV2: (props: { visitId?: unknown; patientId?: unknown; onDirtyChange?: unknown }) => (
+  EMRContainerV2: (props: { visitId?: unknown; patientId?: unknown; onDirtyChange?: unknown; isReadOnly?: boolean; readOnlyActions?: string }) => (
     <div
       data-testid="emr-editor"
+      data-readonly={String(props.isReadOnly)}
+      data-actions={props.readOnlyActions}
       data-visit={String(props.visitId ?? '')}
       data-patient={String(props.patientId ?? '')}
       data-dirty-callback={typeof props.onDirtyChange === 'function' ? 'yes' : 'no'}
@@ -77,10 +80,14 @@ vi.mock('../../components/emr-v2/EMRContainerV2', () => ({
   ),
 }));
 vi.mock('../../components/dermatology/DermaVisitGallery', () => ({
-  default: () => <div data-testid="derma-gallery" />,
+  default: ({ readOnly }: { readOnly: boolean }) => <div data-testid="derma-gallery" data-readonly={String(readOnly)} />,
 }));
 vi.mock('../../components/QueueIntegration', () => ({
-  default: () => <div data-testid="queue-integration" />,
+  default: ({ onOpenVisit }: { onOpenVisit: (patientId: number, visitId: number) => void }) => (
+    <button data-testid="queue-integration" type="button" onClick={() => onOpenVisit(40, 55)}>
+      Open synthetic visit B
+    </button>
+  ),
 }));
 vi.mock('../../components/tables/EnhancedAppointmentsTable', () => ({
   default: () => <div data-testid="appointments-table" />,
@@ -110,7 +117,6 @@ vi.mock('../../components/common/ConfirmDialog', () => ({
 vi.mock('../../hooks/useSessionTimeoutWarning', () => ({
   useSessionTimeoutWarning: () => undefined,
 }));
-vi.mock('../../hooks/useDermaHotkeys', () => ({ useDermaHotkeys: vi.fn() }));
 vi.mock('../../hooks/useVisitLifecycle', () => ({ useVisitLifecycle: vi.fn() }));
 vi.mock('../../useDermatologyPatientHistory', () => ({
   useDermatologyPatientHistory: () => ({
@@ -167,13 +173,14 @@ const ROW_PATIENT_40 = {
 
 let principalCounter = 0;
 
-function mountPanel(initialEntry: string, rows: Array<Record<string, unknown>>) {
+function mountPanel(initialEntry: string, rows: Array<Record<string, unknown>>, visit?: Record<string, unknown> | Promise<Record<string, unknown>>) {
   principalCounter += 1;
   vi.mocked(tokenManager.getAccessToken).mockReturnValue(`deep-link-principal-${principalCounter}`);
   mockedGet.mockReset();
   mockedGet.mockImplementation(async (url: unknown) => {
     const path = String(url);
     if (path === '/registrar/queues/today') return queueResponse(rows);
+    if (path === '/visits/visits/77' && visit) return { data: { visit: await visit }, status: 200 } as never;
     if (path === '/appointments/40/status') {
       return { data: { visit_id: 98, emr: { id: 1, is_draft: false }, prescription: null, can_create_prescription: true, can_complete: true }, status: 200 } as never;
     }
@@ -311,13 +318,20 @@ describe('DERMAURL-FE-002 — a manual selection survives the applied deep link'
     expect(mockedGet).not.toHaveBeenCalledWith('/appointments/40/status');
   });
 
+  it('honors an explicit Patients tab when a visit link resolves', async () => {
+    mountPanel('/doctor/dermatology?tab=patients&patientId=23&visitId=98', [ROW_PATIENT_23]);
+    await waitFor(() => expect(mockedGet).toHaveBeenCalledWith('/appointments/40/status'));
+    expect(screen.getByTestId('patients-tab')).toBeInTheDocument();
+    expect(emrEditor()).toBeNull();
+  });
+
   it('keeps a manual selection after a patient-only link matched a row with a visit', async () => {
     holder.manualPatient = ROW_PATIENT_40;
     mountPanel('/doctor/dermatology?patientId=23', [ROW_PATIENT_23, ROW_PATIENT_40]);
     await waitFor(() => expect(mockedGet).toHaveBeenCalledWith('/appointments/40/status'));
-    await act(async () => holder.navigate?.('/doctor/dermatology?tab=patients&patientId=23'));
-    fireEvent.click(await screen.findByTestId('patients-tab'));
-    await act(async () => holder.navigate?.('/doctor/dermatology?tab=visit&patientId=23'));
+    fireEvent.click(screen.getByTestId('patients-tab'));
+    await waitFor(() => expect(screen.getByTestId('current-route').textContent).toBe('?tab=patients'));
+    await act(async () => holder.navigate?.('/doctor/dermatology?tab=visit'));
     const editor = await screen.findByTestId('emr-editor');
     expect(editor.getAttribute('data-patient')).toBe('40');
     expect(editor.getAttribute('data-visit')).toBe('55');
@@ -344,7 +358,8 @@ describe('DERMAURL-FE-002 — a manual selection survives the applied deep link'
 
     // The clinician returns to the visit tab; the editor must open
     // patient B's visit, and it must STILL be patient B after settling.
-    holder.navigate?.('/doctor/dermatology?tab=visit&patientId=23&visitId=98');
+    await waitFor(() => expect(screen.getByTestId('current-route').textContent).toBe('?tab=patients'));
+    await act(async () => holder.navigate?.('/doctor/dermatology?tab=visit'));
     await waitFor(() => {
       expect(emrEditor()?.getAttribute('data-patient')).toBe('40');
       expect(emrEditor()?.getAttribute('data-visit')).toBe('55');
@@ -393,5 +408,114 @@ describe('DERMAURL-FE-001 self-review — visit-only deep links never fabricate 
     const editor = await screen.findByTestId('emr-editor', {}, { timeout: 2500 });
     expect(editor.getAttribute('data-patient')).toBe('23');
     expect(editor.getAttribute('data-visit')).toBe('77');
+  });
+});
+
+describe('dermatology persisted visit restoration', () => {
+  it('keeps a newly opened queue visit closed after immediate Escape', async () => {
+    mountPanel('/doctor/dermatology?tab=queue&patientId=23&visit_id=98&filter=test', [ROW_PATIENT_23, ROW_PATIENT_40]);
+    await waitFor(() => expect(mockedGet).toHaveBeenCalledWith('/appointments/40/status'));
+    fireEvent.click(screen.getByTestId('queue-integration'));
+    const editor = await screen.findByTestId('emr-editor');
+    expect(editor.dataset.patient).toBe('40');
+    expect(editor.dataset.visit).toBe('55');
+    const route = screen.getByTestId('current-route');
+    expect(Object.fromEntries(new URLSearchParams(route.textContent ?? ''))).toEqual({
+      tab: 'visit', patientId: '40', visitId: '55', filter: 'test',
+    });
+
+    // Fire before the effect from opening B has finished, while it can
+    // still see the previous selection.
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    await waitFor(() => expect(route.textContent).toBe('?tab=visit&filter=test'));
+    expect(emrEditor()).toBeNull();
+  });
+
+  it('ignores a pending visit lookup after Escape before the editor mounts', async () => {
+    let finish!: (value: Record<string, unknown>) => void;
+    const pending = new Promise<Record<string, unknown>>(resolve => { finish = resolve; });
+    mountPanel('/doctor/dermatology?tab=visit&patientId=23&visitId=77&filter=test', [], pending);
+    await waitFor(() => expect(mockedGet).toHaveBeenCalledWith('/visits/visits/77'));
+    expect(emrEditor()).toBeNull();
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    await waitFor(() => expect(screen.getByTestId('current-route').textContent).toBe('?tab=visit&filter=test'));
+    await act(async () => finish({
+      id: 77, patient_id: 23, doctor_id: 9, status: 'in_progress',
+      patient_name: 'SYNTHETIC PATIENT', doctor: { id: 9, specialty: 'dermatology' },
+    }));
+    expect(emrEditor()).toBeNull();
+    expect(screen.getByTestId('current-route').textContent).toBe('?tab=visit&filter=test');
+  });
+
+  it.each(['closed', 'completed'])('restores a %s visit in review mode after a credential refresh', async (status) => {
+    let resolveVisit!: (value: Record<string, unknown>) => void;
+    const pending = new Promise<Record<string, unknown>>(resolve => { resolveVisit = resolve; });
+    mountPanel('/doctor/dermatology?tab=visit&patientId=23&visitId=77', [], pending);
+    await waitFor(() => expect(mockedGet).toHaveBeenCalledWith('/visits/visits/77'));
+    vi.mocked(tokenManager.getAccessToken).mockReturnValue('SYNTHETIC-refreshed');
+    await act(async () => {
+      resolveVisit({ id: 77, patient_id: 23, doctor_id: 9, status,
+        patient_name: 'SYNTHETIC PATIENT', doctor: { id: 9, specialty: 'dermatology' } });
+    });
+    const editor = await screen.findByTestId('emr-editor');
+    expect(editor.getAttribute('data-readonly')).toBe('true');
+    expect(editor.getAttribute('data-actions')).toBe('review');
+    expect(screen.getByTestId('derma-gallery').getAttribute('data-readonly')).toBe('true');
+  });
+
+  it('preserves the completed state when the visit is already in the queue', async () => {
+    mountPanel('/doctor/dermatology?tab=visit&patientId=23&visitId=98', [
+      { ...ROW_PATIENT_23, status: 'completed', appointment_id: null },
+    ]);
+    expect((await screen.findByTestId('emr-editor')).getAttribute('data-readonly')).toBe('true');
+    expect(screen.getByTestId('derma-gallery').getAttribute('data-readonly')).toBe('true');
+  });
+
+  it('does not restore an unknown visit status as an editable record', async () => {
+    vi.mocked(notify.info).mockClear();
+    mountPanel('/doctor/dermatology?tab=visit&patientId=23&visitId=77', [], {
+      id: 77, patient_id: 23, doctor_id: 9, status: 'unknown', doctor: { id: 9, specialty: 'dermatology' },
+    });
+    await waitFor(() => expect(mockedGet).toHaveBeenCalledWith('/visits/visits/77'));
+    await waitFor(() => expect(notify.info).toHaveBeenCalled());
+    expect(emrEditor()).toBeNull();
+  });
+
+  it('restores an authorized visit that has left the live queue', async () => {
+    mountPanel('/doctor/dermatology?tab=visit&patientId=23&visitId=77', [ROW_PATIENT_40], {
+      id: 77, patient_id: 23, doctor_id: 9, status: 'in_progress',
+      patient_name: 'SYNTHETIC PATIENT A', doctor: { id: 9, specialty: 'dermatology' },
+    });
+    const editor = await screen.findByTestId('emr-editor');
+    expect(editor.getAttribute('data-patient')).toBe('23');
+    expect(editor.getAttribute('data-visit')).toBe('77');
+  });
+
+  it.each([
+    { patient_id: 40, specialty: 'dermatology' },
+    { patient_id: 23, specialty: 'cardiology' },
+  ])('rejects a persisted visit with mismatched identity or specialty $specialty', async ({ patient_id, specialty }) => {
+    mountPanel('/doctor/dermatology?tab=visit&patientId=23&visitId=77', [], {
+      id: 77, patient_id, doctor_id: 9, status: 'in_progress',
+      patient_name: 'SYNTHETIC PATIENT', doctor: { id: 9, specialty },
+    });
+    await waitFor(() => expect(mockedGet).toHaveBeenCalledWith('/visits/visits/77'));
+    expect(emrEditor()).toBeNull();
+  });
+
+  it('ignores a late canonical visit response after navigating to another patient', async () => {
+    let release: (value: Record<string, unknown>) => void = () => undefined;
+    const pending = new Promise<Record<string, unknown>>((resolve) => { release = resolve; });
+    mountPanel('/doctor/dermatology?tab=visit&patientId=23&visitId=77', [ROW_PATIENT_40], pending);
+    await waitFor(() => expect(mockedGet).toHaveBeenCalledWith('/visits/visits/77'));
+    act(() => holder.navigate?.('/doctor/dermatology?tab=visit&patientId=40&visitId=55'));
+    const editor = await screen.findByTestId('emr-editor');
+    expect(editor.getAttribute('data-patient')).toBe('40');
+    await act(async () => {
+      release({ id: 77, patient_id: 23, doctor_id: 9, patient_name: 'SYNTHETIC PATIENT A',
+        doctor: { id: 9, specialty: 'dermatology' } });
+    });
+    expect(emrEditor()?.getAttribute('data-patient')).toBe('40');
+    expect(emrEditor()?.getAttribute('data-visit')).toBe('55');
   });
 });

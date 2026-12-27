@@ -1,17 +1,17 @@
 /**
  * EMRSmartFieldV2 - Text field with AI-powered suggestions
- * 
+ *
  * REPLACES old Ghost/MVP/Word modes with SAFE alternative:
  * - NO inline ghost text
  * - NO auto-insertion
  * - Suggestions shown NEXT TO the field (popover)
  * - Click to apply (through setField → reducer)
- * 
+ *
  * IDE-like behavior:
  * - Shows AI button when field has content
  * - Click AI button → show suggestion popover
  * - Keyboard: Alt+Enter to accept a displayed suggestion
- * 
+ *
  * ⚠️ EXPERIMENTAL: Advanced Ghost Mode (Opt-in)
  * - Enables inline ghost text for rapid entry
  * - "AI draft – not yet committed" visual marker
@@ -147,7 +147,7 @@ export function EMRSmartFieldV2({
 
     // A brand-new batch resets per-batch dismissal state
     useEffect(() => {
-        setDismissedKeys([]);
+        setDismissedKeys(previous => previous.length ? [] : previous);
     }, [suggestions]);
 
     // Handle value change

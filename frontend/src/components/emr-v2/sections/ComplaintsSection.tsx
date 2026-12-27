@@ -1,10 +1,10 @@
 
 /**
  * ComplaintsSection - Жалобы с "Мой опыт"
- * 
+ *
  * ❌ БЕЗ AI - жалобы = слова пациента
  * ✅ С "Мой опыт" (без привязки к ICD)
- * 
+ *
  * Rules:
  * - Receives data + setField from parent
  * - No internal state for EMR data
@@ -23,7 +23,7 @@ import { useTranslation } from '@/i18n/useTranslation';
 
 /**
  * ComplaintsSection Component
- * 
+ *
  * @param {Object} props
  * @param {string} props.value - Current complaints value
  * @param {Function} props.onChange - Change handler (receives value)
@@ -35,6 +35,7 @@ interface ComplaintsSectionProps {
   value?: string;
   onChange?: ((value: string, source?: Record<string, unknown>) => void) | undefined;
   disabled?: boolean;
+  isSigned?: boolean;
   required?: boolean;
   defaultOpen?: boolean;
   doctorId?: string | number | null | undefined;
@@ -46,6 +47,7 @@ export function ComplaintsSection({
     value = '',
     onChange,
     disabled = false,
+    isSigned = false,
     required = true,
     defaultOpen = true,
     doctorId,
@@ -111,6 +113,7 @@ export function ComplaintsSection({
 
     return (
         <EMRSection
+            sectionKey="complaints"
             title={t('emr_workspace.complaints')}
             icon="📋"
             required={required}
@@ -129,6 +132,7 @@ export function ComplaintsSection({
                 value={value}
                 onChange={onChange}
                 isEditable={!disabled}
+                isSigned={isSigned}
                 label=""
                 onRequestAI={handleRequestHistory}  // Named "AI" in component, but is history
                 aiEnabled={!!doctorId}
@@ -147,4 +151,3 @@ export function ComplaintsSection({
 }
 
 export default ComplaintsSection;
-

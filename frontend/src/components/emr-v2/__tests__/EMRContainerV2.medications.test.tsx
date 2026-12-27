@@ -1,4 +1,5 @@
 import type { ComponentProps } from 'react';
+import type { UseEMRLeaveGuardOptions } from '../../../hooks/useEMRLeaveGuard';
 import { act, fireEvent, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { setProfile } from '../../../stores/auth';
@@ -9,12 +10,16 @@ const mocks = vi.hoisted(() => ({
   data: {} as Record<string, unknown>,
   emr: { id: 1, visit_id: 11, patient_id: 22, status: 'in_progress' },
   dirty: false,
+  serverFinalized: false,
+  leaveGuard: vi.fn<(options: UseEMRLeaveGuardOptions) => void>(),
   conflict: null as { current_version: number } | null,
   accessDenied: false,
+  error: null as { status: number } | null,
   setField: vi.fn(),
   saveEMR: vi.fn(),
   signEMR: vi.fn(),
   amendEMR: vi.fn(),
+  reloadFromServer: vi.fn(),
   getPrescription: vi.fn(),
   issuePrescription: vi.fn(),
   noOp: () => {},
@@ -27,16 +32,19 @@ vi.mock('../../../hooks/useEMR', () => ({
     emr: mocks.emr,
     status: 'idle',
     isDirty: mocks.dirty,
+    serverFinalized: mocks.serverFinalized,
     isSigned: mocks.emr.status === 'signed',
     isAmended: mocks.emr.status === 'amended',
     conflict: mocks.conflict,
     accessDenied: mocks.accessDenied,
+    error: mocks.error,
     rowVersion: 19,
     version: 7,
     setField: mocks.setField,
     saveEMR: mocks.saveEMR,
     signEMR: mocks.signEMR,
     amendEMR: mocks.amendEMR,
+    reloadFromServer: mocks.reloadFromServer,
   }),
 }));
 vi.mock('../../../hooks/useEMRWorkspace', () => ({
@@ -45,9 +53,7 @@ vi.mock('../../../hooks/useEMRWorkspace', () => ({
 vi.mock('../../../hooks/useEMRAutosave', () => ({
   useEMRAutosave: () => ({ config: {}, suppressOnDiscard: mocks.noOp }),
 }));
-vi.mock('../../../hooks/useEMRLeaveGuard', () => ({ useEMRLeaveGuard: mocks.noOp }));
-vi.mock('../../../hooks/useNavigationGuard', () => ({ useBeforeUnload: mocks.noOp }));
-vi.mock('../../../hooks/useEMRKeyboard', () => ({ useEMRKeyboard: mocks.noOp }));
+vi.mock('../../../hooks/useEMRLeaveGuard', () => ({ useEMRLeaveGuard: mocks.leaveGuard }));
 vi.mock('../../../contexts/AppDataContext', () => ({ useAppData: () => ({}) }));
 vi.mock('../../../hooks/useMcpClient', () => ({ useMcpClient: () => ({}) }));
 vi.mock('../../../api/emrWorkspace', () => ({
@@ -99,7 +105,7 @@ const legacyPrescription = {
   id: 5, visit_id: 11, emr_version: null, is_draft: false, review_token: 'original-review-token',
   instructions: 'SYNTHETIC existing instructions', doctor_notes: 'SYNTHETIC existing notes',
 };
-type EditorOptions = Pick<ComponentProps<typeof EMRContainerV2>, 'isReadOnly' | 'completionBusy'>;
+type EditorOptions = Pick<ComponentProps<typeof EMRContainerV2>, 'isReadOnly' | 'readOnlyActions' | 'completionBusy' | 'onDirtyChange' | 'requireVisitStatus' | 'onComplete'>;
 async function renderEditor(options: EditorOptions = {}) {
   await act(async () => {
     renderWithProviders(<EMRContainerV2 visitId={11} patientId={22} specialty="general" {...options} />);
@@ -111,12 +117,16 @@ beforeEach(() => {
   mocks.emr = { id: 1, visit_id: 11, patient_id: 22, status: 'in_progress' };
   mocks.scope = { visit: { id: 11, status: 'open' }, patient: { id: 22, full_name: 'SYNTHETIC patient' } };
   mocks.dirty = false;
+  mocks.serverFinalized = false;
+  mocks.leaveGuard.mockClear();
   mocks.conflict = null;
   mocks.accessDenied = false;
+  mocks.error = null;
   mocks.setField.mockReset();
   mocks.saveEMR.mockReset();
   mocks.signEMR.mockReset();
   mocks.amendEMR.mockReset();
+  mocks.reloadFromServer.mockReset();
   mocks.getPrescription.mockReset().mockResolvedValue(null);
   mocks.issuePrescription.mockReset().mockResolvedValue({ id: 5, visit_id: 11, emr_version: 7, is_draft: false });
 });
@@ -143,6 +153,152 @@ it('uses the active session for laboratory review and clears the reviewer on log
       setProfile(null);
     });
   }
+});
+
+describe('Signed EMR corrections', () => {
+  it.each(['signed', 'amended', 'serverFinalized'])('blocks Ctrl+Enter on a %s document', async status => {
+    if (status === 'serverFinalized') mocks.serverFinalized = true;
+    else mocks.emr.status = status;
+    await renderEditor();
+    expect(fireEvent.keyDown(document.body, { key: 'Enter', ctrlKey: true })).toBe(true);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(mocks.saveEMR).not.toHaveBeenCalled();
+    expect(mocks.signEMR).not.toHaveBeenCalled();
+  });
+
+  it.each(['Заметки', 'Причина поправки'])('guards an unsaved %s change on a closed review until explicit discard', async label => {
+    mocks.emr.status = 'signed';
+    mocks.scope.visit.status = 'closed';
+    const onDirtyChange = vi.fn();
+    await renderEditor({ isReadOnly: true, readOnlyActions: 'review', onDirtyChange });
+    const open = screen.getByRole('button', { name: /Внести поправку/ });
+    const field = () => within(screen.getByRole('dialog')).getByRole('textbox', { name: new RegExp(label) });
+    const unload = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+    fireEvent.click(open);
+    expect(unload()).toBe(true);
+    fireEvent.change(field(), { target: { value: 'DEV-DEMO local' } });
+    expect(onDirtyChange).toHaveBeenLastCalledWith(true);
+    expect(unload()).toBe(false);
+    expect(mocks.leaveGuard.mock.lastCall?.[0]).toMatchObject({ enabled: true, isDirty: true });
+    fireEvent.keyDown(field(), { key: 'Escape' });
+    expect(screen.getByRole('button', { name: 'Закрыть без сохранения' })).toBeVisible();
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(field()).toHaveValue('DEV-DEMO local');
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: /Отмен/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Закрыть без сохранения' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(unload()).toBe(true);
+    expect(onDirtyChange).toHaveBeenLastCalledWith(false);
+    fireEvent.click(open);
+    expect(field()).toHaveValue('');
+    expect(mocks.saveEMR).not.toHaveBeenCalled();
+    expect(mocks.amendEMR).not.toHaveBeenCalled();
+  });
+
+  it('only saves a complete amendment on explicit save-and-leave, never a draft', async () => {
+    mocks.emr.status = 'amended';
+    mocks.data = { notes: 'DEV-DEMO original' };
+    await renderEditor();
+    fireEvent.click(screen.getByRole('button', { name: /Внести поправку/ }));
+    const form = within(screen.getByRole('dialog'));
+    fireEvent.change(form.getByRole('textbox', { name: 'Заметки' }), { target: { value: 'DEV-DEMO local' } });
+    const saveAndLeave = () => mocks.leaveGuard.mock.lastCall![0].saveEMR({ isDraft: true });
+    await expect(saveAndLeave()).resolves.toBeUndefined();
+    expect(mocks.amendEMR).not.toHaveBeenCalled();
+    fireEvent.change(form.getByRole('textbox', { name: /Причина поправки/ }), { target: { value: 'DEV-DEMO reason' } });
+    mocks.amendEMR.mockResolvedValueOnce({ status: 'amended' });
+    await act(async () => { await expect(saveAndLeave()).resolves.toEqual({ status: 'amended' }); });
+    expect(mocks.amendEMR).toHaveBeenCalledExactlyOnceWith('DEV-DEMO reason', { data: { notes: 'DEV-DEMO local' } });
+    expect(mocks.saveEMR).not.toHaveBeenCalled();
+    expect(mocks.leaveGuard.mock.lastCall?.[0].isDirty).toBe(false);
+  });
+
+  it.each(['closed', 'completed', 'served', 'done'])('honors a %s workspace on a direct link without a worklist row', async status => {
+    mocks.scope.visit.status = status;
+    mocks.emr.status = 'signed';
+    await renderEditor({ requireVisitStatus: true, onComplete: vi.fn() });
+    expect(screen.queryByRole('button', { name: /Завершить/i })).toBeNull();
+    expect(screen.getByRole('button', { name: /Внести поправку/ })).toBeEnabled();
+    expect(mocks.saveEMR).not.toHaveBeenCalled();
+  });
+
+  it.each(['', 'cancelled', 'closed'])('does not edit or sign a draft with unconfirmed active status "%s"', async status => {
+    mocks.scope.visit.status = status;
+    mocks.emr.status = 'draft';
+    await renderEditor({ requireVisitStatus: true, onComplete: vi.fn() });
+    expect(screen.queryByRole('button', { name: /Завершить|Сохранить|Подписать/i })).toBeNull();
+    expect(mocks.saveEMR).not.toHaveBeenCalled();
+  });
+
+  it.each(['signed', 'amended'])('allows only a reasoned correction of a closed %s chart', async status => {
+    mocks.emr.status = status;
+    mocks.scope.visit.status = 'closed';
+    await renderEditor({ isReadOnly: true, readOnlyActions: 'completed' });
+    expect(screen.queryByRole('button', { name: /подписать/i })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /Внести поправку/ }));
+    expect(within(screen.getByRole('dialog')).getByRole('button', { name: 'Сохранить' })).toBeDisabled();
+    expect(mocks.saveEMR).not.toHaveBeenCalled();
+    expect(mocks.signEMR).not.toHaveBeenCalled();
+  });
+
+  it.each(['cancelled', 'open', 'no_show'])('does not offer a correction for a %s review', async status => {
+    mocks.emr.status = 'signed';
+    mocks.scope.visit.status = status;
+    await renderEditor({ isReadOnly: true, readOnlyActions: 'review' });
+    expect(screen.queryByRole('button', { name: /Внести поправку/ })).toBeNull();
+  });
+
+  it('keeps an unsigned record in a review surface non-signable', async () => {
+    await renderEditor({ isReadOnly: true, readOnlyActions: 'review' });
+    expect(screen.queryByRole('button', { name: /подписать|внести поправку/i })).toBeNull();
+  });
+
+  it.each(['signed', 'amended'])('requires a meaningful change and a trimmed reason for %s', async status => {
+    mocks.emr.status = status;
+    mocks.data = { notes: 'DEV-DEMO original' };
+    await renderEditor();
+    fireEvent.click(screen.getByRole('button', { name: /Внести поправку/ }));
+    const form = within(screen.getByRole('dialog'));
+    const save = form.getByRole('button', { name: 'Сохранить' });
+    const why = form.getByRole('textbox', { name: /Причина поправки/ });
+    const notes = form.getByRole('textbox', { name: 'Заметки' });
+    fireEvent.change(why, { target: { value: 'DEV-DEMO reason' } });
+    expect(save).toBeDisabled();
+    fireEvent.change(notes, { target: { value: 'DEV-DEMO original  ' } });
+    expect(save).toBeDisabled();
+    fireEvent.change(notes, { target: { value: 'DEV-DEMO updated' } });
+    fireEvent.change(why, { target: { value: ' 123456789 ' } });
+    expect(save).toBeDisabled();
+    fireEvent.change(why, { target: { value: ' DEV-DEMO reason ' } });
+    expect(save).toBeEnabled();
+    mocks.amendEMR.mockResolvedValueOnce({ status: 'amended' });
+    await act(async () => { fireEvent.click(save); });
+    expect(mocks.amendEMR).toHaveBeenCalledExactlyOnceWith('DEV-DEMO reason', { data: { notes: 'DEV-DEMO updated' } });
+    expect(mocks.saveEMR).not.toHaveBeenCalled();
+    expect(mocks.signEMR).not.toHaveBeenCalled();
+  });
+
+  it('keeps the local correction on conflict and failed reload until explicit successful reload', async () => {
+    mocks.emr.status = 'signed';
+    mocks.amendEMR.mockResolvedValueOnce({ conflict: true });
+    mocks.reloadFromServer.mockRejectedValueOnce(new Error('DEV-DEMO')).mockResolvedValueOnce({ status: 'amended' });
+    await renderEditor();
+    fireEvent.click(screen.getByRole('button', { name: /Внести поправку/ }));
+    const form = within(screen.getByRole('dialog'));
+    const notes = form.getByRole('textbox', { name: 'Заметки' });
+    fireEvent.change(notes, { target: { value: 'DEV-DEMO local' } });
+    fireEvent.change(form.getByRole('textbox', { name: /Причина поправки/ }), { target: { value: 'DEV-DEMO reason' } });
+    await act(async () => { fireEvent.click(form.getByRole('button', { name: 'Сохранить' })); });
+    expect(form.getByText('Конфликт версий')).toBeVisible();
+    expect(form.queryByRole('button', { name: 'Сохранить' })).toBeNull();
+    const refresh = form.getByRole('button', { name: 'Загрузить новую версию' });
+    await act(async () => { fireEvent.click(refresh); });
+    expect(notes).toHaveValue('DEV-DEMO local');
+    expect(form.getByText(/Не удалось загрузить версию/)).toBeVisible();
+    await act(async () => { fireEvent.click(refresh); });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(mocks.amendEMR).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('Legacy medications in the EMR', () => {
@@ -302,6 +458,16 @@ describe('Legacy medications in the EMR', () => {
     await renderEditor();
     expect(screen.queryByRole('button', { name: /Оформить рецепт/ })).toBeNull();
     expect(mocks.issuePrescription).not.toHaveBeenCalled();
+  });
+
+  it('explains a lost session without suggesting a permission or network issue', async () => {
+    mocks.accessDenied = true;
+    mocks.error = { status: 401 };
+    mocks.dirty = true;
+    await renderEditor();
+    expect(screen.getByText(/Правки не сохранены/)).toBeVisible();
+    expect(screen.queryByText(/Нет прав на сохранение|Проверьте связь/)).toBeNull();
+    expect(mocks.saveEMR).not.toHaveBeenCalled();
   });
 
   it('keeps signed prescription issuance unavailable after access is denied', async () => {

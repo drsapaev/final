@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 
+import { resolveDoctorTab, clearPatientLinkParams } from '../../routing/panelTabs';
 import { DOCTOR_PANEL_TABS } from './doctorStatus';
 
 /**
@@ -10,7 +11,7 @@ import { DOCTOR_PANEL_TABS } from './doctorStatus';
  * Owns:
  *  - activeTab + initial-tab resolution from URL (?tab= / ?patientId=)
  *  - setDoctorTab (guard + QW#2 filter reset + QW#1 replace:false navigate)
- *  - the URL-sync effect (deep-link support, verbatim)
+ *  - one URL source of truth shared with the sidebar
  *  - searchQuery / filterStatus (reset on tab change — QW#2)
  *
  * Behavior contract:
@@ -22,19 +23,7 @@ export function useDoctorTabState() {
   const location = useLocation();
   const navigate = useNavigate();
 
-  // Состояние
-  const [activeTab, setActiveTab] = useState<string>(() => {
-    // Если есть patientId, переходим на вкладку пациентов
-    const params = new URLSearchParams(location.search);
-    const requestedTab = params.get('tab');
-    if (requestedTab && DOCTOR_PANEL_TABS.has(requestedTab)) {
-      return requestedTab;
-    }
-    if (params.get('patientId')) {
-      return 'patients';
-    }
-    return 'dashboard';
-  });
+  const activeTab = resolveDoctorTab(new URLSearchParams(location.search));
 
   const [searchQuery, setSearchQuery] = useState('');
   const [filterStatus, setFilterStatus] = useState('all');
@@ -44,31 +33,19 @@ export function useDoctorTabState() {
       return;
     }
 
-    setActiveTab(tabId);
-    // UX Audit Doctor QW#2: сброс фильтров при смене вкладки.
-    setFilterStatus('all');
-    setSearchQuery('');
     const params = new URLSearchParams(location.search);
-    params.delete('patientId');
+    if (tabId === activeTab && !params.has('patientId')) return;
+    clearPatientLinkParams(params);
     params.set('tab', tabId);
     // UX Audit Doctor QW#1: replace: false — Back-кнопка браузера работает между вкладками (P-029 fix).
     navigate({ pathname: location.pathname, search: `?${params.toString()}` }, { replace: false });
-  }, [location.pathname, location.search, navigate]);
+  }, [activeTab, location.pathname, location.search, navigate]);
 
+  // The same reset applies to sidebar navigation and browser history.
   useEffect(() => {
-    const params = new URLSearchParams(location.search);
-    const requestedTab = params.get('tab');
-    const patientId = params.get('patientId');
-    const nextTab = requestedTab && DOCTOR_PANEL_TABS.has(requestedTab)
-      ? requestedTab
-      : patientId
-        ? 'patients'
-        : 'dashboard';
-
-    if (activeTab !== nextTab) {
-      setActiveTab(nextTab);
-    }
-  }, [activeTab, location.search]);
+    setFilterStatus('all');
+    setSearchQuery('');
+  }, [activeTab]);
 
   // A deep link already implies the Patients tab. Consume the link on close
   // without adding a second history entry or losing unrelated query keys.

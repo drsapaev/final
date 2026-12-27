@@ -1,4 +1,7 @@
-import { AlertCircle, Calendar, CheckCircle, Clock, Edit, Plus, Search, XCircle } from 'lucide-react';
+import { useState } from 'react';
+import { getAuthSessionGeneration } from '../../../api/client';
+import { AlertCircle, Calendar, CheckCircle, Clock, FileText, Plus, Search, XCircle } from 'lucide-react';
+import { EMRVisitReview, type ReviewTarget } from '../../../components/emr-v2/EMRVisitReview';
 
 import {
   Badge,
@@ -17,9 +20,17 @@ import {
   type AppointmentDto,
   type TranslateFn,
 } from '../doctorStatus';
-import logger from '../../../utils/logger';
 import type { DoctorStyles } from '../useDoctorStyles';
 import DoctorEmptyState from './DoctorEmptyState';
+
+function reviewTarget(row: AppointmentDto): ReviewTarget | null {
+  if (row.source !== 'visit' || !['in_progress', 'completed'].includes(row.status ?? '')) return null;
+  const visitId = Number(row.id);
+  const patientId = row.patientId;
+  if (!Number.isSafeInteger(visitId) || visitId <= 0 || typeof patientId !== 'number'
+    || !Number.isSafeInteger(patientId) || patientId <= 0) return null;
+  return { visitId, patientId };
+}
 
 /**
  * PR-UI-15-2: the appointments tab (search/filter toolbar + table + empty
@@ -52,6 +63,12 @@ export default function DoctorAppointmentsTab({
   t: TranslateFn;
 }) {
   const { isMobile, patientsTableStyle, tableHeaderStyle, tableStyle } = styles;
+  const [review, setReview] = useState<{ target: ReviewTarget; session: number } | null>(null);
+  // The worklist can refresh or roll over at midnight. The open document
+  // owns its access checks and must not unmount with an unsaved amendment.
+  if (review && review.session === getAuthSessionGeneration()) {
+    return <EMRVisitReview {...review.target} specialty="general" onBack={() => setReview(null)} />;
+  }
 
   const getStatusVariant = getDoctorStatusVariant;
   const getStatusText = (status: string | undefined) => getDoctorStatusText(status, t);
@@ -68,9 +85,9 @@ export default function DoctorAppointmentsTab({
               <div className="doctor-search-wrap">
                 <Search size={20} className="doctor-search-icon" />
                 <Input
-                  aria-label={t("doctor.aria_search_appointments")}
+                  aria-label={t('doctor.aria_search_appointments')}
                   type="text"
-                  placeholder={t("doctor.search_appointments_placeholder")}
+                  placeholder={t('doctor.search_appointments_placeholder')}
                   value={searchQuery}
                   onChange={(e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => onSearchQueryChange(e.target.value)}
                   className={`doctor-search-input ${isMobile ? 'doctor-search-w-mobile' : 'doctor-search-w-desktop'}`} />
@@ -81,11 +98,11 @@ export default function DoctorAppointmentsTab({
                 onChange={(e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => onFilterStatusChange(e.target.value)}
                 className="doctor-filter-select">
 
-                <option value="all">{t("doctor.filter_all_statuses")}</option>
-                <option value="scheduled">{t("doctor.filter_scheduled")}</option>
-                <option value="in_progress">{t("doctor.filter_in_progress")}</option>
-                <option value="completed">{t("doctor.filter_completed")}</option>
-                <option value="cancelled">{t("doctor.filter_cancelled")}</option>
+                <option value="all">{t('doctor.filter_all_statuses')}</option>
+                <option value="scheduled">{t('doctor.filter_scheduled')}</option>
+                <option value="in_progress">{t('doctor.filter_in_progress')}</option>
+                <option value="completed">{t('doctor.filter_completed')}</option>
+                <option value="cancelled">{t('doctor.filter_cancelled')}</option>
               </select>
               <Button
                 type="button"
@@ -95,7 +112,7 @@ export default function DoctorAppointmentsTab({
                 onClick={onScheduleNext}>
 
                 <Plus aria-hidden="true" size={16} />
-                {!isMobile && <span>{t("doctor.btn_next_visit")}</span>}
+                {!isMobile && <span>{t('doctor.btn_next_visit')}</span>}
               </Button>
             </div>
           </div>
@@ -109,7 +126,7 @@ export default function DoctorAppointmentsTab({
             title={t('doctor.appointments_not_loaded')}
             description={loadError}
             tone="error"
-            action={<Button variant="ghost" onClick={onRetry}>{t("doctor.btn_retry")}</Button>}
+            action={<Button variant="ghost" onClick={onRetry}>{t('doctor.btn_retry')}</Button>}
           /> :
           filteredAppointments.length === 0 ?
           <DoctorEmptyState
@@ -123,12 +140,12 @@ export default function DoctorAppointmentsTab({
           <table style={tableStyle}>
             <thead>
               <tr>
-                <th className="doctor-th">{t("doctor.col_time")}</th>
-                <th className="doctor-th">{t("doctor.col_patient")}</th>
-                <th className="doctor-th">{t("doctor.col_type")}</th>
-                <th className="doctor-th">{t("doctor.col_status")}</th>
-                <th className="doctor-th">{t("doctor.col_notes")}</th>
-                <th className="doctor-th">{t("doctor.col_actions")}</th>
+                <th className="doctor-th">{t('doctor.col_time')}</th>
+                <th className="doctor-th">{t('doctor.col_patient')}</th>
+                <th className="doctor-th">{t('doctor.col_type')}</th>
+                <th className="doctor-th">{t('doctor.col_status')}</th>
+                <th className="doctor-th">{t('doctor.col_notes')}</th>
+                <th className="doctor-th">{t('doctor.col_actions')}</th>
               </tr>
             </thead>
             <tbody>
@@ -152,23 +169,25 @@ export default function DoctorAppointmentsTab({
                 </td>
                 <td className="doctor-td">{appointment.notes || '—'}</td>
                 <td className="doctor-td">
-                  <button
-              aria-label={`Edit ${getAppointmentA11yContext(appointment)}`}
-              className="doctor-action-btn doctor-action-btn-primary"
-              onClick={(e: React.MouseEvent<HTMLElement>) => {
-                e.stopPropagation();
-                logger.log('Edit appointment', appointment.id);
-              }}>
-
-                    <Edit size={16} />
-                  </button>
+                  {reviewTarget(appointment) && (
+                    <button type="button"
+                      aria-label={`${t('doctor.review_emr')} №${appointment.id}`}
+                      title={t('doctor.review_emr')}
+                      className="doctor-action-btn doctor-action-btn-primary"
+                      onClick={() => {
+                        const target = reviewTarget(appointment);
+                        if (target) setReview({ target, session: getAuthSessionGeneration() });
+                      }}>
+                      <FileText size={16} aria-hidden="true" />
+                    </button>
+                  )}
                   {/* UX Audit Doctor H-03: Complete/Cancel были заглушки (logger.log only).
                       Disabled до реализации backend API + ConfirmDialog. */}
                   <button
               aria-label={`Complete ${getAppointmentA11yContext(appointment)}`}
               className="doctor-action-btn doctor-action-btn-success"
               disabled
-              title={t("doctor.feature_in_development")}
+              title={t('doctor.feature_in_development')}
               onClick={(e: React.MouseEvent<HTMLElement>) => e.stopPropagation()}>
 
                     <CheckCircle size={16} />
@@ -177,7 +196,7 @@ export default function DoctorAppointmentsTab({
               aria-label={`Cancel ${getAppointmentA11yContext(appointment)}`}
               className="doctor-action-btn doctor-action-btn-danger"
               disabled
-              title={t("doctor.feature_in_development")}
+              title={t('doctor.feature_in_development')}
               onClick={(e: React.MouseEvent<HTMLElement>) => e.stopPropagation()}>
 
                     <XCircle size={16} />

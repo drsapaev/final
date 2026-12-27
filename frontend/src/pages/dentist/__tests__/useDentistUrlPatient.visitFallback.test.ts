@@ -42,6 +42,13 @@ beforeEach(() => {
 });
 
 describe('useDentistUrlPatient visit-only deep link (DENTURL-FE-001, audit 3892 round 1)', () => {
+  it('does not redirect an explicit photo archive tab after resolving the visit', async () => {
+    const args = makeHookArgs({ locationSearch: '?visitId=77&tab=photos' });
+    renderHook(() => useDentistUrlPatient(args));
+    await waitFor(() => expect(args.setSelectedPatient).toHaveBeenCalledTimes(1));
+    expect(args.handleTabChange).not.toHaveBeenCalled();
+  });
+
   it('requires both IDs on the same row even when earlier rows match one ID', async () => {
     const args = makeHookArgs({
       locationSearch: '?patientId=23&visitId=77',

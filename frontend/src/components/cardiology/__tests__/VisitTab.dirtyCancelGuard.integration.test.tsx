@@ -86,8 +86,6 @@ function VisitCancelHarness({ status = 'in_progress' }: { status?: string }) {
           }}
           onComplete={() => undefined}
           onGoToAppointments={() => handleTabChange('patients')}
-          getColor={(key) => key}
-          getFontSize={(key) => key}
         />
       )}
       {activeTab === 'queue' && <div data-testid="queue">queue</div>}

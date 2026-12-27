@@ -1,9 +1,9 @@
 import React from 'react';
 import '@testing-library/jest-dom';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { ThemeProvider } from '@/contexts/ThemeContext';
-import '@/i18n'; // side-effect: initialize i18n (ru) for component text
+import i18n from '@/i18n';
 
 /**
  * EMRSCORE-FE-001, EMRSCORE-FE-002, EMRCARD-FE-001 (audit 3886, round 21) — fail-first.
@@ -99,7 +99,7 @@ describe('EMRCARD-FE-001: specialty tab navigation stays available when read-onl
   it('reveals the read-only Echo summary and keeps clinical inputs disabled', () => {
     renderCardio({ disabled: true });
     openTabByName('ЭхоКГ');
-    expect(screen.getByText('ЭхоКГ доступна на отдельной вкладке')).toBeInTheDocument();
+    expect(screen.getByText('Сводка ЭхоКГ')).toBeInTheDocument();
     expect(screen.getByText('без патологии')).toBeInTheDocument(); // echo conclusion is reviewable
 
     openTabByName('Анализы');
@@ -121,6 +121,29 @@ describe('EMRCARD-FE-001: specialty tab navigation stays available when read-onl
     fireEvent.change(troponin, { target: { value: '0.02' } });
     // positive control: editability decoupled from navigation, not removed
   });
+});
+
+it.each([
+  ['ru', 'Сводка ЭКГ', 'Сводка ЭхоКГ'],
+  ['en', 'ECG summary', 'Echo summary'],
+  ['kk', 'ЭКГ қорытындысы', 'ЭхоКГ қорытындысы'],
+  ['uz-Latn', 'EKG xulosasi', 'ExoKG xulosasi'],
+  ['uz-Cyrl', 'ЭКГ хулосаси', 'ЭхоКГ хулосаси'],
+])('shows local study summaries and opens the correct study from the visit in %s', async (locale, ecg, echo) => {
+  await act(async () => { await i18n.changeLanguage(locale); });
+  try {
+    const onOpenStudy = vi.fn();
+    render(<ThemeProvider><CardiologySection onOpenStudy={onOpenStudy} /></ThemeProvider>);
+    expect(screen.getByText(ecg)).toBeVisible();
+    openTabByName(i18n.t('emr_workspace.open_ecg'));
+    expect(onOpenStudy).toHaveBeenLastCalledWith('ecg');
+    openTabByName(i18n.t('misc.cs_tab_echo'));
+    expect(screen.getByText(echo)).toBeVisible();
+    openTabByName(i18n.t('emr_workspace.open_echo'));
+    expect(onOpenStudy).toHaveBeenLastCalledWith('echo');
+  } finally {
+    await act(async () => { await i18n.changeLanguage('ru'); });
+  }
 });
 
 describe('EMRSCORE-FE-001: no fabricated SCORE2 number is ever displayed', () => {

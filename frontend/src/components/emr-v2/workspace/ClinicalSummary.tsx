@@ -1,3 +1,4 @@
+import { formatRegistrarDate, formatRegistrarDateTime } from '@/utils/dateUtils';
 import { useRef, useState } from 'react';
 import type { ComponentProps, FormEvent } from 'react';
 import {
@@ -48,25 +49,24 @@ function readFact(kind: FactKind, form: FormData): ClinicalFact {
 }
 
 function EntryText({ entry }: { entry: ClinicalEntry }) {
-  const { t, language } = useTranslation();
+  const { t } = useTranslation();
   const fact = entry.clinical_details;
   const details = fact.kind === 'medication' ? [fact.dose, fact.regimen]
     : fact.kind === 'allergy' ? [fact.reaction, fact.severity && t(`emr_workspace.${fact.severity}`)]
     : fact.kind === 'problem' ? [fact.code] : [];
-  const dateFormat = new Intl.DateTimeFormat(language, { dateStyle: 'medium' });
   return (
     <>
       <strong>{'name' in fact ? fact.name : t('emr_workspace.allergy_check')}</strong>
       <span>{t(`emr_workspace.${fact.status}`)}</span>
       {details.filter(Boolean).map((text, index) => <span key={index}>{text}</span>)}
-      {fact.event_on && <span>{t('emr_workspace.event_on')} {fact.event_on}</span>}
-      {fact.ended_on && <span>{t('emr_workspace.ended_on')} {fact.ended_on}</span>}
+      {fact.event_on && <span>{t('emr_workspace.event_on')} {formatRegistrarDate(fact.event_on)}</span>}
+      {fact.ended_on && <span>{t('emr_workspace.ended_on')} {formatRegistrarDate(fact.ended_on)}</span>}
       <small>{t(`emr_workspace.${entry.source}`)} · {t('emr_workspace.visit_number', { id: entry.visit_id })}</small>
       <small>{t('emr_workspace.entry_recorded', {
-        id: entry.author_id, date: dateFormat.format(new Date(entry.recorded_at)),
+        id: entry.author_id, date: formatRegistrarDateTime(entry.recorded_at),
       })}</small>
       <small>{entry.confirmed_at
-        ? t('emr_workspace.confirmed_on', { date: dateFormat.format(new Date(entry.confirmed_at)) })
+        ? t('emr_workspace.confirmed_on', { date: formatRegistrarDateTime(entry.confirmed_at) })
         : t('emr_workspace.unconfirmed')}</small>
     </>
   );
@@ -200,13 +200,16 @@ export function ClinicalSummary({
   return (
     <section aria-label={t('emr_workspace.summary')}>
       <h3>{t('emr_workspace.summary')}</h3>
-      <p className="emr-workspace-allergy">{t('emr_workspace.allergy')}. {t(`emr_workspace.${workspace.allergy_state}`)}</p>
       {previousPlan && <section className="emr-workspace-previous-plan" aria-label={t('emr_workspace.previous_plan')}>
         <div className="emr-workspace-line">
           <h4>{t('emr_workspace.previous_plan')}</h4>
-          <small>{previousPlan.visit_date ?? t('emr_workspace.visit_number', { id: previousPlan.visit_id })}
+          <small>{t('emr_workspace.visit_number', { id: previousPlan.visit_id })}
+            {previousPlan.visit_date && ` · ${formatRegistrarDate(previousPlan.visit_date)}`}
             {' · '}{t('emr_workspace.version', { version: previousPlan.version })}</small>
         </div>
+        {previousPlan.signed_at && <small>{t('emr_workspace.signature_time', {
+          date: formatRegistrarDateTime(previousPlan.signed_at),
+        })}</small>}
         {previousPlan.treatment && <p className="emr-workspace-document-text">{previousPlan.treatment}</p>}
         {previousPlan.recommendations && <p className="emr-workspace-document-text">{previousPlan.recommendations}</p>}
       </section>}
@@ -214,22 +217,30 @@ export function ClinicalSummary({
         const rows = entries.filter(entry => entry.clinical_details.kind === kind);
         const active = rows.filter(entry => !['resolved', 'inactive', 'stopped'].includes(entry.clinical_details.status));
         const inactive = rows.filter(entry => !active.includes(entry));
+        // A specific allergy supersedes the patient's earlier general declaration.
+        const current = kind === 'allergy' && !active.length && priorCheck ? [priorCheck] : active;
         return (
           <section key={kind} className="emr-workspace-group">
             <div className="emr-workspace-line">
-              <h4>{t(`emr_workspace.${kind}`)}</h4>
+              <h4>{t(kind === 'problem' ? 'emr_workspace.active_conditions'
+                : kind === 'medication' ? 'emr_workspace.current_medications' : 'emr_workspace.allergy')}</h4>
               {!readOnly && <Button type="button" variant="ghost" size="small" disabled={Boolean(conflict)}
                 aria-label={t('emr_workspace.add_for', { category: t(`emr_workspace.${kind}`) })}
                 onClick={() => edit(kind)}>{t('emr_workspace.add')}</Button>}
             </div>
-            {active.length ? <ul className="emr-workspace-list">{active.map(renderEntry)}</ul> : <p>{t('emr_workspace.no_entries')}</p>}
+            {current.length ? <ul className="emr-workspace-list">{current.map(renderEntry)}</ul> : (
+              <p>{kind === 'allergy' ? t(`emr_workspace.${workspace.allergy_state}`) : t('emr_workspace.entry_absent')}</p>
+            )}
             {inactive.length > 0 && <details>
               <summary>{t('emr_workspace.inactive_history')}</summary>
               <ul className="emr-workspace-list">{inactive.map(renderEntry)}</ul>
             </details>}
             {kind === 'allergy' && (
               <>
-                {priorCheck && <ul className="emr-workspace-list">{renderEntry(priorCheck)}</ul>}
+                {priorCheck && active.length > 0 && <details>
+                  <summary>{t('emr_workspace.historical_only')} · {t('emr_workspace.allergy_check')}</summary>
+                  <ul className="emr-workspace-list">{renderEntry(priorCheck)}</ul>
+                </details>}
                 {!readOnly && !priorCheck && <Button type="button" size="small" disabled={Boolean(conflict)}
                   onClick={() => edit('allergy_check')}>
                   {t('emr_workspace.allergy_check')}

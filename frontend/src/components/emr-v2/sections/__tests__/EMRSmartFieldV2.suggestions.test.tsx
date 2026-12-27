@@ -23,6 +23,21 @@ const TWO = [
     { id: 'b', content: 'S-two', source: 'ai', confidence: 0.8 },
 ];
 
+it('renders and accepts edits when no suggestions are supplied', () => {
+    const onChange = vi.fn();
+    let commits = 0;
+    render(
+        <React.Profiler id="field" onRender={() => {
+            if (++commits > 10) throw new Error('Unexpected field render loop');
+        }}>
+            <EMRSmartFieldV2 value="" onChange={onChange} label="Осмотр" />
+        </React.Profiler>,
+    );
+    fireEvent.change(screen.getByRole('textbox', { name: 'Осмотр' }), { target: { value: 'SYNTHETIC' } });
+    expect(onChange).toHaveBeenCalledWith('SYNTHETIC');
+    expect(commits).toBeLessThanOrEqual(10);
+});
+
 function renderField(overrides: Record<string, unknown> = {}) {
     const onChange = (overrides.onChange as Mock | undefined) ?? vi.fn();
     const props: Record<string, unknown> = { ...overrides, onChange: onChange as never };

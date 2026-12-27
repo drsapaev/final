@@ -109,7 +109,7 @@ it.each([
     fireEvent.click(screen.getByRole('button', { name: labels.critical }));
     expect(onFilter).toHaveBeenCalledWith('critical');
     fireEvent.click(screen.getByRole('button', {
-      name: `${labels.report} SYNTHETIC-CBC, SYNTHETIC-PATIENT, ${labels.finalized}`,
+      name: new RegExp(`^${labels.report} SYNTHETIC-CBC, SYNTHETIC-PATIENT, ${labels.finalized}, .*#71.*${labels.noVisit}`),
     }));
     expect(onOpen).toHaveBeenCalledWith(report.id);
   } finally {

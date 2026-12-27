@@ -794,6 +794,8 @@ test.describe('Visual regression — PR-UI-12-4 five clinical screens', () => {
       const { pathname } = url;
       if (pathname === '/api/v1/setup/status') { await route.fulfill(jsonResponse({ initialized: true })); return; }
       if (pathname === '/api/v1/auth/me') { await route.fulfill(jsonResponse(registrarProfile)); return; }
+      // A successful visit lookup is a list, including when no visits match.
+      if (pathname === '/api/v1/visits/visits') { await route.fulfill(jsonResponse([])); return; }
       if (pathname === '/api/v1/patients/') {
         await route.fulfill(jsonResponse(Array.from({ length: 4 }, (_, i) => ({
           id: 300 + i,
@@ -821,7 +823,8 @@ test.describe('Visual regression — PR-UI-12-4 five clinical screens', () => {
     // display joins last/first/middle name — identical across fixtures; the
     // accessible name comes from the button's text content).
     await expect(page.getByRole('button', { name: /Открыть пациента/ })).toHaveCount(4, { timeout: 15000 });
-    await page.waitForTimeout(300);
+    await expect(page.getByText('Визиты (0)', { exact: true })).toBeVisible();
+    await expect(page.getByRole('alert')).toHaveCount(0);
 
     await expect(page.locator('#main-content')).toHaveScreenshot('pr124-patients-screen.png', {
       maxDiffPixelRatio: 0.01,
@@ -1001,8 +1004,10 @@ test.describe('Visual regression — PR-UI-12-4 five clinical screens', () => {
     const identity = editor.getByRole('heading', { name: 'SYNTHETIC-EMR', exact: true });
     await expect(identity).toBeVisible({ timeout: 20000 });
     await expect(editor.getByRole('heading', { name: 'Текущий приём', exact: true })).toBeVisible();
-    await expect(editor.getByText('Возраст: 36')).toBeVisible();
-    await expect(editor.getByText('Специальность: Дерматология')).toBeVisible();
+    const identityMeta = editor.locator('.visit-identity__meta');
+    for (const label of ['Пациент #101', 'Возраст: 36', 'Дерматология', 'Визит №501 · 29.08.2026', 'Приём идёт']) {
+      await expect(identityMeta.getByText(label, { exact: true })).toBeVisible();
+    }
     await editor.evaluate(element => element.scrollIntoView({ block: 'start', inline: 'nearest' }));
     await expect(identity).toBeInViewport();
     await expect(editor.getByRole('heading', { name: 'Клиническая сводка', exact: true })).toBeInViewport();
@@ -1010,9 +1015,10 @@ test.describe('Visual regression — PR-UI-12-4 five clinical screens', () => {
     const sectionsBox = await editor.locator('.emr-v2-sections').boundingBox();
     if (!summaryBox || !sectionsBox) throw new Error('EMR columns have no layout bounds');
     expect(summaryBox.x + summaryBox.width).toBeLessThanOrEqual(sectionsBox.x + 1);
-    const summaryShare = summaryBox.width / (summaryBox.width + sectionsBox.width);
-    expect(summaryShare).toBeGreaterThanOrEqual(0.18);
-    expect(summaryShare).toBeLessThanOrEqual(0.25);
+    // M16 keeps the summary readable on narrower desktops and caps it on wide screens.
+    const workspaceWidth = sectionsBox.x + sectionsBox.width - summaryBox.x;
+    const expectedSummaryWidth = Math.min(350, Math.max(250, workspaceWidth * 0.25));
+    expect(Math.abs(summaryBox.width - expectedSummaryWidth)).toBeLessThanOrEqual(1);
     await expect(editor.getByRole('button', { name: 'Первичный', exact: true })).toBeVisible();
     await expect(editor.getByRole('button', { name: 'Повторный', exact: true })).toBeVisible();
     const visitHeadingBounds = await editor.getByRole('heading', { name: 'Текущий приём', exact: true }).boundingBox();
@@ -1024,6 +1030,30 @@ test.describe('Visual regression — PR-UI-12-4 five clinical screens', () => {
     await expect(vitals.getByRole('spinbutton', { name: 'Пульс', exact: true })).toHaveValue('');
     await expect(vitals.getByRole('textbox', { name: 'Частота дыхания', exact: true })).toHaveValue('');
     await expect(vitals.getByRole('textbox', { name: 'Температура', exact: true })).toHaveValue('');
+
+    // A column can fit the viewport but still break individual words inside
+    // its flex rows. Check the translated labels rather than clinical content.
+    const expectSummaryLabelsToFit = async () => {
+      const labels = editor.locator('.emr-workspace-sidebar .emr-workspace-line :is(h4, button)');
+      expect(await labels.count()).toBeGreaterThan(1);
+      const splitWords = await labels.evaluateAll(elements => {
+        const range = document.createRange();
+        const split: string[] = [];
+        for (const element of elements) {
+          const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+          for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+            for (const word of (node.textContent ?? '').matchAll(/\p{L}+/gu)) {
+              range.setStart(node, word.index);
+              range.setEnd(node, word.index + word[0].length);
+              if (range.getClientRects().length > 1) split.push(word[0]);
+            }
+          }
+        }
+        return split;
+      });
+      expect(splitWords).toEqual([]);
+    };
+    await expectSummaryLabelsToFit();
 
     // Capture the visible editor, where the identity, vitals and summary are rendered.
     const bounds = await editor.boundingBox();
@@ -1051,10 +1081,11 @@ test.describe('Visual regression — PR-UI-12-4 five clinical screens', () => {
     await refresh;
     await expect(actionMenu).not.toHaveAttribute('open');
 
-    const allergyNotice = editor.getByText('Аллергии. Сведения ещё не сверены', { exact: true });
+    const allergyNotice = editor.locator('.emr-v2-header .emr-workspace-allergy');
     const previousPlan = editor.getByRole('region', { name: 'План предыдущего приёма' });
     await expect(allergyNotice).toBeVisible();
-    await expect(previousPlan).toContainText('2026-08-01');
+    await expect(allergyNotice).toHaveText('Аллергии · Сведения ещё не сверены');
+    await expect(previousPlan).toContainText('Визит №499 · 01.08.2026 · Версия 2');
     await expect(previousPlan).toContainText('SYNTHETIC-PRIOR-PLAN');
     const historyDetails = editor.locator('.emr-workspace-history-details');
     await expect(historyDetails).not.toHaveAttribute('open', '');
@@ -1124,6 +1155,7 @@ test.describe('Visual regression — PR-UI-12-4 five clinical screens', () => {
       await page.setViewportSize(viewport);
       await page.evaluate(() => window.scrollTo({ top: 0, left: 0, behavior: 'instant' }));
       await waitForStableResponsiveLayout(`${viewport.width}px`);
+      await expectSummaryLabelsToFit();
       const layout = await editor.evaluate(element => ({ clientWidth: element.clientWidth, scrollWidth: element.scrollWidth }));
       expect(layout.scrollWidth).toBeLessThanOrEqual(layout.clientWidth + 1);
       const summary = await editor.locator('.emr-workspace-sidebar').boundingBox();
@@ -1171,6 +1203,7 @@ test.describe('Visual regression — PR-UI-12-4 five clinical screens', () => {
         await page.setViewportSize(viewport);
         await page.evaluate(() => window.scrollTo({ top: 0, left: 0, behavior: 'instant' }));
         await waitForStableResponsiveLayout(`${locale.name} at ${viewport.width}px`);
+        await expectSummaryLabelsToFit();
         const layout = await editor.evaluate(element => ({ clientWidth: element.clientWidth, scrollWidth: element.scrollWidth }));
         expect(layout.scrollWidth).toBeLessThanOrEqual(layout.clientWidth + 1);
         const summary = await editor.locator('.emr-workspace-sidebar').boundingBox();

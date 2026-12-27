@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef } from 'react';
 import logger from '../../utils/logger';
 import { apiClient } from '../../api/client';
 import type { Appointment } from '../../types/domain/clinic';
-import { dentistCache, type SelectedPatient } from './dentistContracts';
+import { dentistCache, resolveDoctorQueueEntryId, type SelectedPatient } from './dentistContracts';
 
 function normalizeNumericId(value: unknown): number | null {
   return /^[1-9]\d*$/.test(String(value)) && Number.isSafeInteger(Number(value)) ? Number(value) : null;
@@ -26,6 +26,7 @@ function normalizeNumericId(value: unknown): number | null {
  * never overwrite a newer selection.
  */
 export function useDentistUrlPatient({
+  patientSelectionEpoch,
   locationSearch,
   patientIdFromUrl,
   visitIdFromUrl,
@@ -36,6 +37,7 @@ export function useDentistUrlPatient({
   handleTabChange,
   tI18n,
 }: {
+  patientSelectionEpoch?: { readonly current: number };
   locationSearch: string;
   patientIdFromUrl: number | null;
   visitIdFromUrl: number | null;
@@ -53,8 +55,12 @@ export function useDentistUrlPatient({
 
   const target = `${patientIdFromUrl ?? ''}|${visitIdFromUrl ?? ''}`;
   const previousTarget = useRef(target);
+  // Only a new identity can re-arm a deep link. Refreshing the worklist or
+  // changing tabs must not replay a dismissed URL over the manual selection.
+  const targetEpoch = useRef(patientSelectionEpoch?.current);
   useLayoutEffect(() => {
     if (target === previousTarget.current) return;
+    targetEpoch.current = patientSelectionEpoch?.current;
     previousTarget.current = target;
     const live = selectedPatientRef.current;
     if (live && ((patientIdFromUrl && normalizeNumericId(live.patient_id) !== patientIdFromUrl) ||
@@ -62,7 +68,7 @@ export function useDentistUrlPatient({
       selectedPatientRef.current = null;
       setSelectedPatient(null);
     }
-  }, [patientIdFromUrl, visitIdFromUrl, target, setSelectedPatient]);
+  }, [patientIdFromUrl, visitIdFromUrl, target, setSelectedPatient, patientSelectionEpoch]);
 
   // ✅ Автоматическая загрузка пациента из URL параметра patientId
   useEffect(() => {
@@ -72,19 +78,26 @@ export function useDentistUrlPatient({
     const loadPatientFromUrl = async () => {
       // P-009: patientIdFromUrl / visitIdFromUrl come from useDoctorPanelState
       if (!patientIdFromUrl && !visitIdFromUrl) return;
+      // A tab chosen while the request was pending takes precedence over
+      // automatic navigation from an unqualified deep link.
+      const explicitTab = new URLSearchParams(locationSearch).get('tab');
+      const epoch = targetEpoch.current;
+      if (patientSelectionEpoch?.current !== epoch) return;
 
       // The selection state observed when this run started. A resolution is
       // stale when the selection has since moved to a DIFFERENT target than
       // the one this URL run is about to select (manual navigation wins).
       const startedSelection = selectedPatientRef.current;
-      const staleResolution = () => {
+      const staleResolution = (resolvedVisitId?: number | null) => {
+        if (patientSelectionEpoch?.current !== epoch) return true;
         const current = selectedPatientRef.current;
-        if (!current || current === startedSelection) return false;
+        if (current === startedSelection) return false;
+        if (!current) return true;
         if (patientIdFromUrl && String(current.patient_id ?? '') !== String(patientIdFromUrl)) return true;
         if (visitIdFromUrl) {
           return String(normalizeNumericId(current.visit_id) ?? '') !== String(visitIdFromUrl);
         }
-        return false;
+        return resolvedVisitId !== undefined && normalizeNumericId(current.visit_id) !== resolvedVisitId;
       };
 
       // Если пациент уже загружен с этим ID/визитом, пропускаем
@@ -128,7 +141,7 @@ export function useDentistUrlPatient({
         }
 
         if (matchingAppointment) {
-          if (cancelled || staleResolution()) return;
+          if (cancelled || staleResolution(normalizeNumericId(matchingAppointment.visit_id))) return;
           const patientName =
             matchingAppointment.patient_fio ||
             matchingAppointment.patient_name ||
@@ -139,6 +152,7 @@ export function useDentistUrlPatient({
             id: (matchingAppointment.appointment_id as string | number | undefined) || matchingAppointment.id || patientIdFromUrl || visitIdFromUrl,
             patient_id: normalizeNumericId(matchingAppointment.patient_id),
             appointment_id: (matchingAppointment.appointment_id as string | number | null | undefined) || null,
+            doctor_queue_entry_id: resolveDoctorQueueEntryId(matchingAppointment as Record<string, unknown>),
             visit_id: visitIdFromUrl || normalizeNumericId(matchingAppointment.visit_id) || null,
             patient_name: patientName,
             patient_fio: patientName,
@@ -148,14 +162,14 @@ export function useDentistUrlPatient({
           };
 
           setSelectedPatient(patientObj);
-          handleTabChange(patientObj.visit_id ? 'visit' : 'patients');
+          if (!explicitTab) handleTabChange(patientObj.visit_id ? 'visit' : 'patients');
           logger.info('[Dentist] Загружен пациент из URL');
           return;
         }
 
         if (visitIdFromUrl || patientIdFromUrl) {
           if (patientIdFromUrl && !visitIdFromUrl) {
-            if (cancelled || staleResolution()) return;
+            if (cancelled || staleResolution(null)) return;
             // Patient-scoped deep link: the patient id in the URL is the
             // canonical identity — keep the historical safe fallback.
             const fallbackLabel = tI18n('dental.dental_panel_patient_url_fallback', { id: patientIdFromUrl });
@@ -173,7 +187,7 @@ export function useDentistUrlPatient({
             };
 
             setSelectedPatient(patientObj);
-            handleTabChange('patients');
+            if (!explicitTab) handleTabChange('patients');
             const fallbackLogKey = `${patientIdFromUrl || ''}:${visitIdFromUrl || ''}`;
             if (!dentistCache.fallbackLoggedKeys.has(fallbackLogKey)) {
               dentistCache.fallbackLoggedKeys.add(fallbackLogKey);
@@ -223,7 +237,7 @@ export function useDentistUrlPatient({
             };
 
             setSelectedPatient(patientObj);
-            handleTabChange('visit');
+            if (!explicitTab) handleTabChange('visit');
             logger.info('[Dentist] Пациент из URL разрешён через авторизованный визит');
           } catch (_visitReadError: unknown) {
             logger.error('[Dentist] Не удалось разрешить визит из URL к пациенту');

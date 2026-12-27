@@ -10,8 +10,19 @@ import type { VisitDto, VisitWithServicesDto } from '../types/api';
  * keeping it preserves backwards compatibility for callers that read
  * `result.visit` and `result.services`.
  */
-export async function getVisit(visitId: string | number): Promise<VisitWithServicesDto> {
-  const { data } = await api.get<VisitWithServicesDto>(`/visits/visits/${encodeURIComponent(visitId)}`);
+export async function getVisit(visitId: string | number, signal?: AbortSignal): Promise<VisitWithServicesDto> {
+  const { data } = await api.get<VisitWithServicesDto>(`/visits/visits/${encodeURIComponent(visitId)}`, { signal });
+  return data;
+}
+
+export async function listPatientVisits(
+  patientId: number, doctorId: number | undefined, limit: number, signal: AbortSignal,
+): Promise<VisitDto[]> {
+  const { data } = await api.get<VisitDto[]>('/visits/visits', {
+    params: { patient_id: patientId, limit, ...(doctorId === undefined ? {} : { doctor_id: doctorId }) },
+    signal,
+  });
+  if (!Array.isArray(data)) throw new Error('Invalid visit list response');
   return data;
 }
 

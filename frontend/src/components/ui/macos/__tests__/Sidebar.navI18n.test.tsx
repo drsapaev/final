@@ -1,4 +1,3 @@
-import React from 'react';
 import '@testing-library/jest-dom';
 import { act, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -53,10 +52,10 @@ describe('PR-UI-19 (C-6): Sidebar labelKey i18n resolution', () => {
       const { rerender, unmount } = render(
         <Sidebar items={[]} header={header} collapsible collapsed={false} />
       );
-      expect(screen.getByRole('button', { name: collapse })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: collapse })).toHaveAttribute('aria-expanded', 'true');
 
       rerender(<Sidebar items={[]} header={header} collapsible collapsed />);
-      expect(screen.getByRole('button', { name: expand })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: expand })).toHaveAttribute('aria-expanded', 'false');
       unmount();
     }
   });
@@ -137,6 +136,7 @@ describe('PR-UI-19 (C-6): Sidebar labelKey i18n resolution', () => {
 
     const activeButton = screen.getByRole('button', { name: 'Очередь' });
     expect(activeButton).toHaveClass('mac-sidebar-item--active');
+    expect(activeButton).toHaveAttribute('aria-current', 'page');
     expect(activeButton.querySelector('span')).toHaveStyle({
       color: 'var(--mac-nav-item-active-text)',
     });

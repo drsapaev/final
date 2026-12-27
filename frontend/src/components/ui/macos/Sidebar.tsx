@@ -1,13 +1,15 @@
-import React, { useState, useEffect, type ReactNode, type CSSProperties, type MouseEvent, type KeyboardEvent } from 'react';
+import React, { useState, type ReactNode, type CSSProperties, type MouseEvent, type KeyboardEvent } from 'react';
 import { ChevronDown, ChevronLeft, ChevronRight, type LucideIcon } from 'lucide-react';
+import { useLocalStorage } from '@/hooks/useLocalStorage';
 import { useTheme } from '@/contexts/ThemeContext';
 import Button from './Button';
 import { useTranslation } from '@/i18n/useTranslation';
 
 type SidebarVariant = 'default' | 'compact' | 'inset';
 
-interface SidebarItemData {
+export interface SidebarItemData {
   id: string;
+  to?: string;
   /** PR-UI-19 (C-6): i18n keys (nav.*) — resolved here via useTranslation. */
   labelKey?: string;
   badgeKey?: string;
@@ -20,7 +22,6 @@ interface SidebarItemData {
   tooltip?: string;
   title?: string;
   ariaLabel?: string;
-  [key: string]: unknown;
 }
 
 interface SidebarSectionData {
@@ -93,29 +94,24 @@ const Sidebar = React.forwardRef<HTMLElement, SidebarProps>(({
   useTheme();
   const { t } = useTranslation();
   const sidebarId = React.useId();
+  const navId = sidebarId + '-nav';
+  const navRef = React.useRef<HTMLElement>(null);
   void variant;
-  // PR-49: persist collapse state in localStorage (was reset on every refresh)
-  const STORAGE_KEY = 'mac-sidebar-collapsed';
-  const [internalCollapsed, setInternalCollapsed] = useState<boolean>(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_KEY);
-      return saved === 'true';
-    } catch {
-      return defaultCollapsed;
-    }
-  });
+  const [internalCollapsed, setInternalCollapsed] = useLocalStorage('mac-sidebar-collapsed', defaultCollapsed);
   const isControlled = typeof collapsed === 'boolean';
   const isCollapsed = isControlled ? (collapsed as boolean) : internalCollapsed;
-  const toggleLabel = t(isCollapsed ? 'misc.sidebar_expand' : 'misc.sidebar_collapse');
+  // Scroll only the navigation. scrollIntoView would also move the patient workspace.
+  React.useLayoutEffect(() => {
+    const nav = navRef.current;
+    const current = nav?.querySelector('[aria-current="page"]');
+    if (!nav || !current) return;
+    const bounds = nav.getBoundingClientRect();
+    const button = current.getBoundingClientRect();
+    if (button.top < bounds.top) nav.scrollTop += button.top - bounds.top - 8;
+    else if (button.bottom > bounds.bottom) nav.scrollTop += button.bottom - bounds.bottom + 8;
+  }, [activeItem, isCollapsed, sections?.length]);
 
-  // PR-49: persist collapse state when it changes
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY, String(internalCollapsed));
-    } catch {
-      // localStorage may be unavailable (private mode) — ignore
-    }
-  }, [internalCollapsed]);
+  const toggleLabel = t(isCollapsed ? 'misc.sidebar_expand' : 'misc.sidebar_collapse');
 
   const setCollapsed = (nextCollapsed: boolean) => {
     if (!isControlled) {
@@ -126,20 +122,24 @@ const Sidebar = React.forwardRef<HTMLElement, SidebarProps>(({
 
   const sidebarStyles: SidebarStyle = {
     width: isCollapsed ? '72px' : '280px',
-    minHeight: '100vh',
+    minHeight: 0,
+    height: '100%',
+    maxWidth: '100%',
+    padding: 0,
+    boxSizing: 'border-box',
     background: 'var(--mac-gradient-sidebar)',
     borderRight: '1px solid var(--mac-separator)',
     borderRadius: 'var(--mac-radius-lg)',
     boxShadow: 'var(--mac-shadow-md)',
     display: 'flex',
     flexDirection: 'column',
-    transition: 'all var(--mac-duration-normal) var(--mac-ease)',
+    transition: 'background-color var(--mac-duration-normal) var(--mac-ease)',
     position: 'relative',
     ...style
   };
 
   const headerStyles: CSSProperties = {
-    padding: isCollapsed ? '16px 8px' : '16px 20px',
+    padding: '8px 12px',
     borderBottom: '1px solid var(--mac-separator)',
     display: 'flex',
     alignItems: 'center',
@@ -149,7 +149,10 @@ const Sidebar = React.forwardRef<HTMLElement, SidebarProps>(({
 
   const navStyles: CSSProperties = {
     flex: 1,
-    padding: isCollapsed ? '8px' : '16px 12px',
+    minHeight: 0,
+    overscrollBehavior: 'contain',
+    padding: isCollapsed ? '8px 6px' : '8px 12px',
+    scrollbarWidth: 'thin',
     display: 'flex',
     flexDirection: 'column',
     gap: '4px',
@@ -177,73 +180,39 @@ const Sidebar = React.forwardRef<HTMLElement, SidebarProps>(({
       style={sidebarStyles}
       {...props}>
 
-      {/* Header */}
-      {header ?
-      <div className="mac-sidebar-header" style={headerStyles}>
-          {!isCollapsed &&
-        <div className="mac-sidebar-header-content">
-              {header}
-            </div>
-        }
-
-          {collapsible &&
-        <Button
-          variant="ghost"
-          size="small"
-          aria-label={toggleLabel}
-          onClick={toggleCollapsed}
-          style={{
-            width: '32px',
-            height: '32px',
-            borderRadius: 'var(--mac-radius-sm)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            color: 'var(--mac-text-primary)'
-          }}>
-
+      {(header || collapsible) && (
+        <div className="mac-sidebar-header" style={headerStyles}>
+          {header && !isCollapsed && <div className="mac-sidebar-header-content">{header}</div>}
+          {collapsible && (
+            <Button
+              variant="ghost"
+              size="small"
+              aria-label={toggleLabel}
+              aria-controls={navId}
+              aria-expanded={!isCollapsed}
+              onClick={toggleCollapsed}
+              style={{
+                width: '44px', height: '44px', padding: 0, borderRadius: 'var(--mac-radius-sm)',
+                display: 'flex', alignItems: 'center', justifyContent: 'center',
+                color: 'var(--mac-text-primary)',
+              }}
+            >
               {isCollapsed
-              ? <ChevronRight size={16} aria-hidden="true" style={{ color: 'var(--mac-text-primary)' }} />
-              : <ChevronLeft size={16} aria-hidden="true" style={{ color: 'var(--mac-text-primary)' }} />}
-
+                ? <ChevronRight size={18} aria-hidden="true" />
+                : <ChevronLeft size={18} aria-hidden="true" />}
             </Button>
-        }
+          )}
         </div>
-       :
-      collapsible &&
-      <div className="mac-sidebar-header" style={headerStyles}>
-        <Button
-          variant="ghost"
-          size="small"
-          aria-label={toggleLabel}
-          onClick={toggleCollapsed}
-          style={{
-            width: '32px',
-            height: '32px',
-            borderRadius: 'var(--mac-radius-sm)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            color: 'var(--mac-text-primary)'
-          }}>
-
-          {isCollapsed
-              ? <ChevronRight size={16} aria-hidden="true" style={{ color: 'var(--mac-text-primary)' }} />
-              : <ChevronLeft size={16} aria-hidden="true" style={{ color: 'var(--mac-text-primary)' }} />}
-
-        </Button>
-      </div>
-      }
+      )}
 
       {/* Navigation Items */}
-      <nav className="mac-sidebar-nav" style={navStyles}>
+      <nav ref={navRef} id={navId} aria-label={t('misc.sidebar_navigation')} className="mac-sidebar-nav" style={navStyles}>
         {(() => {
           // P-010 fix: helper to render a single sidebar item button.
           const renderItem = (item: SidebarItemData) => {
             const isActive = activeItem === item.id;
             // PR-UI-19 (C-6): resolve nav labels through i18n HERE. Sidebar is the
-            // only useTranslation() subscriber in the chrome data flow (App.tsx
-            // computes getRouteChromeState() without an i18n subscription), so
+            // menu must react to language changes independently of the route, so
             // translating inside routeSelectors would freeze the previous
             // language until an unrelated rerender. Missing key in every locale
             // falls back to the item's fallback label (or the key itself).
@@ -271,8 +240,12 @@ const Sidebar = React.forwardRef<HTMLElement, SidebarProps>(({
               typeof displayLabel === 'string' && typeof displayAriaLabel === 'string';
             const aiDisclaimerId = aiDisclaimerName ? `${sidebarId}-${item.id}-ai-description` : undefined;
             const itemTitle = (displayTooltip || item.title || (isCollapsed ? (displayLabel as string) : undefined)) as string | undefined;
+            const stacked = aiDisclaimerName && !isCollapsed;
             const itemStyles: CSSProperties = {
-              display: 'flex',
+              display: stacked ? 'grid' : 'flex',
+              gridTemplateColumns: stacked ? '20px minmax(0, 1fr)' : undefined,
+              flexShrink: 0,
+              minHeight: '44px',
               alignItems: 'center',
               padding: isCollapsed ? '10px' : '7px 10px',
               borderRadius: 'var(--mac-radius-md, 6px)',
@@ -294,7 +267,7 @@ const Sidebar = React.forwardRef<HTMLElement, SidebarProps>(({
               border: 'none',
               width: '100%',
               justifyContent: isCollapsed ? 'center' : 'flex-start',
-              gap: isCollapsed ? '0' : '8px',
+              gap: isCollapsed ? '0' : stacked ? '3px 8px' : '8px',
               boxShadow: 'none',
               margin: '1px 0',
             };
@@ -313,6 +286,7 @@ const Sidebar = React.forwardRef<HTMLElement, SidebarProps>(({
                 key={item.id}
                 aria-label={aiDisclaimerName ? (isCollapsed ? displayLabel as string : undefined) : itemAriaLabel}
                 aria-describedby={aiDisclaimerId}
+                aria-current={isActive ? 'page' : undefined}
                 className={`mac-sidebar-item ${isActive ? 'mac-sidebar-item--active' : ''}`}
                 style={itemStyles}
                 onClick={handleItemClick}
@@ -323,6 +297,8 @@ const Sidebar = React.forwardRef<HTMLElement, SidebarProps>(({
                   size={20}
                   aria-hidden="true"
                   style={{
+                    flexShrink: 0,
+                    gridRow: stacked ? '1 / 3' : undefined,
                     // Sprint 8: active icon = accent color, inactive = secondary
                     // CC-1: active icon mirrors the label fix — nav-item-active-text
                     // on the solid active background (was var(--mac-accent), 1.0:1).
@@ -336,9 +312,9 @@ const Sidebar = React.forwardRef<HTMLElement, SidebarProps>(({
                 <span style={{
                   flex: 1,
                   textAlign: 'left',
-                  whiteSpace: 'nowrap',
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
+                  minWidth: 0,
+                  whiteSpace: 'normal',
+                  overflowWrap: 'anywhere',
                   color: isActive ? 'var(--mac-nav-item-active-text)' : 'var(--mac-text-primary)'
                 }}>
                     {displayLabel}
@@ -348,6 +324,10 @@ const Sidebar = React.forwardRef<HTMLElement, SidebarProps>(({
                 {aiDisclaimerName && !isCollapsed && displayBadge && ' '}
                 {!isCollapsed && displayBadge &&
                 <span style={{
+                  gridColumn: stacked ? '2' : undefined,
+                  justifySelf: 'start',
+                  whiteSpace: 'normal',
+                  overflowWrap: 'anywhere',
                   backgroundColor: isActive ? 'transparent' : 'var(--mac-bg-tertiary)',
                   // AXE-EXP-2: inactive badge ink — secondary was 3.95:1 on
                   // the tertiary surface in dark; on-tertiary ink passes both
@@ -374,10 +354,8 @@ const Sidebar = React.forwardRef<HTMLElement, SidebarProps>(({
             fontWeight: 'var(--mac-font-weight-semibold, 600)',
             textTransform: 'uppercase',
             letterSpacing: '0.5px',
-            color: 'var(--mac-text-tertiary, var(--mac-text-secondary))',
-            whiteSpace: 'nowrap',
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
+            color: 'var(--mac-text-secondary)',
+            overflowWrap: 'anywhere',
           };
 
           // If sections provided AND sidebar is expanded (not collapsed),
@@ -405,7 +383,8 @@ const Sidebar = React.forwardRef<HTMLElement, SidebarProps>(({
                 {(section.items || []).map(renderItem)}
               </div>
               );
-            })}
+            });
+          }
           // Flat fallback (original behavior)
           return items.map(renderItem);
         })()}
@@ -420,26 +399,26 @@ const Sidebar = React.forwardRef<HTMLElement, SidebarProps>(({
       }
 
       <style>{`
-        .mac-sidebar::-webkit-scrollbar {
+        .mac-sidebar-nav::-webkit-scrollbar {
           width: 6px;
         }
 
-        .mac-sidebar::-webkit-scrollbar-track {
+        .mac-sidebar-nav::-webkit-scrollbar-track {
           background: transparent;
         }
 
-        .mac-sidebar::-webkit-scrollbar-thumb {
+        .mac-sidebar-nav::-webkit-scrollbar-thumb {
           background: var(--mac-border);
           border-radius: 3px;
         }
 
         /* PR-49: Firefox scrollbar styling (was webkit-only) */
-        .mac-sidebar {
+        .mac-sidebar-nav {
           scrollbar-width: thin;
           scrollbar-color: var(--mac-border) transparent;
         }
 
-        .mac-sidebar::-webkit-scrollbar-thumb:hover {
+        .mac-sidebar-nav::-webkit-scrollbar-thumb:hover {
           background: var(--mac-text-tertiary);
         }
 

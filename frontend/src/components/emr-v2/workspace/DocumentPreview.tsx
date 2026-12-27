@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { apiClient } from '@/api/client';
-import type { EMRWorkspaceData, FollowUp } from '@/api/emrWorkspace';
+import { transferVisitDate, type EMRWorkspaceData, type FollowUp } from '@/api/emrWorkspace';
 import { useTranslation } from '@/i18n/useTranslation';
+import { formatRegistrarDate, formatRegistrarDateTime } from '@/utils/dateUtils';
 import { echoAdultTteFacts, echoMeasurementFacts, selectEchoMeasurements } from '@/utils/echoMeasurements';
 import { Button, Modal } from '../../ui/macos';
 import { emrTextValue, emrTreatmentText } from '../emrCompletion';
+import { amendmentReason } from '../amendment';
 import { AdultTteSummary } from './AdultTteSummary';
 
 const noteFields = [
@@ -21,11 +23,21 @@ function present(value: unknown): string {
   return typeof value === 'number' || typeof value === 'string' ? String(value).trim() : '';
 }
 
+function noteText(data: Record<string, unknown>, field: typeof noteFields[number]): string {
+  if (field === 'treatment') return emrTreatmentText(data);
+  // Older documents only stored diagnosis_main. A cleared modern field must stay empty.
+  if (field === 'diagnosis' && data.diagnosis == null && typeof data.diagnosis_main === 'string') {
+    return data.diagnosis_main;
+  }
+  return emrTextValue(data[field]);
+}
+
 export function DocumentPreview({
   visitId, patientId, patientName, workspace, version, data, signedAt, signedBy, status, dirty, onClose,
 }: {
   visitId: string | number; patientId?: string | number | null; patientName?: string;
-  workspace?: Pick<EMRWorkspaceData, 'patient' | 'visit'>; version?: number | null; data: Record<string, unknown>;
+  workspace?: Pick<EMRWorkspaceData, 'patient' | 'visit'> & Partial<Pick<EMRWorkspaceData, 'history'>>;
+  version?: number | null; data: Record<string, unknown>;
   signedAt?: string | null; signedBy?: number | null; status?: string; dirty: boolean; onClose: () => void;
 }) {
   const { t, language } = useTranslation();
@@ -39,7 +51,6 @@ export function DocumentPreview({
   const amendmentKey = amended && version ? `${visitId}:${version}:${amendmentRetry}` : null;
   const currentAmendment = amendment?.key === amendmentKey ? amendment : undefined;
   const canPrint = !amended || Boolean(currentAmendment?.summary);
-  const dateFormat = new Intl.DateTimeFormat(language, { dateStyle: 'medium', timeStyle: 'short' });
 
   useEffect(() => {
     if (!amendmentKey || !version) return;
@@ -50,7 +61,7 @@ export function DocumentPreview({
       if (controller.signal.aborted) return;
       const revision = response.data;
       const summary = revision.version === version && revision.change_type === 'amended'
-        ? revision.change_summary?.trim() || null : null;
+        ? amendmentReason(revision.change_summary) || null : null;
       setAmendment({ key: amendmentKey, summary });
     }).catch(() => {
       if (!controller.signal.aborted) setAmendment({ key: amendmentKey, summary: null });
@@ -119,14 +130,15 @@ export function DocumentPreview({
           <header>
             <h2>{t('misc.emr_title')}</h2>
             <p><strong>{workspace?.patient.full_name || patientName || t('misc.emr_patient', { id: patientId })}</strong></p>
-            {workspace?.patient.birth_date && <p>{t('emr_workspace.birth_date')} {workspace.patient.birth_date}</p>}
-            <p>{t('emr_workspace.visit_number', { id: visitId })} {workspace?.visit.date}</p>
+            {workspace?.patient.birth_date && <p>{t('emr_workspace.birth_date')} {formatRegistrarDate(workspace.patient.birth_date)}</p>}
+            <p>{t('emr_workspace.visit_number', { id: visitId })}
+              {workspace?.visit.date && ` · ${formatRegistrarDate(workspace.visit.date)}`}</p>
             {version && !dirty && <p>{t('emr_workspace.version', { version })}</p>}
             {(dirty || !signed) && <p><strong>{t(dirty || status === 'draft'
               ? 'emr_workspace.draft_preview' : 'emr_workspace.unconfirmed_preview')}</strong></p>}
-            {signed && signedAt && <p>{t('emr_workspace.signature_time', { date: dateFormat.format(new Date(signedAt)) })}
+            {signed && signedAt && <p>{t('emr_workspace.signature_time', { date: formatRegistrarDateTime(signedAt) })}
               {signedBy ? ` · №${signedBy}` : ''}</p>}
-            {amended && <p><strong>{t('misc.visit_emr_status_amended')}</strong></p>}
+            {amended && <p><strong>{t('emr_workspace.amended_after_signing')}</strong></p>}
             {currentAmendment?.summary && <p><strong>{t('emr_workspace.amendment_reason')}</strong> {currentAmendment.summary}</p>}
           </header>
           {followUp.mode && <p>{t('emr_workspace.visit_type')}. {t(`emr_workspace.${followUp.mode}`)}</p>}
@@ -141,7 +153,7 @@ export function DocumentPreview({
             {present(vitals.height) && <p>{t('emr_workspace.height_value', { value: vitals.height })}</p>}
           </section>}
           {noteFields.map(field => {
-            const content = field === 'treatment' ? emrTreatmentText(data) : emrTextValue(data[field]);
+            const content = noteText(data, field);
             return content.trim() && <section key={field}>
               <h3>{t(`emr_workspace.${field}`)}</h3>
               <p className="emr-workspace-document-text">{content}</p>
@@ -155,7 +167,12 @@ export function DocumentPreview({
             <h3>{t('emr_workspace.transferred')}</h3>
             <ul>
               {followUp.transferred_fields.map(item => <li key={`${item.source_visit_id}:${item.source_version}:${item.field}`}>
-                <strong>{t(`emr_workspace.${item.field}`)} · {t('emr_workspace.visit_number', { id: item.source_visit_id })} · {t('emr_workspace.version', { version: item.source_version })}</strong>
+                <strong>{[
+                  t(`emr_workspace.${item.field}`),
+                  t('emr_workspace.visit_number', { id: item.source_visit_id }),
+                  formatRegistrarDate(transferVisitDate(item, signed ? undefined : workspace)),
+                  t('emr_workspace.version', { version: item.source_version }),
+                ].filter(Boolean).join(' · ')}</strong>
                 <p>{t(item.confirmed_current ? 'emr_workspace.confirmed_today' : 'emr_workspace.historical_only')}</p>
                 <p className="emr-workspace-document-text">{item.text}</p>
               </li>)}

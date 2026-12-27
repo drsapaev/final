@@ -1,6 +1,8 @@
+import { useMediaQuery } from '@/hooks/useMediaQuery';
+import { formatRegistrarDate, formatRegistrarDateTime } from '@/utils/dateUtils';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
-  getEMRWorkspace, getWorkspaceHistoryDocument,
+  getEMRWorkspace, getWorkspaceHistoryDocument, transferVisitDate,
   type EMRWorkspaceData, type FollowUp, type HistoryDocument, type HistorySummary, type TransferField,
 } from '@/api/emrWorkspace';
 import { useTranslation } from '@/i18n/useTranslation';
@@ -17,8 +19,8 @@ const copyFields: TransferField[] = ['complaints', 'diagnosis', 'treatment', 're
 const followUpNotes = ['changes', 'actual_treatment', 'prior_plan_follow_through', 'new_results'] as const;
 
 export function FollowUpEditor({
-  value, disabled, onChange,
-}: { value: FollowUp; disabled: boolean; onChange: (value: FollowUp) => void }) {
+  value, disabled, onChange, workspace,
+}: { value: FollowUp; disabled: boolean; onChange: (value: FollowUp) => void; workspace?: EMRWorkspaceData }) {
   const { t } = useTranslation();
   const newComplaintId = useId();
   const isRepeatVisit = value.mode === 'follow_up' || value.mode === 'new_complaint';
@@ -64,10 +66,14 @@ export function FollowUpEditor({
               <li key={`${field.source_visit_id}:${field.source_version}:${field.field}`} className="emr-workspace-entry">
                 <strong>{t(`emr_workspace.${field.field}`)}</strong>
                 <span className="emr-workspace-document-text">{field.text}</span>
-                <small>{t('emr_workspace.visit_number', { id: field.source_visit_id })} · {t('emr_workspace.version', { version: field.source_version })}</small>
+                <small>{[
+                  t('emr_workspace.visit_number', { id: field.source_visit_id }),
+                  formatRegistrarDate(transferVisitDate(field, workspace)),
+                  t('emr_workspace.version', { version: field.source_version }),
+                ].filter(Boolean).join(' · ')}</small>
                 <small>{t(field.confirmed_current ? 'emr_workspace.confirmed_today' : 'emr_workspace.historical_only')}</small>
                 {field.transferred_at && <small>{t('emr_workspace.entry_recorded', {
-                  id: field.transferred_by, date: new Date(field.transferred_at).toLocaleString(),
+                  id: field.transferred_by, date: formatRegistrarDateTime(field.transferred_at),
                 })}</small>}
                 {!disabled && <Button type="button" size="small" variant="ghost" onClick={() => onChange({
                   ...value, transferred_fields: value.transferred_fields?.filter((_, item) => item !== index),
@@ -126,7 +132,7 @@ function MeasurementValues({ values }: { values: ReturnType<typeof measurements>
 function HistoryDetails({
   document, patient, disabled, accept,
 }: { document: HistoryDocument; patient: EMRWorkspaceData['patient']; disabled: boolean;
-  accept: (fields: TransferField[], confirmed: boolean) => void }) {
+  accept: (fields: TransferField[], confirmed: boolean) => boolean }) {
   const { t } = useTranslation();
   const [chosen, setChosen] = useState<TransferField[]>([]);
   const [confirmed, setConfirmed] = useState(false);
@@ -135,7 +141,9 @@ function HistoryDetails({
   const values = measurements(document);
   return (
     <div className="emr-workspace-history-document">
-      <p>{t('emr_workspace.visit_number', { id: document.visit_id })} · {t('emr_workspace.version', { version: document.version })}</p>
+      <p>{t('emr_workspace.visit_number', { id: document.visit_id })} · {t('emr_workspace.version', { version: document.version })}
+        {document.visit_date && ` · ${formatRegistrarDate(document.visit_date)}`}</p>
+      {document.signed_at && <small>{t('emr_workspace.signature_time', { date: formatRegistrarDateTime(document.signed_at) })}</small>}
       <Button type="button" variant="outline" size="small" onClick={() => setPreview(true)}>
         {t('emr_workspace.history_preview')}
       </Button>
@@ -146,6 +154,8 @@ function HistoryDetails({
           {!disabled && <label className="emr-workspace-check">
             <input type="checkbox" aria-label={t('emr_workspace.choose_field', { field: t(`emr_workspace.${field}`) })}
               checked={chosen.includes(field)} onChange={event => {
+              // Confirmation applies only to the exact selection reviewed.
+              setConfirmed(false);
               setChosen(event.target.checked ? [...chosen, field] : chosen.filter(item => item !== field));
             }} />
             {t('emr_workspace.choose_field', { field: t(`emr_workspace.${field}`) })}
@@ -162,11 +172,16 @@ function HistoryDetails({
       {!disabled && <>
         <label className="emr-workspace-check">
           <input type="checkbox" aria-label={t('emr_workspace.confirm_today')}
+            disabled={chosen.length === 0}
             checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />
           {t('emr_workspace.confirm_today')}
         </label>
         <Button type="button" size="small" disabled={chosen.length === 0}
-          onClick={() => { accept(chosen, confirmed); setChosen([]); }}>
+          onClick={() => {
+            if (!accept(chosen, confirmed)) return;
+            setChosen([]);
+            setConfirmed(false);
+          }}>
           {t('emr_workspace.transfer')}
         </Button>
       </>}
@@ -190,8 +205,12 @@ export function WorkspaceSidePanel({
   currentVitals?: Record<string, unknown> | undefined;
   currentEcho?: Record<string, unknown> | undefined;
 }) {
-  const { t, language } = useTranslation();
+  const { t } = useTranslation();
   const labReporting = useLabReporting();
+  const compact = useMediaQuery('(max-width: 1199px)');
+  const [expanded, setExpanded] = useState(false);
+  const summaryId = useId();
+  const showSummary = !compact || expanded;
   const [historyPage, setHistoryPage] = useState<{
     snapshot: EMRWorkspaceData;
     items: HistorySummary[];
@@ -285,7 +304,7 @@ export function WorkspaceSidePanel({
   }
 
   function transfer(fields: TransferField[], confirmed: boolean) {
-    if (readOnly || !workspace || !document) return;
+    if (readOnly || !workspace || !document) return false;
     const keep = (followUp.transferred_fields ?? []).filter(
       item => item.source_visit_id !== document.visit_id || item.source_version !== document.version || !fields.includes(item.field),
     );
@@ -295,15 +314,17 @@ export function WorkspaceSidePanel({
       source_version: document.version,
       source_patient_id: workspace.patient.id,
       source_document_id: document.id,
+      source_visit_date: document.visit_date,
       text: document[field],
       confirmed_current: confirmed,
     }));
     if (keep.length + selected.length > 24) {
       setTransferLimit(true);
-      return;
+      return false;
     }
     setTransferLimit(false);
     onFollowUpChange({ ...followUp, transferred_fields: [...keep, ...selected] });
+    return true;
   }
 
   return (
@@ -315,6 +336,14 @@ export function WorkspaceSidePanel({
       </div>}
       {workspace && (
         <>
+          {compact && (
+            <button type="button" className="emr-summary-toggle" aria-expanded={showSummary}
+              aria-controls={summaryId} onClick={() => setExpanded(value => !value)}>
+              {t('emr_workspace.summary_history')}
+              <span aria-hidden="true">{showSummary ? '−' : '+'}</span>
+            </button>
+          )}
+          <div id={summaryId} hidden={!showSummary}>
           <ClinicalSummary workspace={workspace} readOnly={readOnly} reload={reload} />
           <section className="emr-workspace-group">
             <h3>{t('emr_workspace.patient_history')}</h3>
@@ -326,7 +355,8 @@ export function WorkspaceSidePanel({
                   {history.map(item => (
                     <li key={item.id} className="emr-workspace-entry">
                       <Button type="button" variant="ghost" size="small" onClick={() => void openHistory(item)}>
-                        {item.visit_date ?? t('emr_workspace.visit_number', { id: item.visit_id })}
+                        {t('emr_workspace.visit_number', { id: item.visit_id })}
+                        {item.visit_date && ` · ${formatRegistrarDate(item.visit_date)}`}
                       </Button>
                       {item.complaints && <span>{item.complaints}</span>}
                       {item.diagnosis && <strong>{item.diagnosis}</strong>}
@@ -339,7 +369,7 @@ export function WorkspaceSidePanel({
                               interpretation: value.interpretation,
                               value_text: value.value,
                             }))}
-                              {value.finalized_at && ` · ${new Date(value.finalized_at).toLocaleDateString(language)}`}</span>
+                              {value.finalized_at && ` · ${formatRegistrarDate(value.finalized_at)}`}</span>
                             <Button type="button" size="small" variant="ghost" onClick={() => void openLabReport(value.instance_id)}>
                               {t('emr_workspace.lab_report', { id: value.instance_id })}
                             </Button>
@@ -384,13 +414,14 @@ export function WorkspaceSidePanel({
                 <p>{t('emr_workspace.no_entries')}</p>}
               <ol className="emr-workspace-list">
                 {hasCurrentMeasurements && <li className="emr-workspace-entry">
-                  <strong>{t('emr_workspace.today_vitals')} {workspace.visit.date}</strong>
+                  <strong>{t('emr_workspace.today_vitals')} {formatRegistrarDate(workspace.visit.date)}</strong>
                   <MeasurementValues values={currentMeasurements} />
                 </li>}
                 {historyMeasurements.map(({ item, values }) => (
                   <li key={item.id} className="emr-workspace-entry">
                     <Button type="button" variant="ghost" size="small" onClick={() => void openHistory(item)}>
-                      {item.visit_date ?? t('emr_workspace.visit_number', { id: item.visit_id })}
+                      {t('emr_workspace.visit_number', { id: item.visit_id })}
+                        {item.visit_date && ` · ${formatRegistrarDate(item.visit_date)}`}
                     </Button>
                     <MeasurementValues values={values} />
                   </li>
@@ -399,6 +430,7 @@ export function WorkspaceSidePanel({
               <LabTrendPanel visits={labVisits} onOpenReport={instanceId => { void openLabReport(instanceId); }} />
             </details>
           </section>
+          </div>
         </>
       )}
     </aside>

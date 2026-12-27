@@ -1,11 +1,11 @@
 /**
  * ComplaintsField - Эталонное поле «Жалобы»
- * 
+ *
  * v2.0 - Multi-suggestion support:
  * - AI возвращает 2-3 варианта из ранее заполненных шаблонов
  * - Врач выбирает один из вариантов или продолжает вводить
  * - Подсказки основаны на истории EMR, а не на генерации
- * 
+ *
  * Состояния:
  * 1. ПУСТО - placeholder, auto-focus
  * 2. В ПРОЦЕССЕ - печать, auto-save hint
@@ -35,6 +35,8 @@ export interface ComplaintsFieldProps {
   onChange?: (value: string) => void;
   /** Whether the field is editable (read-only when false). */
   isEditable?: boolean;
+  /** The document has been signed or amended. */
+  isSigned?: boolean;
   /** Whether AI suggestions are enabled. */
   aiEnabled?: boolean;
   /** Request AI suggestions for the given draft text; returns 2-3 variants. */
@@ -70,6 +72,7 @@ const ComplaintsField = ({
     value = '',
     onChange,
     isEditable = true,
+    isSigned = false,
     aiEnabled = true,
     onRequestAI,
     error,
@@ -345,10 +348,10 @@ const ComplaintsField = ({
                     </div>
                 )}
 
-                {/* Read-only indicator */}
-                {!isEditable && (
+                {/* A temporarily disabled draft is not a signed document. */}
+                {!isEditable && isSigned && (
                     <div className="complaints-readonly-badge">
-                        🔒 Подписано
+                        🔒 {t('misc.emr_signed')}
                     </div>
                 )}
             </div>
@@ -357,4 +360,3 @@ const ComplaintsField = ({
 };
 
 export default ComplaintsField;
-

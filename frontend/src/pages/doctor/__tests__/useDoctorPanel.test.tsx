@@ -19,6 +19,19 @@ import {
 import { useDoctorTabState } from '../useDoctorTabState';
 import { useDoctorPanelData } from '../useDoctorPanelData';
 
+vi.mock('../../../stores/auth', () => ({ getProfile: vi.fn().mockResolvedValue(null) }));
+vi.mock('../../../api/client', () => ({
+  getAuthSessionGeneration: vi.fn(() => 1),
+  api: { get: vi.fn(async (path: string) => {
+    if (path === '/doctor/my-info') return { data: { doctor: { id: 9 } } };
+    if (path === '/doctor/general/queue/today') return { data: { date: '2026-12-24' } };
+    if (path === '/visits/visits') return { data: [] };
+    if (path === '/appointments/') return { data: [] };
+    throw new Error('unexpected endpoint');
+  }) },
+}));
+
+import { api } from '../../../api/client';
 const t = (key: string, params?: Record<string, unknown>) =>
   params ? `${key}:${JSON.stringify(params)}` : key;
 
@@ -46,7 +59,8 @@ describe('doctorStatus (PR-UI-15-1)', () => {
     expect(getDoctorStatusText('completed', t)).toBe('doctor.status_completed');
     expect(getDoctorStatusText('waiting', t)).toBe('doctor.status_waiting');
     expect(getDoctorStatusText('mystery', t)).toBe('mystery');
-    expect(getDoctorStatusText(undefined, t)).toBe('');
+    expect(getDoctorStatusText(undefined, t)).toBe('status.unknown');
+    expect(getDoctorStatusText('', t)).toBe('status.unknown');
   });
 
   it('a11y context builders include id + name (and time for appointments)', () => {
@@ -266,5 +280,153 @@ describe('Doctor patient links from the header', () => {
     act(() => { void result.current.navigate(-1); });
     expect(result.current.location.search).toBe('?tab=queue');
     expect(requests).toHaveLength(2);
+  });
+});
+describe('doctor-owned daily visits', () => {
+  it('keeps completed and active visits for the same booked patient through a session refresh', async () => {
+    const token = vi.spyOn(tokenManager, 'getAccessToken').mockReturnValue('SYNTHETIC-before');
+    const get = vi.mocked(api.get);
+    get.mockReset();
+    get.mockImplementation(async (path) => {
+      if (path === '/doctor/my-info') return { data: { doctor: { id: 9 } } };
+      if (path === '/doctor/general/queue/today') return { data: { date: '2026-12-24' } };
+      if (path === '/visits/visits') {
+        token.mockReturnValue('SYNTHETIC-after');
+        return { data: [
+          { id: 41, doctor_id: 9, patient_id: 7, planned_date: '2026-12-24', status: 'in_progress' },
+          { id: 42, doctor_id: 9, patient_id: 7, planned_date: '2026-12-24', status: 'closed' },
+        ] };
+      }
+      if (path === '/appointments/') return { data: [
+        { id: 41, doctor_id: 9, patient_id: 7, appointment_date: '2026-12-24', status: 'scheduled' },
+      ] };
+      if (path === '/patients/7') return { data: { id: 7, last_name: 'SYNTHETIC-7' } };
+      throw new Error('unexpected endpoint');
+    });
+    try {
+      const { result } = renderHook(() => useDoctorPanelData({
+        t, setSearchQuery: vi.fn(),
+      }), { wrapper: withRouter() });
+      await waitFor(() => expect(result.current.loading).toBe(false));
+      expect(result.current.loadError).toBeNull();
+      expect(result.current.patients).toHaveLength(1);
+      expect(result.current.appointments).toMatchObject([
+        { id: 'booking-41', source: 'appointment', status: 'scheduled' },
+        { id: 41, source: 'visit', status: 'in_progress' },
+        { id: 42, source: 'visit', status: 'completed' },
+      ]);
+    } finally {
+      token.mockRestore();
+    }
+  });
+
+  it('loads every assigned visit for the server clinic day, including completed visits', async () => {
+    const get = vi.mocked(api.get);
+    get.mockReset();
+    get.mockImplementation(async (path: string, options?: { params?: unknown }) => {
+      if (path === '/doctor/my-info') return { data: { doctor: { id: 9 } } } as never;
+      if (path === '/doctor/general/queue/today') return { data: { date: '2026-12-24' } } as never;
+      if (path === '/visits/visits') {
+        expect(options?.params).toMatchObject({ doctor_id: 9, planned_date: '2026-12-24', offset: 0 });
+        return { data: [
+          { id: 41, doctor_id: 9, patient_id: 7, planned_date: '2026-12-24', status: 'in_progress' },
+          { id: 42, doctor_id: 9, patient_id: 8, planned_date: '2026-12-24', status: 'closed' },
+        ] } as never;
+      }
+      if (path === '/appointments/') {
+        expect(options?.params).toMatchObject({ doctor_id: 9, date_from: '2026-12-24', date_to: '2026-12-24' });
+        return { data: [
+          { id: 50, doctor_id: 9, patient_id: 10, appointment_date: '2026-12-24',
+            appointment_time: '11:00', patient_name: 'SYNTHETIC-10 Demo', status: 'scheduled' },
+        ] } as never;
+      }
+      if (path === '/patients/7') return { data: { id: 7, last_name: 'SYNTHETIC-7', first_name: 'Demo' } } as never;
+      if (path === '/patients/8') return { data: { id: 8, last_name: 'SYNTHETIC-8', first_name: 'Demo' } } as never;
+      throw new Error('unexpected endpoint');
+    });
+    const { result } = renderHook(() => useDoctorPanelData({
+      t, setSearchQuery: vi.fn(),
+    }), { wrapper: withRouter() });
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(get).not.toHaveBeenCalledWith('/patients/10');
+    expect(result.current.loadError).toBeNull();
+    expect(result.current.patients.map((p) => p.id).sort()).toEqual([10, 7, 8]);
+    expect(result.current.appointments).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 'booking-50', patientId: 10, status: 'scheduled' }),
+      expect.objectContaining({ id: 41, patientId: 7, status: 'in_progress' }),
+      expect.objectContaining({ id: 42, patientId: 8, status: 'completed' }),
+    ]));
+  });
+
+  it('fails closed when the canonical doctor identity is missing', async () => {
+    const get = vi.mocked(api.get);
+    get.mockReset();
+    get.mockResolvedValue({ data: {} } as never);
+    const { result } = renderHook(() => useDoctorPanelData({
+      t, setSearchQuery: vi.fn(),
+    }), { wrapper: withRouter() });
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.loadError).toBeTruthy();
+    expect(result.current.patients).toEqual([]);
+    expect(get.mock.calls.some(([path]) => path === '/visits/visits')).toBe(false);
+  });
+});
+describe('doctor worklist boundaries', () => {
+  afterEach(() => vi.useRealTimers());
+  it('rejects a foreign visit on a later page without exposing partial rows', async () => {
+    const get = vi.mocked(api.get);
+    get.mockReset();
+    get.mockImplementation(async (path, config) => {
+      if (path === '/doctor/my-info') return { data: { doctor: { id: 9 } } };
+      if (path === '/doctor/general/queue/today') return { data: { date: '2026-12-24' } };
+      if (path === '/visits/visits') {
+        const offset = (config?.params as { offset: number }).offset;
+        return { data: offset === 0
+          ? Array.from({ length: 500 }, (_, i) => ({
+            id: i + 1, doctor_id: 9, patient_id: 7, planned_date: '2026-12-24', status: 'open',
+          }))
+          : [{ id: 501, doctor_id: 99, patient_id: 8, planned_date: '2026-12-24', status: 'open' }] };
+      }
+      throw new Error('unexpected endpoint');
+    });
+    const { result } = renderHook(() => useDoctorPanelData({
+      t, setSearchQuery: vi.fn(),
+    }), { wrapper: withRouter() });
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.loadError).toBeTruthy();
+    expect(result.current.patients).toEqual([]);
+    expect(result.current.appointments).toEqual([]);
+  });
+
+  it('reloads after the clinic day changes while the panel remains open', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-24T18:59:00Z'));
+    const get = vi.mocked(api.get);
+    get.mockReset();
+    get.mockImplementation(async (path) => {
+      if (path === '/doctor/my-info') {
+        return { data: { doctor: { id: 9 }, queue_settings: { timezone: 'Asia/Tashkent' } } };
+      }
+      if (path === '/doctor/general/queue/today') {
+        return { data: { date: new Date().getUTCDate() === 24 && new Date().getUTCHours() < 19
+          ? '2026-12-24' : '2026-12-25' } };
+      }
+      if (path === '/visits/visits' || path === '/appointments/') return { data: [] };
+      throw new Error('unexpected endpoint');
+    });
+    const { unmount } = renderHook(() => useDoctorPanelData({
+      t, setSearchQuery: vi.fn(),
+    }), { wrapper: withRouter() });
+    try {
+      await act(async () => {});
+      vi.setSystemTime(new Date('2026-12-24T19:01:00Z'));
+      await act(async () => { window.dispatchEvent(new Event('focus')); });
+      expect(get).toHaveBeenCalledWith('/visits/visits', {
+        params: expect.objectContaining({ doctor_id: 9, planned_date: '2026-12-25' }),
+      });
+    } finally {
+      unmount();
+      vi.useRealTimers();
+    }
   });
 });

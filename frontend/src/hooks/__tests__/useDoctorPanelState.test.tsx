@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import { fireEvent, screen, waitFor } from '@testing-library/react';
-import { Link, useLocation } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { describe, expect, it } from 'vitest';
 
 import { renderWithProviders } from '../../test/renderWithProviders';
@@ -48,10 +48,14 @@ function DermatologyPanelStateProbe() {
 function SelectionProbe({ query }: { query: string }) {
   const { selectedPatient, setSelectedPatient, handleTabChange } = useDoctorPanelState();
   const { search } = useLocation();
+  const navigate = useNavigate();
   return (
     <>
       <button type="button" onClick={() => setSelectedPatient({ patient_id: 23, visit_id: 98 } as never)}>Select</button>
       <button type="button" onClick={() => handleTabChange('visit')}>Open visit</button>
+      <button type="button" onClick={() => handleTabChange('patients', undefined, { clearPatientLink: true })}>Manual choice</button>
+      <button type="button" onClick={() => navigate(-1)}>Back</button>
+      <button type="button" onClick={() => navigate(1)}>Forward</button>
       <Link to={'?tab=visit' + query}>Next</Link>
       <output data-testid="current-query">{search}</output>
       <output data-testid="selection">{selectedPatient ? 'active' : 'empty'}</output>
@@ -60,6 +64,31 @@ function SelectionProbe({ query }: { query: string }) {
 }
 
 describe('shared specialist selection across visit links', () => {
+  it('does not carry a linked patient into a different history entry with no IDs', async () => {
+    renderWithProviders(<SelectionProbe query="" />, {
+      routerProps: { initialEntries: ['/doctor/dentistry?patientId=23&visitId=98', '/doctor/dentistry?tab=visit'] },
+    });
+    fireEvent.click(screen.getByText('Back'));
+    await waitFor(() => expect(screen.getByTestId('current-query')).toHaveTextContent('visitId=98'));
+    fireEvent.click(screen.getByText('Select'));
+    expect(screen.getByTestId('selection')).toHaveTextContent('active');
+    fireEvent.click(screen.getByText('Forward'));
+    await waitFor(() => expect(screen.getByTestId('current-query')).toHaveTextContent('?tab=visit'));
+    expect(screen.getByTestId('selection')).toHaveTextContent('empty');
+  });
+
+  it('releases the previous link even when a manual choice stays on Patients', async () => {
+    renderWithProviders(<SelectionProbe query="" />, {
+      routerProps: { initialEntries: ['/doctor/dentistry?tab=patients&patientId=40&visit_id=55&view=day'] },
+    });
+    fireEvent.click(screen.getByText('Select'));
+    fireEvent.click(screen.getByText('Manual choice'));
+    await waitFor(() => expect(screen.getByTestId('current-query').textContent).toBe('?tab=patients&view=day'));
+    fireEvent.click(screen.getByText('Open visit'));
+    await waitFor(() => expect(screen.getByTestId('current-query').textContent).toBe('?tab=visit&view=day'));
+    expect(screen.getByTestId('selection')).toHaveTextContent('active');
+  });
+
   it.each([
     ['&patientId=40&visitId=98x', 'empty'],
     ['&patientId=23&patientId=40&visitId=98', 'empty'],

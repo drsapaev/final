@@ -70,6 +70,49 @@ describe('ModernQueueManager dentist start-visit flow', () => {
     queueMocks.loadQueueSnapshot.mockResolvedValue({ entries: [], is_open: true });
   });
 
+  it('reviews only paired current-day visits without starting or completing them', async () => {
+    const onReviewVisit = vi.fn();
+    const onStartVisit = vi.fn();
+    const active = { id: 41, patient_id: 8, visit_id: 21, number: 6, status: 'in_progress' };
+    queueMocks.getTodayQueue.mockResolvedValue({
+      doctor: { id: 7 }, date: dateUtils.getLocalDateString(), queue_exists: true,
+      entries: [active, { ...active, id: 42, patient_id: null }, { ...active, id: 43, visit_id: null },
+        { ...active, id: 44, number: 7, status: 'served', patient_id: 9, visit_id: 22 },
+        { ...active, id: 45, status: 'waiting' }],
+    });
+    render(<ThemeProvider>
+      <ModernQueueManager mode="doctor" selectedDoctor="7" doctorQueueSpecialty="dentistry"
+        doctors={[{ id: '7', specialty: 'dentistry' }]}
+        onStartVisit={onStartVisit} onReviewVisit={onReviewVisit} />
+    </ThemeProvider>);
+    const links = await screen.findAllByRole('button', { name: /doctor.review_emr/ });
+    expect(links).toHaveLength(2);
+    for (const link of links) await userEvent.click(link);
+    expect(onReviewVisit.mock.calls).toEqual([[8, 21], [9, 22]]);
+    expect(onStartVisit).not.toHaveBeenCalled();
+    expect(queueMocks.callNextPatientInQueue).not.toHaveBeenCalled();
+  });
+
+  it('resumes only a linked active visit without starting or calling another entry', async () => {
+    const onOpenVisit = vi.fn();
+    const onStartVisit = vi.fn();
+    const active = { id: 41, patient_id: 8, visit_id: 21, number: 6, status: 'in_progress' };
+    queueMocks.getTodayQueue.mockResolvedValue({
+      doctor: { id: 7 }, date: dateUtils.getLocalDateString(), queue_exists: true,
+      entries: [active, { ...active, id: 42, patient_id: null }, { ...active, id: 43, visit_id: null },
+        { ...active, id: 44, status: 'served' }, { ...active, id: 45, status: 'waiting' }],
+    });
+    render(<ThemeProvider>
+      <ModernQueueManager mode="doctor" selectedDoctor="7" doctorQueueSpecialty="dermatology"
+        doctors={[{ id: '7', specialty: 'dermatology' }]}
+        onStartVisit={onStartVisit} onOpenVisit={onOpenVisit} />
+    </ThemeProvider>);
+    await userEvent.click(await screen.findByRole('button', { name: /doctor.resume_visit/ }));
+    expect(onOpenVisit).toHaveBeenCalledWith(8, 21);
+    expect(onStartVisit).not.toHaveBeenCalled();
+    expect(queueMocks.callNextPatientInQueue).not.toHaveBeenCalled();
+  });
+
   afterEach(() => {
     vi.useRealTimers();
   });
