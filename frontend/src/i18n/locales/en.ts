@@ -3393,6 +3393,23 @@ const en = {
     transaction_delete_error: 'Ошибка при удалении финансовой транзакции',
     patient_delete_error: 'Ошибка при удалении пациента'
   },
+  setupLab: {
+    title: "Laboratory setup",
+    scope: "This affects the whole lab. The system publishes standard forms, adds missing service links and may update standard units and reference ranges. Verify them before use.",
+    consent: "I confirm loading for the entire laboratory",
+    load: "Load standard forms",
+    loaded: "Check service links and clinical settings.",
+    unmapped: "No standard link for these codes. Check the catalog and forms.",
+    configure: "Open clinical settings in laboratory forms. Assign the lab physician, enter the clinic’s instructions and rules and submit for approval. The assigned physician reviews and approves them under their own account.",
+    permissions: "Laboratory staff permissions",
+    separation: "Use different Lab staff for entry and review. Assign quality control to authorized staff. Only assigned physicians with the required permissions may review and release results.",
+    employee: "Laboratory employee",
+    missing: "Some permissions are missing from the catalog. Contact the system administrator.",
+    grant: "Grant",
+    revoke: "Revoke",
+    grantImpact: "This individual permission has no expiry. You can revoke it here. Check the employee’s authority before confirming.",
+    revokeImpact: "Only the individual grant made here will be revoked. Role and group permissions remain.",
+  },
   quickSetup: {
     title: "Directions and first services",
     start: "Choose directions",

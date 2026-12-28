@@ -10,6 +10,7 @@ import { useTranslation } from '../../i18n/useTranslation';
 import type { QueueAdminDirection } from '../../types/domain/adminQueueDirections';
 import { Button, Checkbox } from '../ui/macos';
 import ClinicWizardDirections from './ClinicWizardDirections';
+import ClinicWizardLab from './ClinicWizardLab';
 import ClinicWizardNames from './ClinicWizardNames';
 import ClinicWizardTeam from './ClinicWizardTeam';
 import ClinicWizardStaff, { DiagnosticStaff } from './ClinicWizardStaff';
@@ -117,6 +118,8 @@ export default function ClinicWizard({ directions, onRefresh }: Props) {
   const { clinic, profiles, version, checks } = snapshot;
   const active = profiles.filter(p => p.active && selected.includes(p.key));
   const valid = selected.length > 0 && selected.length === active.length;
+  const laboratory = active.filter(p => p.issues.some(issue => issue.startsWith('lab_')) ||
+    directions.some(d => d.profile.key === p.key && d.profile.queue_tags.some(tag => tag === 'lab' || tag === 'laboratory')));
   const conflict = failure === 'clinicWizard.conflict';
   const locked = busy || conflict;
   const canEnter = (n: number) => n === 1 || (modePicked && (n === 2 || valid));
@@ -237,6 +240,8 @@ export default function ClinicWizard({ directions, onRefresh }: Props) {
           <ClinicWizardStaff key={'nurse-' + revision} resourceIds={resourceIds} {...shared} />
           <DiagnosticStaff key={'doctor-' + revision} resourceIds={resourceIds} {...shared} />
         </>}
+      {step === 4 && valid && laboratory.length > 0 && <ClinicWizardLab key={revision} {...shared}
+        codes={mode === 'new' ? laboratory.flatMap(p => p.service_issues?.lab_template ?? []) : []} />}
       {step === 5 && valid && <ClinicWizardTabs key={revision} selection={draft} {...shared} />}
       {step === 6 && <>
         <h4>{t('clinicWizard.configChecks')}</h4>

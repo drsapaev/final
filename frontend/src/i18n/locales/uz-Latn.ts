@@ -3393,6 +3393,23 @@ const uzLatn = {
     transaction_delete_error: 'Ошибка при удалении финансовой транзакции',
     patient_delete_error: 'Ошибка при удалении пациента'
   },
+  setupLab: {
+    title: "Laboratoriyani sozlash",
+    scope: "Yuklash butun laboratoriyaga taalluqli. Tizim standart blankalarni chop etadi, xizmatlar bilan yetishmayotgan bog‘lanishlarni qo‘shadi va birliklar hamda me’yoriy qiymatlarni yangilashi mumkin. Ish boshlashdan avval ularni tekshiring.",
+    consent: "Butun laboratoriya uchun yuklashni tasdiqlayman",
+    load: "Standart blankalarni yuklash",
+    loaded: "Xizmat bog‘lanishlari va klinik sozlamalarni tekshiring.",
+    unmapped: "Bu kodlarda standart bog‘lanish yo‘q. Katalog va blankalarni tekshiring.",
+    configure: "Blankalardan klinik sozlamalarni oching. Laboratoriya shifokorini tanlang, klinika yo‘riqnomalari va qoidalarini kiriting va tasdiqlashga yuboring. Tayinlangan shifokor o‘z hisobidan tekshiradi va tasdiqlaydi.",
+    permissions: "Laboratoriya xodimlari huquqlari",
+    separation: "Kiritish va tekshirishni ikki Lab xodimiga taqsimlang. Sifat nazoratini vakolatli xodimga topshiring. Faqat kerakli huquqqa ega tayinlangan shifokorlar natijalarni tekshirishi va chiqarishi mumkin.",
+    employee: "Laboratoriya xodimi",
+    missing: "Ba’zi huquqlar ro‘yxatda yo‘q. Tizim administratoriga murojaat qiling.",
+    grant: "Berish",
+    revoke: "Bekor qilish",
+    grantImpact: "Shaxsiy huquq muddatsiz beriladi. Uni shu yerda bekor qilish mumkin. Tasdiqlashdan avval xodim vakolatini tekshiring.",
+    revokeImpact: "Faqat shu yerda berilgan shaxsiy huquq bekor qilinadi. Rol va guruh huquqlari saqlanadi.",
+  },
   quickSetup: {
     title: "Yo‘nalishlar va birinchi xizmatlar",
     start: "Yo‘nalishlarni tanlash",
