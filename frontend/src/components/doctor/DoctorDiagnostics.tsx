@@ -208,7 +208,10 @@ function DiagnosticControls({ session, target, canRefer }: Props & { session: nu
         {allowReferral && <Button type="button" variant={tab === 'services' ? 'primary' : 'outline'} disabled={pending} aria-expanded={tab === 'services'}
           onClick={() => toggle('services')}>{t('doctor.diagnostic_referral')}</Button>}
         {tab && <Button type="button" variant="ghost" disabled={pending || loading}
-          onClick={() => setRefresh(count => count + 1)}>{t('common.refresh')}</Button>}
+          onClick={() => {
+            setNotice(null);
+            setRefresh(count => count + 1);
+          }}>{t('common.refresh')}</Button>}
       </div>
       {notice && <p role={notice === 'created' || notice === 'confirmed' ? 'status' : 'alert'}>
         {notice === 'repeatFailed' ? t('doctor.repeat_failed') : notice === 'confirmed'

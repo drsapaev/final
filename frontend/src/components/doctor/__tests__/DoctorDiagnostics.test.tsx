@@ -86,6 +86,10 @@ it('confirms a repeat against the exact signed version and retries an uncertain 
   expect(await screen.findByText('Назначен повтор №13')).toBeVisible();
   expect(post.mock.calls[0]).toEqual(post.mock.calls[1]);
   expect(screen.queryByText('Назначить повторно')).toBeNull();
+  expect(screen.getByText(/Направление создано/)).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: 'Обновить' }));
+  expect(await screen.findByText('Назначен повтор №13')).toBeVisible();
+  expect(screen.queryByText(/Направление создано/)).toBeNull();
 });
 
 it('rechecks a changed report and never resubmits an obsolete version', async () => {
