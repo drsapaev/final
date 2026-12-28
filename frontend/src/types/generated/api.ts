@@ -10904,6 +10904,40 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/diagnostics/executions/{execution_id}/incomplete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Interrupt Execution */
+        post: operations["interrupt_execution_api_v1_diagnostics_executions__execution_id__incomplete_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/diagnostics/rooms/{room_id}/entries/{entry_id}/incomplete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Interrupt Entry */
+        post: operations["interrupt_entry_api_v1_diagnostics_rooms__room_id__entries__entry_id__incomplete_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/diagnostics/rooms/{room_id}/studies": {
         parameters: {
             query?: never;
@@ -11019,6 +11053,26 @@ export type paths = {
         get: operations["admin_get_public_booking_settings"];
         /** Replace clinic-wide public booking configuration */
         put: operations["admin_update_public_booking_settings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/clinic/day": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Clinic Day
+         * @description Clinic clock without exposing administrative settings.
+         */
+        get: operations["get_clinic_day_api_v1_clinic_day_get"];
+        put?: never;
         post?: never;
         delete?: never;
         options?: never;
@@ -23882,11 +23936,7 @@ export type paths = {
         };
         /**
          * Export Payments
-         * @description Экспорт всех платежей за период в CSV.
-         *
-         *     NOTE: This route MUST be registered BEFORE /payments/{payment_id} to avoid
-         *     the parametric route shadowing this static route. See test_openapi_contract.py
-         *     test_published_fastapi_routes_do_not_shadow_static_paths_across_routers.
+         * @description Export the entire matching history with bounded memory, before /payments/{payment_id}.
          */
         get: operations["export_payments_api_v1_cashier_payments_export_get"];
         put?: never;
@@ -28832,6 +28882,8 @@ export type components = {
         CartRequest: {
             /** Diagnostic Referral Id */
             diagnostic_referral_id?: number | null;
+            /** Additional Diagnostic Referral Ids */
+            additional_diagnostic_referral_ids?: number[];
             /** Patient Id */
             patient_id: number;
             /** Visits */
@@ -29122,6 +29174,18 @@ export type components = {
              * @default https://api.click.uz/v2
              */
             base_url: string;
+        };
+        /** ClinicDay */
+        ClinicDay: {
+            /**
+             * Day
+             * Format: date
+             */
+            day: string;
+            /** Timezone */
+            timezone: string;
+            /** Refresh After Seconds */
+            refresh_after_seconds: number;
         };
         /** ClinicInfo */
         ClinicInfo: {
@@ -38956,6 +39020,16 @@ export type components = {
             services_names?: string[];
             /** Amount */
             amount: string;
+            /**
+             * Refunded Amount
+             * @default 0
+             */
+            refunded_amount: string;
+            /**
+             * Refundable Amount
+             * @default 0
+             */
+            refundable_amount: string;
             /** Currency */
             currency?: string | null;
             /** Method */
@@ -39373,6 +39447,10 @@ export type components = {
              * Format: date
              */
             visit_date: string;
+            /** Queue Resource Id */
+            queue_resource_id: number;
+            /** Unavailable Reason */
+            unavailable_reason?: ("service" | "room" | "release" | "active_ticket") | null;
         };
         /** PermissionOverrideRequest */
         PermissionOverrideRequest: {
@@ -42780,6 +42858,10 @@ export type components = {
             qr_ready: boolean;
             /** Issues */
             issues: string[];
+            /** Service Issues */
+            service_issues?: {
+                [key: string]: string[];
+            };
         };
         /**
          * ReadinessResponse
@@ -70095,6 +70177,77 @@ export interface operations {
             };
         };
     };
+    interrupt_execution_api_v1_diagnostics_executions__execution_id__incomplete_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                execution_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NurseServingExecutionIncompleteRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NurseServingExecutionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    interrupt_entry_api_v1_diagnostics_rooms__room_id__entries__entry_id__incomplete_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                room_id: number;
+                entry_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NurseServingEntryIncompleteRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NurseServingEntryActionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     studies_api_v1_diagnostics_rooms__room_id__studies_get: {
         parameters: {
             query?: never;
@@ -70472,6 +70625,26 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    get_clinic_day_api_v1_clinic_day_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClinicDay"];
+                };
             };
         };
     };
@@ -95560,6 +95733,10 @@ export interface operations {
                 date_from?: string | null;
                 /** @description Дата окончания */
                 date_to?: string | null;
+                /** @description Пациент */
+                search?: string | null;
+                status?: string | null;
+                method?: string | null;
             };
             header?: never;
             path?: never;
@@ -95573,9 +95750,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "text/csv": string;
                 };
             };
             /** @description Validation Error */

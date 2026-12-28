@@ -33886,6 +33886,129 @@
         }
       }
     },
+    "/api/v1/diagnostics/executions/{execution_id}/incomplete": {
+      "post": {
+        "tags": [
+          "diagnostics"
+        ],
+        "summary": "Interrupt Execution",
+        "operationId": "interrupt_execution_api_v1_diagnostics_executions__execution_id__incomplete_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "execution_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Execution Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NurseServingExecutionIncompleteRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NurseServingExecutionResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/diagnostics/rooms/{room_id}/entries/{entry_id}/incomplete": {
+      "post": {
+        "tags": [
+          "diagnostics"
+        ],
+        "summary": "Interrupt Entry",
+        "operationId": "interrupt_entry_api_v1_diagnostics_rooms__room_id__entries__entry_id__incomplete_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "room_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Room Id"
+            }
+          },
+          {
+            "name": "entry_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Entry Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NurseServingEntryIncompleteRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NurseServingEntryActionResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/diagnostics/rooms/{room_id}/studies": {
       "get": {
         "tags": [
@@ -34407,6 +34530,33 @@
           },
           "503": {
             "description": "The stored booking settings are invalid."
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/clinic/day": {
+      "get": {
+        "tags": [
+          "clinic-management"
+        ],
+        "summary": "Get Clinic Day",
+        "description": "Clinic clock without exposing administrative settings.",
+        "operationId": "get_clinic_day_api_v1_clinic_day_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClinicDay"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -76408,7 +76558,7 @@
           "cashier"
         ],
         "summary": "Export Payments",
-        "description": "Экспорт всех платежей за период в CSV.\n\nNOTE: This route MUST be registered BEFORE /payments/{payment_id} to avoid\nthe parametric route shadowing this static route. See test_openapi_contract.py\ntest_published_fastapi_routes_do_not_shadow_static_paths_across_routers.",
+        "description": "Export the entire matching history with bounded memory, before /payments/{payment_id}.",
         "operationId": "export_payments_api_v1_cashier_payments_export_get",
         "security": [
           {
@@ -76453,17 +76603,65 @@
               "title": "Date To"
             },
             "description": "Дата окончания"
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Пациент",
+              "title": "Search"
+            },
+            "description": "Пациент"
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "name": "method",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Method"
+            }
           }
         ],
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
-              "application/json": {
+              "text/csv": {
                 "schema": {
-                  "type": "object",
-                  "additionalProperties": true,
-                  "title": "Response Export Payments Api V1 Cashier Payments Export Get"
+                  "type": "string"
                 }
               }
             }
@@ -89961,6 +90159,14 @@
             ],
             "title": "Diagnostic Referral Id"
           },
+          "additional_diagnostic_referral_ids": {
+            "items": {
+              "type": "integer",
+              "exclusiveMinimum": 0.0
+            },
+            "type": "array",
+            "title": "Additional Diagnostic Referral Ids"
+          },
           "patient_id": {
             "type": "integer",
             "title": "Patient Id"
@@ -90586,6 +90792,30 @@
         },
         "type": "object",
         "title": "ClickConfig"
+      },
+      "ClinicDay": {
+        "properties": {
+          "day": {
+            "type": "string",
+            "format": "date",
+            "title": "Day"
+          },
+          "timezone": {
+            "type": "string",
+            "title": "Timezone"
+          },
+          "refresh_after_seconds": {
+            "type": "integer",
+            "title": "Refresh After Seconds"
+          }
+        },
+        "type": "object",
+        "required": [
+          "day",
+          "timezone",
+          "refresh_after_seconds"
+        ],
+        "title": "ClinicDay"
       },
       "ClinicInfo": {
         "properties": {
@@ -118006,6 +118236,18 @@
             "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Amount"
           },
+          "refunded_amount": {
+            "type": "string",
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "title": "Refunded Amount",
+            "default": "0"
+          },
+          "refundable_amount": {
+            "type": "string",
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "title": "Refundable Amount",
+            "default": "0"
+          },
           "currency": {
             "anyOf": [
               {
@@ -118875,6 +119117,27 @@
             "type": "string",
             "format": "date",
             "title": "Visit Date"
+          },
+          "queue_resource_id": {
+            "type": "integer",
+            "title": "Queue Resource Id"
+          },
+          "unavailable_reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "service",
+                  "room",
+                  "release",
+                  "active_ticket"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unavailable Reason"
           }
         },
         "additionalProperties": false,
@@ -118889,7 +119152,8 @@
           "queue_tag",
           "price",
           "currency",
-          "visit_date"
+          "visit_date",
+          "queue_resource_id"
         ],
         "title": "Pending"
       },
@@ -127506,6 +127770,16 @@
             },
             "type": "array",
             "title": "Issues"
+          },
+          "service_issues": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": "object",
+            "title": "Service Issues"
           }
         },
         "type": "object",
