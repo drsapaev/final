@@ -4592,6 +4592,26 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/permissions/users/{user_id}/permission-override/{override_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke Wizard Lab Grant
+         * @description Отозвать только индивидуальный допуск, выданный в мастере лаборатории.
+         */
+        delete: operations["revoke_wizard_lab_grant_api_v1_admin_permissions_users__user_id__permission_override__override_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/permissions/cache/clear": {
         parameters: {
             query?: never;
@@ -10711,6 +10731,23 @@ export type paths = {
         put?: never;
         /** Refer */
         post: operations["refer_api_v1_diagnostics_referrals_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/diagnostics/referrals/{referral_id}/repeat": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Repeat Diagnostic Referral */
+        post: operations["repeat_diagnostic_referral_api_v1_diagnostics_referrals__referral_id__repeat_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -24027,6 +24064,26 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/cashier/payments/{payment_id}/refund-options": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Refund Options
+         * @description Preview the payment and service limits. The write verifies them again.
+         */
+        get: operations["get_refund_options_api_v1_cashier_payments__payment_id__refund_options_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/cashier/payments/{payment_id}/refund": {
         parameters: {
             query?: never;
@@ -34499,6 +34556,13 @@ export type components = {
             /** Threshold Display */
             threshold_display?: string | null;
         };
+        /** LabGrantResponse */
+        LabGrantResponse: {
+            /** Permission Id */
+            permission_id: number;
+            /** Override Id */
+            override_id: number;
+        };
         /** LabImportBatch */
         LabImportBatch: {
             /**
@@ -39034,6 +39098,11 @@ export type components = {
          * @description Элемент истории платежей
          */
         PaymentHistoryItem: {
+            /**
+             * Refund Requires Selection
+             * @default false
+             */
+            refund_requires_selection: boolean;
             /** Id */
             id: number;
             /** Patient Id */
@@ -39459,6 +39528,8 @@ export type components = {
             service_id: number;
             /** Id */
             id: number;
+            /** Repeat Of Id */
+            repeat_of_id?: number | null;
             /** Patient Id */
             patient_id: number;
             /** Patient Name */
@@ -42996,11 +43067,40 @@ export type components = {
             /** Expires In */
             expires_in: number;
         };
+        /** RefundLine */
+        RefundLine: {
+            /** Visit Service Id */
+            visit_service_id: number;
+            /** Name */
+            name: string;
+            /** Line Total */
+            line_total: string;
+            /** Refundable Amount */
+            refundable_amount: string;
+        };
+        /** RefundOptions */
+        RefundOptions: {
+            /** Payment Id */
+            payment_id: number;
+            /** Remaining Amount */
+            remaining_amount: string;
+            /** Requires Selection */
+            requires_selection: boolean;
+            /** Lines */
+            lines: components["schemas"]["RefundLine"][];
+        };
         /**
          * RefundRequest
          * @description Запрос на возврат средств
          */
         RefundRequest: {
+            /** Visit Service Id */
+            visit_service_id?: number | null;
+            /**
+             * Whole Remaining
+             * @default false
+             */
+            whole_remaining: boolean;
             /**
              * Amount
              * @description Сумма возврата
@@ -43079,6 +43179,13 @@ export type components = {
          * @description Ответ на запрос возврата
          */
         RefundResponse: {
+            /** Visit Service Id */
+            visit_service_id?: number | null;
+            /**
+             * Whole Remaining
+             * @default false
+             */
+            whole_remaining: boolean;
             /** Id */
             id: number;
             /** Original Amount */
@@ -43500,6 +43607,38 @@ export type components = {
             /** Items */
             items: components["schemas"]["RepeatEligibilityPreviewItem"][];
         };
+        /** RepeatOrder */
+        RepeatOrder: {
+            /** Source Visit Id */
+            source_visit_id: number;
+            /** Patient Id */
+            patient_id: number;
+            /** Expected Version */
+            expected_version: number;
+            /** Repeat Reason */
+            repeat_reason: string;
+            /**
+             * Request Id
+             * Format: uuid4
+             */
+            request_id: string;
+            /** Confirm */
+            confirm: boolean;
+        };
+        /** RepeatReferral */
+        RepeatReferral: {
+            /** Id */
+            id: number;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "pending" | "confirmed";
+            /** Repeat Of Id */
+            repeat_of_id: number;
+            /** Repeat Version */
+            repeat_version: number;
+        };
         /**
          * ReportResponse
          * @description Ответ с отчетом
@@ -43625,6 +43764,19 @@ export type components = {
             id: number;
             /** Source Visit Id */
             source_visit_id: number;
+            /** Repeat Of Id */
+            repeat_of_id?: number | null;
+            /** Repeat Version */
+            repeat_version?: number | null;
+            /** Repeat Reason */
+            repeat_reason?: string | null;
+            /** Next Referral Id */
+            next_referral_id?: number | null;
+            /**
+             * Can Repeat
+             * @default false
+             */
+            can_repeat: boolean;
             /**
              * Signed At
              * Format: date-time
@@ -46807,6 +46959,8 @@ export type components = {
         };
         /** UserPermissionsResponse */
         UserPermissionsResponse: {
+            /** Lab Grants */
+            lab_grants?: components["schemas"]["LabGrantResponse"][];
             /** User Id */
             user_id: number;
             /** Username */
@@ -48242,6 +48396,11 @@ export type components = {
         WeeklyScheduleUpdate: {
             /** Schedules */
             schedules: components["schemas"]["ScheduleBase"][];
+            /**
+             * Only If Empty
+             * @default false
+             */
+            only_if_empty: boolean;
         };
         /** WizardPreview */
         WizardPreview: {
@@ -58920,6 +59079,42 @@ export interface operations {
                 content: {
                     "application/json": {
                         [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    revoke_wizard_lab_grant_api_v1_admin_permissions_users__user_id__permission_override__override_id__delete: {
+        parameters: {
+            query: {
+                permission_id: number;
+            };
+            header?: never;
+            path: {
+                user_id: number;
+                override_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: boolean;
                     };
                 };
             };
@@ -69875,6 +70070,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Referral"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    repeat_diagnostic_referral_api_v1_diagnostics_referrals__referral_id__repeat_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                referral_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RepeatOrder"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RepeatReferral"];
                 };
             };
             /** @description Validation Error */
@@ -95901,6 +96131,37 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_refund_options_api_v1_cashier_payments__payment_id__refund_options_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                payment_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RefundOptions"];
                 };
             };
             /** @description Validation Error */

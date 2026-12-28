@@ -15233,6 +15233,77 @@
         ]
       }
     },
+    "/api/v1/admin/permissions/users/{user_id}/permission-override/{override_id}": {
+      "delete": {
+        "tags": [
+          "group-permissions"
+        ],
+        "summary": "Revoke Wizard Lab Grant",
+        "description": "Отозвать только индивидуальный допуск, выданный в мастере лаборатории.",
+        "operationId": "revoke_wizard_lab_grant_api_v1_admin_permissions_users__user_id__permission_override__override_id__delete",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "User Id"
+            }
+          },
+          {
+            "name": "override_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Override Id"
+            }
+          },
+          {
+            "name": "permission_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "title": "Permission Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "boolean"
+                  },
+                  "title": "Response Revoke Wizard Lab Grant Api V1 Admin Permissions Users  User Id  Permission Override  Override Id  Delete"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/admin/permissions/cache/clear": {
       "post": {
         "tags": [
@@ -33376,6 +33447,63 @@
             "OAuth2PasswordBearer": []
           }
         ]
+      }
+    },
+    "/api/v1/diagnostics/referrals/{referral_id}/repeat": {
+      "post": {
+        "tags": [
+          "diagnostics"
+        ],
+        "summary": "Repeat Diagnostic Referral",
+        "operationId": "repeat_diagnostic_referral_api_v1_diagnostics_referrals__referral_id__repeat_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "referral_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Referral Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RepeatOrder"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RepeatReferral"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/v1/diagnostics/pending": {
@@ -76869,6 +76997,54 @@
         }
       }
     },
+    "/api/v1/cashier/payments/{payment_id}/refund-options": {
+      "get": {
+        "tags": [
+          "cashier"
+        ],
+        "summary": "Get Refund Options",
+        "description": "Preview the payment and service limits. The write verifies them again.",
+        "operationId": "get_refund_options_api_v1_cashier_payments__payment_id__refund_options_get",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "payment_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Payment Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefundOptions"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/cashier/payments/{payment_id}/refund": {
       "post": {
         "tags": [
@@ -105544,6 +105720,24 @@
         ],
         "title": "LabCriticalFindingOut"
       },
+      "LabGrantResponse": {
+        "properties": {
+          "permission_id": {
+            "type": "integer",
+            "title": "Permission Id"
+          },
+          "override_id": {
+            "type": "integer",
+            "title": "Override Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "permission_id",
+          "override_id"
+        ],
+        "title": "LabGrantResponse"
+      },
       "LabImportBatch": {
         "properties": {
           "source": {
@@ -118262,6 +118456,11 @@
       },
       "PaymentHistoryItem": {
         "properties": {
+          "refund_requires_selection": {
+            "type": "boolean",
+            "title": "Refund Requires Selection",
+            "default": false
+          },
           "id": {
             "type": "integer",
             "title": "Id"
@@ -119149,6 +119348,17 @@
           "id": {
             "type": "integer",
             "title": "Id"
+          },
+          "repeat_of_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Repeat Of Id"
           },
           "patient_id": {
             "type": "integer",
@@ -128112,8 +128322,87 @@
         "title": "RefreshTokenResponse",
         "description": "Схема для ответа обновления токена"
       },
+      "RefundLine": {
+        "properties": {
+          "visit_service_id": {
+            "type": "integer",
+            "title": "Visit Service Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "line_total": {
+            "type": "string",
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "title": "Line Total"
+          },
+          "refundable_amount": {
+            "type": "string",
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "title": "Refundable Amount"
+          }
+        },
+        "type": "object",
+        "required": [
+          "visit_service_id",
+          "name",
+          "line_total",
+          "refundable_amount"
+        ],
+        "title": "RefundLine"
+      },
+      "RefundOptions": {
+        "properties": {
+          "payment_id": {
+            "type": "integer",
+            "title": "Payment Id"
+          },
+          "remaining_amount": {
+            "type": "string",
+            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
+            "title": "Remaining Amount"
+          },
+          "requires_selection": {
+            "type": "boolean",
+            "title": "Requires Selection"
+          },
+          "lines": {
+            "items": {
+              "$ref": "#/components/schemas/RefundLine"
+            },
+            "type": "array",
+            "title": "Lines"
+          }
+        },
+        "type": "object",
+        "required": [
+          "payment_id",
+          "remaining_amount",
+          "requires_selection",
+          "lines"
+        ],
+        "title": "RefundOptions"
+      },
       "RefundRequest": {
         "properties": {
+          "visit_service_id": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Visit Service Id"
+          },
+          "whole_remaining": {
+            "type": "boolean",
+            "title": "Whole Remaining",
+            "default": false
+          },
           "amount": {
             "anyOf": [
               {
@@ -128290,6 +128579,22 @@
       },
       "RefundResponse": {
         "properties": {
+          "visit_service_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Visit Service Id"
+          },
+          "whole_remaining": {
+            "type": "boolean",
+            "title": "Whole Remaining",
+            "default": false
+          },
           "id": {
             "type": "integer",
             "title": "Id"
@@ -129634,6 +129939,83 @@
         ],
         "title": "RepeatEligibilityPreviewResponse"
       },
+      "RepeatOrder": {
+        "properties": {
+          "source_visit_id": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Source Visit Id"
+          },
+          "patient_id": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Patient Id"
+          },
+          "expected_version": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Expected Version"
+          },
+          "repeat_reason": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Repeat Reason"
+          },
+          "request_id": {
+            "type": "string",
+            "format": "uuid4",
+            "title": "Request Id"
+          },
+          "confirm": {
+            "type": "boolean",
+            "title": "Confirm"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source_visit_id",
+          "patient_id",
+          "expected_version",
+          "repeat_reason",
+          "request_id",
+          "confirm"
+        ],
+        "title": "RepeatOrder"
+      },
+      "RepeatReferral": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "confirmed"
+            ],
+            "title": "Status"
+          },
+          "repeat_of_id": {
+            "type": "integer",
+            "title": "Repeat Of Id"
+          },
+          "repeat_version": {
+            "type": "integer",
+            "title": "Repeat Version"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "status",
+          "repeat_of_id",
+          "repeat_version"
+        ],
+        "title": "RepeatReferral"
+      },
       "ReportResponse": {
         "properties": {
           "success": {
@@ -129989,6 +130371,55 @@
           "source_visit_id": {
             "type": "integer",
             "title": "Source Visit Id"
+          },
+          "repeat_of_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Repeat Of Id"
+          },
+          "repeat_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Repeat Version"
+          },
+          "repeat_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Repeat Reason"
+          },
+          "next_referral_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Referral Id"
+          },
+          "can_repeat": {
+            "type": "boolean",
+            "title": "Can Repeat",
+            "default": false
           },
           "signed_at": {
             "type": "string",
@@ -138527,6 +138958,13 @@
       },
       "UserPermissionsResponse": {
         "properties": {
+          "lab_grants": {
+            "items": {
+              "$ref": "#/components/schemas/LabGrantResponse"
+            },
+            "type": "array",
+            "title": "Lab Grants"
+          },
           "user_id": {
             "type": "integer",
             "title": "User Id"
@@ -143014,6 +143452,11 @@
             "type": "array",
             "maxItems": 7,
             "title": "Schedules"
+          },
+          "only_if_empty": {
+            "type": "boolean",
+            "title": "Only If Empty",
+            "default": false
           }
         },
         "type": "object",
