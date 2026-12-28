@@ -339,6 +339,16 @@ def _review(send, people, patient, visit, pending, reports, sign):
         send(people["xray"], "POST", ack, version, (404,))
         send(source, "POST", ack, version)
     assert all(row["acknowledged"] for row in send(source, "GET", path))
+    # Clinical receipt is separate from the routine inbox review above.
+    tasks = "/api/v1/lab/critical-communications"
+    inbox = tasks + f"?visit_id={visit}"
+    (task,) = send(source, "GET", inbox)
+    assert task["report_instance_id"] == reports["id"]
+    assert task["available_actions"] == ["acknowledge"]
+    receipt = f"{tasks}/{task['id']}/acknowledge"
+    send(people["xray"], "POST", receipt, expected=(404,))
+    assert send(source, "POST", receipt)["state"] == "acknowledged"
+    assert send(source, "GET", inbox) == []
     send(
         people["xray"],
         "POST",
@@ -363,7 +373,11 @@ def test_clinic_launch_postgres(monkeypatch):
         with Session(owner, expire_on_commit=False, autoflush=False) as db:
             passwords, factors, people, doctors, services, resources, day = seed(db)
             template_id = seed_lab(
-                db, services["laboratory"], people["author"], people["reviewer"]
+                db,
+                services["laboratory"],
+                people["author"],
+                people["reviewer"],
+                critical=True,
             )
         with TestClient(app) as client:
             send = _staff_client(client, passwords, factors)
@@ -420,6 +434,7 @@ def test_clinic_launch_postgres(monkeypatch):
                         patient,
                         child,
                         services[tag].id,
+                        critical=True,
                     )
             assert not send(people["desk"], "GET", BASE + "/pending")
             _review(send, people, patient, visit, pending, report, sign)

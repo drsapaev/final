@@ -44,10 +44,12 @@ def provision_lab(engine: Engine, schema: str, runtime: Engine) -> None:
         lab_report_workflow_events lab_specimens lab_specimen_assignments lab_specimen_events
         lab_report_creation_receipts lab_draft_mutation_receipts
         notification_deliveries notification_events
+        lab_critical_communications lab_critical_communication_events
     """.split()
     updates = {
         "lab_report_instances": "status, updated_at, finalized_at, signer_snapshot, patient_snapshot",
         "lab_specimens": "status, revision, collected_at, received_at, accepted_at",
+        "lab_critical_communications": "recipient_user_id, state, attempts, next_attempt_at, inbox_recorded_at, acknowledged_at, acknowledged_by_id, escalated_at",
     }
     tables = reads + additions
     grantee = engine.dialect.identifier_preparer.quote_identifier(role)
@@ -105,7 +107,7 @@ def provision_lab(engine: Engine, schema: str, runtime: Engine) -> None:
             )
 
 
-def seed_lab(db, service, author, reviewer):
+def seed_lab(db, service, author, reviewer, *, critical=False):
     """Bootstrap the disposable clinic using the normal approval workflow."""
     db.flush()
     assert author.id != reviewer.id
@@ -147,11 +149,29 @@ def seed_lab(db, service, author, reviewer):
                 }
             ],
             "reference_intervals": [],
-            "critical_values": [],
+            "critical_values": [
+                {
+                    "rule_code": "SYNTHETIC-CRITICAL",
+                    "analyte_code": "hgb",
+                    "method_code": "SYNTHETIC",
+                    "unit_code": "g_per_l",
+                    "direction": "below",
+                    "threshold": 135.5,
+                    "source_ref": "test://critical",
+                }
+            ]
+            if critical
+            else [],
             "qc_rules": [],
             "not_applicable_reasons": {
                 "reference_intervals": "Synthetic UI data without clinical ranges.",
-                "critical_values": "Synthetic UI data without clinical thresholds.",
+                **(
+                    {}
+                    if critical
+                    else {
+                        "critical_values": "Synthetic UI data without clinical thresholds."
+                    }
+                ),
                 "qc_rules": "Synthetic manual QC is recorded in the workflow.",
             },
         },
@@ -168,6 +188,15 @@ def seed_lab(db, service, author, reviewer):
     assert template.is_active and any(
         v.status == "PUBLISHED" for v in template.versions
     )
+    if critical:
+        published = next(v for v in template.versions if v.status == "PUBLISHED")
+        draft = reporting.create_template_version(template.id, published.id)
+        hgb = reporting._field_map(draft)["hgb"]
+        hgb.analyte_code = "hgb"
+        hgb.unit_code = "g_per_l"
+        hgb.reference_mode = "static_text"
+        db.commit()
+        reporting.publish_template_version(draft.id)
     reporting.ensure_default_template_bindings()
     code = normalize_service_code(service.service_code or service.code)
     assert code
@@ -223,7 +252,9 @@ def _accept_specimen(send, author, reviewer, report, allocation):
     assert report["id"] in specimen["report_instance_ids"]
 
 
-def run_lab(send, author, reviewer, patient_id, visit_id, service_id):
+def run_lab(
+    send, author, reviewer, patient_id, visit_id, service_id, *, critical=False
+):
     """Find a paid catalog service, release and read back the same report."""
     work = send(author, "POST", LAB + "/worklist/search", {"view": "actionable"})
     (item,) = [
@@ -273,11 +304,18 @@ def run_lab(send, author, reviewer, patient_id, visit_id, service_id):
         {"expected_updated_at": report["updated_at"], "draft_request_id": str(uuid4())}
     )
     values = {"hgb": "135", "wbc": "5.2"}
+    updates = [
+        {"field_key": field, "value_text": value} for field, value in values.items()
+    ]
+    if critical:
+        next(item for item in updates if item["field_key"] == "hgb")["method_code"] = (
+            "SYNTHETIC"
+        )
     saved = send(
         author,
         "POST",
         f"{path}/bulk-values?{query}",
-        [{"field_key": field, "value_text": value} for field, value in values.items()],
+        updates,
     )
     assert set(saved["updated_field_keys"]) == set(values)
     report = saved["instance"]
