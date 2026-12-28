@@ -232,6 +232,64 @@
   font-size: 1.1rem;
 }
 
+/* On TVs keep the destination beside the ticket, above optional details.
+ * Scaling the entire panel clips its edges on wide screens. */
+@media (min-width: 1024px) {
+  .displayboard-current-call--active {
+    padding: 2vw;
+    background: var(--displayboard-dark-card);
+    color: var(--displayboard-dark-ink);
+    box-shadow: none;
+    transform: none;
+    transition: none;
+    animation: none;
+  }
+
+  .displayboard-call-content {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 1vw 4vw;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+    line-height: 1.15;
+  }
+
+  .displayboard-call-number,
+  .displayboard-call-cabinet {
+    order: -1;
+    min-width: 0;
+    max-width: 100%;
+    font-weight: 700;
+    margin: 0;
+  }
+
+  /* Keep rem fallbacks for older TV browsers without clamp(). */
+  .displayboard-call-number {
+    font-size: 6.8rem;
+    font-size: clamp(6.8rem, 100vw / 15, 16rem);
+  }
+
+  .displayboard-call-cabinet {
+    font-size: 3.55rem;
+    font-size: clamp(3.55rem, 3.75vw, 9rem);
+    padding: 0.25em 0.6em;
+    border-radius: 0.25em;
+    background: var(--displayboard-light-card);
+    color: var(--displayboard-light-ink);
+  }
+
+  .displayboard-call-patient,
+  .displayboard-call-doctor {
+    flex-basis: 100%;
+    min-width: 0;
+    margin: 0;
+    font-size: 1.5rem;
+    font-size: clamp(1.5rem, 1.8vw, 4.5rem);
+  }
+}
+
 /* ─── No-call placeholder ─── */
 .displayboard-no-call-icon {
   color: var(--board-text-secondary);
@@ -364,6 +422,26 @@
   gap: 5px;
 }
 
+/* Distance-readable ticket cards; leave compact layouts unchanged. */
+@media (min-width: 1024px) {
+  .displayboard-queue-grid {
+    grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  }
+
+  .displayboard-queue-number {
+    font-size: 3rem;
+  }
+
+  .displayboard-queue-owner,
+  .displayboard-queue-cabinet,
+  .displayboard-queue-patient,
+  .displayboard-queue-badge,
+  .displayboard-queue-time,
+  .displayboard-queue-source {
+    font-size: 1.25rem;
+  }
+}
+
 /* ─── Windows / cabinets ─── */
 .displayboard-windows-wrap { margin-bottom: 30px; }
 .displayboard-windows-title {
@@ -468,4 +546,26 @@
 @keyframes displayboard-scroll {
   0%   { transform: translateX(100%); }
   100% { transform: translateX(-100%); }
+}
+
+.display-device-provisioning__card.tv-pairing {
+  width: min(92vw, 64rem);
+  text-align: center;
+  font-size: clamp(1.1rem, 2.2vw, 2.25rem);
+  line-height: 1.4;
+}
+
+.tv-pairing h1 {
+  font-size: 1.5em;
+  margin: 0 0 0.6em;
+}
+
+.tv-pairing-code {
+  display: block;
+  font-variant-numeric: tabular-nums;
+  font-size: clamp(2rem, min(13vw, 20vh), 9rem);
+  letter-spacing: 0.045em;
+  line-height: 1.2;
+  margin-block: 0.28em;
+  white-space: nowrap;
 }

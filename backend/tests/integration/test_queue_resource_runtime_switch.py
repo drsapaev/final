@@ -3552,9 +3552,7 @@ def test_display_state_snapshots_use_resource_owner(
     db_session.refresh(queue)
     entry = _make_waiting_entry(db_session, queue, number=4)
 
-    manager = dw.DisplayWebSocketManager.__new__(dw.DisplayWebSocketManager)
-    manager.connections = {}
-    manager.board_states = {}
+    manager = dw.DisplayWebSocketManager(call_store=dw.DisplayCallStore(None))
 
     captured: dict = {}
 
@@ -5761,9 +5759,7 @@ def test_display_reconnect_snapshot_defaults_to_clinic_day(
         )
         entry = _make_waiting_entry(db_session, queue, number=7)
 
-        manager = dw.DisplayWebSocketManager.__new__(dw.DisplayWebSocketManager)
-        manager.connections = {}
-        manager.board_states = {}
+        manager = dw.DisplayWebSocketManager(call_store=dw.DisplayCallStore(None))
 
         sent: dict = {}
 
