@@ -9,18 +9,24 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_db, require_active_roles
-from app.models.lab import LabClinicalConfigurationVersion
 from app.models.user import User
 from app.services.lab_clinical_configuration_service import (
     ClinicalConfigurationError,
     approve_version,
     create_draft,
+    list_lab_physicians,
     list_versions,
     submit_for_approval,
     update_draft,
 )
 
 router = APIRouter()
+
+
+class LabPhysicianOption(BaseModel):
+    id: int
+    username: str
+    full_name: str | None
 
 
 class ConfigurationMutation(BaseModel):
@@ -68,6 +74,17 @@ async def _read_mutation(request: Request) -> ConfigurationMutation:
         raise HTTPException(
             status_code=422, detail={"code": "configuration_request_invalid"}
         ) from None
+
+
+@router.get("/lab-physicians", response_model=list[LabPhysicianOption])
+def get_lab_physicians(
+    response: Response,
+    db: Session = Depends(get_db),
+    actor: User = Depends(require_active_roles("Admin")),
+):
+    """Available assignees for the clinical configuration editor only."""
+    response.headers["Cache-Control"] = "private, no-store"
+    return list_lab_physicians(db)
 
 
 @router.get(

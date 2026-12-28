@@ -61,13 +61,11 @@ const pendingAnalyzerMapping = {
 };
 
 function directory(path: string) {
-  if (path === '/users/users') return { total_pages: 1, users: [
-    { id: 7, role: 'Lab', username: 'SYNTHETIC-7', is_active: true },
-    { id: 8, role: 'Lab', username: 'SYNTHETIC-8', is_active: true, profile: { full_name: 'SYNTHETIC-B' } },
-    { id: 9, role: 'Lab', username: 'SYNTHETIC-inactive', is_active: false },
-    { id: 10, role: 'Doctor', username: 'SYNTHETIC-other', is_active: true },
-  ] };
-  if (path === '/users/users/7/profile') return { user_id: 7, full_name: 'SYNTHETIC-A' };
+  if (path === '/clinic/lab-physicians') return [
+    { id: 7, username: 'SYNTHETIC-7', full_name: 'SYNTHETIC-A' },
+    { id: 8, username: 'SYNTHETIC-8', full_name: 'SYNTHETIC-B' },
+    { id: 11, username: 'SYNTHETIC-login', full_name: null },
+  ];
   return [];
 }
 
@@ -118,7 +116,7 @@ describe('LabClinicalConfigurationPanel', () => {
     await screen.findByText('labClinicalConfig.version');
     expect(screen.queryByRole('button', { name: 'labClinicalConfig.approve' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'labClinicalConfig.newDraft' })).toBeNull();
-    expect(mocks.api.get).not.toHaveBeenCalledWith('/users/users', expect.anything());
+    expect(mocks.api.get).not.toHaveBeenCalledWith('/clinic/lab-physicians', expect.anything());
   });
 
   it('lets the assigned Lab physician approve an analyzer mapping version', async () => {
@@ -152,8 +150,7 @@ describe('LabClinicalConfigurationPanel', () => {
     const first = screen.getByLabelText('labClinicalConfig.primary');
     await waitFor(() => expect(first).toBeEnabled());
     fireEvent.click(first);
-    expect(screen.queryByText('SYNTHETIC-inactive')).toBeNull();
-    expect(screen.queryByText('SYNTHETIC-other')).toBeNull();
+    expect(screen.getByRole('option', { name: 'SYNTHETIC-login' })).toBeVisible();
     fireEvent.click(screen.getByRole('option', { name: /SYNTHETIC-A/ }));
     fireEvent.click(screen.getByLabelText('labClinicalConfig.substitute'));
     expect(screen.queryByRole('option', { name: /SYNTHETIC-A/ })).toBeNull();
@@ -221,9 +218,8 @@ describe('LabClinicalConfigurationPanel', () => {
     expect(screen.getByText('labClinicalConfig.editorNew')).toBeVisible();
     expect(mocks.api.get).toHaveBeenCalledWith('/clinic/lab-clinical-configurations');
     expect(mocks.api.get).toHaveBeenCalledWith('/clinic/lab-equipment-integration-approvals');
-    expect(mocks.api.get).toHaveBeenCalledWith('/users/users', expect.objectContaining({
-      params: expect.objectContaining({ role: 'Lab', is_active: true }),
-    }));
+    expect(mocks.api.get).toHaveBeenCalledWith('/clinic/lab-physicians', expect.anything());
+    expect(mocks.api.get.mock.calls.some(([path]) => path.startsWith('/users/'))).toBe(false);
     act(() => notify({ profile: { id: 7, role: 'Lab' } }));
     await screen.findByText('labClinicalConfig.empty');
     expect(screen.queryByText('labClinicalConfig.editorNew')).toBeNull();

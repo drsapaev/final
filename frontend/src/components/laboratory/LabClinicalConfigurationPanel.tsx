@@ -3,7 +3,7 @@ import type { AxiosResponse } from 'axios';
 import { Check, FileText, RefreshCw, Save, Send, SquarePen } from 'lucide-react';
 
 import { api } from '../../api/client';
-import type { components } from '../../types/api';
+import { z } from 'zod';
 import LabClinicalDraftFields, { draftStatus } from './LabClinicalDraftFields';
 import auth from '../../stores/auth';
 import type { UserProfile } from '../../types/domain/auth';
@@ -41,34 +41,17 @@ interface AnalyzerMappingApproval {
 type Feedback = 'methodHelp' | 'reasonHelp' | 'saved' | 'submitted' | 'approved' | 'mappingApproved' | 'invalid' | 'error' | null;
 type Physician = { id: number; label: string };
 
+const physicianOptions = z.array(z.object({
+  id: z.number().int().positive(),
+  username: z.string().min(1),
+  full_name: z.string().nullable(),
+}));
+
 async function readPhysicians(signal: AbortSignal): Promise<Physician[]> {
-  const physicians: Physician[] = [];
-  for (let page = 1; ; page++) {
-    const { data } = await api.get<components['schemas']['UserListResponse']>('/users/users', {
-      params: { role: 'Lab', is_active: true, per_page: 100, page }, signal,
-    });
-    for (const user of data.users) {
-      if (!user.is_active || user.role !== 'Lab') continue;
-      let profile = user.profile;
-      // The list endpoint can omit nested profiles. Fetch only active Lab
-      // accounts, one at a time, and never match a name to a different id.
-      if (!profile) {
-        try {
-          const response = await api.get<NonNullable<typeof user.profile>>(
-            '/users/users/' + user.id + '/profile', { signal },
-          );
-          if (response.data.user_id === user.id) profile = response.data;
-        } catch {
-          if (signal.aborted) return [];
-          // A staff account without a profile is still identifiable by login.
-        }
-      }
-      const name = profile?.full_name?.trim() ||
-        [profile?.last_name, profile?.first_name, profile?.middle_name].filter(Boolean).join(' ');
-      physicians.push({ id: user.id, label: name ? name + ' · ' + user.username : user.username });
-    }
-    if (page >= data.total_pages || !data.users.length) return physicians;
-  }
+  const { data } = await api.get<unknown>('/clinic/lab-physicians', { signal });
+  return physicianOptions.parse(data).map(({ id, username, full_name }) => ({
+    id, label: full_name ? full_name + ' · ' + username : username,
+  }));
 }
 
 const EMPTY_SNAPSHOT = JSON.stringify({
