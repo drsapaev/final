@@ -486,7 +486,7 @@ def sign(db, actor, room_id, execution_id, data):
     completed = (
         _completed(db, room_id)
         .filter(ServiceExecution.id == execution_id)
-        .with_for_update(of=VisitService)
+        .with_for_update(of=(Visit, VisitService))
         .first()
     )
     if not completed:
@@ -500,6 +500,33 @@ def sign(db, actor, room_id, execution_id, data):
     )
     if data.expected_version != (latest.version if latest else 0):
         raise HTTPException(409, "result_version_conflict")
+    # Only this referral owns a separate one-line visit. A signed execution
+    # in a mixed visit cannot complete other services or the consultation.
+    if latest is None and visit.status in {"open", "in_progress"}:
+        referral = (
+            db.query(DiagnosticReferral.id)
+            .filter_by(
+                visit_service_id=line.id,
+                visit_id=visit.id,
+                patient_id=patient.id,
+                queue_resource_id=room_id,
+                service_id=line.service_id,
+            )
+            .first()
+        )
+        if (
+            referral
+            and db.query(VisitService.id).filter_by(visit_id=visit.id).count() == 1
+        ):
+            from app.services.visit_lifecycle_service import VisitLifecycleService
+
+            VisitLifecycleService(db).complete_visit(
+                visit_id=visit.id,
+                current_user=actor,
+                commit=False,
+                from_status=("open", "in_progress"),
+                completed_by_user_id=actor.id,
+            )
     result = DiagnosticResult(
         execution_id=execution.id,
         visit_service_id=line.id,

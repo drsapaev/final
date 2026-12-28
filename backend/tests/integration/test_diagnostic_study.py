@@ -194,7 +194,13 @@ def test_imaging_workflow(
     assert send(signer, "GET", room + "/studies")[0]["execution_id"] == eid
     send(nurse, "POST", sign, data, (403,))
     send(source, "POST", sign, data, (403,))
+    assert db.get(Visit, order.visit_id).status == "in_progress"
     send(signer, "POST", sign, data)
+    db.expire_all()
+    study_visit = db.get(Visit, order.visit_id)
+    assert study_visit.status == "completed"
+    assert study_visit.completed_by_user_id == signer.id
+    completed_at = study_visit.updated_at
     send(signer, "POST", sign, data, (409,))
     result = send(source, "GET", BASE + "/inbox")[0]
     assert not result["acknowledged"] and result["version"] == 1
@@ -206,6 +212,8 @@ def test_imaging_workflow(
     send(signer, "POST", sign, {"conclusion": "Amended", "expected_version": 1})
     send(source, "POST", ack, {"version": 1}, (409,))
     assert not send(source, "GET", BASE + "/inbox")[0]["acknowledged"]
+    db.expire_all()
+    assert study_visit.updated_at == completed_at and study_visit.status == "completed"
     assert db.query(DiagnosticAcknowledgement).count() == 1
     assert db.query(DiagnosticResult).count() == 2
     assert visit.status == "closed"
