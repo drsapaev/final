@@ -43337,8 +43337,6 @@ export type components = {
         };
         /** Result */
         Result: {
-            /** Execution Id */
-            execution_id: number;
             /** Visit Id */
             visit_id: number;
             /** Patient Id */
@@ -43362,8 +43360,16 @@ export type components = {
             signed_at: string;
             /** Acknowledged */
             acknowledged: boolean;
+            /** Execution Id */
+            execution_id: number | null;
             /** Signed By */
-            signed_by: number;
+            signed_by: number | null;
+            /** Signed By User Id */
+            signed_by_user_id?: number | null;
+            /** Lab Order Id */
+            lab_order_id?: number | null;
+            /** Lab Report Id */
+            lab_report_id?: number | null;
         };
         /** ReviewedPrescriptionText */
         ReviewedPrescriptionText: {
@@ -44881,8 +44887,6 @@ export type components = {
         };
         /** Study */
         Study: {
-            /** Execution Id */
-            execution_id: number;
             /** Visit Id */
             visit_id: number;
             /** Patient Id */
@@ -44895,6 +44899,8 @@ export type components = {
             version: number;
             /** Conclusion */
             conclusion: string | null;
+            /** Execution Id */
+            execution_id: number;
         };
         /** StudyService */
         StudyService: {

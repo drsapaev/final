@@ -129163,10 +129163,6 @@
       },
       "Result": {
         "properties": {
-          "execution_id": {
-            "type": "integer",
-            "title": "Execution Id"
-          },
           "visit_id": {
             "type": "integer",
             "title": "Visit Id"
@@ -129215,14 +129211,64 @@
             "type": "boolean",
             "title": "Acknowledged"
           },
+          "execution_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Execution Id"
+          },
           "signed_by": {
-            "type": "integer",
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Signed By"
+          },
+          "signed_by_user_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Signed By User Id"
+          },
+          "lab_order_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lab Order Id"
+          },
+          "lab_report_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lab Report Id"
           }
         },
         "type": "object",
         "required": [
-          "execution_id",
           "visit_id",
           "patient_id",
           "patient_name",
@@ -129233,6 +129279,7 @@
           "source_visit_id",
           "signed_at",
           "acknowledged",
+          "execution_id",
           "signed_by"
         ],
         "title": "Result"
@@ -133459,10 +133506,6 @@
       },
       "Study": {
         "properties": {
-          "execution_id": {
-            "type": "integer",
-            "title": "Execution Id"
-          },
           "visit_id": {
             "type": "integer",
             "title": "Visit Id"
@@ -133493,17 +133536,21 @@
               }
             ],
             "title": "Conclusion"
+          },
+          "execution_id": {
+            "type": "integer",
+            "title": "Execution Id"
           }
         },
         "type": "object",
         "required": [
-          "execution_id",
           "visit_id",
           "patient_id",
           "patient_name",
           "service_name",
           "version",
-          "conclusion"
+          "conclusion",
+          "execution_id"
         ],
         "title": "Study"
       },
