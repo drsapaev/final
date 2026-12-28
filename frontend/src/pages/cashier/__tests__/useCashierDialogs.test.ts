@@ -36,6 +36,7 @@ describe('cashierDialogsReducer (PR-UI-14-3)', () => {
       refundDialogOpen: false,
       refundPaymentId: null,
       refundPaymentAmount: 0,
+      refundLimit: 0,
       refundAmount: '',
       refundReason: '',
       hourlyStats: [],
@@ -109,17 +110,12 @@ describe('cashierDialogsReducer (PR-UI-14-3)', () => {
       expect(next.refundReason).toBe('');
     });
 
-    it('REFUND_DIALOG_OPENED tolerates missing id/amount fields (verbatim quirk: amount 0 minus refunded stays negative)', () => {
-      const next = cashierDialogsReducer(
-        initialCashierDialogsState,
-        { type: 'REFUND_DIALOG_OPENED', payment: paymentRow({ id: undefined, amount: undefined }) as never },
-      );
-      expect(next.refundPaymentId).toBeNull();
-      expect(next.refundPaymentAmount).toBe(0);
-      // Verbatim original formula: String(Number(amount ?? 0) - Number(refunded ?? 0))
-      // with amount missing and refunded 30 -> '-30' (pre-existing semantics,
-      // preserved 1:1 by PR-UI-14-3).
-      expect(next.refundAmount).toBe('-30');
+    it('uses the exact server balance when reopening a partial refund', () => {
+      const next = cashierDialogsReducer(initialCashierDialogsState,
+        { type: 'REFUND_DIALOG_OPENED', payment: { id: 12, amount: '50.00', refundable_amount: '29.25' } });
+      expect(next.refundPaymentId).toBe(12);
+      expect(next.refundLimit).toBe(29.25);
+      expect(next.refundAmount).toBe('29.25');
     });
 
     it('REFUND_DIALOG_CLOSED closes but keeps values', () => {

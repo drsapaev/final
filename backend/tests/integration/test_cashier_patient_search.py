@@ -80,3 +80,21 @@ def test_cashier_patient_filter_precedes_pagination(client, admin_auth_headers, 
         assert search(invalid)["items"] == []
     if path == "payments":
         assert search(f"patient:{namesakes[0]}", status="cancelled")["items"] == []
+
+
+def test_history_keeps_each_payment_and_remaining_refund(db_session, client, admin_auth_headers, namesakes):
+    visit = db_session.query(Visit).filter_by(patient_id=namesakes[0]).one()
+    first = db_session.query(Payment).filter_by(visit_id=visit.id).one()
+    first.refunded_amount = Decimal("10.75")
+    second = Payment(visit_id=visit.id, amount=Decimal("25"), method="card", currency="UZS",
+                     status="paid", created_at=first.created_at)
+    db_session.add(second)
+    db_session.commit()
+    response = client.get("/api/v1/cashier/payments", params={"search": f"patient:{namesakes[0]}"},
+                          headers=admin_auth_headers)
+    assert response.status_code == 200
+    rows = {r["id"]: r for r in response.json()["items"]}
+    assert set(rows) == {first.id, second.id}
+    assert Decimal(rows[first.id]["refunded_amount"]) == Decimal("10.75")
+    assert Decimal(rows[first.id]["refundable_amount"]) == Decimal("29.25")
+    assert Decimal(rows[second.id]["refundable_amount"]) == 25

@@ -59,7 +59,8 @@ export interface CashierPaymentRow {
   patient_name?: unknown;
   patient_phone?: string;
   patient_id?: string | number;
-  refunded_amount?: number;
+  refunded_amount?: number | string;
+  refundable_amount?: number | string;
   available_actions?: unknown[];
   can_cancel?: boolean;
   can_refund?: boolean;

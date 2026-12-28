@@ -17,7 +17,7 @@ import {
 } from './cashier/cashierPaymentContracts';
 import { useCashierWorklistData } from './cashier/useCashierWorklistData';
 import {
-  groupPaymentsByPatientAndTime,
+  buildCashierPaymentRows,
   sortCashierPayments,
 } from './cashier/cashierPaymentRows';
 import { useCashierDialogs } from './cashier/useCashierDialogs';
@@ -90,7 +90,7 @@ const CashierPanel = () => {
   const {
     paymentSuccess, paymentError,
     cancelPaymentContext, cancelDialogOpen, cancelReason,
-    refundDialogOpen, refundPaymentId, refundPaymentAmount, refundAmount, refundReason,
+    refundDialogOpen, refundPaymentId, refundPaymentAmount, refundLimit, refundAmount, refundReason,
     hourlyStats, showHourlyChart,
   } = dialogs;
 
@@ -154,8 +154,8 @@ const CashierPanel = () => {
 
   // PR-UI-14-2: grouping + client-side sort moved verbatim to
   // ./cashier/cashierPaymentRows.ts (presentation-only view-model).
-  const groupedPayments = groupPaymentsByPatientAndTime(payments);
-  const sortedPayments = sortCashierPayments(groupedPayments, sortField, sortDir);
+  const historyRows = buildCashierPaymentRows(payments);
+  const sortedPayments = sortCashierPayments(historyRows, sortField, sortDir);
 
   const filteredPayments = sortedPayments;
 
@@ -316,6 +316,8 @@ const CashierPanel = () => {
             setPaymentSuccess={setPaymentSuccess}
             refundDialogOpen={refundDialogOpen}
             closeRefundDialog={closeRefundDialog}
+            refundPaymentId={refundPaymentId}
+            refundLimit={refundLimit}
             refundPaymentAmount={refundPaymentAmount}
             refundAmount={refundAmount}
             setRefundAmount={setRefundAmount}

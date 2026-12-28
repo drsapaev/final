@@ -275,14 +275,19 @@ const CashierHistoryTable = ({
                     {String(row.patient ?? '')}
                   </td>
                   <td className="cashier-text-sm cashier-text-primary">
-                    {serviceNames || (typeof row.service === 'string' && row.service) ||
-                      receiptIds.map((id) => tI18n('cashier.payment_id_label', { id })).join(', ') || '—'}
+                    {serviceNames || (typeof row.service === 'string' && row.service)}
+                    <div className="cashier-date-sub">
+                      {receiptIds.map((id) => tI18n('cashier.payment_id_label', { id })).join(', ') || '—'}
+                    </div>
                   </td>
                   <td className="cashier-text-sm cashier-text-primary">
                     {method || '—'}
                   </td>
                   <td className="cashier-text-sm cashier-text-primary">
-                    {format(row.total_amount || row.amount || 0)}
+                    {format(row.total_amount ?? row.amount ?? 0)}
+                    {Number(row.refunded_amount) > 0 && <div className="cashier-date-sub">
+                      {tI18n('cashier.refunded_total')} {format(Number(row.refunded_amount))}
+                    </div>}
                   </td>
                   <td className="cashier-cell-padded">
                     <Badge

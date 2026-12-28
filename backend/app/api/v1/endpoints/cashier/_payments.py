@@ -476,6 +476,8 @@ async def get_payments(
                     visit_id=payment.visit_id,
                     services_names=service_names.get(payment.visit_id, []) if payment.visit_id else [],
                     amount=payment.amount,
+                    refunded_amount=payment.refunded_amount or Decimal("0"),
+                    refundable_amount=max(Decimal("0"), _cashier_payment_available_amount(payment)),
                     currency=_cashier_payment_currency(payment.currency),
                     method=payment.method if hasattr(payment, "method") else "cash",
                     status=payment.status,

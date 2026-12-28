@@ -177,6 +177,8 @@ class PaymentHistoryItem(BaseModel):
         description="Наименования услуг визита в порядке добавления, без распределения суммы платежа.",
     )
     amount: Decimal
+    refunded_amount: Decimal = Decimal("0")
+    refundable_amount: Decimal = Decimal("0")
     currency: str | None = None
     method: str
     status: str

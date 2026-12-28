@@ -79,6 +79,8 @@ interface CashierDialogsLayerProps {
   // refund dialog
   refundDialogOpen: boolean;
   closeRefundDialog: () => void;
+  refundPaymentId: string | number | null;
+  refundLimit: number;
   refundPaymentAmount: number;
   refundAmount: string;
   setRefundAmount: (amount: string) => void;
@@ -118,7 +120,7 @@ const CashierDialogsLayer = ({
   setPaymentSuccess,
   refundDialogOpen,
   closeRefundDialog,
-  refundPaymentAmount,
+  refundPaymentId, refundLimit, refundPaymentAmount,
   refundAmount,
   setRefundAmount,
   refundReason,
@@ -299,7 +301,7 @@ const CashierDialogsLayer = ({
       <Dialog open={refundDialogOpen} onClose={closeRefundDialog}>
         <DialogTitle>
           <Box display="flex" alignItems="center">
-            {tI18n('cashier.refund_title')}
+            {tI18n('cashier.refund_title')} · {tI18n('cashier.payment_id_label', { id: refundPaymentId })}
           </Box>
         </DialogTitle>
         <DialogContent>
@@ -315,8 +317,9 @@ const CashierDialogsLayer = ({
                 value={refundAmount}
                 onChange={(e) => setRefundAmount(e.target.value)}
                 className="cashier-refund-input"
-                max={refundPaymentAmount}
-                min={1} />
+                max={refundLimit}
+                step="0.01"
+                min={0.01} />
 
             </Box>
             <Box>
@@ -336,7 +339,8 @@ const CashierDialogsLayer = ({
           <Button variant="outline" onClick={closeRefundDialog}>
             {tI18n('cashier.cancel')}
           </Button>
-          <Button variant="danger" onClick={handleRefund} disabled={processingAction?.type === 'refund'}>
+          <Button variant="danger" onClick={handleRefund} disabled={processingAction?.type === 'refund' || !refundPaymentId ||
+            !(Number(refundAmount) > 0 && Number(refundAmount) <= refundLimit)}>
             {processingAction?.type === 'refund' ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : null}
             {tI18n('cashier.refund_execute_btn')}
           </Button>
