@@ -1547,9 +1547,9 @@ const sharedDepartments = [
   { id: 'ultrasound', labelKey: 'clinicWizard.ultrasound', icon: Waves },
   { id: 'physiotherapy', labelKey: 'clinicWizard.physiotherapy', icon: Activity },
 ] as const;
-type ServiceCategory = 'specialists' | 'laboratory' | 'procedures' | typeof sharedDepartments[number]['id'];
+type WizardCatalogTab = 'specialists' | 'laboratory' | 'procedures' | typeof sharedDepartments[number]['id'];
 
-export const queueTagToWizardCategory = (value: unknown): Exclude<ServiceCategory, 'specialists'> | null => {
+export const queueTagToWizardCategory = (value: unknown): Exclude<WizardCatalogTab, 'specialists'> | null => {
   const tag = String(value ?? '').trim().toLowerCase();
   if (tag === 'lab' || tag === 'laboratory') return 'laboratory';
   if (tag === 'procedures' || tag === 'procedure') return 'procedures';
@@ -1566,7 +1566,7 @@ export const serviceCodeToWizardCategory = (value: unknown): 'laboratory' | 'pro
   return null;
 };
 
-export const activeTabToWizardCategory = (value: unknown): ServiceCategory =>
+export const activeTabToWizardCategory = (value: unknown): WizardCatalogTab =>
   queueTagToWizardCategory(value) ?? 'specialists';
 
 interface ServiceItemLike {
@@ -1580,7 +1580,7 @@ interface ServiceItemLike {
 export const resolveInitialServiceCategory = (
   items: ServiceItemLike[] = [],
   activeTabValue: unknown = ''
-): ServiceCategory => {
+): WizardCatalogTab => {
   const firstItem = (Array.isArray(items) ? items : []).find(Boolean) as ServiceItemLike | undefined;
   const itemCategory = queueTagToWizardCategory(firstItem?.queue_tag) ?? serviceCodeToWizardCategory(
     firstItem?.service_code || firstItem?.code || firstItem?._temp_name || firstItem?.service_name
