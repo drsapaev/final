@@ -2185,6 +2185,40 @@ jobs:
             emit_startup_failure backend_token
             exit 1
           fi
+      - name: Verify Lab candidate against its running backend and disposable database
+        if: inputs.native-lab-candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          d="$RUNNER_TEMP/miniapp-native-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          # The frozen application predates the verifier. Use the reviewed
+          # workflow copy, but resolve migration sources in the candidate.
+          checker="$d/check_acceptance_revision.py"
+          git -C "$d/source" show "$WORKFLOW_SHA:scripts/check_acceptance_revision.py" > "$checker"
+          test "$(git hash-object --no-filters "$checker")" = 7207fa75cb111a2a85d921bf35dab07955360d7a
+          if ! executed_sha="$("$d/compose" exec -T backend python -c \
+            'import json, urllib.request; print(json.load(urllib.request.urlopen("http://127.0.0.1:18000/", timeout=10))["version"])' 2>/dev/null)" ||
+            [[ ! "$executed_sha" =~ ^[a-f0-9]{40}$ ]]; then
+            echo '::error::Lab backend revision unavailable.'
+            exit 1
+          fi
+          # Preserve every row, including duplicates. Never consume partial output on failure.
+          if ! "$d/compose" exec -T postgres psql -XqAt -0 --set ON_ERROR_STOP=on \
+            -U miniapp_synthetic -d miniapp_synthetic \
+            -c 'BEGIN READ ONLY; SELECT version_num FROM public.alembic_version; COMMIT;' \
+            > "$d/lab-heads" 2>/dev/null; then
+            echo '::error::Lab database revision unavailable.'
+            exit 1
+          fi
+          mapfile -d '' -t heads < "$d/lab-heads"
+          observed=()
+          for head in "${heads[@]}"; do
+            observed+=("--observed-head=$head")
+          done
+          python3 -I -B "$checker" --repo "$d/source" --target-sha "$REVIEWED_SHA" \
+            --candidate-sha de42cd5325b8e33a022355c78ca5e55566984e91 --executed-sha "$executed_sha" \
+            --declared-head 0177_morning_qr_closed_at "${observed[@]}" >> "$GITHUB_STEP_SUMMARY"
       - name: Verify Mini App revision and reject out-of-scope requests
         shell: bash
         run: |
