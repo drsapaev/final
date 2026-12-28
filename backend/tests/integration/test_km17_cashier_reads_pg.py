@@ -18,11 +18,11 @@ SCRIPT = (
 
 def _snapshot(conn):
     # Include system columns (xmin has a negative attnum), grant options and
-    # every grantee so a change leaking to another role is visible too.
+    # every grantee and grantor so a change leaking to another role is visible too.
     return set(
         conn.execute(
             """
-            SELECT t.relname, a.attname, p.grantee::regrole::text,
+            SELECT t.relname, a.attname, p.grantee::regrole::text, p.grantor::regrole::text,
                    p.privilege_type, p.is_grantable
               FROM pg_class t JOIN pg_attribute a ON a.attrelid=t.oid
               CROSS JOIN LATERAL aclexplode(a.attacl) p
@@ -45,7 +45,6 @@ def _tables_and_policies(conn):
 
 
 def test_cashier_reads_are_atomic_and_column_only():
-
     dsn = os.environ.get("KM17_CASHIER_TEST_DSN")
     if not dsn:
         pytest.skip("requires isolated km17 pre-grant fixture")
@@ -88,8 +87,15 @@ def test_cashier_reads_are_atomic_and_column_only():
             conn.execute(SCRIPT)
             conn.execute(SCRIPT)
             assert _snapshot(conn) == before | {
-                ("payments", "xmin", "km17_app", "SELECT", False),
-                ("payment_visits", "created_at", "km17_app", "SELECT", False),
+                ("payments", "xmin", "km17_app", "km17_owner", "SELECT", False),
+                (
+                    "payment_visits",
+                    "created_at",
+                    "km17_app",
+                    "km17_owner",
+                    "SELECT",
+                    False,
+                ),
             }
             assert len(_snapshot(conn)) == len(before) + 2
             assert _tables_and_policies(conn) == policies
