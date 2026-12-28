@@ -116,6 +116,7 @@ async function openRegistrarWithTabs(page: Page, expectedLabels: string[]) {
 // Keep the filter, ticket date and receipt timestamp stable across test days.
 const cashierInstant = '2026-08-29T06:00:00.000Z';
 const cashierDay = cashierInstant.slice(0, 10);
+const cashierClinicDay = { day: cashierDay, timezone: 'Asia/Tashkent', refresh_after_seconds: 13 * 3600 };
 const samplePendingPayment = {
   id: 2001, patient_id: 101, patient_last_name: 'Тестов', patient_first_name: 'А.',
   patient_name: 'Тестов А. А.',
@@ -193,6 +194,7 @@ test.describe('Visual regression — cashier panel', () => {
       const { pathname } = url;
       if (pathname === '/api/v1/setup/status') { await route.fulfill(jsonResponse({ initialized: true })); return; }
       if (pathname === '/api/v1/auth/me') { await route.fulfill(jsonResponse(cashierProfile)); return; }
+      if (pathname === '/api/v1/clinic/day') { await route.fulfill(jsonResponse(cashierClinicDay)); return; }
       if (pathname === '/api/v1/cashier/pending-payments') {
         await route.fulfill(jsonResponse({ success: true, data: [samplePendingPayment], items: [samplePendingPayment], total: 1, page: 1, size: 20, pages: 1, pagination: { pages: 1, total: 1 } }));
         return;
@@ -238,6 +240,7 @@ test.describe('Visual regression — cashier panel', () => {
       const { pathname } = url;
       if (pathname === '/api/v1/setup/status') { await route.fulfill(jsonResponse({ initialized: true })); return; }
       if (pathname === '/api/v1/auth/me') { await route.fulfill(jsonResponse(cashierProfile)); return; }
+      if (pathname === '/api/v1/clinic/day') { await route.fulfill(jsonResponse(cashierClinicDay)); return; }
       if (pathname === '/api/v1/cashier/payments') { await route.fulfill(jsonResponse({ success: true, data: [], items: [], total: 0, page: 1, size: 20, pages: 1, pagination: { pages: 1, total: 0 } })); return; }
       if (pathname === '/api/v1/cashier/stats') { await route.fulfill(jsonResponse({ total_amount: 0, cash_amount: 0, card_amount: 0, pending_count: 0, pending_amount: 0, paid_count: 0, cancelled_count: 0 })); return; }
       await route.fulfill(jsonResponse({ success: true }));
@@ -1757,6 +1760,10 @@ test.describe('Visual regression — PR-UI-18 twelve screens · part 2: doctor, 
     await page.clock.install({ time: PR18P2_INSTANT });
     await page.routeWebSocket('**/*', ws => { ws.close(); });
     await installAuthenticatedQaHarness(page, { role });
+    if (role === 'Cashier') {
+      await page.route('**/api/v1/clinic/day', (route) =>
+        route.fulfill(jsonResponse({ ...cashierClinicDay, refresh_after_seconds: 12 * 3600 })));
+    }
     if (role === 'Doctor') {
       // The worklist requires a clinic day and plain visit/appointment arrays.
       await page.route('**/api/v1/doctor/general/queue/today', (route) =>
