@@ -664,6 +664,39 @@ describe('NURSE-V2 N2-5 tablet — board-read 403/404 (owner review P1)', () => 
     ).toBeInTheDocument();
   });
 
+  it('distinguishes the inactive daily queue and reloads it after registration', async () => {
+    const user = userEvent.setup();
+    setup({ board: WAITING_BOARD });
+    expect(await screen.findByText('Анна Тестова')).toBeInTheDocument();
+    boardMock.mockRejectedValueOnce({
+      response: { status: 404, data: {
+        detail: "Очередь рабочего места не активна на дату 2026-09-21 (queue_tag='tag_proc')",
+      } },
+    });
+    await user.click(screen.getByRole('button', { name: 'Обновить' }));
+    const message = await screen.findByText(/Очередь на сегодня не открыта/);
+    expect(message.closest('[role="status"]')).not.toBeNull();
+    expect(screen.queryByText('Анна Тестова')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Рабочее место недоступно/)).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Повторить' }));
+    expect(await screen.findByText('Анна Тестова')).toBeInTheDocument();
+    expect(message).not.toBeInTheDocument();
+  });
+
+  it('does not treat a different station’s 404 as an inactive daily queue', async () => {
+    const user = userEvent.setup();
+    setup({ board: WAITING_BOARD });
+    expect(await screen.findByText('Анна Тестова')).toBeInTheDocument();
+    boardMock.mockRejectedValueOnce({
+      response: { status: 404, data: {
+        detail: "Очередь рабочего места не активна на дату 2026-09-21 (queue_tag='other')",
+      } },
+    });
+    await user.click(screen.getByRole('button', { name: 'Обновить' }));
+    expect(await screen.findByText(/Рабочее место недоступно/)).toBeInTheDocument();
+    expect(screen.queryByText(/Очередь на сегодня не открыта/)).not.toBeInTheDocument();
+  });
+
   it('network failure on refresh: the stale board STAYS and the error is VISIBLE', async () => {
     const user = userEvent.setup();
     setup({ board: WAITING_BOARD });

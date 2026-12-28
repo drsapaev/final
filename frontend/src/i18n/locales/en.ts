@@ -12609,6 +12609,7 @@ const en = {
     refresh: 'Refresh',
     workplace_none: 'No assigned workstation',
     workplace_none_hint: 'You have no workstation assigned today. Please contact the clinic administrator.',
+    queue_inactive_today: 'Today’s queue is not open. Refresh after the first ticket is issued. If a ticket has already been issued, contact reception.',
     workplace_select: 'Select a workstation',
     workplace_change: 'Switch',
     station_cabinet: 'Room {cabinet}',

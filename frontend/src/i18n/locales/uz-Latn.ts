@@ -12604,6 +12604,7 @@ const uzLatn = {
     refresh: 'Yangilash',
     workplace_none: 'Tayinlangan ish joyi yo‘q',
     workplace_none_hint: 'Bugun sizga ish joyi tayinlanmagan. Klinika ma’muri bilan bog‘laning.',
+    queue_inactive_today: 'Bugungi navbat ochilmagan. Birinchi talon berilgach, ro‘yxatni yangilang. Agar talon allaqachon berilgan bo‘lsa, ro‘yxatxonaga murojaat qiling.',
     workplace_select: 'Ish joyini tanlang',
     workplace_change: 'Almashtirish',
     station_cabinet: 'Xona {cabinet}',

@@ -112,6 +112,15 @@ export default function NurseTabletPage() {
     selectedWorkplace?.resource_code ||
     t('nurse.title');
   const cabinet = selectedWorkplace?.effective_cabinet ?? null;
+  // The entries endpoint also returns 404 for missing resources. Only the
+  // precise _station_queue_or_error response for this station is a day
+  // without an active queue. Unknown responses remain an unavailable board.
+  const inactiveQueue =
+    board.boardError?.status === 404 &&
+    !!selectedWorkplace?.resource_queue_tag &&
+    /^Очередь рабочего места не активна на дату \d{4}-\d{2}-\d{2} \(queue_tag='([^']+)'\)$/.exec(
+      board.boardError.message,
+    )?.[1] === selectedWorkplace.resource_queue_tag;
 
   const dialogBusy =
     dialog != null &&
@@ -285,9 +294,12 @@ export default function NurseTabletPage() {
       {board.selectedWorkplaceId != null && (
         <>
           {board.boardError != null && stationBoard == null && (
-            <div className="nurse-card nurse-card--error" role="alert">
-              <p className="nurse-error__text">
-                {t('errors.nurse.board_unavailable')}
+            <div
+              className={inactiveQueue ? 'nurse-card' : 'nurse-card nurse-card--error'}
+              role={inactiveQueue ? 'status' : 'alert'}
+            >
+              <p className={inactiveQueue ? undefined : 'nurse-error__text'}>
+                {inactiveQueue ? t('nurse.queue_inactive_today') : t('errors.nurse.board_unavailable')}
               </p>
               <button
                 type="button"
