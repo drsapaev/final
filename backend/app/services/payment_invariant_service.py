@@ -891,20 +891,46 @@ class PaymentInvariantService:
         payment_method: str | None = None,
     ) -> None:
         """Keep linked invoice status consistent with receipt-backed debt."""
-        links = (
-            self.db.query(PaymentInvoiceVisit)
-            .filter(PaymentInvoiceVisit.visit_id == visit_id)
+        self.synchronize_invoices_for_visits(
+            visit_ids=[visit_id], payment_method=payment_method
+        )
+
+    def synchronize_invoices_for_visits(
+        self,
+        *,
+        visit_ids: Sequence[int],
+        payment_method: str | None = None,
+    ) -> None:
+        """Lock each linked invoice once, in ID order, after staging all receipts."""
+        if not visit_ids:
+            return
+        # The financial preflight verifies link visibility. An UPDATE policy
+        # can still hide a readable invoice from the runtime role's row lock.
+        invoice_ids = [
+            invoice_id
+            for (invoice_id,) in self.db.query(PaymentInvoiceVisit.invoice_id)
+            .filter(PaymentInvoiceVisit.visit_id.in_(visit_ids))
+            .distinct()
+            .order_by(PaymentInvoiceVisit.invoice_id)
+            .all()
+        ]
+        if not invoice_ids:
+            return
+        invoices = (
+            self.db.query(PaymentInvoice)
+            .filter(PaymentInvoice.id.in_(invoice_ids))
+            .order_by(PaymentInvoice.id)
+            .with_for_update(of=PaymentInvoice)
+            .populate_existing()
             .all()
         )
-        for invoice_id in sorted({link.invoice_id for link in links}):
-            invoice = (
-                self.db.query(PaymentInvoice)
-                .filter(PaymentInvoice.id == invoice_id)
-                .with_for_update()
-                .populate_existing()
-                .first()
+        if [invoice.id for invoice in invoices] != invoice_ids:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Не удалось заблокировать все связанные счета",
             )
-            if not invoice or invoice.status not in {"pending", "processing", "paid"}:
+        for invoice in invoices:
+            if invoice.status not in {"pending", "processing", "paid"}:
                 continue
 
             visits = [item.visit for item in invoice.visits]
