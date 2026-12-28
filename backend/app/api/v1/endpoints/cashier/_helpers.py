@@ -172,6 +172,10 @@ class PaymentHistoryItem(BaseModel):
     patient_id: int
     patient_name: str
     visit_id: int | None = None
+    services_names: list[str] = Field(
+        default_factory=list,
+        description="Наименования услуг визита в порядке добавления, без распределения суммы платежа.",
+    )
     amount: Decimal
     currency: str | None = None
     method: str

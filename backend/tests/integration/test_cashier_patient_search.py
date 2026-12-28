@@ -25,7 +25,7 @@ def namesakes(db_session):
         db_session.add(visit)
         db_session.flush()
         db_session.add(VisitService(
-            visit_id=visit.id, service_id=1, name="SYNTHETIC",
+            visit_id=visit.id, service_id=1, name=f"SYNTHETIC-{patient.id}-first",
             qty=1, price=100, currency="UZS",
         ))
         db_session.add(Payment(
@@ -35,6 +35,29 @@ def namesakes(db_session):
         patients.append(patient.id)
     db_session.commit()
     return patients
+
+
+def test_cashier_history_keeps_visit_service_names_in_order(
+    db_session, client, admin_auth_headers, namesakes
+):
+    patient_id, other_id = namesakes
+    visit = db_session.query(Visit).filter_by(patient_id=patient_id).one()
+    db_session.add(VisitService(
+        visit_id=visit.id, service_id=2, name=f"SYNTHETIC-{patient_id}-second",
+        qty=1, price=100, currency="UZS",
+    ))
+    db_session.commit()
+
+    for target_id, suffixes in [(patient_id, ["first", "second"]), (other_id, ["first"])]:
+        response = client.get(
+            "/api/v1/cashier/payments",
+            params={"search": f"patient:{target_id}", "size": 1},
+            headers=admin_auth_headers,
+        )
+        assert response.status_code == 200
+        row, = response.json()["items"]
+        assert row["services_names"] == [f"SYNTHETIC-{target_id}-{suffix}" for suffix in suffixes]
+        assert Decimal(row["amount"]) == 40
 
 
 @pytest.mark.parametrize("path", ["pending-payments", "payments"])

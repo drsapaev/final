@@ -41,6 +41,7 @@ from app.api.v1.endpoints.cashier._helpers import (  # noqa: F401
     get_patient_name,
     router,
 )
+from app.models.visit import VisitService
 from app.services.cashier_clinic_day import as_utc, cashier_bounds, cashier_timezone
 from app.services.encounter_financial_fence import (
     FinancialFenceError,
@@ -434,10 +435,21 @@ async def get_payments(
         visit_ids = [p.visit_id for p in payments if p.visit_id]
         visits_map = {}
         patients_map = {}
+        service_names: dict[int, list[str]] = {}
 
         if visit_ids:
             visits = db.query(Visit).filter(Visit.id.in_(visit_ids)).all()
             visits_map = {v.id: v for v in visits}
+
+            # Load only the current page's visit snapshots. The live catalog can
+            # change after registration, and a visit can have several payments.
+            for visit_id, name in (
+                db.query(VisitService.visit_id, VisitService.name)
+                .filter(VisitService.visit_id.in_(visits_map.keys()))
+                .order_by(VisitService.visit_id, VisitService.id)
+            ):
+                if name and name.strip():
+                    service_names.setdefault(visit_id, []).append(name.strip())
 
             patient_ids = [v.patient_id for v in visits if v.patient_id]
             if patient_ids:
@@ -462,6 +474,7 @@ async def get_payments(
                     patient_id=patient_id,
                     patient_name=patient_name,
                     visit_id=payment.visit_id,
+                    services_names=service_names.get(payment.visit_id, []) if payment.visit_id else [],
                     amount=payment.amount,
                     currency=_cashier_payment_currency(payment.currency),
                     method=payment.method if hasattr(payment, "method") else "cash",
