@@ -113,22 +113,25 @@ async function openRegistrarWithTabs(page: Page, expectedLabels: string[]) {
   await expect(tabs.getByRole('status')).toHaveCount(0);
 }
 
+// Keep the filter, ticket date and receipt timestamp stable across test days.
+const cashierInstant = '2026-08-29T06:00:00.000Z';
+const cashierDay = cashierInstant.slice(0, 10);
 const samplePendingPayment = {
-  id: 2001, patient_id: 101, patient_last_name: 'Иванов', patient_first_name: 'Иван',
-  patient_name: 'Иванов Иван Иванович', patient_phone: '+998900000000',
+  id: 2001, patient_id: 101, patient_last_name: 'Тестов', patient_first_name: 'А.',
+  patient_name: 'Тестов А. А.',
   total_amount: 150000, remaining_amount: 150000, status: 'pending',
-  created_at: new Date().toISOString(),
-  appointment_date: new Date().toISOString().split('T')[0], appointment_time: '10:00',
+  created_at: cashierInstant,
+  appointment_date: cashierDay, appointment_time: '10:00',
   services: [{ id: 1, code: 'C001', name: 'Консультация кардиолога', price: 150000 }],
   services_names: ['Консультация кардиолога'],
   can_create_direct_payment: true, can_create_grouped_payment: false, visit_id: 501,
 };
 
 const sampleHistoryPayment = {
-  id: 3001, payment_id: 3001, patient: 'Петров Петр Петрович', patient_name: 'Петров Петр Петрович',
+  id: 3001, payment_id: 3001, patient: 'Тестов Б. Б.', patient_name: 'Тестов Б. Б.',
   patient_id: 102, total_amount: 200000, amount: 200000, method: 'cash', status: 'paid',
-  created_at: new Date().toISOString(), paid_at: new Date().toISOString(),
-  date: new Date().toISOString().split('T')[0], time: '11:00',
+  created_at: cashierInstant, paid_at: cashierInstant,
+  date: cashierDay, time: '11:00',
   service: 'Консультация терапевта', services: ['Консультация терапевта'],
   services_names: ['Консультация терапевта'],
   available_actions: ['cancel', 'refund', 'print_receipt'],
@@ -174,6 +177,7 @@ const sampleRefundRequest = {
 
 test.describe('Visual regression — cashier panel', () => {
   test.beforeEach(async ({ page }) => {
+    await page.clock.setFixedTime(new Date(cashierInstant));
     await page.addInitScript(({ token, profile }: { token: string; profile: typeof cashierProfile }) => {
       sessionStorage.setItem('auth_token', token);
       sessionStorage.setItem('refresh_token', token);
@@ -1753,6 +1757,13 @@ test.describe('Visual regression — PR-UI-18 twelve screens · part 2: doctor, 
     await page.clock.install({ time: PR18P2_INSTANT });
     await page.routeWebSocket('**/*', ws => { ws.close(); });
     await installAuthenticatedQaHarness(page, { role });
+    if (role === 'Doctor') {
+      // The worklist requires a clinic day and plain visit/appointment arrays.
+      await page.route('**/api/v1/doctor/general/queue/today', (route) =>
+        route.fulfill(jsonResponse({ date: '2026-08-29', queue_exists: true, entries: [] })));
+      await page.route('**/api/v1/visits/visits?*', (route) => route.fulfill(jsonResponse([])));
+      await page.route('**/api/v1/appointments/?*', (route) => route.fulfill(jsonResponse([])));
+    }
     if (role === 'Lab') {
       await page.route('**/api/v1/lab/worklist/search', (route) =>
         route.fulfill(jsonResponse(emptyLabVisualWorklist)));
@@ -1764,6 +1775,9 @@ test.describe('Visual regression — PR-UI-18 twelve screens · part 2: doctor, 
       async () => (await page.locator('body').innerText()).trim().length,
       { message: `${routeId} should render non-empty body text` }
     ).toBeGreaterThan(0);
+    if (role === 'Doctor') {
+      await expect(page.locator('.doctor-worklist-stats')).toBeVisible();
+    }
     if (role === 'Lab') {
       const worklist = page.locator('.lqw-root');
       await expect(worklist.getByText('Рабочий список', { exact: true })).toBeVisible();
