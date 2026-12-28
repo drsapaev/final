@@ -8,6 +8,8 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy.orm import Session
 
 from app.repositories.group_permissions_api_repository import (
+    LAB_GRANT_REASON,
+    LAB_PERMISSIONS,
     GroupPermissionsApiRepository,
 )
 from app.services.group_permissions_service import get_group_permissions_service
@@ -48,6 +50,8 @@ class GroupPermissionsApiService:
             "permissions_count": len(permissions),
             "roles": roles,
             "groups": groups,
+            "lab_grants": self.repository.wizard_grants(user_id)
+            if getattr(user, "role", None) == "Lab" else [],
         }
 
     def list_groups_payload(
@@ -145,6 +149,17 @@ class GroupPermissionsApiService:
         if not permission:
             raise GroupPermissionsApiDomainError(404, "Разрешение не найдено")
 
+        if reason == LAB_GRANT_REASON and (
+            override_type != "grant" or expires_hours is not None
+            or permission.codename not in LAB_PERMISSIONS
+            or not permission.is_active
+            or not self.repository.lock_lab_employee(user_id)
+            or permission.codename in self.permission_service.get_user_permissions(
+                self.db, user_id, use_cache=False
+            )
+        ):
+            raise GroupPermissionsApiDomainError(409, "Проверьте роль и действующие права сотрудника")
+
         existing = self.repository.get_active_override(
             user_id=user_id,
             permission_id=permission_id,
@@ -182,6 +197,16 @@ class GroupPermissionsApiService:
             "created_by": granted_by_username,
             "created_at": override.created_at.isoformat(),
         }
+
+    def revoke_lab_grant(
+        self, *, user_id: int, permission_id: int, override_id: int, actor: int
+    ) -> dict[str, bool]:
+        if not self.repository.lock_lab_employee(user_id) or not self.repository.revoke_lab_grant(
+            user_id, permission_id, override_id, actor
+        ):
+            raise GroupPermissionsApiDomainError(409, "Назначение изменилось. Обновите список")
+        self.permission_service._clear_user_cache(user_id)
+        return {"success": True}
 
     def rollback(self) -> None:
         self.repository.rollback()

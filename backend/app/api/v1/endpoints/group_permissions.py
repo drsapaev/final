@@ -56,7 +56,13 @@ class GroupResponse(BaseModel):
     roles_count: int
 
 
+class LabGrantResponse(BaseModel):
+    permission_id: int
+    override_id: int
+
+
 class UserPermissionsResponse(BaseModel):
+    lab_grants: list[LabGrantResponse] = Field(default_factory=list)
     user_id: int
     username: str
     permissions: list[str]
@@ -439,6 +445,28 @@ def create_permission_override(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Internal server error",
         )
+
+
+@router.delete("/users/{user_id}/permission-override/{override_id}")
+def revoke_wizard_lab_grant(
+    user_id: int,
+    override_id: int,
+    permission_id: int = Query(..., gt=0),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles("Admin", "SuperAdmin")),
+) -> dict[str, bool]:
+    """Отозвать только индивидуальный допуск, выданный в мастере лаборатории."""
+    service = GroupPermissionsApiService(db)
+    try:
+        return service.revoke_lab_grant(
+            user_id=user_id, permission_id=permission_id, override_id=override_id,
+            actor=current_user.id,
+        )
+    except GroupPermissionsApiDomainError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    except Exception:
+        service.rollback()
+        raise
 
 
 # ===================== КЭШ И СТАТИСТИКА =====================

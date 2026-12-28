@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.models.role_permission import (
     Permission,
+    PermissionAuditLog,
     Role,
     UserGroup,
     UserPermissionOverride,
@@ -16,6 +17,10 @@ from app.models.role_permission import (
     user_roles_table,
 )
 from app.models.user import User
+
+
+LAB_GRANT_REASON = "clinic_wizard_lab"
+LAB_PERMISSIONS = ("lab:qc", "lab:review", "lab:release")
 
 
 class GroupPermissionsApiRepository:
@@ -130,6 +135,63 @@ class GroupPermissionsApiRepository:
             .first()
         )
 
+    def lock_lab_employee(self, user_id: int) -> User | None:
+        return (
+            self.db.query(User)
+            .filter(User.id == user_id, User.role == "Lab", User.is_active.is_(True))
+            .with_for_update()
+            .populate_existing()
+            .first()
+        )
+
+    def _wizard_grants(self, user_id: int):
+        return (
+            self.db.query(UserPermissionOverride)
+            .join(Permission, Permission.id == UserPermissionOverride.permission_id)
+            .filter(
+                UserPermissionOverride.user_id == user_id,
+                UserPermissionOverride.is_active.is_(True),
+                UserPermissionOverride.override_type == "grant",
+                UserPermissionOverride.reason == LAB_GRANT_REASON,
+                UserPermissionOverride.expires_at.is_(None),
+                Permission.codename.in_(LAB_PERMISSIONS),
+            )
+        )
+
+    def wizard_grants(self, user_id: int) -> list[dict[str, int]]:
+        return [
+            {"permission_id": row.permission_id, "override_id": row.id}
+            for row in self._wizard_grants(user_id).all()
+        ]
+
+    def _audit_lab_access(
+        self, user_id: int, permission_id: int, actor: int, action: str
+    ) -> None:
+        self.db.add(PermissionAuditLog(
+            user_id=actor, target_type="user", target_id=user_id,
+            permission_id=permission_id, action=action, reason=LAB_GRANT_REASON,
+        ))
+
+    def revoke_lab_grant(
+        self, user_id: int, permission_id: int, override_id: int, actor: int
+    ) -> bool:
+        grant = (
+            self._wizard_grants(user_id)
+            .filter(
+                UserPermissionOverride.id == override_id,
+                UserPermissionOverride.permission_id == permission_id,
+            )
+            .with_for_update(of=UserPermissionOverride)
+            .populate_existing()
+            .first()
+        )
+        if grant is None:
+            return False
+        grant.is_active = False
+        self._audit_lab_access(user_id, permission_id, actor, "revoke")
+        self.db.commit()
+        return True
+
     def create_override(
         self,
         *,
@@ -149,6 +211,8 @@ class GroupPermissionsApiRepository:
             granted_by=granted_by,
         )
         self.db.add(override)
+        if reason == LAB_GRANT_REASON:
+            self._audit_lab_access(user_id, permission_id, granted_by, "grant")
         self.db.commit()
         self.db.refresh(override)
         return override
