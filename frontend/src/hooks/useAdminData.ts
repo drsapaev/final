@@ -38,7 +38,6 @@ const useAdminData = (
 
   const [data, setData] = useState<unknown>(initialData);
   const [requestState, setRequestState] = useState<AsyncState<unknown>>(idleState<unknown>());
-  const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
   const mountedRef = useRef<boolean>(true);
 
@@ -77,7 +76,7 @@ const useAdminData = (
       const cleanUrl = url.startsWith('/api/v1') ? url.replace('/api/v1', '') : url;
       const response = await api.get(cleanUrl, { signal: currentAbortController.signal });
 
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || currentAbortController.signal.aborted) return;
       setData(response.data);
       setRequestState(successState<unknown>(null));
       onSuccessRef.current(response.data);
@@ -91,7 +90,7 @@ const useAdminData = (
         return;
       }
 
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || currentAbortController.signal.aborted) return;
       setRequestState(errorState<unknown>(String(err)));
       onErrorRef.current(err);
     }
@@ -102,37 +101,21 @@ const useAdminData = (
   }, [fetchData]);
 
   useEffect(() => {
-    if (enabled && url) {
-      fetchData();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled, url]);
+    // React may run cleanup and setup again without recreating refs.
+    mountedRef.current = true;
+    if (enabled && url) void fetchData();
+    return () => {
+      mountedRef.current = false;
+      abortControllerRef.current?.abort();
+    };
+  }, [enabled, url, fetchData]);
 
   useEffect(() => {
     if (refreshInterval > 0 && enabled) {
-      intervalRef.current = setInterval(() => {
-        fetchData();
-      }, refreshInterval);
-
-      return () => {
-        if (intervalRef.current) {
-          clearInterval(intervalRef.current);
-        }
-      };
+      const interval = setInterval(fetchData, refreshInterval);
+      return () => clearInterval(interval);
     }
   }, [refreshInterval, enabled, fetchData]);
-
-  useEffect(() => {
-    return () => {
-      mountedRef.current = false;
-      if (intervalRef.current) {
-        clearInterval(intervalRef.current);
-      }
-      if (abortControllerRef.current) {
-        abortControllerRef.current.abort();
-      }
-    };
-  }, []);
 
   return {
     data,
