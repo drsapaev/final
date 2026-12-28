@@ -1160,6 +1160,147 @@ def test_actual_pg_q07_audit_column_and_sequence_prerequisites(pg):
         admin.execute("DROP TABLE public.patient_access_audit_logs")
 
 
+INVOICE_INSERT_COLUMNS = {
+    "payment_invoices": {
+        "commission",
+        "created_at",
+        "currency",
+        "notes",
+        "patient_id",
+        "payment_method",
+        "registrar_encounter_generation_snapshot",
+        "registrar_encounter_id_snapshot",
+        "status",
+        "total_amount",
+    },
+    "payment_invoice_visits": {"created_at", "invoice_id", "visit_amount", "visit_id"},
+}
+
+
+def invoice_write_specs():
+    c04 = next(row for row in CONTRACT["operations"] if row["id"] == "C04")
+    assert not c04["metadata_complete"]
+    checks = {
+        (check["table"], check["privilege"]): check
+        for check in c04["checks"]
+        if check["kind"] == "columns" and check["table"] in INVOICE_INSERT_COLUMNS
+    }
+    assert set(checks) == {
+        (table, privilege)
+        for table in INVOICE_INSERT_COLUMNS
+        for privilege in ("INSERT", "SELECT")
+    }
+    for table, columns in INVOICE_INSERT_COLUMNS.items():
+        assert set(checks[(table, "INSERT")]["columns"]) == columns
+        assert checks[(table, "SELECT")]["columns"] == ["id"]
+    assert any(
+        check.get("reason") == "FINANCIAL_POLICY_UNPROVEN" for check in c04["checks"]
+    )
+    return checks
+
+
+def test_c04_invoice_metadata_requires_observed_pending_write_shape():
+    checks = invoice_write_specs()
+    rels = {}
+    for table, columns in INVOICE_INSERT_COLUMNS.items():
+        acl = {
+            name: {"privileges": ["INSERT"], "grant_options": []} for name in columns
+        }
+        acl["id"] = {"privileges": ["SELECT"], "grant_options": []}
+        rels[table] = relation(columns=acl)
+    snap = snapshot(relations=rels)
+    for spec in checks.values():
+        assert evaluate(spec, snap)[0] == CHECK.PASS
+    for table, columns in INVOICE_INSERT_COLUMNS.items():
+        for field in columns | {"id"}:
+            missing = copy.deepcopy(snap)
+            missing["relations"][table]["columns"][field]["privileges"] = []
+            privilege = "SELECT" if field == "id" else "INSERT"
+            assert evaluate(checks[(table, privilege)], missing) == (
+                CHECK.FAIL,
+                "COLUMN_ACL_MISSING",
+            )
+    report = CHECK.assess(CONTRACT, snap, ROLE, DB)
+    assert op(report, "C04")["behavior"] == CHECK.UNPROVEN
+    assert not report["release_ready"]
+
+
+def test_actual_pg_c04_invoice_column_prerequisites(pg):
+    from psycopg import sql
+
+    admin, _ = pg
+    checks = invoice_write_specs()
+    created = []
+    try:
+        for table, fields in INVOICE_INSERT_COLUMNS.items():
+            identifier = sql.Identifier("public", table)
+            admin.execute(
+                sql.SQL("CREATE TABLE {} (id serial PRIMARY KEY, {})").format(
+                    identifier,
+                    sql.SQL(", ").join(
+                        sql.SQL("{} text").format(sql.Identifier(c))
+                        for c in sorted(fields)
+                    ),
+                )
+            )
+            created.append(table)
+            insert, read = checks[(table, "INSERT")], checks[(table, "SELECT")]
+            assert evaluate(insert, snapshot_pg(pg))[0] == CHECK.FAIL
+            assert evaluate(read, snapshot_pg(pg))[0] == CHECK.FAIL
+            absent = "created_at"
+            admin.execute(
+                sql.SQL("GRANT INSERT ({}) ON {} TO {}").format(
+                    sql.SQL(", ").join(
+                        sql.Identifier(c) for c in sorted(fields - {absent})
+                    ),
+                    identifier,
+                    sql.Identifier(ROLE),
+                )
+            )
+            assert evaluate(insert, snapshot_pg(pg)) == (
+                CHECK.FAIL,
+                "COLUMN_ACL_MISSING",
+            )
+            admin.execute(
+                sql.SQL("GRANT INSERT ({}) ON {} TO {}").format(
+                    sql.Identifier(absent), identifier, sql.Identifier(ROLE)
+                )
+            )
+            assert evaluate(insert, snapshot_pg(pg))[0] == CHECK.PASS
+            assert evaluate(read, snapshot_pg(pg))[0] == CHECK.FAIL
+            admin.execute(
+                sql.SQL("GRANT SELECT (id) ON {} TO {}").format(
+                    identifier, sql.Identifier(ROLE)
+                )
+            )
+            snap = snapshot_pg(pg)
+            assert evaluate(read, snap)[0] == CHECK.PASS
+            assert "SELECT" not in snap["relations"][table]["privileges"]
+            assert "UPDATE" not in snap["relations"][table]["privileges"]
+            assert (
+                admin.execute(
+                    sql.SQL("SELECT count(*) FROM {}").format(identifier)
+                ).fetchone()[0]
+                == 0
+            )
+            assert (
+                admin.execute(
+                    sql.SQL("SELECT is_called FROM {}").format(
+                        sql.Identifier("public", table + "_id_seq")
+                    )
+                ).fetchone()[0]
+                is False
+            )
+        report = CHECK.assess(CONTRACT, snapshot_pg(pg), ROLE, DB)
+        assert op(report, "C04")["behavior"] == CHECK.UNPROVEN
+        assert not report["release_ready"]
+    finally:
+        for table in reversed(created):
+            admin.execute(
+                sql.SQL("DROP TABLE {}").format(sql.Identifier("public", table))
+            )
+
+
 def test_actual_pg_invoice_total_trigger_catalogue_only(pg):
     admin, _ = pg
     cart = next(row for row in CONTRACT["operations"] if row["id"] == "C04")
