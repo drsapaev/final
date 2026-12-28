@@ -35,14 +35,22 @@ beforeEach(() => {
 });
 
 describe('dental assistant visit ownership', () => {
-  it('drops a delayed old-visit suggestion when the new visit has identical input', async () => {
+  it.each([42, 41])('drops a delayed suggestion for a different patient with identical input on visit %i', async nextVisit => {
     const view = render(<DentalVisitScreen patient={patient(41, 7)} onCompleteVisit={vi.fn()} />);
     fireEvent.click(await screen.findByRole('button', { name: 'dental.dental_dvs_aria_ai_icd10' }));
     await screen.findByText('synthetic-assistant');
     const lateSelect = assistant.select;
     expect(lateSelect).toBeDefined();
 
-    view.rerender(<DentalVisitScreen patient={patient(42, 8)} onCompleteVisit={vi.fn()} />);
+    vi.mocked(apiClient.get).mockImplementation((url: string) => Promise.resolve(
+      url.includes('/patient/') ? { status: 404, data: null } : {
+        status: 200, data: {
+          data: { anamnesis_morbi: 'SYNTHETIC SAME', icd10_code: '' },
+          visit_id: nextVisit, patient_id: 8, row_version: 1,
+        },
+      },
+    ) as never);
+    view.rerender(<DentalVisitScreen patient={patient(nextVisit, 8)} onCompleteVisit={vi.fn()} />);
     await waitFor(() => expect(screen.queryByText('synthetic-assistant')).not.toBeInTheDocument());
     await screen.findByDisplayValue('SYNTHETIC SAME');
     act(() => lateSelect?.('icd10', 'SYNTHETIC STALE CODE'));
