@@ -940,7 +940,7 @@
       "id": "Q06",
       "area": "Талон",
       "source": "backend/app/services/registrar_wizard_queue_assignment_service.py",
-      "catalog_intent": "queue_entries INSERT/RETURNING, последовательность, узкая привязка encounter_id, повторное использование и компенсация",
+      "catalog_intent": "наблюдаемые поля INSERT обычного талона и RETURNING, последовательность; узкая привязка encounter_id, повторное использование и компенсация требуют отдельного доказательства",
       "behavior_intent": "атомарность при отказе и неизменность прежних назначений",
       "metadata_complete": false,
       "checks": [
@@ -949,8 +949,33 @@
           "table": "queue_entries",
           "privilege": "INSERT",
           "columns": [
+            "address",
+            "birth_year",
+            "called_at",
+            "called_by_user_id",
+            "diagnostics_started_at",
+            "discount_mode",
+            "encounter_id",
+            "incomplete_reason",
+            "number",
+            "patient_id",
+            "patient_name",
+            "phone",
+            "priority",
             "queue_id",
-            "number"
+            "queue_time",
+            "served_at",
+            "served_by_user_id",
+            "service_codes",
+            "services",
+            "session_id",
+            "source",
+            "status",
+            "telegram_id",
+            "total_amount",
+            "updated_at",
+            "visit_id",
+            "visit_type"
           ]
         },
         {
@@ -958,6 +983,7 @@
           "table": "queue_entries",
           "privilege": "SELECT",
           "columns": [
+            "created_at",
             "id"
           ]
         },
