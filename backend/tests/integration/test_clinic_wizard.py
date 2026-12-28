@@ -97,6 +97,101 @@ def test_progress_key_reserved():
     assert caught.value.status_code == 409
 
 
+def test_lab_readiness_requires_assignment_permissions_binding_and_room(
+    client, db_session, admin_user
+):
+    from app.models.lab import LabTemplateServiceBinding
+    from app.models.role_permission import Permission
+    from app.services.lab_reporting import LabReportingService
+    from tests.unit.test_lab_managed_release import (
+        _approved_clinical_configuration,
+        _staff,
+    )
+
+    db = db_session
+    auth = headers(admin_user)
+    room = QueueResource(
+        code="synthetic-lab",
+        display_name="SYNTHETIC-Lab",
+        queue_tag="laboratory",
+        active=True,
+    )
+    db.add_all(
+        [
+            QueueProfile(
+                key="testing",
+                queue_tags=["laboratory"],
+                title="SYNTHETIC-Lab",
+                is_active=True,
+            ),
+            room,
+            Service(
+                name="SYNTHETIC-Test",
+                service_code="l01",
+                queue_tag="laboratory",
+                department_key="laboratory",
+                price=100,
+                active=True,
+                requires_doctor=False,
+            ),
+        ]
+    )
+    primary = _staff(
+        db, "primary", [Permission(name="lab:review", codename="lab:review")]
+    )
+    substitute = _staff(
+        db, "substitute", [Permission(name="lab:release", codename="lab:release")]
+    )
+    db.commit()
+    lab = LabReportingService(db)
+    lab.list_templates()
+    lab.ensure_default_template_bindings()
+    binding = (
+        db.query(LabTemplateServiceBinding)
+        .filter_by(service_code="L01", template_code="cbc_oak")
+        .one()
+    )
+
+    def check(*problems, bookable=True):
+        db.commit()
+        state = client.get(URL, headers=auth)
+        assert state.status_code == 200, state.text
+        profile = next(p for p in state.json()["profiles"] if p["key"] == "testing")
+        assert profile["registration_ready"] is bookable
+        assert profile["service_ready"] is (not problems)
+        assert profile["result_ready"] is (not problems)
+        assert set(profile["issues"]) & {
+            "lab_config",
+            "lab_template",
+            "no_resource",
+        } == set(problems)
+        summary = next(
+            c for c in state.json()["checks"] if c["code"] == "lab_configuration"
+        )
+        assert summary["status"] == ("blocked" if problems else "ok")
+        assert summary["count"] == int(bool(problems))
+        preview = client.post(
+            URL + "/check", headers=auth, json={"selected": ["testing"]}
+        )
+        assert preview.status_code == 200, preview.text
+        assert preview.json()["profiles"] == [profile]
+
+    check("lab_config")
+    _approved_clinical_configuration(db, primary, substitute)
+    check()
+    primary.is_active = False
+    check("lab_config")
+    primary.is_active = True
+    substitute.is_active = False
+    check("lab_config")
+    substitute.is_active = True
+    binding.is_active = False
+    check("lab_template")
+    binding.is_active = True
+    room.active = False
+    check("lab_config", "no_resource", bookable=False)
+
+
 def test_preview_and_repair_only_reviewed_private_names(client, db_session, admin_user):
     from app.models.clinic import Doctor
     from app.models.user import User

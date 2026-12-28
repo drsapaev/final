@@ -14,12 +14,6 @@ from app.crud.clinic import clinic_today, get_queue_settings
 from app.db.trusted_schema import TrustedSchemaUnavailable, pin_application_schema
 from app.models.audit import AuditLog
 from app.models.clinic import ClinicSettings, Doctor, Schedule
-from app.models.lab import (
-    LabClinicalConfigurationVersion,
-    LabReportTemplate,
-    LabReportTemplateVersion,
-    LabTemplateServiceBinding,
-)
 from app.models.nurse_workplace import NurseWorkplaceAssignment
 from app.models.service import Service
 from app.models.user import User
@@ -34,6 +28,7 @@ from app.schemas.clinic_wizard import (
     WizardSave,
     WizardState,
 )
+from app.services import diagnostic_lab
 from app.services.diagnostic_study import IMAGING_TAGS, signers
 from app.services.queue_admin_directions_read_service import (
     build_admin_queue_directions,
@@ -89,28 +84,8 @@ def _facts(db: Session):
         )
     ):
         nurses[assignment.queue_resource_id].add(assignment.user_id)
-    approval = (
-        db.query(LabClinicalConfigurationVersion.id)
-        .filter_by(status="APPROVED")
-        .first()
-    )
-    templates = {
-        code
-        for (code,) in db.query(LabTemplateServiceBinding.service_code)
-        .join(
-            LabReportTemplate,
-            LabReportTemplate.code == LabTemplateServiceBinding.template_code,
-        )
-        .join(
-            LabReportTemplateVersion,
-            LabReportTemplateVersion.template_id == LabReportTemplate.id,
-        )
-        .filter(
-            LabTemplateServiceBinding.is_active.is_(True),
-            LabReportTemplate.is_active.is_(True),
-            LabReportTemplateVersion.status == "PUBLISHED",
-        )
-    }
+    lab_team = None
+    lab_codes: set[str] = set()
     resource_tags = resource_routed_tags_for_day(db, clinic_today(db))
     catalog = db.query(Service).filter(Service.active.is_(True)).all()
     profiles = []
@@ -184,14 +159,25 @@ def _facts(db: Session):
         ids[profile.key] = ({s.id for s in services}, bookable)
         registration = bool(services and len(bookable) == len(services))
         result = None
-        if tags & {"lab", "laboratory"}:
-            if not approval:
+        if lab_tags := tags & diagnostic_lab.LAB_TAGS:
+            # Keep the two reasons separate even when no one can release a report.
+            if lab_team is None:
+                lab_team = diagnostic_lab.has_release_team(db)
+                lab_codes = diagnostic_lab.published_codes(db)
+            room_ready = (
+                kind == "resource"
+                and any(rooms.get(tag) for tag in lab_tags)
+                and all(len(rooms.get(s.queue_tag, ())) == 1 for s in services)
+            )
+            if not lab_team or not room_ready:
                 issues.append("lab_config")
             if not services or any(
-                (s.service_code or s.code) not in templates for s in services
+                not diagnostic_lab.has_binding(s, lab_codes) for s in services
             ):
                 issues.append("lab_template")
-            result = not {"lab_config", "lab_template"}.intersection(issues)
+            result = registration and not {"lab_config", "lab_template"}.intersection(
+                issues
+            )
         elif tags & IMAGING_TAGS:
             staff.update(set().union(*(room_doctors[r] for r in resources)))
             result = bool(resources) and all(room_doctors[r] for r in resources)
@@ -212,9 +198,8 @@ def _facts(db: Session):
                 bookable=len(bookable),
                 registration_ready=registration,
                 service_ready=registration
-                and not {"no_nurse", "no_schedule", "diagnostic_signer"}.intersection(
-                    issues
-                ),
+                and result is not False
+                and not {"no_nurse", "no_schedule"}.intersection(issues),
                 result_ready=result,
                 qr_ready=direction.public_availability
                 and direction.permanent_address_exists,

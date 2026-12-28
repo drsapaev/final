@@ -35,8 +35,8 @@ from app.services.visit_lifecycle_service import VisitLifecycleService
 LAB_TAGS = frozenset({"lab", "laboratory"})
 
 
-def available_codes(db):
-    """The same setup that can actually release a newly created clinical report."""
+def has_release_team(db) -> bool:
+    """An approved, active team must cover both managed release actions."""
     config = LabClinicalConfigurationVersion
     assigned = db.scalars(
         select(User)
@@ -61,8 +61,11 @@ def available_codes(db):
     permissions = set()
     for physician in assigned:
         permissions.update(lab._workflow_permissions(physician))
-    if not {"lab:review", "lab:release"}.issubset(permissions):
-        return set()
+    return {"lab:review", "lab:release"}.issubset(permissions)
+
+
+def published_codes(db) -> set[str]:
+    """Read active bindings independently so setup can identify missing forms."""
     return set(
         db.scalars(
             select(LabTemplateServiceBinding.service_code)
@@ -81,6 +84,10 @@ def available_codes(db):
             )
         )
     )
+
+
+def available_codes(db):
+    return published_codes(db) if has_release_team(db) else set()
 
 
 def has_binding(service, codes):
