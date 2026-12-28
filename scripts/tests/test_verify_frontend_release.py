@@ -227,21 +227,35 @@ def test_only_clean_main_at_selected_revision(monkeypatch, drift):
         assert git.call_args.args == ("show", SHA + ":backend/openapi.json")
 
 
+def test_vercel_ignore_command_fits_schema():
+    command = json.loads((ROOT / "vercel.json").read_text(encoding="utf-8"))["ignoreCommand"]
+    assert isinstance(command, str) and 0 < len(command) <= 256
+
+
 @pytest.mark.skipif(not shutil.which("sh"), reason="Vercel runs the ignore command in sh")
-@pytest.mark.parametrize("branch,env,exit_code", [
-    ("main", "production", 1), ("main", "", 1), ("", "production", 1),
-    ("preview/example", "preview", 0),
+@pytest.mark.parametrize("branch,env,change,exit_code", [
+    ("main", "production", "backend.txt", 1),
+    ("main", "", "backend.txt", 1),
+    ("", "production", "backend.txt", 1),
+    ("preview/example", "preview", "backend.txt", 0),
+    ("preview/example", "preview", "frontend/index.html", 1),
+    ("preview/example", "preview", "vercel.json", 1),
+    ("preview/example", "preview", ".vercelignore", 1),
+    ("preview/example", "preview", None, 1),  # No HEAD^ in a shallow checkout.
 ])
-def test_build_even_for_backend_only_production_commits(tmp_path, branch, env, exit_code):
+def test_vercel_build_decision(tmp_path, branch, env, change, exit_code):
     def git(*args):
         subprocess.run(["git", *args], cwd=tmp_path, check=True)
 
     git("init", "-q")
-    for i in range(2):
-        (tmp_path / "backend.txt").write_text(str(i))
-        git("add", "backend.txt")
+    for i, path in enumerate(("backend.txt", change)):
+        if path is None:
+            break
+        (tmp_path / path).parent.mkdir(exist_ok=True)
+        (tmp_path / path).write_text(str(i))
+        git("add", path)
         git("-c", "user.name=CI", "-c", "user.email=ci@example.invalid", "-c", "commit.gpgsign=false",
-            "commit", "-qm", "backend only")
+            "commit", "-qm", "synthetic change")
     command = json.loads((ROOT / "vercel.json").read_text(encoding="utf-8"))["ignoreCommand"]
     result = subprocess.run(["sh", "-c", command], cwd=tmp_path,
                             env=dict(os.environ, VERCEL_GIT_COMMIT_REF=branch, VERCEL_ENV=env))
