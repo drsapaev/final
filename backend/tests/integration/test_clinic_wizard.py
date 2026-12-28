@@ -301,3 +301,95 @@ def test_lab_author_cannot_be_only_signer(db_session, admin_user, monkeypatch):
         "lab_reviewer",
         "lab_release",
     }
+
+
+def test_registrar_visibility_covers_the_selection_by_profile_or_all_doctor_ids(
+    client, db_session, admin_user
+):
+    from app.models.clinic import Doctor
+    from app.models.user import User
+    from app.services.registrar_tabs import REGISTRAR_TABS_CATEGORY, REGISTRAR_TABS_KEY
+
+    auth = headers(admin_user)
+    db = db_session
+    doctors = []
+    for i in range(2):
+        user = User(
+            username=f"synthetic_neuro_{i}",
+            full_name=f"SYNTHETIC-Neuro-{i}",
+            hashed_password="unused",
+            role="Doctor",
+            is_active=True,
+        )
+        db.add(user)
+        db.flush()
+        doctors.append(Doctor(user_id=user.id, specialty="neurology", active=True))
+    profile = QueueProfile(key="neuro", title="SYNTHETIC-N", queue_tags=["neurology"])
+    room = QueueProfile(key="scan", title="SYNTHETIC-X", queue_tags=["xray"])
+    group = QueueProfile(
+        key="specialists", title="SYNTHETIC-Group", queue_tags=["neurology", "xray"]
+    )
+    db.add_all(
+        [
+            *doctors,
+            profile,
+            room,
+            group,
+            QueueResource(
+                code="scan", display_name="SYNTHETIC-X", queue_tag="xray", active=True
+            ),
+            Service(
+                name="SYNTHETIC-N",
+                requires_doctor=True,
+                queue_tag="neurology",
+                price=100,
+                active=True,
+            ),
+            Service(name="SYNTHETIC-X", queue_tag="xray", price=100, active=True),
+        ]
+    )
+    db.commit()
+
+    def tab(item, visible=True):
+        return {
+            "target_kind": "doctor" if isinstance(item, Doctor) else "profile",
+            "target_id": item.id,
+            "visible": visible,
+        }
+
+    saved_tabs = ClinicSettings(key=REGISTRAR_TABS_KEY, category=REGISTRAR_TABS_CATEGORY)
+    saved_tabs.value = {"version": 1, "tabs": [tab(d) for d in doctors]}
+    db.add(saved_tabs)
+    db.commit()
+    saved = client.put(
+        URL,
+        headers=auth,
+        json={"mode": "new", "step": 6, "selected": ["neuro"], "expected_version": 0},
+    )
+    assert saved.status_code == 200, saved.text
+
+    def assert_visibility(response, hidden):
+        data = response.json()
+        check = next(c for c in data["checks"] if c["code"] == "registrar_tabs")
+        assert check["count"] == int(hidden)
+        assert check["status"] == ("warning" if hidden else "ok")
+        facts = {p["key"]: p for p in data["profiles"]}
+        assert facts["neuro"]["doctors"] == 2
+        assert facts["neuro"]["registration_ready"]
+        assert ("registrar_tab_missing" in facts["neuro"]["issues"]) == hidden
+        assert "registrar_tab_missing" in facts["scan"]["issues"]
+        preview = client.post(
+            URL + "/check", headers=auth, json={"selected": ["neuro", "scan"]}
+        )
+        assert preview.json()["profiles"] == [facts["neuro"], facts["scan"]]
+
+    assert_visibility(saved, False)
+    saved_tabs.value = {
+        "version": 2,
+        "tabs": [tab(group), tab(doctors[0]), tab(doctors[1], False), tab(profile, False)],
+    }
+    db.commit()
+    assert_visibility(client.get(URL, headers=auth), True)
+    saved_tabs.value = {"version": 3, "tabs": [tab(profile)]}
+    db.commit()
+    assert_visibility(client.get(URL, headers=auth), False)

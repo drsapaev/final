@@ -122,6 +122,29 @@ describe('Clinic setup', () => {
     expect(api.put).not.toHaveBeenCalled();
   });
 
+  it('counts only the current selection and refreshes visibility after a dry run', async () => {
+    const hidden = { ...initial.profiles[0], key: 'other', title: 'SYNTHETIC Hidden', issues: ['registrar_tab_missing'] };
+    const snapshot: ClinicSnapshot = {
+      ...saved, step: 2, selected: ['other'], profiles: [...saved.profiles, hidden],
+      checks: [{ code: 'registrar_tabs', count: 1, status: 'warning' }],
+    };
+    api.get.mockResolvedValue({ data: snapshot });
+    wizard();
+    fireEvent.click(await screen.findByRole('checkbox', { name: /SYNTHETIC Hidden/ }));
+    fireEvent.click(screen.getByRole('checkbox', { name: /X-ray/ }));
+    fireEvent.click(screen.getByRole('button', { name: /clinicWizard.check/ }));
+    expect(screen.getByText('clinicWizard.ok (0)')).toBeVisible();
+    expect(screen.queryByText('clinicWizard.registrar_tab_missing')).toBeNull();
+    api.post.mockResolvedValueOnce({ data: {
+      profiles: [{ ...saved.profiles[0], issues: ['registrar_tab_missing'] }],
+      ready: false, service_count: 5, bookable_count: 4,
+    } });
+    fireEvent.click(button('clinicWizard.run'));
+    await screen.findByText('clinicWizard.warning (1)');
+    expect(screen.getByText('clinicWizard.registrar_tab_missing')).toBeVisible();
+    expect(api.put).not.toHaveBeenCalled();
+  });
+
   it('preserves unsaved choices on refresh, then requires explicit conflict resolution', async () => {
     wizard();
     fireEvent.click(await screen.findByRole('button', { name: 'clinicWizard.add' }));

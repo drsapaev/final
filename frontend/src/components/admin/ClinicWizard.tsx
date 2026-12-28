@@ -115,9 +115,17 @@ export default function ClinicWizard({ directions, onRefresh }: Props) {
     : <p role="status">{t('common.loading')}</p>;
 
   const { step, selected, mode } = draft;
-  const { clinic, profiles, version, checks } = snapshot;
+  const { clinic, profiles, version } = snapshot;
   const active = profiles.filter(p => p.active && selected.includes(p.key));
   const valid = selected.length > 0 && selected.length === active.length;
+  // The saved draft can have a different scope. Use server-resolved visibility
+  // for this selection, including any fresher read returned by the dry run.
+  const scopedProfiles = report?.profiles ?? active;
+  const hiddenTabs = scopedProfiles.filter(p => p.issues.includes('registrar_tab_missing')).length;
+  const checks = snapshot.checks.map(check => check.code === 'registrar_tabs'
+    ? { ...check, count: hiddenTabs, status: hiddenTabs ? 'warning' : 'ok' }
+    : check);
+
   const laboratory = active.filter(p => p.issues.some(issue => issue.startsWith('lab_')) ||
     directions.some(d => d.profile.key === p.key && d.profile.queue_tags.some(tag => tag === 'lab' || tag === 'laboratory')));
   const conflict = failure === 'clinicWizard.conflict';
@@ -255,7 +263,7 @@ export default function ClinicWizard({ directions, onRefresh }: Props) {
         </div>}
       </>}
       {step > 2 && <div className="cw-grid">
-        {(report?.profiles ?? active).map(p => <ProfileFacts profile={p} step={step} key={p.key} />)}
+        {scopedProfiles.map(p => <ProfileFacts profile={p} step={step} key={p.key} />)}
       </div>}
       {step === 6 && <section className="cw-task">
         <h4>{t('clinicWizard.manualTitle')}</h4>

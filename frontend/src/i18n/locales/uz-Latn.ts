@@ -3517,6 +3517,7 @@ const uzLatn = {
     missing_names: "Kiritilmagan ismlar",
     lab_configuration: "Laboratoriya sozlamalari",
     nurse_assignments: "Hamshira biriktirish",
+    registrar_tab_missing: "Registraturaga yo‘nalish uchun yoki har bir shifokor uchun alohida varaq kerak. 5-qadamni tekshiring.",
     registrar_tabs: "Registratura varaqlari",
     ok: "Tayyor",
     warning: "Tekshiring",

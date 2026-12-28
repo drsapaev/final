@@ -61,6 +61,11 @@ def _service_codes(services):
 
 def _facts(db: Session):
     directions = build_admin_queue_directions(db).directions
+    # Use the registrar's resolved view, not the administrator's catalog of
+    # possible tabs. Doctor tabs are identified by Doctor.id and have no tags.
+    desk = RegistrarTabsService(db).read()
+    profile_tabs = {t.target_id for t in desk.tabs if t.target_kind == "profile"}
+    doctor_tabs = {t.target_id for t in desk.tabs if t.target_kind == "doctor"}
     doctors = {}
     missing_names = 0
     for doctor, user in db.query(Doctor, User).join(User, Doctor.user_id == User.id):
@@ -132,6 +137,12 @@ def _facts(db: Session):
                 issues.append("no_schedule")
         elif not resources:
             issues.append("no_resource")
+        # A group tab with overlapping tags is not a separate direction.
+        # Personal tabs can stand in for a physician profile only when every
+        # eligible owner is covered. Imaging signers never own the room tab.
+        covered = kind == "doctor" and bool(staff) and staff <= doctor_tabs
+        if active and profile.id not in profile_tabs and not covered:
+            issues.append("registrar_tab_missing")
         if not services:
             issues.append("no_services")
         bookable = set()
@@ -220,7 +231,7 @@ def _facts(db: Session):
                 service_issues=service_issues,
             )
         )
-    return profiles, ids, missing_names
+    return profiles, ids, missing_names, desk.mode
 
 
 def _selected(keys, profiles):
@@ -275,20 +286,25 @@ def _registrar_connection_ready(db: Session) -> bool:
 
 
 def preview(db: Session, keys: list[str]) -> WizardPreview:
-    profiles, ids, _ = _facts(db)
+    profiles, ids, _, _ = _facts(db)
     chosen = _selected(keys, profiles)
     return WizardPreview(
         profiles=chosen,
         ready=bool(chosen)
         and _registrar_connection_ready(db)
-        and all(p.service_ready and p.result_ready is not False for p in chosen),
+        and all(
+            p.service_ready
+            and p.result_ready is not False
+            and "registrar_tab_missing" not in p.issues
+            for p in chosen
+        ),
         service_count=len(set().union(*(ids[key][0] for key in keys))),
         bookable_count=len(set().union(*(ids[key][1] for key in keys))),
     )
 
 
 def read(db: Session) -> WizardState:
-    profiles, _, missing = _facts(db)
+    profiles, _, missing, tabs_mode = _facts(db)
     settings = {
         s.key: s
         for s in db.query(ClinicSettings).filter(
@@ -300,16 +316,9 @@ def read(db: Session) -> WizardState:
         return settings[key].value if key in settings else None
 
     progress = _progress(settings.get(_KEY), bool(profiles or value("clinic_name")))
-    tabs = RegistrarTabsService(db).read(admin=True)
-    shown = set().union(
-        *(set(t.queue_tags) for t in tabs.tabs if t.visible and t.available)
-    )
+    selected = set(progress.selected)
     hidden = sum(
-        1
-        for t in tabs.options
-        if t.available
-        and t.target_kind == "profile"
-        and not shown.intersection(t.queue_tags)
+        p.key in selected and "registrar_tab_missing" in p.issues for p in profiles
     )
 
     def check(code, count, severity="blocked"):
@@ -343,7 +352,7 @@ def read(db: Session) -> WizardState:
         ],
         **progress.model_dump(),
         profiles=profiles,
-        tabs_mode=tabs.mode,
+        tabs_mode=tabs_mode,
         clinic=ClinicInfo(
             name=value("clinic_name") or "",
             timezone=get_queue_settings(db)["timezone"],

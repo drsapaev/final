@@ -3517,6 +3517,7 @@ const en = {
     missing_names: "Missing names",
     lab_configuration: "Laboratory settings",
     nurse_assignments: "Nurse assignments",
+    registrar_tab_missing: "The registrar needs a tab for this direction or a tab for each of its doctors. Review step 5.",
     registrar_tabs: "Front desk tabs",
     ok: "Ready",
     warning: "Review",
