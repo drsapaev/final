@@ -98,3 +98,50 @@ def test_history_keeps_each_payment_and_remaining_refund(db_session, client, adm
     assert Decimal(rows[first.id]["refunded_amount"]) == Decimal("10.75")
     assert Decimal(rows[first.id]["refundable_amount"]) == Decimal("29.25")
     assert Decimal(rows[second.id]["refundable_amount"]) == 25
+
+
+def test_cashier_search_matches_all_name_tokens_and_formatted_phones(
+    db_session, client, admin_auth_headers, namesakes
+):
+    import csv
+    import io
+
+    first = db_session.get(Patient, namesakes[0])
+    first.first_name = "SYNTHETIC-Alpha"
+    first.phone = "+000 (00) 000-11-22"
+    db_session.commit()
+    for term in ("SYNTHETIC-CASH-LINK   SYNTHETIC-Alpha", "SYNTHETIC-Alpha SYNTHETIC-CASH-LINK",
+                 "+000 00 000-11-22", "000000001122"):
+        for path in ("payments", "pending-payments"):
+            response = client.get(f"/api/v1/cashier/{path}", params={"search": term},
+                                  headers=admin_auth_headers)
+            assert response.status_code == 200
+            assert [item["patient_id"] for item in response.json()["items"]] == [first.id]
+        for status, expected in (("paid", 1), ("cancelled", 0)):
+            result = client.get("/api/v1/cashier/payments/export", params={"search": term, "status": status},
+                                headers=admin_auth_headers)
+            assert result.status_code == 200
+            rows = list(csv.reader(io.StringIO(result.content.decode("utf-8-sig")), delimiter=";"))
+            assert len(rows) == expected + 1
+            if expected:
+                assert first.first_name in rows[1][2]
+
+
+def test_export_includes_all_matching_payments_beyond_ten_thousand(
+    db_session, client, admin_auth_headers, namesakes
+):
+    import csv
+    import io
+
+    visit = db_session.query(Visit).filter_by(patient_id=namesakes[0]).one()
+    db_session.execute(Payment.__table__.insert(), [
+        {"visit_id": visit.id, "amount": 1, "currency": "UZS", "method": "cash", "status": "paid"}
+        for _ in range(10000)
+    ])
+    db_session.commit()
+    response = client.get("/api/v1/cashier/payments/export",
+                          params={"search": f"patient:{namesakes[0]}"}, headers=admin_auth_headers)
+    assert response.status_code == 200
+    rows = list(csv.reader(io.StringIO(response.content.decode("utf-8-sig")), delimiter=";"))
+    assert len(rows) == 10002
+    assert len({row[7] for row in rows[1:]}) == 10001

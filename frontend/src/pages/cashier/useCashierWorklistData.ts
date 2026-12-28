@@ -88,8 +88,8 @@ export const useCashierWorklistData = ({
 
   const [payments, setPayments] = useState<Record<string, unknown>[]>([]);
   const [appointments, setAppointments] = useState<Appointment[]>([]);
-  const [pendingSearch, setPendingSearch] = useState('');
-  const [historySearch, setHistorySearch] = useState('');
+  const [loadedPendingScope, setLoadedPendingScope] = useState('');
+  const [loadedHistoryScope, setLoadedHistoryScope] = useState('');
 
   // ✅ УЛУЧШЕНИЕ: Пагинация для истории платежей (Server-side)
   const [currentPage, setCurrentPage] = useState(1);
@@ -122,6 +122,8 @@ export const useCashierWorklistData = ({
     }
   }, [dateMode, selectedDate, dateFrom, dateTo]);
   const { date_from: statsFrom, date_to: statsTo } = getDateParams();
+  const pendingScope = JSON.stringify([statsFrom, statsTo, search, pendingPage]);
+  const historyScope = JSON.stringify([statsFrom, statsTo, search, status, currentPage]);
   const activeStats = statsLoad?.from === statsFrom && statsLoad.to === statsTo ? statsLoad : null;
 
   // Load Data Effect
@@ -207,7 +209,7 @@ export const useCashierWorklistData = ({
           setPendingError(''); // The table supplies the localized load error.
         } else if (pendingResult.success) {
           const appointmentsData = Array.isArray(pendingResult.data) ? pendingResult.data : [];
-          setPendingSearch(search);
+          setLoadedPendingScope(pendingScope);
           setAppointments(appointmentsData as Appointment[]);
           setPendingError(null);
 
@@ -231,7 +233,7 @@ export const useCashierWorklistData = ({
 
     loadPending();
     return () => { active = false; };
-  }, [pendingPage, search, getDateParams, refreshKey, getPendingPayments]);
+  }, [pendingScope, pendingPage, search, getDateParams, refreshKey, getPendingPayments]);
 
   // ✅ v2.1: ОПТИМИЗАЦИЯ - Загрузка истории платежей (только при изменении currentPage)
   useEffect(() => {
@@ -257,7 +259,7 @@ export const useCashierWorklistData = ({
           setHistoryError('');
         } else if (paymentsResult.success) {
           const paymentsData = Array.isArray(paymentsResult.data) ? paymentsResult.data : [];
-          setHistorySearch(search);
+          setLoadedHistoryScope(historyScope);
           setPayments(paymentsData as Record<string, unknown>[]);
           setHistoryError(null);
 
@@ -284,13 +286,15 @@ export const useCashierWorklistData = ({
 
     loadHistory();
     return () => { active = false; };
-  }, [currentPage, search, status, getDateParams, refreshKey, getPayments]);
+  }, [historyScope, currentPage, search, status, getDateParams, refreshKey, getPayments]);
 
   // Reset page when date or search changes
   useEffect(() => {
     setCurrentPage(1);
     setPendingPage(1);
   }, [dateMode, selectedDate, dateFrom, dateTo, search]);
+
+  useEffect(() => setCurrentPage(1), [status]);
 
   const triggerDataReload = useCallback(() => {
     setCurrentPage(1);
@@ -308,9 +312,9 @@ export const useCashierWorklistData = ({
 
   return {
     // server data
-    // A failed refresh may keep data only within the same search.
-    payments: historySearch === search ? payments : [],
-    appointments: pendingSearch === search ? appointments : [],
+    // A failed refresh may keep data only within the same search, period, status and page.
+    payments: loadedHistoryScope === historyScope ? payments : [],
+    appointments: loadedPendingScope === pendingScope ? appointments : [],
     stats: activeStats?.snapshot ?? null,
     // CSH-FE-001: per-section read failures (null = last load succeeded;
     // a string — possibly empty — means the last load FAILED and the rows/
@@ -324,13 +328,13 @@ export const useCashierWorklistData = ({
     // history pagination
     currentPage,
     setCurrentPage,
-    totalPages: historySearch === search ? totalPages : 1,
-    totalItems: historySearch === search ? totalItems : 0,
+    totalPages: loadedHistoryScope === historyScope ? totalPages : 1,
+    totalItems: loadedHistoryScope === historyScope ? totalItems : 0,
     // pending pagination
     pendingPage,
     setPendingPage,
-    pendingTotalPages: pendingSearch === search ? pendingTotalPages : 1,
-    pendingTotalItems: pendingSearch === search ? pendingTotalItems : 0,
+    pendingTotalPages: loadedPendingScope === pendingScope ? pendingTotalPages : 1,
+    pendingTotalItems: loadedPendingScope === pendingScope ? pendingTotalItems : 0,
     // refresh lifecycle
     getDateParams,
     triggerDataReload,

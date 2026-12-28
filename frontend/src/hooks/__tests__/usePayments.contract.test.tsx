@@ -33,6 +33,17 @@ describe('usePayments cashier payment history contract', () => {
     vi.clearAllMocks();
   });
 
+  it('exports the search and status that scope the history', async () => {
+    apiMock.get.mockRejectedValueOnce(new Error('offline'));
+    const { result } = renderHook(() => usePayments());
+    await act(async () => {
+      await result.current.exportPayments({ search: 'patient:9', status: 'paid' });
+    });
+    expect(api.get).toHaveBeenCalledWith('/cashier/payments/export', {
+      params: { search: 'patient:9', status: 'paid' }, responseType: 'blob',
+    });
+  });
+
   it('passes the backend status query alias for payment history filters', async () => {
     apiMock.get.mockResolvedValueOnce({
       data: {

@@ -16,16 +16,9 @@
 import { api } from '../../api/client';  // PR-53: replace raw fetch with axios
 import type { Appointment } from '../../types/domain/clinic';
 import tokenManager from '../../utils/tokenManager';
-import { formatRegistrarDate, formatRegistrarTime, parseRegistrarTimestamp } from '../../utils/dateUtils';
+import { formatRegistrarDate, formatRegistrarTime, parseRegistrarTimestamp, getLocalDateString } from '../../utils/dateUtils';
 
-// Функция для получения даты в формате YYYY-MM-DD
-export const getLocalDateString = (date = new Date()) => {
-  const d = new Date(date);
-  const year = d.getFullYear();
-  const month = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
-};
+export { getLocalDateString };
 
 // STRAT#31 i18n: minimal translation fn signature accepted by the helpers below.
 // The real `t` from useTranslation accepts (key, params?) and returns string;
@@ -163,19 +156,17 @@ export const generateCashierClientRequestId = (): string => {
 // UX Audit #1.4: Quick date presets for typical financial reporting ranges.
 // Replaces single "Сегодня" button with a 4-option segmented control.
 // Saves cashier clicks when reconciling shifts (typical: «Вчера» / «Неделя»).
-export const shiftDay = (days: number) => {
-  const d = new Date();
-  d.setDate(d.getDate() + days);
-  return getLocalDateString(d);
+export const shiftDay = (days: number, today = getLocalDateString()) => {
+  const date = new Date(today + 'T00:00:00Z');
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
 };
 
-// STRAT#31 i18n: DATE_PRESETS uses stable `id` for option value matching.
-// The user-visible label is computed inside the component via tI18n('cashier.range_<id>').
 export const DATE_PRESETS = [
-  { id: 'today',   getRange: () => ({ from: getLocalDateString(), to: getLocalDateString() }) },
-  { id: 'yesterday', getRange: () => ({ from: shiftDay(-1), to: shiftDay(-1) }) },
-  { id: 'week',    getRange: () => ({ from: shiftDay(-6), to: getLocalDateString() }) },
-  { id: 'month',   getRange: () => ({ from: shiftDay(-29), to: getLocalDateString() }) },
+  { id: 'today', getRange: (day = getLocalDateString()) => ({ from: day, to: day }) },
+  { id: 'yesterday', getRange: (day = getLocalDateString()) => ({ from: shiftDay(-1, day), to: shiftDay(-1, day) }) },
+  { id: 'week', getRange: (day = getLocalDateString()) => ({ from: shiftDay(-6, day), to: day }) },
+  { id: 'month', getRange: (day = getLocalDateString()) => ({ from: shiftDay(-29, day), to: day }) },
 ];
 
 // Вспомогательная функция для создания прозрачного цвета была удалена (MEDIUM #14 dead code cleanup)

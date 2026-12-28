@@ -82,6 +82,8 @@ export interface UseCashierActionsParams {
   paymentModal: ReturnType<typeof useModal>;
   paymentWidget: ReturnType<typeof useModal>;
   selectedDate: string;
+  exportSearch?: string;
+  exportStatus?: string;
   enableWorklistHotkeys?: boolean;
 }
 
@@ -95,6 +97,7 @@ export const useCashierActions = ({
   paymentModal,
   paymentWidget,
   selectedDate,
+  exportSearch, exportStatus,
   enableWorklistHotkeys = true,
 }: UseCashierActionsParams) => {
   // UX Audit #4.5: anti-double-click state для action-кнопок.
@@ -316,6 +319,8 @@ export const useCashierActions = ({
   const exportToCSV = async () => {
     const { date_from, date_to } = getDateParams();
     const result = await paymentsApi.exportPayments({
+      ...(exportSearch && { search: exportSearch }),
+      ...(exportStatus && exportStatus !== 'all' && { status: exportStatus }),
       date_from: date_from || undefined,
       date_to: date_to || undefined
     });

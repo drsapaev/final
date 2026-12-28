@@ -109,6 +109,7 @@ const renderActions = (deps: Deps, dialogValues: Record<string, unknown> = {}) =
       paymentModal: deps.paymentModal as never,
       paymentWidget: deps.paymentWidget as never,
       selectedDate: '2026-08-30',
+      exportSearch: 'patient:7', exportStatus: 'paid',
     }),
   );
 
@@ -352,6 +353,9 @@ describe('useCashierActions (PR-UI-14-4)', () => {
     deps.paymentsApi.exportPayments.mockResolvedValue({ success: false, error: 'boom' });
     const { result } = renderActions(deps);
     await result.current.exportToCSV();
+    expect(deps.paymentsApi.exportPayments).toHaveBeenCalledWith({
+      date_from: '2026-08-30', date_to: '2026-08-30', search: 'patient:7', status: 'paid',
+    });
     expect(notify.error).toHaveBeenCalled();
   });
 

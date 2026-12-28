@@ -44,6 +44,8 @@ interface PaymentOperationResult {
   error?: string;
 }
 
+type ExportParams = Pick<PaymentListParams, 'date_from' | 'date_to' | 'status' | 'search'>;
+
 interface DateRangeParams {
   date_from?: string;
   date_to?: string;
@@ -66,7 +68,7 @@ export interface UsePaymentsReturn {
   cancelPayment: (paymentId: string | number, reason: string) => Promise<PaymentOperationResult>;
   confirmPayment: (paymentId: string | number) => Promise<PaymentOperationResult>;
   getStats: (params?: DateRangeParams) => Promise<PaymentOperationResult>;
-  exportPayments: (params?: DateRangeParams) => Promise<{ success: boolean; error?: string }>;
+  exportPayments: (params?: ExportParams) => Promise<{ success: boolean; error?: string }>;
   refundPayment: (paymentId: string | number, params: RefundParams) => Promise<PaymentOperationResult>;
   getReceipt: (paymentId: string | number, options?: { preview?: boolean }) => Promise<{ success: boolean; delivery?: 'preview' | 'download'; error?: string }>;
   getHourlyStats: (params?: HourlyStatsParams) => Promise<PaymentOperationResult>;
@@ -327,11 +329,13 @@ export const usePayments = (): UsePaymentsReturn => {
   );
 
   const exportPayments = useCallback(
-    async ({ date_from, date_to }: DateRangeParams = {}): Promise<{ success: boolean; error?: string }> => {
+    async ({ date_from, date_to, status, search }: ExportParams = {}): Promise<{ success: boolean; error?: string }> => {
       try {
         const params: Record<string, unknown> = {
           ...(date_from && { date_from }),
           ...(date_to && { date_to }),
+          ...(status && { status }),
+          ...(search && { search }),
         };
 
         const response = await api.get('/cashier/payments/export', {

@@ -347,8 +347,9 @@ describe('createGroupedCashierPayment — client_request_id (issue 3859)', () =>
 });
 
 describe('date helpers (PR-UI-14-1)', () => {
-  it('getLocalDateString formats YYYY-MM-DD in local time', () => {
-    expect(getLocalDateString(new Date(2026, 7, 5))).toBe('2026-08-05');
+  it('uses the shared clinic fallback across a UTC midnight boundary', () => {
+    expect(getLocalDateString(new Date('2026-12-27T20:30:00Z'))).toBe('2026-12-28');
+    expect(DATE_PRESETS[3].getRange('2026-12-28')).toEqual({ from: '2026-11-29', to: '2026-12-28' });
   });
 
   it('shiftDay shifts the local date by N days', () => {

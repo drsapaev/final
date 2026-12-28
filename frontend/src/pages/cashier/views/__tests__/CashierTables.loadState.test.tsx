@@ -122,6 +122,12 @@ describe('CashierPendingTable — CSH-FE-001 load-state truthfulness', () => {
     expect(screen.queryByText('cashier.empty_pending_title')).toBeNull();
   });
 
+  it('never presents an unmatched search as a settled balance', () => {
+    render(<CashierPendingTable {...pendingBase} appointments={[]} filtered />);
+    expect(screen.getByText('queue.no_matches')).toBeVisible();
+    expect(screen.queryByText('cashier.empty_pending_title')).toBeNull();
+  });
+
   it('still renders the genuine empty state after a successful empty load', () => {
     render(<CashierPendingTable {...pendingBase} appointments={[]} />);
 

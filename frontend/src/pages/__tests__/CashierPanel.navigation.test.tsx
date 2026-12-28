@@ -8,6 +8,9 @@ import CashierPanel from '../CashierPanel';
 import { DATE_PRESETS } from '../cashier/cashierPaymentContracts';
 
 const exportPayments = vi.fn();
+vi.mock('../../hooks/useClinicDay', () => ({
+  useClinicDay: () => ({ day: DATE_PRESETS[0].getRange().to, timezone: 'Asia/Tashkent', ready: true }),
+}));
 vi.mock('../../hooks/usePayments', () => ({ usePayments: () => ({ exportPayments }) }));
 vi.mock('../cashier/useCashierSessionWarning', () => ({ useCashierSessionWarning: () => ({}) }));
 vi.mock('../cashier/useCashierWorklistData', () => ({

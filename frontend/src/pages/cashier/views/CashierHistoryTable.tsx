@@ -28,6 +28,7 @@ import {
 import type { CashierSortField, CashierSortDir } from '../cashierPaymentRows';
 
 interface CashierHistoryTableProps {
+  filtered?: boolean;
   historyLoading: boolean;
   /** CSH-FE-001: last history-read failure (null = last load succeeded).
    * A failed read must never render as a server-confirmed empty history. */
@@ -142,7 +143,7 @@ function OverflowMenuPortal({
 }
 
 const CashierHistoryTable = ({
-  historyLoading,
+  historyLoading, filtered,
   historyError,
   onRetryLoad,
   filteredPayments,
@@ -309,7 +310,7 @@ const CashierHistoryTable = ({
                         size="small"
                         variant="primary"
                         onClick={() => confirmPayment(row.id)}
-                        disabled={processingAction?.id === row.id}
+                        disabled={loadFailed || processingAction?.id === row.id}
                         aria-label={tI18n('cashier.confirm_payment_aria')}>
                         {processingAction?.id === row.id && processingAction?.type === 'confirm' ?
                           <Loader2 size={14} className="animate-spin" aria-hidden="true" /> :
@@ -343,7 +344,7 @@ const CashierHistoryTable = ({
                             {
                               itemClassName: 'cashier-overflow-item cashier-overflow-item--danger',
                               onClick: () => openCancelDialog(row),
-                              disabled: !hasBackendPaymentAction(row, 'cancel') || processingAction?.id === row.id,
+                              disabled: loadFailed || !hasBackendPaymentAction(row, 'cancel') || processingAction?.id === row.id,
                               ariaLabel: tI18n('cashier.btn_cancel'),
                               label: tI18n('cashier.btn_cancel'),
                               icon: <XCircle size={14} aria-hidden="true" />
@@ -351,7 +352,7 @@ const CashierHistoryTable = ({
                             {
                               itemClassName: 'cashier-overflow-item cashier-overflow-item--warning',
                               onClick: () => openRefundDialog(row),
-                              disabled: !hasBackendPaymentAction(row, 'refund') || processingAction?.id === row.id,
+                              disabled: loadFailed || !hasBackendPaymentAction(row, 'refund') || processingAction?.id === row.id,
                               ariaLabel: tI18n('cashier.refund_aria'),
                               label: tI18n('cashier.refund_confirm'),
                               icon: <Undo2 size={14} aria-hidden="true" />
@@ -359,7 +360,7 @@ const CashierHistoryTable = ({
                             ...(receiptIds.length > 0 ? receiptIds : [null]).map((receiptId) => ({
                               itemClassName: 'cashier-overflow-item',
                               onClick: () => { if (receiptId !== null) handlePrintReceipt(receiptId); },
-                              disabled: receiptId === null || !hasBackendPaymentAction(row, 'print_receipt') || processingAction?.type === 'print_receipt' || processingAction?.id === row.id,
+                              disabled: loadFailed || receiptId === null || !hasBackendPaymentAction(row, 'print_receipt') || processingAction?.type === 'print_receipt' || processingAction?.id === row.id,
                               ariaLabel: `${tI18n('cashier.print_receipt_aria')}${receiptIds.length > 1 ? ` #${receiptId}` : ''}`,
                               label: `${tI18n('cashier.print_receipt_btn')}${receiptIds.length > 1 ? ` #${receiptId}` : ''}`,
                               icon: <Receipt size={14} aria-hidden="true" />
@@ -378,7 +379,7 @@ const CashierHistoryTable = ({
                     <td colSpan={7} className="cashier-empty-cell">
                       {/* UX Audit #4.3: actionable empty state для истории. */}
                       <div className="cashier-empty-state cashier-empty-state--inline" role="status">
-                        <div className="cashier-empty-state-title">{tI18n('cashier.empty_history_title')}</div>
+                        <div className="cashier-empty-state-title">{tI18n(filtered ? 'queue.no_matches' : 'cashier.empty_history_title')}</div>
                         <div className="cashier-empty-state-text">
                           {tI18n('cashier.empty_history_text')}
                         </div>

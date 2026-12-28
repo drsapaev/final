@@ -25,6 +25,7 @@ interface CashierFiltersCardProps {
   dateTo: string;
   onDateToChange: (value: string) => void;
   datePresets: CashierDatePreset[];
+  onPreset: (id: string) => void;
   tI18n: CashierTranslationFn;
 }
 
@@ -36,7 +37,7 @@ const CashierFiltersCard = ({
   selectedDate, onSelectedDateChange,
   dateFrom, onDateFromChange,
   dateTo, onDateToChange,
-  datePresets,
+  datePresets, onPreset,
   tI18n,
 }: CashierFiltersCardProps) => (
   <div className="cashier-filter-row">
@@ -106,17 +107,7 @@ const CashierFiltersCard = ({
       <div className="cashier-presets" role="group"
         aria-label={tI18n(dateMode === 'single' ? 'cashier.date_preset_aria' : 'cashier.date_range_preset_aria')}>
         {datePresets.map(preset => (
-          <button type="button" key={preset.id} onClick={() => {
-            const { from, to } = preset.getRange();
-            if (from === to) {
-              onDateModeChange('single');
-              onSelectedDateChange(to);
-            } else {
-              onDateModeChange('range');
-              onDateFromChange(from);
-              onDateToChange(to);
-            }
-          }}>
+          <button type="button" key={preset.id} onClick={() => onPreset(preset.id)}>
             {preset.label}
           </button>
         ))}

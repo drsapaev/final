@@ -77,7 +77,7 @@ const CashierPanel = () => {
     query, setQuery, searchFocused, setSearchFocused, debouncedQuery,
   } = useCashierSearch();
   const {
-    status, setStatus,
+    clinic, selectPreset, status, setStatus,
     dateMode, setDateMode,
     selectedDate, setSelectedDate,
     dateFrom, setDateFrom,
@@ -149,12 +149,12 @@ const CashierPanel = () => {
     paymentWidget,
     selectedDate,
     enableWorklistHotkeys: showPaymentControls,
+    exportSearch: debouncedQuery,
+    exportStatus: activeTab === 'history' ? status : 'all',
   });
 
 
-  // PR-UI-14-2: grouping + client-side sort moved verbatim to
-  // ./cashier/cashierPaymentRows.ts (presentation-only view-model).
-  const historyRows = buildCashierPaymentRows(payments);
+  const historyRows = buildCashierPaymentRows(payments, clinic.timezone);
   const sortedPayments = sortCashierPayments(historyRows, sortField, sortDir);
 
   const filteredPayments = sortedPayments;
@@ -214,7 +214,12 @@ const CashierPanel = () => {
 
               {showPaymentControls && (
                 <>
+                  {clinic.error && <div role="alert">
+                    {tI18n('cashier.load_error_title')} · {clinic.timezone}
+                    <button type="button" onClick={clinic.retry}>{tI18n('cashier.retry_load_btn')}</button>
+                  </div>}
                   <CashierFiltersCard
+                    onPreset={selectPreset}
                     query={query}
                     onQueryChange={setQuery}
                     searchFocused={searchFocused}
@@ -247,6 +252,8 @@ const CashierPanel = () => {
               {/* PR-UI-14-5: pending table — verbatim JSX moved to views/CashierPendingTable */}
               {activeTab === 'pending' &&
                 <CashierPendingTable
+                  timezone={clinic.timezone}
+                  filtered={Boolean(debouncedQuery)}
                   appointments={appointments}
                   pendingLoading={pendingLoading}
                   pendingError={pendingError}
@@ -266,6 +273,7 @@ const CashierPanel = () => {
               {/* PR-UI-14-5: history table — verbatim JSX moved to views/CashierHistoryTable */}
               {activeTab === 'history' &&
                 <CashierHistoryTable
+                  filtered={Boolean(debouncedQuery) || status !== 'all'}
                   historyLoading={historyLoading}
                   historyError={historyError}
                   onRetryLoad={triggerDataReload}

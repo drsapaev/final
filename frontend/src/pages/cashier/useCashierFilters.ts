@@ -1,34 +1,36 @@
-/**
- * PR-UI-14-6: cashier filter state (verbatim move from CashierPanel).
- *
- * Owns the history-tab status filter and the date-filter slice
- * (single-day mode + range mode). The worklist data hook consumes these
- * values to compute request date params.
- */
-
 import { useState } from 'react';
-
-import { getLocalDateString } from './cashierPaymentContracts';
+import { useClinicDay } from '../../hooks/useClinicDay';
+import { DATE_PRESETS } from './cashierPaymentContracts';
 
 export const useCashierFilters = () => {
+  const clinic = useClinicDay();
   const [status, setStatus] = useState('all');
+  const [dateMode, setMode] = useState('single');
+  const [presetId, setPresetId] = useState('today');
+  const [dates, setDates] = useState({ from: '', to: '' });
 
-  // Состояния для календаря
-  const [dateMode, setDateMode] = useState('single'); // 'single' | 'range'
-  const [selectedDate, setSelectedDate] = useState(() => getLocalDateString());
-  const [dateFrom, setDateFrom] = useState(() => getLocalDateString());
-  const [dateTo, setDateTo] = useState(() => getLocalDateString());
-
+  // Relative dates follow the clinic clock. Manually entered dates stay fixed.
+  const preset = DATE_PRESETS.find(item => item.id === presetId);
+  const range = preset?.getRange(clinic.day) ?? dates;
+  const setFixed = (from: string, to: string) => {
+    setPresetId('');
+    setDates({ from, to });
+  };
+  const selectPreset = (id: string) => {
+    setPresetId(id);
+    setMode(id === 'today' || id === 'yesterday' ? 'single' : 'range');
+  };
   return {
-    status,
-    setStatus,
-    dateMode,
-    setDateMode,
-    selectedDate,
-    setSelectedDate,
-    dateFrom,
-    setDateFrom,
-    dateTo,
-    setDateTo,
+    clinic, status, setStatus, dateMode, selectPreset,
+    setDateMode: (mode: string) => {
+      if (mode !== dateMode) setFixed(mode === 'single' ? range.to : range.from, range.to);
+      setMode(mode);
+    },
+    selectedDate: range.to,
+    setSelectedDate: (value: string) => setFixed(value, value),
+    dateFrom: range.from,
+    setDateFrom: (value: string) => setFixed(value, range.to),
+    dateTo: range.to,
+    setDateTo: (value: string) => setFixed(range.from, value),
   };
 };

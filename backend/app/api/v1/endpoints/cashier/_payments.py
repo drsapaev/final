@@ -7,8 +7,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 
-from sqlalchemy import false, or_
+from fastapi.responses import StreamingResponse
+from sqlalchemy import false, func, or_
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Query as OrmQuery
 from sqlalchemy.orm import lazyload
@@ -107,9 +109,31 @@ def _filter_by_patient_id(query: OrmQuery[Any], search: str) -> OrmQuery[Any]:
     patient_id = int(raw)
     if patient_id > 2_147_483_647:
         return query.filter(false())
-    return query.join(Patient, Visit.patient_id == Patient.id).filter(
-        Patient.id == patient_id
-    )
+    return query.filter(Patient.id == patient_id)
+
+
+def _filter_patient(query: OrmQuery[Any], search: str) -> OrmQuery[Any]:
+    """All three reads join Patient before matching. Phone is never added to the DTO."""
+    term = search.strip()
+    if term.startswith("patient:"):
+        return _filter_by_patient_id(query, term)
+    if re.fullmatch(r"[+0-9() .-]+", term):
+        digits = re.sub(r"[^0-9]", "", term)
+        if not digits:
+            return query.filter(false())
+        phone = Patient.phone
+        for separator in ("+", " ", "-", "(", ")", ".", "\u00a0"):
+            phone = func.replace(phone, separator, "")
+        return query.filter(phone.contains(digits))
+    words = term.split()
+    if not words or len(words) > 16:
+        return query.filter(false())
+    for word in words:
+        query = query.filter(or_(*(
+            field.icontains(word, autoescape=True)
+            for field in (Patient.last_name, Patient.first_name, Patient.middle_name)
+        )))
+    return query
 
 
 @router.get("/pending-payments", response_model=dict[str, Any])
@@ -153,20 +177,8 @@ async def get_pending_payments(
         if end is not None:
             query = query.filter(Visit.created_at < end)
 
-        # Поиск по пациенту (Join с Patient)
-        if search and search.startswith("patient:"):
-            query = _filter_by_patient_id(query, search)
-        elif search:
-            search_param = f"%{search}%"
-            query = query.join(
-                Patient, Visit.patient_id == Patient.id, isouter=True
-            ).filter(
-                or_(
-                    Patient.last_name.ilike(search_param),
-                    Patient.first_name.ilike(search_param),
-                    Patient.middle_name.ilike(search_param),
-                )
-            )
+        if search:
+            query = _filter_patient(query.join(Patient, Visit.patient_id == Patient.id), search)
 
         # ✅ ОПТИМИЗАЦИЯ: Загружаем все визиты с eager loading для services
         all_visits = query.order_by(Visit.created_at.desc()).all()
@@ -395,24 +407,10 @@ async def get_payments(
         if method:
             query = query.filter(Payment.method == method)
 
-        # Join необходимы для поиска по имени пациента
-        if search and search.startswith("patient:"):
-            query = _filter_by_patient_id(
-                query.join(Visit, Payment.visit_id == Visit.id), search
-            )
-        elif search:
-            # Payment -> Visit -> Patient
-            query = query.join(Visit, Payment.visit_id == Visit.id).join(
-                Patient, Visit.patient_id == Patient.id
-            )
-
-            search_param = f"%{search}%"
-            query = query.filter(
-                or_(
-                    Patient.last_name.ilike(search_param),
-                    Patient.first_name.ilike(search_param),
-                    Patient.middle_name.ilike(search_param),
-                )
+        if search:
+            query = _filter_patient(
+                query.join(Visit, Payment.visit_id == Visit.id).join(Patient, Visit.patient_id == Patient.id),
+                search,
             )
 
         # Фильтр по датам
@@ -427,7 +425,7 @@ async def get_payments(
 
         # Пагинация и Сортировка
         offset = (page - 1) * size
-        query = query.order_by(Payment.created_at.desc()).offset(offset).limit(size)
+        query = query.order_by(Payment.created_at.desc(), Payment.id.desc()).offset(offset).limit(size)
 
         payments = query.all()
 
@@ -1169,114 +1167,74 @@ async def create_payment(
         )
 
 
-@router.get("/payments/export", response_model=dict[str, Any])
-async def export_payments(
+@router.get(
+    "/payments/export",
+    response_class=StreamingResponse,
+    responses={200: {"content": {"text/csv": {"schema": {"type": "string"}}}}},
+)
+def export_payments(
     db: Session = Depends(deps.get_db),
     current_user=Depends(deps.require_roles("Admin", "Cashier")),
     date_from: date | None = Query(None, description="Дата начала"),
     date_to: date | None = Query(None, description="Дата окончания"),
+    search: str | None = Query(None, description="Пациент"),
+    status_filter: str | None = Query(None, alias="status"),
+    method: str | None = Query(None),
 ):
-    """
-    Экспорт всех платежей за период в CSV.
-
-    NOTE: This route MUST be registered BEFORE /payments/{payment_id} to avoid
-    the parametric route shadowing this static route. See test_openapi_contract.py
-    test_published_fastapi_routes_do_not_shadow_static_paths_across_routers.
-    """
+    """Export the entire matching history with bounded memory, before /payments/{payment_id}."""
     import csv
     import io
 
-    from fastapi.responses import StreamingResponse
-
     try:
-        query = db.query(Payment)
-
         zone = cashier_timezone(db)
         start, end = cashier_bounds(db, date_from, date_to, zone=zone)
+        query = (
+            db.query(Payment, Visit.patient_id, Patient)
+            .select_from(Payment)
+            .outerjoin(Visit, Payment.visit_id == Visit.id)
+            .outerjoin(Patient, Visit.patient_id == Patient.id)
+            .options(lazyload("*"))
+        )
+        if search:
+            query = _filter_patient(query, search)
+        if status_filter:
+            query = query.filter(Payment.status == status_filter)
+        if method:
+            query = query.filter(Payment.method == method)
         if start is not None:
             query = query.filter(Payment.created_at >= start)
         if end is not None:
             query = query.filter(Payment.created_at < end)
+        query = query.order_by(Payment.created_at.desc(), Payment.id.desc()).yield_per(500)
 
-        query = query.order_by(Payment.created_at.desc()).limit(10000)
-        payments = query.all()
-
-        # Batch load visits and patients
-        visit_ids = [p.visit_id for p in payments if p.visit_id]
-        visits_map = {}
-        patients_map = {}
-
-        if visit_ids:
-            visits = db.query(Visit).filter(Visit.id.in_(visit_ids)).all()
-            visits_map = {v.id: v for v in visits}
-
-            patient_ids = [v.patient_id for v in visits if v.patient_id]
-            if patient_ids:
-                patients = db.query(Patient).filter(Patient.id.in_(patient_ids)).all()
-                patients_map = {p.id: p for p in patients}
-
-        # Create CSV
-        output = io.StringIO()
-        writer = csv.writer(output, delimiter=";")
-
-        # Header
-        writer.writerow(
-            [
-                "Дата",
-                "Время",
-                "Пациент",
-                "Способ оплаты",
-                "Сумма",
-                "Статус",
-                "Примечание",
-            ]
-        )
-
-        for p in payments:
-            patient_name = "Неизвестно"
-            if p.visit_id and p.visit_id in visits_map:
-                visit = visits_map[p.visit_id]
-                patient = patients_map.get(visit.patient_id)
-                patient_name = get_patient_name(patient, visit.patient_id)
-
-            local = as_utc(p.created_at).astimezone(zone) if p.created_at else None
-            date_str = local.strftime("%d.%m.%Y") if local else ""
-            time_str = local.strftime("%H:%M") if local else ""
-            method_str = (
-                "Наличные"
-                if p.method == "cash"
-                else ("Карта" if p.method == "card" else p.method)
-            )
-            status_str = (
-                "Оплачено"
-                if p.status in ["paid", "completed"]
-                else ("Отменён" if p.status == "cancelled" else "Ожидает")
-            )
-
-            writer.writerow(
-                [
-                    date_str,
-                    time_str,
-                    patient_name,
-                    method_str,
-                    str(p.amount),
-                    status_str,
-                    p.note or "",
-                ]
-            )
-
-        output.seek(0)
-
-        # Return as streaming response with proper encoding for Cyrillic
         def generate():
-            yield "\ufeff"  # BOM for Excel
-            yield output.getvalue()
+            output = io.StringIO()
+            writer = csv.writer(output, delimiter=";")
+            output.write("\ufeff")
+            writer.writerow(["Дата", "Время", "Пациент", "Способ оплаты", "Сумма", "Статус",
+                             "Примечание", "Платёж", "Валюта", "Возвращено"])
+            statuses = {"paid": "Оплачено", "completed": "Оплачено", "cancelled": "Отменён",
+                        "refunded": "Возвращено", "pending": "Ожидает"}
+            for payment, patient_id, patient in query:
+                local = as_utc(payment.created_at).astimezone(zone) if payment.created_at else None
+                writer.writerow([
+                    local.strftime("%d.%m.%Y") if local else "",
+                    local.strftime("%H:%M") if local else "",
+                    get_patient_name(patient, patient_id) if patient_id else "Неизвестно",
+                    {"cash": "Наличные", "card": "Карта"}.get(payment.method, payment.method),
+                    str(payment.amount), statuses.get(payment.status, payment.status), payment.note or "",
+                    payment.id, payment.currency, payment.refunded_amount or 0,
+                ])
+                if output.tell() >= 64 * 1024:
+                    yield output.getvalue()
+                    output.seek(0)
+                    output.truncate()
+            if output.tell():
+                yield output.getvalue()
 
         filename = f"payments_{date_from or 'all'}_{date_to or 'all'}.csv"
-
         return StreamingResponse(
-            generate(),
-            media_type="text/csv; charset=utf-8",
+            generate(), media_type="text/csv; charset=utf-8",
             headers={"Content-Disposition": f"attachment; filename={filename}"},
         )
 

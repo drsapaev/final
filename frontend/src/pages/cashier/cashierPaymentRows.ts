@@ -1,9 +1,18 @@
-import { formatRegistrarDate, formatRegistrarTime, parseRegistrarTimestamp } from '../../utils/dateUtils';
+import { getLocale, parseRegistrarTimestamp, REGISTRAR_TIME_ZONE } from '../../utils/dateUtils';
 import type { CashierPaymentRow } from './cashierPaymentContracts';
+
+export function cashierTimestamp(value: unknown, timeZone = REGISTRAR_TIME_ZONE) {
+  const timestamp = parseRegistrarTimestamp(value);
+  if (!timestamp) return { date: '', time: '' };
+  return {
+    date: timestamp.toLocaleDateString(getLocale(), { timeZone, day: '2-digit', month: '2-digit', year: 'numeric' }),
+    time: timestamp.toLocaleTimeString(getLocale(), { timeZone, hour: '2-digit', minute: '2-digit' }),
+  };
+}
 
 // Each payment owns its own method, status, receipt and refund command.
 // A grouped collection still has one backend payment per allocation.
-export const buildCashierPaymentRows = (payments: unknown): CashierPaymentRow[] => {
+export const buildCashierPaymentRows = (payments: unknown, timezone?: string): CashierPaymentRow[] => {
   if (!Array.isArray(payments)) return [];
   return payments.map((payment: CashierPaymentRow) => {
     const names = Array.isArray(payment.services_names) ? payment.services_names : [];
@@ -11,8 +20,7 @@ export const buildCashierPaymentRows = (payments: unknown): CashierPaymentRow[] 
     return {
       ...payment,
       total_amount: payment.amount,
-      date: formatRegistrarDate(payment.created_at),
-      time: formatRegistrarTime(payment.created_at),
+      ...cashierTimestamp(payment.created_at, timezone),
       patient: payment.patient_name,
       service: payment.service || names[0] || services[0] || null,
     };

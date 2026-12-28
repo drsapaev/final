@@ -410,6 +410,20 @@ describe('useCashierWorklistData — CSH-FE-001/002 read integrity', () => {
     await waitFor(() => expect(result.current.statsError).toBe(requiresReview.error));
   });
 
+  it('does not carry payable rows into another day when that day fails to load', async () => {
+    const api = makeApi();
+    api.getStats.mockResolvedValue({ success: false });
+    api.getPendingPayments.mockResolvedValueOnce(okPending([1])).mockRejectedValue(new Error('offline'));
+    api.getPayments.mockResolvedValueOnce(okHistory(['p1'])).mockRejectedValue(new Error('offline'));
+    const { result, rerender } = renderWorklist(api);
+    await waitFor(() => expect(result.current.appointments).toHaveLength(1));
+    rerender({ ...DEFAULT_PROPS, selectedDate: '2026-08-31' });
+    await waitFor(() => expect(result.current.pendingError).toBeTruthy());
+    expect(result.current.appointments).toEqual([]);
+    expect(result.current.payments).toEqual([]);
+    expect(result.current.pendingTotalItems).toBe(0);
+  });
+
   it('keeps previously loaded rows and raises the section error when a refresh fails (CSH-FE-001)', async () => {
     const api = makeApi();
     api.getStats.mockResolvedValue({ success: false });
