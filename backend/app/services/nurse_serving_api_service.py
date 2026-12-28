@@ -125,6 +125,7 @@ from app.models.service import Service
 from app.models.service_execution import ServiceExecution
 from app.models.user import User
 from app.models.visit import Visit, VisitService
+from app.services.diagnostic_payment import require_paid_diagnostic_referral
 from app.services.visit_lifecycle_service import VisitLifecycleService
 
 # Entry-level states this plane drives (the model's documented vocabulary).
@@ -1416,7 +1417,13 @@ class NurseServingApiService:
                 "требуют пациента)",
             )
 
+        # A transferred ticket can move a visit. Check its existing binding
+        # before the move, then check a newly resolved binding if it changed.
+        linked_visit_id = entry.visit_id
+        require_paid_diagnostic_referral(self.db, linked_visit_id)
         visit = self._resolve_entry_visit(entry, resource)
+        if visit.id != linked_visit_id:
+            require_paid_diagnostic_referral(self.db, visit.id)
         # The doctor surface's BUG-3 lesson: a visit left 'open' cannot
         # be completed later — the serving start transitions it.
         if visit.status == "open":
@@ -1784,6 +1791,9 @@ class NurseServingApiService:
                 f"attempt_no={latest.attempt_no})",
             )
 
+        require_paid_diagnostic_referral(
+            self.db, entry.visit_id, visit_service_id=visit_service_id
+        )
         execution = ServiceExecution(
             visit_service_id=visit_service_id,
             queue_entry_id=entry.id,
@@ -2068,6 +2078,9 @@ class NurseServingApiService:
                 f"текущий: {execution.status}",
             )
 
+        require_paid_diagnostic_referral(
+            self.db, None, visit_service_id=execution.visit_service_id
+        )
         changed_at = _now()
         execution.status = "completed"
         execution.performed_by_user_id = user_id

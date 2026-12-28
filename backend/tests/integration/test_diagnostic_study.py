@@ -13,7 +13,12 @@ from app.models.diagnostic_study import (
 )
 from app.models.online_queue import OnlineQueueEntry
 from app.models.service import Service
+from app.models.service_execution import ServiceExecution
 from app.models.visit import Visit
+from tests.integration.clinic_launch_payment import pay_cart
+from tests.integration.test_all_free_registrar_workflow import (
+    migrated_visit_confirmation_context,  # noqa: F401
+)
 from tests.integration.test_nurse_serving_endpoints import (
     _assignment,
     _headers,
@@ -26,6 +31,7 @@ from tests.integration.test_nurse_serving_endpoints import (
 BASE = "/api/v1/diagnostics"
 
 
+@pytest.mark.usefixtures("migrated_visit_confirmation_context")
 @pytest.mark.parametrize(("tag", "via_nurse"), [("ultrasound", True), ("xray", False)])
 def test_imaging_workflow(
     client, db_session, admin_user, registrar_user, tag, via_nurse
@@ -34,6 +40,7 @@ def test_imaging_workflow(
     source = _user(db, "referring", "Doctor")
     signer = _user(db, "imaging", "Doctor")
     nurse = _user(db, "acquisition", "Nurse")
+    cashier = _user(db, "SYNTHETIC-imaging-cashier", "Cashier")
     resource = _resource(db, tag)
     resource.queue_tag = tag
     patient = _patient(db, "Synthetic")
@@ -113,7 +120,7 @@ def test_imaging_workflow(
         str(uuid4()),
     )
     assert db.query(OnlineQueueEntry).count() == 0
-    send(registrar_user, "POST", cart, booking, key=str(uuid4()))
+    booked = send(registrar_user, "POST", cart, booking, key=str(uuid4()))
     db.expire_all()
     order = db.get(DiagnosticReferral, referral["id"])
     assert order.visit_id != visit.id and order.price == 24000
@@ -128,22 +135,62 @@ def test_imaging_workflow(
     send(actor, "POST", station + ("/call-next" if via_nurse else "/call"))
     if via_nurse:
         send(signer, "POST", room + f"/no-show/{entry.id}", expected=(409,))
-    send(
-        actor,
-        "POST",
-        station + (f"/entries/{entry.id}/start" if via_nurse else f"/start/{entry.id}"),
+    start = station + (
+        f"/entries/{entry.id}/start" if via_nurse else f"/start/{entry.id}"
     )
-    execution = send(
-        actor,
-        "POST",
-        station + "/executions",
-        {"queue_entry_id": entry.id, "visit_service_id": order.visit_service_id},
+    assert send(actor, "POST", start, expected=(409,))["detail"].startswith(
+        "Сначала полностью оплатите"
     )
+    db.expire_all()
+    assert entry.status == "called" and db.query(ServiceExecution).count() == 0
+    payment = pay_cart(send, cashier, booked)
+    send(actor, "POST", start)
+
+    def refund_part():
+        send(
+            cashier,
+            "POST",
+            f"/api/v1/cashier/payments/{payment['id']}/refund",
+            {
+                "amount": "1000.00",
+                "reason": "SYNTHETIC-partial",
+                "client_request_id": str(uuid4()),
+            },
+        )
+
+    def pay_rest():
+        send(
+            cashier,
+            "POST",
+            "/api/v1/cashier/payments",
+            {
+                "amount": "1000.00",
+                "method": "cash",
+                "visit_id": order.visit_id,
+                "client_request_id": str(uuid4()),
+            },
+        )
+
+    attempt = {"queue_entry_id": entry.id, "visit_service_id": order.visit_service_id}
+    if via_nurse:
+        refund_part()
+        send(actor, "POST", station + "/executions", attempt, (409,))
+        assert db.query(ServiceExecution).count() == 0
+        pay_rest()
+    execution = send(actor, "POST", station + "/executions", attempt)
     eid = execution["id"]
     sign = room + f"/studies/{eid}/sign"
     data = {"conclusion": "Synthetic report", "expected_version": 0}
     send(signer, "POST", sign, data, (409,))
-    send(actor, "POST", prefix + f"/executions/{eid}/complete")
+    complete = prefix + f"/executions/{eid}/complete"
+    if not via_nurse:
+        refund_part()
+        send(actor, "POST", complete, expected=(409,))
+        db.expire_all()
+        assert db.get(ServiceExecution, eid).status == "in_progress"
+        assert entry.status == "in_progress"
+        pay_rest()
+    send(actor, "POST", complete)
     assert send(signer, "GET", room + "/studies")[0]["execution_id"] == eid
     send(nurse, "POST", sign, data, (403,))
     send(source, "POST", sign, data, (403,))
