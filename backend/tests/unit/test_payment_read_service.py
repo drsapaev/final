@@ -10,6 +10,7 @@ from sqlalchemy import select, update
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.models.audit import AuditLog
+from app.models.clinic import ClinicSettings
 from app.models.payment import Payment
 from app.services.payment_providers.base import PaymentResult
 from app.services.payment_providers.click import ClickProvider
@@ -364,6 +365,48 @@ class TestPaymentReadService:
 
         assert pdf_bytes.startswith(b"%PDF")
         assert len(pdf_bytes) > 500
+
+    @pytest.mark.parametrize(
+        "zone,paid_at,note,expected_time,show_note",
+        [
+            ("Asia/Tashkent", datetime(2026, 12, 28, 8, 7, tzinfo=UTC),
+             "Grouped cashier payment", "28.12.2026 13:07 (Asia/Tashkent, UTC+05:00)", False),
+            ("Asia/Kathmandu", None, "Grouped cashier payment — SYNTHETIC",
+             "29.12.2026 01:05 (Asia/Kathmandu, UTC+05:45)", True),
+        ],
+    )
+    def test_pdf_uses_clinic_time_and_omits_only_the_default_group_note(
+        self, db_session, test_visit, monkeypatch, zone, paid_at, note, expected_time, show_note,
+    ):
+        from reportlab.pdfgen import canvas
+
+        setting = db_session.query(ClinicSettings).filter_by(key="timezone").one_or_none()
+        if setting is None:
+            setting = ClinicSettings(key="timezone")
+            db_session.add(setting)
+        setting.value, setting.category = zone, "queue"
+        payment = Payment(
+            visit_id=test_visit.id, amount=Decimal("50000"), currency="UZS", method="card",
+            status="paid", paid_at=paid_at, created_at=datetime(2026, 12, 28, 19, 20, tzinfo=UTC),
+            note=note,
+        )
+        db_session.add(payment)
+        db_session.commit()
+        lines = []
+        draw = canvas.Canvas.drawString
+
+        def record_draw(instance, x, y, text, *args, **kwargs):
+            lines.append(text)
+            return draw(instance, x, y, text, *args, **kwargs)
+
+        monkeypatch.setattr(canvas.Canvas, "drawString", record_draw)
+        service = PaymentReadService(db_session)
+        assert service.build_receipt_pdf(payment_id=payment.id).startswith(b"%PDF")
+        assert f"Дата: {expected_time}" in lines
+        assert [line for line in lines if line.startswith("Примечание:")] == (
+            [f"Примечание: {note}"] if show_note else []
+        )
+        assert payment.note == note
 
     @pytest.mark.parametrize("currency,label", [
         ("USD", "USD"), ("UZS", "UZS"), (None, "валюта не указана"), ("usd", "валюта не указана"),

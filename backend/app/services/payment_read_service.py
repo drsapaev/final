@@ -18,6 +18,7 @@ from app.models.payment import Payment
 from app.models.visit import Visit
 from app.repositories.payment_read_repository import PaymentReadRepository
 from app.services.billing_service import BillingService
+from app.services.cashier_clinic_day import as_utc, cashier_timezone
 from app.services.payment_providers.base import PaymentResult
 from app.services.payment_providers.base import PaymentStatus as ProviderStatus
 from app.services.payment_providers.click import (
@@ -131,7 +132,9 @@ class PaymentReadService:
                 .first()
             )
 
-        paid_at = payment.paid_at or payment.created_at
+        zone = cashier_timezone(self.db)
+        paid_at = as_utc(payment.paid_at or payment.created_at).astimezone(zone)
+        offset = paid_at.strftime("%z")
         receipt_no = payment.receipt_no or f"PAY-{payment.id:06d}"
         patient_name = self._format_patient_name(patient, visit.patient_id if visit else payment.visit_id)
 
@@ -141,7 +144,7 @@ class PaymentReadService:
             "patient": patient,
             "receipt_no": receipt_no,
             "patient_name": patient_name,
-            "paid_at_display": paid_at.strftime("%d.%m.%Y %H:%M"),
+            "paid_at_display": f"{paid_at:%d.%m.%Y %H:%M} ({zone.key}, UTC{offset[:3]}:{offset[3:]})",
             "amount_display": self._format_amount(payment.amount),
             "method_display": self._format_payment_method(payment.method),
             "status_display": self._format_payment_status(payment.status),
@@ -437,8 +440,10 @@ class PaymentReadService:
             )
         if context["payment"].refund_reason:
             lines.append(f"Причина возврата: {context['payment'].refund_reason}")
-        if context["payment"].note:
-            lines.extend(["", f"Примечание: {context['payment'].note}"])
+        # The cashier client uses this exact placeholder for an empty grouped note.
+        note = context["payment"].note
+        if note and note != "Grouped cashier payment":
+            lines.extend(["", f"Примечание: {note}"])
 
         pdf.setFont(font_regular, 11)
         for line in lines:
