@@ -4,6 +4,10 @@ import type {
   QueueSpecialist,
   QueueData,
   QueuePayload,
+  ReceptionState,
+  ReceptionSlotArgs,
+  OpenReceptionArgs,
+  CloseReceptionArgs,
   QrData,
   QueueActionResponse,
   QueueJoinSessionData,
@@ -173,17 +177,41 @@ export async function generateClinicQrToken({
   return mapQrDataDto(response.data as Record<string, unknown>);
 }
 
+// Preserve the original timestamp (including fractional seconds and offset).
+// A JS Date round-trip would change the PostgreSQL concurrency token.
+const validOpening = (value: unknown): value is string =>
+  typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(value)
+  && Number.isFinite(Date.parse(value));
+
+export async function fetchReceptionState({ targetDate, specialistId }: ReceptionSlotArgs): Promise<ReceptionState> {
+  const { data } = await api.get<ReceptionState>('/registrar/reception', {
+    params: { day: targetDate, specialist_id: specialistId },
+  });
+  if (typeof data?.clinic_date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(data.clinic_date)
+    || !Array.isArray(data.queues)) throw new Error('Invalid reception state');
+  const ids = new Set<number>();
+  for (const row of data.queues) {
+    if (!Number.isSafeInteger(row?.id) || row.id <= 0 || ids.has(row.id)
+      || typeof row.active !== 'boolean' || (row.opened_at !== null && !validOpening(row.opened_at))
+      || (row.tag !== null && typeof row.tag !== 'string')
+      || (row.cabinet !== null && typeof row.cabinet !== 'string')) {
+      throw new Error('Invalid daily queue');
+    }
+    ids.add(row.id);
+  }
+  return data;
+}
+
 export async function openReceptionSlot({
-  day,
-  specialistId,
-}: {
-  day: string;
-  specialistId: string | number;
-}): Promise<QueueActionResponse> {
+  targetDate, specialistId, dailyQueueId,
+}: OpenReceptionArgs): Promise<QueueActionResponse> {
+  // Zero is the server's compare-and-create guard for a confirmed empty list.
+  if (!Number.isSafeInteger(dailyQueueId) || dailyQueueId < 0) throw new Error('Invalid daily queue');
   const response = await api.post('/registrar/open-reception', null, {
     params: {
-      day,
+      day: targetDate,
       specialist_id: specialistId,
+      daily_queue_id: dailyQueueId,
     },
   });
   return mapQueueActionResponseDto(response.data as Record<string, unknown>);
@@ -194,16 +222,17 @@ export async function openReceptionSlot({
 // (queue.py is mounted with prefix="/queue/legacy" in api.py:389).
 // The previous /queue/close path was a frontend orphan — no backend match.
 export async function closeReceptionSlot({
-  day,
-  specialistId,
-}: {
-  day: string;
-  specialistId: string | number;
-}): Promise<QueueActionResponse> {
+  targetDate, specialistId, dailyQueueId, expectedOpenedAt,
+}: CloseReceptionArgs): Promise<QueueActionResponse> {
+  if (!Number.isSafeInteger(dailyQueueId) || dailyQueueId <= 0 || !validOpening(expectedOpenedAt)) {
+    throw new Error('Invalid reception version');
+  }
   const response = await api.post('/queue/legacy/close', null, {
     params: {
-      day,
+      day: targetDate,
       specialist_id: specialistId,
+      daily_queue_id: dailyQueueId,
+      expected_opened_at: expectedOpenedAt,
     },
   });
   return mapQueueActionResponseDto(response.data as Record<string, unknown>);
