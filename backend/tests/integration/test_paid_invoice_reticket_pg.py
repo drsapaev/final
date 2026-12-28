@@ -34,6 +34,12 @@ def test_invoice_reticket_projection(pg_engine, monkeypatch):
     with Session(pg_engine) as db:
         assert db.bind.dialect.name == 'postgresql'
         assert db.execute(text('select version_num from alembic_version')).scalar_one()
+        # The station verifies even an ordinary visit against visible referrals.
+        # The isolated migration fixture has no application policies by default.
+        db.execute(text(
+            "CREATE POLICY reticket_referral_read ON diagnostic_referrals "
+            "FOR SELECT TO CURRENT_USER USING (true)"
+        ))
         nurse, resource, queue, visit, old, _late_vs, service = (
             _NurseRejoinScenario()._served_with_late_service(db, suffix='synthetic_rt')
         )
