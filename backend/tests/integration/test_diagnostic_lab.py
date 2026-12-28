@@ -2,15 +2,26 @@
 
 from uuid import uuid4
 
+import pytest
+
 from app.crud.clinic import clinic_today
 from app.models.clinic import Doctor
 from app.models.diagnostic_study import DiagnosticReferral, DiagnosticResult
-from app.models.lab import LabOrderTest, LabResultReview, LabTemplateServiceBinding
+from app.models.lab import (
+    LabOrder,
+    LabOrderTest,
+    LabResultReview,
+    LabTemplateServiceBinding,
+)
 from app.models.role_permission import Permission
 from app.models.service import Service
 from app.models.visit import Visit
 from app.schemas.lab_release import LabReportQCIn
 from app.services.lab_reporting import LabReportingService
+from tests.integration.clinic_launch_payment import pay_cart
+from tests.integration.test_all_free_registrar_workflow import (
+    migrated_visit_confirmation_context,  # noqa: F401
+)
 from tests.integration.test_nurse_serving_endpoints import (
     _headers,
     _patient,
@@ -25,9 +36,11 @@ from tests.unit.test_lab_managed_release import (
 )
 
 
+@pytest.mark.usefixtures("migrated_visit_confirmation_context")
 def test_referred_lab_release_and_correction(client, db_session, registrar_user):
     db = db_session
     source = _user(db, "referring", "Doctor")
+    cashier = _user(db, "SYNTHETIC-cashier", "Cashier")
     other = _user(db, "colleague", "Doctor")
     patient = _patient(db, "SYNTHETIC")
     doctor = Doctor(user_id=source.id, specialty="cardiology")
@@ -117,7 +130,7 @@ def test_referred_lab_release_and_correction(client, db_session, registrar_user)
     cart = "/api/v1/registrar/cart"
     items = [{"service_id": test.id, "quantity": 1}]
     quote = send(registrar_user, "POST", cart + "/quote", {"items": items})
-    send(
+    booking = send(
         registrar_user,
         "POST",
         cart,
@@ -133,13 +146,38 @@ def test_referred_lab_release_and_correction(client, db_session, registrar_user)
     db.expire_all()
     row = db.get(DiagnosticReferral, referral["id"])
     assert row.visit_id != visit.id and row.price == 24000
-    report = lab.create_instance(
+    request = {
+        "patient_id": patient.id,
+        "template_id": template.id,
+        "visit_id": row.visit_id,
+        "visit_service_ids": [row.visit_service_id],
+    }
+    refused = send(
+        entrant, "POST", "/api/v1/lab/report-instances", request, (409,), str(uuid4())
+    )
+    assert "оплатите" in refused["detail"]
+    specimen = send(
+        entrant,
+        "POST",
+        f"/api/v1/lab/visits/{row.visit_id}/specimens",
         {
-            "patient_id": patient.id,
-            "template_id": template.id,
-            "visit_id": row.visit_id,
+            "request_id": str(uuid4()),
+            "material_code": "synthetic-blood",
+            "container_code": "synthetic-tube",
             "visit_service_ids": [row.visit_service_id],
         },
+        (409,),
+    )
+    assert "оплатите" in specimen["detail"]
+    assert not db.query(LabOrder).filter_by(visit_id=row.visit_id).first()
+    assert (
+        not db.query(LabOrderTest)
+        .filter_by(visit_service_id=row.visit_service_id)
+        .first()
+    )
+    pay_cart(send, cashier, booking)
+    report = lab.create_instance(
+        request,
         actor_name=entrant.full_name,
         actor_user_id=entrant.id,
     )

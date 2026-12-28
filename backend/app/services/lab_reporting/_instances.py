@@ -15,6 +15,7 @@ from sqlalchemy import select
 from app.core.config import settings
 from app.models.lab import LabClinicalConfigurationVersion
 from app.models.lab_release import LabDraftMutationReceipt, LabReportCreationReceipt
+from app.services.diagnostic_payment import require_paid_diagnostic_referral
 from app.services.lab_reporting._base import *  # noqa: F401, F403
 from app.services.lab_reporting._base import LabReportingServiceMixinBase
 
@@ -133,6 +134,10 @@ class InstancesMixin(LabReportingServiceMixinBase):
             existing = self._report_from_creation_receipt(receipt)
             if existing is not None:
                 return existing
+        # Idempotent replay and any catalog-seeding commits are complete.
+        # Fence only the start of a new report, before taking the visit lock.
+        if visit_id is not None:
+            require_paid_diagnostic_referral(self.db, visit_id)
         order, created_new_order = self._resolve_or_create_order(
             order_id=payload.get("order_id"),
             patient_id=patient.id,

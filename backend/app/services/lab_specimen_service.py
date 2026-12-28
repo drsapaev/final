@@ -10,8 +10,8 @@ from datetime import UTC, datetime
 from io import BytesIO
 
 from pydantic import BaseModel
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.models.lab import (
@@ -40,6 +40,7 @@ from app.schemas.lab_specimen import (
     SpecimenAction,
     SpecimenStatus,
 )
+from app.services.diagnostic_payment import require_paid_diagnostic_referral
 from app.services.lab_reporting_service import LabReportingDomainError
 
 TRANSITIONS: dict[SpecimenStatus, dict[SpecimenAction, SpecimenStatus]] = {
@@ -322,6 +323,7 @@ class LabSpecimenService:
             raise LabReportingDomainError(
                 422, "Explicit ordered laboratory tests are required"
             )
+        require_paid_diagnostic_referral(self.db, visit_id)
         # Existing report creation takes this same visit lock before looking up
         # an implicit order. It serializes first collection with first report.
         visit = self.repository.get_visit_for_collection(visit_id)
@@ -352,16 +354,29 @@ class LabSpecimenService:
             )
             self.db.add(order)
             self.db.flush()
-        return self.create(order.id, command, actor_user_id)
+        return self._create_for_order(order.id, visit.id, command, actor_user_id)
 
     def create(
         self, order_id: int, command: LabSpecimenCreate, actor_user_id: int
+    ) -> LabSpecimenOut:
+        visit_id = self._get_order(order_id).visit_id
+        require_paid_diagnostic_referral(self.db, visit_id)
+        return self._create_for_order(order_id, visit_id, command, actor_user_id)
+
+    def _create_for_order(
+        self,
+        order_id: int,
+        visit_id: int | None,
+        command: LabSpecimenCreate,
+        actor_user_id: int,
     ) -> LabSpecimenOut:
         request_id = str(command.request_id)
         fingerprint = _fingerprint("create", command)
         # Specimen mutations and release share report-first locking.
         reports = self.repository.lock_reports(command.report_instance_ids)
         order = self._get_order(order_id, for_update=True)
+        if order.visit_id != visit_id:
+            raise LabReportingDomainError(409, "Laboratory order visit changed")
         existing = self.repository.find_create_request(order_id, request_id)
         if existing is not None and self._is_replay(
             existing, actor_user_id, request_id, fingerprint
@@ -439,7 +454,17 @@ class LabSpecimenService:
         command: LabSpecimenTransitionCommand,
         actor_user_id: int,
     ) -> LabSpecimenOut:
+        # Also cover specimens already provisioned before collection. The
+        # cashier's financial locks must precede visit and specimen locks.
+        if command.action == "collect":
+            target = self.repository.get(specimen_id)
+            if target is None:
+                raise LabReportingDomainError(404, "Specimen not found")
+            order_id = target.order_id
+            require_paid_diagnostic_referral(self.db, self._get_order(order_id).visit_id)
         specimen = self._get_locked_specimen(specimen_id)
+        if command.action == "collect" and specimen.order_id != order_id:
+            raise LabReportingDomainError(409, "Specimen order changed")
         order = self._get_order(specimen.order_id)
         request_id = str(command.request_id)
         fingerprint = _fingerprint(command.action, command)
@@ -643,11 +668,11 @@ def _render_label(
     specimen: LabSpecimen,
     profile_version: LabEquipmentIntegrationProfileVersion | None = None,
 ) -> bytes:
+    from reportlab.graphics import renderPDF
     from reportlab.graphics.barcode.code128 import Code128
     from reportlab.graphics.barcode.ecc200datamatrix import ECC200DataMatrix
     from reportlab.graphics.barcode.qr import QrCodeWidget
     from reportlab.graphics.shapes import Drawing
-    from reportlab.graphics import renderPDF
     from reportlab.lib.units import mm
     from reportlab.pdfgen.canvas import Canvas
 
