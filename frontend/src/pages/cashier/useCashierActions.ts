@@ -39,7 +39,6 @@ import {
   createGroupedCashierPayment,
   generateCashierClientRequestId,
   isBackendGroupedCashierPayment,
-  resolvePaymentId,
   resolveReceiptPaymentIds,
   resolveSingleCashierVisitId,
   type CashierPaymentData,
