@@ -12795,6 +12795,9 @@ const uzLatn = {
 
   },
   labClinicalConfig: {
+    you: 'Siz',
+    notApplicable: 'Qo‘llanmaydi',
+    reviewRules: 'Qoidalar soni — {count}. Tafsilotlar tuzilmaviy sozlamalarda.',
     method: "Usul",
     methodHelp: "Usul kodi, versiyasi, hujjat havolasi va yo‘riqnomani kiriting. Kod va versiya uchun lotin harflari va raqamlardan foydalaning.",
     method_code: "Usul kodi",

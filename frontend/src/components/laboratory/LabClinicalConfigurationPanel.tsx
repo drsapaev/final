@@ -47,6 +47,54 @@ const physicianOptions = z.array(z.object({
   full_name: z.string().nullable(),
 }));
 
+const reviewSnapshot = z.object({
+  method_instructions: z.array(z.object({
+    method_code: z.string(),
+    method_version: z.string(),
+    language_code: z.string().nullish(),
+    instruction_text: z.string(),
+    source_ref: z.string(),
+  })),
+  not_applicable_reasons: z.record(z.string(), z.string()).optional(),
+  reference_intervals: z.array(z.unknown()).optional(),
+  critical_values: z.array(z.unknown()).optional(),
+  qc_rules: z.array(z.unknown()).optional(),
+});
+
+function ApprovalPreview({ snapshot }: { snapshot: ClinicalConfigurationVersion['configuration_snapshot'] }) {
+  const { t } = useTranslation();
+  const { data } = reviewSnapshot.safeParse(snapshot);
+  return <div className="grid gap-3 break-words" style={{ overflowWrap: 'anywhere' }}>
+    {data?.method_instructions.map((method, index) => (
+      <div key={index} className="grid gap-1">
+        <strong>{t('labClinicalConfig.method')} {index + 1} · {method.method_code}</strong>
+        <div>{t('labClinicalConfig.method_version')}: {method.method_version}
+          {method.language_code && ` · ${method.language_code}`}</div>
+        <div>{t('labClinicalConfig.source_ref')}: {method.source_ref}</div>
+        <div className="whitespace-pre-wrap">{method.instruction_text}</div>
+      </div>
+    ))}
+    {data && <dl className="grid gap-2">
+      {(['reference_intervals', 'critical_values', 'qc_rules'] as const).map(section => {
+        const reason = data.not_applicable_reasons?.[section];
+        const count = data[section]?.length;
+        if (!reason && !count) return null;
+        return <div key={section}>
+          <dt className="font-semibold">{t('labClinicalConfig.' + section)}</dt>
+          {reason && <dd className="whitespace-pre-wrap">{t('labClinicalConfig.notApplicable')} · {reason}</dd>}
+          {Boolean(count) && <dd>{t('labClinicalConfig.reviewRules', { count })}</dd>}
+        </div>;
+      })}
+    </dl>}
+    <details open={!data}>
+      <summary>{t('labClinicalConfig.snapshot')}</summary>
+      <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+        {JSON.stringify(snapshot, null, 2)}
+      </pre>
+    </details>
+  </div>;
+}
+
 async function readPhysicians(signal: AbortSignal): Promise<Physician[]> {
   const { data } = await api.get<unknown>('/clinic/lab-physicians', { signal });
   return physicianOptions.parse(data).map(({ id, username, full_name }) => ({
@@ -243,6 +291,7 @@ function ClinicalSetup({ currentUser, isAdmin, onClose }: PanelProps & {
   );
 
   const name = (id: number | null) => id == null ? t('labClinicalConfig.unassigned')
+    : isLab && String(currentUser.id) === String(id) ? `${t('labClinicalConfig.you')} (#${id})`
     : physicians?.find(row => row.id === id)?.label ?? '#' + id;
   const canSubmit = Boolean(primaryId && primaryId !== substituteId &&
     [primaryId, substituteId].every(value => !value || physicians?.some(row => String(row.id) === value)) &&
@@ -342,12 +391,7 @@ function ClinicalSetup({ currentUser, isAdmin, onClose }: PanelProps & {
                       <Button type="button" variant="outline" size="small" disabled={busy || changed}
                         onClick={() => editVersion(version, true)}>{t('labClinicalConfig.copy')}</Button>
                     )}
-                    {assigned && <details>
-                      <summary>{t('labClinicalConfig.snapshot')}</summary>
-                      <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
-                        {JSON.stringify(version.configuration_snapshot, null, 2)}
-                      </pre>
-                    </details>}
+                    {assigned && <ApprovalPreview snapshot={version.configuration_snapshot} />}
                     {assigned && (
                       <Button type="button" size="small" variant="primary" onClick={() => void approveVersion(version.id)} disabled={busy}>
                         <Check size={14} aria-hidden="true" />

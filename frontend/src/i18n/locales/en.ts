@@ -12800,6 +12800,9 @@ const en = {
 
   },
   labClinicalConfig: {
+    you: 'You',
+    notApplicable: 'Not applicable',
+    reviewRules: 'Rules in this section — {count}. See the structured settings for details.',
     method: "Method",
     methodHelp: "Enter the method code, version, document reference and instructions. Use Latin letters and digits for codes and versions.",
     method_code: "Method code",

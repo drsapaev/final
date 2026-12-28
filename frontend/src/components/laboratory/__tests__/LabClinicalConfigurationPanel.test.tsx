@@ -105,6 +105,48 @@ describe('LabClinicalConfigurationPanel', () => {
     });
   });
 
+  it('lets the primary physician review methods and exceptions before approving the original version', async () => {
+    mocks.user = { id: 7, role: 'Lab', is_active: true };
+    const snapshot = {
+      method_instructions: ['A', 'B'].map(code => ({
+        method_code: 'SYNTHETIC-' + code,
+        method_version: 'V1',
+        language_code: 'ru',
+        instruction_text: 'Synthetic method ' + code,
+        source_ref: 'Synthetic document ' + code,
+      })),
+      not_applicable_reasons: {
+        reference_intervals: 'Synthetic interval exception',
+        qc_rules: 'Synthetic quality exception',
+      },
+      critical_values: [{ rule_code: 'SYNTHETIC-RULE' }],
+    };
+    mocks.api.get.mockImplementation((path: string) => Promise.resolve({
+      data: path === '/clinic/lab-clinical-configurations'
+        ? [{ ...pendingVersion, configuration_snapshot: snapshot }] : [],
+    }));
+
+    renderPanel();
+    expect(await screen.findByText('Synthetic method A')).toBeVisible();
+    expect(screen.getByText('Synthetic method B')).toBeVisible();
+    expect(screen.getByText(/labClinicalConfig.you \(#7\)/)).toBeVisible();
+    expect(screen.getByText('labClinicalConfig.notApplicable · Synthetic interval exception')).toBeVisible();
+    expect(screen.getByText('labClinicalConfig.notApplicable · Synthetic quality exception')).toBeVisible();
+    expect(screen.getByText('labClinicalConfig.reviewRules')).toBeVisible();
+    const summary = screen.getByText('labClinicalConfig.snapshot');
+    const details = summary.closest('details');
+    expect(details).not.toHaveAttribute('open');
+    fireEvent.click(summary);
+    expect(details?.querySelector('pre')?.textContent).toBe(JSON.stringify(snapshot, null, 2));
+    expect(mocks.api.post).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'labClinicalConfig.approve' }));
+    await waitFor(() => expect(mocks.api.post).toHaveBeenCalledExactlyOnceWith(
+      '/clinic/lab-clinical-configurations/21/approve',
+    ));
+    expect(mocks.api.put).not.toHaveBeenCalled();
+    expect(mocks.api.get).not.toHaveBeenCalledWith('/clinic/lab-physicians', expect.anything());
+  });
+
   it('does not expose draft editing or approval actions to an unassigned user', async () => {
     mocks.user = { id: 42, role: 'Lab', is_active: true };
     mocks.api.get.mockImplementation((path: string) => Promise.resolve({
@@ -114,6 +156,8 @@ describe('LabClinicalConfigurationPanel', () => {
     renderPanel();
 
     await screen.findByText('labClinicalConfig.version');
+    expect(screen.queryByText('labClinicalConfig.snapshot')).toBeNull();
+    expect(screen.queryByText(/labClinicalConfig.you/)).toBeNull();
     expect(screen.queryByRole('button', { name: 'labClinicalConfig.approve' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'labClinicalConfig.newDraft' })).toBeNull();
     expect(mocks.api.get).not.toHaveBeenCalledWith('/clinic/lab-physicians', expect.anything());
