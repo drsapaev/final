@@ -250,6 +250,7 @@ def test_cart_and_graphql_join_complete_without_deadlock(
     doctor_row_locks: list[str] = []
     invoice_insert_columns: list[set[str]] = []
     encounter_insert_columns: list[set[str]] = []
+    visit_insert_columns: list[set[str]] = []
 
     @event.listens_for(cart_gql_engine, "before_cursor_execute")
     def _capture_doctor_row_locks(
@@ -270,6 +271,11 @@ def test_cart_and_graphql_join_complete_without_deadlock(
             match = re.match(r"^\s*INSERT INTO encounters\s*\(([^)]+)\)", statement)
             if match:
                 encounter_insert_columns.append(
+                    {column.strip().strip('"') for column in match.group(1).split(",")}
+                )
+            match = re.match(r"^\s*INSERT INTO visits\s*\(([^)]+)\)", statement)
+            if match:
+                visit_insert_columns.append(
                     {column.strip().strip('"') for column in match.group(1).split(",")}
                 )
 
@@ -397,6 +403,31 @@ def test_cart_and_graphql_join_complete_without_deadlock(
     assert len(encounter_insert_columns) == 1
     assert "legacy_visit_id" not in encounter_insert_columns[0]
 
+    # An ordinary new visit has no completion, appointment-start,
+    # confirmation-token, repeat-proof or reminder evidence to write.
+    assert len(visit_insert_columns) == 1
+    assert visit_insert_columns[0] == {
+        "patient_id",
+        "encounter_id",
+        "status",
+        "notes",
+        "created_at",
+        "updated_at",
+        "completed_as_covering",
+        "discount_mode",
+        "approval_status",
+        "doctor_id",
+        "visit_date",
+        "visit_time",
+        "calendar_rescheduled",
+        "department",
+        "department_id",
+        "confirmed_at",
+        "confirmed_by",
+        "reminder_generation",
+        "source",
+    }
+
     # Registering a pending invoice must not write provider/settlement fields.
     assert len(invoice_insert_columns) == 1
     assert not invoice_insert_columns[0] & {
@@ -443,6 +474,41 @@ def test_cart_and_graphql_join_complete_without_deadlock(
         assert visit is not None
         assert visit.patient_id == ids["cart_patient"]
         assert visit.status == "open"
+        assert visit.completed_by_user_id is None and not visit.completed_as_covering
+        assert (
+            visit.started_appointment_id is None
+            and not visit.started_appointment_checked
+        )
+        assert visit.confirmation_token is None and visit.confirmation_channel is None
+        assert visit.confirmation_expires_at is None
+        assert (
+            visit.repeat_proof_generation is None
+            and visit.repeat_proof_consultation is None
+        )
+        assert visit.repeat_proof_doctor_user_id is None
+        assert visit.reminder_sent_at is None and visit.reminder_claimed_at is None
+        assert visit.price_context_generation >= 1
+        # Metadata-only fixture has no migration-installed triggers. A real
+        # migrated database must still generate its own assignment and epochs;
+        # the ordinary INSERT must never supply or suppress those fields.
+        migrated = verify.scalar(
+            text("SELECT to_regclass('alembic_version') IS NOT NULL")
+        )
+        if migrated:
+            owner = verify.get(Doctor, ids["doctor"])
+            assert owner is not None
+            assert visit.repeat_assigned_doctor_user_id == owner.user_id
+            assert (
+                visit.repeat_assigned_owner_generation == owner.repeat_owner_generation
+            )
+            assert visit.confirmation_context_epoch > 0
+            assert visit.repeat_evidence_generation > 0
+        else:
+            assert visit.repeat_assigned_doctor_user_id is None
+            assert visit.repeat_assigned_owner_generation is None
+            assert visit.confirmation_context_epoch == 0
+            assert visit.repeat_evidence_generation == 0
+        assert visit.allfree_encounter_identity == f"I{visit.encounter_id}"
         encounter = verify.get(Encounter, visit.encounter_id)
         assert encounter is not None
         assert encounter.patient_id == ids["cart_patient"]
@@ -466,6 +532,7 @@ def test_cart_and_graphql_join_complete_without_deadlock(
 
 
 def test_ordinary_cart_encounter_marker_rollback_and_identity(cart_gql_engine):
+    from app.crud.visit import create_visit
     from app.services.encounter_creation import (
         EncounterCreationError,
         create_standalone_encounter,
@@ -488,7 +555,26 @@ def test_ordinary_cart_encounter_marker_rollback_and_identity(cart_gql_engine):
         with pytest.raises(EncounterCreationError):
             resolve_new_encounter(db, patient_id=other_id, encounter_id=encounter.id)
         encounter_id = encounter.id
+        with pytest.raises(EncounterCreationError):
+            create_visit(
+                db,
+                patient_id=other_id,
+                encounter_id=encounter_id,
+                ordinary_registrar_cart=True,
+                commit=False,
+            )
+        visit = create_visit(
+            db,
+            patient_id=patient_id,
+            encounter_id=encounter_id,
+            ordinary_registrar_cart=True,
+            commit=False,
+        )
+        visit_id = visit.id
+        assert visit.patient_id == patient_id and visit.encounter_id == encounter_id
+        assert visit.approval_status == "none"
         db.rollback()
+        assert db.get(Visit, visit_id) is None
         assert db.get(Encounter, encounter_id) is None
         with pytest.raises(EncounterCreationError):
             resolve_new_encounter(db, patient_id=patient_id, encounter_id=encounter_id)

@@ -7,7 +7,7 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import and_, desc
+from sqlalchemy import and_, desc, insert
 from sqlalchemy.orm import Session
 
 from app.models.service import Service
@@ -147,6 +147,7 @@ def create_visit(
     commit: bool = True,
     encounter_id: int | None = None,
     trusted_currency_by_service: Mapping[int, str] | None = None,
+    ordinary_registrar_cart: bool = False,
 ) -> Visit:
     """
     Создать новый визит - единая функция для всего проекта.
@@ -172,6 +173,8 @@ def create_visit(
         encounter_id: новое server-owned оформление, созданное в этой же
             корневой транзакции для того же пациента; отсутствие оставляет
             неопределённую связь до её безопасного согласования.
+        ordinary_registrar_cart: internal opt-in for an ordinary cart's new
+            PostgreSQL visit; no lifecycle evidence is written on creation.
 
     Returns:
         Созданный Visit
@@ -242,7 +245,45 @@ def create_visit(
         from app.services.all_free_guard import restricted_free_schema
 
         private = restricted_free_schema(db)
-    if private is None:
+    if (
+        private is None
+        and ordinary_registrar_cart
+        and visit.discount_mode == "none"
+        and not commit
+        and encounter is not None
+        and db.get_bind().dialect.name == "postgresql"
+    ):
+        # A brand-new ordinary cart visit carries no completion, appointment,
+        # repeat-proof, confirmation-token or reminder evidence. Keep the same
+        # ORM defaults and generated fields, but leave unrelated nullable
+        # columns to their database defaults instead of explicitly writing NULL.
+        db.flush()
+        visit = db.scalars(
+            insert(Visit)
+            .values(
+                patient_id=visit.patient_id,
+                encounter_id=visit.encounter_id,
+                doctor_id=visit.doctor_id,
+                visit_date=visit.visit_date,
+                visit_time=visit.visit_time,
+                department=visit.department,
+                department_id=visit.department_id,
+                discount_mode=visit.discount_mode,
+                notes=visit.notes,
+                status=visit.status,
+                confirmed_at=visit.confirmed_at,
+                confirmed_by=visit.confirmed_by,
+                source=visit.source,
+                # ORM treats None on this non-null defaulted column as unset.
+                **(
+                    {"approval_status": visit.approval_status}
+                    if visit.approval_status is not None
+                    else {}
+                ),
+            )
+            .returning(Visit)
+        ).one()
+    elif private is None:
         db.add(visit)
         db.flush()
     else:
