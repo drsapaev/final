@@ -62,7 +62,9 @@ class ClinicDay(BaseModel):
 @router.get("/day", response_model=ClinicDay)
 def get_clinic_day(
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_active_roles("Admin", "Cashier", "Registrar")),
+    current_user: User = Depends(
+        require_active_roles("Admin", "Cashier", "Registrar", "Doctor", "cardio")
+    ),
 ) -> ClinicDay:
     """Clinic clock without exposing administrative settings."""
     zone = cashier_timezone(db)

@@ -65,6 +65,15 @@ beforeEach(() => {
 });
 
 describe('ManualEcgForm — CARDIO-FE-001: dedicated ECG entry form', () => {
+  it('uses clinic time on opening and patient change, preserving dates in a live draft', () => {
+    const page = render(<ManualEcgForm patientId={7} clinicDay="2037-01-02" onCancel={vi.fn()} />);
+    expect(screen.getByLabelText('Дата ЭКГ')).toHaveValue('2037-01-02');
+    page.rerender(<ManualEcgForm patientId={7} clinicDay="2037-01-03" onCancel={vi.fn()} />);
+    expect(screen.getByLabelText('Дата ЭКГ')).toHaveValue('2037-01-02');
+    page.rerender(<ManualEcgForm patientId={8} clinicDay="2037-01-03" onCancel={vi.fn()} />);
+    expect(screen.getByLabelText('Дата ЭКГ')).toHaveValue('2037-01-03');
+  });
+
   it('renders ECG measurement inputs and no blood-test inputs', () => {
     render(<ManualEcgForm patientId={7} visitId={11} onCancel={vi.fn()} />);
 

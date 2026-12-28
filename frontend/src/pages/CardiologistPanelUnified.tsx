@@ -21,6 +21,7 @@ import BloodTestsTab from '../components/cardiology/BloodTestsTab';
 // CARDIO-FE-001 (audit 3886 round 20): dedicated manual ECG entry form.
 // The old flow reused <BloodTestsTab showFormOpen /> for the ECG add
 // action, rendering blood-test inputs and POSTing null ECG measurements.
+import { useClinicDay } from '../hooks/useClinicDay';
 import ManualEcgForm from '../components/cardiology/ManualEcgForm';
 import HistoryTab from '../components/cardiology/HistoryTab';
 import ServicesTab from '../components/cardiology/ServicesTab';
@@ -253,6 +254,9 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
   });
 
   // Специализированные данные кардиолога
+  const clinicClock = useClinicDay();
+  // An unverified clock must not silently prefill a clinical record.
+  const examDate = clinicClock.ready ? clinicClock.day : '';
   const [bloodTestForm, setBloodTestForm] = useState({
     patient_id: '',
     test_date: '',
@@ -452,7 +456,7 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
     bloodDraftRef.current = { patientId, visitId };
     setBloodTestForm(getEmptyBloodTestForm({
       patient_id: String(patientId),
-      test_date: new Date().toISOString().split('T')[0]
+      test_date: examDate
     }));
     setShowForm({ open: true, type: 'blood' });
   };
@@ -1867,6 +1871,7 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
               local form state under the new patient's props. */}
           {showForm.open && showForm.type === 'ecg' && (
             <ManualEcgForm
+              clinicDay={examDate}
               key={`manual-ecg-${((selectedPatient?.patient?.id || selectedPatient?.patient_id) ?? 'none')}-${(selectedPatient?.visit_id ?? 'none')}`}
               patientId={((selectedPatient?.patient?.id || selectedPatient?.patient_id) as string | number | null | undefined) ?? null}
               visitId={(selectedPatient?.visit_id ?? null) as string | number | null}

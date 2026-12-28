@@ -26,12 +26,14 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { HeartPulse, Save } from 'lucide-react';
 import { Button, Card } from '../ui/macos';
 import { api } from '../../api/client';
+import { getLocalDateString } from '../../utils/dateUtils';
 import logger from '../../utils/logger';
 import notify from '../../services/notify';
 import { useTranslation } from '../../i18n/useTranslation';
 import { useTheme } from '../../contexts/ThemeContext';
 
 export interface ManualEcgFormProps {
+  clinicDay?: string;
   /** Canonical patient id (required for the POST payload). */
   patientId?: string | number | null;
   /** Visit id, when the ECG belongs to an active encounter. */
@@ -137,6 +139,7 @@ const actionsRowStyle = (g: ThemeGetters): React.CSSProperties => ({
 });
 
 export function ManualEcgForm({
+  clinicDay = getLocalDateString(),
   patientId,
   visitId,
   onCancel,
@@ -147,7 +150,7 @@ export function ManualEcgForm({
   const { getColor, getFontSize, getSpacing } = useTheme();
   const [form, setForm] = useState<EcgManualFormState>({
     ...EMPTY_ECG_FORM,
-    ecg_date: new Date().toISOString().slice(0, 10),
+    ecg_date: clinicDay,
   });
   const [submitting, setSubmitting] = useState(false);
   const [validationMessage, setValidationMessage] = useState('');
@@ -169,10 +172,10 @@ export function ManualEcgForm({
     // unsaved A payload can survive into B's context.
     setForm({
       ...EMPTY_ECG_FORM,
-      ecg_date: new Date().toISOString().slice(0, 10),
+      ecg_date: clinicDay,
     });
     setValidationMessage('');
-  }, [patientId, visitId]);
+  }, [patientId, visitId, clinicDay]);
 
   const fieldWarning = useMemo(() => {
     for (const field of ECG_NUMERIC_FIELDS) {

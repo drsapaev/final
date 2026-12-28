@@ -139,7 +139,9 @@ def test_invalid_zone_does_not_silently_use_host_time(
         assert response.status_code == 503, response.text
 
 
-def test_clinic_day_uses_configured_timezone(client, db_session, admin_auth_headers):
+def test_clinic_day_uses_configured_timezone(
+    client, db_session, admin_auth_headers, cardio_auth_headers
+):
     from zoneinfo import ZoneInfo
 
     zone = "America/New_York"
@@ -151,4 +153,7 @@ def test_clinic_day_uses_configured_timezone(client, db_session, admin_auth_head
     assert body["timezone"] == zone
     assert date.fromisoformat(body["day"]) in {before, datetime.now(ZoneInfo(zone)).date()}
     assert 1 <= body["refresh_after_seconds"] <= 25 * 3600
+    physician = client.get("/api/v1/clinic/day", headers=cardio_auth_headers)
+    assert physician.status_code == 200
+    assert physician.json()["timezone"] == zone
     assert client.get("/api/v1/clinic/day").status_code in (401, 403)
