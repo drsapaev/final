@@ -63,6 +63,10 @@ function QueueCard({ appointment, isSelected = false, onOpenAppointment }: Queue
   } | undefined;
   const dueAt = typeof appointment.due_at === 'string' ? new Date(appointment.due_at) : null;
   if (worklist) {
+    const identifier = appointment.order_id != null
+      ? `${t('labWorkspace.orderId')} #${String(appointment.order_id)}`
+      : `${t('queue.visit')} #${String(appointment.visit_id ?? appointment.appointment_id ?? '')}`;
+    const studies = formatServices(appointment);
     const priority = appointment.priority === 'urgent';
     const dueLabel = dueAt && Number.isFinite(dueAt.getTime())
       ? new Intl.DateTimeFormat(language, { dateStyle: 'short', timeStyle: 'short', timeZone: 'Asia/Tashkent' }).format(dueAt)
@@ -84,21 +88,22 @@ function QueueCard({ appointment, isSelected = false, onOpenAppointment }: Queue
         <button
           type="button"
           className="lqw-worklist-row"
-          aria-label={t('labWorkspace.openOrder') + ': ' + (appointment.patient_fio || t('queue.patient_no_name'))}
+          aria-label={[
+            t('labWorkspace.openOrder') + ': ' + (appointment.patient_fio || t('queue.patient_no_name')),
+            identifier, studies,
+          ].join(' · ')}
           aria-current={isSelected || undefined}
           onClick={() => onOpenAppointment(appointment)}
         >
           <span className="lqw-worklist-patient">
             <strong>{appointment.patient_fio || t('queue.patient_no_name')}</strong>
             <span>
-              {appointment.order_id != null
-                ? `${t('labWorkspace.orderId')} #${String(appointment.order_id)}`
-                : `${t('queue.visit')} #${String(appointment.visit_id ?? appointment.appointment_id ?? '')}`}
+              {identifier}
               {appointment.patient_birth_year != null && ` · ${String(appointment.patient_birth_year)}`}
             </span>
           </span>
           <span className="lqw-worklist-study">
-            {formatServices(appointment)}
+            {studies}
             {typeof appointment.hold_reason === 'string' && (
               <span className="lqw-worklist-hold">{t(`labWorkspace.hold_${String(appointment.hold_reason)}`)}</span>
             )}

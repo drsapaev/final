@@ -30,6 +30,7 @@ export default function ClinicWizardTeam({ profiles, locked, onBusy, onSaved }: 
   const [room, setRoom] = useState('');
   const [cabinet, setCabinet] = useState('');
   const [error, fail] = useState('');
+  const [saved, setSaved] = useState('');
   const [pending, setPending] = useState<'room' | 'week'>();
   const [revision, setRevision] = useState(0);
   useEffect(() => {
@@ -48,38 +49,44 @@ export default function ClinicWizardTeam({ profiles, locked, onBusy, onSaved }: 
     !rooms?.some(r => r.queue_tag === p.key || r.code === p.key));
   const station = targets.find(p => p.key === room);
   const doctor = options.find(o => o.id === doctorId);
-  const label = (d: Staff[number]) => [d.user?.full_name, d.user?.username, d.specialty].filter(Boolean).join(' · ');
+  const label = (d: Staff[number]) => [
+    d.user?.full_name, d.user?.username, profiles.find(p => p.key === d.specialty)?.title ?? d.specialty,
+  ].filter(Boolean).join(' · ');
   const week = Array.from({ length: 7 }, (_, i) => new Intl.DateTimeFormat(language || 'ru', {
     weekday: 'short', timeZone: 'UTC',
   }).format(new Date(Date.UTC(2024, 0, i + 1))));
   const validWeek = !!doctor && !!days.length && !!start && start < end;
   const validRoom = !!station && !!cabinet.trim();
   const disabled = locked || !!pending;
-  const clear = () => {
+  const refresh = () => {
     setPending(undefined); setDoctors(undefined); setRooms(undefined);
-    setDoctorId(0); setRoom(''); setCabinet(''); setDays([]); setStart(''); setEnd('');
     setRevision(n => n + 1);
   };
   async function confirm() {
-    if (locked || !pending) return;
+    if (locked || !pending || (pending === 'week' ? !validWeek : !validRoom)) return;
+    setSaved('');
     onBusy(true);
     try {
       if (pending === 'week' && doctor && validWeek) {
         await saveFirstWeek(doctor.id, days, start, end);
+        setSaved(label(doctor));
+        setDoctorId(0); setDays([]); setStart(''); setEnd('');
       } else if (pending === 'room' && station && validRoom) {
         await createQueueResource({ code: station.key, queue_tag: station.key,
           display_name: station.title, active: true, default_cabinet: cabinet.trim() });
-      } else return;
-      clear();
-      onSaved();
+        setSaved([station.title, cabinet.trim()].join(' · '));
+        setRoom(''); setCabinet('');
+      }
+      refresh();
     } catch (e) {
-      fail(writeFailure(e)); setPending(undefined);
+      fail(writeFailure(e)); setPending(undefined); return;
     } finally { onBusy(false); }
+    onSaved();
   }
 
   return <section className="cw-task cw-team">
     <div className="cw-actions">
-      <Button disabled={disabled} onClick={() => { setAccountError(false); setAdding(true); }}>
+      <Button disabled={disabled} onClick={() => { setAccountError(false); setSaved(''); setAdding(true); }}>
         {t('admin2.umdl_title_add')}
       </Button>
       <Button variant="secondary" disabled={disabled} aria-expanded={open}
@@ -90,12 +97,12 @@ export default function ClinicWizardTeam({ profiles, locked, onBusy, onSaved }: 
         setAccountError(false);
         try { await api.post('/users/users', data); }
         catch { setAccountError(true); throw new Error('Staff creation failed'); }
-        setAdding(false); clear(); onSaved();
+        setAdding(false); setSaved(String(data.full_name || data.username)); refresh(); onSaved();
       }} />}
-    {open && (error ? <p role="alert">{t(error)} <Button onClick={() => { fail(''); clear(); }}>
+    {saved && <p role="status">{t('clinicWizard.applied')} · {saved}</p>}
+    {open && (error ? <p role="alert">{t(error)} <Button onClick={() => { fail(''); refresh(); }}>
       {t('admin2.sdx_retry')}</Button></p> : (!doctors || !rooms) ? <p role="status">{t('common.loading')}</p> : <>
-      <h4>{t('clinicWizard.firstWeek')}</h4>
-      {!options.length ? <small>{t('clinicWizard.noMissingWeek')}</small> : <>
+      {pending !== 'room' && (!options.length ? <small>{t('clinicWizard.noMissingWeek')}</small> : <>
         <Select disabled={disabled} label={t('clinicWizard.firstWeek')} aria-label={t('clinicWizard.firstWeek')}
           value={doctorId || ''} placeholder={t('clinicWizard.choose')}
           options={options.map(d => ({ value: d.id, label: label(d) }))}
@@ -113,9 +120,8 @@ export default function ClinicWizardTeam({ profiles, locked, onBusy, onSaved }: 
           <Button disabled={disabled || !validWeek} variant="secondary" onClick={() => setPending('week')}>
             {t('clinicWizard.saveWeek')}</Button>
         </>}
-      </>}
-      {!!targets.length && <>
-        <h4>{t('clinicWizard.openRoom')}</h4>
+      </>)}
+      {pending !== 'week' && !!targets.length && <>
         <div className="cw-grid">
           <Select disabled={disabled} aria-label={t('clinicWizard.station')} label={t('clinicWizard.station')}
             value={room} placeholder={t('clinicWizard.choose')}

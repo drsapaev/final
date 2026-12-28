@@ -90,3 +90,18 @@ describe('LABQ-FE-003 — patient-ID disclosure is a peer interactive region', (
     expect(onOpenAppointment).toHaveBeenCalledTimes(1);
   });
 });
+
+it('distinguishes the initial order from a new visit for the same study and patient', () => {
+  const open = vi.fn();
+  const base = { ...APPOINTMENT, work_date: '2026-12-28', status: 'pending', service_codes: ['L01'] };
+  const initial = { ...base, order_id: 12, visit_id: 91 };
+  const repeat = { ...base, visit_id: 92 };
+  render(<>
+    <QueueCard appointment={initial} onOpenAppointment={open} />
+    <QueueCard appointment={repeat} onOpenAppointment={open} />
+  </>);
+  expect(screen.getByRole('button', { name: /SYNTHETIC PATIENT A.*#12.*L01/ })).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: /SYNTHETIC PATIENT A.*#92.*L01/ }));
+  expect(open).toHaveBeenCalledWith(repeat);
+  expect(open).toHaveBeenCalledTimes(1);
+});
