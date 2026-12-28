@@ -1303,6 +1303,8 @@ const uzLatn = {
     export_failed: 'Eksport qilib bo\'lmadi',
     export_title: 'To\'lovlarni eksport qilish',
     grouped_badge: 'Guruhlangan',
+    partially_paid_badge: 'Qisman toʻlangan',
+    grouped_balance_hint: 'Roʻyxatda toʻlangan xizmatlar ham bor. Toʻlov summasi guruhning umumiy qoldigʻini koʻrsatadi.',
     grouped_payment_title: 'Guruh to\'lovi',
     hourly_stats_amount_label: 'Summa',
     hourly_stats_count_label: 'Soni',

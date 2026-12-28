@@ -172,6 +172,9 @@ const CashierPendingTable = ({
                   </td>
                   <td className="cashier-text-sm cashier-text-primary">
                     <CashierServiceBadges serviceCodes={appointment.services} serviceNames={appointment.services_names} tI18n={tI18n} />
+                    {isBackendGroupedCashierPayment(appointment) && appointment.status === 'partial' && (
+                      <div className="cashier-date-sub">{tI18n('cashier.grouped_balance_hint')}</div>
+                    )}
                   </td>
                   <td className="cashier-text-sm cashier-text-accent">
                     {/* CSH-FE-007: показываем канонический остаток долга, а не
@@ -184,8 +187,8 @@ const CashierPendingTable = ({
                     <Badge
                       variant="warning"
                       role="status"
-                      aria-label={tI18n('cashier.status_pending_aria')}>
-                      {tI18n('cashier.pending_payment_badge')}
+                      aria-label={tI18n(appointment.status === 'partial' ? 'cashier.status_partial_aria' : 'cashier.status_pending_aria')}>
+                      {tI18n(appointment.status === 'partial' ? 'cashier.partially_paid_badge' : 'cashier.pending_payment_badge')}
                     </Badge>
                   </td>
                   <td className="cashier-cell-padded">
