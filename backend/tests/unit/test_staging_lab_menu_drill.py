@@ -1,6 +1,7 @@
 """Offline producer and emergency recovery compatibility tests for Lab staging."""
 
 import hashlib
+import importlib.util
 import io
 import json
 import secrets
@@ -25,11 +26,14 @@ DRILL = JOBS["lab-menu-interruption"]
 RECOVERY = jobs("staging-miniapp-menu-recovery.yml")["restore-owned-menu"]
 
 
-def python_block(step):
+def python_block(step, path):
     code = step["run"].split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
-    namespace = {"__name__": "offline_fixture"}
-    exec(compile(code, "inline workflow", "exec"), namespace)
-    return namespace
+    path.write_text(code, encoding="utf-8")
+    spec = importlib.util.spec_from_file_location(path.stem, path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def test_separate_owner_only_drill():
@@ -88,8 +92,9 @@ def test_separate_owner_only_drill():
 
 @pytest.fixture
 def simulation(tmp_path, monkeypatch):
-    setup = python_block(DRILL["steps"][0])
-    verify, restore = map(python_block, RECOVERY["steps"])
+    setup = python_block(DRILL["steps"][0], tmp_path / "drill.py")
+    verify = python_block(RECOVERY["steps"][0], tmp_path / "verify.py")
+    restore = python_block(RECOVERY["steps"][1], tmp_path / "restore.py")
     token = "999:" + secrets.token_hex(20)
     for key, value in {
         "STAGING_TELEGRAM_BOT_TOKEN": token,
@@ -133,7 +138,7 @@ def simulation(tmp_path, monkeypatch):
             state["private"] = json.loads(args["menu_button"])
         return True
 
-    setup["call"] = api
+    setup.call = api
     path = tmp_path / "menu-button-restore.json"
 
     def recover(*, attempt="1", digest=None):
@@ -141,12 +146,12 @@ def simulation(tmp_path, monkeypatch):
         with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
             archive.writestr(path.name, path.read_bytes())
         data = buffer.getvalue()
-        receipt = verify["unpack_receipt"](
+        receipt = verify.unpack_receipt(
             data, digest or "sha256:" + hashlib.sha256(data).hexdigest(), "71", attempt
         )
-        return restore["recover"](api, 82, receipt, token)
+        return restore.recover(api, 82, receipt, token)
 
-    return setup["drill"], state, path, recover
+    return setup.drill, state, path, recover
 
 
 @pytest.mark.parametrize(
