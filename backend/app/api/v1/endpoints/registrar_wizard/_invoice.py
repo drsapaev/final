@@ -55,9 +55,7 @@ def _lock_invoice_settlement_context(
 ) -> tuple[PaymentInvoice, list[Visit], list[PaymentInvoiceVisit]]:
     """Use the shared lock order, then reread all links, including zero rows."""
     invoice_exists = (
-        db.query(PaymentInvoice.id)
-        .filter(PaymentInvoice.id == invoice_id)
-        .first()
+        db.query(PaymentInvoice.id).filter(PaymentInvoice.id == invoice_id).first()
     )
     if invoice_exists is None:
         raise HTTPException(status_code=404, detail="Invoice не найден")
@@ -116,10 +114,14 @@ def _lock_invoice_settlement_context(
     if starting_payment:
         invariant.assert_all_free_decided(visits)
     try:
-        linked_amount = sum((parse_money(link.visit_amount) for link in invoice_visits), Decimal("0"))
+        linked_amount = sum(
+            (parse_money(link.visit_amount) for link in invoice_visits), Decimal("0")
+        )
         invoice_total = parse_money(invoice.total_amount)
     except MoneyInputError as exc:
-        raise HTTPException(status_code=409, detail="Распределение суммы счёта требует сверки") from exc
+        raise HTTPException(
+            status_code=409, detail="Распределение суммы счёта требует сверки"
+        ) from exc
     if linked_amount != invoice_total:
         raise HTTPException(
             status_code=409,
@@ -129,7 +131,9 @@ def _lock_invoice_settlement_context(
             ),
         )
     if linked_amount <= 0:
-        raise HTTPException(status_code=409, detail="Счёт не связан с оплачиваемыми визитами")
+        raise HTTPException(
+            status_code=409, detail="Счёт не связан с оплачиваемыми визитами"
+        )
     if invoice.status == "pending":
         allocation_by_visit = {visit.id: Decimal("0.00") for visit in visits}
         for link in invoice_visits:
@@ -137,7 +141,11 @@ def _lock_invoice_settlement_context(
         for visit in visits:
             # Equal-and-opposite changes to two visits can preserve the total
             # while leaving the allocation stale before provider checkout.
-            outstanding = max(invariant.compute_total_cost(visit) - invariant.compute_paid_amount(visit.id), Decimal("0.00"))
+            outstanding = max(
+                invariant.compute_total_cost(visit)
+                - invariant.compute_paid_amount(visit.id),
+                Decimal("0.00"),
+            )
             if allocation_by_visit[visit.id] != outstanding:
                 raise HTTPException(
                     status_code=409,
@@ -250,12 +258,12 @@ def init_invoice_payment(
         raise
     except Exception:
         db.rollback()
-        raise HTTPException(
-            status_code=500, detail="Internal server error"
-        )
+        raise HTTPException(status_code=500, detail="Internal server error")
 
 
-def _invoice_checkout_binding(invoice: PaymentInvoice, links: list[PaymentInvoiceVisit]) -> tuple:
+def _invoice_checkout_binding(
+    invoice: PaymentInvoice, links: list[PaymentInvoiceVisit]
+) -> tuple:
     return (
         invoice.patient_id,
         invoice.provider,
@@ -267,10 +275,14 @@ def _invoice_checkout_binding(invoice: PaymentInvoice, links: list[PaymentInvoic
     )
 
 
-def _click_outcome_reference(invoice: PaymentInvoice, result: PaymentResult) -> str | None:
+def _click_outcome_reference(
+    invoice: PaymentInvoice, result: PaymentResult
+) -> str | None:
     """Check evidence returned by the provider, including the invoice amount."""
     if invoice.provider != "click" or not matches_click_status_evidence(
-        result, order_id=invoice.provider_payment_id, amount=invoice.total_amount,
+        result,
+        order_id=invoice.provider_payment_id,
+        amount=invoice.total_amount,
         currency=invoice.currency,
     ):
         raise HTTPException(status_code=409, detail=_INVOICE_RECONCILIATION_REQUIRED)
@@ -295,31 +307,50 @@ def _record_completed_invoice(
     allocations: dict[int, Decimal] = {}
     for link in links:
         if link.visit_amount > 0:
-            allocations[link.visit_id] = allocations.get(link.visit_id, Decimal("0.00")) + link.visit_amount
-    if db.query(PaymentInvoice.id).filter(
-        PaymentInvoice.id != invoice.id,
-        PaymentInvoice.provider == invoice.provider,
-        or_(PaymentInvoice.provider_payment_id == invoice.provider_payment_id,
-            PaymentInvoice.provider_transaction_id == reference),
-    ).first():
+            allocations[link.visit_id] = (
+                allocations.get(link.visit_id, Decimal("0.00")) + link.visit_amount
+            )
+    if (
+        db.query(PaymentInvoice.id)
+        .filter(
+            PaymentInvoice.id != invoice.id,
+            PaymentInvoice.provider == invoice.provider,
+            or_(
+                PaymentInvoice.provider_payment_id == invoice.provider_payment_id,
+                PaymentInvoice.provider_transaction_id == reference,
+            ),
+        )
+        .first()
+    ):
         raise HTTPException(status_code=409, detail=_INVOICE_RECONCILIATION_REQUIRED)
 
     existing_visits: set[int] = set()
-    existing = db.query(Payment).filter(
-        Payment.provider == invoice.provider,
-        or_(Payment.provider_payment_id == invoice.provider_payment_id,
-            Payment.provider_transaction_id == reference),
-    ).populate_existing().all()
+    existing = (
+        db.query(Payment)
+        .filter(
+            Payment.provider == invoice.provider,
+            or_(
+                Payment.provider_payment_id == invoice.provider_payment_id,
+                Payment.provider_transaction_id == reference,
+            ),
+        )
+        .populate_existing()
+        .all()
+    )
     for payment in existing:
         visit_id = payment.visit_id
         if (
-            visit_id not in allocations or visit_id in existing_visits
-            or payment.amount != allocations[visit_id] or payment.currency != invoice.currency
+            visit_id not in allocations
+            or visit_id in existing_visits
+            or payment.amount != allocations[visit_id]
+            or payment.currency != invoice.currency
             or payment.status not in {"paid", "completed"}
             or payment.provider_payment_id != invoice.provider_payment_id
             or payment.provider_transaction_id != reference
         ):
-            raise HTTPException(status_code=409, detail=_INVOICE_RECONCILIATION_REQUIRED)
+            raise HTTPException(
+                status_code=409, detail=_INVOICE_RECONCILIATION_REQUIRED
+            )
         existing_visits.add(visit_id)
 
     invariant = PaymentInvariantService(db)
@@ -361,7 +392,8 @@ def _record_completed_invoice(
 
 
 def _paid_invoice_print_tickets(
-    db: Session, invoice: PaymentInvoice,
+    db: Session,
+    invoice: PaymentInvoice,
 ) -> list[dict[str, Any]]:
     """Project the clinic's issued numbers for this invoice and its patient."""
     linked_visit = (
@@ -374,6 +406,7 @@ def _paid_invoice_print_tickets(
     )
     statement = (
         select(
+            OnlineQueueEntry.id.label("queue_entry_id"),
             OnlineQueueEntry.number.label("queue_number"),
             OnlineQueueEntry.status.label("queue_status"),
             DailyQueue.id.label("queue_id"),
@@ -424,12 +457,33 @@ def _paid_invoice_print_tickets(
         .order_by(Visit.id, DailyQueue.id, OnlineQueueEntry.number, OnlineQueueEntry.id)
     )
 
-    tickets = []
-    for row in db.execute(statement):
-        status = normalize_queue_status(row.queue_status)
-        if status != "served" and (
-            not row.queue_active or status not in POSITION_VISIBLE_RAW_STATUSES
+    # A paid-invoice print action must not offer a superseded station ticket
+    # as another current instruction. Keep served history if there is no newer
+    # live ticket for this exact visit and daily queue. Never compare numbers
+    # across queues: different stations can issue the same number.
+    rows = db.execute(statement).all()
+    latest_live_entry: dict[tuple[int, int], int] = {}
+    for row in rows:
+        if (
+            row.queue_active
+            and normalize_queue_status(row.queue_status)
+            in POSITION_VISIBLE_RAW_STATUSES
         ):
+            key = (row.visit_id, row.queue_id)
+            latest_live_entry[key] = max(
+                latest_live_entry.get(key, 0), row.queue_entry_id
+            )
+
+    tickets = []
+    for row in rows:
+        status = normalize_queue_status(row.queue_status)
+        if status == "served":
+            if (
+                latest_live_entry.get((row.visit_id, row.queue_id), 0)
+                > row.queue_entry_id
+            ):
+                continue
+        elif not row.queue_active or status not in POSITION_VISIBLE_RAW_STATUSES:
             continue
         tickets.append(
             {
@@ -451,7 +505,8 @@ def _paid_invoice_print_tickets(
 
 
 def _invoice_status_response(
-    db: Session, invoice: PaymentInvoice,
+    db: Session,
+    invoice: PaymentInvoice,
 ) -> dict[str, Any]:
     return {
         "invoice_id": invoice.id,
@@ -460,7 +515,9 @@ def _invoice_status_response(
         "currency": invoice.currency,
         "provider_payment_id": invoice.provider_payment_id,
         "paid_at": invoice.paid_at,
-        "print_tickets": _paid_invoice_print_tickets(db, invoice) if invoice.status == "paid" else [],
+        "print_tickets": (
+            _paid_invoice_print_tickets(db, invoice) if invoice.status == "paid" else []
+        ),
     }
 
 
@@ -483,10 +540,16 @@ def check_invoice_status(
         invoice = db.get(PaymentInvoice, invoice_id, populate_existing=True)
         if invoice is None:
             raise HTTPException(status_code=404, detail="Invoice не найден")
-        if invoice.status != "processing" or not invoice.provider_payment_id or not invoice.provider:
+        if (
+            invoice.status != "processing"
+            or not invoice.provider_payment_id
+            or not invoice.provider
+        ):
             return _invoice_status_response(db, invoice)
 
-        snapshot = _invoice_checkout_binding(invoice, _read_invoice_links(db, invoice_id))
+        snapshot = _invoice_checkout_binding(
+            invoice, _read_invoice_links(db, invoice_id)
+        )
         provider_name = invoice.provider.lower()
         provider_payment_id = invoice.provider_payment_id
         payment_manager = get_payment_manager()
@@ -494,7 +557,9 @@ def check_invoice_status(
             return _invoice_status_response(db, invoice)
 
         db.rollback()
-        result = payment_manager.check_payment_status(provider_name, provider_payment_id)
+        result = payment_manager.check_payment_status(
+            provider_name, provider_payment_id
+        )
         if not result.success or result.status not in _CLICK_FINAL_STATUSES:
             invoice = db.get(PaymentInvoice, invoice_id, populate_existing=True)
             if invoice is None:
@@ -506,12 +571,19 @@ def check_invoice_status(
             status_payload = _invoice_status_response(db, invoice)
             db.rollback()
             return status_payload
-        if invoice.status != "processing" or _invoice_checkout_binding(invoice, links) != snapshot:
-            raise HTTPException(status_code=409, detail=_INVOICE_RECONCILIATION_REQUIRED)
+        if (
+            invoice.status != "processing"
+            or _invoice_checkout_binding(invoice, links) != snapshot
+        ):
+            raise HTTPException(
+                status_code=409, detail=_INVOICE_RECONCILIATION_REQUIRED
+            )
 
         reference = _click_outcome_reference(invoice, result)
         if reference is not None:
-            _record_completed_invoice(db, invoice, visits, links, reference, current_user)
+            _record_completed_invoice(
+                db, invoice, visits, links, reference, current_user
+            )
         else:
             invoice.status = result.status
         db.commit()
@@ -537,7 +609,8 @@ def preview_repeat_eligibility(
     _ = current_user
 
     patient_exists = (
-        db.query(Patient.id).filter(Patient.id == payload.patient_id).first() is not None
+        db.query(Patient.id).filter(Patient.id == payload.patient_id).first()
+        is not None
     )
     if not patient_exists:
         raise HTTPException(status_code=404, detail=t("patient.not_found"))
@@ -561,4 +634,3 @@ def preview_repeat_eligibility(
 
 
 # ===================== ОСНОВНОЙ ENDPOINT =====================
-
