@@ -319,6 +319,7 @@ async def test_idle_ai_socket_is_closed_on_revocation(ws_identity, monkeypatch, 
             # Match the chat startup budget without changing the revocation deadline.
             await asyncio.wait_for(ws.started.wait(), timeout=5)
             assert not ws.closed
+            assert not endpoint_db.in_transaction()
             _revoke(sessions, user_id, token, action)
             await asyncio.wait_for(task, timeout=2)
         finally:
@@ -609,3 +610,48 @@ async def test_stalled_ai_send_does_not_hold_revocation_lock_indefinitely(monkey
     await asyncio.wait_for(closer, 2)
     assert revoked.is_set()
     assert len(ws.closed) == 1
+
+
+@pytest.mark.asyncio
+async def test_ai_socket_releases_reads_during_generation_and_streaming(ws_identity, monkeypatch):
+    """Real chat persistence and JWT checks, with a synthetic local provider."""
+    import app.db.session as session_module
+    from app.models.ai_chat import AIChatMessage, AIChatSession
+    from app.services.ai import chat_service
+
+    user_id, token, sessions = ws_identity
+    monkeypatch.setattr(session_module, "SessionLocal", sessions)
+    monkeypatch.setattr(ai_chat, "accept_echoing_subprotocol", AsyncMock())
+    monkeypatch.setattr(ai_chat, "extract_ws_token", lambda _: token)
+    waits = []
+    with sessions(expire_on_commit=True) as endpoint_db:
+        async def generate(**kwargs):
+            waits.append(("provider", endpoint_db.in_transaction()))
+            return SimpleNamespace(
+                status="success", data={"content": "SYNTHETIC-Response"},
+                provider="synthetic", model="synthetic", tokens_used=1,
+                cached=False, disclaimer="SYNTHETIC",
+            )
+
+        class Socket(_AISocket):
+            async def send_json(self, payload):
+                waits.append((payload["type"], endpoint_db.in_transaction()))
+                await super().send_json(payload)
+
+        monkeypatch.setattr(chat_service, "get_ai_gateway", lambda: SimpleNamespace(execute=generate))
+        socket = Socket({"type": "message", "content": "SYNTHETIC-Request"})
+        socket.wait.set()
+        await ai_chat.chat_websocket(socket, endpoint_db)
+        assert not endpoint_db.in_transaction()
+
+    with sessions.begin() as db:
+        session = db.query(AIChatSession).filter_by(user_id=user_id).one()
+        assert db.query(AIChatMessage).filter_by(session_id=session.id).count() == 2
+        db.delete(session)
+    assert {kind for kind, _ in waits} == {"provider", "session", "chunk", "done"}
+    assert not any(held for _, held in waits)
+    assert all(ai_chat._ai_ws_safety_valid(item) for item in socket.sent)
+    assert all(
+        item["ai_safety_meta"]["requires_doctor_confirmation"] is True
+        for item in socket.sent if item["type"] in {"chunk", "done"}
+    )

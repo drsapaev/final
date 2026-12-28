@@ -70,7 +70,9 @@ class AIChatService:
         user_id: int,
         content: str,
         include_history: bool = True,
-        max_history: int = 10
+        max_history: int = 10,
+        *,
+        release_before_provider: bool = False,
     ) -> AIChatMessage:
         """
         Отправить сообщение и получить ответ AI.
@@ -81,6 +83,7 @@ class AIChatService:
             content: Текст сообщения
             include_history: Включить историю в контекст
             max_history: Максимум сообщений в истории
+            release_before_provider: Освободить соединение сокета до ожидания ответа.
 
         Returns:
             AIChatMessage с ответом AI
@@ -124,6 +127,11 @@ class AIChatService:
             "specialty": session.specialty
         }
 
+        # Both writes were committed and the payload contains only values.
+        # The HTTP caller retains ownership of its request session.
+        if release_before_provider:
+            self.db.close()
+
         # Получаем ответ от AI
         start_time = datetime.now(UTC)
 
@@ -132,7 +140,7 @@ class AIChatService:
                 task_type=AITaskType.CHAT_MESSAGE,
                 payload=payload,
                 user_id=user_id,
-                specialty=session.specialty
+                specialty=payload["specialty"]
             )
 
             latency_ms = int((datetime.now(UTC) - start_time).total_seconds() * 1000)

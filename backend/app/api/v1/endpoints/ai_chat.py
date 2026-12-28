@@ -8,7 +8,7 @@ AI Chat Endpoints - REST и WebSocket API для AI чата.
 
 import asyncio
 import logging
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from typing import Any, Literal
 
 from fastapi import (
@@ -484,8 +484,12 @@ async def chat_websocket(
         await websocket.close(code=4001, reason="Authentication required")
         return
 
-    # Аутентификация
-    user = await authenticate_websocket(token, db)
+    # A Session context detaches materialized rows and returns its connection,
+    # while allowing the same socket-local Session to be used by the next
+    # operation. Never keep the handshake transaction across the receive loop.
+    db_work = db if db is not None else nullcontext()
+    with db_work:
+        user = await authenticate_websocket(token, db)
 
     if not user:
         await websocket.close(code=4001, reason="Invalid token")
@@ -535,12 +539,13 @@ async def chat_websocket(
                 session_id = message.get("session_id") or current_session_id
 
                 if not session_id:
-                    session = await service.get_or_create_session(
-                        user_id=user.id,
-                        context_type=message.get("context_type"),
-                        specialty=message.get("specialty")
-                    )
-                    session_id = session.id
+                    with db_work:
+                        session = await service.get_or_create_session(
+                            user_id=user.id,
+                            context_type=message.get("context_type"),
+                            specialty=message.get("specialty")
+                        )
+                        session_id = session.id
                     current_session_id = session_id
 
                     if not await _ai_ws_authorized_or_close(websocket, token, user.id, revoked, close_lock):
@@ -551,12 +556,14 @@ async def chat_websocket(
 
                 # Отправляем сообщение
                 try:
-                    response = await service.send_message(
-                        session_id=session_id,
-                        user_id=user.id,
-                        content=content,
-                        include_history=True
-                    )
+                    with db_work:
+                        response = await service.send_message(
+                            session_id=session_id,
+                            user_id=user.id,
+                            content=content,
+                            include_history=True,
+                            release_before_provider=True,
+                        )
 
                     if not await _ai_ws_authorized_or_close(websocket, token, user.id, revoked, close_lock):
                         return
@@ -613,7 +620,8 @@ async def chat_websocket(
 
             elif msg_type == "close_session":
                 if current_session_id:
-                    await service.close_session(current_session_id, user.id)
+                    with db_work:
+                        await service.close_session(current_session_id, user.id)
                     if not await _ai_ws_authorized_or_close(websocket, token, user.id, revoked, close_lock):
                         return
                     await send_authorized({
