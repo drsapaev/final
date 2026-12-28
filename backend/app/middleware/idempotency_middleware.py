@@ -2816,16 +2816,7 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                 key_fingerprint,
                 request.url.path,
             )
-            return Response(
-                status_code=503,
-                headers={"Retry-After": "2", "Cache-Control": "no-store"},
-                content=(
-                    '{"code": "idempotency_unavailable", "detail": "Идемпотентность '
-                    "временно недоступна: распределённая координация не отвечает. "
-                    'Повторите запрос с тем же Idempotency-Key."}'
-                ),
-                media_type="application/json",
-            )
+            return self._coordination_unavailable_response()
 
         # Round-4 (owner P1): bind the key to the patient card it FIRST ran
         # under — the binding lives in the ORIGIN namespace (user + operation,
@@ -3354,16 +3345,7 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                             key_fingerprint,
                             request.url.path,
                         )
-                        return Response(
-                            status_code=503,
-                            headers={"Retry-After": "2", "Cache-Control": "no-store"},
-                            content=(
-                                '{"code": "idempotency_unavailable", "detail": "Идемпотентность '
-                                "временно недоступна: распределённая координация не отвечает. "
-                                'Повторите запрос с тем же Idempotency-Key."}'
-                            ),
-                            media_type="application/json",
-                        )
+                        return self._coordination_unavailable_response()
                     # One re-read under contention: the old worker may have
                     # completed between our failed fence and this read.
                     (
@@ -3372,6 +3354,10 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                         _contended_claim,
                         _contended_op_scope,
                     ) = claim.probe_legacy_artifacts(legacy_ns, idempotency_key)
+                    # A failed probe cannot tell us whether the old worker
+                    # still holds the fence or has already committed.
+                    if legacy_resp is None and claim.required and not claim.available:
+                        return self._coordination_unavailable_response()
                     if getattr(legacy_resp, "_idempotency_unverified", False):
                         return self._unverified_replay_response()
                     # Round-8 (owner P2): another operation's stamped snapshot
@@ -3589,6 +3575,12 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                     if patient_scope:
                         _audit_patient_replay(request, patient_scope)
                     return replayed
+                # A failed GET or SET NX also returns no result. Without a
+                # healthy coordinator we have no evidence of a competing writer.
+                # Preserve the legacy fence until its lease expires, as below.
+                if claim.required and not claim.available:
+                    legacy_fence_keep_on_exit = True
+                    return self._coordination_unavailable_response()
                 logger.warning(
                     "Idempotency conflict: key_fingerprint=%s user=%s is in flight on another worker",
                     key_fingerprint,
@@ -3933,6 +3925,8 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                         replayed, stored_hash, stored_role = claim.load_response(
                             user_id, idempotency_key
                         )
+                        if replayed is None and claim.required and not claim.available:
+                            return self._coordination_unavailable_response()
                         if getattr(replayed, "_idempotency_unverified", False):
                             return self._unverified_replay_response()
                         if replayed is not None:
@@ -4025,16 +4019,7 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                     if claim.required:
                         # Redis умер между захватом и перепроверкой — fail-closed
                         # для required-координации (контракт R7/R15).
-                        return Response(
-                            status_code=503,
-                            headers={"Retry-After": "2", "Cache-Control": "no-store"},
-                            content=(
-                                '{"code": "idempotency_unavailable", "detail": "Идемпотентность '
-                                "временно недоступна: распределённая координация не отвечает. "
-                                'Повторите запрос с тем же Idempotency-Key."}'
-                            ),
-                            media_type="application/json",
-                        )
+                        return self._coordination_unavailable_response()
                     # Implicit ARQ-fallback без Redis: in-memory degrade —
                     # исполняем, как и прежде по контракту деградации.
 
@@ -4647,6 +4632,19 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                 # execution) — free it; a held-but-dead request must not
                 # block old-version workers longer than its lease anyway.
                 _release_legacy_fence()
+
+    @staticmethod
+    def _coordination_unavailable_response() -> Response:
+        return Response(
+            status_code=503,
+            headers={"Retry-After": "2", "Cache-Control": "no-store"},
+            content=(
+                '{"code": "idempotency_unavailable", "detail": "Идемпотентность '
+                "временно недоступна: распределённая координация не отвечает. "
+                'Повторите запрос с тем же Idempotency-Key."}'
+            ),
+            media_type="application/json",
+        )
 
     @staticmethod
     def _unverified_replay_response() -> Response:
