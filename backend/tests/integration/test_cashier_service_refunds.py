@@ -59,6 +59,12 @@ def test_refunds_are_bounded_per_line_and_replayed_by_payment_and_line(
     assert post(body) == receipt and receipt["visit_service_id"] == second
     post(dict(body, visit_service_id=first), 409)
     assert options() == {first: 10, second: Decimal("4.20")}
+    pending = client.get("/api/v1/cashier/pending-payments", headers=admin_auth_headers)
+    assert pending.status_code == 200, pending.text
+    lines = pending.json()["items"][0]["services"]
+    assert {line["visit_service_id"]: line.get("refund_due") for line in lines} == {
+        first: None, second: "2.10"
+    }
     post(_intent("4.21", visit_service_id=second), 409)
     post(_intent("4.20", visit_service_id=second))
     assert options() == {first: 10, second: 0}
@@ -80,6 +86,8 @@ def test_unattributed_historical_refund_is_not_assigned_retroactively(
     url = f"/api/v1/cashier/payments/{payment}/refund"
     options = client.get(url + "-options", headers=admin_auth_headers)
     assert options.status_code == 200 and options.json()["lines"] == []
+    pending = client.get("/api/v1/cashier/pending-payments", headers=admin_auth_headers)
+    assert all("refund_due" not in line for line in pending.json()["items"][0]["services"])
     assert client.post(url, headers=admin_auth_headers, json=_intent("10", visit_service_id=first)).status_code == 409
     full = _intent("10", whole_remaining=True)
     result = client.post(url, headers=admin_auth_headers, json=full)

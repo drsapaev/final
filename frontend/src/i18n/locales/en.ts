@@ -1311,6 +1311,7 @@ const en = {
     export_title: 'Export payments',
     grouped_badge: 'Grouped',
     partially_paid_badge: 'Partially paid',
+    service_debt: "Balance due",
     grouped_balance_hint: 'All services are listed, including paid ones. The amount due is the remaining group balance.',
     grouped_payment_title: 'Grouped payment',
     hourly_stats_amount_label: 'Amount',

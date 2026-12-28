@@ -172,6 +172,13 @@ const CashierPendingTable = ({
                   </td>
                   <td className="cashier-text-sm cashier-text-primary">
                     <CashierServiceBadges serviceCodes={appointment.services} serviceNames={appointment.services_names} tI18n={tI18n} />
+                    {Array.isArray(appointment.services) && appointment.services.map(service =>
+                      service?.name && typeof service.visit_service_id === 'number' && Number(service.refund_due) > 0 ? (
+                        <div className="cashier-date-sub" key={service.visit_service_id}>
+                          {tI18n('cashier.service_debt')} · {service.name} · №{service.visit_service_id} · {format(Number(service.refund_due))}
+                        </div>
+                      ) : null
+                    )}
                     {isBackendGroupedCashierPayment(appointment) && appointment.status === 'partial' && (
                       <div className="cashier-date-sub">{tI18n('cashier.grouped_balance_hint')}</div>
                     )}

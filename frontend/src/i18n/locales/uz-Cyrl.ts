@@ -1328,6 +1328,7 @@ const uzCyrl = {
     col_method_short: 'Способ',
     appointment_date_aria: 'Дата и время ожидаемого приёма',
     partially_paid_badge: 'Қисман тўланган',
+    service_debt: "Қўшимча тўлов",
     grouped_balance_hint: 'Рўйхатда тўланган хизматлар ҳам бор. Тўлов суммаси гуруҳнинг умумий қолдиғини кўрсатади.',
     grouped_payment_title: 'Несколько визитов в одном платеже',
     grouped_badge: 'Групповой',

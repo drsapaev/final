@@ -47,6 +47,7 @@ from app.api.v1.endpoints.cashier._helpers import (  # noqa: F401
 from app.models.visit import VisitService
 from app.services.cashier_clinic_day import as_utc, cashier_bounds, cashier_timezone
 from app.services.cashier_service_refunds import (
+    pending_refund_debts,
     prepare_refund,
     refund_options,
     service_receipt,
@@ -279,6 +280,7 @@ async def get_pending_payments(
                         {
                             "id": vs.service_id if hasattr(vs, "service_id") else vs.id,
                             "visit_id": visit.id,
+                            "visit_service_id": vs.id,
                             "name": service_name,
                             "price": service_price,
                             "quantity": service_qty,
@@ -332,9 +334,19 @@ async def get_pending_payments(
         offset = (page - 1) * size
         paginated_groups = pending_groups[offset : offset + size]
 
+        page_visit_ids = {key for group in paginated_groups for key in group["visit_ids"]}
+        line_debts = pending_refund_debts(
+            db, [v for v in all_visits if v.id in page_visit_ids and len(v.services) > 1],
+            net_paid_by_visit,
+        )
+
         # Формируем результат
         result = []
         for group in paginated_groups:
+            for service in group["services"]:
+                due = line_debts.get(service["visit_service_id"])
+                if due is not None:
+                    service["refund_due"] = format(due, "f")
             group_visit_ids = group["visit_ids"]
             direct_payment_allowed = len(group_visit_ids) == 1
             result.append(

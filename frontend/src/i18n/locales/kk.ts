@@ -1311,6 +1311,7 @@ const kk = {
     export_title: 'Төлемдерді экспорттау',
     grouped_badge: 'Топтық',
     partially_paid_badge: 'Ішінара төленді',
+    service_debt: "Қосымша төлем",
     grouped_balance_hint: 'Тізімге төленген қызметтер де кіреді. Төленетін сома топтың жалпы қалдығын көрсетеді.',
     grouped_payment_title: 'Топтық төлем',
     hourly_stats_amount_label: 'Сома',

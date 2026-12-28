@@ -9,11 +9,17 @@ from __future__ import annotations
 from decimal import Decimal
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.models.payment import Payment, PaymentClientRequest
 from app.models.visit import Visit, VisitService
+from app.services.encounter_benefit_net import (
+    BenefitQuoteError,
+    quote_from_financial_snapshot,
+    registrar_financial_snapshots,
+)
+from app.services.encounter_financial_fence import FinancialFenceError
 from app.services.money_input import MoneyInputError, parse_money
 from app.services.payment_invariant_service import PaymentInvariantService
 from app.services.payment_refund_guard import (
@@ -44,16 +50,24 @@ def outstanding_by_service(
         return dict.fromkeys(line_totals, _ZERO)
     if summary["paid_amount"] > summary["total_amount"]:
         return None
+    receipt = _latest_receipts(db, [visit_id]).get(visit_id)
+    return _matched_debts(receipt, summary, line_totals)
+
+
+def _latest_receipts(db: Session, visit_ids: list[int]) -> dict[int, dict]:
     _require_visible_current_schema(
         db, {"payment_client_requests": ("id", "endpoint", "response_payload")}, _UNVERIFIED
     )
-    payload = PaymentClientRequest.response_payload
-    receipt = db.scalar(
-        select(payload).where(
-            PaymentClientRequest.endpoint == "refund",
-            payload["line_visit_id"].as_string() == str(visit_id),
-        ).order_by(PaymentClientRequest.id.desc()).limit(1)
-    )
+    request = PaymentClientRequest
+    key = request.response_payload["line_visit_id"].as_string()
+    latest = select(func.max(request.id)).where(
+        request.endpoint == "refund", key.in_([str(v) for v in visit_ids])
+    ).group_by(key)
+    rows = db.scalars(select(request.response_payload).where(request.id.in_(latest)))
+    return {int(row["line_visit_id"]): row for row in rows}
+
+
+def _matched_debts(receipt: dict | None, summary: dict, line_totals: dict[int, Decimal]):
     if not isinstance(receipt, dict) or receipt.get("line_snapshot") != summary["snapshot"]:
         return None
     balances = receipt.get("line_debt")
@@ -69,6 +83,48 @@ def outstanding_by_service(
     ):
         return None
     return debts
+
+
+def pending_refund_debts(
+    db: Session, visits: list[Visit], paid: dict[int, Decimal],
+) -> dict[int, Decimal]:
+    """Batch enrichment only. Never replace a group's canonical amount due."""
+    if not visits:
+        return {}
+    ledger = PaymentInvariantService(db)
+    try:
+        receipts = _latest_receipts(db, [v.id for v in visits])
+        if not receipts:
+            return {}
+        payments, unresolved = ledger._read_payment_ledger(list(receipts), require_resolved=False)
+        snapshots = registrar_financial_snapshots(db, list(receipts))
+    except (FinancialFenceError, BenefitQuoteError):
+        return {}
+    except HTTPException as exc:
+        if exc.status_code != 409:
+            raise
+        return {}
+    grouped: dict[int, list] = {}
+    for payment in payments:
+        grouped.setdefault(payment.visit_id, []).append(payment)
+    result = {}
+    for visit in visits:
+        if visit.id not in receipts or visit.id in unresolved:
+            continue
+        try:
+            summary = ledger._summarize_visits(
+                [visit], grouped.get(visit.id, []), snapshots=snapshots
+            )
+            if summary["paid_amount"] != paid.get(visit.id, _ZERO):
+                continue
+            quote = quote_from_financial_snapshot(snapshots[visit.id], visit_id=visit.id)
+            debts = _matched_debts(receipts[visit.id], summary, quote.line_totals)
+            if debts:
+                result.update({key: value for key, value in debts.items() if value > 0})
+        except HTTPException as exc:
+            if exc.status_code != 409:
+                raise
+    return result
 
 
 def service_balances(db: Session, visit: Visit, payment: Payment, names: dict[int, str]):

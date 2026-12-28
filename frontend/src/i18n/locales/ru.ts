@@ -1395,6 +1395,7 @@ const ru = {
     col_method_short: 'Способ',
     appointment_date_aria: 'Дата и время ожидаемого приёма',
     partially_paid_badge: 'Частично оплачено',
+    service_debt: "К доплате",
     grouped_balance_hint: 'В списке все услуги, включая оплаченные. К оплате указан общий остаток.',
     grouped_payment_title: 'Несколько визитов в одном платеже',
     grouped_badge: 'Групповой',
