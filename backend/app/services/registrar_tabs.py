@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+from collections.abc import Sequence
 from typing import Literal
 
 from pydantic import ValidationError
@@ -51,7 +52,27 @@ def _target(tab: RegistrarTabInput | ResolvedRegistrarTab) -> Target:
     return tab.target_kind, tab.target_id
 
 
-def _safe_audit_tabs(tabs: list[RegistrarTabInput]) -> list[dict[str, object]]:
+def _merge_legacy_tabs(
+    current: StoredRegistrarTabs | None, update: RegistrarTabsUpdate
+) -> StoredRegistrarTabs:
+    """Preserve data invisible to the legacy editor, under the version lock."""
+    rows = {_target(tab): tab.model_dump() for tab in update.tabs}
+    document: dict[str, object] = {"version": update.expected_version + 1}
+    if current is not None:
+        if "layout" in current.model_fields_set:
+            document["layout"] = current.layout
+        for previous in current.tabs:
+            parent = previous.parent_profile_id
+            row = rows.get(_target(previous))
+            if parent is not None and (row is None or ("profile", parent) not in rows):
+                raise RegistrarTabsError(409, "registrar_tabs_link_conflict")
+            if row is not None and "parent_profile_id" in previous.model_fields_set:
+                row["parent_profile_id"] = parent
+    document["tabs"] = list(rows.values())
+    return StoredRegistrarTabs.model_validate(document)
+
+
+def _safe_audit_tabs(tabs: Sequence[RegistrarTabInput]) -> list[dict[str, object]]:
     return [
         {
             "target_kind": tab.target_kind,
@@ -175,7 +196,9 @@ class RegistrarTabsService:
         ]
 
     def _resolve(
-        self, tabs: list[RegistrarTabInput], catalog: dict[Target, ResolvedRegistrarTab]
+        self,
+        tabs: Sequence[RegistrarTabInput],
+        catalog: dict[Target, ResolvedRegistrarTab],
     ) -> list[ResolvedRegistrarTab]:
         missing_doctor_ids = [
             tab.target_id
@@ -299,13 +322,14 @@ class RegistrarTabsService:
                     tab
                 ) not in retained:
                     raise RegistrarTabsError(422, "registrar_tabs_target_unavailable")
-            stored = StoredRegistrarTabs(version=version + 1, tabs=update.tabs)
+            stored = _merge_legacy_tabs(current, update)
             if row is None:
                 row = ClinicSettings(
                     key=REGISTRAR_TABS_KEY, category=REGISTRAR_TABS_CATEGORY
                 )
                 self.db.add(row)
-            row.value = stored.model_dump(mode="json")
+            # Old documents must remain readable by the pre-layout release.
+            row.value = stored.model_dump(mode="json", exclude_unset=True)
             row.updated_by = actor_user_id
             self.db.flush()
             self.db.add(

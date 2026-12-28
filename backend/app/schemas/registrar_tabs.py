@@ -43,17 +43,30 @@ class RegistrarTabsUpdate(BaseModel):
         return self
 
 
+class StoredRegistrarTab(RegistrarTabInput):
+    """Storage-only extension. Legacy requests cannot assign or clear a parent."""
+
+    parent_profile_id: int | None = Field(default=None, gt=0, strict=True)
+
+
 class StoredRegistrarTabs(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     version: int = Field(gt=0, strict=True)
-    tabs: list[RegistrarTabInput] = Field(max_length=200)
+    layout: Literal["one_level", "two_level"] = "one_level"
+    tabs: list[StoredRegistrarTab] = Field(max_length=200)
 
     @model_validator(mode="after")
     def unique_targets(self) -> StoredRegistrarTabs:
         targets = [(tab.target_kind, tab.target_id) for tab in self.tabs]
         if len(set(targets)) != len(targets):
             raise ValueError("Duplicate configured target")
+        profiles = {tab.target_id for tab in self.tabs if tab.target_kind == "profile"}
+        for tab in self.tabs:
+            if tab.parent_profile_id is not None and (
+                tab.target_kind != "doctor" or tab.parent_profile_id not in profiles
+            ):
+                raise ValueError("Only doctors may link to a configured profile")
         return self
 
 
