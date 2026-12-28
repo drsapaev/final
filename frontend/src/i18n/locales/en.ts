@@ -1065,7 +1065,7 @@ const en = {
     updated: 'Обновлено успешно'
   },
   empty: {
-    no_visit_lab_reports: 'No finalized lab reports are attached to this visit.',
+    no_visit_lab_reports: "No finalized lab forms are attached to this visit. For separate referrals, see Diagnostic results.",
     no_lab_results: 'Нет готовых результатов анализов для этого пациента.',
     no_templates: 'Нет опубликованных шаблонов анализов.',
     loading_results: 'Загрузка результатов анализов…',

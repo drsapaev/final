@@ -361,6 +361,7 @@ export const useCashierActions = ({
       // UX Audit #4.5: anti-double-click protection.
       setProcessingAction({ type: 'refund', id: refundPaymentId ?? undefined });
       const result = await paymentsApi.refundPayment(refundPaymentId, {
+        whole_remaining: false,
         ...target,
         amount: refundAmount,
         reason: refundReason,

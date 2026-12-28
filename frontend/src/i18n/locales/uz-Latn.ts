@@ -1064,7 +1064,7 @@ const uzLatn = {
     updated: 'Muvaffaqiyatli yangilandi',
   },
   empty: {
-    no_visit_lab_reports: 'Bu tashrifga tayyor laboratoriya blankalari biriktirilmagan.',
+    no_visit_lab_reports: "Bu tashrifga tayyor blankalar biriktirilmagan. Alohida yo‘llanmalar natijalarini «Tekshiruv natijalari» bo‘limida ko‘ring.",
     no_lab_results: 'Bu bemor uchun tayyor tahlil natijalari yo\'q.',
     no_templates: 'Chop etilgan tahlil shablonlari yo\'q.',
     loading_results: 'Tahlil natijalari yuklanmoqda…',

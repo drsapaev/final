@@ -270,7 +270,7 @@ describe('useCashierActions (PR-UI-14-4)', () => {
     const { result: r2 } = renderActions(deps, { refundPaymentId: 3, refundAmount: '50', refundReason: 'ok reason' });
     await r2.current.handleRefund();
     expect(deps.paymentsApi.refundPayment).toHaveBeenCalledWith(3, {
-      amount: '50', reason: 'ok reason', client_request_id: expect.any(String),
+      whole_remaining: false, amount: '50', reason: 'ok reason', client_request_id: expect.any(String),
     });
     expect(deps.dialogs.resetRefundDialog).toHaveBeenCalled();
     expect(notify.success).toHaveBeenCalled();
@@ -286,7 +286,7 @@ describe('useCashierActions (PR-UI-14-4)', () => {
     await result.current.handleRefund({ visit_service_id: 7 });
     await result.current.handleRefund({ whole_remaining: true });
     expect(request.mock.calls[1]).toEqual(request.mock.calls[0]);
-    expect(request.mock.calls[0][1]).toMatchObject({ visit_service_id: 7, amount: '5' });
+    expect(request.mock.calls[0][1]).toMatchObject({ visit_service_id: 7, whole_remaining: false, amount: '5' });
     expect(request.mock.calls[2][1]).toMatchObject({ whole_remaining: true });
     expect(request.mock.calls[2][1].client_request_id).not.toBe(request.mock.calls[0][1].client_request_id);
   });
