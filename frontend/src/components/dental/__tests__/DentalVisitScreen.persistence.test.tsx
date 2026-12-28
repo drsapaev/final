@@ -460,6 +460,24 @@ describe('DentalVisitScreen EMR persistence', () => {
     expect(apiClient.post).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps unsaved drafts separate when returning to the original patient on the same visit number', async () => {
+    vi.mocked(apiClient.get).mockResolvedValue({ status: 404, data: null } as never);
+    const editor = (owner: number) => (
+      <DentalVisitScreen patient={patient(41, owner)} onCompleteVisit={vi.fn()} />
+    );
+    const view = render(editor(7));
+    await waitFor(() => expect(getTextarea()).toBeEnabled());
+    fireEvent.change(getTextarea(), { target: { value: 'SYNTHETIC-DRAFT-A' } });
+    view.rerender(editor(8));
+    await waitFor(() => expect(getTextarea()).toHaveValue(''));
+    fireEvent.change(getTextarea(), { target: { value: 'SYNTHETIC-DRAFT-B' } });
+    view.rerender(editor(7));
+    await waitFor(() => expect(getTextarea()).toHaveValue('SYNTHETIC-DRAFT-A'));
+    view.rerender(editor(8));
+    await waitFor(() => expect(getTextarea()).toHaveValue('SYNTHETIC-DRAFT-B'));
+    expect(apiClient.post).not.toHaveBeenCalled();
+  });
+
   it('does not restore a failed draft to a different patient on a contradictory visit selection', async () => {
     let owner = 7;
     vi.mocked(apiClient.get).mockImplementation((url: string) => Promise.resolve(

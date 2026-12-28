@@ -131,6 +131,11 @@ const saveEMR = async (
 const isSameVisit = (left: string | number | null | undefined, right: string | number | null | undefined) =>
   left !== null && left !== undefined && right !== null && right !== undefined && String(left) === String(right);
 
+// A stale queue selection can pair the same visit number with a different patient.
+// Normalize numeric and string IDs just as isSameVisit does.
+const dentalDraftKey = (visit: string | number, owner: string | number | null) =>
+  JSON.stringify([String(visit), owner === null ? null : String(owner)]);
+
 // DENTDIAG-FE-001 (audit 3892): the canonical EMR contract allows a
 // structured diagnosis object {main, icd10_code, secondary[]} in data.diagnosis.
 type StructuredDiagnosis = { main?: unknown; icd10_code?: unknown; secondary?: unknown; [k: string]: unknown };
@@ -941,14 +946,17 @@ const DentalVisitScreen = ({
   // editor, so a late AI callback cannot write into the newly selected visit.
   const currentVisitIdRef = useRef(visitId);
   const aiDialogGenerationRef = useRef(0);
-  if (currentVisitIdRef.current !== visitId && !isSameVisit(currentVisitIdRef.current, visitId)) aiDialogGenerationRef.current += 1;
-  currentVisitIdRef.current = visitId;
   const patientId =
     patient?.patient?.id ||
     patient?.patient_id ||
     patient?.id ||
     null;
   const currentPatientIdRef = useRef(patientId);
+  if ((currentVisitIdRef.current !== visitId && !isSameVisit(currentVisitIdRef.current, visitId))
+    || (currentPatientIdRef.current !== patientId && !isSameVisit(currentPatientIdRef.current, patientId))) {
+    aiDialogGenerationRef.current += 1;
+  }
+  currentVisitIdRef.current = visitId;
   currentPatientIdRef.current = patientId;
 
   const latestDraftRef = useRef<typeof EMPTY_EMR_DATA>(EMPTY_EMR_DATA);
@@ -982,13 +990,13 @@ const DentalVisitScreen = ({
   // actually saved. A newer edit made while that POST was in flight keeps the
   // draft dirty so the visit-change flush still carries it.
   const draftGenerationRef = useRef(0);
-  // Review 3903 P1 (DENTVISIT): last-known row_version per visit. A
+  // Review 3903 P1 (DENTVISIT): last-known row_version per patient and visit. A
   // visit-change flush runs behind the visit's pending autosave and must use
   // the version that autosave's acknowledgement returned, not the version
   // captured when the switch began.
   const visitRowVersionsRef = useRef<Map<string, number>>(new Map());
   // Review 3903 P1 (DENTVISIT): recovery stash for drafts whose visit-change
-  // flush failed. Keyed by visit id; restored when that visit is reopened and
+  // flush failed. Restore only when the same patient and visit reopen and
   // the server row_version has not advanced since the failure.
   const failedDraftsRef = useRef<Map<string, { draft: typeof EMPTY_EMR_DATA; rowVersion: number; patientId: string | number | null }>>(new Map());
   // DENTDIAG-FE-001 (audit 3892): the structured diagnosis loaded from the
@@ -1030,17 +1038,18 @@ const DentalVisitScreen = ({
     const snapshot = latestDraftRef.current;
     // The render triggering the flush already carries the NEXT patient.
     const owner = loadedPatientIdRef.current;
+    const key = dentalDraftKey(targetVisitId, owner);
     const operation = saveQueueRef.current.catch(() => undefined).then(async () => {
-      const baseRowVersion = visitRowVersionsRef.current.get(String(targetVisitId)) ?? rowVersionRef.current;
+      const baseRowVersion = visitRowVersionsRef.current.get(key) ?? rowVersionRef.current;
       try {
         const version = await saveEMR(targetVisitId, owner, snapshot, baseRowVersion);
-        visitRowVersionsRef.current.set(String(targetVisitId), version);
-        if (isSameVisit(loadedVisitIdRef.current, targetVisitId)) {
+        visitRowVersionsRef.current.set(key, version);
+        if (isSameVisit(loadedVisitIdRef.current, targetVisitId) && isSameVisit(loadedPatientIdRef.current, owner)) {
           rowVersionRef.current = version;
         }
-        failedDraftsRef.current.delete(String(targetVisitId));
+        failedDraftsRef.current.delete(key);
       } catch {
-        failedDraftsRef.current.set(String(targetVisitId), { draft: snapshot, rowVersion: baseRowVersion, patientId: owner });
+        failedDraftsRef.current.set(key, { draft: snapshot, rowVersion: baseRowVersion, patientId: owner });
         logger.warn('[DentalVisitScreen] visit-change draft flush failed', { visitId: String(targetVisitId) });
         notify.error(t('dental2.visit_protocol_save_failed'));
       }
@@ -1067,7 +1076,7 @@ const DentalVisitScreen = ({
       && isSameVisit(previousVisitId, visitId) && !isSameVisit(previousPatientId, patientId)) {
       // A contradictory patient selection must not write under the reused visit
       // number. Preserve the original patient's draft for exact-version recovery.
-      failedDraftsRef.current.set(String(previousVisitId), {
+      failedDraftsRef.current.set(dentalDraftKey(previousVisitId, previousPatientId), {
         draft: latestDraftRef.current, rowVersion: rowVersionRef.current, patientId: previousPatientId,
       });
       draftDirtyRef.current = false;
@@ -1149,8 +1158,9 @@ const DentalVisitScreen = ({
       // advanced since the failure — the stashed snapshot is then strictly
       // newer than the server state. An advanced version invalidates the
       // stash (another writer landed changes in the meantime).
-      const stashedDraft = failedDraftsRef.current.get(String(visitId));
-      failedDraftsRef.current.delete(String(visitId));
+      const key = dentalDraftKey(visitId, responsePatientId ?? patientId);
+      const stashedDraft = failedDraftsRef.current.get(key);
+      failedDraftsRef.current.delete(key);
 
       const data = (existing?.data || EMPTY_EMR_DATA) as typeof EMPTY_EMR_DATA;
       const specialtyData = data.specialty_data || EMPTY_EMR_DATA.specialty_data;
@@ -1189,7 +1199,7 @@ const DentalVisitScreen = ({
       }
       latestDraftRef.current = recovered ?? nextDraft;
       rowVersionRef.current = rowVersion ?? 0;
-      visitRowVersionsRef.current.set(String(visitId), rowVersion ?? 0);
+      visitRowVersionsRef.current.set(key, rowVersion ?? 0);
       loadedVisitIdRef.current = visitId;
       loadedPatientIdRef.current = responsePatientId ?? patientId;
       setLoadedVisitId(visitId);
@@ -1267,6 +1277,7 @@ const DentalVisitScreen = ({
     // newer edit arrived while the POST was in flight.
     const generation = draftGenerationRef.current;
     const owner = loadedPatientIdRef.current;
+    const key = dentalDraftKey(targetVisitId, owner);
     const operation = saveQueueRef.current.catch(() => undefined).then(async () => {
       if (!isSameVisit(loadedVisitIdRef.current, targetVisitId)
           || !isSameVisit(loadedPatientIdRef.current, owner)
@@ -1278,7 +1289,7 @@ const DentalVisitScreen = ({
       // The per-visit version advances even when the editing context has
       // already moved on, so a later visit-change flush for this visit uses
       // the version this save returned.
-      visitRowVersionsRef.current.set(String(targetVisitId), version);
+      visitRowVersionsRef.current.set(key, version);
       if (isSameVisit(loadedVisitIdRef.current, targetVisitId)
           && isSameVisit(loadedPatientIdRef.current, owner)
           && isSameVisit(currentPatientIdRef.current, owner)) {
@@ -1612,7 +1623,7 @@ const DentalVisitScreen = ({
     if (conflictReview.serverRowVersion > rowVersionRef.current) {
       rowVersionRef.current = conflictReview.serverRowVersion;
     }
-    visitRowVersionsRef.current.set(String(targetVisitId), conflictReview.serverRowVersion);
+    visitRowVersionsRef.current.set(dentalDraftKey(targetVisitId, loadedPatientIdRef.current), conflictReview.serverRowVersion);
     setConflictReview(null);
     setSaveError(null);
     setSaving(true);
@@ -1664,7 +1675,7 @@ const DentalVisitScreen = ({
     savedDraftRef.current = nextDraft;
     latestDraftRef.current = nextDraft;
     rowVersionRef.current = conflictReview.serverRowVersion;
-    visitRowVersionsRef.current.set(String(targetVisitId), conflictReview.serverRowVersion);
+    visitRowVersionsRef.current.set(dentalDraftKey(targetVisitId, loadedPatientIdRef.current), conflictReview.serverRowVersion);
     draftDirtyRef.current = false;
     notifyDirtyStateChange();
     setEmrData(nextDraft);
@@ -1737,8 +1748,11 @@ const DentalVisitScreen = ({
     // patient A's tooth data must never land in patient B's draft.
     const originVisitId = visitId;
     if (
-      originVisitId !== null && originVisitId !== undefined &&
-      !isSameVisit(loadedVisitIdRef.current, originVisitId)
+      originVisitId == null ||
+      !isSameVisit(currentVisitIdRef.current, originVisitId) ||
+      !isSameVisit(loadedVisitIdRef.current, originVisitId) ||
+      !isSameVisit(currentPatientIdRef.current, patientId) ||
+      !isSameVisit(loadedPatientIdRef.current, patientId)
     ) {
       logger.warn('[DentalVisitScreen] dropped a stale tooth save for a previous visit', { visitId: String(originVisitId) });
       return;
@@ -1753,7 +1767,7 @@ const DentalVisitScreen = ({
       isSameVisit(loadedVisitIdRef.current, originVisitId)
     ) {
       rowVersionRef.current = rowVersion;
-      visitRowVersionsRef.current.set(String(originVisitId), rowVersion);
+      visitRowVersionsRef.current.set(dentalDraftKey(originVisitId, patientId), rowVersion);
     }
     // Merge into the CURRENT draft (latestDraftRef), not the render-scoped
     // emrData snapshot this closure captured, so concurrent edits to the
@@ -1765,7 +1779,7 @@ const DentalVisitScreen = ({
     setToothModalOpen(false);
     setSelectedTooth(null);
     notify.success(t('dental.dental_dvs_tooth_saved', { toothNumber }));
-  }, [updateSpecialtyData, t, visitId]);
+  }, [updateSpecialtyData, t, visitId, patientId]);
 
   // AI suggestion apply → writes to icd10_code field
   const handleAISuggestion = useCallback(() => {
