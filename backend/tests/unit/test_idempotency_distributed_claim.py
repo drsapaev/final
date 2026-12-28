@@ -1551,6 +1551,46 @@ def test_acquire_fails_closed_no_synthetic_local_token(monkeypatch):
     assert token is None, "degraded acquire must NOT fabricate a local execution token"
 
 
+@pytest.mark.parametrize("failure", ["snapshot", "claim", "recheck"])
+def test_required_redis_timeout_is_not_a_competing_worker(
+    two_workers, monkeypatch, failure
+):
+    client1, client2, counters, redis = two_workers
+    claim = idem_module._distributed_claim
+    monkeypatch.setattr(claim, "_required", True)
+    # Exercise the current namespace directly, including the post-rollout path.
+    monkeypatch.setattr(idem_module, "_legacy_bridge_active", lambda: False)
+    key = f"required-timeout-{failure}"
+    headers = {**auth_headers("1"), "Idempotency-Key": key}
+    original_set = redis.set
+
+    def interrupted_set(*args, **kwargs):
+        if failure == "claim":
+            raise TimeoutError("simulated claim timeout")
+        # Another worker may have finished. The follow-up GET cannot confirm it.
+        redis.fail_next_ops = 1
+        return False
+
+    if failure == "snapshot":
+        redis.fail_next_ops = 1
+    else:
+        monkeypatch.setattr(redis, "set", interrupted_set)
+    refused = client1.post("/cart-like", headers=headers)
+    assert refused.status_code == 503
+    assert refused.json()["code"] == "idempotency_unavailable"
+    assert refused.headers["retry-after"] == "2"
+    assert refused.headers["cache-control"] == "no-store"
+    assert counters["w1"]["calls"] == counters["w2"]["calls"] == 0
+
+    monkeypatch.setattr(redis, "set", original_set)
+    monkeypatch.setattr(idem_module, "_RECONNECT_COOLDOWN_SECONDS", 0.0)
+    retry = client2.post("/cart-like", headers=headers)
+    assert retry.status_code == 200
+    assert client1.post("/cart-like", headers=headers).content == retry.content
+    assert counters["w1"]["calls"] == 0
+    assert counters["w2"]["calls"] == 1
+
+
 def test_required_redis_down_refuses_keyed_write_then_recovers(monkeypatch):
     """Explicit IDEMPOTENCY_REDIS_URL + Redis outage → keyed write is
     refused 503 (idempotency_unavailable) WITHOUT reaching the handler;
@@ -4273,9 +4313,15 @@ def test_local_only_binding_outlives_response_snapshot(two_workers, monkeypatch)
     )
     idem_module._local_scope_bindings.clear()
 
+    # Two wall-clock reads can land on the same tick on Windows. Advance
+    # only the middleware clock so this test still detects a missing refresh.
+    from types import SimpleNamespace
+
     from fastapi import FastAPI
     from fastapi.testclient import TestClient as TC
 
+    now = idem_module.time.time()
+    monkeypatch.setattr(idem_module, "time", SimpleNamespace(time=lambda: now))
     key = "local-extend-1"
     origin_ns = IdempotencyMiddleware._namespace(1, "POST:/booking-like")
     seen = {}
@@ -4288,7 +4334,9 @@ def test_local_only_binding_outlives_response_snapshot(two_workers, monkeypatch)
         # Capture the binding expiry DURING the handler (before the
         # response snapshot is stored).
         entry = idem_module._local_scope_bindings.get((origin_ns, key))
+        nonlocal now
         seen["during"] = entry[0] if entry else None
+        now += 1.0
         return {"ok": True}
 
     _booking_like.idempotency_replay_global_roles = ("Patient",)
