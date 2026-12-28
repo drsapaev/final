@@ -772,6 +772,8 @@ const en = {
     notifying: 'Отправляю…'
   },
   confirm: {
+    unsaved_stay: 'Stay',
+    unsaved_exit_message: 'Leaving will discard the text you entered.',
     finalize_confirm: 'Утвердить',
     revise_confirm: 'Создать версию',
     notify_confirm: 'Отправить',

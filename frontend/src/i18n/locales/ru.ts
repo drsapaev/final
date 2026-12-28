@@ -821,6 +821,8 @@ const ru = {
 
   // ─── Confirm dialogs ─────────────────────────────────────────────────────
   confirm: {
+    unsaved_stay: 'Остаться',
+    unsaved_exit_message: 'Если выйти, введённый текст будет потерян.',
     finalize_confirm: 'Утвердить',
     revise_confirm: 'Создать версию',
     notify_confirm: 'Отправить',

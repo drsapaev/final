@@ -99,7 +99,7 @@ it('keeps a changed conclusion until the doctor explicitly leaves the study, roo
     fireEvent.click(screen.getByText(button));
     expect(await screen.findByText('confirm.unsaved_title')).toBeInTheDocument();
     expect(screen.queryByText('confirm.unsaved_save_and_continue')).toBeNull();
-    fireEvent.click(screen.getByText('confirm.cancel'));
+    fireEvent.click(screen.getByText('confirm.unsaved_stay'));
     expect(screen.getByRole('textbox')).toHaveValue('SYNTHETIC revision');
   }
   fireEvent.click(screen.getByText('Queue'));

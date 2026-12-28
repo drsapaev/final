@@ -776,6 +776,8 @@ const uzCyrl = {
     notifying: 'Юборилмоқда…'
   },
   confirm: {
+    unsaved_stay: 'Қолиш',
+    unsaved_exit_message: 'Чиқсангиз, киритган матнингиз йўқолади.',
     finalize_confirm: 'Тасдиқлаш',
     revise_confirm: 'Версия яратиш',
     notify_confirm: 'Юбориш',

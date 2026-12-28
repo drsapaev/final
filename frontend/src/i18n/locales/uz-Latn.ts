@@ -771,6 +771,8 @@ const uzLatn = {
     notifying: 'Yuboryapman…',
   },
   confirm: {
+    unsaved_stay: 'Qolish',
+    unsaved_exit_message: 'Chiqsangiz, kiritgan matningiz yo‘qoladi.',
     finalize_confirm: 'Tasdiqlash',
     revise_confirm: 'Versiya yaratish',
     notify_confirm: 'Yuborish',

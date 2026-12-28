@@ -610,5 +610,6 @@ it('does not offer save for a dirty source without server-side draft support', (
   render(<ThemeProvider>{result.current.guardDialog}</ThemeProvider>);
   expect(screen.queryByText(i18n.t('confirm.unsaved_save_and_continue'))).toBeNull();
   expect(screen.getByText(i18n.t('confirm.unsaved_discard_and_continue'))).toBeVisible();
-  expect(screen.getByText(i18n.t('confirm.cancel'))).toBeVisible();
+  expect(screen.getByText(i18n.t('confirm.unsaved_stay'))).toBeVisible();
+  expect(screen.getByText(i18n.t('confirm.unsaved_exit_message'))).toBeVisible();
 });

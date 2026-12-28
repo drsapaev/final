@@ -323,11 +323,11 @@ export function useDirtyTransitionGuard(options?: {
         <ModalTitle>{options?.title ?? t('confirm.unsaved_title')}</ModalTitle>
       </ModalHeader>
       <ModalContent>
-        {options?.message ?? t('confirm.unsaved_message')}
+        {options?.message ?? t(canSave ? 'confirm.unsaved_message' : 'confirm.unsaved_exit_message')}
       </ModalContent>
       <ModalFooter>
         <Button variant="outline" size="default" onClick={cancel} disabled={busy}>
-          {t('confirm.cancel')}
+          {t(canSave ? 'confirm.cancel' : 'confirm.unsaved_stay')}
         </Button>
         <Button variant="ghost" size="default" onClick={() => { void discardAndContinue(); }} disabled={busy}>
           {t('confirm.unsaved_discard_and_continue')}

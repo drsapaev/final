@@ -772,6 +772,8 @@ const kk = {
     notifying: 'Отправляю…'
   },
   confirm: {
+    unsaved_stay: 'Қалу',
+    unsaved_exit_message: 'Шықсаңыз, енгізілген мәтін жойылады.',
     finalize_confirm: 'Утвердить',
     revise_confirm: 'Создать версию',
     notify_confirm: 'Отправить',

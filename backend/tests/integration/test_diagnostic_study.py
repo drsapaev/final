@@ -36,6 +36,7 @@ BASE = "/api/v1/diagnostics"
     ("tag", "via_nurse", "scenario"),
     [
         ("xray", False, "direct"),
+        ("xray", False, "direct_multi"),
         ("ultrasound", True, "direct"),
         ("xray", False, "interrupt"),
         ("ultrasound", True, "referral"),
@@ -120,6 +121,18 @@ def test_imaging_workflow(
         db.commit()
     cart = "/api/v1/registrar/cart"
     items = [{"service_id": service.id, "quantity": 1}]
+    if scenario == "direct_multi":
+        extra = Service(
+            name="SYNTHETIC second projection",
+            queue_tag=tag,
+            price=18000,
+            currency="UZS",
+            active=True,
+            requires_doctor=False,
+        )
+        db.add(extra)
+        db.commit()
+        items.append({"service_id": extra.id, "quantity": 1})
     token = send(registrar_user, "POST", cart + "/quote", {"items": items})[
         "quote_token"
     ]
@@ -139,37 +152,48 @@ def test_imaging_workflow(
         str(uuid4()),
     )
     assert db.query(OnlineQueueEntry).count() == 0
-    if scenario == "direct":
+    if scenario in ("direct", "direct_multi"):
         booking.pop("diagnostic_referral_id")
     booked = send(registrar_user, "POST", cart, booking, key=str(uuid4()))
     db.expire_all()
     order = db.get(DiagnosticReferral, referral["id"])
-    if scenario == "direct":
+    if scenario in ("direct", "direct_multi"):
         assert order.visit_id is None
         direct_id = booked["visit_ids"][0]
         (direct_entry,) = db.query(OnlineQueueEntry).filter_by(visit_id=direct_id)
         from app.models.visit import VisitService
 
-        line = db.query(VisitService).filter_by(visit_id=direct_id).one()
+        lines = db.query(VisitService).filter_by(visit_id=direct_id).all()
+        assert len(lines) == len(items)
         pay_cart(send, cashier, booked)
+        (blocked,) = send(registrar_user, "GET", BASE + "/pending")
+        assert blocked["unavailable_reason"] == "active_ticket"
         send(signer, "POST", room + "/call")
         send(signer, "POST", room + f"/start/{direct_entry.id}")
-        run = send(
-            signer,
-            "POST",
-            room + "/executions",
-            {"queue_entry_id": direct_entry.id, "visit_service_id": line.id},
-        )
-        send(signer, "POST", BASE + f"/executions/{run['id']}/complete")
-        send(
-            signer,
-            "POST",
-            room + f"/studies/{run['id']}/sign",
-            {"expected_version": 0, "conclusion": "SYNTHETIC direct study"},
-        )
+        runs = []
+        for line in lines:
+            run = send(
+                signer,
+                "POST",
+                room + "/executions",
+                {"queue_entry_id": direct_entry.id, "visit_service_id": line.id},
+            )
+            send(signer, "POST", BASE + f"/executions/{run['id']}/complete")
+            runs.append(run["id"])
+        for run_id in reversed(runs):
+            db.expire_all()
+            assert db.get(Visit, direct_id).status == "in_progress"
+            send(
+                signer,
+                "POST",
+                room + f"/studies/{run_id}/sign",
+                {"expected_version": 0, "conclusion": "SYNTHETIC direct study"},
+            )
         db.expire_all()
         assert db.get(Visit, direct_id).status == "completed"
         assert direct_entry.status == "served"
+        (available,) = send(registrar_user, "GET", BASE + "/pending")
+        assert available["id"] == order.id and available["unavailable_reason"] is None
         assert not send(source, "GET", BASE + "/inbox")
         return
     assert order.visit_id != visit.id and order.price == 24000
