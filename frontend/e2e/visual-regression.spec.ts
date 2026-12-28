@@ -1895,6 +1895,9 @@ test.describe('Visual regression — PR-UI-18 twelve screens · part 3: cardiolo
     ).toBeGreaterThan(0);
     await settleForPr18Part3Capture(page);
     await expectPr18Part3ThemeApplied(page, mode);
+    if (routeId === 'doctor-cardiology') {
+      await expect(page.getByText('Сегодня очередь пуста', { exact: true })).toBeVisible({ timeout: 15000 });
+    }
     await expect(page).toHaveScreenshot(baselineName, {
       maxDiffPixelRatio: 0.01,
       animations: 'disabled',
