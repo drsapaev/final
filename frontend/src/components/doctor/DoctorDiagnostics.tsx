@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { api, getAuthSessionGeneration } from '../../api/client';
 import { useTranslation } from '../../i18n/useTranslation';
 import { formatRegistrarDateTime } from '../../utils/dateUtils';
+import LabCriticalAcknowledgement from '../laboratory/LabCriticalAcknowledgement';
+import { getLabOperationsLabels } from '../laboratory/labOperationsLabels';
 import { Button } from '../ui/macos';
 import type { QueueVisitTarget } from './queueVisitIdentity';
 import './DiagnosticRoom.css';
@@ -10,7 +12,7 @@ type StudyServiceDto = { id: number; name: string; price?: string | number | nul
 // An appointment or a direct link can open a verified chart without a queue ticket.
 type VisitTarget = Omit<QueueVisitTarget, 'entryId'> & { entryId?: number };
 type Result = {
-  id: number; source_visit_id: number; patient_id: number; patient_name: string;
+  id: number; lab_report_id?: number | null; source_visit_id: number; patient_id: number; patient_name: string;
   service_name: string; conclusion: string; signed_at: string; version: number; acknowledged: boolean;
 };
 
@@ -19,6 +21,7 @@ const hasText = (value: unknown) => typeof value === 'string' && Boolean(value.t
 
 function isResult(item: Result, target?: VisitTarget): boolean {
   return Boolean(item) && validId(item.id) && validId(item.version) && validId(item.patient_id)
+    && (item.lab_report_id == null || item.lab_report_id === item.version)
     && validId(item.source_visit_id) && hasText(item.patient_name) && hasText(item.service_name)
     && hasText(item.conclusion) && hasText(item.signed_at) && typeof item.acknowledged === 'boolean'
     && (!target || (item.patient_id === target.patientId && item.source_visit_id === target.visitId));
@@ -34,7 +37,7 @@ export default function DoctorDiagnostics({ target, canRefer }: Props) {
 }
 
 function DiagnosticControls({ session, target, canRefer }: Props & { session: number }) {
-  const { t } = useTranslation();
+  const { t, language } = useTranslation();
   const [tab, setTab] = useState<'results' | 'services' | null>(null);
   const [results, setResults] = useState<Result[]>([]);
   const [services, setServices] = useState<StudyServiceDto[]>([]);
@@ -176,6 +179,15 @@ function DiagnosticControls({ session, target, canRefer }: Props & { session: nu
                 <p>{t('doctor.diagnostic_visit')} №{item.source_visit_id} · {t('emr_workspace.version', { version: item.version })}
                   {' · '}<time dateTime={item.signed_at}>{formatRegistrarDateTime(item.signed_at)}</time></p>
                 <p className="my-2 whitespace-pre-wrap break-words">{item.conclusion}</p>
+                {item.lab_report_id != null && (
+                  <LabCriticalAcknowledgement
+                    visitId={item.source_visit_id}
+                    reportIds={[item.lab_report_id]}
+                    reportsReady
+                    refresh={refresh}
+                    labels={getLabOperationsLabels(language)}
+                  />
+                )}
                 {item.acknowledged ? <span>{t('doctor.diagnostic_reviewed')}</span>
                   : <Button type="button" variant="outline" disabled={pending}
                     onClick={() => void acknowledge(item)}>{t('doctor.diagnostic_review')}</Button>}

@@ -13,11 +13,14 @@ from app.models.lab import (
     LabResultReview,
     LabTemplateServiceBinding,
 )
+from app.models.lab_critical_communication import LabCriticalCommunication
 from app.models.online_queue import OnlineQueueEntry
 from app.models.role_permission import Permission
 from app.models.service import Service
 from app.models.visit import Visit, VisitService
 from app.schemas.lab_release import LabReportQCIn
+from app.services import lab_clinical_configuration_service as configuration
+from app.services.lab_critical_communication import _reconcile_doctor_assignments
 from app.services.lab_reporting import LabReportingService
 from tests.integration.clinic_launch_payment import pay_cart
 from tests.integration.test_all_free_registrar_workflow import (
@@ -32,7 +35,6 @@ from tests.integration.test_nurse_serving_endpoints import (
 )
 from tests.unit.test_lab_managed_release import (
     _accepted_specimen,
-    _approved_clinical_configuration,
     _staff,
 )
 
@@ -40,7 +42,7 @@ from tests.unit.test_lab_managed_release import (
 @pytest.mark.usefixtures("migrated_visit_confirmation_context")
 @pytest.mark.parametrize("scenario", ["grouped", "direct", "single", "ambiguous"])
 def test_referred_lab_release_and_correction(
-    client, db_session, registrar_user, scenario
+    client, db_session, registrar_user, scenario, admin_user
 ):
     other_order = scenario == "ambiguous"
     db = db_session
@@ -86,6 +88,14 @@ def test_referred_lab_release_and_correction(
     lab = LabReportingService(db)
     template = next(item for item in lab.list_templates() if item.code == "cbc_oak")
     lab.ensure_default_template_bindings()
+    published = next(v for v in template.versions if v.status == "PUBLISHED")
+    draft = lab.create_template_version(template.id, published.id)
+    hgb = lab._field_map(draft)["hgb"]
+    hgb.analyte_code = "hgb"
+    hgb.unit_code = "g_per_l"
+    hgb.reference_mode = "static_text"
+    db.commit()
+    lab.publish_template_version(draft.id)
     base = "/api/v1/diagnostics"
 
     def send(actor, method, url, body=None, expected=(200, 201), key=None):
@@ -104,7 +114,40 @@ def test_referred_lab_release_and_correction(
         return send(source, "GET", base + f"/visits/{visit.id}/results")
 
     assert not send(source, "GET", base + "/services")
-    _approved_clinical_configuration(db, primary, substitute)
+    # Synthetic threshold to test the actual critical task and correction paths.
+    config = configuration.create_draft(
+        db,
+        configuration_snapshot={
+            "method_instructions": [
+                {
+                    "method_code": "SYNTHETIC:METHOD",
+                    "method_version": "1",
+                    "instruction_text": "SYNTHETIC only.",
+                    "source_ref": "test://method",
+                }
+            ],
+            "critical_values": [
+                {
+                    "rule_code": "SYNTHETIC-CRITICAL",
+                    "analyte_code": "hgb",
+                    "method_code": "SYNTHETIC:METHOD",
+                    "unit_code": "g_per_l",
+                    "direction": "below",
+                    "threshold": 135.5,
+                    "source_ref": "test://critical",
+                }
+            ],
+            "not_applicable_reasons": {
+                "reference_intervals": "No synthetic interval in this test.",
+                "qc_rules": "No synthetic QC rules in this test.",
+            },
+        },
+        primary_lab_physician_user_id=primary.id,
+        substitute_lab_physician_user_id=substitute.id,
+        actor=admin_user,
+    )
+    configuration.submit_for_approval(db, version_id=config.id, actor=admin_user)
+    configuration.approve_version(db, version_id=config.id, actor=primary)
     primary.is_active = False
     db.commit()
     # The substitute is active but has no review or release permission.
@@ -295,7 +338,11 @@ def test_referred_lab_release_and_correction(
         instance, _ = lab.bulk_upsert_values(
             instance.id,
             [
-                {"field_key": "hgb", "value_text": hgb},
+                {
+                    "field_key": "hgb",
+                    "value_text": hgb,
+                    "method_code": "SYNTHETIC:METHOD",
+                },
                 {"field_key": "wbc", "value_text": "5.2"},
             ],
             source_specimen_id=specimen.id,
@@ -410,6 +457,45 @@ def test_referred_lab_release_and_correction(
     assert results()[0]["acknowledged"]
     assert db.get(LabResultReview, (released.id, source.id))
     assert db.query(LabResultReview).count() == 1
+    # A normal results-inbox review must not acknowledge the critical task.
+    tasks = "/api/v1/lab/critical-communications"
+    inbox = tasks + f"?visit_id={visit.id}"
+    snapshot = next(
+        v.evaluation_snapshot for v in released.values if v.field_key == "hgb"
+    )
+    assert snapshot.get("interpretation") == "critical"
+    task = (
+        db.query(LabCriticalCommunication)
+        .filter_by(report_instance_id=released.id)
+        .one()
+    )
+    assert task.recipient_user_id == source.id and task.state == "pending"
+    task_url = f"{tasks}/{task.id}"
+    listed = send(source, "GET", inbox)
+    assert [item["id"] for item in listed] == [task.id]
+    assert listed[0]["available_actions"] == ["acknowledge"]
+    send(source, "GET", tasks + f"?visit_id={row.visit_id}", expected=(403,))
+    send(other, "GET", inbox, expected=(403,))
+    send(other, "POST", task_url + "/acknowledge", expected=(404,))
+    send(source, "POST", task_url + "/assign", expected=(403,))
+    send(admin_user, "POST", task_url + "/escalate")
+    assert send(source, "GET", inbox)[0]["state"] == "escalated"
+    doctor.active = False
+    db.commit()
+    send(source, "POST", task_url + "/acknowledge", expected=(404,))
+    send(admin_user, "POST", task_url + "/assign", expected=(409,))
+    _reconcile_doctor_assignments(db, limit=1)
+    db.refresh(task)
+    assert task.state == "needs_assignment" and task.recipient_user_id is None
+    doctor.active = True
+    db.commit()
+    assigned = send(admin_user, "POST", task_url + "/assign")
+    assert assigned["state"] == "pending"
+    db.refresh(task)
+    assert task.recipient_user_id == source.id
+    acknowledged = send(source, "POST", task_url + "/acknowledge")
+    assert acknowledged["state"] == "acknowledged"
+    assert send(source, "GET", inbox) == []
     revision = lab.revise(
         released.id,
         actor_user_id=entrant.id,
@@ -427,5 +513,13 @@ def test_referred_lab_release_and_correction(
     send(source, "POST", ack, version, (409,))
     send(source, "POST", ack, {"version": correction.id})
     assert db.get(LabResultReview, (correction.id, source.id))
+    # Even a non-critical correction to a critical finding needs its own receipt.
+    (follow_up,) = send(source, "GET", inbox)
+    assert follow_up["supersedes_communication_id"] == task.id
+    assert follow_up["report_instance_id"] == correction.id
+    assert follow_up["state"] == "pending"
+    assert db.get(LabCriticalCommunication, follow_up["id"]).field_keys == []
+    send(source, "POST", f"{tasks}/{follow_up['id']}/acknowledge")
+    assert not send(source, "GET", inbox)
     assert db.query(DiagnosticResult).count() == 0
     assert visit.status == "closed"

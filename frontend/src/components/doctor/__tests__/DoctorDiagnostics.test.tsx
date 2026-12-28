@@ -3,8 +3,11 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { renderWithProviders } from '../../../test/renderWithProviders';
 import DoctorDiagnostics from '../DoctorDiagnostics';
 
-const { get, post, session } = vi.hoisted(() => ({
-  get: vi.fn(), post: vi.fn(), session: vi.fn(() => 4),
+const { get, post, session, listCritical, updateCritical } = vi.hoisted(() => ({
+  listCritical: vi.fn(), updateCritical: vi.fn(), get: vi.fn(), post: vi.fn(), session: vi.fn(() => 4),
+}));
+vi.mock('../../../api/labOperations', () => ({
+  labOperationsApi: { listCritical, updateCritical },
 }));
 vi.mock('../../../api/client', async original => ({
   ...await original<typeof import('../../../api/client')>(),
@@ -80,7 +83,7 @@ it('keeps acknowledged results available after completion and disables new refer
   expect(screen.queryByText('Подтвердить ознакомление')).toBeNull();
 });
 
-it.each([{ source_visit_id: 60 }, { patient_id: 58 }, { signed_at: null }, { version: 0 }])(
+it.each([{ lab_report_id: 3 }, { source_visit_id: 60 }, { patient_id: 58 }, { signed_at: null }, { version: 0 }])(
   'fails closed on a contradictory or unsigned report %o', async changed => {
     get.mockResolvedValue({ data: [{ ...result, ...changed }] });
     renderWithProviders(<DoctorDiagnostics target={target} />);
@@ -98,4 +101,21 @@ it('drops an old result even if the server responds after opening another visit'
   view.rerender(<DoctorDiagnostics target={{ ...target, visitId: 71 }} />);
   await act(async () => { resolve({ data: [result] }); });
   expect(screen.queryByText(result.conclusion)).toBeNull();
+});
+
+
+it('keeps the critical receipt separate from a routine review on the exact referred report', async () => {
+  get.mockResolvedValueOnce({ data: [{ ...result, lab_report_id: 2, acknowledged: true }] });
+  const task = { id: 64, report_instance_id: 2, state: 'pending', available_actions: ['acknowledge'] };
+  listCritical.mockResolvedValue([task, { ...task, id: 74, report_instance_id: 8 }]);
+  updateCritical.mockResolvedValue({ ...task, state: 'acknowledged', available_actions: [] });
+  renderWithProviders(<DoctorDiagnostics />);
+  openResults();
+  const receipt = await screen.findByRole('button', { name: 'Подтвердить получение' });
+  expect(screen.getByText('Ознакомление подтверждено')).toBeVisible();
+  expect(listCritical).toHaveBeenCalledWith(result.source_visit_id, expect.anything());
+  fireEvent.click(receipt);
+  await waitFor(() => expect(receipt).not.toBeInTheDocument());
+  expect(updateCritical).toHaveBeenCalledExactlyOnceWith(64, 'acknowledge');
+  expect(post).not.toHaveBeenCalled();
 });

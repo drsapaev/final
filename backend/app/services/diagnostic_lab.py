@@ -126,7 +126,7 @@ def complete_single_referral(db, report, actor, finalized_at):
     complete_lab_visit(db, report, actor, finalized_at, LAB_TAGS)
 
 
-def _lineage(doctor, visit_id, referral_id):
+def referral_lineage(*, source_filter, visit_id=None, referral_id=None):
     """Start at the explicitly allocated line, never an arbitrary report of this patient."""
     referral = DiagnosticReferral
     report = LabReportInstance
@@ -145,7 +145,7 @@ def _lineage(doctor, visit_id, referral_id):
         .join(LabOrder, LabOrder.id == LabOrderTest.order_id)
         .join(report, report.id == LabOrderTest.report_instance_id)
         .where(
-            referral.source_doctor_id == doctor.id,
+            source_filter,
             VisitService.visit_id == referral.visit_id,
             VisitService.service_id == referral.service_id,
             LabOrderTest.canceled_at.is_(None),
@@ -187,7 +187,11 @@ def _lineage(doctor, visit_id, referral_id):
 
 def released(db, doctor, *, visit_id=None, referral_id=None):
     """Only a current finalized/printed report signed under its pinned configuration."""
-    chain = _lineage(doctor, visit_id, referral_id)
+    chain = referral_lineage(
+        source_filter=DiagnosticReferral.source_doctor_id == doctor.id,
+        visit_id=visit_id,
+        referral_id=referral_id,
+    )
     report = LabReportInstance
     child = aliased(report)
     event = LabReportWorkflowEvent

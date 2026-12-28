@@ -20,6 +20,7 @@ from app.models.user import User
 from app.services.lab_critical_communication import (
     acknowledge,
     assign_responsible_doctor,
+    clinical_visit_id,
     escalate,
 )
 from app.services.lab_reporting import LabReportingDomainError
@@ -112,8 +113,11 @@ def list_communications(
         if visit_id is None:
             raise HTTPException(422, "Visit is required")
         _doctor_allowed_visit_ids(db, user, requested_visit_ids=[visit_id])
-        query = query.where(LabCriticalCommunication.recipient_user_id == user.id)
-    if visit_id is not None:
+        query = query.where(
+            LabCriticalCommunication.recipient_user_id == user.id,
+            clinical_visit_id() == visit_id,
+        )
+    elif visit_id is not None:
         query = query.where(LabReportInstance.visit_id == visit_id)
     if before_id is not None:
         query = query.where(LabCriticalCommunication.id < before_id)

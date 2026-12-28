@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session, aliased
 from app.core.config import settings
 from app.core.roles import DOCTOR_FAMILY_GATE_ROLES
 from app.models.clinic import Doctor
+from app.models.diagnostic_study import DiagnosticReferral
 from app.models.lab import LabReportInstance, LabReportValue
 from app.models.lab_critical_communication import (
     LabCriticalCommunication,
@@ -35,13 +36,66 @@ def _active_visit_doctor_query(
     )
 
 
+def _clinical_visit(report_id, visit_id):
+    """Route only through the exact order lines allocated to this released version.
+
+    A direct lab visit keeps its doctor. For a referral, every contributing
+    referral must agree on one source visit and its current physician. A stale
+    handoff or mixed ownership requires operational attention instead.
+    """
+    from app.services.diagnostic_lab import referral_lineage
+
+    referral = DiagnosticReferral
+    # Keep single-task delivery and receipt checks bounded to one lab visit.
+    # Bulk reconciliation must consider all eligible referral lines.
+    source_filter = referral.confirmed_at.is_not(None)
+    if isinstance(visit_id, int):
+        source_filter = and_(source_filter, referral.visit_id == visit_id)
+    chain = referral_lineage(source_filter=source_filter)
+    source = aliased(Visit)
+    total = func.count(referral.id)
+    return (
+        select(
+            case(
+                (total == 0, visit_id),
+                (
+                    and_(
+                        func.count(source.id) == total,
+                        func.min(source.id) == func.max(source.id),
+                    ),
+                    func.min(source.id),
+                ),
+            )
+        )
+        .select_from(chain)
+        .join(referral, referral.id == chain.c.referral_id)
+        .outerjoin(
+            source,
+            and_(
+                source.id == referral.source_visit_id,
+                source.patient_id == chain.c.patient_id,
+                source.doctor_id == referral.source_doctor_id,
+            ),
+        )
+        .where(chain.c.report_id == report_id)
+        .correlate(LabReportInstance)
+        .scalar_subquery()
+    )
+
+
+def clinical_visit_id():
+    return _clinical_visit(LabReportInstance.id, LabReportInstance.visit_id)
+
+
 def _responsible_user_id(
     db: Session,
     instance: LabReportInstance,
     *,
     lock_ownership: bool = False,
 ) -> int | None:
-    query = _active_visit_doctor_query(instance.visit_id, instance.patient_id)
+    query = _active_visit_doctor_query(
+        _clinical_visit(instance.id, instance.visit_id), instance.patient_id
+    )
     if lock_ownership:
         query = query.with_for_update(read=True, of=(Visit, Doctor, User))
     return db.scalar(query)
@@ -213,7 +267,9 @@ def record_released_report(
     )
     if existing is not None:
         return existing
-    recipient_id = _responsible_user_id(db, instance)
+    # The release transaction may use an autoflush-disabled session.
+    db.flush()
+    recipient_id = _responsible_user_id(db, instance, lock_ownership=True)
     task = LabCriticalCommunication(
         report_instance_id=instance.id,
         supersedes_communication_id=previous.id if previous else None,
@@ -358,7 +414,7 @@ def _reconcile_doctor_assignments(db: Session, *, limit: int) -> None:
     # Operational inbox delivery never substitutes for clinical acknowledgment.
     current_owner = (
         _active_visit_doctor_query(
-            LabReportInstance.visit_id, LabReportInstance.patient_id
+            clinical_visit_id(), LabReportInstance.patient_id
         )
         .correlate(LabReportInstance)
         .scalar_subquery()
@@ -451,7 +507,7 @@ async def _dispatch_escalated_doctors(db: Session, *, limit: int) -> tuple[int, 
     )
     current_owner = (
         _active_visit_doctor_query(
-            LabReportInstance.visit_id, LabReportInstance.patient_id
+            clinical_visit_id(), LabReportInstance.patient_id
         )
         .correlate(LabReportInstance)
         .scalar_subquery()

@@ -62,6 +62,7 @@ export default function LabCriticalAcknowledgement({
 
   return (
     <section aria-label={labels.critical}>
+      {!!visible.length && <strong>{labels.critical}</strong>}
       {error && <p role="alert">{labels.requestError}</p>}
       <ul>
         {visible.map((task) => (
