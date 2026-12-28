@@ -26,6 +26,7 @@ from app.models.visit import Visit, VisitService
 from app.schemas import diagnostic_study as dto
 from app.services import diagnostic_lab
 from app.services.nurse_serving_api_service import NurseServingApiService
+from app.services.queue_claim_service import ACTIVE_TAG_CLAIM_STATUSES
 from app.services.registrar_doctor_eligibility import (
     doctor_booking_unavailable_reason,
     is_named_eligible_real_doctor,
@@ -192,21 +193,38 @@ class DiagnosticStation(NurseServingApiService):
     ):
         return _assigned(self.db, self.db.get(User, user_id), queue_resource_id)
 
+    def _require_claim_or_handover(self, user_id, resource, entry):
+        owner = entry.called_by_user_id
+        if (
+            owner is not None
+            and owner != user_id
+            and owner in self._eligible_claim_owners({owner}, resource)
+        ):
+            raise HTTPException(409, "not_your_call")
+
     def mark_called_absent(self, actor, room_id, entry_id, audit):
         resource, _, entry = self._terminal_entry(
             actor.id, room_id, entry_id, allowed_from=("called",)
         )
-        owner = entry.called_by_user_id
-        if (
-            owner is not None
-            and owner != actor.id
-            and owner in self._eligible_claim_owners({owner}, resource)
-        ):
-            raise HTTPException(409, "not_your_call")
+        self._require_claim_or_handover(actor.id, resource, entry)
         return self.mark_entry_no_show(
             actor.id,
             room_id,
             entry_id,
+            acting_username=actor.username,
+            audit_context=audit,
+        )
+
+    def interrupt_entry(self, actor, room_id, entry_id, reason, audit):
+        resource, _, entry = self._terminal_entry(
+            actor.id, room_id, entry_id, allowed_from=("called", "in_progress")
+        )
+        self._require_claim_or_handover(actor.id, resource, entry)
+        return self.mark_entry_incomplete(
+            actor.id,
+            room_id,
+            entry_id,
+            reason,
             acting_username=actor.username,
             audit_context=audit,
         )
@@ -217,6 +235,7 @@ class DiagnosticStation(NurseServingApiService):
     def _authorize_execution_terminal(self, execution, user_id):
         resource, entry = self._execution_station_or_error(execution)
         self._active_assignment_or_error(user_id, resource.id)
+        self._require_claim_or_handover(user_id, resource, entry)
         return resource, entry
 
 
@@ -327,34 +346,62 @@ def order(db, actor, data):
 def pending(db):
     today = clinic_today(db)
     available = {(s.id, r.id): s for s, r in _available(db)}
+    active_tickets = (
+        db.query(OnlineQueueEntry.id)
+        .join(DailyQueue, OnlineQueueEntry.queue_id == DailyQueue.id)
+        .filter(
+            DailyQueue.active.is_(True),
+            DailyQueue.day == today,
+            DailyQueue.queue_resource_id == DiagnosticReferral.queue_resource_id,
+            OnlineQueueEntry.patient_id == DiagnosticReferral.patient_id,
+            OnlineQueueEntry.status.in_(ACTIVE_TAG_CLAIM_STATUSES),
+        )
+        .correlate(DiagnosticReferral)
+        .exists()
+    )
     rows = (
-        db.query(DiagnosticReferral, Patient)
+        db.query(DiagnosticReferral, Patient, Service, QueueResource, active_tickets)
         .join(Patient, Patient.id == DiagnosticReferral.patient_id)
+        .join(Service, Service.id == DiagnosticReferral.service_id)
+        .join(QueueResource, QueueResource.id == DiagnosticReferral.queue_resource_id)
         .filter(DiagnosticReferral.visit_id.is_(None))
         .order_by(DiagnosticReferral.id)
     )
-    return [
-        dto.Pending(
-            id=row.id,
-            patient_id=patient.id,
-            patient_name=_patient_name(patient),
-            source_visit_id=row.source_visit_id,
-            service_id=s.id,
-            service_name=s.name,
-            price=s.price,
-            currency=s.currency or "UZS",
-            queue_tag=s.queue_tag,
-            visit_date=today,
+    result = []
+    for row, patient, service, room, occupied in rows:
+        reason = None
+        if not service.active or not service.price or service.price <= 0:
+            reason = "service"
+        elif not room.active or room.queue_tag != service.queue_tag:
+            reason = "room"
+        elif (service.id, room.id) not in available:
+            reason = "release"
+        elif occupied:
+            reason = "active_ticket"
+        result.append(
+            dto.Pending(
+                id=row.id,
+                patient_id=patient.id,
+                patient_name=_patient_name(patient),
+                source_visit_id=row.source_visit_id,
+                service_id=service.id,
+                service_name=service.name,
+                price=service.price or 0,
+                currency=service.currency or "UZS",
+                queue_tag=room.queue_tag,
+                queue_resource_id=room.id,
+                unavailable_reason=reason,
+                visit_date=today,
+            )
         )
-        for row, patient in rows
-        if (s := available.get((row.service_id, row.queue_resource_id)))
-    ]
+    return result
 
 
 def confirm_in_cart(db, actor, cart, visits):
-    """Called AFTER canonical pricing and ticket allocation and BEFORE their commit."""
+    """Bind every quoted line of a single ticket before the cart commits."""
     if cart.diagnostic_referral_id is None:
         return
+    ids = [cart.diagnostic_referral_id, *cart.additional_diagnostic_referral_ids]
     if (
         not actor.is_active
         or not cart.today_only
@@ -365,64 +412,81 @@ def confirm_in_cart(db, actor, cart, visits):
         or cart.discount_mode != "none"
     ):
         raise HTTPException(422, "single_confirmed_study_required")
-    row = (
+    rows = (
         db.query(DiagnosticReferral)
-        .filter_by(id=cart.diagnostic_referral_id, patient_id=cart.patient_id)
+        .filter(
+            DiagnosticReferral.id.in_(ids),
+            DiagnosticReferral.patient_id == cart.patient_id,
+        )
+        .order_by(DiagnosticReferral.id)
         .with_for_update()
-        .first()
+        .populate_existing()
+        .all()
     )
-    if not row or row.visit_id is not None:
+    if len(rows) != len(ids) or any(row.visit_id is not None for row in rows):
         raise HTTPException(409, "referral_unavailable")
+    first = rows[0]
     requested = cart.visits[0]
     visit = visits[0]
-    items = requested.services
+    service_ids = {row.service_id for row in rows}
     if (
         requested.doctor_id is not None
-        or len(items) != 1
-        or items[0].quantity != 1
-        or items[0].custom_price is not None
-        or items[0].service_id != row.service_id
-        or visit.patient_id != row.patient_id
-        or visit.id == row.source_visit_id
+        or len(requested.services) != len(ids)
+        or len(service_ids) != len(ids)
+        or {item.service_id for item in requested.services} != service_ids
+        or any(
+            item.quantity != 1 or item.custom_price is not None
+            for item in requested.services
+        )
+        or visit.patient_id != first.patient_id
+        or visit.id == first.source_visit_id
+        or any(
+            row.source_visit_id != first.source_visit_id
+            or row.source_doctor_id != first.source_doctor_id
+            or row.queue_resource_id != first.queue_resource_id
+            for row in rows
+        )
     ):
         raise HTTPException(409, "referral_mismatch")
     db.flush()
-    line = (
-        db.query(VisitService)
-        .filter_by(visit_id=visit.id, service_id=row.service_id)
-        .one_or_none()
-    )
-    entry = (
+    lines = db.query(VisitService).filter_by(visit_id=visit.id).all()
+    by_service = {line.service_id: line for line in lines}
+    tickets = (
         db.query(OnlineQueueEntry)
         .join(DailyQueue, DailyQueue.id == OnlineQueueEntry.queue_id)
         .filter(
             OnlineQueueEntry.visit_id == visit.id,
-            OnlineQueueEntry.patient_id == row.patient_id,
-            DailyQueue.queue_resource_id == row.queue_resource_id,
+            OnlineQueueEntry.patient_id == first.patient_id,
+            DailyQueue.queue_resource_id == first.queue_resource_id,
             DailyQueue.specialist_id.is_(None),
         )
-        .first()
+        .count()
     )
-    available = any(
-        s.id == row.service_id and r.id == row.queue_resource_id
-        for s, r in _available(db)
-    )
+    available = {
+        s.id
+        for s, room in _available(db)
+        if room.id == first.queue_resource_id
+        and (len(ids) == 1 or room.queue_tag in diagnostic_lab.LAB_TAGS)
+    }
     if (
-        not line
-        or line.qty != 1
-        or not line.price
-        or line.price <= 0
-        or not entry
-        or not available
+        len(lines) != len(ids)
+        or set(by_service) != service_ids
+        or any(line.qty != 1 or not line.price or line.price <= 0 for line in lines)
+        or len({line.currency or "UZS" for line in lines}) != 1
+        or tickets != 1
+        or not service_ids.issubset(available)
     ):
         raise HTTPException(409, "study_ticket_not_confirmed")
-    row.visit_id = visit.id
-    row.visit_service_id = line.id
-    row.confirmed_by = actor.id
-    row.confirmed_at = datetime.now(UTC)
-    row.price = line.price
-    row.currency = line.currency or "UZS"
-    _audit(db, actor, "diagnostic_confirmed", row, visit_service_id=line.id)
+    now = datetime.now(UTC)
+    for row in rows:
+        line = by_service[row.service_id]
+        row.visit_id = visit.id
+        row.visit_service_id = line.id
+        row.confirmed_by = actor.id
+        row.confirmed_at = now
+        row.price = line.price
+        row.currency = line.currency or "UZS"
+        _audit(db, actor, "diagnostic_confirmed", row, visit_service_id=line.id)
     db.flush()
 
 
@@ -507,33 +571,6 @@ def sign(db, actor, room_id, execution_id, data):
     )
     if data.expected_version != (latest.version if latest else 0):
         raise HTTPException(409, "result_version_conflict")
-    # Only this referral owns a separate one-line visit. A signed execution
-    # in a mixed visit cannot complete other services or the consultation.
-    if latest is None and visit.status in {"open", "in_progress"}:
-        referral = (
-            db.query(DiagnosticReferral.id)
-            .filter_by(
-                visit_service_id=line.id,
-                visit_id=visit.id,
-                patient_id=patient.id,
-                queue_resource_id=room_id,
-                service_id=line.service_id,
-            )
-            .first()
-        )
-        if (
-            referral
-            and db.query(VisitService.id).filter_by(visit_id=visit.id).count() == 1
-        ):
-            from app.services.visit_lifecycle_service import VisitLifecycleService
-
-            VisitLifecycleService(db).complete_visit(
-                visit_id=visit.id,
-                current_user=actor,
-                commit=False,
-                from_status=("open", "in_progress"),
-                completed_by_user_id=actor.id,
-            )
     result = DiagnosticResult(
         execution_id=execution.id,
         visit_service_id=line.id,
@@ -546,6 +583,10 @@ def sign(db, actor, room_id, execution_id, data):
     )
     db.add(result)
     db.flush()
+    if latest is None:
+        from app.services.diagnostic_completion import complete_imaging_visit
+
+        complete_imaging_visit(db, visit, execution, actor, IMAGING_TAGS)
     _audit(db, actor, "diagnostic_signed", result, version=result.version)
     response = dto.Version(version=result.version)
     _finish(db)

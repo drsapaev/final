@@ -32,9 +32,18 @@ BASE = "/api/v1/diagnostics"
 
 
 @pytest.mark.usefixtures("migrated_visit_confirmation_context")
-@pytest.mark.parametrize(("tag", "via_nurse"), [("ultrasound", True), ("xray", False)])
+@pytest.mark.parametrize(
+    ("tag", "via_nurse", "scenario"),
+    [
+        ("xray", False, "direct"),
+        ("ultrasound", True, "direct"),
+        ("xray", False, "interrupt"),
+        ("ultrasound", True, "referral"),
+        ("xray", False, "referral"),
+    ],
+)
 def test_imaging_workflow(
-    client, db_session, admin_user, registrar_user, tag, via_nurse
+    client, db_session, admin_user, registrar_user, tag, via_nurse, scenario
 ):
     db = db_session
     source = _user(db, "referring", "Doctor")
@@ -99,6 +108,16 @@ def test_imaging_workflow(
     db.commit()
     referral = send(registrar_user, "GET", BASE + "/pending")[0]
     assert referral["id"] == response["id"]
+    if scenario == "referral":
+        service.active = False
+        db.commit()
+        (unavailable,) = send(registrar_user, "GET", BASE + "/pending")
+        assert (
+            unavailable["id"] == referral["id"]
+            and unavailable["unavailable_reason"] == "service"
+        )
+        service.active = True
+        db.commit()
     cart = "/api/v1/registrar/cart"
     items = [{"service_id": service.id, "quantity": 1}]
     token = send(registrar_user, "POST", cart + "/quote", {"items": items})[
@@ -120,9 +139,39 @@ def test_imaging_workflow(
         str(uuid4()),
     )
     assert db.query(OnlineQueueEntry).count() == 0
+    if scenario == "direct":
+        booking.pop("diagnostic_referral_id")
     booked = send(registrar_user, "POST", cart, booking, key=str(uuid4()))
     db.expire_all()
     order = db.get(DiagnosticReferral, referral["id"])
+    if scenario == "direct":
+        assert order.visit_id is None
+        direct_id = booked["visit_ids"][0]
+        (direct_entry,) = db.query(OnlineQueueEntry).filter_by(visit_id=direct_id)
+        from app.models.visit import VisitService
+
+        line = db.query(VisitService).filter_by(visit_id=direct_id).one()
+        pay_cart(send, cashier, booked)
+        send(signer, "POST", room + "/call")
+        send(signer, "POST", room + f"/start/{direct_entry.id}")
+        run = send(
+            signer,
+            "POST",
+            room + "/executions",
+            {"queue_entry_id": direct_entry.id, "visit_service_id": line.id},
+        )
+        send(signer, "POST", BASE + f"/executions/{run['id']}/complete")
+        send(
+            signer,
+            "POST",
+            room + f"/studies/{run['id']}/sign",
+            {"expected_version": 0, "conclusion": "SYNTHETIC direct study"},
+        )
+        db.expire_all()
+        assert db.get(Visit, direct_id).status == "completed"
+        assert direct_entry.status == "served"
+        assert not send(source, "GET", BASE + "/inbox")
+        return
     assert order.visit_id != visit.id and order.price == 24000
     entry = db.query(OnlineQueueEntry).one()
     assert entry.visit_id == order.visit_id and not send(
@@ -189,6 +238,19 @@ def test_imaging_workflow(
         db.expire_all()
         assert db.get(ServiceExecution, eid).status == "in_progress"
         assert entry.status == "in_progress"
+        if scenario == "interrupt":
+            stop = BASE + f"/executions/{eid}/incomplete"
+            leave = room + f"/entries/{entry.id}/incomplete"
+            reason = {"reason": "SYNTHETIC patient declined"}
+            send(signer, "POST", leave, reason, (409,))
+            send(signer, "POST", stop, {"reason": "  "}, (422,))
+            send(source, "POST", stop, reason, (403,))
+            send(signer, "POST", stop, reason)
+            send(signer, "POST", leave, reason)
+            db.expire_all()
+            assert entry.status == db.get(ServiceExecution, eid).status == "incomplete"
+            assert not send(signer, "GET", room + "/studies")
+            return
         pay_rest()
     send(actor, "POST", complete)
     assert send(signer, "GET", room + "/studies")[0]["execution_id"] == eid

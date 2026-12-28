@@ -14,7 +14,9 @@ from app.schemas import diagnostic_study as dto
 from app.schemas.nurse_serving import (
     NurseServingCallNextResponse,
     NurseServingEntryActionResponse,
+    NurseServingEntryIncompleteRequest,
     NurseServingExecutionCreateRequest,
+    NurseServingExecutionIncompleteRequest,
     NurseServingExecutionResponse,
     NurseServingStartResponse,
     NurseServingStationResponse,
@@ -153,6 +155,47 @@ def complete(execution_id: int, db: DB, actor: Physician, audit: Audit):
     return _run(
         lambda: service.DiagnosticStation(db).complete_execution(
             actor.id, execution_id, acting_username=actor.username, audit_context=audit
+        )
+    )
+
+
+@router.post(
+    "/executions/{execution_id}/incomplete",
+    response_model=NurseServingExecutionResponse,
+)
+def interrupt_execution(
+    execution_id: int,
+    data: NurseServingExecutionIncompleteRequest,
+    db: DB,
+    actor: Physician,
+    audit: Audit,
+):
+    return _run(
+        lambda: service.DiagnosticStation(db).incomplete_execution(
+            actor.id,
+            execution_id,
+            data.reason,
+            acting_username=actor.username,
+            audit_context=audit,
+        )
+    )
+
+
+@router.post(
+    "/rooms/{room_id}/entries/{entry_id}/incomplete",
+    response_model=NurseServingEntryActionResponse,
+)
+def interrupt_entry(
+    room_id: int,
+    entry_id: int,
+    data: NurseServingEntryIncompleteRequest,
+    db: DB,
+    actor: Physician,
+    audit: Audit,
+):
+    return _run(
+        lambda: service.DiagnosticStation(db).interrupt_entry(
+            actor, room_id, entry_id, data.reason, audit
         )
     )
 

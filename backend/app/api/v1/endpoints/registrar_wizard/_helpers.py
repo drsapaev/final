@@ -25,7 +25,7 @@ from fastapi import (  # noqa: F401
     Response,
     status,
 )
-from pydantic import BaseModel, Field  # noqa: F401
+from pydantic import BaseModel, Field, PositiveInt, model_validator  # noqa: F401
 from sqlalchemy import String, literal  # noqa: F401
 from sqlalchemy.orm import Session  # noqa: F401
 
@@ -128,6 +128,19 @@ class VisitRequest(BaseModel):
 
 class CartRequest(BaseModel):
     diagnostic_referral_id: int | None = Field(default=None, gt=0)
+    additional_diagnostic_referral_ids: list[PositiveInt] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def validate_referral_group(self):
+        extra = self.additional_diagnostic_referral_ids
+        if extra and (
+            self.diagnostic_referral_id is None
+            or self.diagnostic_referral_id in extra
+            or len(extra) != len(set(extra))
+        ):
+            raise ValueError("A unique primary referral and distinct additions are required")
+        return self
+
     patient_id: int
     visits: list[VisitRequest]
     today_only: bool = Field(

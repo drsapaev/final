@@ -27,7 +27,7 @@ def require_paid_diagnostic_referral(
 ) -> None:
     """Check receipt-backed debt under the same visit/invoice locks as cashier writes.
 
-    A confirmed referral owns a separate visit with one billable line. Ordinary
+    A confirmed referral owns one billable line of a standalone visit. Ordinary
     orders have no matching referral. A terminal execution can be addressed by
     its immutable line even when the queue entry is no longer active.
     """
@@ -45,17 +45,26 @@ def require_paid_diagnostic_referral(
             query = query.filter_by(visit_service_id=visit_service_id)
         else:
             query = query.filter_by(visit_id=visit_id)
-        referrals = query.populate_existing().limit(2).all()
-        if not referrals:
+        referral = query.populate_existing().first()
+        if referral is None:
             return
-        if len(referrals) != 1:
-            raise HTTPException(409, _UNVERIFIED)
-        referral = referrals[0]
         if visit_id is not None and referral.visit_id != visit_id:
             raise HTTPException(409, _UNVERIFIED)
         visit_id = referral.visit_id
-        if visit_id is None or not referral.price or referral.price <= 0:
+        group = db.query(DiagnosticReferral).filter_by(visit_id=visit_id).all()
+        if visit_id is None or any(
+            not row.price
+            or row.price <= 0
+            or row.currency != referral.currency
+            or row.patient_id != referral.patient_id
+            or row.source_visit_id != referral.source_visit_id
+            or row.queue_resource_id != referral.queue_resource_id
+            for row in group
+        ):
             raise HTTPException(409, _UNVERIFIED)
+        # A receipt covers the entire quoted visit. A partial refund must
+        # never be attributed to an arbitrary service or leave a paid sibling.
+        expected = sum(row.price for row in group)
 
         lock_refund_evidence(db)
         ledger = PaymentInvariantService(db)
@@ -80,8 +89,8 @@ def require_paid_diagnostic_referral(
         if (
             invoice.patient_id != visit.patient_id
             or invoice.currency != referral.currency
-            or allocation != referral.price
-            or invoice.total_amount != referral.price
+            or allocation != expected
+            or invoice.total_amount != expected
         ):
             raise HTTPException(409, _UNVERIFIED)
         if invoice.status != "paid" or invoice.paid_at is None:
@@ -92,7 +101,7 @@ def require_paid_diagnostic_referral(
         if (
             summary["payment_status"] != "paid"
             or summary["currency"] != referral.currency
-            or summary["total_amount"] != referral.price
+            or summary["total_amount"] != expected
         ):
             raise HTTPException(409, _UNPAID)
         payments = db.query(Payment.id).filter(

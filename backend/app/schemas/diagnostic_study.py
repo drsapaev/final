@@ -54,6 +54,10 @@ class Pending(Order):
     price: Decimal
     currency: str
     visit_date: date
+    queue_resource_id: int
+    unavailable_reason: (
+        Literal["service", "room", "release", "active_ticket"] | None
+    ) = None
 
 
 class Sign(Request):
