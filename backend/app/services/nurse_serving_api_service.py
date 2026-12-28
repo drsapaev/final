@@ -2124,6 +2124,7 @@ class NurseServingApiService:
                     if result.rowcount:
                         entry_served = True
                         entry_served_by = user_id
+                        self._complete_standalone_nurse_visit(entry, resource, user_id)
                         self._audit(
                             action="UPDATE",
                             table_name="online_queue_entries",
@@ -2169,6 +2170,90 @@ class NurseServingApiService:
             execution,
             entry_served=entry_served,
             entry_served_by_user_id=entry_served_by,
+        )
+
+    def _complete_standalone_nurse_visit(
+        self, entry: OnlineQueueEntry, resource: QueueResource, user_id: int
+    ) -> None:
+        """Only the last ticket completer may finish a nurse-only visit.
+
+        A served ticket proves completion at one station, not completion of
+        a consultation, a diagnostic report, or work at another station.
+        Keep the entry lock and the visit transition in this transaction.
+        """
+        if (
+            resource.queue_tag not in {"procedures", "physiotherapy"}
+            or not entry.visit_id
+        ):
+            return
+        self.db.flush()
+        visit = self.db.get(
+            Visit, entry.visit_id, populate_existing=True, with_for_update=True
+        )
+        queue = self.db.get(DailyQueue, entry.queue_id)
+        if (
+            visit is None
+            or visit.status != "in_progress"
+            or visit.doctor_id is not None
+            or visit.patient_id != entry.patient_id
+            or queue is None
+            or queue.day != visit.visit_date
+            or queue.queue_resource_id != resource.id
+            or queue.specialist_id is not None
+            or queue.queue_tag != resource.queue_tag
+            or self.db.scalar(
+                select(OnlineQueueEntry.id)
+                .where(
+                    OnlineQueueEntry.visit_id == visit.id,
+                    OnlineQueueEntry.id != entry.id,
+                )
+                .limit(1)
+            )
+            is not None
+        ):
+            return
+        # qty is a billing quantity. Require an actual completed attempt
+        # with a matching immutable route for every ordered line. A cancelled
+        # attempt can finish a station ticket but cannot prove delivery.
+        lines = self.db.execute(
+            select(
+                VisitService.id,
+                VisitService.service_id,
+                Service.queue_tag,
+                Service.requires_doctor,
+            )
+            .outerjoin(Service, VisitService.service_id == Service.id)
+            .where(VisitService.visit_id == visit.id)
+        ).all()
+        if not lines or any(
+            tag != resource.queue_tag or doctor is not False
+            for _, _, tag, doctor in lines
+        ):
+            return
+        completed = set(
+            self.db.execute(
+                select(
+                    ServiceExecution.visit_service_id,
+                    ServiceExecution.routing_service_id,
+                ).where(
+                    ServiceExecution.queue_entry_id == entry.id,
+                    ServiceExecution.queue_resource_id == resource.id,
+                    ServiceExecution.routing_queue_tag_snapshot == resource.queue_tag,
+                    ServiceExecution.status == "completed",
+                )
+            )
+        )
+        if any(
+            (line_id, service_id) not in completed
+            for line_id, service_id, _, _ in lines
+        ):
+            return
+        VisitLifecycleService(self.db).complete_visit(
+            visit_id=visit.id,
+            current_user=self._actor_or_stub(user_id),
+            commit=False,
+            from_status=("in_progress",),
+            completed_by_user_id=user_id,
         )
 
     def incomplete_execution(

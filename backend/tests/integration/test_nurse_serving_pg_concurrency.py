@@ -39,7 +39,6 @@ from sqlalchemy.schema import CreateSchema, DropSchema
 
 from app.crud.clinic import clinic_today
 from app.db.base_class import Base
-from app.crud.clinic import clinic_today
 from app.models.nurse_workplace import NurseWorkplaceAssignment
 from app.models.online_queue import DailyQueue, OnlineQueueEntry, QueueResource
 from app.models.patient import Patient
@@ -84,8 +83,7 @@ def n23_pg_engine():
         pool_pre_ping=True,
         connect_args={
             "options": (
-                f"-csearch_path={schema} "
-                "-cstatement_timeout=15000 -clock_timeout=15000"
+                f"-csearch_path={schema} -cstatement_timeout=15000 -clock_timeout=15000"
             )
         },
     )
@@ -115,7 +113,7 @@ def _mk_user(db: Session, username: str, role: str = "Nurse") -> User:
     return user
 
 
-def _mk_world(engine, *, waiting: int = 2, station_services: int = 1):
+def _mk_world(engine, *, waiting: int = 2, station_services: int = 1, queue_tag=None):
     """A §6 station: one resource, two nurses/cabinets, waiting patients."""
     token = uuid.uuid4().hex[:8]
     with Session(engine) as db:
@@ -123,7 +121,7 @@ def _mk_world(engine, *, waiting: int = 2, station_services: int = 1):
         nurse_b = _mk_user(db, f"n23pg_b_{token}")
         resource = QueueResource(
             code=f"proc_{token}",
-            queue_tag=f"tag_{token}",
+            queue_tag=queue_tag or f"tag_{token}",
             display_name=f"PG station {token}",
             active=True,
             start_number_online=1,
@@ -371,7 +369,9 @@ def test_concurrent_execution_creates_leave_one_active(n23_pg_engine):
 
 
 def test_last_completer_race_flips_the_entry_exactly_once(n23_pg_engine):
-    world = _mk_world(n23_pg_engine, waiting=1, station_services=2)
+    world = _mk_world(
+        n23_pg_engine, waiting=1, station_services=2, queue_tag="procedures"
+    )
 
     with Session(n23_pg_engine) as db:
         service_api = NurseServingApiService(db)
@@ -431,6 +431,9 @@ def test_last_completer_race_flips_the_entry_exactly_once(n23_pg_engine):
         assert entry.status == "served"
         assert entry.served_at is not None
         assert entry.served_by_user_id in (world["nurse_a"], world["nurse_b"])
+        visit = db.get(Visit, entry.visit_id)
+        assert visit.status == "completed"
+        assert visit.completed_by_user_id == entry.served_by_user_id
         # Both attempts completed regardless of who flipped the entry.
         statuses = {
             e.visit_service_id: e.status
