@@ -141,6 +141,17 @@ describe('CSH-FE-046 — overflow menu renders OUTSIDE the scroll container', ()
     expect(onPrint).toHaveBeenCalledExactlyOnceWith(8);
   });
 
+  it('closes the menu before presenting the refund dialog and lets the same row reopen', async () => {
+    const { container } = renderTable();
+    const trigger = container.querySelector('.cashier-overflow-menu summary') as Element;
+    fireEvent.click(trigger);
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'cashier.refund_aria' }));
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(trigger.closest('details')).not.toHaveAttribute('open');
+    fireEvent.click(trigger);
+    expect(await screen.findByRole('menuitem', { name: 'cashier.refund_aria' })).toBeEnabled();
+  });
+
   it('menu carries exactly the three backend-gated actions', async () => {
     const { container } = renderTable();
     fireEvent.click(container.querySelector('.cashier-overflow-menu summary') as Element);

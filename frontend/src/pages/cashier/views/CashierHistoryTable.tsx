@@ -72,9 +72,11 @@ interface OverflowMenuActionItem {
 
 function OverflowMenuPortal({
   getTrigger,
+  onSelect,
   actions,
 }: {
   getTrigger: () => HTMLElement | null;
+  onSelect: (action: () => void) => void;
   actions: OverflowMenuActionItem[];
 }) {
   const popoverRef = useRef<HTMLDivElement | null>(null);
@@ -130,7 +132,7 @@ function OverflowMenuPortal({
           key={action.ariaLabel}
           type="button"
           className={action.itemClassName}
-          onClick={action.onClick}
+          onClick={() => onSelect(action.onClick)}
           disabled={action.disabled}
           role="menuitem"
           aria-label={action.ariaLabel}>
@@ -167,6 +169,13 @@ const CashierHistoryTable = ({
   // строки и ссылку на её <details>; само меню рендерится порталом в body.
   const [openMenuRowKey, setOpenMenuRowKey] = useState<string | number | null>(null);
   const openMenuDetailsRef = useRef<HTMLDetailsElement | null>(null);
+
+  const selectMenuAction = (action: () => void) => {
+    if (openMenuDetailsRef.current) openMenuDetailsRef.current.open = false;
+    openMenuDetailsRef.current = null;
+    setOpenMenuRowKey(null);
+    action();
+  };
 
   // CSH-FE-001: a failed read is not a confirmed empty. With rows kept from
   // the last successful load the banner is a stale-data warning above them;
@@ -323,6 +332,9 @@ const CashierHistoryTable = ({
                       onToggle={(event) => {
                         const detailsEl = event.currentTarget;
                         if (detailsEl.open) {
+                          if (openMenuDetailsRef.current && openMenuDetailsRef.current !== detailsEl) {
+                            openMenuDetailsRef.current.open = false;
+                          }
                           openMenuDetailsRef.current = detailsEl;
                           setOpenMenuRowKey(rowKey);
                         } else if (openMenuRowKey === rowKey) {
@@ -339,6 +351,7 @@ const CashierHistoryTable = ({
                           обрезался скролл-предком на нижних строках. */}
                       {openMenuRowKey === rowKey && (
                         <OverflowMenuPortal
+                          onSelect={selectMenuAction}
                           getTrigger={() => openMenuDetailsRef.current?.querySelector('summary') ?? null}
                           actions={[
                             {
