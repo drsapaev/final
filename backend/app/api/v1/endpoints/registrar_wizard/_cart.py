@@ -553,7 +553,11 @@ def create_cart_appointments(
         cart_transaction = db.get_transaction()
         try:
             encounter = (
-                create_standalone_encounter(db, patient_id=cart_data.patient_id)
+                create_standalone_encounter(
+                    db,
+                    patient_id=cart_data.patient_id,
+                    ordinary_registrar_cart=effective_discount_mode == "none",
+                )
                 if cart_data.visits
                 else None
             )

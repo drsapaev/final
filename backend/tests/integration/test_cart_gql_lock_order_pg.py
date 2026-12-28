@@ -60,6 +60,7 @@ from app.models import (  # noqa: F401 - register the complete metadata
     VisitService,
 )
 from app.models.clinic import ClinicSettings
+from app.models.encounter import Encounter
 from app.models.online_queue import DailyQueue, OnlineQueueEntry
 from app.models.payment_invoice import PaymentInvoice
 
@@ -248,6 +249,7 @@ def test_cart_and_graphql_join_complete_without_deadlock(
     # the FK-KEY-SHARE-compatible half of the fix pair).
     doctor_row_locks: list[str] = []
     invoice_insert_columns: list[set[str]] = []
+    encounter_insert_columns: list[set[str]] = []
 
     @event.listens_for(cart_gql_engine, "before_cursor_execute")
     def _capture_doctor_row_locks(
@@ -263,6 +265,11 @@ def test_cart_and_graphql_join_complete_without_deadlock(
             )
             if match:
                 invoice_insert_columns.append(
+                    {column.strip().strip('"') for column in match.group(1).split(",")}
+                )
+            match = re.match(r"^\s*INSERT INTO encounters\s*\(([^)]+)\)", statement)
+            if match:
+                encounter_insert_columns.append(
                     {column.strip().strip('"') for column in match.group(1).split(",")}
                 )
 
@@ -386,6 +393,10 @@ def test_cart_and_graphql_join_complete_without_deadlock(
     assert cart_assignment["queue_tag"] == queue_tag
     assert cart_assignment["number"] != gql_number
 
+    # A new cart encounter is not a legacy linkage operation.
+    assert len(encounter_insert_columns) == 1
+    assert "legacy_visit_id" not in encounter_insert_columns[0]
+
     # Registering a pending invoice must not write provider/settlement fields.
     assert len(invoice_insert_columns) == 1
     assert not invoice_insert_columns[0] & {
@@ -432,6 +443,11 @@ def test_cart_and_graphql_join_complete_without_deadlock(
         assert visit is not None
         assert visit.patient_id == ids["cart_patient"]
         assert visit.status == "open"
+        encounter = verify.get(Encounter, visit.encounter_id)
+        assert encounter is not None
+        assert encounter.patient_id == ids["cart_patient"]
+        assert encounter.provenance == "new" and encounter.legacy_visit_id is None
+        assert encounter.generation > 0
         # the cart's invoice was committed with the same transaction
         invoice = (
             verify.query(PaymentInvoice)
@@ -447,3 +463,43 @@ def test_cart_and_graphql_join_complete_without_deadlock(
         assert invoice.provider is None and invoice.provider_payment_id is None
         assert invoice.provider_transaction_id is None and invoice.payment_url is None
         assert invoice.paid_at is None and invoice.updated_at is None
+
+
+def test_ordinary_cart_encounter_marker_rollback_and_identity(cart_gql_engine):
+    from app.services.encounter_creation import (
+        EncounterCreationError,
+        create_standalone_encounter,
+        resolve_new_encounter,
+    )
+
+    with Session(cart_gql_engine, expire_on_commit=False) as db:
+        patient = Patient(first_name="SYNTHETIC-Cart", last_name="SYNTHETIC-Marker")
+        other = Patient(first_name="SYNTHETIC-Other", last_name="SYNTHETIC-Marker")
+        db.add_all([patient, other])
+        db.commit()
+        patient_id, other_id = patient.id, other.id
+        encounter = create_standalone_encounter(
+            db, patient_id=patient_id, ordinary_registrar_cart=True
+        )
+        assert (
+            resolve_new_encounter(db, patient_id=patient_id, encounter_id=encounter.id)
+            is encounter
+        )
+        with pytest.raises(EncounterCreationError):
+            resolve_new_encounter(db, patient_id=other_id, encounter_id=encounter.id)
+        encounter_id = encounter.id
+        db.rollback()
+        assert db.get(Encounter, encounter_id) is None
+        with pytest.raises(EncounterCreationError):
+            resolve_new_encounter(db, patient_id=patient_id, encounter_id=encounter_id)
+
+        encounter = create_standalone_encounter(
+            db, patient_id=patient_id, ordinary_registrar_cart=True
+        )
+        encounter_id = encounter.id
+        db.commit()
+        with pytest.raises(EncounterCreationError):
+            resolve_new_encounter(db, patient_id=patient_id, encounter_id=encounter_id)
+        stored = db.get(Encounter, encounter_id)
+        assert stored is not None and stored.patient_id == patient_id
+        assert stored.provenance == "new" and stored.legacy_visit_id is None

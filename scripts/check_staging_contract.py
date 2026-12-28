@@ -59,6 +59,12 @@ def matrix(guide, smoke):
 def validate_sources():
     guide = GUIDE.read_text(encoding="utf-8")
     result = matrix(guide, SMOKE.read_text(encoding="utf-8"))
+    guard = "scripts/check_acceptance_revision.py"
+    require(guard in guide and guard in (ROOT / "AGENTS.md").read_text(encoding="utf-8"),
+            "candidate revision guard missing from acceptance instructions")
+    baseline = (ROOT / "scripts/cloud_staging_baseline.sh").read_text(encoding="utf-8")
+    require(guard in baseline and "verify_schema_evidence(" in baseline,
+            "candidate revision guard not wired into isolated baseline")
     pages = [GUIDE] + list((GUIDE.parent / "staging").glob("*.md"))
     for page in pages:
         doc = page.read_text(encoding="utf-8")
