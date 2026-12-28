@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import os
 from collections.abc import Generator
+from typing import cast
 
 from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import make_url
@@ -148,6 +149,17 @@ if not _is_sqlite:
             "pool_recycle": _get_int_env("DB_POOL_RECYCLE", 1800),
         }
     )
+
+
+def rest_admission_limits() -> tuple[int, float] | None:
+    """Reserve checkouts for WebSockets and short background operations."""
+    if not DATABASE_URL.startswith("postgresql"):
+        return None
+    size = cast(int, _engine_kwargs["pool_size"])
+    overflow = cast(int, _engine_kwargs["max_overflow"])
+    if size == 0 or overflow < 0:  # SQLAlchemy unbounded pool
+        return None
+    return max(1, size + overflow - 2), cast(int, _engine_kwargs["pool_timeout"])
 
 
 def _postgres_connect_args() -> dict[str, object]:
