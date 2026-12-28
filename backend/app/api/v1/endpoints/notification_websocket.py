@@ -25,7 +25,7 @@ router = APIRouter()
 # user-scoped broadcasts until physical disconnect. The receive loop below
 # therefore re-runs the canonical WebSocket resolver every
 # NOTIFICATION_WS_AUTH_RECHECK_SECONDS. The re-check reuses the handshake's
-# own DB session (no additional checkout per idle socket) and closes the
+# Session, not its transaction or connection. A rejected re-check closes the
 # socket with WS 1008 when any revocation source fires — mirroring the
 # queue-plane session-lifetime contract (QUEUEWSSESSION-BE-001).
 NOTIFICATION_WS_AUTH_RECHECK_SECONDS = 15
@@ -47,25 +47,42 @@ async def websocket_notifications(
     authenticated_user = None
     registered_user_id = None
 
+    def release_reads() -> None:
+        # The platform owns its write commits. Detach populated rows before
+        # rolling back any read transaction so later access to the verified
+        # principal cannot implicitly start another checkout while idle.
+        db.expunge_all()
+        db.rollback()
+
+    async def send_response(payload: dict) -> None:
+        release_reads()
+        await websocket.send_json(payload)
+
     try:
         token = extract_ws_token(websocket)
         authenticated_user = await authenticate_websocket_token(token, db)
         if not authenticated_user:
+            release_reads()
             await websocket.close(
                 code=status.WS_1008_POLICY_VIOLATION, reason="Invalid token"
             )
             return
+
+        platform_service = get_notification_platform_service(db)
+        platform_service.before_socket_send = release_reads
+        # Materialize the profile used by resolve_panel_role_for_user before
+        # detaching this principal. It is also refreshed on every recheck.
+        panel_role = platform_service.resolve_panel_role_for_user(authenticated_user)
+        release_reads()
 
         # Set before connecting so a partially registered socket is also
         # cleaned up if manager.connect() raises after its registration step.
         registered_user_id = authenticated_user.id
         await manager.connect(websocket, registered_user_id)
 
-        platform_service = get_notification_platform_service(db)
         unread_counts = platform_service.get_unread_counts(current_user=authenticated_user)
-        panel_role = platform_service.resolve_panel_role_for_user(authenticated_user)
 
-        await websocket.send_json(
+        await send_response(
             {
                 "type": "connection_established",
                 "message": f"Connected as {authenticated_user.username}",
@@ -86,15 +103,16 @@ async def websocket_notifications(
             here; an updated principal row replaces the stale one so
             role-scoped handlers see current state."""
             nonlocal authenticated_user
-            # The synchronous resolver form — same contract the queue plane
-            # uses for its periodic re-check: the handshake's DB session is
-            # reused directly, no new checkout per idle socket.
-            current_user = resolve_websocket_token_user(token, db)
-            if current_user is None:
-                return False
-            authenticated_user = current_user
-            last_auth_check[0] = loop.time()
-            return True
+            try:
+                current_user = resolve_websocket_token_user(token, db)
+                if current_user is None:
+                    return False
+                platform_service.resolve_panel_role_for_user(current_user)
+                authenticated_user = current_user
+                last_auth_check[0] = loop.time()
+                return True
+            finally:
+                release_reads()
 
         while True:
             elapsed = loop.time() - last_auth_check[0]
@@ -145,7 +163,7 @@ async def websocket_notifications(
                     unread_counts = platform_service.get_unread_counts(
                         current_user=authenticated_user
                     )
-                    await websocket.send_json(
+                    await send_response(
                         {
                             "type": "notification_seen_ack",
                             "delivery_id": delivery.delivery_id,
@@ -154,7 +172,7 @@ async def websocket_notifications(
                         }
                     )
                 except PermissionError:
-                    await websocket.send_json(
+                    await send_response(
                         {
                             "type": "notification_error",
                             "delivery_id": delivery_id,
@@ -171,7 +189,7 @@ async def websocket_notifications(
                     unread_counts = platform_service.get_unread_counts(
                         current_user=authenticated_user
                     )
-                    await websocket.send_json(
+                    await send_response(
                         {
                             "type": "notification_read_ack",
                             "delivery_id": delivery.delivery_id,
@@ -180,7 +198,7 @@ async def websocket_notifications(
                         }
                     )
                 except PermissionError:
-                    await websocket.send_json(
+                    await send_response(
                         {
                             "type": "notification_error",
                             "delivery_id": delivery_id,
@@ -197,7 +215,7 @@ async def websocket_notifications(
                     unread_counts = platform_service.get_unread_counts(
                         current_user=authenticated_user
                     )
-                    await websocket.send_json(
+                    await send_response(
                         {
                             "type": "notification_archive_ack",
                             "delivery_id": delivery.delivery_id,
@@ -206,7 +224,7 @@ async def websocket_notifications(
                         }
                     )
                 except PermissionError:
-                    await websocket.send_json(
+                    await send_response(
                         {
                             "type": "notification_error",
                             "delivery_id": delivery_id,
@@ -224,7 +242,7 @@ async def websocket_notifications(
                 unread_counts = platform_service.get_unread_counts(
                     current_user=authenticated_user
                 )
-                await websocket.send_json(
+                await send_response(
                     {
                         "type": "notification_mark_all_read_ack",
                         "count": count,
@@ -255,7 +273,7 @@ async def websocket_notifications(
                     if not 1 <= sync_limit <= 200:
                         raise ValueError("limit outside allowed range")
                 except (ValueError, TypeError, OverflowError):
-                    await websocket.send_json(
+                    await send_response(
                         {
                             "type": "notification_error",
                             "field": "limit",
@@ -275,7 +293,7 @@ async def websocket_notifications(
                     cursor=cursor_value,
                     limit=sync_limit,
                 )
-                await websocket.send_json(
+                await send_response(
                     {
                         "type": "notification_sync_response",
                         **sync_payload,
@@ -288,6 +306,7 @@ async def websocket_notifications(
     except Exception as exc:
         logger.error("WebSocket notification error: %s", exc)
         try:
+            release_reads()
             await websocket.close(code=status.WS_1011_INTERNAL_ERROR)
         except Exception:
             pass

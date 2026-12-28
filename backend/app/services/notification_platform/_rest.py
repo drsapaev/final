@@ -4,6 +4,8 @@ Split from notification_platform_service.py.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from app.repositories.notification_platform_repository import (
     _visible_notification_field,
 )
@@ -20,6 +22,10 @@ def _is_legacy_cashier_payment(event: NotificationEvent) -> bool:
 
 class RestMixin(NotificationPlatformServiceMixinBase):
     """Rest methods."""
+
+    # Only the dedicated notification socket owns the whole DB session.
+    # HTTP callers and producers retain their existing transaction boundaries.
+    before_socket_send: Callable[[], None] | None = None
 
     @staticmethod
     def _event_is_expired(event: NotificationEvent | None) -> bool:
@@ -81,6 +87,8 @@ class RestMixin(NotificationPlatformServiceMixinBase):
                 "event_type": envelope["event_type"],
             },
         )
+        if state_update and self.before_socket_send is not None:
+            self.before_socket_send()
         await self.ws_manager.send_json(payload, user_id)
 
 

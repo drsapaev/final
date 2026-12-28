@@ -16,6 +16,12 @@ from app.api.v1.endpoints import notification_websocket as endpoint
 
 
 class FakeSession:
+    def expunge_all(self):
+        pass
+
+    def rollback(self):
+        pass
+
     def __init__(self) -> None:
         self.close_calls = 0
 
