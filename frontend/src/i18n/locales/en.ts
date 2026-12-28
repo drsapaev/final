@@ -6119,7 +6119,7 @@ const en = {
     adm_error_load_queue: 'Failed to load queue summary',
     adm_error_load_queue_desc: 'Could not load queue stats',
     adm_no_departments: 'No departments configured',
-    adm_queue_partial_note: 'Queue data source: SSOT DailyQueue + OnlineQueueEntry. Strict per-status counts (only-waiting / only-in-consultation / only-done) require additional backend aggregation — deferred follow-up.',
+    adm_queue_partial_note: 'These are estimates. The waiting count includes patients already called or seen.',
     adm_schedule_time_label: 'Time',
     adm_schedule_patient_label: 'Patient',
     adm_schedule_department_label: 'Department',
@@ -7271,12 +7271,6 @@ const en = {
     us_accent_hint: 'Акцентный цвет влияет на кнопки, focus states и primary states в админ-панели. Он хранится локально в текущем браузере.',
     us_application_logic: 'Логика применения',
     us_logic_hint: 'Цветовая схема задаёт пространство интерфейса: фон, поверхности, header и sidebar. Accent управляет цветом действий и выделений. Theme preference синхронизируется через профиль пользователя, accent остаётся локальной настройкой рабочего места.',
-
-    // ─── AdminRouteSwitcher (admin2.ars_*) ───
-    ars_desc_dashboard: 'Сводка по клинике и операционные карточки',
-    ars_desc_analytics: 'Подробные разрезы, KPI и прогнозы',
-    ars_aria: 'Навигация между разделами админки',
-    ars_title: 'Сводка и аналитика',
 
     // ─── UnifiedFinance (admin2.uf_*) ───
     uf_tab_overview: 'Обзор',

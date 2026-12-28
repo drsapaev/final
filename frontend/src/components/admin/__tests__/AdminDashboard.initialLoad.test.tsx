@@ -36,6 +36,9 @@ it('loads admin stats once and reuses them in the queue summary', async () => {
     </MemoryRouter>,
   );
 
+  expect(screen.queryByText('Сводка и аналитика')).not.toBeInTheDocument();
+  expect(screen.getByRole('link', { name: 'Мастер настройки клиники' }))
+    .toHaveAttribute('href', '/admin/setup-directions');
   await waitFor(() => {
     const queueCard = screen.getByRole('group', { name: 'Сводка очереди' });
     expect(within(queueCard).getByText('5')).toBeInTheDocument();

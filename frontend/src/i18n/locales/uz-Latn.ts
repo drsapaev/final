@@ -6119,7 +6119,7 @@ const uzLatn = {
     adm_error_load_queue: 'Navbat xulosasini yuklashda xatolik',
     adm_error_load_queue_desc: 'Navbat statistikasini yuklab boʻlmadi',
     adm_no_departments: 'Boʻlimlar sozlanmagan',
-    adm_queue_partial_note: 'Navbat maʼlumot manbai: SSOT DailyQueue + OnlineQueueEntry. Holat boʻyicha qatʼiy hisob (faqat kutmoqdalar / faqat qabulda / faqat yakunlangan) qoʻshimcha backend agregatsiyasini talab qiladi — keyingchilikka qoldirilgan.',
+    adm_queue_partial_note: 'Ko‘rsatkichlar taxminiy. Kutayotganlar soniga chaqirilgan yoki qabul qilingan bemorlar ham kiradi.',
     adm_schedule_time_label: 'Vaqt',
     adm_schedule_patient_label: 'Bemor',
     adm_schedule_department_label: 'Boʻlim',
@@ -7271,12 +7271,6 @@ const uzLatn = {
     us_accent_hint: "Accent rangi tugmalar, focus holatlar va primary holatlarga ta'sir qiladi. U joriy brauzerda mahalliy saqlanadi.",
     us_application_logic: "Qo'llanish mantiqi",
     us_logic_hint: "Rang sxemasi interfeys maydonini belgilaydi: fon, yuzalar, header va sidebar. Accent harakatlar va ajratish rangini boshqaradi. Theme preference foydalanuvchi profili orqali sinxronlanadi, accent ish joyining mahalliy sozlamasi bo'lib qoladi.",
-
-    // ─── AdminRouteSwitcher (admin2.ars_*) ───
-    ars_desc_dashboard: "Klinika bo'yicha umumiy ma'lumot va operatsion kartochkalar",
-    ars_desc_analytics: "Batafsil kesimlar, KPI va prognozlar",
-    ars_aria: "Admin bo'limlari o'rtasida navigatsiya",
-    ars_title: "Umumiy ma'lumot va tahlil",
 
     // ─── UnifiedFinance (admin2.uf_*) ───
     uf_tab_overview: "Umumiy ko'rinish",

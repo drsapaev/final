@@ -6119,7 +6119,7 @@ const kk = {
     adm_error_load_queue: 'Кезек қорытындысын жүктеу қатесі',
     adm_error_load_queue_desc: 'Кезек статистикасын жүктеу мүмкін болмады',
     adm_no_departments: 'Бөлімдер бапталмаған',
-    adm_queue_partial_note: 'Кезектің мәлімет көзі: SSOT DailyQueue + OnlineQueueEntry. Күй бойынша қатаң есеп (тек күтуде / тек қабылдауда / тек аяқталған) қосымша backend агрегациясын талап етеді — кейінгілікке кейінге қалдырылған.',
+    adm_queue_partial_note: 'Көрсеткіштер шамамен берілген. Күтіп отырғандар санына шақырылған немесе қабылданған пациенттер де кіреді.',
     adm_schedule_time_label: 'Уақыт',
     adm_schedule_patient_label: 'Науқас',
     adm_schedule_department_label: 'Бөлім',
@@ -7271,12 +7271,6 @@ const kk = {
     us_accent_hint: 'Акцентный цвет влияет на кнопки, focus states и primary states в админ-панели. Он хранится локально в текущем браузере.',
     us_application_logic: 'Логика применения',
     us_logic_hint: 'Цветовая схема задаёт пространство интерфейса: фон, поверхности, header и sidebar. Accent управляет цветом действий и выделений. Theme preference синхронизируется через профиль пользователя, accent остаётся локальной настройкой рабочего места.',
-
-    // ─── AdminRouteSwitcher (admin2.ars_*) ───
-    ars_desc_dashboard: 'Сводка по клинике и операционные карточки',
-    ars_desc_analytics: 'Подробные разрезы, KPI и прогнозы',
-    ars_aria: 'Навигация между разделами админки',
-    ars_title: 'Сводка и аналитика',
 
     // ─── UnifiedFinance (admin2.uf_*) ───
     uf_tab_overview: 'Обзор',

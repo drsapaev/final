@@ -6130,7 +6130,7 @@ const uzCyrl = {
     adm_error_load_queue: 'Навбат хулосасини юклашда хатолик',
     adm_error_load_queue_desc: 'Навбат статистикасини юклаб бўлмади',
     adm_no_departments: 'Бўлимлар созланмаган',
-    adm_queue_partial_note: 'Навбат маълумот манбаси: SSOT DailyQueue + OnlineQueueEntry. Ҳолат бўйича қатъий ҳисоб (фақат кутмоқдалар / фақат қабулда / фақат якунланган) қўшимча backend агрегациясини талаб қилади — кейинчиликка қолдирилган.',
+    adm_queue_partial_note: 'Кўрсаткичлар тахминий. Кутаётганлар сонига чақирилган ёки қабул қилинган беморлар ҳам киради.',
     adm_schedule_time_label: 'Вақт',
     adm_schedule_patient_label: 'Бемор',
     adm_schedule_department_label: 'Бўлим',
@@ -7282,12 +7282,6 @@ const uzCyrl = {
     us_accent_hint: 'Акцентный цвет влияет на кнопки, focus states и primary states в админ-панели. Он хранится локально в текущем браузере.',
     us_application_logic: 'Логика применения',
     us_logic_hint: 'Цветовая схема задаёт пространство интерфейса: фон, поверхности, header и sidebar. Accent управляет цветом действий и выделений. Theme preference синхронизируется через профиль пользователя, accent остаётся локальной настройкой рабочего места.',
-
-    // ─── AdminRouteSwitcher (admin2.ars_*) ───
-    ars_desc_dashboard: 'Сводка по клинике и операционные карточки',
-    ars_desc_analytics: 'Подробные разрезы, KPI и прогнозы',
-    ars_aria: 'Навигация между разделами админки',
-    ars_title: 'Сводка и аналитика',
 
     // ─── UnifiedFinance (admin2.uf_*) ───
     uf_tab_overview: 'Обзор',

@@ -6,7 +6,6 @@ import KPIMetrics from '../components/analytics/KPIMetrics';
 import AdvancedCharts from '../components/analytics/AdvancedCharts';
 
 import PredictiveAnalytics from '../components/analytics/PredictiveAnalytics';
-import AdminRouteSwitcher from '../components/admin/AdminRouteSwitcher';
 import PublicSiteAnalyticsReport from '../components/analytics/PublicSiteAnalyticsReport';
 import {
   Input, Button, Select, SegmentedControl,
@@ -1021,8 +1020,6 @@ export default function AnalyticsPage() {
           </Button>
         </div>
       </section>
-
-      <AdminRouteSwitcher current="admin-analytics" />
 
       <PublicSiteAnalyticsReport />
 

@@ -69,7 +69,8 @@ import {
 } from '../ui/macos';
 import useAdminData from '../../hooks/useAdminData';
 import useQueueSummary from '../../hooks/useQueueSummary';
-import AdminRouteSwitcher from './AdminRouteSwitcher';
+import { Link } from 'react-router-dom';
+import { getCanonicalRouteById } from '../../routing/routeSelectors';
 import ErrorBoundary from '../common/ErrorBoundary';
 import formatCurrency from '../../utils/formatCurrency';
 
@@ -303,6 +304,8 @@ function getScheduleStatusLabel(status: unknown, t: AdminTranslationFn): string 
   return String(status ?? '');
 }
 
+const setupPath = getCanonicalRouteById('admin-setup-directions')?.path;
+
 const AdminDashboard = () => {
   const { t: rawT, i18n } = useTranslation(); const t = rawT as AdminTranslationFn;
   const {
@@ -454,8 +457,6 @@ const AdminDashboard = () => {
   return (
     <ErrorBoundary>
       <div className="flex flex-col gap-6">
-        <AdminRouteSwitcher current="admin-dashboard" />
-
         {/* PR-UI-11-1: greeting + current-date header. */}
         <Card
           variant="default"
@@ -512,15 +513,11 @@ const AdminDashboard = () => {
                 })()}
               </p>
             </div>
-            <RefreshCw
-              aria-hidden="true"
-              style={{
-                width: 20,
-                height: 20,
-                color: 'var(--mac-text-tertiary)',
-                flexShrink: 0,
-              }}
-            />
+            {setupPath && (
+              <Link to={setupPath} state={{ clinicWizard: true }}>
+                {t('clinicWizard.title')}
+              </Link>
+            )}
           </div>
         </Card>
 
