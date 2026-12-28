@@ -33,7 +33,7 @@ import { useRegistrarActions } from './registrar/useRegistrarActions';
 import QueueView from './registrar/views/QueueView';
 import WelcomeView from './registrar/views/WelcomeView';
 import { resolveRegistrarTabLabel } from './registrar/registrarHelpers';
-import { getLocalDateString } from '../utils/dateUtils';
+import { useClinicDay } from '../hooks/useClinicDay';
 import DataSourceIndicator from './registrar/DataSourceIndicator';
 import { generateCSV, downloadCSV } from './registrar/registrarCsv';
 
@@ -43,7 +43,7 @@ const RegistrarPanel = () => {
   const confirm = confirmRaw;
   const { isMobile, isTablet } = useBreakpoint();
 
-  const todayStr = getLocalDateString();
+  const { day: todayStr } = useClinicDay();
   const {
     showCalendar,
     historyDate,
@@ -160,6 +160,7 @@ const RegistrarPanel = () => {
     loadAppointments,
     loadMoreAppointments,
   } = useRegistrarWorklistData({
+    clinicDay: todayStr,
     searchParams,
     activeTab,
     showCalendar,
@@ -384,6 +385,7 @@ const RegistrarPanel = () => {
         {/* Онлайн-очередь — extracted to QueueView component (Decomp 6a) */}
         {currentView === 'queue' &&
           <QueueView
+            clinicDay={todayStr}
             searchParams={searchParams}
             setSearchParams={setSearchParams}
             loadAppointments={loadAppointments}

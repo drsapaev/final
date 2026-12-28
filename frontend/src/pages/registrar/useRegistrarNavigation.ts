@@ -24,8 +24,9 @@ import { getViewFromPath } from './registrarNavigation';
 import { getPatient } from '../../api/patients';
 import logger from '../../utils/logger';
 
-const doctorIdFromParams = (params: URLSearchParams): number | null => {
-  const raw = params.get('doctor_id');
+const doctorIdFromParams = (params: URLSearchParams, queue = false): number | null => {
+  // Older queue links can have a stale worklist id alongside the current queue choice.
+  const raw = queue && params.has('doctor') ? params.get('doctor') : params.get('doctor_id');
   if (!raw || !/^[1-9]\d*$/.test(raw)) return null;
   const id = Number(raw);
   return Number.isSafeInteger(id) ? id : null;
@@ -45,11 +46,12 @@ export const useRegistrarNavigation = ({
   const [searchParams, setSearchParams] = useSearchParams();
   const location = useLocation();
   const navigate = useNavigate();
+  const isQueue = getViewFromPath(location.pathname) === 'queue';
 
   // R-02 fix: activeTab синхронизирован с URL (?dept=...).
   // Раньше был useState(null) — F5 сбрасывал выбранное отделение.
-  const [activeTab, setActiveTabRaw] = useState(() => doctorIdFromParams(searchParams) ? null : searchParams.get('dept') || null);
-  const [activeDoctorId, setActiveDoctorIdRaw] = useState(() => doctorIdFromParams(searchParams));
+  const [activeTab, setActiveTabRaw] = useState(() => doctorIdFromParams(searchParams, isQueue) ? null : searchParams.get('dept') || null);
+  const [activeDoctorId, setActiveDoctorIdRaw] = useState(() => doctorIdFromParams(searchParams, isQueue));
   const [patientPrefillError, setPatientPrefillError] = useState(false);
   const [patientPrefillAttempt, setPatientPrefillAttempt] = useState(0);
   // RQ-20 (срез RQ-20.a): браузерные back/forward (и любой внешний переход,
@@ -58,10 +60,10 @@ export const useRegistrarNavigation = ({
   // этой синхронизации Back менял ?dept= в адресной строке, а панель
   // продолжала показывать новую вкладку.
   useEffect(() => {
-    const doctorId = doctorIdFromParams(searchParams);
+    const doctorId = doctorIdFromParams(searchParams, isQueue);
     setActiveDoctorIdRaw(doctorId);
     setActiveTabRaw(doctorId ? null : searchParams.get('dept') || null);
-  }, [searchParams]);
+  }, [searchParams, isQueue]);
   // A shared link can carry both historical ?dept= and the new doctor_id.
   // Doctor selection wins; discard malformed ids without adding history.
   useEffect(() => {
@@ -84,6 +86,7 @@ export const useRegistrarNavigation = ({
     // выбранные вкладки (back/forward соответствуют выбранной вкладке).
     const params = new URLSearchParams(searchParams);
     params.delete('doctor_id');
+    params.delete('doctor');
     if (tab) {
       params.set('dept', tab);
     } else {
@@ -96,6 +99,7 @@ export const useRegistrarNavigation = ({
     setActiveTabRaw(null);
     const params = new URLSearchParams(searchParams);
     params.delete('dept');
+    params.delete('doctor');
     if (doctorId != null) params.set('doctor_id', String(doctorId));
     else params.delete('doctor_id');
     setSearchParams(params);

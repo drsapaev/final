@@ -1,5 +1,8 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { MemoryRouter, useLocation } from 'react-router-dom';
+import { useRegistrarNavigation } from '../../useRegistrarNavigation';
+import QueueView from '../QueueView';
 import RegistrarBreadcrumb from '../RegistrarBreadcrumb';
 import { useRegistrarToolbar } from '../RegistrarToolbar';
 
@@ -86,4 +89,58 @@ describe('registrar navigation and worklist controls', () => {
     expect(onNew).toHaveBeenCalledOnce();
     expect(screen.queryByRole('searchbox')).not.toBeInTheDocument();
   });
+});
+
+vi.mock('@/components/ui/macos', () => ({ Card: 'div', CardHeader: 'header', CardContent: 'section' }));
+vi.mock('@/components/ui', () => ({ AnimatedTransition: ({ children }: { children: React.ReactNode }) => children }));
+vi.mock('@/components/queue/ModernQueueManager', () => ({
+  default: ({ onDoctorChange, selectedDoctor }: {
+    onDoctorChange: (id: string) => void; selectedDoctor: string;
+  }) => <>
+    <button onClick={() => onDoctorChange('12')}>Select {selectedDoctor}</button>
+    <button onClick={() => onDoctorChange('')}>Clear</button>
+  </>,
+}));
+
+function QueueNavigation() {
+  const router = useRegistrarNavigation({
+    showWizard: false, setShowWizard: vi.fn(), setWizardEditMode: vi.fn(), setWizardInitialData: vi.fn(),
+  });
+  const location = useLocation();
+  const { navigation } = useRegistrarToolbar({ ...router, isMobile: false, onNew: vi.fn(), selectedDate: '2026-12-28' });
+  const constant = () => '1px';
+  return <>
+    {navigation}
+    <button onClick={() => router.navigate(-1)}>Back</button>
+    <button onClick={() => router.setActiveTab(null)}>All departments</button>
+    <output>{location.pathname + location.search}</output>
+    {location.pathname === '/registrar/queue' && <QueueView {...router} doctors={[]} loadAppointments={vi.fn()}
+      language="ru" theme="light" getColor={constant} getSpacing={constant} getFontSize={constant} />}
+  </>;
+}
+
+it('returns to the doctor selected in the queue and restores each choice with Back', () => {
+  render(<MemoryRouter initialEntries={['/registrar?doctor_id=8']}><QueueNavigation /></MemoryRouter>);
+  const click = (label: string) => fireEvent.click(screen.getByText(label));
+  click('nav.queue');
+  click('Select 8');
+  expect(screen.getByText('Select 12')).toBeVisible();
+  click('nav.registrar_worklist');
+  expect(screen.getByRole('status').textContent).toBe('/registrar?doctor_id=12');
+  click('Back');
+  expect(screen.getByText('Select 12')).toBeVisible();
+  click('Back');
+  expect(screen.getByText('Select 8')).toBeVisible();
+  click('Clear');
+  click('nav.registrar_worklist');
+  expect(screen.getByRole('status').textContent).toBe('/registrar');
+});
+
+it('recovers a legacy queue selection and clears both ids on all departments', () => {
+  render(<MemoryRouter initialEntries={['/registrar/queue?doctor_id=8&doctor=12&q=test']}><QueueNavigation /></MemoryRouter>);
+  fireEvent.click(screen.getByText('nav.registrar_worklist'));
+  expect(screen.getByRole('status').textContent).toBe('/registrar?doctor_id=12&q=test');
+  fireEvent.click(screen.getByText('nav.queue'));
+  fireEvent.click(screen.getByText('All departments'));
+  expect(screen.getByRole('status').textContent).toBe('/registrar/queue?q=test');
 });

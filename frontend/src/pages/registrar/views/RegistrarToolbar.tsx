@@ -45,6 +45,7 @@ export function useRegistrarToolbar({
   // The visible selection can change one render before React Router commits
   // its URL. A fast second action must stay inside the selected queue.
   const worklistParams = new URLSearchParams(searchParams);
+  worklistParams.delete('doctor');
   if (activeDoctorId != null) worklistParams.set('doctor_id', String(activeDoctorId));
   else worklistParams.delete('doctor_id');
   if (activeTab && activeDoctorId == null) worklistParams.set('dept', activeTab);

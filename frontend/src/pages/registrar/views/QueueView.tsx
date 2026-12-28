@@ -37,6 +37,7 @@ interface QueueViewProps {
   language: string;
   theme: string;
   doctors: unknown[];
+  clinicDay?: string;
 }
 
 const QueueView = React.memo(({
@@ -49,6 +50,7 @@ const QueueView = React.memo(({
   language,
   theme,
   doctors,
+  clinicDay,
 }: QueueViewProps) => {
   // UX Audit R-3.8: используем t() для локализации заголовка и подзаголовка.
   // i18n-unification: t() now routes flat keys to registrarPanel.* namespace.
@@ -88,8 +90,8 @@ const QueueView = React.memo(({
         <CardContent>
           <ModernQueueManager
             mode="registrar"
-            selectedDate={searchParams.get('date') || getLocalDateString()}
-            selectedDoctor={searchParams.get('doctor') || ''}
+            selectedDate={searchParams.get('date') || clinicDay || getLocalDateString()}
+            selectedDoctor={searchParams.get('doctor') ?? searchParams.get('doctor_id') ?? ''}
             searchQuery={searchParams.get('q') || ''}
             onQueueUpdate={() => { void loadAppointments(); }}
             onDateChange={(newDate: string) => {
@@ -101,7 +103,14 @@ const QueueView = React.memo(({
             onDoctorChange={(newDoctorId: string) => {
               logger.info('RegistrarPanel received doctor change:', newDoctorId);
               const newParams = new URLSearchParams(searchParams);
-              newParams.set('doctor', newDoctorId);
+              newParams.delete('dept');
+              if (newDoctorId) {
+                newParams.set('doctor', newDoctorId);
+                newParams.set('doctor_id', newDoctorId);
+              } else {
+                newParams.delete('doctor');
+                newParams.delete('doctor_id');
+              }
               setSearchParams(newParams);
             }}
             language={language}
