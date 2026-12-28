@@ -537,6 +537,11 @@ class DisplayWebSocketManager:
                 },
             }
 
+            # The snapshot is complete. A stalled board must not occupy a
+            # database connection while all other boards wait their turn.
+            db.close()
+            db = None
+
             # Отправляем на табло
             if not board_ids:
                 board_ids = list(self.connections.keys())
@@ -699,13 +704,14 @@ class DisplayWebSocketManager:
                     },
                 }
 
-                await websocket.send_text(json.dumps(current_state, ensure_ascii=False))
-                logger.info(
-                    f"Отправлено актуальное состояние для табло {board_id}: {len(queue_entries)} записей"
-                )
-
+                message = json.dumps(current_state, ensure_ascii=False)
             finally:
                 db.close()
+
+            await websocket.send_text(message)
+            logger.info(
+                f"Отправлено актуальное состояние для табло {board_id}: {len(queue_entries)} записей"
+            )
 
         except Exception as e:
             logger.error(f"Ошибка отправки текущего состояния: {e}")

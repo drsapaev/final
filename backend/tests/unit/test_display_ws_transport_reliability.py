@@ -527,3 +527,34 @@ async def test_call_target_deadline_preserves_other_target_and_does_not_retry(
         {"type": "patient_call"}, ["slow-relay", "healthy", "slow-relay"]
     ) == {"slow-relay": "failed", "healthy": "delivered_local"}
     assert sends == ["slow-relay", "healthy"]
+
+
+@pytest.mark.asyncio
+async def test_display_snapshots_release_database_before_network_io(db_session, monkeypatch):
+    from app.api.v1.endpoints import display_websocket as endpoint
+    from app.crud.clinic import clinic_today
+
+    spies: list[_SessionSpy] = []
+    observations = []
+    factory = _spy_factory(db_session, spies)
+    monkeypatch.setattr(service_module, "SessionLocal", factory)
+    monkeypatch.setattr(endpoint, "SessionLocal", factory)
+
+    class Socket(_FakeWebSocket):
+        async def send_text(self, data):
+            observations.append([spy.close_calls for spy in spies])
+            await super().send_text(data)
+
+    queue = _make_queue(db_session, clinic_today(db_session))
+    _make_entry(db_session, queue, 1, created_at=datetime.now(UTC))
+    socket = Socket()
+    manager = DisplayWebSocketManager(pubsub=_SilentBridge())
+    manager.connections["synthetic_board"] = {socket}
+
+    await manager._send_current_state(socket, "synthetic_board")
+    await manager.broadcast_daily_queue_state(queue, board_ids=["synthetic_board"])
+    await endpoint._send_department_queue_state(socket, "cardiology")
+    assert [item["type"] for item in socket.messages] == [
+        "initial_state", "queue_update", "queue_state",
+    ]
+    assert all(snapshot and all(count == 1 for count in snapshot) for snapshot in observations)

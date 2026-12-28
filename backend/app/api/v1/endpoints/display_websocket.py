@@ -369,6 +369,7 @@ async def websocket_display_board(
             if not _is_authorized_display_staff(principal, db):
                 principal = None
         if principal is None:
+            db.close()
             await websocket.close(
                 code=status.WS_1008_POLICY_VIOLATION, reason="Invalid token"
             )
@@ -518,6 +519,7 @@ async def websocket_queue_department(
         ):
             authenticated_user = None
         if not authenticated_user:
+            db.close()
             await websocket.close(
                 code=status.WS_1008_POLICY_VIOLATION, reason="Invalid token"
             )
@@ -600,12 +602,16 @@ async def websocket_queue_department(
 
 async def _send_department_queue_state(websocket: WebSocket, department: str):
     """Отправляет текущее состояние очереди отделения"""
-    db = SessionLocal()
     try:
-        payload = DisplayWebSocketApiService(db).get_department_queue_state_payload(
-            department=department
-        )
-        await websocket.send_text(json.dumps(payload))
+        db = SessionLocal()
+        try:
+            payload = DisplayWebSocketApiService(db).get_department_queue_state_payload(
+                department=department
+            )
+            message = json.dumps(payload)
+        finally:
+            db.close()
+        await websocket.send_text(message)
 
     except Exception as e:
         logger.error(f"Error sending department queue state: {e}")
@@ -614,8 +620,6 @@ async def _send_department_queue_state(websocket: WebSocket, department: str):
                 {"type": "error", "message": "Ошибка получения состояния очереди"}
             )
         )
-    finally:
-        db.close()
 
 
 @router.post("/announcement", response_model=dict[str, Any])
