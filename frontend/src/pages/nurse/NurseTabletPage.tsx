@@ -301,13 +301,15 @@ export default function NurseTabletPage() {
               <p className={inactiveQueue ? undefined : 'nurse-error__text'}>
                 {inactiveQueue ? t('nurse.queue_inactive_today') : t('errors.nurse.board_unavailable')}
               </p>
-              <button
-                type="button"
-                className="nurse-btn nurse-btn--primary"
-                onClick={() => void board.refresh()}
-              >
-                {t('nurse.notice_retry_action')}
-              </button>
+              {!inactiveQueue && (
+                <button
+                  type="button"
+                  className="nurse-btn nurse-btn--primary"
+                  onClick={() => void board.refresh()}
+                >
+                  {t('nurse.notice_retry_action')}
+                </button>
+              )}
             </div>
           )}
           {board.boardError != null && stationBoard != null && (
@@ -326,7 +328,7 @@ export default function NurseTabletPage() {
               </button>
             </div>
           )}
-          {(stationBoard != null || board.boardLoading) && (
+          {stationBoard != null && (
             <NurseStationBoard
               stationLabel={stationLabel}
               cabinet={cabinet}

@@ -688,7 +688,8 @@ describe('NURSE-V2 N2-5 tablet — board-read 403/404 (owner review P1)', () => 
     expect(message.closest('[role="status"]')).not.toBeNull();
     expect(screen.queryByText('Анна Тестова')).not.toBeInTheDocument();
     expect(screen.queryByText(/Рабочее место недоступно/)).not.toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Повторить' }));
+    expect(screen.queryByRole('button', { name: 'Повторить' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Обновить' }));
     expect(await screen.findByText('Анна Тестова')).toBeInTheDocument();
     expect(message).not.toBeInTheDocument();
   });
@@ -974,6 +975,8 @@ describe('NURSE-V2 N2-5 tablet — station switch PHI boundary (owner review rou
     expect(screen.getByRole('heading', { name: 'Перевязочная' })).toBeInTheDocument();
     expect(screen.queryByText('Анна Тестова')).not.toBeInTheDocument();
     expect(screen.getByText('Загрузка…')).toBeInTheDocument();
+    expect(screen.queryByText('Ожидающих нет')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Вызвать следующего' })).not.toBeInTheDocument();
 
     // B lands — its own patient renders.
     resolveB(BOARD_B);
