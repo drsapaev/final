@@ -277,6 +277,77 @@ describe('DentalVisitScreen EMR persistence', () => {
     expect(visitReads).toBe(2);
   });
 
+  it.each(['changed patient', 'wrong patient', 'wrong visit', 'signed', 'amended'])(
+    'rejects an inapplicable conflict snapshot (%s)', async scenario => {
+      vi.mocked(apiClient.post).mockRejectedValueOnce({ response: { status: 409 } });
+      const view = renderVisit();
+      await screen.findByRole('textbox', { name: TEXTAREA_NAME });
+      fireEvent.click(getCompleteButton());
+      await screen.findByText('dental2.visit_conflict_description');
+      let finish!: (response: EmrResponse) => void;
+      const pending = new Promise<EmrResponse>(resolve => { finish = resolve; });
+      vi.mocked(apiClient.get).mockReturnValueOnce(pending as never);
+      fireEvent.click(screen.getByRole('button', { name: 'doctor.btn_retry' }));
+      if (scenario === 'changed patient') {
+        vi.mocked(apiClient.get).mockResolvedValue(loadedEMR({ anamnesis_morbi: 'SYNTHETIC-B' }) as never);
+        view.rerender(<DentalVisitScreen patient={patient(41, 8)} onCompleteVisit={view.onCompleteVisit} />);
+        await screen.findByDisplayValue('SYNTHETIC-B');
+      }
+      await act(async () => {
+        finish({ status: 200, data: {
+          patient_id: scenario === 'wrong patient' ? 8 : 7,
+          visit_id: scenario === 'wrong visit' ? 42 : 41,
+          status: ['signed', 'amended'].includes(scenario) ? scenario : 'draft',
+          row_version: 3, data: { anamnesis_morbi: 'SYNTHETIC-FOREIGN' },
+        } });
+      });
+      expect(screen.queryByText('SYNTHETIC-FOREIGN')).toBeNull();
+      expect(screen.queryByText('dental2.visit_conflict_use_server')).toBeNull();
+      expect(apiClient.post).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('does not return to the queue after a different patient opens the same visit number', async () => {
+    let finish!: (response: SaveResponse) => void;
+    vi.mocked(apiClient.post).mockReturnValueOnce(new Promise<SaveResponse>(resolve => { finish = resolve; }) as never);
+    const onBackToQueue = vi.fn();
+    const editor = (owner: number) => (
+      <DentalVisitScreen patient={patient(41, owner)} onCompleteVisit={vi.fn()} onBackToQueue={onBackToQueue} />
+    );
+    const view = render(editor(7));
+    const textarea = await screen.findByRole('textbox', { name: TEXTAREA_NAME });
+    fireEvent.change(textarea, { target: { value: 'SYNTHETIC-A' } });
+    fireEvent.click(screen.getByRole('button', { name: 'doctor.tab_queue' }));
+    await waitFor(() => expect(apiClient.post).toHaveBeenCalledTimes(1));
+    vi.mocked(apiClient.get).mockResolvedValue(loadedEMR({ anamnesis_morbi: 'SYNTHETIC-B' }) as never);
+    view.rerender(editor(8));
+    await screen.findByDisplayValue('SYNTHETIC-B');
+    await act(async () => { finish({ data: { row_version: 2 } }); });
+    expect(onBackToQueue).not.toHaveBeenCalled();
+    expect(getTextarea()).toHaveValue('SYNTHETIC-B');
+  });
+
+  it('ignores a delayed autosave conflict after switching patients on the same visit number', async () => {
+    let fail!: (error: unknown) => void;
+    vi.mocked(apiClient.post).mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }) as never);
+    const view = renderVisit();
+    const textarea = await screen.findByRole('textbox', { name: TEXTAREA_NAME });
+    vi.useFakeTimers();
+    try {
+      fireEvent.change(textarea, { target: { value: 'SYNTHETIC-A' } });
+      await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+      expect(apiClient.post).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+    vi.mocked(apiClient.get).mockResolvedValue(loadedEMR({ anamnesis_morbi: 'SYNTHETIC-B' }) as never);
+    view.rerender(<DentalVisitScreen patient={patient(41, 8)} onCompleteVisit={view.onCompleteVisit} />);
+    await screen.findByDisplayValue('SYNTHETIC-B');
+    await act(async () => { fail({ response: { status: 409 } }); });
+    expect(screen.queryByText('dental2.visit_conflict_description')).toBeNull();
+    expect(getTextarea()).toHaveValue('SYNTHETIC-B');
+  });
+
   it('blocks queue completion after a 409 save conflict and exposes retry', async () => {
     vi.mocked(apiClient.post).mockRejectedValueOnce({ response: { status: 409 } });
     const { onCompleteVisit } = renderVisit();

@@ -1271,17 +1271,28 @@ const DentalVisitScreen = ({
     };
   }, [loadEMR, loadHistory, cancelAutosave]);
 
+  // A visit number can survive a selection change. Capture the load as well
+  // so even an A → B → A round trip invalidates an earlier editor's callbacks.
+  const captureEditor = useCallback((targetVisitId: string | number) => {
+    const sequence = loadSequenceRef.current;
+    const owner = loadedPatientIdRef.current;
+    return () => sequence === loadSequenceRef.current
+      && isSameVisit(currentVisitIdRef.current, targetVisitId)
+      && isSameVisit(loadedVisitIdRef.current, targetVisitId)
+      && isSameVisit(currentPatientIdRef.current, owner)
+      && isSameVisit(loadedPatientIdRef.current, owner);
+  }, []);
+
   const persistDraft = useCallback((targetVisitId: string | number, snapshot: typeof EMPTY_EMR_DATA) => {
     // Review 3903 P1 (DENTVISIT): remember which edit generation this save
     // represents; its acknowledgement may clear the dirty flag only if no
     // newer edit arrived while the POST was in flight.
+    const isCurrent = captureEditor(targetVisitId);
     const generation = draftGenerationRef.current;
     const owner = loadedPatientIdRef.current;
     const key = dentalDraftKey(targetVisitId, owner);
     const operation = saveQueueRef.current.catch(() => undefined).then(async () => {
-      if (!isSameVisit(loadedVisitIdRef.current, targetVisitId)
-          || !isSameVisit(loadedPatientIdRef.current, owner)
-          || !isSameVisit(currentPatientIdRef.current, owner)) {
+      if (!isCurrent()) {
         throw new Error('Visit changed before EMR save');
       }
 
@@ -1290,9 +1301,7 @@ const DentalVisitScreen = ({
       // already moved on, so a later visit-change flush for this visit uses
       // the version this save returned.
       visitRowVersionsRef.current.set(key, version);
-      if (isSameVisit(loadedVisitIdRef.current, targetVisitId)
-          && isSameVisit(loadedPatientIdRef.current, owner)
-          && isSameVisit(currentPatientIdRef.current, owner)) {
+      if (isCurrent()) {
         rowVersionRef.current = version;
         savedDraftRef.current = snapshot;
         if (generation === draftGenerationRef.current) {
@@ -1301,7 +1310,7 @@ const DentalVisitScreen = ({
       }
     });
     return trackWrite(operation);
-  }, [trackWrite]);
+  }, [captureEditor, trackWrite]);
 
   // Keep draft writes sequential so each POST uses the version returned by
   // the previous successful save.
@@ -1312,23 +1321,25 @@ const DentalVisitScreen = ({
       return;
     }
     const scheduledVisitId = visitId;
+    if (scheduledVisitId == null) return;
+    const isCurrent = captureEditor(scheduledVisitId);
     saveTimerRef.current = setTimeout(() => {
       saveTimerRef.current = null;
-      if (scheduledVisitId === null || scheduledVisitId === undefined || !isSameVisit(loadedVisitIdRef.current, scheduledVisitId)) return;
+      if (!isCurrent()) return;
 
       setSaving(true);
       void persistDraft(scheduledVisitId, nextData).then(() => {
-        if (isSameVisit(loadedVisitIdRef.current, scheduledVisitId)) setSaveError(null);
+        if (isCurrent()) setSaveError(null);
       }).catch((error: unknown) => {
-        if (!isSameVisit(loadedVisitIdRef.current, scheduledVisitId)) return;
+        if (!isCurrent()) return;
         setSaveError(getHttpStatus(error) === 409 ? 'conflict' : 'save');
         logger.warn('[DentalVisitScreen] autosave failed');
         notify.error(t('dental2.visit_protocol_save_failed'));
       }).finally(() => {
-        if (isSameVisit(loadedVisitIdRef.current, scheduledVisitId)) setSaving(false);
+        if (isCurrent()) setSaving(false);
       });
     }, 1500);
-  }, [cancelAutosave, persistDraft, t, visitId]);
+  }, [cancelAutosave, captureEditor, persistDraft, t, visitId]);
 
   // While the decision is open, even a slow Discard must not race a delayed
   // autosave. Only Cancel resumes a previously scheduled write.
@@ -1547,7 +1558,8 @@ const DentalVisitScreen = ({
       await onBackToQueue();
       return;
     }
-    if (!isSameVisit(loadedVisitIdRef.current, targetVisitId)) {
+    const isCurrent = captureEditor(targetVisitId);
+    if (!isCurrent()) {
       await onBackToQueue();
       return;
     }
@@ -1563,19 +1575,19 @@ const DentalVisitScreen = ({
       if (draftDirtyRef.current && !isFinalRecord(emrStatus)) {
         await persistDraft(targetVisitId, snapshot);
       }
-      if (isSameVisit(loadedVisitIdRef.current, targetVisitId)) {
+      if (isCurrent()) {
         await onBackToQueue();
       }
     } catch (error: unknown) {
-      if (isSameVisit(loadedVisitIdRef.current, targetVisitId)) {
+      if (isCurrent()) {
         setSaveError(getHttpStatus(error) === 409 ? 'conflict' : 'save');
         logger.warn('[DentalVisitScreen] save before queue navigation failed');
         notify.error(t('dental2.visit_protocol_save_failed'));
       }
     } finally {
-      if (isSameVisit(loadedVisitIdRef.current, targetVisitId)) setCompleting(false);
+      if (isCurrent()) setCompleting(false);
     }
-  }, [cancelAutosave, onBackToQueue, persistDraft, t, visitId, emrStatus]);
+  }, [captureEditor, cancelAutosave, onBackToQueue, persistDraft, t, visitId, emrStatus]);
 
   // DENTVISIT-FE-004 (audit 3892): a 409 means another writer advanced the
   // record. Revalidate the canonical server version and let the clinician
@@ -1587,7 +1599,8 @@ const DentalVisitScreen = ({
       setLoadError('missing_visit');
       return;
     }
-    if (!isSameVisit(loadedVisitIdRef.current, targetVisitId)) {
+    const isCurrent = captureEditor(targetVisitId);
+    if (!isCurrent()) {
       setLoadError('load');
       return;
     }
@@ -1595,8 +1608,11 @@ const DentalVisitScreen = ({
     setSaving(true);
     try {
       const existing = await loadExistingEMR(targetVisitId);
-      if (!isSameVisit(loadedVisitIdRef.current, targetVisitId)) return;
-      if (!existing || typeof existing.row_version !== 'number' || !Number.isInteger(existing.row_version)) {
+      if (!isCurrent()) return;
+      if (!existing || typeof existing.row_version !== 'number' || !Number.isInteger(existing.row_version)
+          || (existing.visit_id != null && !isSameVisit(existing.visit_id, targetVisitId))
+          || (existing.patient_id != null && !isSameVisit(existing.patient_id, loadedPatientIdRef.current))
+          || isFinalRecord(existing.status)) {
         notify.error(t('dental2.visit_conflict_reload_failed'));
         return;
       }
@@ -1605,13 +1621,13 @@ const DentalVisitScreen = ({
         serverRowVersion: existing.row_version,
       });
     } catch {
-      if (isSameVisit(loadedVisitIdRef.current, targetVisitId)) {
+      if (isCurrent()) {
         notify.error(t('dental2.visit_conflict_reload_failed'));
       }
     } finally {
-      if (isSameVisit(loadedVisitIdRef.current, targetVisitId)) setSaving(false);
+      if (isCurrent()) setSaving(false);
     }
-  }, [t, visitId]);
+  }, [captureEditor, t, visitId]);
 
   // DENTVISIT-FE-004 (audit 3892): explicit resolution — keep the local
   // draft, but submit it against the SERVER's current row_version.
@@ -1620,6 +1636,8 @@ const DentalVisitScreen = ({
     const targetVisitId = visitId;
     if (targetVisitId === null || targetVisitId === undefined || targetVisitId === '') return;
 
+    const isCurrent = captureEditor(targetVisitId);
+    if (!isCurrent()) return;
     if (conflictReview.serverRowVersion > rowVersionRef.current) {
       rowVersionRef.current = conflictReview.serverRowVersion;
     }
@@ -1629,17 +1647,17 @@ const DentalVisitScreen = ({
     setSaving(true);
     try {
       await persistDraft(targetVisitId, latestDraftRef.current);
-      setSaveError(null);
+      if (isCurrent()) setSaveError(null);
     } catch (error: unknown) {
-      if (isSameVisit(loadedVisitIdRef.current, targetVisitId)) {
+      if (isCurrent()) {
         setSaveError(getHttpStatus(error) === 409 ? 'conflict' : 'save');
         logger.warn('[DentalVisitScreen] conflict resolution save failed');
         notify.error(t('dental2.visit_protocol_save_failed'));
       }
     } finally {
-      if (isSameVisit(loadedVisitIdRef.current, targetVisitId)) setSaving(false);
+      if (isCurrent()) setSaving(false);
     }
-  }, [conflictReview, persistDraft, t, visitId]);
+  }, [captureEditor, conflictReview, persistDraft, t, visitId]);
 
   // DENTVISIT-FE-004 (audit 3892): explicit resolution — discard the local
   // draft in favor of the canonical server version (an explicit, reviewed
@@ -1709,7 +1727,8 @@ const DentalVisitScreen = ({
       setLoadError('missing_visit');
       return;
     }
-    if (!isSameVisit(loadedVisitIdRef.current, targetVisitId)) {
+    const isCurrent = captureEditor(targetVisitId);
+    if (!isCurrent()) {
       setLoadError('load');
       return;
     }
@@ -1718,17 +1737,17 @@ const DentalVisitScreen = ({
     setSaving(true);
     try {
       await persistDraft(targetVisitId, latestDraftRef.current);
-      setSaveError(null);
+      if (isCurrent()) setSaveError(null);
     } catch (error: unknown) {
-      if (isSameVisit(loadedVisitIdRef.current, targetVisitId)) {
+      if (isCurrent()) {
         setSaveError(getHttpStatus(error) === 409 ? 'conflict' : 'save');
         logger.warn('[DentalVisitScreen] retry save failed');
         notify.error(t('dental2.visit_protocol_save_failed'));
       }
     } finally {
-      if (isSameVisit(loadedVisitIdRef.current, targetVisitId)) setSaving(false);
+      if (isCurrent()) setSaving(false);
     }
-  }, [beginConflictReview, cancelAutosave, completionError, handleCompleteVisit, handleRetryCompletion, persistDraft, saveError, t, visitId]);
+  }, [captureEditor, beginConflictReview, cancelAutosave, completionError, handleCompleteVisit, handleRetryCompletion, persistDraft, saveError, t, visitId]);
 
   // Tooth click → open ToothModal
   const handleToothClick = useCallback((toothNumber: string | number, toothData: Record<string, unknown> | null, suggestedStatus?: string) => {
