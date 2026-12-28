@@ -8,7 +8,7 @@ import ClinicWizardNames from '../ClinicWizardNames';
 import ClinicWizard from '../ClinicWizard';
 import { clinicPresets, parseDepartmentLaunch } from '../clinicWizardPresets';
 import ClinicWizardStaff, { DiagnosticStaff } from '../ClinicWizardStaff';
-import { proposeTabs } from '../ClinicWizardTabs';
+import ClinicWizardTabs, { proposeTabs } from '../ClinicWizardTabs';
 
 const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), put: vi.fn() }));
 vi.mock('../../../api/client', () => ({ api }));
@@ -115,6 +115,8 @@ describe('Clinic setup', () => {
     expect(screen.getByText('clinicWizard.lab_qc')).toBeVisible();
     expect(screen.getByText(/L01, L05/)).toBeVisible();
     expect(screen.getByText('clinicWizard.manualChecks')).toBeVisible();
+    expect(screen.getByText('clinicWizard.testVisit')).toBeVisible();
+    expect(screen.getByText('clinicWizard.testReceipt')).toBeVisible();
     expect(api.post).toHaveBeenCalledTimes(1);
     expect(api.post).toHaveBeenCalledWith('/admin/clinic-wizard/check', { selected: ['xray'] });
     expect(api.put).not.toHaveBeenCalled();
@@ -144,6 +146,31 @@ describe('Clinic setup', () => {
     expect(proposal.next).toEqual([doctor, hidden, profile]);
     expect(proposeTabs({ ...desk, mode: 'legacy' }, { ...saved, mode: 'new' }).next).toEqual([profile]);
     expect(proposeTabs({ ...desk, options: [] }, choice).unmatched).toEqual(['xray']);
+  });
+
+  it('warns before replacing automatic tabs and never saves implicitly', async () => {
+    api.get.mockResolvedValueOnce({ data: { ...saved, step: 5 } })
+      .mockResolvedValueOnce({ data: { ...desk, mode: 'legacy' } });
+    wizard();
+    expect(await screen.findByText('clinicWizard.manualTabs')).toBeVisible();
+    expect(button('clinicWizard.apply')).toBeDisabled();
+    expect(api.put).not.toHaveBeenCalled();
+  });
+
+  it('lets an admin apply only chosen additions and asks again if the selection changes', async () => {
+    const second = { ...profile, target_id: 11, title: 'SYNTHETIC-Lab', profile_key: 'lab' };
+    api.get.mockResolvedValueOnce({ data: { ...desk, options: [...desk.options, second] } });
+    api.put.mockResolvedValueOnce({ data: { ...desk, tabs: [doctor, profile], version: 13 } });
+    render(<ClinicWizardTabs selection={{ ...saved, selected: ['xray', 'lab'] }}
+      locked={false} onBusy={vi.fn()} onSaved={vi.fn()} />);
+    const confirmation = await screen.findByRole('checkbox', { name: 'clinicWizard.confirmTabs' });
+    fireEvent.click(confirmation);
+    fireEvent.click(screen.getByRole('checkbox', { name: 'SYNTHETIC-Lab' }));
+    expect(button('clinicWizard.apply')).toBeDisabled();
+    fireEvent.click(confirmation);
+    fireEvent.click(button('clinicWizard.apply'));
+    await screen.findByText('clinicWizard.applied');
+    expect(api.put.mock.calls[0][1].tabs.map((item: { target_id: number }) => item.target_id)).toEqual([3, 3]);
   });
 
   it('shows a comparison and requires consent before updating versioned registrar tabs', async () => {

@@ -3,9 +3,11 @@ import type { AxiosResponse } from 'axios';
 import { Check, FileText, RefreshCw, Save, Send, SquarePen } from 'lucide-react';
 
 import { api } from '../../api/client';
+import type { components } from '../../types/api';
+import LabClinicalDraftFields, { draftStatus } from './LabClinicalDraftFields';
 import { useAppData } from '../../contexts/AppDataContext';
 import { useTranslation } from '../../i18n/useTranslation';
-import { Alert, Badge, Button, Card, CardContent, CardHeader, Input, Textarea } from '../ui/macos';
+import { Alert, Badge, Button, Card, CardContent, CardHeader, Select } from '../ui/macos';
 
 interface ClinicalConfigurationVersion {
   id: number;
@@ -35,8 +37,38 @@ interface AnalyzerMappingApproval {
   physical_validation_status: 'NOT_RUN' | 'PASS' | 'FAIL';
 }
 
-type Feedback = 'saved' | 'submitted' | 'approved' | 'mappingApproved' | 'invalid' | 'error' | null;
-type TranslationFn = (key: string, options?: Record<string, unknown>) => string;
+type Feedback = 'methodHelp' | 'reasonHelp' | 'saved' | 'submitted' | 'approved' | 'mappingApproved' | 'invalid' | 'error' | null;
+type Physician = { id: number; label: string };
+
+async function readPhysicians(signal: AbortSignal): Promise<Physician[]> {
+  const physicians: Physician[] = [];
+  for (let page = 1; ; page++) {
+    const { data } = await api.get<components['schemas']['UserListResponse']>('/users/users', {
+      params: { role: 'Lab', is_active: true, per_page: 100, page }, signal,
+    });
+    for (const user of data.users) {
+      if (!user.is_active || user.role !== 'Lab') continue;
+      let profile = user.profile;
+      // The list endpoint can omit nested profiles. Fetch only active Lab
+      // accounts, one at a time, and never match a name to a different id.
+      if (!profile) {
+        try {
+          const response = await api.get<NonNullable<typeof user.profile>>(
+            '/users/users/' + user.id + '/profile', { signal },
+          );
+          if (response.data.user_id === user.id) profile = response.data;
+        } catch {
+          if (signal.aborted) return [];
+          // A staff account without a profile is still identifiable by login.
+        }
+      }
+      const name = profile?.full_name?.trim() ||
+        [profile?.last_name, profile?.first_name, profile?.middle_name].filter(Boolean).join(' ');
+      physicians.push({ id: user.id, label: name ? name + ' · ' + user.username : user.username });
+    }
+    if (page >= data.total_pages || !data.users.length) return physicians;
+  }
+}
 
 const EMPTY_SNAPSHOT = JSON.stringify({
   method_instructions: [],
@@ -66,6 +98,9 @@ const LabClinicalConfigurationPanel = ({ onClose }: { onClose: () => void }) => 
   const [primaryId, setPrimaryId] = useState('');
   const [substituteId, setSubstituteId] = useState('');
   const [snapshotText, setSnapshotText] = useState(EMPTY_SNAPSHOT);
+  const [physicians, setPhysicians] = useState<Physician[]>();
+  const [refresh, setRefresh] = useState(0);
+  const [changed, setChanged] = useState(false);
   const [feedback, setFeedback] = useState<Feedback>(null);
 
   const loadVersions = useCallback(async () => {
@@ -94,12 +129,25 @@ const LabClinicalConfigurationPanel = ({ onClose }: { onClose: () => void }) => 
     void loadVersions();
   }, [loadVersions]);
 
+  useEffect(() => {
+    if (!isAdmin) return;
+    const request = new AbortController();
+    setPhysicians(undefined);
+    void readPhysicians(request.signal).then(rows => {
+      if (!request.signal.aborted) setPhysicians(rows);
+    }).catch(() => {
+      if (!request.signal.aborted) setPhysicians([]);
+    });
+    return () => request.abort();
+  }, [isAdmin, refresh]);
+
   const orderedVersions = useMemo(
     () => [...versions].sort((left, right) => right.version_no - left.version_no),
     [versions],
   );
 
   const resetEditor = () => {
+    setChanged(false);
     setEditingVersionId(null);
     setPrimaryId('');
     setSubstituteId('');
@@ -107,8 +155,9 @@ const LabClinicalConfigurationPanel = ({ onClose }: { onClose: () => void }) => 
     setFeedback(null);
   };
 
-  const editVersion = (version: ClinicalConfigurationVersion) => {
-    setEditingVersionId(version.id);
+  const editVersion = (version: ClinicalConfigurationVersion, copy = false) => {
+    setChanged(copy);
+    setEditingVersionId(copy ? null : version.id);
     setPrimaryId(version.primary_lab_physician_user_id?.toString() ?? '');
     setSubstituteId(version.substitute_lab_physician_user_id?.toString() ?? '');
     setSnapshotText(JSON.stringify(version.configuration_snapshot, null, 2));
@@ -130,8 +179,14 @@ const LabClinicalConfigurationPanel = ({ onClose }: { onClose: () => void }) => 
   const saveDraft = () => mutate(async () => {
     const primary = assigneeValue(primaryId);
     const substitute = assigneeValue(substituteId);
-    if (Number.isNaN(primary) || Number.isNaN(substitute)) {
+    if ((primary !== null && primary === substitute) ||
+        [primary, substitute].some(id => id !== null && !physicians?.some(row => row.id === id))) {
       setFeedback('invalid');
+      return;
+    }
+    const status = draftStatus(snapshotText);
+    if (status !== 'ready' && status !== 'incomplete') {
+      setFeedback(status);
       return;
     }
     let snapshot: unknown;
@@ -159,13 +214,14 @@ const LabClinicalConfigurationPanel = ({ onClose }: { onClose: () => void }) => 
         '/clinic/lab-clinical-configurations',
         body,
       ) as AxiosResponse<ClinicalConfigurationVersion>;
+    setChanged(false);
     setEditingVersionId(response.data.id);
     setFeedback('saved');
     await loadVersions();
   });
 
   const submitDraft = () => {
-    if (editingVersionId == null) return;
+    if (editingVersionId == null || changed || !canSubmit) return;
     return mutate(async () => {
       await api.post(`/clinic/lab-clinical-configurations/${editingVersionId}/submit`);
       resetEditor();
@@ -194,6 +250,25 @@ const LabClinicalConfigurationPanel = ({ onClose }: { onClose: () => void }) => 
       .some((assignee) => assignee != null && String(assignee) === String(currentUser.id)),
   );
 
+  const name = (id: number | null) => id == null ? t('labClinicalConfig.unassigned')
+    : physicians?.find(row => row.id === id)?.label ?? '#' + id;
+  const canSubmit = Boolean(primaryId && primaryId !== substituteId &&
+    [primaryId, substituteId].every(value => !value || physicians?.some(row => String(row.id) === value)) &&
+    draftStatus(snapshotText) === 'ready');
+  function markChanged() { setChanged(true); setFeedback(null); }
+  function picker(key: string, value: string, other: string, setValue: (next: string) => void) {
+    const label = t('labClinicalConfig.' + key);
+    const options = (physicians ?? []).filter(row => String(row.id) !== other)
+      .map(row => ({ label: row.label, value: String(row.id) }));
+    if (value && !options.some(row => row.value === value)) {
+      options.push({ value, label: '#' + value + ' · ' + t('labClinicalConfig.unavailable') });
+    }
+    return <Select label={label} aria-label={label} value={value} disabled={busy || !physicians}
+      placeholder={t('labClinicalConfig.unassigned')}
+      options={[{ label: t('labClinicalConfig.unassigned'), value: '' }, ...options]}
+      onValueChange={next => { markChanged(); setValue(String(next)); }} />;
+  }
+  const isFailure = ['error', 'invalid', 'methodHelp', 'reasonHelp'].includes(feedback ?? '');
   const feedbackKey = feedback ? `labClinicalConfig.${feedback}` : null;
 
   return (
@@ -207,7 +282,7 @@ const LabClinicalConfigurationPanel = ({ onClose }: { onClose: () => void }) => 
           <p>{t('labClinicalConfig.description')}</p>
         </div>
         <div className="lab-flex-center-8">
-          <Button type="button" variant="outline" size="small" onClick={() => void loadVersions()} disabled={loading || busy}>
+          <Button type="button" variant="outline" size="small" onClick={() => { setRefresh(n => n + 1); void loadVersions(); }} disabled={loading || busy}>
             <RefreshCw size={14} aria-hidden="true" />
             {t('labClinicalConfig.refresh')}
           </Button>
@@ -221,8 +296,8 @@ const LabClinicalConfigurationPanel = ({ onClose }: { onClose: () => void }) => 
         <p className="lab-workspace-empty">{t('labClinicalConfig.noPatientData')}</p>
         {feedbackKey && (
           <Alert
-            type={feedback === 'error' || feedback === 'invalid' ? 'error' : 'info'}
-            role={feedback === 'error' || feedback === 'invalid' ? 'alert' : 'status'}
+            type={isFailure ? 'error' : 'info'}
+            role={isFailure ? 'alert' : 'status'}
             description={t(feedbackKey)}
           />
         )}
@@ -254,9 +329,9 @@ const LabClinicalConfigurationPanel = ({ onClose }: { onClose: () => void }) => 
                       </Badge>
                     </div>
                     <p>
-                      {t('labClinicalConfig.primary')}: {version.primary_lab_physician_user_id ?? t('labClinicalConfig.unassigned')}
+                      {t('labClinicalConfig.primary')}: {name(version.primary_lab_physician_user_id)}
                       {' · '}
-                      {t('labClinicalConfig.substitute')}: {version.substitute_lab_physician_user_id ?? t('labClinicalConfig.unassigned')}
+                      {t('labClinicalConfig.substitute')}: {name(version.substitute_lab_physician_user_id)}
                     </p>
                     <p>{t('labClinicalConfig.instructionCount', {
                       count: Array.isArray(version.configuration_snapshot.method_instructions)
@@ -269,6 +344,16 @@ const LabClinicalConfigurationPanel = ({ onClose }: { onClose: () => void }) => 
                         {t('labClinicalConfig.editDraft')}
                       </Button>
                     )}
+                    {isAdmin && version.status === 'APPROVED' && (
+                      <Button type="button" variant="outline" size="small" disabled={busy || changed}
+                        onClick={() => editVersion(version, true)}>{t('labClinicalConfig.copy')}</Button>
+                    )}
+                    {assigned && <details>
+                      <summary>{t('labClinicalConfig.snapshot')}</summary>
+                      <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+                        {JSON.stringify(version.configuration_snapshot, null, 2)}
+                      </pre>
+                    </details>}
                     {assigned && (
                       <Button type="button" size="small" variant="primary" onClick={() => void approveVersion(version.id)} disabled={busy}>
                         <Check size={14} aria-hidden="true" />
@@ -330,34 +415,23 @@ const LabClinicalConfigurationPanel = ({ onClose }: { onClose: () => void }) => 
                 ? t('labClinicalConfig.editorNew')
                 : t('labClinicalConfig.editorVersion', { id: editingVersionId })}
             </h3>
+            {!physicians?.length && <p role="status">{t(
+              physicians ? 'labClinicalConfig.noStaff' : 'labClinicalConfig.loading')}</p>}
             <div className="lab-flex-between-wrap">
-              <label>
-                {t('labClinicalConfig.primary')}
-                <Input type="number" min="1" step="1" value={primaryId} onChange={(event) => setPrimaryId(event.target.value)} />
-              </label>
-              <label>
-                {t('labClinicalConfig.substitute')}
-                <Input type="number" min="1" step="1" value={substituteId} onChange={(event) => setSubstituteId(event.target.value)} />
-              </label>
+              {picker('primary', primaryId, substituteId, setPrimaryId)}
+              {picker('substitute', substituteId, primaryId, setSubstituteId)}
             </div>
-            <label>
-              {t('labClinicalConfig.snapshot')}
-              <Textarea
-                rows={12}
-                value={snapshotText}
-                onChange={(event) => setSnapshotText(event.target.value)}
-                spellCheck={false}
-                aria-describedby="lab-clinical-config-json-help"
-              />
-            </label>
-            <p id="lab-clinical-config-json-help">{t('labClinicalConfig.snapshotHelp')}</p>
+            <LabClinicalDraftFields text={snapshotText} disabled={busy}
+              onChange={next => { markChanged(); setSnapshotText(next); }} />
+            {!canSubmit && <p>{t('labClinicalConfig.incomplete')}</p>}
+            {changed && <p>{t('labClinicalConfig.unsaved')}</p>}
             <div className="lab-flex-center-8">
               <Button type="button" variant="primary" onClick={() => void saveDraft()} disabled={busy}>
                 <Save size={14} aria-hidden="true" />
                 {t('labClinicalConfig.saveDraft')}
               </Button>
               {editingVersionId != null && versions.some((version) => version.id === editingVersionId && version.status === 'DRAFT') && (
-                <Button type="button" variant="outline" onClick={() => void submitDraft()} disabled={busy}>
+                <Button type="button" variant="outline" onClick={() => void submitDraft()} disabled={busy || changed || !canSubmit}>
                   <Send size={14} aria-hidden="true" />
                   {t('labClinicalConfig.submit')}
                 </Button>

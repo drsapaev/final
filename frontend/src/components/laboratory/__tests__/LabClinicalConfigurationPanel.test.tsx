@@ -56,6 +56,17 @@ const pendingAnalyzerMapping = {
   physical_validation_status: 'NOT_RUN' as const,
 };
 
+function directory(path: string) {
+  if (path === '/users/users') return { total_pages: 1, users: [
+    { id: 7, role: 'Lab', username: 'SYNTHETIC-7', is_active: true },
+    { id: 8, role: 'Lab', username: 'SYNTHETIC-8', is_active: true, profile: { full_name: 'SYNTHETIC-B' } },
+    { id: 9, role: 'Lab', username: 'SYNTHETIC-inactive', is_active: false },
+    { id: 10, role: 'Doctor', username: 'SYNTHETIC-other', is_active: true },
+  ] };
+  if (path === '/users/users/7/profile') return { user_id: 7, full_name: 'SYNTHETIC-A' };
+  return [];
+}
+
 function renderPanel() {
   return render(
     <ThemeProvider>
@@ -69,7 +80,7 @@ describe('LabClinicalConfigurationPanel', () => {
     vi.clearAllMocks();
     mocks.user = null;
     mocks.api.get.mockImplementation((path: string) => Promise.resolve({
-      data: path === '/clinic/lab-clinical-configurations' ? [] : [],
+      data: directory(path),
     }));
     mocks.api.post.mockResolvedValue({ data: pendingVersion });
     mocks.api.put.mockResolvedValue({ data: pendingVersion });
@@ -103,6 +114,7 @@ describe('LabClinicalConfigurationPanel', () => {
     await screen.findByText('labClinicalConfig.version');
     expect(screen.queryByRole('button', { name: 'labClinicalConfig.approve' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'labClinicalConfig.newDraft' })).toBeNull();
+    expect(mocks.api.get).not.toHaveBeenCalledWith('/users/users', expect.anything());
   });
 
   it('lets the assigned Lab physician approve an analyzer mapping version', async () => {
@@ -133,8 +145,15 @@ describe('LabClinicalConfigurationPanel', () => {
     renderPanel();
 
     fireEvent.click(await screen.findByRole('button', { name: 'labClinicalConfig.newDraft' }));
-    fireEvent.change(screen.getByLabelText('labClinicalConfig.primary'), { target: { value: '7' } });
-    fireEvent.change(screen.getByLabelText('labClinicalConfig.substitute'), { target: { value: '8' } });
+    const first = screen.getByLabelText('labClinicalConfig.primary');
+    await waitFor(() => expect(first).toBeEnabled());
+    fireEvent.click(first);
+    expect(screen.queryByText('SYNTHETIC-inactive')).toBeNull();
+    expect(screen.queryByText('SYNTHETIC-other')).toBeNull();
+    fireEvent.click(screen.getByRole('option', { name: /SYNTHETIC-A/ }));
+    fireEvent.click(screen.getByLabelText('labClinicalConfig.substitute'));
+    expect(screen.queryByRole('option', { name: /SYNTHETIC-A/ })).toBeNull();
+    fireEvent.click(screen.getByRole('option', { name: /SYNTHETIC-B/ }));
     fireEvent.click(screen.getByRole('button', { name: 'labClinicalConfig.saveDraft' }));
 
     await waitFor(() => {
@@ -151,5 +170,41 @@ describe('LabClinicalConfigurationPanel', () => {
         }),
       );
     });
+  });
+
+  it('builds an instruction with no JSON editing or automatic section exclusions', async () => {
+    mocks.user = { id: 2, role: 'Admin' };
+    renderPanel();
+    fireEvent.click(await screen.findByText('labClinicalConfig.addMethod'));
+    const method = { method_code: 'SYNTHETIC', method_version: '1', instruction_text: 'SYNTHETIC text', source_ref: 'test://method' };
+    for (const [key, value] of Object.entries(method)) {
+      fireEvent.change(screen.getByLabelText('labClinicalConfig.' + key), { target: { value } });
+    }
+    fireEvent.click(screen.getByText('labClinicalConfig.saveDraft'));
+    await waitFor(() => expect(mocks.api.post).toHaveBeenCalledWith(
+      '/clinic/lab-clinical-configurations', expect.objectContaining({
+        configuration_snapshot: { method_instructions: [method], reference_intervals: [], critical_values: [],
+          qc_rules: [], not_applicable_reasons: {} },
+      })));
+  });
+
+  it('copies approved rules into a new draft without changing thresholds or approving it', async () => {
+    mocks.user = { id: 2, role: 'Admin' };
+    const snapshot = {
+      method_instructions: [{ method_code: 'SYNTHETIC', method_version: '2', instruction_text: 'SYNTHETIC',
+        source_ref: 'test://method', language_code: 'ru' }],
+      critical_values: [{ rule_code: 'SYNTHETIC', threshold: 42 }],
+      not_applicable_reasons: { qc_rules: 'SYNTHETIC reason provided by clinic' },
+    };
+    mocks.api.get.mockImplementation((path: string) => Promise.resolve({ data: path === '/clinic/lab-clinical-configurations'
+      ? [{ ...pendingVersion, status: 'APPROVED', configuration_snapshot: snapshot }] : directory(path) }));
+    renderPanel();
+    fireEvent.click(await screen.findByText('labClinicalConfig.copy'));
+    expect(mocks.api.post).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.getByLabelText('labClinicalConfig.primary')).toHaveTextContent('SYNTHETIC-A'));
+    fireEvent.click(screen.getByText('labClinicalConfig.saveDraft'));
+    await waitFor(() => expect(mocks.api.post).toHaveBeenCalledExactlyOnceWith('/clinic/lab-clinical-configurations',
+      expect.objectContaining({ configuration_snapshot: snapshot })));
+    expect(mocks.api.put).not.toHaveBeenCalled();
   });
 });

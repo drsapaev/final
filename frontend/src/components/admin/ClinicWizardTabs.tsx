@@ -44,6 +44,7 @@ export default function ClinicWizardTabs({ selection, locked, onBusy, onSaved }:
   const { t, language } = useTranslation();
   const [current, setCurrent] = useState<AdminRegistrarTabsResponse>();
   const [error, setError] = useState('');
+  const [excluded, setExcluded] = useState<string[]>([]);
   const [confirmed, setConfirmed] = useState(false);
   const [saved, setSaved] = useState(false);
   useEffect(() => {
@@ -54,8 +55,11 @@ export default function ClinicWizardTabs({ selection, locked, onBusy, onSaved }:
   }, []);
   if (error) return <p role="alert">{t(error)}</p>;
   if (!current) return <p role="status">{t('common.loading')}</p>;
-  const { tabs, next, unmatched, changed, fresh } = proposeTabs(current, selection);
-  const allowed = changed && selection.selected.length > 0 && !unmatched.length && !locked;
+  const selected = selection.selected.filter(key => !excluded.includes(key));
+  const { tabs, next, unmatched, changed, fresh } = proposeTabs(current, { ...selection, selected });
+  const allowed = changed && selected.length > 0 && !unmatched.length && !locked;
+  const additions = selection.selected.filter(key => fresh || !current.tabs.some(tab =>
+    tab.target_kind === 'profile' && tab.profile_key === key && tab.visible && tab.available));
   const visible = (options: ResolvedRegistrarTab[]) => options.filter(tab => tab.visible && tab.available)
     .map(tab => language === 'ru' ? tab.title_ru || tab.title : tab.title).join(' · ') || '—';
   async function apply(version: number) {
@@ -72,7 +76,20 @@ export default function ClinicWizardTabs({ selection, locked, onBusy, onSaved }:
   }
   return <div className="cw-task">
     <h4>{t('clinicWizard.tabs')}</h4>
+    {current.mode === 'legacy' && <p role="alert">{t('clinicWizard.manualTabs')}</p>}
     <p>{t(fresh ? 'clinicWizard.onlySelected' : 'clinicWizard.keepTabs')}</p>
+    {additions.length > 1 && !saved && <fieldset>
+      <legend>{t('clinicWizard.tabSelection')}</legend>
+      <div className="cw-grid">{additions.map(key => {
+        const tab = current.options.find(item => item.target_kind === 'profile' && item.profile_key === key);
+        const label = (language === 'ru' && tab?.title_ru) || tab?.title || key;
+        return <Checkbox key={key} label={label} checked={selected.includes(key)} disabled={locked}
+          onChange={include => {
+            setConfirmed(false);
+            setExcluded(previous => include ? previous.filter(item => item !== key) : [...previous, key]);
+          }} />;
+      })}</div>
+    </fieldset>}
     <dl className="cw-summary">
       <div><dt>{t('clinicWizard.before')}</dt><dd>{visible(current.tabs)}</dd></div>
       <div><dt>{t('clinicWizard.after')}</dt><dd>{visible(next)}</dd></div>

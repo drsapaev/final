@@ -228,7 +228,7 @@ export default function ClinicWizard({ directions, onRefresh }: Props) {
         </>}
       {step === 5 && valid && <ClinicWizardTabs key={revision} selection={draft} {...shared} />}
       {step === 6 && <>
-        <p>{t('clinicWizard.manualChecks')}</p>
+        <h4>{t('clinicWizard.configChecks')}</h4>
         <div className="cw-grid">{checks.map(check =>
           <p key={check.code}>{t('clinicWizard.' + check.code)} · <strong>
             {t('clinicWizard.' + check.status)} ({check.count})</strong></p>)}</div>
@@ -241,6 +241,14 @@ export default function ClinicWizard({ directions, onRefresh }: Props) {
       {step > 2 && <div className="cw-grid">
         {(report?.profiles ?? active).map(p => <ProfileFacts profile={p} step={step} key={p.key} />)}
       </div>}
+      {step === 6 && <section className="cw-task">
+        <h4>{t('clinicWizard.manualTitle')}</h4>
+        <ol>
+          <li>{t('clinicWizard.manualChecks')}</li>
+          <li>{t('clinicWizard.testVisit')}</li>
+          <li>{t('clinicWizard.testReceipt')}</li>
+        </ol>
+      </section>}
       {failure && <div role="alert">{t(failure)} {conflict &&
         <Button variant="secondary" onClick={resume}>{t('clinicWizard.resume')}</Button>}</div>}
       {saved && <p role="status">{t('clinicWizard.saved')}</p>}
