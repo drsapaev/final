@@ -168,6 +168,7 @@ class PendingPaymentItem(BaseModel):
 
 class PaymentHistoryItem(BaseModel):
     """Элемент истории платежей"""
+    refund_requires_selection: bool = False
     id: int
     patient_id: int
     patient_name: str
@@ -391,8 +392,24 @@ class CancelPaymentRequest(BaseModel):
     reason: str | None = None
 
 
+class RefundLine(BaseModel):
+    visit_service_id: int
+    name: str
+    line_total: Decimal
+    refundable_amount: Decimal
+
+
+class RefundOptions(BaseModel):
+    payment_id: int
+    remaining_amount: Decimal
+    requires_selection: bool
+    lines: list[RefundLine]
+
+
 class RefundRequest(BaseModel):
     """Запрос на возврат средств"""
+    visit_service_id: int | None = Field(None, gt=0, strict=True)
+    whole_remaining: bool = Field(False, strict=True)
     amount: Decimal = Field(..., gt=0, description="Сумма возврата")
     reason: str = Field(..., min_length=3, description="Причина возврата")
     client_request_id: UUID = Field(..., description="Постоянный ключ одной операции возврата")
@@ -400,6 +417,8 @@ class RefundRequest(BaseModel):
 
 class RefundResponse(BaseModel):
     """Ответ на запрос возврата"""
+    visit_service_id: int | None = None
+    whole_remaining: bool = False
     id: int
     original_amount: Decimal
     currency: str | None = None

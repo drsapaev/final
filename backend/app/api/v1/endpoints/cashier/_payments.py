@@ -28,6 +28,7 @@ from app.api.v1.endpoints.cashier._helpers import (  # noqa: F401
     PaymentHistoryItem,
     PaymentResponse,
     PendingPaymentItem,
+    RefundOptions,
     RefundRequest,
     RefundResponse,
     T,
@@ -45,6 +46,11 @@ from app.api.v1.endpoints.cashier._helpers import (  # noqa: F401
 )
 from app.models.visit import VisitService
 from app.services.cashier_clinic_day import as_utc, cashier_bounds, cashier_timezone
+from app.services.cashier_service_refunds import (
+    prepare_refund,
+    refund_options,
+    service_receipt,
+)
 from app.services.encounter_financial_fence import (
     FinancialFenceError,
     load_payment_visit,
@@ -435,6 +441,7 @@ async def get_payments(
         visits_map = {}
         patients_map = {}
         service_names: dict[int, list[str]] = {}
+        line_counts: dict[int, int] = {}
 
         if visit_ids:
             visits = db.query(Visit).filter(Visit.id.in_(visit_ids)).all()
@@ -447,6 +454,7 @@ async def get_payments(
                 .filter(VisitService.visit_id.in_(visits_map.keys()))
                 .order_by(VisitService.visit_id, VisitService.id)
             ):
+                line_counts[visit_id] = line_counts.get(visit_id, 0) + 1
                 if name and name.strip():
                     service_names.setdefault(visit_id, []).append(name.strip())
 
@@ -473,6 +481,7 @@ async def get_payments(
                     patient_id=patient_id,
                     patient_name=patient_name,
                     visit_id=payment.visit_id,
+                    refund_requires_selection=line_counts.get(payment.visit_id, 0) > 1,
                     services_names=service_names.get(payment.visit_id, []) if payment.visit_id else [],
                     amount=payment.amount,
                     refunded_amount=payment.refunded_amount or Decimal("0"),
@@ -1428,6 +1437,36 @@ async def confirm_payment(
     return {"success": True, "status": "paid"}
 
 
+@router.get("/payments/{payment_id}/refund-options", response_model=RefundOptions)
+def get_refund_options(
+    payment_id: int,
+    db: Session = Depends(deps.get_db),
+    current_user=Depends(deps.require_roles("Admin", "Cashier")),
+):
+    """Preview the payment and service limits. The write verifies them again."""
+    from app.services.payment_invariant_service import PaymentInvariantService
+
+    try:
+        lock_refund_evidence(db)
+        visit_id = db.query(Payment.visit_id).filter_by(id=payment_id).scalar()
+        if not visit_id:
+            raise HTTPException(404, "Платёж не найден")
+        visit = PaymentInvariantService(db).lock_visit_for_payment_change(visit_id)
+        payment = db.get(Payment, payment_id, options=[lazyload(Payment.payment_visits)], populate_existing=True)
+        if (
+            not payment or payment.visit_id != visit_id
+            or payment.status not in {"paid", "completed"}
+            or _cashier_refund_requires_reconciliation(payment)
+            or _cashier_payment_available_amount(payment) <= 0
+            or has_external_refund(db, payment_id)
+        ):
+            raise HTTPException(409, "Проверьте доступность возврата")
+        return refund_options(db, visit, payment)
+    except (FinancialFenceError, DBAPIError) as exc:
+        db.rollback()
+        raise HTTPException(503, "История возвратов временно недоступна") from exc
+
+
 @router.post("/payments/{payment_id}/refund", response_model=RefundResponse)
 async def refund_payment(
     payment_id: int,
@@ -1456,6 +1495,9 @@ async def refund_payment(
                 format(refund_amount_decimal, "f"),
                 refund_data.reason,
                 actor_id,
+                # Preserve the original single-service replay fingerprint.
+                *([refund_data.visit_service_id, refund_data.whole_remaining]
+                  if refund_data.visit_service_id is not None or refund_data.whole_remaining else []),
             ],
             ensure_ascii=True,
             separators=(",", ":"),
@@ -1483,8 +1525,9 @@ async def refund_payment(
 
         invariant_service = PaymentInvariantService(db)
         visit_id = reference.visit_id
-        if visit_id:
-            invariant_service.lock_visit_for_payment_change(visit_id)
+        if not visit_id:
+            raise HTTPException(409, "Платёж без визита требует сверки")
+        visit = invariant_service.lock_visit_for_payment_change(visit_id)
         payment = (
             db.query(Payment)
             .options(lazyload(Payment.payment_visits))
@@ -1521,6 +1564,11 @@ async def refund_payment(
                 detail="По платежу есть возврат другим способом. Требуется сверка",
             )
 
+        debts = prepare_refund(
+            db, visit, payment, refund_amount_decimal,
+            visit_service_id=refund_data.visit_service_id,
+            whole_remaining=refund_data.whole_remaining,
+        )
         # Atomic refund: use SQL UPDATE with WHERE guard to prevent race condition.
         # Two concurrent requests could both read refunded_amount=0 and both pass
         # the available_for_refund check. This atomic UPDATE ensures only one wins.
@@ -1607,6 +1655,8 @@ async def refund_payment(
             )
 
         receipt = RefundResponse(
+            visit_service_id=refund_data.visit_service_id,
+            whole_remaining=refund_data.whole_remaining,
             id=payment.id,
             original_amount=payment.amount,
             currency=_cashier_payment_currency(payment.currency),
@@ -1618,6 +1668,8 @@ async def refund_payment(
         )
         snapshot = receipt.model_dump(mode="json", exclude={"reason"})
         snapshot["operation_amount"] = format(refund_amount_decimal, "f")
+        if debts is not None:
+            snapshot.update(service_receipt(db, visit, debts))
         replay = commit_with_client_request(
             db,
             client_request_id=client_request_id,
