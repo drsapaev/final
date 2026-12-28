@@ -128,8 +128,11 @@ class VisitLifecycleService:
         # be overwritten by a transition validated against an old status.
         self.db.flush()
         visit = (
-            self.db.query(Visit).filter(Visit.id == visit_id)
-            .with_for_update().populate_existing().first()
+            self.db.query(Visit)
+            .filter(Visit.id == visit_id)
+            .with_for_update()
+            .populate_existing()
+            .first()
         )
         if not visit:
             raise VisitNotFoundError(f"Visit {visit_id} not found")
@@ -757,7 +760,11 @@ class VisitLifecycleService:
             logger.info(
                 "visit.activate_confirmed visit_id=%s user_id=%s",
                 visit_id,
-                _numeric_actor_id(current_user) if current_user is not None else "batch",
+                (
+                    _numeric_actor_id(current_user)
+                    if current_user is not None
+                    else "batch"
+                ),
             )
             visit.status = "open"
             if commit:
@@ -884,7 +891,12 @@ class VisitLifecycleService:
         Returns:
             The updated Visit object.
         """
-        visit = self._load_visit_for_update(visit_id)
+        from app.services.encounter_financial_fence import load_payment_visit
+
+        self.db.flush()
+        visit = load_payment_visit(self.db, visit_id)
+        if not visit:
+            raise VisitNotFoundError(f"Visit {visit_id} not found")
 
         # CRITICAL: terminal statuses are NEVER touched by payment
         # changes. A refund on a closed visit is a financial operation,
