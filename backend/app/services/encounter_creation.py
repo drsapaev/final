@@ -1,7 +1,8 @@
 """Create patient-scoped standalone encounter identities transactionally."""
+
 from __future__ import annotations
 
-from sqlalchemy import inspect
+from sqlalchemy import insert, inspect
 from sqlalchemy.orm import Session
 
 from app.models.encounter import Encounter
@@ -15,15 +16,28 @@ class EncounterCreationError(ValueError):
 _CREATED_ENCOUNTERS_KEY = "encounter_creation.current_root_transaction"
 
 
-def create_standalone_encounter(db: Session, *, patient_id: int) -> Encounter:
+def create_standalone_encounter(
+    db: Session, *, patient_id: int, ordinary_registrar_cart: bool = False
+) -> Encounter:
     """Stage one new encounter without committing its owner's transaction."""
     if type(patient_id) is not int or patient_id <= 0:
         raise EncounterCreationError("Patient is required for a new encounter")
     if db.query(Patient.id).filter(Patient.id == patient_id).first() is None:
         raise EncounterCreationError("Patient is unavailable for a new encounter")
-    encounter = Encounter(patient_id=patient_id, provenance="new")
-    db.add(encounter)
-    db.flush()
+    if ordinary_registrar_cart and db.get_bind().dialect.name == "postgresql":
+        # New registrations do not establish a legacy visit link. Omit that
+        # nullable column from INSERT while retaining a persistent ORM identity
+        # for the transaction marker and the subsequent locked resolution.
+        db.flush()
+        encounter = db.scalars(
+            insert(Encounter)
+            .values(patient_id=patient_id, provenance="new")
+            .returning(Encounter)
+        ).one()
+    else:
+        encounter = Encounter(patient_id=patient_id, provenance="new")
+        db.add(encounter)
+        db.flush()
     transaction = db.get_transaction()
     marker = db.info.get(_CREATED_ENCOUNTERS_KEY)
     if marker is None or marker[0] is not transaction:
@@ -42,7 +56,12 @@ def resolve_new_encounter(
     atomically. Reusing an existing encounter after commit is denied until
     the group membership and benefit-version protocol has been established.
     """
-    if type(patient_id) is not int or patient_id <= 0 or type(encounter_id) is not int or encounter_id <= 0:
+    if (
+        type(patient_id) is not int
+        or patient_id <= 0
+        or type(encounter_id) is not int
+        or encounter_id <= 0
+    ):
         raise EncounterCreationError("Encounter is unavailable for this patient")
     transaction = db.get_transaction()
     marker = db.info.get(_CREATED_ENCOUNTERS_KEY)
@@ -66,6 +85,10 @@ def resolve_new_encounter(
         .populate_existing()
         .first()
     )
-    if encounter is not created or encounter.patient_id != patient_id or encounter.provenance != "new":
+    if (
+        encounter is not created
+        or encounter.patient_id != patient_id
+        or encounter.provenance != "new"
+    ):
         raise EncounterCreationError("Encounter is unavailable for this patient")
     return encounter
