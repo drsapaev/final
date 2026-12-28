@@ -539,7 +539,7 @@
       "id": "C02",
       "area": "Визит",
       "source": "backend/app/crud/visit.py",
-      "catalog_intent": "encounters/visits/visit_services INSERT, обязательные поля и RETURNING, политики SELECT и INSERT, привязки служебных триггеров",
+      "catalog_intent": "encounters/visits/visit_services INSERT: наблюдавшиеся поля обычной регистрации без скидки; RETURNING, политики и привязки триггеров требуют отдельного подтверждения",
       "behavior_intent": "проверить инвалидацию без прямого UPDATE, чужую привязку и полный откат",
       "metadata_complete": false,
       "checks": [
@@ -548,7 +548,9 @@
           "table": "encounters",
           "privilege": "INSERT",
           "columns": [
-            "patient_id"
+            "generation",
+            "patient_id",
+            "provenance"
           ]
         },
         {
@@ -556,8 +558,25 @@
           "table": "visits",
           "privilege": "INSERT",
           "columns": [
+            "approval_status",
+            "calendar_rescheduled",
+            "completed_as_covering",
+            "confirmed_at",
+            "confirmed_by",
+            "created_at",
+            "department",
+            "department_id",
+            "discount_mode",
+            "doctor_id",
+            "encounter_id",
+            "notes",
             "patient_id",
-            "encounter_id"
+            "reminder_generation",
+            "source",
+            "status",
+            "updated_at",
+            "visit_date",
+            "visit_time"
           ]
         },
         {
@@ -565,8 +584,15 @@
           "table": "visit_services",
           "privilege": "INSERT",
           "columns": [
-            "visit_id",
-            "service_id"
+            "code",
+            "created_at",
+            "currency",
+            "duration_minutes_snapshot",
+            "name",
+            "price",
+            "qty",
+            "service_id",
+            "visit_id"
           ]
         },
         {

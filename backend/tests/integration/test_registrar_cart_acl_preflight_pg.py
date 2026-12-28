@@ -1357,3 +1357,151 @@ def test_connection_error_cannot_expose_secret(monkeypatch):
     assert report["metadata"] == CHECK.UNPROVEN
     assert report["reason"] == "CATALOG_CONNECTION_OR_QUERY_FAILED"
     assert "SECRET-DO-NOT-PRINT" not in json.dumps(report)
+
+
+# Observed ordinary no-discount cart path on migrated PostgreSQL 17.12.
+# The visit set is pinned by the actual cart/GraphQL lock-order regression.
+# This is a diagnostic subset, not an approved executable role contract.
+VISIT_INSERT_COLUMNS = {
+    "encounters": {"patient_id", "provenance", "generation"},
+    "visits": {
+        "patient_id",
+        "encounter_id",
+        "status",
+        "notes",
+        "created_at",
+        "updated_at",
+        "completed_as_covering",
+        "discount_mode",
+        "approval_status",
+        "doctor_id",
+        "visit_date",
+        "visit_time",
+        "calendar_rescheduled",
+        "department",
+        "department_id",
+        "confirmed_at",
+        "confirmed_by",
+        "reminder_generation",
+        "source",
+    },
+    "visit_services": {
+        "visit_id",
+        "service_id",
+        "code",
+        "name",
+        "duration_minutes_snapshot",
+        "qty",
+        "price",
+        "currency",
+        "created_at",
+    },
+}
+
+
+def visit_write_specs():
+    c02 = next(row for row in CONTRACT["operations"] if row["id"] == "C02")
+    assert not c02["metadata_complete"]
+    checks = {
+        check["table"]: check
+        for check in c02["checks"]
+        if check["kind"] == "columns" and check["privilege"] == "INSERT"
+    }
+    assert set(checks) == set(VISIT_INSERT_COLUMNS)
+    for table, columns in VISIT_INSERT_COLUMNS.items():
+        assert set(checks[table]["columns"]) == columns
+    assert any(
+        check.get("reason") == "WRITE_FIELDS_AND_TRIGGER_CONTRACT_UNPROVEN"
+        for check in c02["checks"]
+    )
+    return checks
+
+
+def test_c02_visit_metadata_reports_each_observed_missing_insert_field():
+    checks = visit_write_specs()
+    sut = snapshot(
+        relations={
+            table: relation(
+                columns={
+                    field: {"privileges": ["INSERT"], "grant_options": []}
+                    for field in columns
+                }
+            )
+            for table, columns in VISIT_INSERT_COLUMNS.items()
+        }
+    )
+    for table, fields in VISIT_INSERT_COLUMNS.items():
+        spec = checks[table]
+        assert evaluate(spec, sut)[0] == CHECK.PASS
+        for field in fields:
+            missing = copy.deepcopy(sut)
+            missing["relations"][table]["columns"][field]["privileges"] = []
+            assert evaluate(spec, missing) == (CHECK.FAIL, "COLUMN_ACL_MISSING")
+    report = CHECK.assess(CONTRACT, sut, ROLE, DB)
+    assert op(report, "C02")["behavior"] == CHECK.UNPROVEN
+    assert not report["release_ready"]
+
+
+def test_actual_pg_c02_visit_insert_prerequisites(pg):
+    from psycopg import sql
+
+    admin, _ = pg
+    checks = visit_write_specs()
+    created = []
+    try:
+        for table, fields in VISIT_INSERT_COLUMNS.items():
+            identifier = sql.Identifier("public", table)
+            admin.execute(
+                sql.SQL("CREATE TABLE {} (id serial PRIMARY KEY, {})").format(
+                    identifier,
+                    sql.SQL(", ").join(
+                        sql.SQL("{} text").format(sql.Identifier(c))
+                        for c in sorted(fields)
+                    ),
+                )
+            )
+            created.append(table)
+            spec = checks[table]
+            initial = snapshot_pg(pg)
+            assert evaluate(spec, initial)[0] == CHECK.FAIL
+            # Synthetic fixture only: one newly diagnosed field missing.
+            absent = sorted(
+                fields - {"patient_id", "encounter_id", "visit_id", "service_id"}
+            )[0]
+            admin.execute(
+                sql.SQL("GRANT INSERT ({}) ON {} TO {}").format(
+                    sql.SQL(", ").join(
+                        sql.Identifier(c) for c in sorted(fields - {absent})
+                    ),
+                    identifier,
+                    sql.Identifier(ROLE),
+                )
+            )
+            assert evaluate(spec, snapshot_pg(pg)) == (CHECK.FAIL, "COLUMN_ACL_MISSING")
+            admin.execute(
+                sql.SQL("GRANT INSERT ({}) ON {} TO {}").format(
+                    sql.Identifier(absent), identifier, sql.Identifier(ROLE)
+                )
+            )
+            snap = snapshot_pg(pg)
+            assert evaluate(spec, snap)[0] == CHECK.PASS
+            assert "UPDATE" not in snap["relations"][table]["privileges"]
+            assert not CHECK.assess(CONTRACT, snap, ROLE, DB)["release_ready"]
+            assert (
+                admin.execute(
+                    sql.SQL("SELECT count(*) FROM {}").format(identifier)
+                ).fetchone()[0]
+                == 0
+            )
+            sequence = sql.Identifier("public", f"{table}_id_seq")
+            assert (
+                admin.execute(
+                    sql.SQL("SELECT is_called FROM {}").format(sequence)
+                ).fetchone()[0]
+                is False
+            )
+    finally:
+        for table in reversed(created):
+            admin.execute(
+                sql.SQL("DROP TABLE {}").format(sql.Identifier("public", table))
+            )
