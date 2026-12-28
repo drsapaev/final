@@ -38,6 +38,7 @@ def test_wizard_draft_and_preview(client, db_session, admin_user):
             Service(name="Scan", queue_tag="ultrasound", price=500, active=True),
             Service(
                 name="Wrong route",
+                service_code="SYNTHETIC-002",
                 queue_tag="ultrasound",
                 price=1500,
                 active=True,
@@ -58,6 +59,7 @@ def test_wizard_draft_and_preview(client, db_session, admin_user):
     assert result["bookable_count"] == 1
     profile = result["profiles"][0]
     assert not result["ready"] and not profile["qr_ready"]
+    assert profile["service_issues"] == {"unbookable": ["SYNTHETIC-002"]}
     assert (
         "unbookable" in profile["issues"] and "diagnostic_signer" in profile["issues"]
     )
@@ -175,10 +177,16 @@ def test_lab_readiness_requires_assignment_permissions_binding_and_room(
         )
         assert preview.status_code == 200, preview.text
         assert preview.json()["profiles"] == [profile]
+        return profile
 
-    check("lab_config")
+    assert "lab_approval" in check("lab_config")["issues"]
     _approved_clinical_configuration(db, primary, substitute)
+    assert {"lab_qc", "lab_independent"} <= set(check("lab_config")["issues"])
+    author = _staff(db, "technician", [Permission(name="lab:qc", codename="lab:qc")])
     check()
+    author.is_active = False
+    assert {"lab_qc", "lab_independent"} <= set(check("lab_config")["issues"])
+    author.is_active = True
     primary.is_active = False
     check("lab_config")
     primary.is_active = True
@@ -186,7 +194,7 @@ def test_lab_readiness_requires_assignment_permissions_binding_and_room(
     check("lab_config")
     substitute.is_active = True
     binding.is_active = False
-    check("lab_template")
+    assert check("lab_template")["service_issues"] == {"lab_template": ["l01"]}
     binding.is_active = True
     room.active = False
     check("lab_config", "no_resource", bookable=False)
@@ -250,3 +258,46 @@ def test_runtime_role_check_has_no_side_effects(guarded_pg):  # noqa: F811
             assert _registrar_connection_ready(session) is accepted
             assert session.scalar(text("SHOW search_path")) == path
             assert session.in_transaction()
+
+
+def test_lab_author_cannot_be_only_signer(db_session, admin_user, monkeypatch):
+    from app.core.config import settings
+    from app.models.role_permission import Permission
+    from app.services.diagnostic_lab import release_team_issues
+    from tests.unit.test_lab_managed_release import (
+        _approved_clinical_configuration,
+        _staff,
+    )
+
+    db = db_session
+    qc = Permission(name="lab:qc", codename="lab:qc")
+    signer = _staff(
+        db,
+        "signer",
+        [
+            Permission(name="lab:review", codename="lab:review"),
+            Permission(name="lab:release", codename="lab:release"),
+            qc,
+        ],
+    )
+    author = _staff(db, "author", [])
+    _approved_clinical_configuration(db, signer, author)
+    monkeypatch.setattr(settings, "LAB_RELEASE_REQUIRE_DISTINCT_REVIEWER", True)
+    assert release_team_issues(db) == []
+    author.is_active = False
+    qc.is_active = False
+    db.flush()
+    assert set(release_team_issues(db)) == {"lab_independent", "lab_qc"}
+    qc.is_active = True
+    db.flush()
+    assert release_team_issues(db) == ["lab_independent"]
+    monkeypatch.setattr(settings, "LAB_RELEASE_REQUIRE_DISTINCT_REVIEWER", False)
+    assert release_team_issues(db) == []
+    signer.is_active = False
+    db.flush()
+    assert set(release_team_issues(db)) == {
+        "lab_author",
+        "lab_qc",
+        "lab_reviewer",
+        "lab_release",
+    }

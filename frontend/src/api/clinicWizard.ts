@@ -8,6 +8,7 @@ const profile = z.object({
   active: z.boolean(), doctors: count, resources: count, nurses: count, services: count, bookable: count,
   registration_ready: z.boolean(), service_ready: z.boolean(), result_ready: z.boolean().nullable(),
   qr_ready: z.boolean(), issues: z.array(z.string()),
+  service_issues: z.record(z.string(), z.array(z.string())).optional(),
 });
 const nameCandidate = z.object({
   doctor_id: z.number().int().positive(), user_id: z.number().int().positive(),

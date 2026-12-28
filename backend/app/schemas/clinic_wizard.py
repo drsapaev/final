@@ -49,6 +49,7 @@ class Readiness(BaseModel):
     result_ready: bool | None
     qr_ready: bool
     issues: list[str]
+    service_issues: dict[str, list[str]] = Field(default_factory=dict)
 
 
 class Check(BaseModel):

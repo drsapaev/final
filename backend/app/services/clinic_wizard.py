@@ -55,6 +55,10 @@ def _progress(row, existing: bool) -> StoredProgress:
         raise HTTPException(409, "invalid_wizard_progress") from exc
 
 
+def _service_codes(services):
+    return sorted(str(s.service_code or s.code or f"#{s.id}") for s in services)
+
+
 def _facts(db: Session):
     directions = build_admin_queue_directions(db).directions
     doctors = {}
@@ -84,7 +88,7 @@ def _facts(db: Session):
         )
     ):
         nurses[assignment.queue_resource_id].add(assignment.user_id)
-    lab_team = None
+    lab_problems = None
     lab_codes: set[str] = set()
     resource_tags = resource_routed_tags_for_day(db, clinic_today(db))
     catalog = db.query(Service).filter(Service.active.is_(True)).all()
@@ -154,27 +158,36 @@ def _facts(db: Session):
                 for ident in clinicians.get(service.queue_tag, ())
             ):
                 bookable.add(service.id)
+
+        service_issues = {}
         if len(bookable) != len(services):
+            service_issues["unbookable"] = _service_codes(
+                s for s in services if s.id not in bookable
+            )
             issues.append("unbookable")
         ids[profile.key] = ({s.id for s in services}, bookable)
         registration = bool(services and len(bookable) == len(services))
         result = None
         if lab_tags := tags & diagnostic_lab.LAB_TAGS:
             # Keep the two reasons separate even when no one can release a report.
-            if lab_team is None:
-                lab_team = diagnostic_lab.has_release_team(db)
+            if lab_problems is None:
+                lab_problems = diagnostic_lab.release_team_issues(db)
                 lab_codes = diagnostic_lab.published_codes(db)
             room_ready = (
                 kind == "resource"
                 and any(rooms.get(tag) for tag in lab_tags)
                 and all(len(rooms.get(s.queue_tag, ())) == 1 for s in services)
             )
-            if not lab_team or not room_ready:
-                issues.append("lab_config")
-            if not services or any(
-                not diagnostic_lab.has_binding(s, lab_codes) for s in services
-            ):
+            if lab_problems or not room_ready:
+                issues.extend(["lab_config", *lab_problems])
+                if not room_ready:
+                    issues.append("lab_room")
+            missing_bindings = _service_codes(
+                s for s in services if not diagnostic_lab.has_binding(s, lab_codes)
+            )
+            if not services or missing_bindings:
                 issues.append("lab_template")
+                service_issues["lab_template"] = missing_bindings
             result = registration and not {"lab_config", "lab_template"}.intersection(
                 issues
             )
@@ -204,6 +217,7 @@ def _facts(db: Session):
                 qr_ready=direction.public_availability
                 and direction.permanent_address_exists,
                 issues=issues,
+                service_issues=service_issues,
             )
         )
     return profiles, ids, missing_names

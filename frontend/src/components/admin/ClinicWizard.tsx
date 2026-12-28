@@ -49,7 +49,12 @@ function ProfileFacts({ profile: p, step }: { profile: ClinicProfile; step: numb
     {step !== 3 && <p>{t('clinicWizard.bookable')} {p.bookable} / {p.services}</p>}
     <dl className="cw-summary">{facts.map(([label, value]) =>
       <div key={label}><dt>{t('clinicWizard.' + label)}</dt><dd>{value}</dd></div>)}</dl>
-    {!!p.issues.length && <ul>{p.issues.map(issue => <li key={issue}>{t('clinicWizard.' + issue)}</li>)}</ul>}
+    {!!p.issues.length && <ul>{p.issues.map(issue => {
+      const codes = p.service_issues?.[issue];
+      return <li key={issue}>{t('clinicWizard.' + issue)}
+        {!!codes?.length && <strong> · {codes.join(', ')}</strong>}
+      </li>;
+    })}</ul>}
   </article>;
 }
 
@@ -223,6 +228,7 @@ export default function ClinicWizard({ directions, onRefresh }: Props) {
         </>}
       {step === 5 && valid && <ClinicWizardTabs key={revision} selection={draft} {...shared} />}
       {step === 6 && <>
+        <p>{t('clinicWizard.manualChecks')}</p>
         <div className="cw-grid">{checks.map(check =>
           <p key={check.code}>{t('clinicWizard.' + check.code)} · <strong>
             {t('clinicWizard.' + check.status)} ({check.count})</strong></p>)}</div>

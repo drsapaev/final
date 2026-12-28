@@ -103,12 +103,18 @@ describe('Clinic setup', () => {
   it('resumes a saved step and checks actual readiness without a booking', async () => {
     api.get.mockResolvedValue({ data: saved });
     api.post.mockResolvedValueOnce({ data: {
-      ready: false, profiles: saved.profiles, service_count: 5, bookable_count: 4,
+      ready: false, profiles: [{
+        ...saved.profiles[0], issues: ['lab_qc', 'lab_independent', 'lab_template'],
+        service_issues: { lab_template: ['L01', 'L05'] },
+      }], service_count: 5, bookable_count: 4,
     } });
     wizard();
     fireEvent.click(await screen.findByRole('button', { name: 'clinicWizard.run' }));
     await screen.findByText('clinicWizard.notReady');
-    expect(screen.getByText('clinicWizard.diagnostic_signer')).toBeVisible();
+    expect(screen.getByText('clinicWizard.lab_independent')).toBeVisible();
+    expect(screen.getByText('clinicWizard.lab_qc')).toBeVisible();
+    expect(screen.getByText(/L01, L05/)).toBeVisible();
+    expect(screen.getByText('clinicWizard.manualChecks')).toBeVisible();
     expect(api.post).toHaveBeenCalledTimes(1);
     expect(api.post).toHaveBeenCalledWith('/admin/clinic-wizard/check', { selected: ['xray'] });
     expect(api.put).not.toHaveBeenCalled();

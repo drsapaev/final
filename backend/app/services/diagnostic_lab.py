@@ -6,6 +6,7 @@ from fastapi import HTTPException
 from sqlalchemy import or_, select
 from sqlalchemy.orm import aliased, selectinload
 
+from app.core.config import settings
 from app.crud import audit
 from app.models.diagnostic_study import DiagnosticReferral
 from app.models.lab import (
@@ -26,6 +27,7 @@ from app.models.patient import Patient
 from app.models.service_execution import ServiceExecution
 from app.models.user import User
 from app.models.visit import Visit, VisitService
+from app.services.authorization.staff import staff_authorization_service
 from app.services.diagnostic_payment import require_paid_diagnostic_referral
 from app.services.emr_lab_workspace_service import record_lab_review
 from app.services.lab_reporting import LabReportingService
@@ -35,33 +37,61 @@ from app.services.visit_lifecycle_service import VisitLifecycleService
 LAB_TAGS = frozenset({"lab", "laboratory"})
 
 
-def has_release_team(db) -> bool:
-    """An approved, active team must cover both managed release actions."""
-    config = LabClinicalConfigurationVersion
-    assigned = db.scalars(
-        select(User)
-        .select_from(config)
-        .join(
-            User,
-            or_(
-                User.id == config.primary_lab_physician_user_id,
-                User.id == config.substitute_lab_physician_user_id,
-            ),
-        )
-        .where(
-            config.status == "APPROVED",
-            config.approved_at.isnot(None),
-            User.role == "Lab",
-            User.is_active.is_(True),
-        )
-    )
-    # Role membership alone does not grant either clinical action. The
-    # assigned primary and substitute can cover the two actions separately.
+def release_team_issues(db) -> list[str]:
+    """Can active Lab staff complete one new report under its pinned rules?"""
     lab = LabReportingService(db)
-    permissions = set()
-    for physician in assigned:
-        permissions.update(lab._workflow_permissions(physician))
-    return {"lab:review", "lab:release"}.issubset(permissions)
+    config = lab._approved_configuration_for_binding()
+    if config is None:
+        return ["lab_approval"]
+    assigned = {
+        config.primary_lab_physician_user_id,
+        config.substitute_lab_physician_user_id,
+    }
+    # An administrator is not a substitute for an operational Lab author.
+    # QC may be recorded by either author or signatory, or a third Lab employee.
+    authors, reviewers, releasers = set(), set(), set()
+    has_qc = False
+    staff = db.scalars(
+        select(User)
+        .where(User.role == "Lab", User.is_active.is_(True))
+        .order_by(User.id.in_(assigned - {None}).desc(), User.id)
+    )
+    for user in staff:
+        if not staff_authorization_service.can_write_lab(user):
+            continue
+        authors.add(user.id)
+        if has_qc and user.id not in assigned:
+            continue
+        grants = lab._workflow_permissions(user)
+        has_qc |= "lab:qc" in grants
+        if user.id in assigned:
+            if "lab:review" in grants:
+                reviewers.add(user.id)
+            if "lab:release" in grants:
+                releasers.add(user.id)
+
+    problems = []
+    if not authors:
+        problems.append("lab_author")
+    if not has_qc:
+        problems.append("lab_qc")
+    if not reviewers:
+        problems.append("lab_reviewer")
+    if not releasers:
+        problems.append("lab_release")
+    if (
+        authors
+        and reviewers
+        and releasers
+        and settings.LAB_RELEASE_REQUIRE_DISTINCT_REVIEWER
+        and not any(reviewers - {author} and releasers - {author} for author in authors)
+    ):
+        problems.append("lab_independent")
+    return problems
+
+
+def has_release_team(db) -> bool:
+    return not release_team_issues(db)
 
 
 def published_codes(db) -> set[str]:
