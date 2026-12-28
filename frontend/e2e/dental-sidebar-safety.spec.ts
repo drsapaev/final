@@ -55,7 +55,7 @@ test.describe('Dental draft ownership and sidebar navigation', () => {
     await page.getByRole('button', { name: /SYNTHETIC Bravo/ }).click();
     await expect(page).not.toHaveURL(/98771|94101/);
     await visit.click();
-    await expect(page).toHaveURL(/tab=visit/);
+    await expect(page).toHaveURL(/\/doctor\/dentistry\?tab=visit$/);
     await expect(page.getByText(/Для протокола визита нужен канонический visit_id/)).toBeVisible();
     await expect(field).toHaveCount(0);
     await page.locator('.mac-sidebar-nav').getByRole('button', { name: 'Фотоархив' }).click();
@@ -76,7 +76,7 @@ test.describe('Dental draft ownership and sidebar navigation', () => {
     await page.getByRole('button', { name: /SYNTHETIC Bravo/ }).click();
     await expect(page).not.toHaveURL(/98771|94101/);
     await visit.click();
-    await expect(page).toHaveURL(/tab=visit/);
+    await expect(page).toHaveURL(/\/doctor\/dentistry\?tab=visit$/);
     await expect(page.getByText(/Для протокола визита нужен канонический visit_id/)).toBeVisible();
     await expect(field).toHaveCount(0);
 
