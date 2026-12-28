@@ -638,6 +638,7 @@ def create_cart_appointments(
                 # Раньше create_visit() коммитил каждый визит отдельно, и
                 # сбой на позднем визите/invoice оставлял частичные данные.
                 commit=False,
+                ordinary_registrar_cart=effective_discount_mode == "none",
             )
             logger.info("REGISTRATION: Визит %d создан через create_visit()", visit.id)
 
