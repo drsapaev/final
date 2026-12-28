@@ -38793,6 +38793,11 @@ export type components = {
             patient_name: string;
             /** Visit Id */
             visit_id?: number | null;
+            /**
+             * Services Names
+             * @description Наименования услуг визита в порядке добавления, без распределения суммы платежа.
+             */
+            services_names?: string[];
             /** Amount */
             amount: string;
             /** Currency */

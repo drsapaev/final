@@ -117549,6 +117549,14 @@
             ],
             "title": "Visit Id"
           },
+          "services_names": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Services Names",
+            "description": "Наименования услуг визита в порядке добавления, без распределения суммы платежа."
+          },
           "amount": {
             "type": "string",
             "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
