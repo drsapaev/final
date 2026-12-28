@@ -934,8 +934,8 @@
       "id": "Q07",
       "area": "После COMMIT",
       "source": "backend/app/api/v1/endpoints/registrar_wizard/_cart.py",
-      "catalog_intent": "чтение сумм связей, услуг и тегов, пациента, врача и пользователя по ветке, контракт аудита",
-      "behavior_intent": "потеря ответа после фиксации, отсутствие дублей",
+      "catalog_intent": "чтение сумм связей, услуг и тегов, пациента, врача и пользователя по ветке, наблюдаемые поля INSERT журнала аудита, RETURNING id и связанная последовательность",
+      "behavior_intent": "потеря ответа после фиксации, отсутствие дублей, фактическая запись аудита и наблюдаемость отказа без изменения рабочей БД",
       "metadata_complete": false,
       "checks": [
         {
@@ -977,6 +977,41 @@
           "kind": "table",
           "table": "users",
           "privilege": "SELECT"
+        },
+        {
+          "kind": "columns",
+          "table": "patient_access_audit_logs",
+          "privilege": "INSERT",
+          "columns": [
+            "action",
+            "actor_patient_id",
+            "actor_staff_user_id",
+            "actor_telegram_user_id",
+            "actor_type",
+            "correlation_id",
+            "extra_data",
+            "ip_address",
+            "outcome",
+            "resource_id",
+            "resource_type",
+            "session_id",
+            "subject_patient_id",
+            "timestamp",
+            "user_agent"
+          ]
+        },
+        {
+          "kind": "columns",
+          "table": "patient_access_audit_logs",
+          "privilege": "SELECT",
+          "columns": [
+            "id"
+          ]
+        },
+        {
+          "kind": "sequence",
+          "table": "patient_access_audit_logs",
+          "column": "id"
         },
         {
           "kind": "unproven",

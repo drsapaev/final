@@ -1019,6 +1019,147 @@ def test_actual_pg_deferred_trigger_identity_and_disabled_trigger(pg):
         admin.execute("DROP FUNCTION public.acl_demo_guard()")
 
 
+AUDIT_INSERT_COLUMNS = {
+    "action",
+    "actor_patient_id",
+    "actor_staff_user_id",
+    "actor_telegram_user_id",
+    "actor_type",
+    "correlation_id",
+    "extra_data",
+    "ip_address",
+    "outcome",
+    "resource_id",
+    "resource_type",
+    "session_id",
+    "subject_patient_id",
+    "timestamp",
+    "user_agent",
+}
+
+
+def audit_specs():
+    q07 = next(row for row in CONTRACT["operations"] if row["id"] == "Q07")
+    assert not q07["metadata_complete"]
+    specs = [
+        check
+        for check in q07["checks"]
+        if check.get("table") == "patient_access_audit_logs"
+    ]
+    assert len(specs) == 3
+    by_kind = {(check["kind"], check.get("privilege")): check for check in specs}
+    insert = by_kind[("columns", "INSERT")]
+    select_id = by_kind[("columns", "SELECT")]
+    sequence = by_kind[("sequence", None)]
+    assert set(insert["columns"]) == AUDIT_INSERT_COLUMNS
+    assert select_id["columns"] == ["id"] and sequence["column"] == "id"
+    assert any(
+        check.get("reason") == "POST_COMMIT_AUDIT_UNPROVEN" for check in q07["checks"]
+    )
+    return insert, select_id, sequence
+
+
+def test_q07_audit_metadata_requires_observed_write_shape():
+    insert, select_id, sequence = audit_specs()
+    columns = {
+        name: {"privileges": ["INSERT"], "grant_options": []}
+        for name in AUDIT_INSERT_COLUMNS
+    }
+    columns["id"] = {"privileges": ["SELECT"], "grant_options": []}
+    seq = {
+        "usage": True,
+        "update": False,
+        "schema_usage": True,
+        "owner_usage": False,
+        "owner_set": False,
+    }
+    rel = relation(columns=columns, sequences={"id": [seq]})
+    snap = snapshot(relations={"patient_access_audit_logs": rel})
+    for spec in (insert, select_id, sequence):
+        assert evaluate(spec, snap)[0] == CHECK.PASS
+    for field in AUDIT_INSERT_COLUMNS:
+        missing = copy.deepcopy(snap)
+        missing["relations"]["patient_access_audit_logs"]["columns"][field][
+            "privileges"
+        ] = []
+        assert evaluate(insert, missing) == (CHECK.FAIL, "COLUMN_ACL_MISSING")
+    report = CHECK.assess(CONTRACT, snap, ROLE, DB)
+    assert op(report, "Q07")["behavior"] == CHECK.UNPROVEN
+    assert not report["release_ready"]
+
+
+def test_actual_pg_q07_audit_column_and_sequence_prerequisites(pg):
+    from psycopg import sql
+
+    admin, _ = pg
+    insert, select_id, sequence = audit_specs()
+    columns = sorted(AUDIT_INSERT_COLUMNS)
+    admin.execute(
+        sql.SQL(
+            "CREATE TABLE public.patient_access_audit_logs (id serial PRIMARY KEY, {})"
+        ).format(
+            sql.SQL(", ").join(
+                sql.SQL("{} text").format(sql.Identifier(c)) for c in columns
+            )
+        )
+    )
+    try:
+        initial = snapshot_pg(pg)
+        for spec in (insert, select_id, sequence):
+            assert evaluate(spec, initial)[0] == CHECK.FAIL
+        admin.execute(
+            sql.SQL(
+                "GRANT INSERT ({}) ON public.patient_access_audit_logs TO {}"
+            ).format(
+                sql.SQL(", ").join(
+                    sql.Identifier(c) for c in columns if c != "outcome"
+                ),
+                sql.Identifier(ROLE),
+            )
+        )
+        assert evaluate(insert, snapshot_pg(pg)) == (CHECK.FAIL, "COLUMN_ACL_MISSING")
+        admin.execute(
+            "GRANT INSERT (outcome) ON public.patient_access_audit_logs TO registrar_acl_demo"
+        )
+        assert evaluate(insert, snapshot_pg(pg))[0] == CHECK.PASS
+        assert evaluate(select_id, snapshot_pg(pg))[0] == CHECK.FAIL
+        admin.execute(
+            "GRANT SELECT (id) ON public.patient_access_audit_logs TO registrar_acl_demo"
+        )
+        assert evaluate(select_id, snapshot_pg(pg))[0] == CHECK.PASS
+        assert evaluate(sequence, snapshot_pg(pg))[0] == CHECK.FAIL
+        admin.execute(
+            "GRANT USAGE ON SEQUENCE public.patient_access_audit_logs_id_seq TO registrar_acl_demo"
+        )
+        snap = snapshot_pg(pg)
+        assert evaluate(sequence, snap)[0] == CHECK.PASS
+        # No table-wide read or update is required by this metadata subset.
+        assert (
+            "SELECT" not in snap["relations"]["patient_access_audit_logs"]["privileges"]
+        )
+        assert (
+            "UPDATE" not in snap["relations"]["patient_access_audit_logs"]["privileges"]
+        )
+        report = CHECK.assess(CONTRACT, snap, ROLE, DB)
+        assert op(report, "Q07")["behavior"] == CHECK.UNPROVEN
+        assert not report["release_ready"]
+        # Catalogue collection never inserts an audit row or advances its sequence.
+        assert (
+            admin.execute(
+                "SELECT count(*) FROM public.patient_access_audit_logs"
+            ).fetchone()[0]
+            == 0
+        )
+        assert (
+            admin.execute(
+                "SELECT is_called FROM public.patient_access_audit_logs_id_seq"
+            ).fetchone()[0]
+            is False
+        )
+    finally:
+        admin.execute("DROP TABLE public.patient_access_audit_logs")
+
+
 def test_actual_pg_invoice_total_trigger_catalogue_only(pg):
     admin, _ = pg
     cart = next(row for row in CONTRACT["operations"] if row["id"] == "C04")
