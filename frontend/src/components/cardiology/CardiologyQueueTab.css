@@ -66,3 +66,21 @@
 .cardio-queue__phone {
   margin-top: 4px;
 }
+
+.cardio-queue__header > div,
+.cardio-queue__patient,
+.cardio-queue__actions {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.cardio-queue__actions > button {
+  white-space: normal;
+  max-width: 100%;
+  height: auto;
+  min-height: 40px;
+}
+@media (max-width: 680px) {
+  .cardio-queue__entry { padding: 12px; gap: 12px; }
+  .cardio-queue__actions { width: 100%; }
+  .cardio-queue__actions > button { flex: 1 1 140px; min-height: 44px; }
+}

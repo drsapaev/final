@@ -1,18 +1,9 @@
 import { useEffect, useState } from 'react';
 import '../styles/dark-theme-visibility-fix.css';
 import AIAssistant from '../components/ai/AIAssistant';
-import { Button, Card, CardContent, CardHeader, AnimatedTransition } from '../components/ui/macos';
+import { Card, CardContent, CardHeader, AnimatedTransition } from '../components/ui/macos';
 import './doctor.css';
 import '../styles/animations.css';
-import {
-  Activity,
-  Calendar,
-  Download,
-  FileText,
-  Heart,
-  Pill } from
-'lucide-react';
-
 // ✅ УЛУЧШЕНИЕ: Универсальные хуки для устранения дублирования
 import { useTouchDevice } from '../hooks/useEnhancedMediaQuery';
 import useDoctorQueue from '../hooks/useDoctorQueue';
@@ -49,7 +40,7 @@ const DoctorPanel = () => {
   // PR-UI-15-2: all DoctorPanel style objects + resolved theme colors,
   // extracted verbatim to ./doctor/useDoctorStyles.
   const styles = useDoctorStyles();
-  const { isMobile, isTablet, pageStyle, contentStyle } = styles;
+  const { pageStyle, contentStyle } = styles;
 
   // PR-UI-15-1: tab/URL/filter view-state slice (verbatim port).
   const {
@@ -117,13 +108,12 @@ const DoctorPanel = () => {
     <div style={pageStyle}>
 
       {/* Основной контент */}
-      <main style={contentStyle}>
+      <div style={contentStyle}>
         {/* Вкладки — PR-UI-15-2: verbatim JSX moved to views/DoctorTabsNav */}
         <DoctorTabsNav
           activeTab={activeTab}
           setDoctorTab={setDoctorTab}
           queueStatsWaiting={queueStats.waiting}
-          styles={styles}
           t={t} />
 
         {/* Контент вкладок — PR-UI-15 (plan item 5): локальный ErrorBoundary
@@ -137,7 +127,9 @@ const DoctorPanel = () => {
           <DoctorDashboardTab
             patientsCount={patients.length}
             appointmentStats={appointmentStats}
-            styles={styles} />
+            loading={loading}
+            loadError={loadError}
+            onRetry={loadData} />
           }
 
           {activeTab === 'patients' &&
@@ -186,7 +178,7 @@ const DoctorPanel = () => {
             <Card>
               <CardHeader>
                 <h2 className="doctor-section-title">
-                  AI Помощник врача
+                  {t('doctor.tab_ai')}
                 </h2>
               </CardHeader>
               <CardContent>
@@ -202,46 +194,10 @@ const DoctorPanel = () => {
           }
 
           {activeTab === 'reports' &&
-          <AnimatedTransition type="fade" delay={100}>
-            <Card>
-              <CardHeader>
-                <h2 className="doctor-section-title">
-                  Отчеты и аналитика
-                </h2>
-              </CardHeader>
-              <CardContent>
-                <div className={`doctor-reports-grid doctor-reports-grid-${isMobile ? '1' : isTablet ? '2' : '3'}`}>
-                  <Button variant="primary" fullWidth disabled title={t('doctor.feature_in_development')}>
-                    <FileText size={20} />
-                    Отчет по пациентам
-                  </Button>
-                  <Button variant="secondary" fullWidth disabled title={t('doctor.feature_in_development')}>
-                    <Calendar size={20} />
-                    Отчет по записям
-                  </Button>
-                  <Button variant="secondary" color="success" fullWidth disabled title={t('doctor.feature_in_development')}>
-                    <Activity size={20} />
-                    Статистика работы
-                  </Button>
-                  <Button variant="secondary" color="warning" fullWidth disabled title={t('doctor.feature_in_development')}>
-                    <Pill size={20} />
-                    Отчет по лекарствам
-                  </Button>
-                  <Button variant="secondary" color="info" fullWidth disabled title={t('doctor.feature_in_development')}>
-                    <Heart size={20} />
-                    Медицинская статистика
-                  </Button>
-                  <Button variant="ghost" fullWidth disabled title={t('doctor.feature_in_development')}>
-                    <Download size={20} />
-                    Экспорт всех данных
-                  </Button>
-                </div>
-              </CardContent>
-            </Card>
-          </AnimatedTransition>
+          <p role="status">{t('doctor.tab_reports')} · {t('doctor.feature_in_development')}</p>
           }
         </ErrorBoundary>
-      </main>
+      </div>
 
       {visiblePatient &&
       <DoctorPatientInfo

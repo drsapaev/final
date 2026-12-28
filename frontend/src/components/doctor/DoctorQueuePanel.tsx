@@ -1,5 +1,4 @@
 import { useState, useEffect, useRef } from 'react';
-import type { CSSProperties } from 'react';
 import logger from '../../utils/logger';
 import { api, getAuthSessionGeneration } from '../../api/client';
 import DoctorQueueVisit from './DoctorQueueVisit';
@@ -679,13 +678,8 @@ const DoctorQueuePanel = ({
       }
 
       {/* Информация о враче и очереди */}
-      <Card style={{ padding: 'var(--mac-spacing-4)' }}>
-        <div style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          marginBottom: 'var(--mac-spacing-4)'
-        }}>
+      <Card className="doctor-queue-summary" padding="small">
+        <div className="doctor-flex-between">
           <div style={{ display: 'flex', alignItems: 'center' }}>
             <User size={24} style={{ marginRight: 'var(--mac-spacing-3)', color: 'var(--mac-accent)' }} />
             <div>
@@ -702,7 +696,8 @@ const DoctorQueuePanel = ({
                 alignItems: 'center',
                 fontSize: 'var(--mac-font-size-sm)',
                 color: 'var(--mac-text-secondary)',
-                gap: 'var(--mac-spacing-4)',
+                gap: 'var(--mac-spacing-2)',
+                flexWrap: 'wrap',
                 marginTop: 'var(--mac-spacing-1)'
               }}>
                 <span>{specialtyKey ? t(specialtyKey) : queueDoctor.specialty}</span>
@@ -723,91 +718,22 @@ const DoctorQueuePanel = ({
           )}
         </div>
 
-        {/* Статистика очереди */}
-        <div style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))',
-          gap: 'var(--mac-spacing-4)'
-        }}>
-          <div style={{ textAlign: 'center' }}>
-            <div style={{
-              fontSize: 'var(--mac-font-size-2xl)',
-              fontWeight: 'var(--mac-font-weight-bold)',
-              color: 'var(--mac-accent)',
-              marginBottom: 'var(--mac-spacing-1)'
-            }}>
-              {queueStats.total}
-            </div>
-            <div style={{
-              fontSize: 'var(--mac-font-size-sm)',
-              color: 'var(--mac-text-secondary)'
-            }}>
-              Всего
-            </div>
-          </div>
-          <div style={{ textAlign: 'center' }}>
-            <div style={{
-              fontSize: 'var(--mac-font-size-2xl)',
-              fontWeight: 'var(--mac-font-weight-bold)',
-              color: 'var(--mac-warning)',
-              marginBottom: 'var(--mac-spacing-1)'
-            }}>
-              {queueStats.waiting}
-            </div>
-            <div style={{
-              fontSize: 'var(--mac-font-size-sm)',
-              color: 'var(--mac-text-secondary)'
-            }}>
-              Ожидают
-            </div>
-          </div>
-          <div style={{ textAlign: 'center' }}>
-            <div style={{
-              fontSize: 'var(--mac-font-size-2xl)',
-              fontWeight: 'var(--mac-font-weight-bold)',
-              color: 'var(--mac-success)',
-              marginBottom: 'var(--mac-spacing-1)'
-            }}>
-              {queueStats.served}
-            </div>
-            <div style={{
-              fontSize: 'var(--mac-font-size-sm)',
-              color: 'var(--mac-text-secondary)'
-            }}>
-              Приняты
-            </div>
-          </div>
-          <div style={{ textAlign: 'center' }}>
-            <div style={{
-              fontSize: 'var(--mac-font-size-2xl)',
-              fontWeight: 'var(--mac-font-weight-bold)',
-              color: 'var(--mac-accent)',
-              marginBottom: 'var(--mac-spacing-1)'
-            }}>
-              {queueStats.online_entries}
-            </div>
-            <div style={{
-              fontSize: 'var(--mac-font-size-sm)',
-              color: 'var(--mac-text-secondary)'
-            }}>
-              Онлайн
-            </div>
-          </div>
-        </div>
+        <dl className="doctor-queue-counts">
+          <div><dt>{t('cardio.cardio_panel_summary_total')}</dt><dd>{queueStats.total}</dd></div>
+          <div><dt>{t('cardio.cardio_panel_summary_waiting')}</dt><dd>{queueStats.waiting}</dd></div>
+          <div><dt>{t('cardio.cardio_panel_summary_completed')}</dt><dd>{queueStats.served}</dd></div>
+          <div><dt>{t('misc.dqp_onlayn')}</dt><dd>{queueStats.online_entries}</dd></div>
+        </dl>
       </Card>
 
       {/* Список пациентов в очереди */}
-      <Card style={{ overflow: 'hidden' }}>
+      <Card padding="none">
         <div style={{
           padding: 'var(--mac-spacing-4)',
           backgroundColor: 'var(--mac-bg-secondary)',
           borderBottom: '1px solid var(--mac-border)'
         }}>
-          <div style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between'
-          }}>
+          <div className="doctor-flex-between">
             <h3 style={{
               margin: 0,
               color: 'var(--mac-text-primary)',
@@ -864,19 +790,16 @@ const DoctorQueuePanel = ({
                   }
                 }}>
                 
-                  <div style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between'
-                }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--mac-spacing-4)' }}>
+                  <div className="doctor-flex-between doctor-ticket">
+                    <div className="doctor-ticket-identity">
                       {/* Номер в очереди */}
                       <div style={{
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'center',
-                      width: '48px',
-                      height: '48px',
+                      flexShrink: 0,
+                      minWidth: '44px',
+                      height: '44px',
                       backgroundColor: 'var(--mac-bg-accent)',
                       borderRadius: '50%',
                       border: '2px solid var(--mac-accent)'
@@ -912,11 +835,7 @@ const DoctorQueuePanel = ({
                             {entry.phone}
                           </div>
                       }
-                        <div style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 'var(--mac-spacing-2)'
-                      }}>
+                        <div className="doctor-flex-wrap">
                           <Badge variant="outline">
                             {source.icon} {source.label}
                           </Badge>
@@ -931,11 +850,7 @@ const DoctorQueuePanel = ({
                       </div>
                     </div>
 
-                    <div style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 'var(--mac-spacing-3)'
-                  }}>
+                    <div className="doctor-flex-wrap doctor-ticket-actions">
                       {/* Статус */}
                       <div style={{ textAlign: 'center' }}>
                         <Badge variant={status.color}>
@@ -1010,40 +925,18 @@ const DoctorQueuePanel = ({
         </div>
       </Card>
 
-      {/* Информация о настройках очереди */}
-      {doctorInfo &&
-      <Card style={{
-        padding: 'var(--mac-spacing-4)',
-        backgroundColor: 'var(--mac-bg-accent)',
-        border: '1px solid var(--mac-accent)'
-      }}>
-          <h4 style={{
-          margin: '0 0 8px 0',
-          fontWeight: 'var(--mac-font-weight-semibold)',
-          color: 'var(--mac-accent)',
-          fontSize: 'var(--mac-font-size-md)',
-          display: 'flex',
-          alignItems: 'center',
-          gap: 'var(--mac-spacing-2)'
-        }}>
-            ⚙️ Настройки очереди:
-          </h4>
-          <div style={{
-          fontSize: 'var(--mac-font-size-sm)',
-          color: 'var(--mac-text-secondary)',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 'var(--mac-spacing-1)'
-        }}>
-            <div>Стартовый номер онлайн: #{doctorInfo?.queue_settings?.start_number || '—'}</div>
-            <div>Лимит в день: {doctorInfo?.queue_settings?.max_per_day ?? '—'}</div>
-            <div>Часовой пояс: {doctorInfo?.queue_settings?.timezone || '—'}</div>
-            {doctorInfo?.doctor?.cabinet &&
-          <div>Кабинет: {doctorInfo.doctor.cabinet}</div>
-          }
+      {doctorInfo && (
+        <details className="doctor-queue-settings">
+          <summary>{t('clinicWizard.queue')}</summary>
+          <div className="doctor-flex-wrap">
+            <span>{t('admin2.qrm_field_start_number')} #{doctorInfo.queue_settings?.start_number || '—'}</span>
+            <span>{t('admin2.qs_label_max_per_day')} {doctorInfo.queue_settings?.max_per_day ?? '—'}</span>
+            <span>{t('admin2.qs_timezone')} · {doctorInfo.queue_settings?.timezone || '—'}</span>
+            {doctorInfo.doctor?.cabinet && doctorInfo.doctor.cabinet !== queueDoctor.cabinet &&
+              <span>{t('admin2.qs_label_cabinet')} {doctorInfo.doctor.cabinet}</span>}
           </div>
-        </Card>
-      }
+        </details>
+      )}
     </div>);
 
 };

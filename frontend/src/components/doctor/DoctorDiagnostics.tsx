@@ -4,6 +4,7 @@ import { useTranslation } from '../../i18n/useTranslation';
 import { formatRegistrarDateTime } from '../../utils/dateUtils';
 import { Button } from '../ui/macos';
 import type { QueueVisitTarget } from './queueVisitIdentity';
+import './DiagnosticRoom.css';
 
 type StudyServiceDto = { id: number; name: string; price?: string | number | null; currency?: string | null };
 // An appointment or a direct link can open a verified chart without a queue ticket.
@@ -134,11 +135,11 @@ function DiagnosticControls({ session, target, canRefer }: Props & { session: nu
     setTab(tab === next ? null : next);
   };
   return (
-    <section className="my-3 flex flex-col gap-3" aria-label={t('doctor.diagnostic_results')}>
-      <div className="flex flex-wrap gap-2">
-        <Button type="button" variant="outline" disabled={pending} aria-expanded={tab === 'results'}
+    <section className="doctor-diagnostics" aria-label={t('doctor.diagnostic_results')}>
+      <div className="diagnostic-room__row">
+        <Button type="button" variant={tab === 'results' ? 'primary' : 'outline'} disabled={pending} aria-expanded={tab === 'results'}
           onClick={() => toggle('results')}>{t('doctor.diagnostic_results')}</Button>
-        {allowReferral && <Button type="button" variant="outline" disabled={pending} aria-expanded={tab === 'services'}
+        {allowReferral && <Button type="button" variant={tab === 'services' ? 'primary' : 'outline'} disabled={pending} aria-expanded={tab === 'services'}
           onClick={() => toggle('services')}>{t('doctor.diagnostic_referral')}</Button>}
         {tab && <Button type="button" variant="ghost" disabled={pending || loading}
           onClick={() => setRefresh(count => count + 1)}>{t('common.refresh')}</Button>}
@@ -170,7 +171,7 @@ function DiagnosticControls({ session, target, canRefer }: Props & { session: nu
             </div> : <p>{t('doctor.diagnostic_no_services')}</p>
           ) : tab === 'results' && (
             results.length ? results.map(item => (
-              <article key={`${item.id}:${item.version}`} className="rounded border p-3">
+              <article key={`${item.id}:${item.version}`} className="doctor-diagnostics__result">
                 <h3 className="font-semibold">{item.service_name} · {item.patient_name} (#{item.patient_id})</h3>
                 <p>{t('doctor.diagnostic_visit')} №{item.source_visit_id} · {t('emr_workspace.version', { version: item.version })}
                   {' · '}<time dateTime={item.signed_at}>{formatRegistrarDateTime(item.signed_at)}</time></p>

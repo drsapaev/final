@@ -21,3 +21,50 @@
 .diagnostic-room__row > span { flex: 1 1 230px; }
 .diagnostic-room p { margin: 0; }
 .diagnostic-room__form label { display: grid; gap: 8px; }
+
+.doctor-diagnostics,
+.doctor-diagnostics__result {
+  display: grid;
+  gap: var(--mac-spacing-3, 12px);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.doctor-diagnostics {
+  margin-block: var(--mac-spacing-3, 12px);
+}
+.doctor-diagnostics__result {
+  padding: var(--mac-spacing-4, 16px);
+  background: var(--mac-card-bg);
+  border-radius: var(--mac-radius-md, 8px);
+  border: 1px solid var(--mac-card-border);
+}
+.doctor-diagnostics__result :is(h3, p) { margin: 0; }
+.doctor-diagnostics__result > button { justify-self: start; }
+.doctor-diagnostics__result p { white-space: pre-wrap; }
+.doctor-workspace-tools > .doctor-diagnostics,
+.doctor-workspace-tools > .diagnostic-room {
+  margin: 0;
+  max-width: 100%;
+}
+.doctor-workspace-tools > .diagnostic-room {
+  flex: 1 1 340px;
+  padding: 8px 12px;
+}
+.doctor-workspace-tools > .doctor-diagnostics:has([aria-expanded="true"]),
+.doctor-workspace-tools > .diagnostic-room:has([aria-pressed="true"]) {
+  flex-basis: 100%;
+}
+.diagnostic-room__row > button,
+.doctor-diagnostics__result > button {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  height: auto;
+  min-height: 40px;
+}
+@media (max-width: 680px) {
+  .diagnostic-room__row > button,
+  .doctor-diagnostics__result > button {
+    min-height: 44px;
+  }
+}

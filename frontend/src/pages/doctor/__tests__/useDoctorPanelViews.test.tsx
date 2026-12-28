@@ -80,45 +80,56 @@ describe('doctor views (PR-UI-15-2)', () => {
     expect(screen.getByRole('button', { name: 'Повторить' })).toBeInTheDocument();
   });
 
-  it('DoctorDashboardTab renders the four stat cards', () => {
-    // Minimal styles stub — the verbatim styles hook needs ThemeContext;
-    // the smoke render verifies the stats wiring, not the theming.
-    const styles = {
-      dashboardGridStyle: {}, statCardStyle: {}, statCardHoverStyle: {},
-      primaryColor: '#000', successColor: '#000', warningColor: '#000', accentColor: '#000',
-      getColor: () => '#000', getShadow: () => 'none',
-    } as unknown as Parameters<typeof DoctorDashboardTab>[0]['styles'];
-    renderWithProviders(
-      <DoctorDashboardTab
-        patientsCount={4}
-        appointmentStats={{ scheduled: 3, inProgress: 2, completed: 1 }}
-        styles={styles}
-      />,
-    );
-    expect(screen.getByText('4')).toBeInTheDocument();
-    expect(screen.getByText('3')).toBeInTheDocument();
-    expect(screen.getByText('2')).toBeInTheDocument();
-    expect(screen.getByText('1')).toBeInTheDocument();
-    expect(screen.getByText('Активных пациентов')).toBeInTheDocument();
-    expect(screen.getByText('Записей на сегодня')).toBeInTheDocument();
+  const dashboard = {
+    patientsCount: 4, appointmentStats: { scheduled: 3, inProgress: 2, completed: 1 },
+    loading: false, loadError: null, onRetry: vi.fn(),
+  };
+
+  it('keeps all four worklist figures next to the diagnostic controls', () => {
+    renderWithProviders(<DoctorDashboardTab {...dashboard} />);
+    expect(screen.getAllByRole('definition').map(el => el.textContent)).toEqual(['4', '3', '2', '1']);
+    expect(screen.getByRole('button', { name: /Результаты исследований/i })).toBeVisible();
   });
 
-  it('DoctorTabsNav renders six tabs with the queue badge when waiting > 0', () => {
-    const styles = {
-      isMobile: false, tabsStyle: {}, tabStyle: {}, activeTabStyle: {},
-      interactiveSurface: 'var(--mac-nav-item-bg)', interactiveSurfaceHover: 'var(--mac-card-hover-bg)',
-    } as unknown as Parameters<typeof DoctorTabsNav>[0]['styles'];
+  it('does not imply zero patients when data is unavailable', () => {
+    const retry = vi.fn();
+    renderWithProviders(<DoctorDashboardTab {...dashboard} loadError="SYNTHETIC-Error" onRetry={retry} />);
+    expect(screen.getByRole('alert')).toHaveTextContent('SYNTHETIC-Error');
+    expect(screen.queryByRole('definition')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Повторить' }));
+    expect(retry).toHaveBeenCalledOnce();
+  });
+
+  it('hides previous worklist figures while loading', () => {
+    renderWithProviders(<DoctorDashboardTab {...dashboard} loading />);
+    expect(screen.getByRole('status')).toBeVisible();
+    expect(screen.queryByRole('definition')).toBeNull();
+  });
+
+  it('offers one labelled navigation with live queue count and AI warning', () => {
+    const navigate = vi.fn();
     renderWithProviders(
-      <DoctorTabsNav
-        activeTab="queue"
-        setDoctorTab={vi.fn()}
-        queueStatsWaiting={3}
-        styles={styles}
-        t={t}
-      />,
+      <DoctorTabsNav activeTab="queue" setDoctorTab={navigate} queueStatsWaiting={3} t={t} />,
     );
-    expect(screen.getAllByRole('button')).toHaveLength(6);
-    expect(screen.getByText('3')).toBeInTheDocument();
+    expect(screen.getByRole('navigation')).toHaveAccessibleName('nav.doctor');
+    expect(screen.getAllByRole('button')).toHaveLength(5);
+    const queue = screen.getByRole('button', { current: 'page' });
+    expect(queue).toHaveTextContent('doctor.tab_queue');
+    expect(queue).toHaveTextContent('3');
+    expect(queue).toHaveAccessibleDescription(/misc.wta_in_queue.*3/);
+    expect(screen.getByText('nav.ai_disclaimer_badge')).toBeVisible();
+    expect(screen.getByRole('button', { name: /doctor.tab_ai/ })).toHaveAccessibleDescription('nav.ai_disclaimer_aria');
+    expect(screen.queryByText('doctor.tab_reports')).toBeNull();
+    fireEvent.click(screen.getByText('doctor.tab_patients'));
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('patients');
+  });
+
+  it('identifies the current section for a saved reports link without a false waiting badge', () => {
+    renderWithProviders(
+      <DoctorTabsNav activeTab="reports" setDoctorTab={vi.fn()} queueStatsWaiting={0} t={t} />,
+    );
+    expect(screen.getByRole('button', { current: 'page' })).toHaveTextContent('doctor.tab_reports');
+    expect(screen.queryByText('0')).toBeNull();
   });
 
   it('DoctorPatientInfo renders patient info and closes via the close button', () => {
