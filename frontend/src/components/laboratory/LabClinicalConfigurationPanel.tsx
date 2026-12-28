@@ -5,7 +5,8 @@ import { Check, FileText, RefreshCw, Save, Send, SquarePen } from 'lucide-react'
 import { api } from '../../api/client';
 import type { components } from '../../types/api';
 import LabClinicalDraftFields, { draftStatus } from './LabClinicalDraftFields';
-import { useAppData } from '../../contexts/AppDataContext';
+import auth from '../../stores/auth';
+import type { UserProfile } from '../../types/domain/auth';
 import { useTranslation } from '../../i18n/useTranslation';
 import { Alert, Badge, Button, Card, CardContent, CardHeader, Select } from '../ui/macos';
 
@@ -84,14 +85,29 @@ function assigneeValue(value: string): number | null {
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : Number.NaN;
 }
 
-const LabClinicalConfigurationPanel = ({ onClose }: { onClose: () => void }) => {
+type PanelProps = { onClose: () => void };
+type Actor = UserProfile & { is_active?: boolean };
+
+const LabClinicalConfigurationPanel = ({ onClose }: PanelProps) => {
+  // Same authenticated snapshot as the route and header. Reset all draft and
+  // assignment state on a change of principal, including a completed 2FA login.
+  const [currentUser, setCurrentUser] = useState<Actor | null>(() => auth.getState().profile);
+  useEffect(() => auth.subscribe(({ profile }) => setCurrentUser(profile)), []);
+  const role = (currentUser?.role || currentUser?.role_name)?.trim().toLowerCase();
+  if (!currentUser?.id || currentUser.is_active === false || (role !== 'admin' && role !== 'lab')) {
+    return null;
+  }
+  return <ClinicalSetup key={currentUser.id + ':' + role} currentUser={currentUser}
+    isAdmin={role === 'admin'} onClose={onClose} />;
+};
+
+function ClinicalSetup({ currentUser, isAdmin, onClose }: PanelProps & {
+  currentUser: Actor; isAdmin: boolean;
+}) {
   const { t } = useTranslation();
-  const { currentUser } = useAppData();
-  const actor = currentUser as (typeof currentUser & { is_active?: boolean });
-  const isAdmin = actor?.role === 'Admin';
-  const isLab = actor?.role === 'Lab' && actor.is_active !== false;
-  const [versions, setVersions] = useState<ClinicalConfigurationVersion[]>([]);
-  const [analyzerApprovals, setAnalyzerApprovals] = useState<AnalyzerMappingApproval[]>([]);
+  const isLab = !isAdmin;
+  const [versions, setVersions] = useState<ClinicalConfigurationVersion[]>();
+  const [analyzerApprovals, setAnalyzerApprovals] = useState<AnalyzerMappingApproval[]>();
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [editingVersionId, setEditingVersionId] = useState<number | null>(null);
@@ -104,25 +120,18 @@ const LabClinicalConfigurationPanel = ({ onClose }: { onClose: () => void }) => 
   const [feedback, setFeedback] = useState<Feedback>(null);
 
   const loadVersions = useCallback(async () => {
-    try {
-      setLoading(true);
-      const [configurationResponse, analyzerResponse] = await Promise.all([
-        api.get(
-          '/clinic/lab-clinical-configurations',
-          { headers: { 'Cache-Control': 'no-cache' } },
-        ) as Promise<AxiosResponse<ClinicalConfigurationVersion[]>>,
-        api.get(
-          '/clinic/lab-equipment-integration-approvals',
-          { headers: { 'Cache-Control': 'no-cache' } },
-        ) as Promise<AxiosResponse<AnalyzerMappingApproval[]>>,
-      ]);
-      setVersions(Array.isArray(configurationResponse.data) ? configurationResponse.data : []);
-      setAnalyzerApprovals(Array.isArray(analyzerResponse.data) ? analyzerResponse.data : []);
-    } catch {
-      setFeedback('error');
-    } finally {
-      setLoading(false);
-    }
+    setLoading(true);
+    // Both server responses already specify private, no-store. A Cache-Control
+    // request header would require an unsupported cross-origin preflight.
+    const [configurations, approvals] = await Promise.allSettled([
+      api.get<ClinicalConfigurationVersion[]>('/clinic/lab-clinical-configurations'),
+      api.get<AnalyzerMappingApproval[]>('/clinic/lab-equipment-integration-approvals'),
+    ]);
+    setVersions(configurations.status === 'fulfilled' && Array.isArray(configurations.value.data)
+      ? configurations.value.data : undefined);
+    setAnalyzerApprovals(approvals.status === 'fulfilled' && Array.isArray(approvals.value.data)
+      ? approvals.value.data : undefined);
+    setLoading(false);
   }, []);
 
   useEffect(() => {
@@ -142,7 +151,7 @@ const LabClinicalConfigurationPanel = ({ onClose }: { onClose: () => void }) => 
   }, [isAdmin, refresh]);
 
   const orderedVersions = useMemo(
-    () => [...versions].sort((left, right) => right.version_no - left.version_no),
+    () => [...(versions ?? [])].sort((left, right) => right.version_no - left.version_no),
     [versions],
   );
 
@@ -314,6 +323,8 @@ const LabClinicalConfigurationPanel = ({ onClose }: { onClose: () => void }) => 
           </div>
           {loading ? (
             <p role="status">{t('labClinicalConfig.loading')}</p>
+          ) : !versions ? (
+            <p role="alert">{t('labClinicalConfig.error')}</p>
           ) : orderedVersions.length === 0 ? (
             <p>{t('labClinicalConfig.empty')}</p>
           ) : (
@@ -373,7 +384,9 @@ const LabClinicalConfigurationPanel = ({ onClose }: { onClose: () => void }) => 
         <section aria-labelledby="lab-analyzer-approval-title" className="lab-card-secondary">
           <h3 id="lab-analyzer-approval-title">{t('labClinicalConfig.analyzerApprovals')}</h3>
           <p>{t('labClinicalConfig.analyzerApprovalsDescription')}</p>
-          {analyzerApprovals.length === 0 ? (
+          {loading ? null : !analyzerApprovals ? (
+            <p role="alert">{t('labClinicalConfig.error')}</p>
+          ) : analyzerApprovals.length === 0 ? (
             <p>{t('labClinicalConfig.analyzerApprovalsEmpty')}</p>
           ) : (
             <ul className="lab-list-reset">
@@ -426,11 +439,11 @@ const LabClinicalConfigurationPanel = ({ onClose }: { onClose: () => void }) => 
             {!canSubmit && <p>{t('labClinicalConfig.incomplete')}</p>}
             {changed && <p>{t('labClinicalConfig.unsaved')}</p>}
             <div className="lab-flex-center-8">
-              <Button type="button" variant="primary" onClick={() => void saveDraft()} disabled={busy}>
+              <Button type="button" variant="primary" onClick={() => void saveDraft()} disabled={busy || loading || !versions}>
                 <Save size={14} aria-hidden="true" />
                 {t('labClinicalConfig.saveDraft')}
               </Button>
-              {editingVersionId != null && versions.some((version) => version.id === editingVersionId && version.status === 'DRAFT') && (
+              {editingVersionId != null && versions?.some((version) => version.id === editingVersionId && version.status === 'DRAFT') && (
                 <Button type="button" variant="outline" onClick={() => void submitDraft()} disabled={busy || changed || !canSubmit}>
                   <Send size={14} aria-hidden="true" />
                   {t('labClinicalConfig.submit')}
@@ -442,6 +455,6 @@ const LabClinicalConfigurationPanel = ({ onClose }: { onClose: () => void }) => 
       </CardContent>
     </Card>
   );
-};
+}
 
 export default LabClinicalConfigurationPanel;

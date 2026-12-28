@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ThemeProvider } from '../../../contexts/ThemeContext';
@@ -11,12 +11,16 @@ const mocks = vi.hoisted(() => ({
     post: vi.fn(),
     put: vi.fn(),
   },
+  subscribe: vi.fn((_listener: (state: {profile: unknown}) => void) => () => undefined),
   user: null as null | { id: number; role: string; is_active?: boolean },
 }));
 
 vi.mock('../../../api/client', () => ({ api: mocks.api, default: mocks.api }));
-vi.mock('../../../contexts/AppDataContext', () => ({
-  useAppData: () => ({ currentUser: mocks.user }),
+vi.mock('../../../stores/auth', () => ({
+  default: {
+    getState: () => ({ profile: mocks.user }),
+    subscribe: mocks.subscribe,
+  },
 }));
 vi.mock('../../../i18n/useTranslation', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
@@ -206,5 +210,37 @@ describe('LabClinicalConfigurationPanel', () => {
     await waitFor(() => expect(mocks.api.post).toHaveBeenCalledExactlyOnceWith('/clinic/lab-clinical-configurations',
       expect.objectContaining({ configuration_snapshot: snapshot })));
     expect(mocks.api.put).not.toHaveBeenCalled();
+  });
+
+  it('tracks the authenticated actor after 2FA and discards the admin form on account change', async () => {
+    renderPanel();
+    expect(mocks.api.get).not.toHaveBeenCalled();
+    const notify = mocks.subscribe.mock.calls[0][0];
+    act(() => notify({ profile: { id: 2, role: 'Admin' } }));
+    await screen.findByText('labClinicalConfig.empty');
+    expect(screen.getByText('labClinicalConfig.editorNew')).toBeVisible();
+    expect(mocks.api.get).toHaveBeenCalledWith('/clinic/lab-clinical-configurations');
+    expect(mocks.api.get).toHaveBeenCalledWith('/clinic/lab-equipment-integration-approvals');
+    expect(mocks.api.get).toHaveBeenCalledWith('/users/users', expect.objectContaining({
+      params: expect.objectContaining({ role: 'Lab', is_active: true }),
+    }));
+    act(() => notify({ profile: { id: 7, role: 'Lab' } }));
+    await screen.findByText('labClinicalConfig.empty');
+    expect(screen.queryByText('labClinicalConfig.editorNew')).toBeNull();
+    act(() => notify({ profile: null }));
+    expect(screen.queryByText('labClinicalConfig.title')).toBeNull();
+  });
+
+  it('keeps successful configuration reads when the independent analyzer list fails', async () => {
+    mocks.user = { id: 2, role: 'Admin' };
+    mocks.api.get.mockImplementation(async (path: string) => {
+      if (path === '/clinic/lab-equipment-integration-approvals') throw new Error('SYNTHETIC');
+      return { data: path === '/clinic/lab-clinical-configurations'
+        ? [{ ...pendingVersion, status: 'APPROVED' }] : directory(path) };
+    });
+    renderPanel();
+    expect(await screen.findByText('labClinicalConfig.copy')).toBeVisible();
+    expect(screen.getByRole('alert')).toBeVisible();
+    expect(screen.queryByText('labClinicalConfig.analyzerApprovalsEmpty')).toBeNull();
   });
 });
