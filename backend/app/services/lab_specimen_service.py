@@ -323,7 +323,10 @@ class LabSpecimenService:
             raise LabReportingDomainError(
                 422, "Explicit ordered laboratory tests are required"
             )
-        require_paid_diagnostic_referral(self.db, visit_id)
+        require_paid_diagnostic_referral(
+            self.db, visit_id, visit_service_ids=command.visit_service_ids,
+            report_instance_ids=command.report_instance_ids,
+        )
         # Existing report creation takes this same visit lock before looking up
         # an implicit order. It serializes first collection with first report.
         visit = self.repository.get_visit_for_collection(visit_id)
@@ -360,7 +363,10 @@ class LabSpecimenService:
         self, order_id: int, command: LabSpecimenCreate, actor_user_id: int
     ) -> LabSpecimenOut:
         visit_id = self._get_order(order_id).visit_id
-        require_paid_diagnostic_referral(self.db, visit_id)
+        require_paid_diagnostic_referral(
+            self.db, visit_id, visit_service_ids=command.visit_service_ids,
+            report_instance_ids=command.report_instance_ids,
+        )
         return self._create_for_order(order_id, visit_id, command, actor_user_id)
 
     def _create_for_order(
@@ -461,9 +467,19 @@ class LabSpecimenService:
             if target is None:
                 raise LabReportingDomainError(404, "Specimen not found")
             order_id = target.order_id
-            require_paid_diagnostic_referral(self.db, self._get_order(order_id).visit_id)
+            targets = self.repository.list_assignments([specimen_id])
+            require_paid_diagnostic_referral(
+                self.db, self._get_order(order_id).visit_id,
+                visit_service_ids=[row.visit_service_id for row in targets if row.visit_service_id],
+                report_instance_ids=[row.report_instance_id for row in targets if row.report_instance_id],
+            )
         specimen = self._get_locked_specimen(specimen_id)
-        if command.action == "collect" and specimen.order_id != order_id:
+        if command.action == "collect" and (
+            specimen.order_id != order_id
+            or {row.id for row in targets} != {
+                row.id for row in self.repository.list_assignments([specimen_id])
+            }
+        ):
             raise LabReportingDomainError(409, "Specimen order changed")
         order = self._get_order(specimen.order_id)
         request_id = str(command.request_id)

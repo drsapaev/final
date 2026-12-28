@@ -137,7 +137,9 @@ class InstancesMixin(LabReportingServiceMixinBase):
         # Idempotent replay and any catalog-seeding commits are complete.
         # Fence only the start of a new report, before taking the visit lock.
         if visit_id is not None:
-            require_paid_diagnostic_referral(self.db, visit_id)
+            require_paid_diagnostic_referral(
+                self.db, visit_id, visit_service_ids=payload.get("visit_service_ids") or (),
+            )
         order, created_new_order = self._resolve_or_create_order(
             order_id=payload.get("order_id"),
             patient_id=patient.id,

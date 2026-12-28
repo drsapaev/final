@@ -123,7 +123,9 @@ def complete_lab_visit(db, report, actor, finalized_at, allowed_tags):
         select(DiagnosticReferral).where(DiagnosticReferral.visit_id == report.visit_id)
     ).all()
     if referrals:
-        require_paid_diagnostic_referral(db, report.visit_id)
+        require_paid_diagnostic_referral(
+            db, report.visit_id, report_instance_ids=[report.id],
+        )
     visit = db.get(Visit, report.visit_id, populate_existing=True, with_for_update=True)
     if (
         not visit

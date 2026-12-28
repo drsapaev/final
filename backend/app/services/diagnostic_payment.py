@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 from fastapi import HTTPException
+from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 from app.models.diagnostic_study import DiagnosticReferral
+from app.models.lab import LabOrderTest
 from app.models.payment import Payment
 from app.models.payment_invoice import PaymentInvoice, PaymentInvoiceVisit
 from app.models.visit import Visit
+from app.services.cashier_service_refunds import outstanding_by_service
 from app.services.encounter_financial_fence import FinancialFenceError
 from app.services.payment_invariant_service import PaymentInvariantService
 from app.services.payment_refund_guard import (
@@ -23,11 +28,13 @@ _UNVERIFIED = "Не удалось проверить оплату направ�
 
 
 def require_paid_diagnostic_referral(
-    db: Session, visit_id: int | None, *, visit_service_id: int | None = None
+    db: Session, visit_id: int | None, *, visit_service_id: int | None = None,
+    visit_service_ids: Iterable[int] = (), report_instance_ids: Iterable[int] = (),
+    ticket_only: bool = False,
 ) -> None:
     """Check receipt-backed debt under the same visit/invoice locks as cashier writes.
 
-    A confirmed referral owns one billable line of a standalone visit. Ordinary
+    A confirmed referral owns one billable line of its visit. Ordinary
     orders have no matching referral. A terminal execution can be addressed by
     its immutable line even when the queue entry is no longer active.
     """
@@ -41,7 +48,7 @@ def require_paid_diagnostic_referral(
         query = db.query(DiagnosticReferral).filter(
             DiagnosticReferral.visit_id.isnot(None)
         )
-        if visit_service_id is not None:
+        if visit_id is None:
             query = query.filter_by(visit_service_id=visit_service_id)
         else:
             query = query.filter_by(visit_id=visit_id)
@@ -62,8 +69,12 @@ def require_paid_diagnostic_referral(
             for row in group
         ):
             raise HTTPException(409, _UNVERIFIED)
-        # A receipt covers the entire quoted visit. A partial refund must
-        # never be attributed to an arbitrary service or leave a paid sibling.
+        targets = set(visit_service_ids)
+        if visit_service_id is not None:
+            targets.add(visit_service_id)
+        prices = {row.visit_service_id: row.price for row in group}
+        if len(prices) != len(group) or not targets.issubset(prices):
+            raise HTTPException(409, _UNVERIFIED)
         expected = sum(row.price for row in group)
 
         lock_refund_evidence(db)
@@ -93,17 +104,39 @@ def require_paid_diagnostic_referral(
             or invoice.total_amount != expected
         ):
             raise HTTPException(409, _UNVERIFIED)
-        if invoice.status != "paid" or invoice.paid_at is None:
-            raise HTTPException(409, _UNPAID)
-
-        # A paid invoice alone cannot prove the remaining balance after refunds.
         summary = ledger.summarize_visits([visit])
-        if (
-            summary["payment_status"] != "paid"
-            or summary["currency"] != referral.currency
-            or summary["total_amount"] != expected
-        ):
-            raise HTTPException(409, _UNPAID)
+        if summary["currency"] != referral.currency or summary["total_amount"] != expected:
+            raise HTTPException(409, _UNVERIFIED)
+        if summary["payment_status"] == "paid":
+            if invoice.status != "paid" or invoice.paid_at is None:
+                raise HTTPException(409, _UNPAID)
+        else:
+            # An explicitly refunded line reopens the invoice. Authorize only
+            # the unaffected, fully paid lines of the same immutable receipt.
+            if len(group) < 2 or invoice.status != "pending" or invoice.paid_at is not None:
+                raise HTTPException(409, _UNPAID)
+            if ledger.compute_visit_quote(visit).line_totals != prices:
+                raise HTTPException(409, _UNVERIFIED)
+            debts = outstanding_by_service(db, visit_id, summary, prices)
+            if debts is None:
+                raise HTTPException(409, _UNPAID)
+            reports = set(report_instance_ids)
+            if reports:
+                allocations = db.execute(
+                    select(LabOrderTest.report_instance_id, LabOrderTest.visit_service_id)
+                    .where(
+                        LabOrderTest.report_instance_id.in_(reports),
+                        LabOrderTest.canceled_at.is_(None),
+                    )
+                ).all()
+                if {row.report_instance_id for row in allocations} != reports:
+                    raise HTTPException(409, _UNVERIFIED)
+                targets.update(row.visit_service_id for row in allocations)
+            paid = {key for key, debt in debts.items() if debt == 0}
+            # Only entering the room may use "at least one" service.
+            # Actual work, specimens and release need a precise paid target.
+            if not paid or not targets.issubset(paid) or (not targets and not ticket_only):
+                raise HTTPException(409, _UNPAID)
         payments = db.query(Payment.id).filter(
             Payment.visit_id == visit_id, Payment.status.in_(("paid", "completed"))
         )

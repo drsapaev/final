@@ -278,38 +278,34 @@ def test_referred_lab_release_and_correction(
         sibling = db.get(DiagnosticReferral, additional[0])
         assert sibling.visit_id == row.visit_id and sibling.price == 16000
         assert sibling.visit_service_id != line_id
-        # Only a visit-level receipt exists. A refund of one line's amount
-        # must not silently authorize either allocation against a partial bill.
-        send(
-            cashier,
-            "POST",
-            f"/api/v1/cashier/payments/{payment['id']}/refund",
-            {
-                "amount": "16000.00",
-                "reason": "SYNTHETIC refund",
-                "client_request_id": str(uuid4()),
-            },
-        )
-        for selected in (line_id, sibling.visit_service_id):
+        # Return the second test only. The paid test must remain eligible
+        # for collection, reporting and release while the invoice is pending.
+        body = {
+            "amount": "16000.00",
+            "reason": "SYNTHETIC refund",
+            "client_request_id": str(uuid4()),
+            "visit_service_id": sibling.visit_service_id,
+        }
+        refund_path = f"/api/v1/cashier/payments/{payment['id']}/refund"
+        receipt = send(cashier, "POST", refund_path, body)
+        assert send(cashier, "POST", refund_path, body) == receipt
+        for selected in ([sibling.visit_service_id], [line_id, sibling.visit_service_id]):
             send(
                 entrant,
                 "POST",
                 "/api/v1/lab/report-instances",
-                {**request, "visit_service_ids": [selected]},
+                {**request, "visit_service_ids": selected},
                 (409,),
                 str(uuid4()),
             )
-        send(
-            cashier,
-            "POST",
-            "/api/v1/cashier/payments",
-            {
-                "visit_id": row.visit_id,
-                "amount": "16000.00",
-                "method": "cash",
-                "client_request_id": str(uuid4()),
-            },
-        )
+            send(
+                entrant, "POST", f"/api/v1/lab/visits/{row.visit_id}/specimens",
+                {
+                    "request_id": str(uuid4()), "material_code": "synthetic-blood",
+                    "container_code": "synthetic-tube", "visit_service_ids": selected,
+                },
+                (409,),
+            )
         assert row.price == 24000 and sibling.price == 16000
     ticket = db.query(OnlineQueueEntry).filter_by(visit_id=row.visit_id).one()
     study_visit = db.get(Visit, row.visit_id)
@@ -390,6 +386,17 @@ def test_referred_lab_release_and_correction(
             "ordered",
         )
         assert [item["id"] for item in results()] == [row.id]
+        send(
+            cashier,
+            "POST",
+            "/api/v1/cashier/payments",
+            {
+                "visit_id": row.visit_id,
+                "amount": "16000.00",
+                "method": "cash",
+                "client_request_id": str(uuid4()),
+            },
+        )
         next_report = lab.create_instance(
             {**request, "visit_service_ids": [sibling.visit_service_id]},
             actor_name=entrant.full_name,

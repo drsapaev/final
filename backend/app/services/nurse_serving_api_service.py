@@ -1431,10 +1431,10 @@ class NurseServingApiService:
         # A transferred ticket can move a visit. Check its existing binding
         # before the move, then check a newly resolved binding if it changed.
         linked_visit_id = entry.visit_id
-        require_paid_diagnostic_referral(self.db, linked_visit_id)
+        require_paid_diagnostic_referral(self.db, linked_visit_id, ticket_only=True)
         visit = self._resolve_entry_visit(entry, resource)
         if visit.id != linked_visit_id:
-            require_paid_diagnostic_referral(self.db, visit.id)
+            require_paid_diagnostic_referral(self.db, visit.id, ticket_only=True)
         # The doctor surface's BUG-3 lesson: a visit left 'open' cannot
         # be completed later — the serving start transitions it.
         if visit.status == "open":
