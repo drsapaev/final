@@ -581,15 +581,18 @@ test.describe('Visual regression — PR-UI-12-4 five clinical screens', () => {
   // Flat queue entry shape consumed by useQueueManager/QueueTable (mirrors
   // registrar-time.spec.ts — the REAL /registrar/queues/today entry shape).
   // PII policy: synthetic "Тестов Тест Тестович" (derived from "test").
+  const queueDay = '2026-08-29';
+  const receptionQueue = { id: 701, tag: 'A1', cabinet: '12', active: true, opened_at: queueDay + 'T09:00:00+05:00' };
   const queueEntry = (i: number) => ({
+    daily_queue_id: receptionQueue.id,
     id: 2000 + i,
     number: i + 1,
     patient_id: 100 + i,
     patient_name: `Тестов Тест Тестович ${i + 1}`,
     patient_phone: '+998900000000',
     queue_number: i + 1,
-    queue_time: `2026-08-29T09:${String(i * 3).padStart(2, '0')}:00+05:00`,
-    created_at: `2026-08-29T09:${String(i * 3).padStart(2, '0')}:00+05:00`,
+    queue_time: `${queueDay}T09:${String(i * 3).padStart(2, '0')}:00+05:00`,
+    created_at: `${queueDay}T09:${String(i * 3).padStart(2, '0')}:00+05:00`,
     status: i === 0 ? 'called' : 'waiting',
     source: i % 2 === 0 ? 'online' : 'desk',
     payment_status: 'paid',
@@ -616,10 +619,10 @@ test.describe('Visual regression — PR-UI-12-4 five clinical screens', () => {
       cabinet: '12',
       entries,
       stats: { total: entries.length, waiting: entries.length - 1, called: 1, served: 0, online_entries: 0 },
-      opened_at: '2026-08-29T09:00:00+05:00',
+      opened_at: receptionQueue.opened_at,
     }],
     total_queues: 1,
-    date: '2026-08-29',
+    date: queueDay,
     timezone: 'Asia/Tashkent',
   });
 
@@ -664,6 +667,8 @@ test.describe('Visual regression — PR-UI-12-4 five clinical screens', () => {
   // specialist (QueueView wires searchParams.doctor into selectedDoctor), so
   // the queue snapshot loads without any dropdown interaction.
   test('PR-UI-12-4 queue screen — sticky header under bounded viewport', async ({ page }) => {
+    // The list, reception state and browser must agree on the selected clinic day.
+    await page.clock.setFixedTime(new Date(queueDay + 'T12:00:00+05:00'));
     await installAuth(page, registrarProfile);
     await page.route('**/api/v1/**', async (route) => {
       const url = new URL(route.request().url());
@@ -676,6 +681,10 @@ test.describe('Visual regression — PR-UI-12-4 five clinical screens', () => {
       }
       if (pathname === '/api/v1/registrar/tabs') {
         await route.fulfill(jsonResponse(createRegistrarTabsQaPayload([registrarVisualTabs.tabs[1]])));
+        return;
+      }
+      if (pathname === '/api/v1/registrar/reception') {
+        await route.fulfill(jsonResponse({ clinic_date: queueDay, queues: [receptionQueue] }));
         return;
       }
       if (pathname === '/api/v1/registrar/queues/today') {

@@ -18,7 +18,7 @@ import {
   Input } from '../ui/macos';
 import { getLocalDateString } from '../../utils/dateUtils';
 import { useQueueManager } from '../../hooks/useQueueManager';
-import type { QueueActionResponse } from '../../types/domain/queue';
+import type { QueueActionResponse, ReceptionQueue } from '../../types/domain/queue';
 import { queueService } from '../../services/queue';
 // UX Audit Stage 3 (Queue issue 7.1):
 // WebSocket подписка для мгновенных обновлений очереди вместо 30s polling.
@@ -116,8 +116,9 @@ const ModernQueueManager = ({
   const isRegistrarMode = mode === 'registrar';
   const {
     loading,
-    queueData,
-    statistics,
+    queueData: snapshot,
+    statistics: snapshotStats,
+    receptionState,
     qrData,
     specialists,
     loadQueueSnapshot,
@@ -148,10 +149,24 @@ const ModernQueueManager = ({
   const effectiveDate = selectedDate || internalDate || clinicDay || browserDefaultDate;
   const [showQrDialog, setShowQrDialog] = useState(false);
   const [autoRefresh, setAutoRefresh] = useState(true);
-  const selectionKey = JSON.stringify([effectiveDoctor, effectiveDate, actionSpecialty]);
+  const scope = JSON.stringify([mode, effectiveDoctor, effectiveDate, actionSpecialty]);
+  const [choice, setChoice] = useState<{ scope: string; id: number } | null>(null);
+  const chosenId = choice?.scope === scope ? choice.id : null;
+  const selectionKey = JSON.stringify([scope, chosenId]);
+  const reception = receptionState?.key === selectionKey ? receptionState : null;
+  const selected = reception?.selected;
+  const needsChoice = reception?.needsChoice;
+  const showSnapshot = !isRegistrarMode || (reception && !needsChoice);
+  const queueData = showSnapshot ? snapshot : null;
+  const statistics = showSnapshot ? snapshotStats : null;
+  const [online, setOnline] = useState(navigator.onLine);
+  const [savingReception, setSavingReception] = useState(false);
   const selectionKeyRef = useRef(selectionKey);
   selectionKeyRef.current = selectionKey;
   const loadEpoch = useRef(0);
+  useEffect(() => {
+    setChoice(null);
+  }, [scope]);
   const startingRef = useRef(false);
   const [starting, setStarting] = useState(false);
   const [actionSnapshot, setActionSnapshot] = useState<{
@@ -252,7 +267,10 @@ const ModernQueueManager = ({
       // Registrar snapshots can substitute Visit IDs and statuses. Only the
       // authenticated doctor read model owns entry identities and start flags.
       const [, snapshot] = await Promise.all([
-        loadQueueSnapshot({ specialistId: effectiveDoctor, targetDate: effectiveDate, doctor }),
+        loadQueueSnapshot({
+          specialistId: effectiveDoctor, targetDate: effectiveDate, doctor,
+          reception: isRegistrarMode ? { key: selectionKey, dailyQueueId: chosenId } : undefined,
+        }),
         actionSpecialty && effectiveDoctor ? queueService.getTodayQueue(actionSpecialty) : null,
       ]);
       if (!isCurrent()) return;
@@ -317,7 +335,27 @@ const ModernQueueManager = ({
     // means the previous locale's text for one error message.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [effectiveDoctor, effectiveDate, doctors, loadQueueSnapshot, actionSpecialty, selectionKey,
-    clinicDay, clinicDayOwner, selectedDate, internalDate]);
+    clinicDay, clinicDayOwner, selectedDate, internalDate, isRegistrarMode, chosenId]);
+
+  useEffect(() => {
+    if (!isRegistrarMode) return;
+    const invalidateConfirmation = () => { ++loadEpoch.current; };
+    const offline = () => {
+      invalidateConfirmation();
+      setOnline(false);
+    };
+    const reconnect = () => {
+      setOnline(true);
+      void loadQueue();
+    };
+    window.addEventListener('offline', offline);
+    window.addEventListener('online', reconnect);
+    return () => {
+      window.removeEventListener('offline', offline);
+      window.removeEventListener('online', reconnect);
+      invalidateConfirmation();
+    };
+  }, [isRegistrarMode, loadQueue]);
 
   // Автоматическая загрузка при изменении врача или даты
   useEffect(() => {
@@ -407,92 +445,50 @@ const ModernQueueManager = ({
     }
   };
 
-  // Открытие приема
-  // UX Audit Registrar #6: добавлен confirmation dialog.
-  // «Открыть приём» — необратимое действие: закрывает онлайн-запись.
-  // Раньше выполнялось без подтверждения.
-  const openReception = async () => {
-    if (!effectiveDoctor) {
-      toast.error(t('misc.mqm_select_doctor_only'));
-      return;
-    }
+  const queueLabel = (row: ReceptionQueue) =>
+    [row.tag, row.cabinet && t('misc.mqm_cabinet_info', { cabinet: row.cabinet }), '#' + row.id]
+      .filter(Boolean).join(' · ');
+  const canManage = isRegistrarMode && online && !loading && !savingReception && !queueLoadError
+    && specialists.some(item => String(item.id) === effectiveDoctor)
+    && reception?.clinic_date === effectiveDate
+    && !needsChoice && (selected ? selected.active : reception.queues.length === 0);
 
-    if (queueData?.is_open) {
-      toast.info(t('misc.mqm_reception_already_open'));
-      return;
-    }
-
-    // Confirmation: открытие приёма закрывает онлайн-запись для новых пациентов.
-    // UX Audit Registrar #2: window.confirm() → useConfirm hook.
-    const doctorName = doctors.find((d) => String(d.id) === String(effectiveDoctor))?.full_name || t('misc.mqm_selected_doctor_default');
+  const changeReception = async () => {
+    if (!canManage || !navigator.onLine) return;
+    const epoch = loadEpoch.current;
+    const expectedOpenedAt = selected?.opened_at;
+    const doctorName = doctorOptions.find(item => String(item.id) === effectiveDoctor)?.label;
+    const target = [doctorName, effectiveDate, selected && queueLabel(selected)].filter(Boolean).join(' · ');
     const confirmed = await confirm({
-      title: t('misc.mqm_confirm_open_title'),
-      message: t('misc.mqm_confirm_open_message', { doctorName }),
-      description: t('misc.mqm_confirm_open_desc'),
-      confirmLabel: t('misc.mqm_confirm_open_label'),
+      title: expectedOpenedAt ? t('misc.mqm_confirm_close_title') : t('misc.mqm_confirm_open_title'),
+      message: target,
+      description: expectedOpenedAt ? t('misc.mqm_confirm_close_desc') : t('misc.mqm_confirm_open_desc'),
+      confirmLabel: expectedOpenedAt ? t('misc.mqm_confirm_close_label') : t('misc.mqm_confirm_open_label'),
       cancelLabel: t('misc.cancel'),
-      intent: 'warning',
+      intent: expectedOpenedAt ? 'primary' : 'warning',
     });
-    if (!confirmed) {
+    if (!confirmed) return;
+    // Never apply an earlier confirmation to another queue or a newer opening.
+    if (!navigator.onLine || selectionKeyRef.current !== selectionKey || epoch !== loadEpoch.current) {
+      toast.info(t('misc.mqm_reception_changed'));
       return;
     }
 
+    const args = { specialistId: effectiveDoctor, targetDate: effectiveDate, dailyQueueId: selected?.id ?? 0 };
+    setSavingReception(true);
     try {
-      const result = await openReceptionForDoctor({
-        specialistId: effectiveDoctor,
-        targetDate: effectiveDate
-      });
-
-      toast.success(result?.message || t('misc.mqm_reception_opened'));
+      const result = expectedOpenedAt
+        ? await closeReceptionForDoctor({ ...args, expectedOpenedAt })
+        : await openReceptionForDoctor(args);
+      if (result.success !== true) throw new Error('Unconfirmed reception change');
+      toast.success(expectedOpenedAt ? t('misc.mqm_reception_closed') : t('misc.mqm_reception_opened'));
+      void onQueueUpdate?.();
+    } catch {
+      toast.error(t('misc.mqm_reception_changed'));
+    } finally {
+      // Includes conflicts and lost responses. Never automatically retry a write.
       await loadQueue();
-
-      if (onQueueUpdate) {
-        onQueueUpdate();
-      }
-    } catch (error) {
-      toast.error(getErrorMessage(error) || t('misc.mqm_reception_open_error'));
-    }
-  };
-
-  // UX Audit Registrar #7: Закрытие приёма (открывает онлайн-запись обратно).
-  const closeReception = async () => {
-    if (!effectiveDoctor) {
-      toast.error(t('misc.mqm_select_doctor_only'));
-      return;
-    }
-
-    if (!queueData?.is_open) {
-      toast.info(t('misc.mqm_reception_already_closed'));
-      return;
-    }
-
-    // UX Audit Registrar #2: window.confirm() → useConfirm hook.
-    const confirmed = await confirm({
-      title: t('misc.mqm_confirm_close_title'),
-      message: t('misc.mqm_confirm_close_message'),
-      description: t('misc.mqm_confirm_close_desc'),
-      confirmLabel: t('misc.mqm_confirm_close_label'),
-      cancelLabel: t('misc.cancel'),
-      intent: 'primary',
-    });
-    if (!confirmed) {
-      return;
-    }
-
-    try {
-      const result = await closeReceptionForDoctor({
-        specialistId: effectiveDoctor,
-        targetDate: effectiveDate
-      });
-
-      toast.success(result?.message || t('misc.mqm_reception_closed'));
-      await loadQueue();
-
-      if (onQueueUpdate) {
-        onQueueUpdate();
-      }
-    } catch (error) {
-      toast.error(getErrorMessage(error) || t('misc.mqm_reception_close_error'));
+      setSavingReception(false);
     }
   };
 
@@ -753,6 +749,24 @@ const ModernQueueManager = ({
             </div>
             )}
 
+            {isRegistrarMode && reception && reception.queues.length > 0 && (reception.queues.length > 1 || needsChoice) && (
+              <div className="mqm-input-group">
+                <label htmlFor="modern-reception-queue" className="mqm-label">{t('nav.queue')}</label>
+                <select
+                  id="modern-reception-queue"
+                  className="mqm-select mqm-select-full"
+                  value={selected?.id ?? ''}
+                  disabled={savingReception}
+                  onChange={event => setChoice({ scope, id: Number(event.target.value) })}
+                >
+                  <option value="" disabled>{t('misc.mqm_choose_queue')}</option>
+                  {reception.queues.map(row => (
+                    <option key={row.id} value={row.id} disabled={!row.active}>{queueLabel(row)}</option>
+                  ))}
+                </select>
+              </div>
+            )}
+
             {isRegistrarMode && <div className="mqm-actions">
               <Button
                 variant="primary"
@@ -779,39 +793,27 @@ const ModernQueueManager = ({
               </Button>
             </div>}
 
-            {isRegistrarMode && (() => {
-              const isDisabled = !effectiveDoctor || loading || queueData?.is_open;
-              return (
-                <Button
-                  variant="primary"
-                  size="default"
-                  className="mqm-reception-btn"
-                  onClick={openReception}
-                  disabled={isDisabled}
-                  title={
-                  !effectiveDoctor ?
-                  t('misc.mqm_select_doctor_only') :
-                  queueData?.is_open ?
-                  t('misc.mqm_reception_already_open') :
-                  t('misc.mqm_title_open_reception')
-                  }>
+            {isRegistrarMode && (
+              <Button
+                variant="primary"
+                size="default"
+                className="mqm-reception-btn"
+                onClick={changeReception}
+                disabled={!canManage || Boolean(selected?.opened_at)}
+                title={t('misc.mqm_title_open_reception')}
+              >
+                <CheckCircle size={16} color="white" aria-hidden="true" />
+                {t('misc.mqm_open_reception')}
+              </Button>
+            )}
 
-                  <CheckCircle size={16} color="white" aria-hidden="true" />
-                  {t('misc.mqm_open_reception')}
-                </Button>);
-
-            })()}
-
-            {/* UX Audit Registrar #7: «Закрыть приём» кнопка.
-                Раньше не было в UI — только «Открыть».
-                Показывается когда приём открыт (queueData.is_open === true). */}
-            {isRegistrarMode && queueData?.is_open && (
+            {isRegistrarMode && selected?.opened_at && (
               <Button
                 variant="outline"
                 size="default"
                 className="mqm-reception-btn"
-                onClick={closeReception}
-                disabled={loading}
+                onClick={changeReception}
+                disabled={!canManage}
                 title={t('misc.mqm_title_close_reception')}
               >
                 <X size={16} aria-hidden="true" />
@@ -963,7 +965,14 @@ const ModernQueueManager = ({
             <h3 className="mqm-title">
               {t('misc.mqm_current_queue')}
             </h3>
-            {!isCurrentDoctorDay && queueData &&
+            {isRegistrarMode && reception && !needsChoice && (
+              <Badge variant={selected?.opened_at ? 'success' : 'secondary'}>
+                {selected && queueLabel(selected) + ' · '}
+                {selected && !selected.active ? t('misc.mqm_queue_inactive')
+                  : selected?.opened_at ? t('misc.mqm_reception_open') : t('misc.mqm_reception_state_closed')}
+              </Badge>
+            )}
+            {!isRegistrarMode && !isCurrentDoctorDay && queueData &&
             <Badge variant={queueData.is_open ? 'success' : 'secondary'}>
                 {queueData.is_open ? t('misc.mqm_reception_open') : queueData.online_start_time ? t('misc.mqm_will_open_at', { time: queueData.online_start_time }) : t('misc.mqm_will_open')}
               </Badge>
@@ -986,12 +995,17 @@ const ModernQueueManager = ({
             </div>
           )}
 
-          <QueueTable
+          {needsChoice ? (
+            <p role="status">{reception.queues.length ? t('misc.mqm_choose_queue') : t('misc.mqm_queue_not_found')}</p>
+          ) : <QueueTable
             queueData={displayedQueueData}
             effectiveDoctor={String(effectiveDoctor ?? '')}
             onGenerateQR={isRegistrarMode ? generateQR : undefined}
-            loading={loading || Boolean(isCurrentDoctorDay && !currentDoctorSnapshot && !queueLoadError)}
-            t={queueTableT} />
+            loading={loading || (!queueLoadError && (
+              (isCurrentDoctorDay && !currentDoctorSnapshot) ||
+              (isRegistrarMode && Boolean(effectiveDoctor) && !reception)
+            ))}
+            t={queueTableT} />}
 
         </CardContent>
       </div>
