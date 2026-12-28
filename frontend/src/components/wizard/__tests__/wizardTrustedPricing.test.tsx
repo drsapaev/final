@@ -134,9 +134,12 @@ describe('Fix D: trusted pricing contract', () => {
   });
 
   it('blocks completion while the quote is not ready (no untrustworthy totals)', () => {
-    expect(source).toContain('if (cartQuoteStatus !== \'ready\' || !cartQuote) {');
-    expect(source).toContain('t(\'misc.aw_quote_calculating\')');
-    expect(source).toContain('t(\'misc.aw_quote_error\')');
+    expect(source).toContain("const quoteReady = cartQuoteStatus === 'ready' && cartQuote != null;");
+    expect(source).toContain('disabled: isProcessing || (currentStep === totalSteps && !quoteReady)');
+    expect(source).toMatch(/if \(!quoteReady \|\| !cartQuote\) \{[^}]*setCurrentStep\(STEP_CART\);\s*return;/);
+    const cartStep = readCartStepSource();
+    expect(cartStep).toContain("if (cartQuoteStatus === 'loading') return t('misc.aw_quote_calculating')");
+    expect(cartStep).toContain("if (cartQuoteStatus === 'error') return t('misc.aw_quote_error')");
   });
 
   it('only the latest quote response is applied (stale responses discarded)', () => {
