@@ -1,6 +1,6 @@
 import { act, render, screen, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useEffect } from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { ChatProvider, useChat } from '../ChatContext';
@@ -263,30 +263,30 @@ describe('ChatContext', () => {
     });
   });
 
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it('waits out the chat limit even after open and cancels retries on unmount', async () => {
     const view = renderChat();
     await waitFor(() => expect(MockWebSocket.instances).toHaveLength(1));
     vi.useFakeTimers();
-    try {
-      const limited = async (socket: MockWebSocketInstance) => {
-        await act(async () => {
-          socket.triggerOpen();
-          socket.readyState = MockWebSocket.CLOSED;
-          socket.onclose?.({ code: 4008 });
-        });
-      };
-      await limited(MockWebSocket.instances[0]);
-      await act(async () => { await vi.advanceTimersByTimeAsync(59_999); });
-      expect(MockWebSocket.instances).toHaveLength(1);
-      await act(async () => { await vi.advanceTimersByTimeAsync(5_001); });
-      expect(MockWebSocket.instances).toHaveLength(2);
-      await limited(MockWebSocket.instances[1]);
-      view.unmount();
-      await vi.advanceTimersByTimeAsync(70_000);
-      expect(MockWebSocket.instances).toHaveLength(2);
-    } finally {
-      vi.useRealTimers();
-    }
+    const limited = async (socket: MockWebSocketInstance) => {
+      await act(async () => {
+        socket.triggerOpen();
+        socket.readyState = MockWebSocket.CLOSED;
+        socket.onclose?.({ code: 4008 });
+      });
+    };
+    await limited(MockWebSocket.instances[0]);
+    await act(async () => { await vi.advanceTimersByTimeAsync(59_999); });
+    expect(MockWebSocket.instances).toHaveLength(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_001); });
+    expect(MockWebSocket.instances).toHaveLength(2);
+    await limited(MockWebSocket.instances[1]);
+    view.unmount();
+    await vi.advanceTimersByTimeAsync(70_000);
+    expect(MockWebSocket.instances).toHaveLength(2);
   });
 
   it('hydrates the inbox immediately after auth is available, before websocket open', async () => {
