@@ -21,6 +21,22 @@ const SPECIALTY_ALIASES: Record<string, string> = {
     laboratory: 'lab',
 };
 
+// These consultations use the general EMR schema, but keep their own
+// display names. Do not use the label to choose a payload or completion policy.
+const GENERAL_TEMPLATE_CONSULTATIONS = new Set([
+    'neurology', 'endocrinology', 'pediatrics', 'ent', 'gynecology',
+]);
+
+export function specialtyLabelKey(value: string): string | null {
+    const code = value.trim().toLowerCase();
+    if (GENERAL_TEMPLATE_CONSULTATIONS.has(code)) return `clinicWizard.${code}`;
+    if (CANONICAL_SPECIALTIES.has(code)) return `emr_workspace.specialty_${code}`;
+    if (code && Object.hasOwn(SPECIALTY_ALIASES, code)) {
+        return `emr_workspace.specialty_${SPECIALTY_ALIASES[code]}`;
+    }
+    return null;
+}
+
 const SPECIALTY_SKELETONS: Record<string, Record<string, unknown>> = {
     general: {},
     cardiology: {

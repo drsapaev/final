@@ -1224,7 +1224,7 @@ export function EMRContainerV2({
                         <VisitIdentity
                             name={workspace?.patient.full_name || patientName}
                             patientId={workspace?.patient.id ?? patientId}
-                            phone={patientPhone} age={patientAge} specialty={canonicalSpecialty}
+                            phone={patientPhone} age={patientAge} specialty={specialty}
                             visitId={visitId} date={workspace?.visit.date} visitStatus={workspace?.visit.status}
                         />
                         {workspace && (

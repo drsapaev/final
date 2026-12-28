@@ -1,4 +1,5 @@
 import { useId, useState } from 'react';
+import { specialtyLabelKey } from '../../utils/emrSpecialty';
 import { useTranslation } from '../../i18n/useTranslation';
 import { formatRegistrarDate } from '../../utils/dateUtils';
 import './VisitIdentity.css';
@@ -31,6 +32,7 @@ function ContactDisclosure({ phone }: { phone: string }) {
 /** Only explicit patient and visit identifiers belong here. Queue numbers and document IDs are separate. */
 export function VisitIdentity({ name, patientId, age, phone, specialty, visitId, date, visitStatus }: VisitIdentityProps) {
   const { t } = useTranslation();
+  const specialtyKey = specialty && specialtyLabelKey(specialty);
   const visitDate = date && formatRegistrarDate(date);
   const status = visitStatus?.toLowerCase();
   const open = status === 'in_progress' || status === 'open';
@@ -44,7 +46,7 @@ export function VisitIdentity({ name, patientId, age, phone, specialty, visitId,
       <div className="visit-identity__meta">
         {patientId != null && patientId !== '' && <span>{t('misc.emr_patient', { id: patientId })}</span>}
         {age != null && age !== '' && <span>{t('emr_workspace.patient_age', { age })}</span>}
-        {specialty && <span>{t(`emr_workspace.specialty_${specialty}`)}</span>}
+        {specialty && <span>{specialtyKey ? t(specialtyKey) : specialty}</span>}
         {visitId != null && visitId !== '' && <span>{t('emr_workspace.visit_number', { id: visitId })}{visitDate && ` · ${visitDate}`}</span>}
         {(open || complete) && <strong>{t(open ? 'emr_workspace.visit_open' : 'emr_workspace.visit_closed')}</strong>}
       </div>

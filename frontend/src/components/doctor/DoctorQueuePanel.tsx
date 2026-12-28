@@ -33,6 +33,7 @@ import {
   formatRegistrarTime,
   getRegistrarTimestampDisplay,
 } from '../../utils/dateUtils';
+import { specialtyLabelKey } from '../../utils/emrSpecialty';
 import { useTranslation } from '../../i18n/useTranslation';
 
 const QUEUE_ACTION_ALIASES = {
@@ -652,6 +653,7 @@ const DoctorQueuePanel = ({
   }
 
   const queueDoctor = queueData.doctor ?? {};
+  const specialtyKey = queueDoctor.specialty && specialtyLabelKey(queueDoctor.specialty);
   const queueStats = queueData.stats ?? {};
   const queueEntries = queueData.entries ?? [];
 
@@ -703,7 +705,7 @@ const DoctorQueuePanel = ({
                 gap: 'var(--mac-spacing-4)',
                 marginTop: 'var(--mac-spacing-1)'
               }}>
-                <span>{queueDoctor.specialty}</span>
+                <span>{specialtyKey ? t(specialtyKey) : queueDoctor.specialty}</span>
                 {queueDoctor.cabinet &&
                 <>
                     <MapPin size={14} />
@@ -714,18 +716,11 @@ const DoctorQueuePanel = ({
             </div>
           </div>
 
-          <div style={{ textAlign: 'right' }}>
-            <div style={{
-              fontSize: 'var(--mac-font-size-sm)',
-              color: 'var(--mac-text-secondary)',
-              marginBottom: 'var(--mac-spacing-1)'
-            }}>
-              Статус очереди:
-            </div>
-            <Badge variant={queueData.opened_at ? 'success' : 'warning'}>
-              {queueData.opened_at ? t('misc.dqp_otkryta') : t('misc.dqp_ne_otkryta')}
-            </Badge>
-          </div>
+          {/* A desk ticket can be called before the formal opening event.
+              Its absence says nothing about staff availability. */}
+          {queueData.opened_at && (
+            <Badge variant="success">{t('misc.mqm_reception_open')}</Badge>
+          )}
         </div>
 
         {/* Статистика очереди */}
