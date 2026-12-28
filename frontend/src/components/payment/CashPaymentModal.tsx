@@ -279,7 +279,7 @@ const CashPaymentModal = ({ appointment, onProcessPayment, onClose }: CashPaymen
                             id="cash-payment-method"
                             aria-label={t('payment.pay_cash_method_aria')}
                             value={paymentData.method}
-                            onChange={(value) => setPaymentData(prev => ({ ...prev, method: value as unknown as string }))}
+                            onValueChange={(value) => setPaymentData(prev => ({ ...prev, method: String(value) }))}
                             options={getPaymentMethodOptions(t)}
                             className="cpm-select-full"
                         />
