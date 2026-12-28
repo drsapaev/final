@@ -7,11 +7,9 @@
  *
  * Replaces the legacy 488-LOC copy with a data-first layout:
  *   1. Greeting + current date header.
- *   2. 3 KPI StatCards (appointments today / revenue / patients today).
+ *   2. 3 KPI StatCards (appointments today / online receipts / patients).
  *   3. Today's schedule timeline — fetched from `/appointments/?date_from=<today>&date_to=<today>&limit=10`.
- *   4. Queue summary — 3 mini stat tiles (waiting / in-consultation / done),
- *      aggregated across all active departments via `/doctor/departments?active_only=true`
- *      and per-department `/queues/stats?department=<name>&d=<today>` calls.
+ *   4. Daily queues and ticket totals from the morning assignment summary.
  *   5. Activity chart — bar visualization of `/admin/activity-chart?days=7`.
  *   6. Recent activity feed — `/admin/recent-activities?limit=10`.
  *   7. System notifications — `/notifications/history/stats?days=7`.
@@ -53,7 +51,7 @@ import {
   Download,
   Eye,
   RefreshCw,
-  Stethoscope,
+  ListOrdered,
   TrendingUp,
   Users,
 } from 'lucide-react';
@@ -396,10 +394,8 @@ const AdminDashboard = () => {
     }
   }, []);
 
-  // PR-UI-11-1: 3 KPI tiles per the AC ("Revenue today / Patients today /
-  // Appointments today"). The previous copy had 6 tiles including users,
-  // doctors, pending approvals; the trimmed set keeps the operationally
-  // actionable metrics and pushes the rest to dedicated analytics pages.
+  // /admin/stats counts processed payment webhooks across all dates.
+  // It does not report the monthly or cash desk balance.
   const dashboardKpis = React.useMemo(() => [
     {
       key: 'appointments-today',
@@ -410,7 +406,7 @@ const AdminDashboard = () => {
     },
     {
       key: 'revenue',
-      title: t('admin2.stat_income_month'),
+      title: t('admin2.stat_online_total'),
       value: formatCurrency(stats.totalRevenue || 0),
       icon: TrendingUp,
       color: 'green',
@@ -422,37 +418,14 @@ const AdminDashboard = () => {
       icon: Users,
       color: 'purple',
     },
-  ], [stats]);
+  ], [stats, t]);
 
-  // PR-UI-11-1: queue summary tiles. Three semantic counters per the AC
-  // ("Queue summary: Waiting / In consultation / Done") — sourced from
-  // the aggregated `/queues/stats` responses.
-  const queueTiles = React.useMemo(() => [
-    {
-      key: 'waiting',
-      label: t('admin2.adm_queue_waiting'),
-      value: queueSummary.waiting,
-      color: 'orange',
-      icon: Clock,
-      ariaKey: 'admin2.adm_queue_waiting_aria',
-    },
-    {
-      key: 'in-consultation',
-      label: t('admin2.adm_queue_in_consultation'),
-      value: queueSummary.serving,
-      color: 'blue',
-      icon: Stethoscope,
-      ariaKey: 'admin2.adm_queue_in_consultation_aria',
-    },
-    {
-      key: 'done',
-      label: t('admin2.adm_queue_done'),
-      value: queueSummary.done,
-      color: 'green',
-      icon: CheckCircle,
-      ariaKey: 'admin2.adm_queue_done_aria',
-    },
-  ], [queueSummary, t]);
+  // total_entries includes served tickets. No per-status breakdown is
+  // available here. Visits and appointments are separate records.
+  const queueTiles = [
+    { key: 'queues', label: t('admin2.adm_queues_today'), value: queueSummary.queuesCount, icon: ListOrdered, color: 'blue' },
+    { key: 'tickets', label: t('admin2.adm_tickets_today'), value: queueSummary.totalEntries, icon: Clock, color: 'orange' },
+  ];
 
   return (
     <ErrorBoundary>
@@ -647,14 +620,12 @@ const AdminDashboard = () => {
             </ol>
           </DataCard>
 
-          {/* PR-UI-11-1: queue summary panel — 3 mini stat tiles. */}
           <DataCard
             title={t('admin2.adm_queue_summary')}
-            description={queueSummary.partial ? t('admin2.adm_queue_partial_note') : undefined}
             icon={<Clock size={18} aria-hidden="true" />}
             ariaLabel={t('admin2.adm_queue_summary')}
             loading={queueLoading}
-            loadingSkeleton={<Skeleton type="card" count={3} />}
+            loadingSkeleton={<Skeleton type="card" count={queueTiles.length} />}
             error={queueError ? t('admin2.adm_error_load_queue') : null}
             onRetry={refreshQueue}
             retryLabel={t('admin2.adm_retry')}
@@ -672,7 +643,7 @@ const AdminDashboard = () => {
                 <div
                   key={tile.key}
                   role="listitem"
-                  aria-label={t(`admin2.${tile.ariaKey}`, { count: tile.value })}
+                  aria-label={`${tile.label} ${tile.value}`}
                   style={{
                     display: 'flex',
                     flexDirection: 'column',
@@ -686,7 +657,7 @@ const AdminDashboard = () => {
                   <tile.icon
                     size={18}
                     aria-hidden="true"
-                    style={{ color: `var(--mac-accent-${tile.color === 'blue' ? 'blue' : tile.color === 'green' ? 'success' : tile.color === 'orange' ? 'warning' : 'purple'})` }}
+                    style={{ color: tile.color === 'blue' ? 'var(--mac-accent-blue)' : 'var(--mac-accent-warning)' }}
                   />
                   <span
                     style={{
