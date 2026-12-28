@@ -288,9 +288,7 @@ def lock_restricted_visit(db: Session, visit_id: int) -> bool:
     return True
 
 
-def lock_visit_without_pending(
-    db: Session, visit_id: int, *, _decision: bool = False
-) -> None:
+def lock_visit_without_pending(db: Session, visit_id: int) -> None:
     """Lock the Visit, then read 0107 pending state in a new statement.
 
     Stage writers must lock the same Visit first. PostgreSQL requires READ
@@ -497,7 +495,9 @@ def lock_visit_without_pending(
                 )
 
             query = db.query(Visit.id).filter(Visit.id == visit_id)
-            if not _decision or not lock_restricted_visit(db, visit_id):
+            # A split runtime can read a visit that its UPDATE policy hides.
+            # Use the same verified row lock for payment and decision checks.
+            if not lock_restricted_visit(db, visit_id):
                 query = query.with_for_update()
             locked = query.first()
             if locked is None:
@@ -550,7 +550,7 @@ def require_all_free_decision_capability(db: Session, visit_id: int) -> str | No
     implementation and returns None. The caller must roll back on failure.
     """
     try:
-        lock_visit_without_pending(db, visit_id, _decision=True)
+        lock_visit_without_pending(db, visit_id)
     except PendingAllFreeError:
         pass
     else:

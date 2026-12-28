@@ -277,6 +277,77 @@ describe('DentalVisitScreen EMR persistence', () => {
     expect(visitReads).toBe(2);
   });
 
+  it.each(['changed patient', 'wrong patient', 'wrong visit', 'signed', 'amended'])(
+    'rejects an inapplicable conflict snapshot (%s)', async scenario => {
+      vi.mocked(apiClient.post).mockRejectedValueOnce({ response: { status: 409 } });
+      const view = renderVisit();
+      await screen.findByRole('textbox', { name: TEXTAREA_NAME });
+      fireEvent.click(getCompleteButton());
+      await screen.findByText('dental2.visit_conflict_description');
+      let finish!: (response: EmrResponse) => void;
+      const pending = new Promise<EmrResponse>(resolve => { finish = resolve; });
+      vi.mocked(apiClient.get).mockReturnValueOnce(pending as never);
+      fireEvent.click(screen.getByRole('button', { name: 'doctor.btn_retry' }));
+      if (scenario === 'changed patient') {
+        vi.mocked(apiClient.get).mockResolvedValue(loadedEMR({ anamnesis_morbi: 'SYNTHETIC-B' }) as never);
+        view.rerender(<DentalVisitScreen patient={patient(41, 8)} onCompleteVisit={view.onCompleteVisit} />);
+        await screen.findByDisplayValue('SYNTHETIC-B');
+      }
+      await act(async () => {
+        finish({ status: 200, data: {
+          patient_id: scenario === 'wrong patient' ? 8 : 7,
+          visit_id: scenario === 'wrong visit' ? 42 : 41,
+          status: ['signed', 'amended'].includes(scenario) ? scenario : 'draft',
+          row_version: 3, data: { anamnesis_morbi: 'SYNTHETIC-FOREIGN' },
+        } });
+      });
+      expect(screen.queryByText('SYNTHETIC-FOREIGN')).toBeNull();
+      expect(screen.queryByText('dental2.visit_conflict_use_server')).toBeNull();
+      expect(apiClient.post).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('does not return to the queue after a different patient opens the same visit number', async () => {
+    let finish!: (response: SaveResponse) => void;
+    vi.mocked(apiClient.post).mockReturnValueOnce(new Promise<SaveResponse>(resolve => { finish = resolve; }) as never);
+    const onBackToQueue = vi.fn();
+    const editor = (owner: number) => (
+      <DentalVisitScreen patient={patient(41, owner)} onCompleteVisit={vi.fn()} onBackToQueue={onBackToQueue} />
+    );
+    const view = render(editor(7));
+    const textarea = await screen.findByRole('textbox', { name: TEXTAREA_NAME });
+    fireEvent.change(textarea, { target: { value: 'SYNTHETIC-A' } });
+    fireEvent.click(screen.getByRole('button', { name: 'doctor.tab_queue' }));
+    await waitFor(() => expect(apiClient.post).toHaveBeenCalledTimes(1));
+    vi.mocked(apiClient.get).mockResolvedValue(loadedEMR({ anamnesis_morbi: 'SYNTHETIC-B' }) as never);
+    view.rerender(editor(8));
+    await screen.findByDisplayValue('SYNTHETIC-B');
+    await act(async () => { finish({ data: { row_version: 2 } }); });
+    expect(onBackToQueue).not.toHaveBeenCalled();
+    expect(getTextarea()).toHaveValue('SYNTHETIC-B');
+  });
+
+  it('ignores a delayed autosave conflict after switching patients on the same visit number', async () => {
+    let fail!: (error: unknown) => void;
+    vi.mocked(apiClient.post).mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }) as never);
+    const view = renderVisit();
+    const textarea = await screen.findByRole('textbox', { name: TEXTAREA_NAME });
+    vi.useFakeTimers();
+    try {
+      fireEvent.change(textarea, { target: { value: 'SYNTHETIC-A' } });
+      await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+      expect(apiClient.post).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+    vi.mocked(apiClient.get).mockResolvedValue(loadedEMR({ anamnesis_morbi: 'SYNTHETIC-B' }) as never);
+    view.rerender(<DentalVisitScreen patient={patient(41, 8)} onCompleteVisit={view.onCompleteVisit} />);
+    await screen.findByDisplayValue('SYNTHETIC-B');
+    await act(async () => { fail({ response: { status: 409 } }); });
+    expect(screen.queryByText('dental2.visit_conflict_description')).toBeNull();
+    expect(getTextarea()).toHaveValue('SYNTHETIC-B');
+  });
+
   it('blocks queue completion after a 409 save conflict and exposes retry', async () => {
     vi.mocked(apiClient.post).mockRejectedValueOnce({ response: { status: 409 } });
     const { onCompleteVisit } = renderVisit();
@@ -431,6 +502,77 @@ describe('DentalVisitScreen EMR persistence', () => {
     expect(apiClient.post).toHaveBeenCalledTimes(1);
     view.rerender(editor(41, 7));
     await waitFor(() => expect(getTextarea()).toHaveProperty('value', 'SYNTHETIC-RECOVER'));
+  });
+
+  it.each(['signed', 'amended'])('does not revive a failed old draft after the record becomes %s', async status => {
+    let finalized = false;
+    vi.mocked(apiClient.get).mockImplementation((url: string) => Promise.resolve(
+      url.includes('/patient/') ? { status: 404, data: null }
+        : url.endsWith('/41') ? {
+          status: 200,
+          data: { patient_id: 7, visit_id: 41, row_version: 1, status: finalized ? status : 'draft',
+            data: { anamnesis_morbi: finalized ? 'SYNTHETIC-FINAL' : 'SYNTHETIC-BASE' } },
+        } : loadedEMR(),
+    ) as never);
+    vi.mocked(apiClient.post).mockResolvedValueOnce({ data: { success: false, row_version: 1 } } as never);
+    const editor = (id: number, owner: number) => (
+      <DentalVisitScreen patient={patient(id, owner)} onCompleteVisit={vi.fn()} />
+    );
+    const view = render(editor(41, 7));
+    await waitFor(() => expect(getTextarea()).toHaveValue('SYNTHETIC-BASE'));
+    fireEvent.change(getTextarea(), { target: { value: 'SYNTHETIC-UNSAVED' } });
+    view.rerender(editor(42, 8));
+    await waitFor(() => expect(getTextarea()).toHaveValue(''));
+    expect(apiClient.post).toHaveBeenCalledTimes(1);
+    finalized = true;
+    view.rerender(editor(41, 7));
+    await waitFor(() => expect(getTextarea()).toHaveValue('SYNTHETIC-FINAL'));
+    expect(getTextarea()).toBeDisabled();
+    expect(apiClient.post).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps unsaved drafts separate when returning to the original patient on the same visit number', async () => {
+    vi.mocked(apiClient.get).mockResolvedValue({ status: 404, data: null } as never);
+    const editor = (owner: number) => (
+      <DentalVisitScreen patient={patient(41, owner)} onCompleteVisit={vi.fn()} />
+    );
+    const view = render(editor(7));
+    await waitFor(() => expect(getTextarea()).toBeEnabled());
+    fireEvent.change(getTextarea(), { target: { value: 'SYNTHETIC-DRAFT-A' } });
+    view.rerender(editor(8));
+    await waitFor(() => expect(getTextarea()).toHaveValue(''));
+    fireEvent.change(getTextarea(), { target: { value: 'SYNTHETIC-DRAFT-B' } });
+    view.rerender(editor(7));
+    await waitFor(() => expect(getTextarea()).toHaveValue('SYNTHETIC-DRAFT-A'));
+    view.rerender(editor(8));
+    await waitFor(() => expect(getTextarea()).toHaveValue('SYNTHETIC-DRAFT-B'));
+    expect(apiClient.post).not.toHaveBeenCalled();
+  });
+
+  it('does not restore a failed draft to a different patient on a contradictory visit selection', async () => {
+    let owner = 7;
+    vi.mocked(apiClient.get).mockImplementation((url: string) => Promise.resolve(
+      url.includes('/patient/') ? { status: 404, data: null }
+        : url.endsWith('/41') ? {
+          status: 200,
+          data: { patient_id: owner, visit_id: 41, row_version: 1, status: 'draft',
+            data: { anamnesis_morbi: owner === 7 ? 'SYNTHETIC-A' : 'SYNTHETIC-B' } },
+        } : loadedEMR(),
+    ) as never);
+    vi.mocked(apiClient.post).mockResolvedValueOnce({ data: { success: false, row_version: 1 } } as never);
+    const editor = (id: number, patientOwner: number) => (
+      <DentalVisitScreen patient={patient(id, patientOwner)} onCompleteVisit={vi.fn()} />
+    );
+    const view = render(editor(41, 7));
+    await waitFor(() => expect(getTextarea()).toHaveValue('SYNTHETIC-A'));
+    fireEvent.change(getTextarea(), { target: { value: 'SYNTHETIC-UNSAVED-A' } });
+    view.rerender(editor(42, 8));
+    await waitFor(() => expect(getTextarea()).toHaveValue(''));
+    expect(apiClient.post).toHaveBeenCalledTimes(1);
+    owner = 8;
+    view.rerender(editor(41, 8));
+    await waitFor(() => expect(getTextarea()).toHaveValue('SYNTHETIC-B'));
+    expect(apiClient.post).toHaveBeenCalledTimes(1);
   });
 
   it('flushes patient A\'s unsaved draft to A\'s visit across a patient switch (audit 3892 DENTVISIT-FE-005)', async () => {

@@ -539,7 +539,7 @@
       "id": "C02",
       "area": "Визит",
       "source": "backend/app/crud/visit.py",
-      "catalog_intent": "encounters/visits/visit_services INSERT, обязательные поля и RETURNING, политики SELECT и INSERT, привязки служебных триггеров",
+      "catalog_intent": "encounters/visits/visit_services INSERT: наблюдавшиеся поля обычной регистрации без скидки; RETURNING, политики и привязки триггеров требуют отдельного подтверждения",
       "behavior_intent": "проверить инвалидацию без прямого UPDATE, чужую привязку и полный откат",
       "metadata_complete": false,
       "checks": [
@@ -548,7 +548,9 @@
           "table": "encounters",
           "privilege": "INSERT",
           "columns": [
-            "patient_id"
+            "generation",
+            "patient_id",
+            "provenance"
           ]
         },
         {
@@ -556,8 +558,25 @@
           "table": "visits",
           "privilege": "INSERT",
           "columns": [
+            "approval_status",
+            "calendar_rescheduled",
+            "completed_as_covering",
+            "confirmed_at",
+            "confirmed_by",
+            "created_at",
+            "department",
+            "department_id",
+            "discount_mode",
+            "doctor_id",
+            "encounter_id",
+            "notes",
             "patient_id",
-            "encounter_id"
+            "reminder_generation",
+            "source",
+            "status",
+            "updated_at",
+            "visit_date",
+            "visit_time"
           ]
         },
         {
@@ -565,8 +584,15 @@
           "table": "visit_services",
           "privilege": "INSERT",
           "columns": [
-            "visit_id",
-            "service_id"
+            "code",
+            "created_at",
+            "currency",
+            "duration_minutes_snapshot",
+            "name",
+            "price",
+            "qty",
+            "service_id",
+            "visit_id"
           ]
         },
         {
@@ -648,7 +674,7 @@
       "id": "C04",
       "area": "Счёт",
       "source": "backend/alembic/versions/0134_registrar_cart_origin.py",
-      "catalog_intent": "payment_invoices и payment_invoice_visits INSERT/RETURNING/SELECT, владельцы и флаги триггеров включая deferred, запрет прямой смены сумм и оплаты",
+      "catalog_intent": "наблюдаемые поля INSERT обычного PostgreSQL pending cart для payment_invoices и payment_invoice_visits, SELECT id для RETURNING, владельцы и флаги триггеров включая deferred, запрет прямой смены сумм и оплаты; не полный контракт прав и политик",
       "behavior_intent": "неверная сумма, generation, другая связь, частичный COMMIT",
       "metadata_complete": false,
       "checks": [
@@ -657,9 +683,16 @@
           "table": "payment_invoices",
           "privilege": "INSERT",
           "columns": [
+            "commission",
+            "created_at",
+            "currency",
+            "notes",
             "patient_id",
-            "total_amount",
-            "status"
+            "payment_method",
+            "registrar_encounter_generation_snapshot",
+            "registrar_encounter_id_snapshot",
+            "status",
+            "total_amount"
           ]
         },
         {
@@ -667,14 +700,23 @@
           "table": "payment_invoice_visits",
           "privilege": "INSERT",
           "columns": [
+            "created_at",
             "invoice_id",
-            "visit_id",
-            "visit_amount"
+            "visit_amount",
+            "visit_id"
           ]
         },
         {
           "kind": "columns",
           "table": "payment_invoices",
+          "privilege": "SELECT",
+          "columns": [
+            "id"
+          ]
+        },
+        {
+          "kind": "columns",
+          "table": "payment_invoice_visits",
           "privilege": "SELECT",
           "columns": [
             "id"
@@ -898,7 +940,7 @@
       "id": "Q06",
       "area": "Талон",
       "source": "backend/app/services/registrar_wizard_queue_assignment_service.py",
-      "catalog_intent": "queue_entries INSERT/RETURNING, последовательность, узкая привязка encounter_id, повторное использование и компенсация",
+      "catalog_intent": "наблюдаемые поля INSERT обычного талона и RETURNING, последовательность; узкая привязка encounter_id, повторное использование и компенсация требуют отдельного доказательства",
       "behavior_intent": "атомарность при отказе и неизменность прежних назначений",
       "metadata_complete": false,
       "checks": [
@@ -907,8 +949,33 @@
           "table": "queue_entries",
           "privilege": "INSERT",
           "columns": [
+            "address",
+            "birth_year",
+            "called_at",
+            "called_by_user_id",
+            "diagnostics_started_at",
+            "discount_mode",
+            "encounter_id",
+            "incomplete_reason",
+            "number",
+            "patient_id",
+            "patient_name",
+            "phone",
+            "priority",
             "queue_id",
-            "number"
+            "queue_time",
+            "served_at",
+            "served_by_user_id",
+            "service_codes",
+            "services",
+            "session_id",
+            "source",
+            "status",
+            "telegram_id",
+            "total_amount",
+            "updated_at",
+            "visit_id",
+            "visit_type"
           ]
         },
         {
@@ -916,6 +983,7 @@
           "table": "queue_entries",
           "privilege": "SELECT",
           "columns": [
+            "created_at",
             "id"
           ]
         },
@@ -934,8 +1002,8 @@
       "id": "Q07",
       "area": "После COMMIT",
       "source": "backend/app/api/v1/endpoints/registrar_wizard/_cart.py",
-      "catalog_intent": "чтение сумм связей, услуг и тегов, пациента, врача и пользователя по ветке, контракт аудита",
-      "behavior_intent": "потеря ответа после фиксации, отсутствие дублей",
+      "catalog_intent": "чтение сумм связей, услуг и тегов, пациента, врача и пользователя по ветке, наблюдаемые поля INSERT журнала аудита, RETURNING id и связанная последовательность",
+      "behavior_intent": "потеря ответа после фиксации, отсутствие дублей, фактическая запись аудита и наблюдаемость отказа без изменения рабочей БД",
       "metadata_complete": false,
       "checks": [
         {
@@ -977,6 +1045,41 @@
           "kind": "table",
           "table": "users",
           "privilege": "SELECT"
+        },
+        {
+          "kind": "columns",
+          "table": "patient_access_audit_logs",
+          "privilege": "INSERT",
+          "columns": [
+            "action",
+            "actor_patient_id",
+            "actor_staff_user_id",
+            "actor_telegram_user_id",
+            "actor_type",
+            "correlation_id",
+            "extra_data",
+            "ip_address",
+            "outcome",
+            "resource_id",
+            "resource_type",
+            "session_id",
+            "subject_patient_id",
+            "timestamp",
+            "user_agent"
+          ]
+        },
+        {
+          "kind": "columns",
+          "table": "patient_access_audit_logs",
+          "privilege": "SELECT",
+          "columns": [
+            "id"
+          ]
+        },
+        {
+          "kind": "sequence",
+          "table": "patient_access_audit_logs",
+          "column": "id"
         },
         {
           "kind": "unproven",

@@ -34,6 +34,8 @@ function Invoke-UvicornProbe {
     param([string]$Mode, [string]$Command)
     [ordered]@{
         revision = $env:APP_GIT_REVISION
+        launch_unverified = $env:APP_FRONTEND_LAUNCH_ID -ceq 'unverified'
+        launch_matches = $env:UVICORN_PROBE_LAUNCH -and $env:APP_FRONTEND_LAUNCH_ID -ceq $env:UVICORN_PROBE_LAUNCH
         version = $env:APP_VERSION
         python_utf8 = $env:PYTHONUTF8
         io_encoding = $env:PYTHONIOENCODING
@@ -44,16 +46,22 @@ function Invoke-UvicornProbe {
     $global:LASTEXITCODE = 17
 }
 
-& ([scriptblock]::Create($source))
+$parameters = @{}
+if ($env:UVICORN_PROBE_LAUNCH) { $parameters.FrontendLaunchId = $env:UVICORN_PROBE_LAUNCH }
+& ([scriptblock]::Create($source)) @parameters
 exit $LASTEXITCODE
 """
 
 
-@pytest.mark.parametrize("shell", ["powershell.exe", "pwsh.exe"])
+@pytest.mark.parametrize("shell", ["powershell.exe", "pwsh.exe"] if os.name == "nt" else ["pwsh"])
 @pytest.mark.parametrize(
     "scenario",
     [
         "clean-main",
+        "pinned-launch",
+        "uppercase-launch",
+        "short-launch",
+        "newline-launch",
         "ignored-file",
         "dirty-tracked",
         "untracked",
@@ -67,9 +75,9 @@ def test_launcher_verifies_revision_and_still_boots_without_git_proof(
     tmp_path, scenario, shell
 ):
     powershell = shutil.which(shell)
-    git_path = shutil.which("git.exe")
+    git_path = shutil.which("git.exe" if os.name == "nt" else "git")
     if not powershell or not git_path:
-        pytest.skip("Windows PowerShell and Git are required for the launcher harness")
+        pytest.skip("PowerShell and Git are required for the launcher harness")
 
     repo = tmp_path / "repo"
     backend = repo / "backend"
@@ -83,6 +91,10 @@ def test_launcher_verifies_revision_and_still_boots_without_git_proof(
         GIT_CONFIG_NOSYSTEM="1",
         GIT_CONFIG_GLOBAL=str(tmp_path / "gitconfig"),
     )
+    if os.name != "nt":
+        # Exercise the production git.exe lookup in a disposable Linux harness.
+        (tmp_path / "git.exe").symlink_to(git_path)
+        env["PATH"] = str(tmp_path) + os.pathsep + env["PATH"]
 
     def git(*args: str) -> str:
         return subprocess.run(
@@ -124,10 +136,18 @@ def test_launcher_verifies_revision_and_still_boots_without_git_proof(
 
     harness = tmp_path / "launch_probe.ps1"
     harness.write_text(HARNESS, encoding="ascii")
+    launch = {
+        "pinned-launch": "d" * 32,
+        "uppercase-launch": "D" * 32,
+        "short-launch": "d" * 31,
+        "newline-launch": "d" * 32 + "\n",
+    }.get(scenario, "")
     env.update(
         UVICORN_PROBE_SOURCE=str(LAUNCHER),
         UVICORN_PROBE_ROOT=str(launch_root),
         UVICORN_PROBE_SCENARIO=scenario,
+        UVICORN_PROBE_LAUNCH=launch,
+        APP_FRONTEND_LAUNCH_ID="c" * 32,
         APP_GIT_REVISION="a" * 40,
         APP_VERSION="9.8.7",
     )
@@ -140,12 +160,23 @@ def test_launcher_verifies_revision_and_still_boots_without_git_proof(
         timeout=20,
         check=False,
     )
-    assert outcome.returncode == 17, outcome.stdout + outcome.stderr
+    output = outcome.stdout + outcome.stderr
+    assert "c" * 32 not in output
+    if launch:
+        assert launch.strip() not in output
+    if launch and scenario != "pinned-launch":
+        assert outcome.returncode != 0
+        assert "Invalid frontend launch identifier" in output
+        assert "launch_matches" not in output
+        return
+    assert outcome.returncode == 17, output
 
     evidence = json.loads(outcome.stdout)
-    expected = revision if scenario in {"clean-main", "ignored-file"} else "unverified"
+    expected = revision if scenario in {"clean-main", "ignored-file", "pinned-launch"} else "unverified"
     assert evidence == {
         "revision": expected,
+        "launch_unverified": not launch,
+        "launch_matches": bool(launch),
         "version": "9.8.7",
         "python_utf8": "1",
         "io_encoding": "utf-8",

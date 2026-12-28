@@ -527,6 +527,23 @@ describe('DOCFLOW-FE-004 — deferred cardiology completion ACK respects live se
     }
   });
 
+  it('does not reset a newer visit for the same patient and queue entry after a late completion', async () => {
+    const held = deferred<{ success: boolean }>();
+    vi.mocked(queueService.completeVisit).mockReturnValue(held.promise as never);
+    await mount();
+    vi.mocked(notify.success).mockClear();
+    vi.mocked(notify.error).mockClear();
+    fireEvent.click(screen.getByTestId('cardio-complete'));
+    await waitFor(() => expect(queueService.completeVisit).toHaveBeenCalledTimes(1));
+    await act(async () => { state.changeSelection?.({ ...A, visit_id: 303 }); });
+    await act(async () => { held.resolve({ success: true }); await held.promise; });
+    expect(state.currentSelection?.visit_id).toBe(303);
+    expect(state.activeTab).toBe('visit');
+    expect(notify.success).not.toHaveBeenCalled();
+    expect(notify.error).not.toHaveBeenCalled();
+    expect(queueService.callNextWaiting).not.toHaveBeenCalled();
+  });
+
   it('drops a late network rejection from A after switching to B, without an A error toast', async () => {
     const held = deferred<{ success: boolean }>();
     vi.mocked(queueService.completeVisit).mockReturnValue(held.promise as never);
