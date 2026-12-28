@@ -37,6 +37,7 @@ describe('cashierDialogsReducer (PR-UI-14-3)', () => {
       refundPaymentId: null,
       refundPaymentAmount: 0,
       refundLimit: 0,
+      refundRequiresSelection: false,
       refundAmount: '',
       refundReason: '',
       hourlyStats: [],
@@ -116,6 +117,13 @@ describe('cashierDialogsReducer (PR-UI-14-3)', () => {
       expect(next.refundPaymentId).toBe(12);
       expect(next.refundLimit).toBe(29.25);
       expect(next.refundAmount).toBe('29.25');
+    });
+
+    it('never preselects the entire payment when several services are available', () => {
+      const next = cashierDialogsReducer(initialCashierDialogsState,
+        { type: 'REFUND_DIALOG_OPENED', payment: paymentRow({ refund_requires_selection: true }) });
+      expect(next.refundRequiresSelection).toBe(true);
+      expect(next.refundAmount).toBe('');
     });
 
     it('REFUND_DIALOG_CLOSED closes but keeps values', () => {

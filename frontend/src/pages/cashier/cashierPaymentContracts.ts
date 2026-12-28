@@ -25,6 +25,24 @@ export { getLocalDateString };
 // this loose signature keeps the helpers decoupled from the i18n adapter.
 export type CashierTranslationFn = (key: string, params?: Record<string, unknown>) => string;
 
+export type RefundTarget = { visit_service_id: number } | { whole_remaining: true };
+
+export interface CashierRefundOptions {
+  payment_id: number;
+  remaining_amount: string;
+  requires_selection: boolean;
+  lines: { visit_service_id: number; name: string; line_total: string; refundable_amount: string }[];
+}
+
+export async function loadRefundOptions(paymentId: number | string): Promise<CashierRefundOptions> {
+  const { data } = await api.get<CashierRefundOptions>(`/cashier/payments/${paymentId}/refund-options`);
+  if (data.payment_id !== Number(paymentId) || !data.requires_selection || !Array.isArray(data.lines) ||
+      !(Number(data.remaining_amount) > 0)) {
+    throw new Error('Invalid cashier refund options');
+  }
+  return data;
+}
+
 // Shape of a payment row surfaced by the cashier/payments endpoints.
 // All fields are optional because the backend returns different shapes for
 // grouped vs. direct payments, and the panel must tolerate both.
@@ -54,6 +72,7 @@ export interface CashierPaymentRow {
   patient_id?: string | number;
   refunded_amount?: number | string;
   refundable_amount?: number | string;
+  refund_requires_selection?: boolean;
   available_actions?: unknown[];
   can_cancel?: boolean;
   can_refund?: boolean;

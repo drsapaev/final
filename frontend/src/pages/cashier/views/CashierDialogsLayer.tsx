@@ -12,6 +12,7 @@
  * identifiers, e.g. the PaymentWidget block).
  */
 
+import { CashierRefundDialog, type CashierRefundDialogProps } from './CashierRefundDialog';
 import { CheckCircle, Loader2 } from 'lucide-react';
 import {
   Dialog,
@@ -56,7 +57,7 @@ interface ModalLike {
   closeModal: () => void;
 }
 
-interface CashierDialogsLayerProps {
+interface CashierDialogsLayerProps extends CashierRefundDialogProps {
   // cancel-payment dialog
   cancelDialogOpen: boolean;
   closeCancelDialog: () => void;
@@ -76,17 +77,7 @@ interface CashierDialogsLayerProps {
   // payment success dialog
   paymentSuccess: Record<string, unknown> | null;
   setPaymentSuccess: (data: Record<string, unknown> | null) => void;
-  // refund dialog
   refundDialogOpen: boolean;
-  closeRefundDialog: () => void;
-  refundPaymentId: string | number | null;
-  refundLimit: number;
-  refundPaymentAmount: number;
-  refundAmount: string;
-  setRefundAmount: (amount: string) => void;
-  refundReason: string;
-  setRefundReason: (reason: string) => void;
-  handleRefund: () => void;
   // hourly stats chart
   showHourlyChart: boolean;
   closeHourlyChart: () => void;
@@ -120,7 +111,7 @@ const CashierDialogsLayer = ({
   setPaymentSuccess,
   refundDialogOpen,
   closeRefundDialog,
-  refundPaymentId, refundLimit, refundPaymentAmount,
+  refundPaymentId, refundRequiresSelection, refundLimit, refundPaymentAmount,
   refundAmount,
   setRefundAmount,
   refundReason,
@@ -297,55 +288,14 @@ const CashierDialogsLayer = ({
         </DialogActions>
       </Dialog>
 
-      {/* ✅ v2.0: Диалог возврата */}
-      <Dialog open={refundDialogOpen} onClose={closeRefundDialog}>
-        <DialogTitle>
-          <Box display="flex" alignItems="center">
-            {tI18n('cashier.refund_title')} · {tI18n('cashier.payment_id_label', { id: refundPaymentId })}
-          </Box>
-        </DialogTitle>
-        <DialogContent>
-          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-            <Typography variant="body2" color="textSecondary">
-              {tI18n('cashier.refund_dialog_subtitle', { amount: formatUZS(refundPaymentAmount) })}
-            </Typography>
-            <Box>
-              <Typography variant="body2" gutterBottom>{tI18n('cashier.refund_amount_label')}:</Typography>
-              <input
-                type="number"
-                aria-label={tI18n('cashier.refund_amount_label')}
-                value={refundAmount}
-                onChange={(e) => setRefundAmount(e.target.value)}
-                className="cashier-refund-input"
-                max={refundLimit}
-                step="0.01"
-                min={0.01} />
-
-            </Box>
-            <Box>
-              <Typography variant="body2" gutterBottom>{tI18n('cashier.refund_reason_label')}:</Typography>
-              <textarea
-                aria-label={tI18n('cashier.refund_reason_label')}
-                value={refundReason}
-                onChange={(e) => setRefundReason(e.target.value)}
-                placeholder={tI18n('cashier.refund_reason_placeholder')}
-                rows={3}
-                className="cashier-refund-textarea" />
-
-            </Box>
-          </Box>
-        </DialogContent>
-        <DialogActions>
-          <Button variant="outline" onClick={closeRefundDialog}>
-            {tI18n('cashier.cancel')}
-          </Button>
-          <Button variant="danger" onClick={handleRefund} disabled={processingAction?.type === 'refund' || !refundPaymentId ||
-            !(Number(refundAmount) > 0 && Number(refundAmount) <= refundLimit)}>
-            {processingAction?.type === 'refund' ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : null}
-            {tI18n('cashier.refund_execute_btn')}
-          </Button>
-        </DialogActions>
-      </Dialog>
+      {refundDialogOpen && (
+        <CashierRefundDialog
+          key={refundPaymentId}
+          {...{ refundPaymentId, refundRequiresSelection, refundLimit, refundPaymentAmount,
+            refundAmount, setRefundAmount, refundReason, setRefundReason, closeRefundDialog,
+            handleRefund, processingAction, tI18n }}
+        />
+      )}
 
       {/* ✅ v2.0: Диалог почасовой статистики */}
       {/* UX Audit #4.6: Recharts вместо inline-баров на Box sx={{...}}.

@@ -43,6 +43,7 @@ import {
   resolveSingleCashierVisitId,
   type CashierPaymentData,
   type CashierPaymentRow,
+  type RefundTarget,
   type CashierPaymentRowOrId,
   type CashierTranslationFn,
 } from './cashierPaymentContracts';
@@ -345,14 +346,14 @@ export const useCashierActions = ({
   handlersRef.current.export = exportToCSV;
 
   // ✅ v2.0: Обработчик возврата
-  const handleRefund = async () => {
+  const handleRefund = async (target?: RefundTarget) => {
     if (!refundPaymentId || !refundAmount || !refundReason || refundReason.length < 3) {
       notify.warning(tI18n('cashier.refund_fields_required'));
       return;
     }
     if (refundInFlightRef.current) return;
 
-    const paymentKey = String(refundPaymentId);
+    const paymentKey = JSON.stringify([refundPaymentId, target, refundAmount, refundReason]);
     const requestId = refundRequestIdsRef.current.get(paymentKey) ?? generateCashierClientRequestId();
     refundRequestIdsRef.current.set(paymentKey, requestId);
     refundInFlightRef.current = true;
@@ -360,6 +361,7 @@ export const useCashierActions = ({
       // UX Audit #4.5: anti-double-click protection.
       setProcessingAction({ type: 'refund', id: refundPaymentId ?? undefined });
       const result = await paymentsApi.refundPayment(refundPaymentId, {
+        ...target,
         amount: refundAmount,
         reason: refundReason,
         client_request_id: requestId,
@@ -367,7 +369,7 @@ export const useCashierActions = ({
       if ((result as { success?: boolean }).success) {
         refundRequestIdsRef.current.delete(paymentKey);
         resetRefundDialog();
-        notify.success(tI18n('cashier.refund_success_amount', { amount: ((result as { data?: { refunded_amount?: number } }).data?.refunded_amount) }));
+        notify.success(tI18n('cashier.refund_success_amount', { amount: refundAmount }));
         triggerDataReload();
       } else {
         notify.error(getErrorMessage((result as { error?: string }).error, tI18n('cashier.refund_create_failed')));

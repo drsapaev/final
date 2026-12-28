@@ -39,6 +39,7 @@ export interface CashierDialogsState {
   refundPaymentId: string | number | null;
   refundPaymentAmount: number;
   refundLimit: number;
+  refundRequiresSelection: boolean;
   refundAmount: string;
   refundReason: string;
   hourlyStats: unknown[];
@@ -55,6 +56,7 @@ export const initialCashierDialogsState: CashierDialogsState = {
   refundPaymentId: null,
   refundPaymentAmount: 0,
   refundLimit: 0,
+  refundRequiresSelection: false,
   refundAmount: '',
   refundReason: '',
   hourlyStats: [],
@@ -138,7 +140,8 @@ export const cashierDialogsReducer = (
         refundPaymentId: payment.id ?? null,
         refundPaymentAmount: Number(payment.amount ?? 0),
         refundLimit: limit,
-        refundAmount: String(limit),
+        refundRequiresSelection: payment.refund_requires_selection === true,
+        refundAmount: payment.refund_requires_selection ? '' : String(limit),
         refundReason: '',
         refundDialogOpen: true,
       };
@@ -155,6 +158,7 @@ export const cashierDialogsReducer = (
         ...state,
         refundDialogOpen: false,
         refundPaymentId: null,
+        refundRequiresSelection: false,
         refundReason: '',
         refundAmount: '',
       };

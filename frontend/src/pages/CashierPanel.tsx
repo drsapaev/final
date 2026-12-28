@@ -90,7 +90,7 @@ const CashierPanel = () => {
   const {
     paymentSuccess, paymentError,
     cancelPaymentContext, cancelDialogOpen, cancelReason,
-    refundDialogOpen, refundPaymentId, refundPaymentAmount, refundLimit, refundAmount, refundReason,
+    refundDialogOpen, refundPaymentId, refundPaymentAmount, refundLimit, refundRequiresSelection, refundAmount, refundReason,
     hourlyStats, showHourlyChart,
   } = dialogs;
 
@@ -326,6 +326,7 @@ const CashierPanel = () => {
             closeRefundDialog={closeRefundDialog}
             refundPaymentId={refundPaymentId}
             refundLimit={refundLimit}
+            refundRequiresSelection={refundRequiresSelection}
             refundPaymentAmount={refundPaymentAmount}
             refundAmount={refundAmount}
             setRefundAmount={setRefundAmount}

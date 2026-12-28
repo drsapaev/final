@@ -277,6 +277,20 @@ describe('useCashierActions (PR-UI-14-4)', () => {
     expect(deps.worklist.triggerDataReload).toHaveBeenCalled();
   });
 
+  it('binds retries to the same service and distinguishes a new target', async () => {
+    const deps = makeDeps();
+    const request = vi.mocked(deps.paymentsApi.refundPayment);
+    request.mockResolvedValueOnce({ success: false, error: 'interrupted' });
+    const { result } = renderActions(deps, { refundPaymentId: 4, refundAmount: '5', refundReason: 'test' });
+    await result.current.handleRefund({ visit_service_id: 7 });
+    await result.current.handleRefund({ visit_service_id: 7 });
+    await result.current.handleRefund({ whole_remaining: true });
+    expect(request.mock.calls[1]).toEqual(request.mock.calls[0]);
+    expect(request.mock.calls[0][1]).toMatchObject({ visit_service_id: 7, amount: '5' });
+    expect(request.mock.calls[2][1]).toMatchObject({ whole_remaining: true });
+    expect(request.mock.calls[2][1].client_request_id).not.toBe(request.mock.calls[0][1].client_request_id);
+  });
+
   it('handleRefund keeps the operation key on retry and prevents overlapping submissions', async () => {
     const deps = makeDeps();
     const request = vi.mocked(deps.paymentsApi.refundPayment);
