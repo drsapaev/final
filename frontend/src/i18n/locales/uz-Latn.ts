@@ -3377,6 +3377,23 @@ const uzLatn = {
     transaction_delete_error: 'Ошибка при удалении финансовой транзакции',
     patient_delete_error: 'Ошибка при удалении пациента'
   },
+  quickSetup: {
+    title: "Yo‘nalishlar va birinchi xizmatlar",
+    start: "Yo‘nalishlarni tanlash",
+    info: "Bu yo‘nalishlar boshqa nom bilan kiritilmaganini tekshiring. Narxlarni kiriting va ro‘yxatni tekshiring. Mavjud yozuvlar o‘zgarmaydi. Shifokor va xonalarni 3-qadamda qo‘shing.",
+    all: "Barcha mavjudlarini tanlash",
+    price: "Umumiy narx",
+    fill: "Bo‘sh narxlarni to‘ldirish",
+    department: "Bo‘lim va navbat profili",
+    specialty: "Shifokor mutaxassisligi",
+    review: "Bog‘lanish va holatni muharrirda tekshiring.",
+    already: "Xizmatlar mavjud. Katalog va arxivni tekshiring.",
+    duplicate: "Bu xizmat kodi band. Boshqasini tanlang.",
+    preview: "Oldindan ko‘rish",
+    create: "Tanlanganlarni yaratish",
+    notice: "Nom va narxlarni tekshiring. O‘zgarishlar ketma-ket saqlanadi. Xato yuz bersa, saqlangan yozuvlar qoladi.",
+    partial: "Yaratish to‘xtadi. Xizmat kodi, mutaxassislik va navbatni tekshiring. Ma’lumotni yangilab davom etish uchun yo‘nalishlarni qayta tanlang.",
+  },
   clinicWizard: {
     tabSelection: "Qo‘shiladigan yoki ko‘rsatiladigan yorliqlar",
     manualTabs: "Qo‘llashdan keyin yorliqlar qo‘lda sozlanadi. Yangi yo‘nalishlarni alohida qo‘shish kerak.",

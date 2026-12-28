@@ -9,6 +9,7 @@ import {
 import { useTranslation } from '../../i18n/useTranslation';
 import type { QueueAdminDirection } from '../../types/domain/adminQueueDirections';
 import { Button, Checkbox } from '../ui/macos';
+import ClinicWizardDirections from './ClinicWizardDirections';
 import ClinicWizardNames from './ClinicWizardNames';
 import ClinicWizardStaff, { DiagnosticStaff } from './ClinicWizardStaff';
 import ClinicWizardTabs from './ClinicWizardTabs';
@@ -201,6 +202,13 @@ export default function ClinicWizard({ directions, onRefresh }: Props) {
         <small>{t('clinicWizard.return')}</small>
       </div>}
       {step === 2 && <>
+        {mode === 'new' && <ClinicWizardDirections key={revision} locked={locked}
+          currency={clinic.currency} version={version} onBusy={setBusy}
+          onApplied={(fresh, created) => {
+            setSnapshot(fresh);
+            change({ selected: [...new Set([...selected, ...created])] });
+            onRefresh();
+          }} />}
         {!profiles.length && <p>{t('admin2.sdx_no_profiles')}</p>}
         <div className="cw-grid">{profiles.map(p => <Checkbox key={p.key} disabled={locked || (!p.active && !selected.includes(p.key))}
           label={p.title + ' · ' + p.key + (p.active ? '' : ' · ' + t('admin2.sdx_profile_inactive'))}

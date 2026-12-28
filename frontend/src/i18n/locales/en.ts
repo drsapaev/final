@@ -3377,6 +3377,23 @@ const en = {
     transaction_delete_error: 'Ошибка при удалении финансовой транзакции',
     patient_delete_error: 'Ошибка при удалении пациента'
   },
+  quickSetup: {
+    title: "Directions and first services",
+    start: "Choose directions",
+    info: "Check for existing directions under other names. Set prices and review the list. Existing entries will stay unchanged. Add doctors and rooms in step 3.",
+    all: "Select all available",
+    price: "Shared price",
+    fill: "Fill empty prices",
+    department: "Department and queue profile",
+    specialty: "Medical specialty",
+    review: "Check links and status in the editor.",
+    already: "Services exist. Check the catalog, including archived services.",
+    duplicate: "This service code is in use. Choose another.",
+    preview: "Preview",
+    create: "Create selected",
+    notice: "Check names and prices. Changes are saved one by one. Completed entries remain if an error occurs.",
+    partial: "Creation stopped. Check the service code, specialty and queue. Choose directions again to reload current data and continue.",
+  },
   clinicWizard: {
     tabSelection: "Tabs to add or show",
     manualTabs: "Applying these tabs switches to manual configuration. Future profiles must be added separately.",

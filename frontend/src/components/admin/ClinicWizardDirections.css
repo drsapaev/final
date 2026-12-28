@@ -1,0 +1,19 @@
+.cw-quick .cw-actions > label { flex: 1 1 150px; max-width: 280px; }
+.cw-quick label { display: grid; gap: 4px; }
+.cw-quick-row {
+  display: grid;
+  grid-template-columns: minmax(140px, 1.2fr) minmax(160px, 1.8fr) minmax(96px, .7fr) minmax(115px, .9fr);
+  gap: 10px;
+  align-items: center;
+  border-block-start: 1px solid var(--cw-line);
+  padding-block-start: 10px;
+}
+.cw-quick-row > * { min-width: 0; }
+.cw-quick-row :is([role="alert"], small:only-child) { grid-column: 1 / -1; }
+.cw-quick-row [role="checkbox"] label { white-space: normal; }
+@media (max-width: 1160px) {
+  .cw-quick-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 550px) {
+  .cw-quick-row { grid-template-columns: minmax(0, 1fr); }
+}
