@@ -156,3 +156,14 @@ describe('CSH-FE-047 — actions td stays a native table cell', () => {
     });
   });
 });
+
+it('shows the grouped service names and translates the manual payment method', () => {
+  renderTable([
+    { ...mkRow(4), service: 'SYNTHETIC-A', services_names: ['SYNTHETIC-A', 'SYNTHETIC-B'] },
+    { ...mkRow(5), method: 'card', service: undefined, services_names: [] },
+  ]);
+  expect(screen.getByText('SYNTHETIC-A, SYNTHETIC-B')).toBeInTheDocument();
+  expect(screen.getByText('cashier.method_cash')).toBeInTheDocument();
+  expect(screen.getByText('cashier.method_card')).toBeInTheDocument();
+  expect(screen.getByText('cashier.payment_id_label:{"id":5}')).toBeInTheDocument();
+});

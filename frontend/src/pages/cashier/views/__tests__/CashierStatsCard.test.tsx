@@ -109,3 +109,27 @@ describe('CashierStatsCard — CSH-FE-036 P2: missing field ≠ zero (4439005298
     expect(tileValue('cashier.pending_payment_badge')).toBe('—');
   });
 });
+
+describe('CashierStatsCard — Decimal fields from the API', () => {
+  it('shows decimal strings including zero and refunds without coercing absent fields', () => {
+    renderCard({
+      ...legacyApiSnapshot, total_amount: '482000.00', cash_amount: '482000.00',
+      card_amount: '0.00', refunded_amount: '100.50', net_total_amount: '481899.50',
+    });
+    expect(tileValue('cashier.total_period')).toBe('482 000 сум');
+    expect(tileValue('cashier.method_cash')).toBe('482 000 сум');
+    expect(tileValue('cashier.method_card')).toBe('0 сум');
+    expect(tileValue('cashier.refunded_total')).toBe('100,5 сум');
+    expect(tileValue('cashier.net_total')).toBe('481 899,5 сум');
+  });
+
+  it('shows pending debt as decimal text', () => {
+    renderCard({ ...legacyApiSnapshot, pending_amount: '30000.00' }, false);
+    expect(tileValue('cashier.pending_count_caption')).toBe('30 000 сум');
+  });
+
+  it.each(['', ' ', 'NaN', 'Infinity', '0x10', '12 сум'])('marks invalid value %j as unavailable', value => {
+    renderCard({ ...legacyApiSnapshot, total_amount: value });
+    expect(tileValue('cashier.total_period')).toBe('—');
+  });
+});

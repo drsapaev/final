@@ -34,8 +34,12 @@ interface CashierStatsCardProps {
  * misreports real receipts. An absent value renders as «—» (no data);
  * a real zero reported by the current API still renders as «0 сум».
  */
-const formatMoneyOrDash = (value: number | undefined | null): string =>
-  typeof value === 'number' && Number.isFinite(value) ? formatUZS(value) : '—';
+const formatMoneyOrDash = (value: number | string | undefined | null): string => {
+  // FastAPI serializes Decimal as a string. Older responses used numbers.
+  if (typeof value === 'number') return Number.isFinite(value) ? formatUZS(value) : '—';
+  if (typeof value !== 'string' || !/^-?\d+(?:\.\d+)?$/.test(value)) return '—';
+  return Number.isFinite(Number(value)) ? formatUZS(value) : '—';
+};
 
 const CashierStatsCard = ({ isHistoryTab, stats, statsError, onRefresh, onExport, onHourlyStats, tI18n }: CashierStatsCardProps) => {
   return (

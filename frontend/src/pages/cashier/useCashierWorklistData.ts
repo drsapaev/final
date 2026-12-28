@@ -36,19 +36,19 @@ import type { UsePaymentsReturn } from '../../hooks/usePayments';
 // is stored verbatim and zeros are never invented: an absent key stays
 // `undefined` so CashierStatsCard renders «—» instead of a fake 0.
 export interface CashierStatsSnapshot {
-  total_amount: number;
-  cash_amount: number;
-  card_amount: number;
+  total_amount: number | string;
+  cash_amount: number | string;
+  card_amount: number | string;
   /** Refunds inside the gross set; present only on the post-CSH-FE-036 API. */
-  refunded_amount?: number;
+  refunded_amount?: number | string;
   /** Net receipts (total − refunds); present only on the post-CSH-FE-036 API. */
-  net_total_amount?: number;
+  net_total_amount?: number | string;
   /** Net cash; present only on the post-CSH-FE-036 API. */
-  net_cash_amount?: number;
+  net_cash_amount?: number | string;
   /** Net card; present only on the post-CSH-FE-036 API. */
-  net_card_amount?: number;
+  net_card_amount?: number | string;
   pending_count: number;
-  pending_amount: number;
+  pending_amount: number | string;
   paid_count: number;
   cancelled_count: number;
   [k: string]: unknown;

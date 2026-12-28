@@ -188,7 +188,7 @@ const CashierHistoryTable = ({
             <tr className="cashier-table-row">
               <th className="cashier-text-sm cashier-text-primary">{tI18n('cashier.col_date_time')}</th>
               <th className="cashier-text-sm cashier-text-primary">{tI18n('cashier.col_patient')}</th>
-              <th className="cashier-text-sm cashier-text-primary">{tI18n('cashier.col_service')}</th>
+              <th className="cashier-text-sm cashier-text-primary">{tI18n('cashier.col_services')}</th>
               <th className="cashier-text-sm cashier-text-primary">{tI18n('cashier.col_method_short')}</th>
               <th className="cashier-text-sm cashier-text-primary">{tI18n('cashier.col_amount')}</th>
               <th className="cashier-text-sm cashier-text-primary">{tI18n('cashier.col_status')}</th>
@@ -240,7 +240,7 @@ const CashierHistoryTable = ({
                   <th className="cashier-text-sm cashier-text-primary cashier-th-sortable" onClick={() => onToggleSort('patient')}>
                     {tI18n('cashier.col_patient')} {sortField === 'patient' && (sortDir === 'asc' ? '↑' : '↓')}
                   </th>
-                  <th className="cashier-text-sm cashier-text-primary">{tI18n('cashier.col_service')}</th>
+                  <th className="cashier-text-sm cashier-text-primary">{tI18n('cashier.col_services')}</th>
                   <th className="cashier-text-sm cashier-text-primary">{tI18n('cashier.col_method_short')}</th>
                   <th className="cashier-text-sm cashier-text-primary cashier-th-sortable" onClick={() => onToggleSort('amount')}>
                     {tI18n('cashier.col_amount')} {sortField === 'amount' && (sortDir === 'asc' ? '↑' : '↓')}
@@ -255,6 +255,11 @@ const CashierHistoryTable = ({
             // CSH-FE-046/047: ключ строки — единый для tr, меню-состояния и портала.
             const rowKey = row.id || row.payment_id || index;
             const receiptIds = resolveReceiptPaymentIds(row);
+            const serviceNames = row.services_names
+              ?.filter((name): name is string => typeof name === 'string' && name.trim().length > 0)
+              .join(', ');
+            const method = row.method === 'cash' ? tI18n('cashier.method_cash')
+              : row.method === 'card' ? tI18n('cashier.method_card') : row.method;
             return (
             <tr key={`payment-${rowKey}`} className="cashier-table-row">
 
@@ -270,13 +275,11 @@ const CashierHistoryTable = ({
                     {String(row.patient ?? '')}
                   </td>
                   <td className="cashier-text-sm cashier-text-primary">
-                    {/* PR-43 / Medium-24: services info rendered from row.service
-                        (single service name). Multi-service breakdown requires
-                        backend changes to the history endpoint payload. */}
-                     {String(row.service ?? '—')}
+                    {serviceNames || (typeof row.service === 'string' && row.service) ||
+                      receiptIds.map((id) => tI18n('cashier.payment_id_label', { id })).join(', ') || '—'}
                   </td>
                   <td className="cashier-text-sm cashier-text-primary">
-                    {String(row.method ?? '')}
+                    {method || '—'}
                   </td>
                   <td className="cashier-text-sm cashier-text-primary">
                     {format(row.total_amount || row.amount || 0)}
