@@ -404,7 +404,8 @@ export function LabResultsSection({ patientId, visitId, disabled = false, review
     if (instances.length === 0) {
       return (
         <div style={{ padding: '12px', color: 'var(--mac-text-secondary)', fontSize: '14px' }}>
-          {loading ? t('empty.loading_results') : t('empty.no_lab_results')}
+          {loading ? t('empty.loading_results') : visitId != null
+            ? t('empty.no_visit_lab_reports') : t('empty.no_lab_results')}
         </div>
       );
     }

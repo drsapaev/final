@@ -435,7 +435,8 @@ describe('Lab results refresh within the same encounter', () => {
     listInstancesMock.mockResolvedValue([]);
     fireEvent.click(screen.getByRole('button', { name: i18n.t('emr_workspace.retry') }));
     fireEvent.click(screen.getByRole('button', { name: /Результаты анализов/ }));
-    expect(await screen.findByText(i18n.t('empty.no_lab_results'))).toBeVisible();
+    expect(await screen.findByText(i18n.t('empty.no_visit_lab_reports'))).toBeVisible();
+    expect(screen.queryByText(i18n.t('empty.no_lab_results'))).toBeNull();
 
     const original = report(11, 'SYNTHETIC original');
     getWorkspaceLabsMock.mockResolvedValue(workspaceLabs([original]));
