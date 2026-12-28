@@ -3,13 +3,15 @@ API endpoints для управления клиникой
 """
 
 import logging
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_db
-from app.core.security import require_roles
+from app.core.security import require_active_roles, require_roles
 from app.models.user import User
 from app.schemas.clinic import (
     BackupCreate,
@@ -32,6 +34,7 @@ from app.schemas.clinic import (
     LicenseUpdate,
     SystemInfoOut,
 )
+from app.services.cashier_clinic_day import cashier_timezone
 from app.services.clinic_management_service import (
     backup_management,
     branch_management,
@@ -48,6 +51,30 @@ require_admin = require_roles("Admin")
 logger.info(
     "[FIX:clinic-management-auth] Clinic management uses token-based Admin guard"
 )
+
+
+class ClinicDay(BaseModel):
+    day: date
+    timezone: str
+    refresh_after_seconds: int
+
+
+@router.get("/day", response_model=ClinicDay)
+def get_clinic_day(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_active_roles("Admin", "Cashier", "Registrar")),
+) -> ClinicDay:
+    """Clinic clock without exposing administrative settings."""
+    zone = cashier_timezone(db)
+    now = datetime.now(UTC)
+    today = now.astimezone(zone).date()
+    tomorrow = datetime.combine(today + timedelta(days=1), time.min, tzinfo=zone)
+    return ClinicDay(
+        day=today,
+        timezone=zone.key,
+        refresh_after_seconds=max(1, int((tomorrow.astimezone(UTC) - now).total_seconds()) + 1),
+    )
+
 
 # ===================== ФИЛИАЛЫ =====================
 
