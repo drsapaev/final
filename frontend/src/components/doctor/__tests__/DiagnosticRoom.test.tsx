@@ -57,3 +57,17 @@ it('offers a shift handover only for a ticket released by the server', async () 
   await waitFor(() => expect(post).toHaveBeenCalledWith('/diagnostics/executions/81/complete', undefined));
   expect(post).toHaveBeenCalledTimes(1);
 });
+
+it('reports opening and closing a room so visit counts remain separate from studies', async () => {
+  get.mockResolvedValueOnce({ data: [{ id: 9, name: 'Room A' }] })
+    .mockResolvedValueOnce({ data: { queue_resource_id: 9, waiting: [], active: [] } })
+    .mockResolvedValueOnce({ data: [] });
+  const onRoomOpenChange = vi.fn();
+  render(<DiagnosticRoom onRoomOpenChange={onRoomOpenChange} />);
+  const room = await screen.findByText('Room A');
+  expect(onRoomOpenChange).toHaveBeenLastCalledWith(false);
+  fireEvent.click(room);
+  expect(onRoomOpenChange).toHaveBeenLastCalledWith(true);
+  fireEvent.click(room);
+  expect(onRoomOpenChange).toHaveBeenLastCalledWith(false);
+});

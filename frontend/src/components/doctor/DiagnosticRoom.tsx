@@ -19,13 +19,19 @@ type Study = {
   service_name: string; version: number; conclusion: string | null;
 };
 
-export default function DiagnosticRoom() {
+export default function DiagnosticRoom({ onRoomOpenChange }: {
+  onRoomOpenChange?: (open: boolean) => void;
+}) {
   const { t } = useTranslation();
   const [rooms, setRooms] = useState<Room[]>([]);
   const [selected, setSelected] = useState<Room>();
   const [failed, setFailed] = useState(false);
   const [reload, setReload] = useState(0);
   const session = getAuthSessionGeneration();
+  useEffect(() => {
+    onRoomOpenChange?.(Boolean(selected));
+  }, [selected, onRoomOpenChange]);
+
   useEffect(() => {
     const abort = new AbortController();
     setSelected(undefined);
