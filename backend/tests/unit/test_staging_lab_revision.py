@@ -21,6 +21,22 @@ HEAD = "0177_morning_qr_closed_at"
 CHECKER = Path("scripts/check_acceptance_revision.py")
 
 
+def checker_path(test_file):
+    # mutmut mirrors the workflows under backend/, but the verifier remains
+    # in the checkout. Never select a different verifier by file existence.
+    suite = test_file.parents[2]
+    if suite.name == "mutants" and suite.parent.name == "backend":
+        suite = suite.parent
+    return suite.parent / CHECKER
+
+
+@pytest.mark.parametrize("suite", ["backend", "backend/mutants"])
+def test_checker_comes_from_repository_in_both_layouts(suite):
+    root = Path("checkout")
+    test_file = root / suite / "tests/unit/test_staging_lab_revision.py"
+    assert checker_path(test_file) == root / CHECKER
+
+
 def test_lab_revision_precedes_ingress_and_delivery():
     before, step = WORKFLOW.split(STEP)
     assert "Start protected synthetic stack" in before
@@ -82,7 +98,9 @@ def lab(tmp_path, request):
     git("commit", "-qm", "candidate")
     candidate = git("rev-parse", "HEAD")
     (source / "scripts").mkdir()
-    checker = (ROOT / CHECKER).read_bytes().replace(b"\r\n", b"\n")
+    checker = (
+        checker_path(Path(__file__).resolve()).read_bytes().replace(b"\r\n", b"\n")
+    )
     (source / CHECKER).write_bytes(getattr(request, "param", checker))
     git("add", CHECKER.as_posix())
     git("commit", "-qm", "workflow")
