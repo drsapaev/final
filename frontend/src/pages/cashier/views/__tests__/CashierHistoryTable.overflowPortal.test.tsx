@@ -88,6 +88,17 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+it('only offers confirmation on a row with the corresponding server action', () => {
+  const { getAllByRole } = renderTable([
+    { ...mkRow(1), available_actions: ['print_receipt'] },
+    mkRow(2),
+    { ...mkRow(3), available_actions: [] },
+  ]);
+  const buttons = getAllByRole('button', { name: 'cashier.confirm_payment_aria' });
+  expect(buttons).toHaveLength(1);
+  expect(buttons[0].closest('tr')).toBe(getAllByRole('row')[2]);
+});
+
 describe('CSH-FE-046 — overflow menu renders OUTSIDE the scroll container', () => {
   it('opening the LAST row menu portals the popover to document.body', async () => {
     const { container } = renderTable();

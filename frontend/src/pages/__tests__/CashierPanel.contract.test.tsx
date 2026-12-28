@@ -54,12 +54,12 @@ describe('CashierPanel payment action contract', () => {
   it('renders all payment history commands from backend-provided actions or can flags', () => {
     const actionCellBlock = extractSourceBlock(
       readCashierHistoryTableSource(),
-      'onClick={() => confirmPayment(row.id)}',
+      '<div className="cashier-cell-actions">',
       '<td colSpan={7}',
     );
 
-    // UX Audit #4.5: disabled теперь также учитывает processingAction (anti-double-click),
-    // но hasBackendPaymentAction(row, '<action>') остаётся обязательной частью условия.
+    expect(actionCellBlock).toContain('onClick={() => confirmPayment(row.id)}');
+    expect(actionCellBlock).toContain('disabled={processingAction?.id === row.id}');
     expect(actionCellBlock).toContain('hasBackendPaymentAction(row, \'confirm\')');
     expect(actionCellBlock).toContain('hasBackendPaymentAction(row, \'cancel\')');
     expect(actionCellBlock).toContain('hasBackendPaymentAction(row, \'refund\')');

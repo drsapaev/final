@@ -299,21 +299,19 @@ const CashierHistoryTable = ({
                       колонок/границ). Теперь flex — на внутреннем div. */}
                   <td className="cashier-cell-padded">
                     <div className="cashier-cell-actions">
-                    {/* UX Audit #2.2: primary action + overflow menu.
-                        Раньше: 4 равноправные кнопки — слабая иерархия (Nielsen #4).
-                        Теперь: primary «Принять» видна всегда, остальные 3 —
-                        в overflow menu через нативный <details>. */}
-                    <Button
-                      size="small"
-                      variant="primary"
-                      onClick={() => confirmPayment(row.id)}
-                      disabled={!hasBackendPaymentAction(row, 'confirm') || processingAction?.id === row.id}
-                      aria-label={tI18n('cashier.confirm_payment_aria')}>
-                      {processingAction?.id === row.id && processingAction?.type === 'confirm' ?
-                        <Loader2 size={14} className="animate-spin" aria-hidden="true" /> :
-                        <CheckCircle size={14} />}
-                      {tI18n('cashier.confirm_payment_confirm')}
-                    </Button>
+                    {hasBackendPaymentAction(row, 'confirm') && (
+                      <Button
+                        size="small"
+                        variant="primary"
+                        onClick={() => confirmPayment(row.id)}
+                        disabled={processingAction?.id === row.id}
+                        aria-label={tI18n('cashier.confirm_payment_aria')}>
+                        {processingAction?.id === row.id && processingAction?.type === 'confirm' ?
+                          <Loader2 size={14} className="animate-spin" aria-hidden="true" /> :
+                          <CheckCircle size={14} />}
+                        {tI18n('cashier.confirm_payment_confirm')}
+                      </Button>
+                    )}
                     <details
                       className="cashier-overflow-menu"
                       onToggle={(event) => {
