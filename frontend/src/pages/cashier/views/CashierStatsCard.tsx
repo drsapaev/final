@@ -34,7 +34,7 @@ const formatMoneyOrDash = (value: number | string | undefined | null): string =>
 
 const CashierStatsCard = ({ isHistoryTab, stats, statsError, onRefresh, onExport, onHourlyStats, tI18n }: CashierStatsCardProps) => {
   return (
-    <div className="cashier-summary">
+    <div className="cashier-stats-card">
       {statsError !== null && statsError !== undefined && (
         <AppError
           severity="warning"
@@ -129,7 +129,7 @@ const CashierStatsCard = ({ isHistoryTab, stats, statsError, onRefresh, onExport
         }
       </div>
 
-      <div className="cashier-toolbar-actions">
+      <div className="cashier-toolbar">
         <Button
           size="small"
           variant="outline"

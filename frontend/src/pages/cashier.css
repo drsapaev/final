@@ -28,9 +28,9 @@
 .cashier-date-mode,
 .cashier-date-range,
 .cashier-presets,
-.cashier-summary,
+.cashier-stats-card,
 .cashier-pending-metric,
-.cashier-toolbar-actions {
+.cashier-toolbar {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -88,14 +88,14 @@
 .cashier-filter-row button[aria-pressed="true"] { font-weight: 600; }
 .cashier-date-range { flex-wrap: nowrap; }
 .cashier-date-range input { flex: 1; }
-.cashier-summary {
+.cashier-stats-card {
   justify-content: space-between;
   padding-block: 12px;
   margin-bottom: 12px;
   border-bottom: 1px solid var(--mac-border);
 }
-.cashier-summary > .cashier-mb-4 { flex-basis: 100%; margin-bottom: 0; }
-.cashier-toolbar-actions { margin-inline-start: auto; }
+.cashier-stats-card > .cashier-mb-4 { flex-basis: 100%; margin-bottom: 0; }
+.cashier-toolbar { margin-inline-start: auto; }
 .cashier-stats-grid {
   display: grid;
   flex: 1 1 800px;
@@ -436,8 +436,8 @@
   .cashier-filter-row > :is(select, .cashier-date-range, .cashier-presets) { width: 100%; }
   .cashier-filter-row button { min-height: 38px; padding-inline: 6px; }
   .cashier-filter-row > input[type="date"] { flex: 1 1 134px; }
-  .cashier-pending-metric, .cashier-toolbar-actions { width: 100%; justify-content: center; }
-  .cashier-toolbar-actions > button { flex: 1 1 auto; }
+  .cashier-pending-metric, .cashier-toolbar { width: 100%; justify-content: center; }
+  .cashier-toolbar > button { flex: 1 1 auto; }
 }
 
 .cashier-page-header { padding: 12px 4px 8px; }
