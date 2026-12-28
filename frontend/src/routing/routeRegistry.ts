@@ -62,7 +62,6 @@ export const SIDEBAR_PRESETS = {
     defaultItem: 'clinical-search',
   },
   // PR-UI-04: restored registrar preset (P-016 fix partially reversed).
-  // Cashier sidebar restored — AppShell migration complete for all clinical roles.
   // Patient remains on TelegramMiniAppPatientShell (separate surface).
   registrar: {
     navigation: 'path',
@@ -75,14 +74,8 @@ export const SIDEBAR_PRESETS = {
       { id: 'clinical-search', labelKey: 'nav.patients', icon: Users, to: '/clinical/search' },
     ],
   },
-  // PR-UI-04b: restored cashier preset (completes AppShell migration).
-  // P-014 TIGHTEN: the appointments nav item (clinical-appointments) was
-  // removed from the Cashier sidebar — that route is canonical trio
-  // (Admin/Doctor/Registrar) again, and non-admin presets are not
-  // access-filtered, so a stale entry here would render a dead link that
-  // lands Cashier on /forbidden. Payment workflows for Cashier live on
-  // /cashier (pending-payments feed), not on the shared appointments screen.
-  // admin-finance excluded — role-scoped to Admin only.
+  // These presets supply metadata for route consumers. The cashier and
+  // general doctor screens own their tabs, so hide the shell column there.
   cashier: {
     navigation: 'path',
     defaultItem: 'cashier-home',
@@ -1298,7 +1291,7 @@ export const ROUTE_REGISTRY = [
     owner: 'clinical.doctor',
     component: 'DoctorPanel',
     legacyRedirectFrom: ['/doctor-panel'],
-    layout: layout({ sidebarPreset: 'doctor', pageTitle: 'Doctor Panel' }),
+    layout: layout({ sidebarPreset: 'doctor', hideSidebar: true, pageTitle: 'Doctor Panel' }),
   },
   {
     id: 'cashier-home',
@@ -1316,7 +1309,7 @@ export const ROUTE_REGISTRY = [
     owner: 'clinical.cashier',
     component: 'CashierPanel',
     legacyRedirectFrom: ['/cashier-panel'],
-    layout: layout({ sidebarPreset: 'cashier', activeSidebarItem: 'cashier-home', pageTitle: 'Cashier Panel' }),
+    layout: layout({ sidebarPreset: 'cashier', hideSidebar: true, activeSidebarItem: 'cashier-home', pageTitle: 'Cashier Panel' }),
   },
   {
     id: 'lab-home',

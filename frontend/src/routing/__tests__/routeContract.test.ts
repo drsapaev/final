@@ -345,6 +345,25 @@ describe('route contract invariants', () => {
     }
   });
 
+  it.each([
+    ['/cashier', 'Cashier', ''],
+    ['/cashier', 'Admin', '?patientId=24'],
+    ['/doctor', 'Doctor', '?tab=queue'],
+    ['/doctor', 'Admin', '?tab=patients'],
+  ])('uses only local navigation on %s for %s', (path, role, query) => {
+    const chrome = getRouteChromeState(path, query, { role });
+    expect(chrome.hideSidebar).toBe(true);
+    expect(chrome.hideHeader).toBe(false);
+    expect(chrome.sidebarItems.length).toBeGreaterThan(0);
+    if (path === '/doctor') expect(chrome.activeSidebarItem).toBe(query.split('=')[1]);
+  });
+
+  it.each(['cardiology', 'dentistry', 'dermatology'])('retains the only menu for %s', specialty => {
+    const chrome = getRouteChromeState('/doctor/' + specialty, '?tab=visit', { role: 'Admin' });
+    expect(chrome.hideSidebar).toBe(false);
+    expect(chrome.sidebarItems.map(item => item.id)).toContain('queue');
+  });
+
   it('hides the shell sidebar on the lab route while keeping its navigation preset resolvable', () => {
     const chrome = getRouteChromeState('/lab', '', { role: 'Lab' });
 
