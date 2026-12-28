@@ -24,6 +24,7 @@ from app.models.service_execution import ServiceExecution
 from app.models.user import User
 from app.models.visit import Visit, VisitService
 from app.schemas import diagnostic_study as dto
+from app.services import diagnostic_lab
 from app.services.nurse_serving_api_service import NurseServingApiService
 from app.services.registrar_doctor_eligibility import (
     doctor_booking_unavailable_reason,
@@ -214,20 +215,33 @@ class DiagnosticStation(NurseServingApiService):
 
 def _available(db):
     rooms = defaultdict(list)
-    for room in _rooms(db):
+    supported = IMAGING_TAGS | diagnostic_lab.LAB_TAGS
+    for room in db.query(QueueResource).filter(
+        QueueResource.active.is_(True), QueueResource.queue_tag.in_(supported)
+    ):
         rooms[room.queue_tag].append(room)
     assigned = signers(db)
+    lab_codes = (
+        diagnostic_lab.available_codes(db)
+        if rooms.keys() & diagnostic_lab.LAB_TAGS
+        else set()
+    )
     for service in (
         db.query(Service)
         .filter(
             Service.active.is_(True),
-            Service.queue_tag.in_(IMAGING_TAGS),
+            Service.queue_tag.in_(supported),
             Service.price > 0,
         )
         .order_by(Service.name, Service.id)
     ):
         matches = rooms[service.queue_tag]
-        if len(matches) != 1 or not assigned[matches[0].id]:
+        if len(matches) != 1:
+            continue
+        if service.queue_tag in diagnostic_lab.LAB_TAGS:
+            if not diagnostic_lab.has_binding(service, lab_codes):
+                continue
+        elif not assigned[matches[0].id]:
             continue
         if not doctor_booking_unavailable_reason(service, set(rooms)):
             yield service, matches[0]
@@ -541,7 +555,7 @@ def inbox(db, actor, visit_id=None):
     query = _reports(db, doctor)
     if visit_id is not None:
         query = query.filter(DiagnosticReferral.source_visit_id == visit_id)
-    return [
+    results = [
         dto.Result(
             id=row.id,
             source_visit_id=row.source_visit_id,
@@ -560,6 +574,34 @@ def inbox(db, actor, visit_id=None):
             DiagnosticResult.id.desc()
         )
     ]
+    for row, line, patient, report, event, reviewed in diagnostic_lab.released(
+        db, doctor, visit_id=visit_id
+    ):
+        results.append(
+            dto.Result(
+                id=row.id,
+                source_visit_id=row.source_visit_id,
+                visit_id=row.visit_id,
+                patient_id=patient.id,
+                patient_name=_patient_name(patient),
+                service_name=line.name,
+                execution_id=None,
+                lab_order_id=report.order_id,
+                lab_report_id=report.id,
+                version=report.id,
+                conclusion=diagnostic_lab.conclusion(db, report),
+                signed_at=report.finalized_at,
+                signed_by=None,
+                signed_by_user_id=event.actor_user_id,
+                acknowledged=reviewed,
+            )
+        )
+        _audit(db, actor, "diagnostic_lab_read", report, referral_id=row.id)
+    if any(result.lab_report_id is not None for result in results):
+        _finish(db)
+    return sorted(
+        results, key=lambda result: result.signed_at.timestamp(), reverse=True
+    )
 
 
 def acknowledge(db, actor, referral_id, data):
@@ -579,7 +621,19 @@ def acknowledge(db, actor, referral_id, data):
     if not line:
         raise HTTPException(404, "referral_not_found")
     record = _reports(db, doctor).filter(DiagnosticReferral.id == referral_id).first()
-    if not record or record[1].version != data.version:
+    if not record:
+        report = diagnostic_lab.acknowledge(db, doctor, line, referral_id, data.version)
+        if report is not None:
+            _audit(
+                db,
+                actor,
+                "diagnostic_lab_acknowledged",
+                report,
+                referral_id=referral_id,
+            )
+            _finish(db)
+        return data
+    if record[1].version != data.version:
         raise HTTPException(409, "result_version_conflict")
     if record[4] is None:
         result = record[1]

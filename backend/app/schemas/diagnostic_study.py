@@ -65,8 +65,7 @@ class Version(Request):
     version: PositiveInt
 
 
-class Study(BaseModel):
-    execution_id: int
+class StudyContext(BaseModel):
     visit_id: int
     patient_id: int
     patient_name: str
@@ -75,9 +74,18 @@ class Study(BaseModel):
     conclusion: str | None
 
 
-class Result(Study):
+class Study(StudyContext):
+    execution_id: int
+
+
+class Result(StudyContext):
     id: int
     source_visit_id: int
     signed_at: datetime
     acknowledged: bool
-    signed_by: int
+    # Only an imaging interpretation has a service execution and a Doctor.
+    execution_id: int | None
+    signed_by: int | None
+    signed_by_user_id: int | None = None
+    lab_order_id: int | None = None
+    lab_report_id: int | None = None
