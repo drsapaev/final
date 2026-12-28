@@ -234,6 +234,81 @@ def test_stage11_owner_and_exact_candidate_required_through_delivery():
     )
 
 
+def test_lab_history_window_with_real_git(tmp_path):
+    """Exercise the workflow's fetch and ancestry checks on a shallow clone."""
+    shell = "C:/Program Files/Git/bin/bash.exe" if os.name == "nt" else "bash"
+    bash = shutil.which(shell)
+    if not bash:
+        pytest.skip("Bash is required for the Actions checkout")
+    env = {
+        **{k: os.environ[k] for k in ("PATH", "SystemRoot") if k in os.environ},
+        "GIT_ALLOW_PROTOCOL": "file",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+    }
+
+    def git(*args, data=None):
+        result = subprocess.run(
+            ["git", *args],
+            cwd=tmp_path,
+            env=env,
+            input=data,
+            stdout=subprocess.PIPE,
+            check=True,
+            timeout=15,
+        )
+        return result.stdout.decode().strip()
+
+    def history(branch, count):
+        # Batch commits and preserve LF-delimited fast-import records on Windows.
+        return "".join(
+            f"commit refs/heads/{branch}\n"
+            f"committer SYNTHETIC-{branch} <lab@example.invalid> "
+            f"{1700000000 + i} +0000\ndata 1\nx\n\n"
+            for i in range(count)
+        ).encode("ascii")
+
+    git("init", "-q", "--bare", "origin.git")
+    git("-C", "origin.git", "fast-import", "--quiet", data=history("main", 257))
+    git("init", "-q", "source")
+    git("-C", "source", "fast-import", "--quiet", data=history("other", 1))
+    other = git("-C", "source", "rev-parse", "refs/heads/other")
+
+    def ancestor(distance):
+        return git("-C", "origin.git", "rev-parse", f"main~{distance}")
+
+    marker = 'cat > "$d/verify-lab-candidate.sh" <<\'SH\'\n'
+    script = textwrap.dedent(
+        PROTECTED.split(marker, 1)[1].split("\n          SH\n", 1)[0]
+    )
+    start = script.index('git -C "$source" fetch')
+    end = script.index('test "$(git -C "$source" rev-parse "$sha^{tree}")')
+    checks = script[start:end].replace(
+        "https://github.com/drsapaev/final.git", "../origin.git"
+    )
+
+    def verify(candidate, workflow):
+        return subprocess.run(
+            [bash, "--noprofile", "--norc", "-s", "--", "source", candidate, workflow],
+            input="set -euo pipefail\nsource=$1 sha=$2 workflow=$3\n" + checks,
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+
+    tip = ancestor(0)
+    for distance in (63, 64, 65, 255):
+        result = verify(ancestor(distance), tip)
+        assert result.returncode == 0, (distance, result.stderr)
+    assert git("-C", "source", "rev-list", "--count", tip) == "256"
+    assert verify(ancestor(256), tip).returncode != 0
+    assert verify(other, tip).returncode == 1
+    assert verify(ancestor(65), ancestor(1)).returncode == 1
+
+
 def test_merged_lab_candidate_is_an_owner_only_separate_mode():
     mode = "lab-de42cd53-arq"
     assert f"- {mode}" in DISPATCH
@@ -261,6 +336,10 @@ def test_merged_lab_candidate_is_an_owner_only_separate_mode():
         "if: env.RUN_LAB_ARQ_ACCEPTANCE == 'true' && !inputs.native-lab-candidate"
         in PROTECTED
     )
+    checkout = (
+        'bash "$d/verify-lab-candidate.sh" "$source" "$sha" "$WORKFLOW_SHA" checkout'
+    )
+    assert PROTECTED.count(checkout) == 1
     rechecks = 'bash "$d/verify-lab-candidate.sh" "$d/source" "$REVIEWED_SHA" "$WORKFLOW_SHA" runtime'
     assert PROTECTED.count(rechecks) == 2
     expose = PROTECTED.split("- name: Expose only the verified Mini App gateway", 1)[1]
