@@ -59,7 +59,13 @@ def test_guarded_postgres_line_refund_race(guarded_pg, monkeypatch):
     requests = [_intent("5.00", visit_service_id=selected) for _ in range(2)]
     barrier = Barrier(2)
     with TestClient(app) as http:
-        preview = http.get(url + "-options", headers=headers)
+        # Browsing refund options does not take the clinician's visit lock.
+        # Release it before joining the thread, even on a regression timeout.
+        with ThreadPoolExecutor(max_workers=1) as reader, owner.begin() as clinician:
+            clinician.exec_driver_sql(
+                f"SELECT id FROM {qs}.visits WHERE id = %s FOR UPDATE", (ids["visit"],)
+            ).one()
+            preview = reader.submit(http.get, url + "-options", headers=headers).result(timeout=10)
         assert preview.status_code == 200, preview.text
 
         def refund(body):

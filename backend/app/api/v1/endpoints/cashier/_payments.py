@@ -1451,7 +1451,12 @@ def get_refund_options(
         visit_id = db.query(Payment.visit_id).filter_by(id=payment_id).scalar()
         if not visit_id:
             raise HTTPException(404, "Платёж не найден")
-        visit = PaymentInvariantService(db).lock_visit_for_payment_change(visit_id)
+        # A preview must not make the clinician's NOWAIT admission fail.
+        # POST locks and revalidates the visit, payment and every line limit.
+        visit = db.get(Visit, visit_id, populate_existing=True)
+        if visit is None:
+            raise HTTPException(404, "Визит не найден")
+        PaymentInvariantService(db).assert_no_processing_invoice_reservation([visit_id])
         payment = db.get(Payment, payment_id, options=[lazyload(Payment.payment_visits)], populate_existing=True)
         if (
             not payment or payment.visit_id != visit_id
