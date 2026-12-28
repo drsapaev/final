@@ -3354,6 +3354,10 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                         _contended_claim,
                         _contended_op_scope,
                     ) = claim.probe_legacy_artifacts(legacy_ns, idempotency_key)
+                    # A failed probe cannot tell us whether the old worker
+                    # still holds the fence or has already committed.
+                    if legacy_resp is None and claim.required and not claim.available:
+                        return self._coordination_unavailable_response()
                     if getattr(legacy_resp, "_idempotency_unverified", False):
                         return self._unverified_replay_response()
                     # Round-8 (owner P2): another operation's stamped snapshot
@@ -3921,6 +3925,8 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                         replayed, stored_hash, stored_role = claim.load_response(
                             user_id, idempotency_key
                         )
+                        if replayed is None and claim.required and not claim.available:
+                            return self._coordination_unavailable_response()
                         if getattr(replayed, "_idempotency_unverified", False):
                             return self._unverified_replay_response()
                         if replayed is not None:
@@ -4013,16 +4019,7 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                     if claim.required:
                         # Redis умер между захватом и перепроверкой — fail-closed
                         # для required-координации (контракт R7/R15).
-                        return Response(
-                            status_code=503,
-                            headers={"Retry-After": "2", "Cache-Control": "no-store"},
-                            content=(
-                                '{"code": "idempotency_unavailable", "detail": "Идемпотентность '
-                                "временно недоступна: распределённая координация не отвечает. "
-                                'Повторите запрос с тем же Idempotency-Key."}'
-                            ),
-                            media_type="application/json",
-                        )
+                        return self._coordination_unavailable_response()
                     # Implicit ARQ-fallback без Redis: in-memory degrade —
                     # исполняем, как и прежде по контракту деградации.
 

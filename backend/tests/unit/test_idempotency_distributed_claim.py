@@ -1591,6 +1591,44 @@ def test_required_redis_timeout_is_not_a_competing_worker(
     assert counters["w2"]["calls"] == 1
 
 
+@pytest.mark.parametrize("stage", ["legacy", "lease"])
+def test_required_redis_timeout_during_fence_recheck(two_workers, monkeypatch, stage):
+    client1, _, counters, redis = two_workers
+    claim = idem_module._distributed_claim
+    monkeypatch.setattr(claim, "_required", True)
+    monkeypatch.setattr(idem_module, "_legacy_bridge_active", lambda: stage == "legacy")
+    key = f"required-{stage}-recheck"
+    headers = {**auth_headers("1"), "Idempotency-Key": key}
+
+    if stage == "legacy":
+        # The old worker holds the fence. Its outcome cannot be read.
+        redis.store[_legacy_nkey("1", key, "claim")] = "other-worker"
+        original_get = redis.get
+
+        def unreadable_snapshot(name):
+            if name == _legacy_nkey("1", key, "resp"):
+                raise TimeoutError("legacy snapshot read")
+            return original_get(name)
+
+        monkeypatch.setattr(redis, "get", unreadable_snapshot)
+    else:
+        # Lose our lease, then time out reading the replacement's result.
+        def lost_lease(user_id, request_key, token):
+            redis.store[claim._claim_key(user_id, request_key)] = "other-worker"
+            redis.fail_next_ops = 1
+            return False
+
+        monkeypatch.setattr(claim, "renew", lost_lease)
+
+    refused = client1.post("/echo", headers=headers)
+    assert refused.status_code == 503
+    assert refused.json()["code"] == "idempotency_unavailable"
+    assert refused.headers["retry-after"] == "2"
+    assert refused.headers["cache-control"] == "no-store"
+    assert counters["w1"]["calls"] == counters["w2"]["calls"] == 0
+    assert "other-worker" in redis.store.values()
+
+
 def test_required_redis_down_refuses_keyed_write_then_recovers(monkeypatch):
     """Explicit IDEMPOTENCY_REDIS_URL + Redis outage → keyed write is
     refused 503 (idempotency_unavailable) WITHOUT reaching the handler;
