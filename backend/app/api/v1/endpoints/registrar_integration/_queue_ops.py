@@ -1005,16 +1005,30 @@ def _load_queue_data_for_date(db: Session, target_day: date) -> tuple:
         .all()
     )
 
+    # A linked Visit is deliberately suppressed in _process_visits_for_queues.
+    # Keep its canonical ticket through service and completion, otherwise the
+    # registrar loses the row from both the active and completed views.
+    service_states = ("in_progress", "served")
     online_entries = (
         db.query(OnlineQueueEntry)
         .join(DailyQueue, OnlineQueueEntry.queue_id == DailyQueue.id)
         .filter(
             DailyQueue.day == target_day,
-            OnlineQueueEntry.status.in_(["waiting", "called", "paid"]),
+            OnlineQueueEntry.status.in_(("waiting", "called", "paid", *service_states)),
         )
         .order_by(OnlineQueueEntry.queue_time.asc(), OnlineQueueEntry.id.asc())
         .all()
     )
+    # For these later states, never reintroduce a hidden, out-of-day or
+    # different patient's visit via a stale link. QR tickets may be unlinked.
+    visible_visits = {(visit.id, visit.patient_id) for visit in visits}
+    online_entries = [
+        entry
+        for entry in online_entries
+        if entry.status not in service_states
+        or entry.visit_id is None
+        or (entry.visit_id, entry.patient_id) in visible_visits
+    ]
 
     return visits, appointments, online_entries
 
