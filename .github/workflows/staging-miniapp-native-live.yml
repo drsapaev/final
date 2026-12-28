@@ -13,6 +13,7 @@ on:
           - registrar-60cfad8a-arq
           - lab-35417577-arq
           - lab-de42cd53-arq
+          - lab-menu-recovery-drill
           - pr-4195-arq-reminder
           - pr-4251-arq-reminder
           - pr-4271-patient-menu
@@ -38,6 +39,7 @@ jobs:
   native-acceptance:
     if: >-
       github.repository == 'drsapaev/final' &&
+      inputs.acceptance != 'lab-menu-recovery-drill' &&
       (inputs.acceptance != 'registrar-6032573-arq' ||
        (github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
         github.run_attempt == '1' && !inputs.clear-staging-menu-queue &&
@@ -85,3 +87,21 @@ jobs:
       STAGING_TELEGRAM_BOT_TOKEN: ${{ secrets.STAGING_TELEGRAM_BOT_TOKEN }}
       STAGING_TELEGRAM_CHAT_ID: ${{ secrets.STAGING_TELEGRAM_CHAT_ID }}
       STAGING_MINIAPP_TUNNEL_TOKEN: ${{ secrets.STAGING_MINIAPP_TUNNEL_TOKEN }}
+
+  lab-menu-recovery-drill:
+    if: >-
+      github.repository == 'drsapaev/final' &&
+      inputs.acceptance == 'lab-menu-recovery-drill' &&
+      github.ref == 'refs/heads/main' && github.workflow_sha == github.sha &&
+      github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
+      github.run_attempt == '1' && !inputs.clear-staging-menu-queue &&
+      inputs.source-sha == github.sha
+    permissions: {}
+    uses: ./.github/workflows/staging-miniapp-pr.yml
+    with:
+      source-sha: ${{ inputs.source-sha }}
+      native-live: false
+      native-lab-menu-drill: true
+    secrets:
+      STAGING_TELEGRAM_BOT_TOKEN: ${{ secrets.STAGING_TELEGRAM_BOT_TOKEN }}
+      STAGING_TELEGRAM_CHAT_ID: ${{ secrets.STAGING_TELEGRAM_CHAT_ID }}
