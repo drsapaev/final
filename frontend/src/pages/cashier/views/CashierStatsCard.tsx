@@ -84,8 +84,8 @@ const CashierStatsCard = ({ isHistoryTab, stats, statsError, onRefresh, onExport
               <div className="cashier-stat-num cashier-stat-danger">
                 {formatMoneyOrDash(stats?.refunded_amount)}
               </div>
-              <div className="cashier-stat-cap">
-                {tI18n('cashier.refunded_total')}
+              <div className="cashier-stat-cap" title={tI18n('cashier.refund_summary_hint')}>
+                {tI18n('cashier.partial_refunds')}
               </div>
             </div>
             <div className="cashier-text-center">
@@ -110,7 +110,7 @@ const CashierStatsCard = ({ isHistoryTab, stats, statsError, onRefresh, onExport
                   {stats.cancelled_count}
                 </div>
                 <div className="cashier-stat-cap">
-                  {tI18n('cashier.cancelled_count')}
+                  {tI18n('cashier.cancelled_or_refunded')}
                 </div>
               </div>
           }
