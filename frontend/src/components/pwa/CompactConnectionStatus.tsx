@@ -91,8 +91,9 @@ const CompactConnectionStatus = ({ className = '', showTooltip = true }) => {
   const getConnectionLabel = () => {
     if (!isOnline) return t('misc.ccs_oflayn');
     if (isSyncing) return t('misc.ccs_sinhronizatsiya');
-    if (isServiceWorkerReady) return t('misc.ccs_onlayn');
-    return t('misc.ccs_podklyuchenie');
+    // Browser connectivity is independent of PWA registration. The worker
+    // controls the cloud icon and sync state, not the network label.
+    return t('misc.ccs_onlayn');
   };
 
   const formatLastSync = () => {

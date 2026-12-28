@@ -11469,9 +11469,9 @@ const en = {
     appo_esli_zapis_tolko_chto_sozdan: 'Если запись только что создана, обновите список.',
     appo_zapisi: 'Записи',
     // CompactConnectionStatus.jsx (ccs_)
-    ccs_oflayn: 'Offline',
+    ccs_oflayn: 'No network',
     ccs_sinhronizatsiya: 'Syncing…',
-    ccs_onlayn: 'Online',
+    ccs_onlayn: 'Network available',
     ccs_podklyuchenie: 'Connecting…',
     ccs_tolko_chto: 'just now',
     ccs_diffmins_min_nazad: '{diffMins} min ago',

@@ -11476,9 +11476,9 @@ const uzCyrl = {
     appo_esli_zapis_tolko_chto_sozdan: 'Если запись только что создана, обновите список.',
     appo_zapisi: 'Записи',
     // CompactConnectionStatus.jsx (ccs_)
-    ccs_oflayn: 'Офлайн',
+    ccs_oflayn: 'Тармоқ йўқ',
     ccs_sinhronizatsiya: 'Синхронланмоқда…',
-    ccs_onlayn: 'Онлайн',
+    ccs_onlayn: 'Тармоқ мавжуд',
     ccs_podklyuchenie: 'Уланмоқда…',
     ccs_tolko_chto: 'ҳозиргина',
     ccs_diffmins_min_nazad: '{diffMins} дақиқа олдин',

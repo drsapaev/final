@@ -11465,9 +11465,9 @@ const kk = {
     appo_esli_zapis_tolko_chto_sozdan: 'Если запись только что создана, обновите список.',
     appo_zapisi: 'Записи',
     // CompactConnectionStatus.jsx (ccs_)
-    ccs_oflayn: 'Офлайн',
+    ccs_oflayn: 'Желі жоқ',
     ccs_sinhronizatsiya: 'Синхрондалуда…',
-    ccs_onlayn: 'Онлайн',
+    ccs_onlayn: 'Желі қолжетімді',
     ccs_podklyuchenie: 'Қосылуда…',
     ccs_tolko_chto: 'жаңа ғана',
     ccs_diffmins_min_nazad: '{diffMins} мин бұрын',

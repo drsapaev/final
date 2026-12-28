@@ -11465,9 +11465,9 @@ const uzLatn = {
     appo_esli_zapis_tolko_chto_sozdan: 'Если запись только что создана, обновите список.',
     appo_zapisi: 'Записи',
     // CompactConnectionStatus.jsx (ccs_)
-    ccs_oflayn: 'Oflayn',
+    ccs_oflayn: 'Tarmoq yo‘q',
     ccs_sinhronizatsiya: 'Sinxronlanmoqda…',
-    ccs_onlayn: 'Onlayn',
+    ccs_onlayn: 'Tarmoq mavjud',
     ccs_podklyuchenie: 'Ulanmoqda…',
     ccs_tolko_chto: 'hozirgina',
     ccs_diffmins_min_nazad: '{diffMins} daqiqa oldin',
