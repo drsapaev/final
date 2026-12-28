@@ -228,6 +228,10 @@ describe('LabReportWorkbench', () => {
     await screen.findByText((content) =>
       content.includes('Единственный допустимый отчёт найден')
     );
+    expect(screen.getAllByText('CBC template')).toHaveLength(1);
+    expect(screen.queryByText(/Рекомендуемый отчёт/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Создать отчёт' })).toBeEnabled();
     await new Promise((resolve) => setTimeout(resolve, 0));
 
     expect(labReportingApi.createInstance).not.toHaveBeenCalled();

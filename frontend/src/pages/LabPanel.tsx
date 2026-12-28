@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { Alert, Badge, Button, Card, CardContent } from '../components/ui/macos';
+import { Alert, Button, Card } from '../components/ui/macos';
 import LabQueueWorkbench from '../components/laboratory/LabQueueWorkbench';
 import LabSpecimenWorkbench from '../components/laboratory/LabSpecimenWorkbench';
 import LabOrderIdentity from '../components/laboratory/LabOrderIdentity';
@@ -26,7 +26,7 @@ import { useLabHotkeys } from '../hooks/useLabHotkeys';
 import notifyService from '../services/notify';
 import './lab.css';
 import { useTranslation } from '../i18n/useTranslation';
-import { BriefcaseMedical, FileText, ListChecks, RotateCw, Settings2, SquareStack, TestTube2, X } from 'lucide-react';
+import { BriefcaseMedical, RotateCw, Settings2, X } from 'lucide-react';
 
 // P-03 fix: API_V1_BASE и tokenManager больше не нужны — loadLabAppointments
 // использует labReportingApi.listQueueToday() с собственным auth-токеном.
@@ -208,10 +208,10 @@ export default function LabPanel() {
   const { t: rawT } = useTranslation();
   const t = rawT;
   const tabs = [
-    { id: 'queue', label: t('labWorkspace.title'), icon: TestTube2 },
-    { id: 'reports', label: t('misc.lp_otchety'), icon: FileText },
-    { id: 'templates', label: t('misc.lp_shablony'), icon: SquareStack },
-    { id: 'operations', label: t('labWorkspace.operations'), icon: ListChecks },
+    { id: 'queue', label: t('labWorkspace.title') },
+    { id: 'reports', label: t('misc.lp_otchety') },
+    { id: 'templates', label: t('misc.lp_shablony') },
+    { id: 'operations', label: t('labWorkspace.operations') },
   ];
   const location = useLocation();
   const navigate = useNavigate();
@@ -1688,9 +1688,8 @@ export default function LabPanel() {
 
   const statusCounters = useMemo<Record<string, number>>(() => ({
     queue: worklistPage ? queueTotal : appointments.length,
-    templates: templates.length,
     reports: reportsCounter
-  }), [appointments.length, queueTotal, reportsCounter, templates.length, worklistPage]);
+  }), [appointments.length, queueTotal, reportsCounter, worklistPage]);
 
   const expectedOrderId = getPositiveId(selectedAppointment?.order_id);
   const activeOrderId = getPositiveId(activeInstance?.order_id);
@@ -1825,22 +1824,15 @@ export default function LabPanel() {
                     aria-controls={getLabPanelTabPanelId(tab.id)}
                     aria-describedby={statusCounters[tab.id] == null ? undefined : `${getLabPanelTabId(tab.id)}-count-description`}
                     tabIndex={activeTab === tab.id ? 0 : -1}
-                    variant={activeTab === tab.id ? 'primary' : 'outline'}
+                    variant={activeTab === tab.id ? 'primary' : 'ghost'}
                     onClick={() => switchTab(tab.id)}
                     onKeyDown={(event: React.KeyboardEvent<HTMLElement>) => handleTabKeyDown(event, tab.id)}
                   >
-                    <tab.icon size={16} aria-hidden="true" />
-                    {tab.label}
-                    {statusCounters[tab.id] != null && ' '}
-                    {statusCounters[tab.id] != null && <Badge
-                      variant={activeTab === tab.id ? 'success' : 'info'}
-                    >
-                      {statusCounters[tab.id]}
-                    </Badge>}
+                    {statusCounters[tab.id] == null ? tab.label : `${tab.label} ${statusCounters[tab.id]}`}
                   </Button>
                 ))}
               </div>
-              {/* The tab name comes from its visible label and badge. The
+              {/* The tab name comes from its visible label and count. The
                   localized count meaning is a separate screen-reader description. */}
               {tabs.map((tab) => statusCounters[tab.id] != null && (
                 <span key={tab.id} id={`${getLabPanelTabId(tab.id)}-count-description`} hidden>
@@ -1862,46 +1854,46 @@ export default function LabPanel() {
           </div>
         </header>
         {message.text && (
-          <CardContent className="lab-card-secondary">
-            <Alert
-              type={message.type === 'error' ? 'error' : 'info'}
-              role={message.type === 'error' ? 'alert' : 'status'}
-              description={message.text}
-              action={(
-                <div className="lab-flex-center-8">
-                  {message.retryAction && (
-                    <Button
-                      size="small"
-                      variant="primary"
-                      onClick={() => {
-                        const action = message.retryAction;
-                        if (typeof action === 'function') {
-                          // A guarded retry returns false while its unsaved-
-                          // changes dialog is pending. Keep the alert visible
-                          // so Cancel does not remove the only retry action.
-                          setTimeout(() => {
-                            const started = action();
-                            if (started !== false) dismissMessage();
-                          }, 0);
-                        }
-                      }}
-                    >
-                      <RotateCw size={14} aria-hidden="true" />
-                      {String(message.retryLabel || t('misc.lp_povtorit'))}
-                    </Button>
-                  )}
+          <Alert
+            type={message.type === 'error' ? 'error' : 'info'}
+            role={message.type === 'error' ? 'alert' : 'status'}
+            style={{ padding: 'var(--mac-spacing-2)', alignItems: 'center' }}
+          >
+            <div className="lab-feedback">
+              <span>{message.text}</span>
+              <div className="lab-flex-center-8">
+                {message.retryAction && (
                   <Button
                     size="small"
-                    variant="outline"
-                    onClick={dismissMessage}
-                    aria-label={t('misc.lp_zakryt_uvedomlenie')}
+                    variant="primary"
+                    onClick={() => {
+                      const action = message.retryAction;
+                      if (typeof action === 'function') {
+                        // A guarded retry returns false while its unsaved-
+                        // changes dialog is pending. Keep the alert visible
+                        // so Cancel does not remove the only retry action.
+                        setTimeout(() => {
+                          const started = action();
+                          if (started !== false) dismissMessage();
+                        }, 0);
+                      }
+                    }}
                   >
-                    <X size={14} aria-hidden="true" />
+                    <RotateCw size={14} aria-hidden="true" />
+                    {String(message.retryLabel || t('misc.lp_povtorit'))}
                   </Button>
-                </div>
-              )}
-            />
-          </CardContent>
+                )}
+                <Button
+                  size="small"
+                  variant="outline"
+                  onClick={dismissMessage}
+                  aria-label={t('misc.lp_zakryt_uvedomlenie')}
+                >
+                  <X size={14} aria-hidden="true" />
+                </Button>
+              </div>
+            </div>
+          </Alert>
         )}
       </Card>
 

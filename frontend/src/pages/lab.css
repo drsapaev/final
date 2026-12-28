@@ -461,11 +461,7 @@
 
 /* ─── Card header (gradient background + bottom border) ─── */
 .lab-card-header {
-  background: linear-gradient(
-    135deg,
-    color-mix(in oklab, var(--mac-accent) 12%, var(--mac-bg-tertiary)),
-    var(--mac-bg-tertiary)
-  );
+  background: var(--mac-bg-secondary);
   border-bottom: 1px solid var(--mac-border);
   padding: 4px 12px;
 }
@@ -494,14 +490,51 @@
 /* ─── Tablist row ─── */
 .lab-tablist {
   display: flex;
-  gap: 8px;
+  gap: var(--mac-spacing-1, 4px);
   flex-wrap: wrap;
 }
 
-/* ─── Alert card content (secondary surface) ─── */
-.lab-card-secondary {
-  padding: 16px;
-  background: var(--mac-bg-secondary);
+.lab-tablist > button {
+  font-variant-numeric: tabular-nums;
+}
+
+.lab-main .lab-tablist > button[aria-selected="false"] {
+  box-shadow: none;
+}
+
+.lab-feedback,
+.lab-create-report {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--mac-spacing-2, 8px);
+  overflow-wrap: anywhere;
+}
+
+.lab-feedback > span,
+.lab-create-report > :first-child {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+.lab-create-report {
+  align-items: end;
+}
+
+.lab-create-report > label {
+  display: grid;
+  gap: var(--mac-spacing-1, 4px);
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.lab-create-report select {
+  width: 100%;
+  min-width: 0;
+}
+
+.lab-create-report > p {
+  align-self: center;
+  margin: 0;
 }
 
 /* ─── Alert action row: flex center with 8px gap ─── */
@@ -1445,6 +1478,19 @@
 
   .lab-workspace--reports .lab-worklist-views {
     gap: var(--mac-spacing-1, 4px);
+    flex-wrap: wrap;
+  }
+
+  .lab-workspace--reports .lqw-card-header {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: var(--mac-spacing-1, 4px);
+    align-items: center;
+  }
+
+  .lab-workspace--reports .lab-worklist-filters {
+    grid-column: 1 / -1;
+    min-width: 0;
   }
 
   .lab-workspace--reports .lab-worklist-view {

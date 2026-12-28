@@ -6,7 +6,7 @@
  *  - called               -> [Начать приём] [Пациент не явился] [Завершить без выполнения];
  *  - in_progress          -> service actions, then close the owned queue episode with a reason.
  * NO visit-close action exists here (§5): «Выполнено» completes a
- * ServiceExecution, the Visit stays open — the server decides the flip.
+ * ServiceExecution. The server decides the ticket and visit transitions.
  *
  * Owner review round (P1, the D1 handover): when the current card is a
  * server-proven takeover (the claim owner's assignment is gone), the
@@ -73,6 +73,21 @@ export function NurseStationBoard({
   // Owner review round (P1): a server-proven takeover — not my claim,
   // but the board says the claim owner is gone and I may act.
   const isTakeover = current != null && current.is_my_claim !== true;
+  const nextPatient = nextWaiting != null && (
+    <div className="nurse-next__row">
+      <span className="nurse-next__number">
+        {t('nurse.queue_number', { number: String(nextWaiting.number) })}
+      </span>
+      <span className="nurse-next__name">
+        {nextWaiting.patient_name || t('nurse.patient_unnamed')}
+      </span>
+    </div>
+  );
+  const waitingTotal = (
+    <span className="nurse-card__count">
+      {t('nurse.board_waiting_count', { count: String(waitingCount) })}
+    </span>
+  );
 
   return (
     <section className="nurse-board" aria-label={stationLabel}>
@@ -175,19 +190,23 @@ export function NurseStationBoard({
           )}
         </div>
       ) : (
-        <div className="nurse-card nurse-card--idle">
+        <div className="nurse-card nurse-card--idle nurse-card--next">
           <div className="nurse-card__head">
             <span className="nurse-card__caption">
-              {t('nurse.board_current')}
+              {t(nextWaiting ? 'nurse.board_next' : 'nurse.board_empty_waiting')}
             </span>
             {cabinet != null && (
               <span className="nurse-card__cabinet">
                 {t('nurse.station_cabinet', { cabinet })}
               </span>
             )}
+            {nextWaiting && waitingTotal}
           </div>
-          <p className="nurse-idle__text">{t('nurse.board_no_current')}</p>
-          <div className="nurse-actions">
+          {(!nextWaiting || others.length > 0) && (
+            <p className="nurse-idle__text">{t('nurse.board_no_current')}</p>
+          )}
+          <div className="nurse-call">
+            {nextPatient}
             <button
               type="button"
               className="nurse-btn nurse-btn--primary nurse-btn--xl"
@@ -249,26 +268,15 @@ export function NurseStationBoard({
         </div>
       )}
 
-      <div className="nurse-card nurse-card--next">
-        <div className="nurse-card__head">
-          <span className="nurse-card__caption">{t('nurse.board_next')}</span>
-          <span className="nurse-card__count">
-            {t('nurse.board_waiting_count', { count: String(waitingCount) })}
-          </span>
-        </div>
-        {nextWaiting != null ? (
-          <div className="nurse-next__row">
-            <span className="nurse-next__number">
-              {t('nurse.queue_number', { number: String(nextWaiting.number) })}
-            </span>
-            <span className="nurse-next__name">
-              {nextWaiting.patient_name || t('nurse.patient_unnamed')}
-            </span>
+      {current && ENTRY_ACTIVE.has(current.status) && nextWaiting && (
+        <div className="nurse-card nurse-card--next">
+          <div className="nurse-card__head">
+            <span className="nurse-card__caption">{t('nurse.board_next')}</span>
+            {waitingTotal}
           </div>
-        ) : (
-          <p className="nurse-idle__text">{t('nurse.board_empty_waiting')}</p>
-        )}
-      </div>
+          {nextPatient}
+        </div>
+      )}
     </section>
   );
 }

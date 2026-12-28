@@ -258,6 +258,16 @@ describe('NURSE-V2 N2-5 tablet — station board', () => {
     expect(await screen.findByText('Анна Тестова')).toBeInTheDocument();
     expect(screen.getByText('№ 17')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Вызвать следующего' })).toBeEnabled();
+    expect(screen.getByText('Следующий')).toBeInTheDocument();
+    expect(screen.queryByText('Сейчас у вас никого нет')).not.toBeInTheDocument();
+    expect(screen.queryByText('Текущий пациент')).not.toBeInTheDocument();
+  });
+
+  it('shows one empty queue and keeps the call action disabled without a ticket', async () => {
+    setup({ board: { ...WAITING_BOARD, waiting: [], counts: { ...WAITING_BOARD.counts, waiting: 0 } } });
+    expect(await screen.findByText('Ожидающих нет')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Вызвать следующего' })).toBeDisabled();
+    expect(screen.queryByText('Следующий')).not.toBeInTheDocument();
   });
 
   it('called patient: start / no-show / entry-incomplete actions per server state', async () => {
