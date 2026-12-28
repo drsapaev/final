@@ -111,11 +111,8 @@ const CashierPanel = () => {
     paymentsApi: { getStats, getPendingPayments, getPayments },
   });
 
-  // Состояние для вкладок
-  const [activeTab, setActiveTab] = useState('pending'); // 'pending' | 'history'
-
-
-
+  const [activeTab, setActiveTab] = useState('pending');
+  const showPaymentControls = activeTab !== 'refunds';
 
   // ✅ УЛУЧШЕНИЕ: Универсальные хуки вместо дублированных состояний
   const paymentModal = useModal();
@@ -151,6 +148,7 @@ const CashierPanel = () => {
     paymentModal,
     paymentWidget,
     selectedDate,
+    enableWorklistHotkeys: showPaymentControls,
   });
 
 
@@ -168,62 +166,22 @@ const CashierPanel = () => {
       <div className="cashier-root-inner">
         <div className="max-w-7xl mx-auto space-y-6">
 
-          {/* UX Audit #3.5: page header для ориентира (Nielsen #1 —
-              visibility of system status). hideSidebar:true убирает боковую
-              навигацию, поэтому без заголовка кассир теряет контекст страницы. */}
           <header className="cashier-page-header">
             <h1 className="cashier-page-title">{tI18n('cashier.title')}</h1>
-            <p className="cashier-page-subtitle">
-              {tI18n('cashier.subtitle', { date: new Date().toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' }) })}
-            </p>
           </header>
 
-          {/* Filters — PR-UI-14-5: verbatim JSX moved to views/CashierFiltersCard */}
-          <CashierFiltersCard
-            query={query}
-            onQueryChange={setQuery}
-            searchFocused={searchFocused}
-            onSearchFocusedChange={setSearchFocused}
-            showStatusFilter={activeTab === 'history'}
-            status={status}
-            onStatusChange={setStatus}
-            dateMode={dateMode}
-            onDateModeChange={setDateMode}
-            selectedDate={selectedDate}
-            onSelectedDateChange={setSelectedDate}
-            dateFrom={dateFrom}
-            onDateFromChange={setDateFrom}
-            dateTo={dateTo}
-            onDateToChange={setDateTo}
-            datePresets={datePresets}
-            tI18n={tI18n} />
-
-          {/* Stats + toolbar — PR-UI-14-5: verbatim JSX moved to views/CashierStatsCard */}
-          <CashierStatsCard
-            isHistoryTab={activeTab === 'history'}
-            stats={stats}
-            statsError={statsError}
-            onRefresh={handleRefresh}
-            onExport={exportToCSV}
-            onHourlyStats={loadHourlyStats}
-            tI18n={tI18n} />
-
-          {/* Объединенная секция с вкладками */}
-          {/* PR-UI-14-5 (plan §PR-UI-14 item 4): локальный ErrorBoundary вокруг
-              основного контента панели (tabs + таблицы) — падение рендера любой
-              из таблиц не уронит всю страницу кассира (registrar 13-4 precedent). */}
           <ErrorBoundary>
-            <Card
-              variant="default"
-              padding="default">
-
+            <Card variant="default" padding="small">
               <MacOSTab
+                className="cashier-tabs"
+                fit
+                style={{ marginBottom: 12 }}
                 tabs={[
                 {
                   id: 'pending',
                   label: tI18n('cashier.tab_pending'),
                   icon: DollarSign,
-                  badge: appointments.length > 0 ? appointments.length : undefined
+                  badge: pendingTotalItems > 0 ? pendingTotalItems : undefined
                 },
                 {
                   id: 'history',
@@ -254,6 +212,37 @@ const CashierPanel = () => {
                 size="md"
                 variant="default" />
 
+              {showPaymentControls && (
+                <>
+                  <CashierFiltersCard
+                    query={query}
+                    onQueryChange={setQuery}
+                    searchFocused={searchFocused}
+                    onSearchFocusedChange={setSearchFocused}
+                    showStatusFilter={activeTab === 'history'}
+                    status={status}
+                    onStatusChange={setStatus}
+                    dateMode={dateMode}
+                    onDateModeChange={setDateMode}
+                    selectedDate={selectedDate}
+                    onSelectedDateChange={setSelectedDate}
+                    dateFrom={dateFrom}
+                    onDateFromChange={setDateFrom}
+                    dateTo={dateTo}
+                    onDateToChange={setDateTo}
+                    datePresets={datePresets}
+                    tI18n={tI18n} />
+
+                  <CashierStatsCard
+                    isHistoryTab={activeTab === 'history'}
+                    stats={stats}
+                    statsError={statsError}
+                    onRefresh={handleRefresh}
+                    onExport={exportToCSV}
+                    onHourlyStats={dateMode === 'single' ? loadHourlyStats : undefined}
+                    tI18n={tI18n} />
+                </>
+              )}
 
               {/* PR-UI-14-5: pending table — verbatim JSX moved to views/CashierPendingTable */}
               {activeTab === 'pending' &&
@@ -298,7 +287,7 @@ const CashierPanel = () => {
 
               {/* Вкладка Возвраты */}
               {activeTab === 'refunds' &&
-              <div className="cashier-section-gap">
+                <div className="cashier-section-gap">
                   <RefundRequestsTable onRefresh={handleRefresh} />
                 </div>
               }

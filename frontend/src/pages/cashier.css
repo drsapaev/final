@@ -23,9 +23,36 @@
 .cashier-text-danger { color: var(--mac-danger); }
 .cashier-text-success { color: var(--mac-success); }
 
-/* ─── Filter bar (batch 2) ─── */
-.cashier-filter-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
-.cashier-search-wrap { position: relative; flex: 1; min-width: 200px; }
+/* The worklist owns its navigation. Keep filters and their totals together. */
+.cashier-filter-row,
+.cashier-date-mode,
+.cashier-date-range,
+.cashier-presets,
+.cashier-summary,
+.cashier-pending-metric,
+.cashier-toolbar-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.cashier-filter-row { gap: 10px; }
+.cashier-search-wrap { position: relative; flex: 1 1 270px; min-width: 0; }
+.cashier-filter-row input, .cashier-filter-row select {
+  min-width: 0;
+  min-height: 38px;
+  padding: 6px 10px;
+  box-sizing: border-box;
+  border: 1px solid var(--mac-border);
+  border-radius: var(--mac-radius-md);
+  font: inherit;
+  font-size: var(--mac-font-size-sm);
+  color: var(--mac-text-primary);
+  background: var(--mac-bg-secondary);
+}
+.cashier-search-wrap input { width: 100%; padding-left: 36px; }
+.cashier-filter-row :focus-visible { outline: 2px solid var(--mac-accent-blue); outline-offset: 2px; }
 .cashier-search-icon {
   position: absolute;
   left: 12px;
@@ -36,19 +63,46 @@
   color: var(--mac-text-tertiary);
   pointer-events: none;
 }
-.cashier-date-mode { display: flex; align-items: center; gap: 8px; }
-.cashier-date-icon { width: 16px; height: 16px; color: var(--mac-text-secondary); }
-.cashier-min-w-160 { min-width: 160px; }
-.cashier-min-w-140 { min-width: 140px; }
-.cashier-date-sep { font-size: 13px; color: var(--mac-text-secondary); }
-
-/* ─── Stats card (batch 2) ─── */
-.cashier-stats-card { margin-bottom: 16px; padding: 16px; }
+.cashier-date-mode, .cashier-presets {
+  gap: 2px;
+  padding: 3px;
+  border-radius: var(--mac-radius-md);
+  background: var(--mac-bg-tertiary);
+}
+.cashier-filter-row button {
+  flex: 1 0 auto;
+  min-height: 32px;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: var(--mac-radius-sm);
+  background: transparent;
+  color: var(--mac-text-on-tertiary);
+  cursor: pointer;
+  font-size: var(--mac-font-size-sm);
+}
+.cashier-filter-row button:hover, .cashier-filter-row button[aria-pressed="true"] {
+  background: var(--mac-bg-primary);
+  color: var(--mac-text-primary);
+  box-shadow: var(--mac-shadow-sm);
+}
+.cashier-filter-row button[aria-pressed="true"] { font-weight: 600; }
+.cashier-date-range { flex-wrap: nowrap; }
+.cashier-date-range input { flex: 1; }
+.cashier-summary {
+  justify-content: space-between;
+  padding-block: 12px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--mac-border);
+}
+.cashier-summary > .cashier-mb-4 { flex-basis: 100%; margin-bottom: 0; }
+.cashier-toolbar-actions { margin-inline-start: auto; }
 .cashier-stats-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
-  gap: 16px;
+  flex: 1 1 800px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 120px), 1fr));
+  gap: 12px;
   align-items: center;
+  overflow-wrap: anywhere;
 }
 .cashier-stat-num { font-size: 20px; font-weight: 700; }
 .cashier-stat-num-lg { font-size: 24px; font-weight: 700; }
@@ -90,7 +144,8 @@
 .cashier-tooltip-row:last-child { margin-bottom: 0; }
 
 /* ─── Tables (batch 2) ─── */
-.cashier-table { width: 100%; }
+.cashier-table { width: 100%; min-width: 720px; }
+.cashier-table th { padding: 8px; text-align: start; }
 .cashier-table-scroll { overflow-x: auto; }
 .cashier-table-row { border-bottom: 1px solid var(--mac-separator); }
 .cashier-table-row:hover { background-color: var(--mac-fill-quaternary); }
@@ -128,13 +183,11 @@
 /* ─── Root layout (batch 3) ─── */
 .cashier-root {
   padding: 0;
-  min-height: 100vh;
-  background: var(--mac-gradient-window);
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", system-ui, sans-serif;
   color: var(--mac-text-primary);
   transition: background var(--mac-duration-normal) var(--mac-ease);
 }
-.cashier-root-inner { padding: 0; }
+.cashier-root-inner { padding: 0 var(--mac-spacing-3) var(--mac-spacing-3); }
 
 /* ─── Refund form fields (batch 3) ─── */
 .cashier-refund-input {
@@ -258,6 +311,7 @@
 .cashier-search-hint {
   position: absolute;
   top: calc(100% + 4px);
+  flex-wrap: wrap;
   left: 0;
   right: 0;
   display: flex;
@@ -374,52 +428,25 @@
   letter-spacing: 0.3px;
 }
 
-/* ─── Toolbar for actions (UX Audit #3.1) ─── */
-.cashier-toolbar {
-  display: flex;
-  justify-content: flex-end;
-  margin-bottom: 12px;
-  padding: 0 4px;
+@media (max-width: 680px) {
+  .cashier-root-inner { padding-inline: 4px; }
+  .cashier-tabs .mac-tab-button { flex: 1 1 auto; flex-wrap: wrap; row-gap: 4px; }
+  .cashier-tabs [role="tablist"] { align-items: stretch; }
+  .cashier-tabs .mac-tab-button svg { display: none; }
+  .cashier-filter-row > :is(select, .cashier-date-range, .cashier-presets) { width: 100%; }
+  .cashier-filter-row button { min-height: 38px; padding-inline: 6px; }
+  .cashier-filter-row > input[type="date"] { flex: 1 1 134px; }
+  .cashier-pending-metric, .cashier-toolbar-actions { width: 100%; justify-content: center; }
+  .cashier-toolbar-actions > button { flex: 1 1 auto; }
 }
 
-.cashier-toolbar-actions {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-@media (max-width: 640px) {
-  .cashier-toolbar {
-    justify-content: stretch;
-  }
-
-  .cashier-toolbar-actions {
-    width: 100%;
-  }
-
-  .cashier-toolbar-actions > button {
-    flex: 1 1 auto;
-  }
-}
-
-/* ─── Page header (UX Audit #3.5) ─── */
-.cashier-page-header {
-  padding: 16px 4px 8px;
-  border-bottom: 1px solid var(--mac-separator, #e5e7eb);
-}
-
+.cashier-page-header { padding: 12px 4px 8px; }
 .cashier-page-title {
   margin: 0 0 4px 0;
   font-size: 24px;
   font-weight: 700;
   color: var(--mac-text-primary, #1a1d29);
   letter-spacing: -0.01em;
-}
-
-.cashier-page-subtitle {
-  margin: 0;
-  font-size: 13px;
-  color: var(--mac-text-secondary, #6b7280);
 }
 
 /* ─── Service badge "+N more" (UX Audit #4.1) ─── */

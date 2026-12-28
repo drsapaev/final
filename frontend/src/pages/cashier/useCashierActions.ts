@@ -83,6 +83,7 @@ export interface UseCashierActionsParams {
   paymentModal: ReturnType<typeof useModal>;
   paymentWidget: ReturnType<typeof useModal>;
   selectedDate: string;
+  enableWorklistHotkeys?: boolean;
 }
 
 export const useCashierActions = ({
@@ -95,6 +96,7 @@ export const useCashierActions = ({
   paymentModal,
   paymentWidget,
   selectedDate,
+  enableWorklistHotkeys = true,
 }: UseCashierActionsParams) => {
   // UX Audit #4.5: anti-double-click state для action-кнопок.
   // Хранит {type, id} текущего action; пока не null — все action-кнопки disabled.
@@ -124,7 +126,8 @@ export const useCashierActions = ({
   // Note: handlers use lazy references via refs because some callbacks (exportToCSV)
   // are defined further down in the component body.
   const handlersRef = useRef({} as { refresh?: () => void; export?: () => void });
-  useHotkeys({
+  // The refunds tab has its own filters. Never export a hidden list.
+  useHotkeys(enableWorklistHotkeys ? {
     'ctrl+f': (e) => {
       e.preventDefault();
       const node = document.getElementById('cashier-search-input');
@@ -142,7 +145,7 @@ export const useCashierActions = ({
       e.preventDefault();
       handlersRef.current.export?.();
     },
-  });
+  } : {});
 
   // UX Audit #2.3: используем единый formatUZS из utils/formatCurrency.js.
   // Раньше тут было inline-определение new Intl.NumberFormat('ru-RU').format(n) + ' сум',

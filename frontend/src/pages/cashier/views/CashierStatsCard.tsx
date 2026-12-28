@@ -1,13 +1,4 @@
-/**
- * PR-UI-14-5: cashier stats card + action toolbar (verbatim JSX move from
- * CashierPanel).
- *
- * UX Audit #3.1 + #3.2: stats-card now contains ONLY metrics; the
- * Refresh/Export/Analytics buttons live in a separate toolbar above the
- * tabs (Nielsen #8 — aesthetic and minimalist design + IA separation).
- */
-
-import { AppError, Card, Button } from '../../../components/ui/macos';
+import { AppError, Button } from '../../../components/ui/macos';
 import { formatUZS } from '../../../utils/formatCurrency';
 import type { CashierStatsSnapshot } from '../useCashierWorklistData';
 import type { CashierTranslationFn } from '../cashierPaymentContracts';
@@ -22,7 +13,7 @@ interface CashierStatsCardProps {
   statsError?: string | null;
   onRefresh: () => void;
   onExport: () => void;
-  onHourlyStats: () => void;
+  onHourlyStats?: () => void;
   tI18n: CashierTranslationFn;
 }
 
@@ -43,13 +34,7 @@ const formatMoneyOrDash = (value: number | string | undefined | null): string =>
 
 const CashierStatsCard = ({ isHistoryTab, stats, statsError, onRefresh, onExport, onHourlyStats, tI18n }: CashierStatsCardProps) => {
   return (
-    <>
-      {/* ✅ УЛУЧШЕНИЕ: Статистика платежей из API */}
-      {/* UX Audit #3.1 + #3.2: stats-card теперь содержит ТОЛЬКО метрики.
-          Кнопки «Обновить/Экспорт/Аналитика» вынесены в отдельный toolbar над табами —
-          Nielsen #8 (эстетический и минималистичный дизайн) + IA-разделение.
-          Скрытые плитки (visibility:hidden) удалены — визуальный шум устранён. */}
-      <Card variant="outlined" className="cashier-stats-card">
+    <div className="cashier-summary">
         {statsError !== null && statsError !== undefined &&
         (
         <AppError
@@ -64,7 +49,7 @@ const CashierStatsCard = ({ isHistoryTab, stats, statsError, onRefresh, onExport
           className="cashier-mb-4"
         />
         )}
-        <div className="cashier-stats-grid">
+      <div className={isHistoryTab ? "cashier-stats-grid" : "cashier-pending-summary"}>
           {isHistoryTab ?
           <>
               <div className="cashier-text-center">
@@ -132,8 +117,7 @@ const CashierStatsCard = ({ isHistoryTab, stats, statsError, onRefresh, onExport
             }
             </> :
 
-          <>
-          <div className="cashier-text-center">
+          <div className="cashier-pending-metric">
               <div className="cashier-stat-num-lg cashier-stat-orange">
                 {formatMoneyOrDash(stats?.pending_amount)}
               </div>
@@ -143,13 +127,9 @@ const CashierStatsCard = ({ isHistoryTab, stats, statsError, onRefresh, onExport
                   : tI18n('cashier.pending_payment_badge')}
               </div>
             </div>
-          </>
           }
         </div>
-      </Card>
 
-      {/* UX Audit #3.1: отдельный toolbar для действий над списком. */}
-      <div className="cashier-toolbar">
         <div className="cashier-toolbar-actions">
           <Button
             size="small"
@@ -167,17 +147,13 @@ const CashierStatsCard = ({ isHistoryTab, stats, statsError, onRefresh, onExport
 
             {tI18n('cashier.export_btn')}
           </Button>
-          <Button
-            size="small"
-            variant="outline"
-            onClick={onHourlyStats}
-            title={tI18n('cashier.hourly_stats_title')}>
-
-            {tI18n('cashier.analytics_btn')}
-          </Button>
+          {onHourlyStats && (
+            <Button size="small" variant="outline" onClick={onHourlyStats} title={tI18n('cashier.hourly_stats_title')}>
+              {tI18n('cashier.analytics_btn')}
+            </Button>
+          )}
         </div>
-      </div>
-    </>
+    </div>
   );
 };
 
