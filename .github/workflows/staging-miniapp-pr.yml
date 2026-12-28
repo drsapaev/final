@@ -1184,7 +1184,7 @@ jobs:
           test "$GITHUB_TRIGGERING_ACTOR" = "$GITHUB_REPOSITORY_OWNER"
           test "$GITHUB_SHA" = "$workflow"
           test "$WORKFLOW_REF" = 'drsapaev/final/.github/workflows/staging-miniapp-native-live.yml@refs/heads/main'
-          git -C "$source" fetch -q --no-tags --depth=64 https://github.com/drsapaev/final.git \
+          git -C "$source" fetch -q --no-tags --depth=256 https://github.com/drsapaev/final.git \
             refs/heads/main:refs/remotes/origin/main
           test "$(git -C "$source" rev-parse refs/remotes/origin/main)" = "$workflow"
           git -C "$source" merge-base --is-ancestor "$sha" "$workflow"
