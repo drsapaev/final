@@ -227,6 +227,8 @@ const AppointmentWizardV2 = ({
   const [phoneCheckTimeout, setPhoneCheckTimeout] = useState<ReturnType<typeof setTimeout> | null>(null); // ✅ Timeout для проверки телефона
   const [phoneError, setPhoneError] = useState<{ message?: string; patient?: unknown } | null>(null); // ✅ Ошибка уникальности телефона
   const [servicesData, setServicesData] = useState<ServiceData[]>([]);
+  const [servicesStatus, setServicesStatus] = useState<'loading' | 'loaded' | 'error'>('loading');
+  const servicesRequestId = useRef(0);
   const [doctorsData, setDoctorsData] = useState<DoctorData[]>([]);
   // Round-3 PR #3511 (P2): статус запроса списка врачей. Отличает успешно
   // загруженный ПУСТОЙ roster ('loaded' — тогда закреплённые услуги дают
@@ -829,12 +831,15 @@ const AppointmentWizardV2 = ({
   );
 
   const loadServices = useCallback(async (): Promise<boolean> => {
+    const requestId = ++servicesRequestId.current;
+    setServicesStatus('loading');
     try {
       // Codex P2 PR 3309 / RQ-05.b: каталог идёт через типизированный
       // wrapper — RegistrarCatalogService доезжает до потребителя, и
       // переименование/удаление doctor_selection_required в DTO ломает
       // компиляцию, а не молча пропускает шаг 2 без врача.
       const data = await fetchRegistrarServices(catalogTargetDate);
+      if (requestId !== servicesRequestId.current) return false;
 
         // Извлекаем все услуги из групп — конверсия из типизированного DTO
         // через SSOT-адаптер wizardServiceFromCatalogEntry (codex P2 PR 3309).
@@ -851,8 +856,11 @@ const AppointmentWizardV2 = ({
         // не должна скрывать других врачей и их услуги на шаге выбора.
         setServicesData(allServices);
         setFilteredServices(allServices);
+        setServicesStatus('loaded');
         return true;
     } catch (error: unknown) {
+      if (requestId !== servicesRequestId.current) return false;
+      setServicesStatus('error');
       logger.error('Ошибка загрузки услуг:', error);
       return false; // REG-FE-070: провал загрузки — НЕ успех
     }
@@ -966,6 +974,7 @@ const AppointmentWizardV2 = ({
       loadServices();
       loadDoctors();
     }
+    return () => { servicesRequestId.current += 1; };
   }, [isOpen, loadServices, loadDoctors]); // ✅ Обновляем услуги при смене вкладки
 
   const getServiceById = useCallback((serviceId: string | number) => {
@@ -3050,7 +3059,7 @@ const AppointmentWizardV2 = ({
         <button
         type="button"
         onClick={handleReloadServices}
-        disabled={isReloadingServices}
+        disabled={isReloadingServices || servicesStatus === 'loading'}
         title={t('misc.aw_refresh_services_title')}
         aria-label={t('misc.aw_refresh_services_title')}
         style={{
@@ -3297,7 +3306,15 @@ const AppointmentWizardV2 = ({
               calculateTotal={calculateTotal}
               servicesData={servicesData}
               errors={errors}
-              onReloadServices={loadServices}
+              plannedVisitCount={wizardData.cart.items.length > 0 && servicesStatus === 'loaded'
+                ? groupCartItemsByVisit(
+                    wizardData.cart.items as Parameters<typeof groupCartItemsByVisit>[0],
+                    getDepartmentByService,
+                    getResourceQueueTagByService,
+                  ).length
+                : 0}
+              servicesStatus={servicesStatus}
+              onReloadServices={handleReloadServices}
               getServiceName={getServiceName} // ✅ SSOT: Передаем функцию для получения названий услуг
               editMode={editMode}
               lockedDoctorId={qrLockedDoctorId}

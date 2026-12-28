@@ -12,8 +12,7 @@
 
 import { useMemo } from 'react';
 import { AlertCircle, X } from 'lucide-react';
-import { Button, Tooltip,
-  Checkbox } from '../ui/macos';
+import { Button, Tooltip } from '../ui/macos';
 import { normalizeCategoryCode, parseServiceCode } from '../../utils/serviceCodeUtils';
 import { MIXED_REPEAT_WARNING, collectDoctorAssignmentGaps, filterDoctorsForService, getWizardDoctorDisplayName, queueTagToWizardCategory, type DoctorsRequestStatus } from './wizardUtils';
 // UX Audit R-3.3: largest inline style blocks migrated to CSS classes.
@@ -105,6 +104,9 @@ export interface CartStepV2Props {
   onRemoveFromCart: (itemId: string | number | undefined) => void;
   /** All available services (filtered + grouped internally). */
   servicesData: CartService[];
+  plannedVisitCount?: number;
+  servicesStatus?: 'loading' | 'loaded' | 'error';
+  onReloadServices?: () => void;
   /** Doctor lookup (array or map keyed by id). */
   doctorsData: CartDoctor[] | Record<string, CartDoctor>;
   /** Inline validation errors keyed by field. */
@@ -151,6 +153,9 @@ const CartStepV2 = ({
   onAddToCart,
   onRemoveFromCart,
   servicesData,
+  plannedVisitCount = 0,
+  servicesStatus = 'loaded',
+  onReloadServices,
   doctorsData,
   errors,
   // New props from parent
@@ -380,6 +385,16 @@ const CartStepV2 = ({
 
       {/* Основная область: Сетка услуг (Скролл внутри) */}
       <div className="cart-step-v2__services-area">
+        {servicesStatus === 'loading' && <p role="status">{t('common.loading')}</p>}
+        {servicesStatus === 'error' &&
+        <div className="cart-step-v2__empty-services" role="alert">
+          <p>{t('misc.aw_services_list_update_failed')}</p>
+          {onReloadServices &&
+          <Button type="button" onClick={onReloadServices}>
+            {t('misc.aw_refresh_services_title')}
+          </Button>}
+        </div>}
+        {servicesStatus === 'loaded' && <>
         {searchQuery &&
         <div className="cart-step-v2__search-info">
             {t('misc.aw_service_search_results', { count: new Set([...regularServices, ...doctorGroups.flatMap((group) => group.services)].map((service) => service.id)).size })}
@@ -467,7 +482,7 @@ const CartStepV2 = ({
                 key={service.id}
                 className={`compact-service-card ${isInCart ? 'selected' : ''}`}>
 
-                <Checkbox aria-label={`Select as SelectRaw service ${service.name || service.service_code || service.id}`} checked={isInCart} onChange={() => handleServiceToggle(service)}
+                <input type="checkbox" aria-label={service.name} checked={isInCart} onChange={() => handleServiceToggle(service)}
                   className="cart-step-v2__service-checkbox" />
 
                 <div className="cart-step-v2__service-info">
@@ -500,6 +515,7 @@ const CartStepV2 = ({
             </div>
           }
         </div>
+        </>}
       </div>
 
       {/* Нижняя панель: Корзина */}
@@ -589,26 +605,8 @@ const CartStepV2 = ({
           </div>
         }
 
-        {/* UX Audit Registrar #10: Группировка корзины по специалистам.
-            Показывает сколько визитов будет создано, когда услуги у разных врачей.
-            Раньше был плоский список без визуальной группировки. */}
-        {(() => {
-          const items: CartItem[] = Array.isArray(cart?.items) ? cart.items as CartItem[] : [];
-          if (items.length === 0) return null as React.ReactNode;
-          const doctorGroups = new Map<string | number, { id: string | number; name: string; items: CartItem[] }>();
-          items.forEach((item) => {
-            const docId = item.doctor_id || 'no_doctor';
-            const doctor = normalizedDoctorsData.find((candidate) => String(candidate.id) === String(item.doctor_id));
-            const docName = doctor ? getWizardDoctorDisplayName(doctor) :
-              item.doctor_name || (item.doctor_id ? t('misc.csv_vrach_item_doctor_id', { doctor_id: item.doctor_id }) : t('misc.csv_bez_vracha'));
-            if (!doctorGroups.has(docId)) {
-              doctorGroups.set(docId, { id: docId, name: docName, items: [] as CartItem[] });
-            }
-            doctorGroups.get(docId)?.items.push(item);
-          });
-          const groupCount = doctorGroups.size;
-          if (groupCount <= 1) return null as React.ReactNode;
-          return (
+        {/* Считаем визиты тем же способом, что и при оформлении корзины. */}
+        {plannedVisitCount > 1 && (
             <div style={{
               marginBottom: 'var(--mac-spacing-2)',
               padding: '6px 10px',
@@ -619,10 +617,9 @@ const CartStepV2 = ({
               fontWeight: 'var(--mac-font-weight-semibold)',
               color: 'var(--mac-accent-blue, #007aff)',
             }}>
-              Будет создано визитов: {groupCount} · Услуг: {items.length}
+              Будет создано визитов: {plannedVisitCount} · Услуг: {cart.items?.length}
             </div>
-          );
-        })() as React.JSX.Element | null}
+        )}
 
         {/* Горизонтальный скролл корзины */}
         {(() => { const ci = cart?.items; return Boolean(Array.isArray(ci) && ci.length > 0) as boolean; })() ? (
