@@ -133,7 +133,7 @@ import {
   wizardServiceFromCatalogEntry,
   type WizardCatalogServiceData as ServiceData,
   type DoctorsRequestStatus,
-  categories
+  bookingCategories
 } from './wizardUtils';
 
 const AppointmentWizardV2 = ({
@@ -3012,7 +3012,7 @@ const AppointmentWizardV2 = ({
 
       {/* 2. Категории (Центр) */}
       <div className="wizard-service-categories">
-        {categories.map((cat) =>
+        {bookingCategories(servicesData, activeServiceCategory).map((cat) =>
       <button
         key={cat.id}
         type="button"

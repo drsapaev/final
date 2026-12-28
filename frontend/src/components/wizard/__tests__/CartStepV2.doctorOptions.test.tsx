@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
+import { bookingCategories, resolveInitialServiceCategory } from '../wizardUtils';
 import CartStepV2 from '../CartStepV2';
 import { ThemeProvider } from '../../../contexts/ThemeContext';
 
@@ -122,5 +123,33 @@ describe('CartStepV2 doctor cards', () => {
     expect(screen.queryByRole('region', { name: 'Петров Пётр' })).not.toBeInTheDocument();
     expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
     expect(screen.getAllByText('Врач: Иванов Иван')).toHaveLength(2);
+  });
+});
+
+describe('shared room categories', () => {
+  const room = { id: 17, name: 'УЗИ сердца', queue_tag: 'ultrasound', doctor_selection_required: false };
+  const signatory = { id: 12, user: { full_name: 'Врач УЗИ' }, specialty: 'ultrasound' };
+  const props = { ...buildProps(), servicesData: [consultation, room], doctorsData: [...doctors, signatory] };
+
+  it('adds only configured room tabs and routes the initial selection by queue tag', () => {
+    expect(bookingCategories([room], 'specialists').map(c => c.id))
+      .toEqual(['specialists', 'laboratory', 'procedures', 'ultrasound', 'other']);
+    for (const tag of ['xray', 'ultrasound', 'physiotherapy']) {
+      expect(resolveInitialServiceCategory([{ queue_tag: tag }])).toBe(tag);
+      expect(resolveInitialServiceCategory([], tag)).toBe(tag);
+    }
+  });
+
+  it('offers the study only in its room and keeps other empty doctor cards', () => {
+    const { rerender } = render(<CartStepV2 {...props} />);
+    expect(screen.queryByRole('region', { name: 'Врач УЗИ' })).toBeNull();
+    expect(screen.getByRole('region', { name: 'Сидоров Сергей' })).toBeInTheDocument();
+    rerender(<CartStepV2 {...props} activeCategory="ultrasound" />);
+    expect(screen.getByRole('checkbox', { name: room.name })).toBeInTheDocument();
+    expect(screen.queryByText(consultation.name)).toBeNull();
+    rerender(<CartStepV2 {...props} activeCategory="other" />);
+    expect(screen.queryByRole('checkbox', { name: room.name })).toBeNull();
+    rerender(<CartStepV2 {...props} activeCategory="other" searchQuery="сердца" />);
+    expect(screen.getByRole('checkbox', { name: room.name })).toBeInTheDocument();
   });
 });

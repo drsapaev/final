@@ -178,7 +178,9 @@ describe('AppointmentWizardV2 registrar metadata contract', () => {
     );
 
     expect(source).toContain('export const serviceCodeToWizardCategory = (value: unknown): \'laboratory\' | \'procedures\' | \'specialists\' | null => {');
-    expect(source).toContain('export const activeTabToWizardCategory = (value: unknown): \'laboratory\' | \'procedures\' | \'specialists\' => {');
+    expect(source).toContain('export const activeTabToWizardCategory = (value: unknown): ServiceCategory =>');
+    expect(source).toContain("queueTagToWizardCategory(value) ?? 'specialists'");
+    expect(source).toContain('bookingCategories(servicesData, activeServiceCategory)');
     expect(source).toContain('export const resolveInitialServiceCategory = (');
     expect(source).toContain('items: ServiceItemLike[] = [],');
     expect(source).toContain('activeTabValue: unknown = \'\'');

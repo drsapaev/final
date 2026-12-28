@@ -25,7 +25,7 @@ import React from "react";
 // the child receives data + callbacks. Service / doctor / cart shapes are
 // dynamic (backend-driven), so they ride along via index signatures.
 
-const CATALOG_CATEGORIES = new Set(['specialists', 'laboratory', 'procedures', 'other']);
+const CATALOG_CATEGORIES = new Set(['specialists', 'laboratory', 'procedures', 'other', 'xray', 'ultrasound', 'physiotherapy']);
 
 export interface CartItem {
   id?: string | number;
@@ -240,6 +240,10 @@ const CartStepV2 = ({
           return normalizedCategory === 'laboratory' && !doctorPerformed;
         case 'procedures':
           return normalizedCategory === 'procedures' && !doctorPerformed;
+        case 'xray':
+        case 'ultrasound':
+        case 'physiotherapy':
+          return false; // Only an explicit room tag can direct a service here.
         case 'other':
           // Неклассифицированные услуги (категория не распознана) остаются
           // видимыми явно на «Прочем» — не исчезают.
@@ -320,6 +324,12 @@ const CartStepV2 = ({
   const doctorServices = displayedServices.filter(isDoctorPerformed);
   const regularServices = displayedServices.filter((service) => !isDoctorPerformed(service));
   const doctorQuery = searchQuery.trim().toLowerCase();
+  const specialtyLabel = (value?: string) => {
+    if (!value) return '';
+    const key = 'clinicWizard.' + value;
+    const label = t(key);
+    return label && label !== key ? label : value;
+  };
   const showDoctorCards = Boolean(doctorQuery) || doctorServices.length > 0 || activeCategory === 'specialists';
   const doctorGroups = (showDoctorCards ? normalizedDoctorsData : [])
     .filter((doctor) => lockedDoctorId === undefined ||
@@ -328,6 +338,7 @@ const CartStepV2 = ({
       const doctorName = getWizardDoctorDisplayName(doctor);
       const matchesDoctor = Boolean(doctorQuery && (
         doctorName.toLowerCase().includes(doctorQuery) ||
+        specialtyLabel(doctor.specialty).toLowerCase().includes(doctorQuery) ||
         String(doctor.specialty || '').toLowerCase().includes(doctorQuery)
       ));
       const candidateServices = matchesDoctor ? servicesData.filter(isDoctorPerformed) : doctorServices;
@@ -338,7 +349,15 @@ const CartStepV2 = ({
         services: candidateServices.filter((service) => filterDoctorsForService([doctor], service).length > 0),
       };
     })
-    .filter((group) => !doctorQuery || group.matchesDoctor || group.services.length > 0);
+    .filter((group) => {
+      if (group.services.length || group.matchesDoctor) return true;
+      if (doctorQuery) return false;
+      // A room signatory with no personal consultation is booked via the
+      // shared queue. Keep other empty cards so missing assignments stay visible.
+      const tag = String(group.doctor.specialty ?? '').trim().toLowerCase();
+      return !queueTagToWizardCategory(tag) || !servicesData.some(service =>
+        String(service.queue_tag || '').trim().toLowerCase() === tag && !isDoctorPerformed(service));
+    });
 
   // Workstream A (Task 3): услуги с явным назначением (Service.doctor_id),
   // которые не может предложить НИ одна карточка — назначенный врач
@@ -431,7 +450,7 @@ const CartStepV2 = ({
               <div className="cart-step-v2__doctor-header">
                 <strong className="cart-step-v2__doctor-name">{doctorName}</strong>
                 <span className="cart-step-v2__doctor-meta">
-                  {[doctor.specialty, doctor.cabinet != null && t('misc.aw_doctor_cabinet', { cabinet: doctor.cabinet })]
+                  {[specialtyLabel(doctor.specialty), doctor.cabinet != null && t('misc.aw_doctor_cabinet', { cabinet: doctor.cabinet })]
                     .filter(Boolean).join(' · ')}
                 </span>
               </div>
