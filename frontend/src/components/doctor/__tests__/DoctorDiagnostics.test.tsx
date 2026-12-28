@@ -22,6 +22,7 @@ const result = {
   acknowledged: false, conclusion: 'SYNTHETIC-Conclusion',
 };
 const openResults = () => fireEvent.click(screen.getByRole('button', { name: 'Результаты исследований' }));
+const repeatable = { ...result, can_repeat: true };
 const selectService = async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Направить на исследование' }));
   fireEvent.change(await screen.findByRole('combobox'), { target: { value: '20' } });
@@ -55,6 +56,78 @@ it('does not treat an ambiguous write as a confirmed referral or automatically r
   fireEvent.click(screen.getByText('Создать направление'));
   expect(await screen.findByText(/Создание не подтверждено/)).toBeVisible();
   expect(post).toHaveBeenCalledTimes(1);
+});
+
+it('confirms a repeat against the exact signed version and retries an uncertain response with the same key', async () => {
+  get.mockResolvedValueOnce({ data: [repeatable] }).mockResolvedValue({ data: [
+    { ...result, next_referral_id: 13, can_repeat: false },
+  ] });
+  post.mockRejectedValueOnce(new Error('offline')).mockResolvedValue({
+    data: { id: 13, status: 'pending', repeat_of_id: 12, repeat_version: 2 },
+  });
+  renderWithProviders(<DoctorDiagnostics target={target} canRefer />);
+  openResults();
+  fireEvent.click(await screen.findByText('Назначить повторно'));
+  const confirm = screen.getByRole('button', { name: 'Подтвердить повтор' });
+  const reason = screen.getByRole('textbox', { name: /Причина повтора/ });
+  fireEvent.change(reason, { target: { value: '   ' } });
+  expect(confirm).toBeDisabled();
+  expect(post).not.toHaveBeenCalled();
+  fireEvent.change(reason, { target: { value: ' SYNTHETIC follow-up ' } });
+  fireEvent.click(confirm);
+  fireEvent.click(confirm);
+  const retry = await screen.findByRole('button', { name: 'Повторить' });
+  expect(reason).toHaveAttribute('readonly');
+  expect(post).toHaveBeenCalledExactlyOnceWith('/diagnostics/referrals/12/repeat', {
+    source_visit_id: 59, patient_id: 54, expected_version: 2, repeat_reason: 'SYNTHETIC follow-up',
+    confirm: true, request_id: expect.stringMatching(/^[a-f0-9-]{36}$/),
+  });
+  fireEvent.click(retry);
+  expect(await screen.findByText('Назначен повтор №13')).toBeVisible();
+  expect(post.mock.calls[0]).toEqual(post.mock.calls[1]);
+  expect(screen.queryByText('Назначить повторно')).toBeNull();
+});
+
+it('rechecks a changed report and never resubmits an obsolete version', async () => {
+  get.mockResolvedValueOnce({ data: [repeatable] }).mockResolvedValue({
+    data: [{ ...repeatable, conclusion: 'SYNTHETIC amended', version: 3 }],
+  });
+  post.mockRejectedValueOnce({ response: { status: 409 } });
+  renderWithProviders(<DoctorDiagnostics target={target} canRefer />);
+  openResults();
+  fireEvent.click(await screen.findByText('Назначить повторно'));
+  fireEvent.change(screen.getByRole('textbox', { name: /Причина повтора/ }), { target: { value: 'SYNTHETIC' } });
+  fireEvent.click(screen.getByText('Подтвердить повтор'));
+  expect(await screen.findByText('SYNTHETIC amended')).toBeVisible();
+  expect(screen.getByRole('alert')).toHaveTextContent('Повтор не оформлен');
+  expect(post).toHaveBeenCalledTimes(1);
+});
+
+it.each([{}, { target }, { target: { ...target, completed: true }, canRefer: true }])(
+  'never offers repeats outside the active authorized chart %o', async props => {
+    get.mockResolvedValue({ data: [repeatable] });
+    renderWithProviders(<DoctorDiagnostics {...props} />);
+    openResults();
+    expect(await screen.findByText(result.conclusion)).toBeVisible();
+    expect(screen.queryByText('Назначить повторно')).toBeNull();
+    expect(post).not.toHaveBeenCalled();
+  });
+
+it('displays separate result, lineage, reason and review state for a repeated code', async () => {
+  get.mockResolvedValue({ data: [
+    { ...result, acknowledged: true, next_referral_id: 13, can_repeat: false },
+    { ...result, id: 13, visit_id: 66, repeat_of_id: 12, repeat_version: 2,
+      repeat_reason: 'SYNTHETIC reason', conclusion: 'SYNTHETIC repeat', version: 1 },
+  ] });
+  post.mockResolvedValue({ data: { version: 1 } });
+  renderWithProviders(<DoctorDiagnostics target={target} canRefer />);
+  openResults();
+  expect(await screen.findByText(result.conclusion)).toBeVisible();
+  expect(screen.getByText('SYNTHETIC repeat')).toBeVisible();
+  expect(screen.getByText(/Повтор направления №12/)).toBeVisible();
+  expect(screen.getByText(/SYNTHETIC reason/)).toBeVisible();
+  fireEvent.click(screen.getByText('Подтвердить ознакомление'));
+  await waitFor(() => expect(post).toHaveBeenCalledExactlyOnceWith('/diagnostics/referrals/13/acknowledge', { version: 1 }));
 });
 
 it('loads the signed inbox and only marks the exact version shown, reloading any amendment', async () => {

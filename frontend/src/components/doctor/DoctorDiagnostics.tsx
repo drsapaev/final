@@ -4,7 +4,7 @@ import { useTranslation } from '../../i18n/useTranslation';
 import { formatRegistrarDateTime } from '../../utils/dateUtils';
 import LabCriticalAcknowledgement from '../laboratory/LabCriticalAcknowledgement';
 import { getLabOperationsLabels } from '../laboratory/labOperationsLabels';
-import { Button } from '../ui/macos';
+import { Button, Modal, Textarea } from '../ui/macos';
 import type { QueueVisitTarget } from './queueVisitIdentity';
 import './DiagnosticRoom.css';
 
@@ -14,13 +14,30 @@ type VisitTarget = Omit<QueueVisitTarget, 'entryId'> & { entryId?: number };
 type Result = {
   id: number; lab_report_id?: number | null; source_visit_id: number; patient_id: number; patient_name: string;
   service_name: string; conclusion: string; signed_at: string; version: number; acknowledged: boolean;
+  visit_id: number; repeat_of_id?: number | null; repeat_version?: number | null;
+  repeat_reason?: string | null; next_referral_id?: number | null; can_repeat?: boolean;
 };
+
+type Repeat = { item: Result; key: string; reason: string; uncertain: boolean };
+
+// Keep a single UUID through network retries. Non-HTTPS clinic workstations
+// may have getRandomValues but not randomUUID.
+function repeatKey() {
+  if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 15) | 64;
+  bytes[8] = (bytes[8] & 63) | 128;
+  return Array.from(bytes, (b, i) => ([4, 6, 8, 10].includes(i) ? '-' : '') + b.toString(16).padStart(2, '0')).join('');
+}
 
 const validId = (id: unknown) => typeof id === 'number' && Number.isSafeInteger(id) && id > 0;
 const hasText = (value: unknown) => typeof value === 'string' && Boolean(value.trim());
 
 function isResult(item: Result, target?: VisitTarget): boolean {
   return Boolean(item) && validId(item.id) && validId(item.version) && validId(item.patient_id)
+    && (item.repeat_of_id == null || (validId(item.repeat_of_id) && item.repeat_of_id < item.id
+      && validId(item.repeat_version) && hasText(item.repeat_reason)))
+    && (item.next_referral_id == null || (validId(item.next_referral_id) && item.next_referral_id > item.id))
     && (item.lab_report_id == null || item.lab_report_id === item.version)
     && validId(item.source_visit_id) && hasText(item.patient_name) && hasText(item.service_name)
     && hasText(item.conclusion) && hasText(item.signed_at) && typeof item.acknowledged === 'boolean'
@@ -45,13 +62,59 @@ function DiagnosticControls({ session, target, canRefer }: Props & { session: nu
   const [loading, setLoading] = useState(false);
   const [pending, setPending] = useState(false);
   const [failed, setFailed] = useState(false);
-  const [notice, setNotice] = useState<'created' | 'confirmed' | 'unconfirmed' | 'reviewFailed' | null>(null);
+  const [notice, setNotice] = useState<'created' | 'confirmed' | 'unconfirmed' | 'reviewFailed' | 'repeatFailed' | null>(null);
+  const [repeat, setRepeat] = useState<Repeat | null>(null);
   const [refresh, setRefresh] = useState(0);
   const submitted = useRef(false);
   const mounted = useRef(false);
   const allowReferral = Boolean(target && !target.completed && canRefer);
   const selected = services.find(item => String(item.id) === serviceId);
   const current = () => mounted.current && getAuthSessionGeneration() === session;
+
+  const closeRepeat = () => {
+    if (submitted.current) return;
+    if (repeat?.uncertain) setRefresh(n => n + 1);
+    setRepeat(null);
+  };
+
+  const submitRepeat = async () => {
+    if (!repeat || !target || !allowReferral || !current() || submitted.current || !repeat.reason.trim()) return;
+    const { item, key, reason } = repeat;
+    if (!isResult(item, target) || item.can_repeat !== true || item.next_referral_id != null) return;
+    submitted.current = true;
+    setPending(true);
+    try {
+      const { data } = await api.post(`/diagnostics/referrals/${item.id}/repeat`, {
+        source_visit_id: target.visitId,
+        patient_id: target.patientId,
+        expected_version: item.version,
+        repeat_reason: reason.trim(),
+        request_id: key,
+        confirm: true,
+      });
+      if (!current()) return;
+      if (!validId(data?.id) || data.id <= item.id || data.repeat_of_id !== item.id ||
+          data.repeat_version !== item.version || !['pending', 'confirmed'].includes(data.status)) {
+        throw new Error('invalid repeat receipt');
+      }
+      setRepeat(null);
+      setNotice(data.status === 'confirmed' ? 'confirmed' : 'created');
+      setRefresh(n => n + 1);
+    } catch (cause) {
+      if (!current()) return;
+      const code = (cause as { response?: { status?: number } })?.response?.status;
+      if (code && [400, 403, 404, 409, 422].includes(code)) {
+        setRepeat(null);
+        setNotice('repeatFailed');
+        setRefresh(n => n + 1);
+      } else {
+        setRepeat({ ...repeat, uncertain: true });
+      }
+    } finally {
+      submitted.current = false;
+      if (current()) setPending(false);
+    }
+  };
 
   useEffect(() => {
     mounted.current = true;
@@ -148,7 +211,8 @@ function DiagnosticControls({ session, target, canRefer }: Props & { session: nu
           onClick={() => setRefresh(count => count + 1)}>{t('common.refresh')}</Button>}
       </div>
       {notice && <p role={notice === 'created' || notice === 'confirmed' ? 'status' : 'alert'}>
-        {notice === 'confirmed' ? t('doctor.diagnostic_confirmed')
+        {notice === 'repeatFailed' ? t('doctor.repeat_failed') : notice === 'confirmed'
+          ? `${t('doctor.diagnostic_confirmed')} ${t('doctor.repeat_from_result')}`
           : notice === 'created' ? t('doctor.diagnostic_created') : notice === 'unconfirmed'
           ? t('doctor.diagnostic_uncertain') : t('doctor.diagnostic_review_error')}
       </p>}
@@ -178,6 +242,11 @@ function DiagnosticControls({ session, target, canRefer }: Props & { session: nu
                 <h3 className="font-semibold">{item.service_name} · {item.patient_name} (#{item.patient_id})</h3>
                 <p>{t('doctor.diagnostic_visit')} №{item.source_visit_id} · {t('emr_workspace.version', { version: item.version })}
                   {' · '}<time dateTime={item.signed_at}>{formatRegistrarDateTime(item.signed_at)}</time></p>
+                <p>{t('doctor.repeat_referral')} №{item.id}
+                  {item.repeat_of_id != null && <> · {t('doctor.repeat_of')} №{item.repeat_of_id}
+                    {' · '}{t('emr_workspace.version', { version: item.repeat_version })}</>}
+                </p>
+                {item.repeat_of_id != null && <p className="break-words">{t('doctor.repeat_reason')}: {item.repeat_reason}</p>}
                 <p className="my-2 whitespace-pre-wrap break-words">{item.conclusion}</p>
                 {item.lab_report_id != null && (
                   <LabCriticalAcknowledgement
@@ -191,9 +260,39 @@ function DiagnosticControls({ session, target, canRefer }: Props & { session: nu
                 {item.acknowledged ? <span>{t('doctor.diagnostic_reviewed')}</span>
                   : <Button type="button" variant="outline" disabled={pending}
                     onClick={() => void acknowledge(item)}>{t('doctor.diagnostic_review')}</Button>}
+                {item.next_referral_id != null && <p>{t('doctor.repeat_ordered')} №{item.next_referral_id}</p>}
+                {allowReferral && item.can_repeat === true && item.next_referral_id == null &&
+                  validId(item.visit_id) && item.visit_id !== item.source_visit_id && (
+                  <Button type="button" variant="outline" disabled={pending} onClick={() => {
+                    setNotice(null);
+                    setRepeat({ item, reason: '', key: repeatKey(), uncertain: false });
+                  }}>{t('doctor.repeat_action')}</Button>
+                )}
               </article>
             )) : <p>{t('doctor.diagnostic_empty')}</p>
           ))}
+      {repeat && allowReferral && <Modal isOpen title={t('doctor.repeat_action')}
+        closeOnBackdrop={false} closeOnEscape={!pending}
+        onClose={pending ? undefined : closeRepeat}>
+        <div className="flex flex-col gap-3">
+          <strong>{repeat.item.patient_name} (#{repeat.item.patient_id}) · {repeat.item.service_name}</strong>
+          <p>{t('doctor.repeat_referral')} №{repeat.item.id} · {t('emr_workspace.version', { version: repeat.item.version })}
+            {' · '}{formatRegistrarDateTime(repeat.item.signed_at)}</p>
+          <p>{t('doctor.repeat_terms')}</p>
+          <label>{t('doctor.repeat_reason')}
+            <Textarea minRows={3} maxLength={500} required value={repeat.reason}
+              readOnly={pending || repeat.uncertain} onChange={e => setRepeat({ ...repeat, reason: e.target.value })} />
+          </label>
+          {repeat.uncertain && <p role="alert">{t('doctor.repeat_uncertain')}</p>}
+          <div className="diagnostic-room__row">
+            <Button type="button" variant="primary" disabled={pending || !repeat.reason.trim()}
+              onClick={() => void submitRepeat()}>
+              {t(repeat.uncertain ? 'registrarPanel.ds_retry' : 'doctor.repeat_confirm')}
+            </Button>
+            <Button type="button" variant="outline" disabled={pending} onClick={closeRepeat}>{t('confirm.cancel')}</Button>
+          </div>
+        </div>
+      </Modal>}
     </section>
   );
 }

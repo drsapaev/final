@@ -90,6 +90,21 @@ describe('Paid diagnostic referrals', () => {
     expect(createRegistrarCart).toHaveBeenCalledTimes(1);
   });
 
+  it('identifies the repeat and quotes the new referral without reusing the previous receipt', async () => {
+    vi.mocked(api.get).mockReset().mockResolvedValueOnce({ data: [
+      { ...pending, id: 13, repeat_of_id: 12 },
+    ] } as never).mockResolvedValue({ data: [] } as never);
+    await preview();
+    expect(await screen.findByText('92000.00 UZS')).toBeVisible();
+    expect(screen.getByText(/doctor.repeat_referral №13 · doctor.repeat_of №12/)).toBeVisible();
+    fireEvent.click(screen.getByText('registrarPanel.referrals_confirm'));
+    expect(await screen.findByText(/№ 8/)).toBeVisible();
+    expect(createRegistrarCart).toHaveBeenCalledWith(
+      expect.objectContaining({ diagnostic_referral_id: 13, quote_token: 'synthetic-quote' }),
+      { idempotencyKey: expect.any(String) },
+    );
+  });
+
   it('does not confirm a different service', async () => {
     vi.mocked(api.post).mockResolvedValue({ data: { ...quote, items: [{ ...quote.items[0], service_id: 99 }] } } as never);
     await preview();

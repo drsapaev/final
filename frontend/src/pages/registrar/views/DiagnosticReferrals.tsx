@@ -6,6 +6,7 @@ import { createIdempotencyKey } from '../../../components/wizard/wizardUtils';
 
 interface Referral {
   id: number;
+  repeat_of_id?: number | null;
   patient_id: number;
   patient_name: string;
   source_visit_id: number;
@@ -29,7 +30,7 @@ interface Confirmation {
 }
 
 function compatible(first: Referral, candidate: Referral) {
-  return first.id !== candidate.id && !candidate.unavailable_reason &&
+  return first.id !== candidate.id && first.service_id !== candidate.service_id && !candidate.unavailable_reason &&
     ['lab', 'laboratory'].includes(first.queue_tag) && first.queue_tag === candidate.queue_tag &&
     first.queue_resource_id > 0 && first.queue_resource_id === candidate.queue_resource_id &&
     first.patient_id === candidate.patient_id && first.source_visit_id === candidate.source_visit_id &&
@@ -66,6 +67,8 @@ export default function DiagnosticReferrals({ disabled, onRegistered, t }: Props
   const [error, setError] = useState<'load' | 'price' | 'changed' | 'uncertain' | null>(null);
   const submitting = useRef(false);
   const generation = useRef(0);
+  const repeatLabel = (row: Referral) => row.repeat_of_id == null ? '' :
+    ` · ${t('doctor.repeat_referral')} №${row.id} · ${t('doctor.repeat_of')} №${row.repeat_of_id}`;
 
   const refresh = async () => {
     const current = ++generation.current;
@@ -196,13 +199,13 @@ export default function DiagnosticReferrals({ disabled, onRegistered, t }: Props
           <span>{confirmation.referral.service_name} · {confirmation.referral.visit_date}
             {confirmation.additional.length > 0 && ` · ${confirmation.prices[confirmation.referral.id]} ${confirmation.referral.currency}`}
           </span>
-          <span>{t('registrarPanel.referrals_source')} № {confirmation.referral.source_visit_id}</span>
+          <span>{t('registrarPanel.referrals_source')} № {confirmation.referral.source_visit_id}{repeatLabel(confirmation.referral)}</span>
           {pending.some(row => compatible(confirmation.referral, row)) && (
             <fieldset className="flex flex-col gap-2" disabled={busy || disabled || error === 'uncertain'}>
               <legend>{t('registrarPanel.referrals_together')}</legend>
               {pending.filter(row => compatible(confirmation.referral, row)).map(row => {
                 const selected = confirmation.additional.some(item => item.id === row.id);
-                const label = `${row.service_name} · ${confirmation.prices[row.id] ?? row.price} ${row.currency}`;
+                const label = `${row.service_name} · ${confirmation.prices[row.id] ?? row.price} ${row.currency}${repeatLabel(row)}`;
                 return <label key={row.id} className="flex items-center gap-2">
                   <input type="checkbox" aria-label={label} checked={selected} onChange={() => void preview(
                     confirmation.referral,
@@ -225,7 +228,7 @@ export default function DiagnosticReferrals({ disabled, onRegistered, t }: Props
           {!busy && !error && pending.map((row) => (
             <div key={row.id}>
               <Button onClick={() => preview(row)} disabled={disabled || Boolean(row.unavailable_reason)}>
-                {row.patient_name} · #{row.patient_id} · {row.service_name} · {row.price} {row.currency}
+                {row.patient_name} · #{row.patient_id} · {row.service_name} · {row.price} {row.currency}{repeatLabel(row)}
               </Button>
               {row.unavailable_reason && <p role="status">
                 {t(`registrarPanel.referrals_blocked_${row.unavailable_reason}`)}
