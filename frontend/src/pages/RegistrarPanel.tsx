@@ -199,7 +199,7 @@ const RegistrarPanel = () => {
   const [ticket, setTicket] = useState<{entryId: number; queueId: number; number: number} | null>(null);
   const openNew = () => { setWizardEditMode(false); setWizardInitialData(null); setShowWizard(true); };
   const { navigation, toolbar, statusFilterLabel, appliedSearch, classic, offline } = useRegistrarToolbar({
-    currentView, activeDoctorId, searchParams, setSearchParams, searchQuery, statusFilter, selectedDate, navigate, onNew: openNew,
+    currentView, activeDoctorId, activeTab, searchParams, setSearchParams, searchQuery, statusFilter, selectedDate, navigate, onNew: openNew,
     patientPrefillError, retryPatientPrefill, isMobile,
   });
 

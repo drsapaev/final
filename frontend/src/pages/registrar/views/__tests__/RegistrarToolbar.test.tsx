@@ -10,13 +10,14 @@ afterEach(() => {
   localStorage.removeItem('registrar.classic');
 });
 
-function renderPanel(isMobile = false, currentView: string | null = null) {
+function renderPanel(isMobile = false, currentView: string | null = null,
+  selection: { activeDoctorId: number | null; activeTab: string | null } = { activeDoctorId: 8, activeTab: null }) {
   const navigate = vi.fn();
   const onNew = vi.fn();
   const setSearchParams = vi.fn();
   function Panel() {
     const { navigation, toolbar, appliedSearch } = useRegistrarToolbar({
-      currentView, isMobile, activeDoctorId: 8, navigate, onNew, setSearchParams,
+      currentView, isMobile, ...selection, navigate, onNew, setSearchParams,
       selectedDate: '2026-12-28', searchParams: new URLSearchParams('doctor_id=8&status=due&date=2026-12-28'),
       searchQuery: '', statusFilter: 'due', patientPrefillError: false, retryPatientPrefill: vi.fn(),
     });
@@ -34,6 +35,22 @@ function renderPanel(isMobile = false, currentView: string | null = null) {
 }
 
 describe('registrar navigation and worklist controls', () => {
+  it.each([
+    { activeDoctorId: 12, activeTab: null, expected: 'doctor_id=12' },
+    { activeDoctorId: null, activeTab: 'xray', expected: 'dept=xray' },
+    { activeDoctorId: null, activeTab: null, expected: '' },
+  ])('applies a rapid filter change to the visible selection "$expected" before the router catches up',
+    ({ activeDoctorId, activeTab, expected }) => {
+      // The controls still receive the previous URL (?doctor_id=8) for one render.
+      const { setSearchParams } = renderPanel(true, null, { activeDoctorId, activeTab });
+      fireEvent.change(screen.getByRole('combobox'), { target: { value: 'done' } });
+      const params = setSearchParams.mock.calls[0][0];
+      expect(params.get('date')).toBe('2026-12-28');
+      expect(params.get('status')).toBe('done');
+      expect(params.get('doctor_id')).toBe(new URLSearchParams(expected).get('doctor_id'));
+      expect(params.get('dept')).toBe(new URLSearchParams(expected).get('dept'));
+    });
+
   it('keeps one link per destination and carries the selected doctor to the queue', () => {
     const { navigate } = renderPanel();
     const nav = within(screen.getByRole('navigation'));
