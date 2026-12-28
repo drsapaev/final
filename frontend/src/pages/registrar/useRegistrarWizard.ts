@@ -139,6 +139,7 @@ export const useRegistrarWizard = ({
       ? buildPostWizardPaymentRow(wizardDataObj)
       : null;
 
+    let completionNotified = false;
     // Обновляем данные (работает и для создания, и для редактирования)
     try {
       // P-004 fix: removed hardcoded 1500ms delay (previously setTimeout(resolve, 1500)).
@@ -157,6 +158,8 @@ export const useRegistrarWizard = ({
       } else {
         notify.success(message);
       }
+
+      completionNotified = true;
 
       // Open payment/print dialog immediately — user can act while data refreshes
       if (postWizardPaymentRow) {
@@ -186,7 +189,10 @@ export const useRegistrarWizard = ({
       logger.error('Error refreshing data after wizard completion:', error);
       // Не показываем ошибку пользователю, так как запись уже создана
       dispatch({ type: 'SET_OPEN', open: false });
-      notify.success(tI18n('registrar.appointment_created'));
+      // Failure opening payment/print must not repeat a successful or pending notice.
+      if (!completionNotified && !approvalPending) {
+        notify.success(wasEditMode ? tI18n('registrarPanel.rp_notify_appointment_updated') : tI18n('registrar.appointment_created'));
+      }
     }
   }, [state.editMode, setPaymentDialog, setPrintDialog, loadAppointmentsRef, loadIntegratedData, tI18n]);
 

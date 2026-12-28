@@ -294,6 +294,7 @@ const RegistrarDialogsLayer = ({
       // PR-UI-13-3: completion flow extracted to useRegistrarWizard
       // (handleWizardComplete — verbatim port: optimistic close + notify +
       // payment/print handoff, then background reload with one silent retry).
+      completionNoticeOwner="caller"
       onComplete={handleWizardComplete} />
     </ErrorBoundary>
 

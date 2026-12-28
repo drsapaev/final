@@ -140,6 +140,7 @@ const AppointmentWizardV2 = ({
   isOpen,
   onClose,
   onComplete,
+  completionNoticeOwner = 'wizard',
   isProcessing = false,
   setIsProcessing = (_v: boolean) => {}, // Дефолтная функция-заглушка
   activeTab = null,
@@ -1640,6 +1641,10 @@ const AppointmentWizardV2 = ({
 
   // ===================== ЗАВЕРШЕНИЕ =====================
 
+  const announceCompletion = (message: string) => {
+    if (completionNoticeOwner === 'wizard') toast.success(message);
+  };
+
   const quoteReady = cartQuoteStatus === 'ready' && cartQuote != null;
   const selectedPatientId = Number(wizardData.patient.id);
   const canStartBenefitReview = hasRole(['Admin']) && !editMode && currentStep === totalSteps &&
@@ -1757,13 +1762,13 @@ const AppointmentWizardV2 = ({
     // Codex R8 PR 3115 (P2): отрицательные значения снижения показываются СО
     // ЗНАКОМ — «бесплатно» только для ровно нуля; otherwise the confirmation
     // hid the invoice reduction and mispresented an adjustment as a freebie.
-    const formatQuoteAmount = (value: number) =>
-      `${new Intl.NumberFormat('ru-RU').format(value)} ${t('misc.aw_currency_sum')}`;
+    // The localized total already includes its currency. Item rows do not.
+    const formatQuoteAmount = new Intl.NumberFormat('ru-RU').format;
     const itemizedLines = cartQuote.items.map((item) => {
       const qty = Number(item.quantity ?? 1);
       const finalPrice = Number(item.final_price) || 0;
       const discountSuffix = item.discount_percent > 0 ? ` (−${item.discount_percent}%)` : '';
-      const priceStr = finalPrice !== 0 ? formatQuoteAmount(finalPrice) : t('misc.aw_free');
+      const priceStr = finalPrice !== 0 ? `${formatQuoteAmount(finalPrice)} ${t('misc.aw_currency_sum')}` : t('misc.aw_free');
       return `• ${item.service_name}${qty > 1 ? ` ×${qty}` : ''}${discountSuffix} — ${priceStr}`;
     });
 
@@ -2236,7 +2241,7 @@ const AppointmentWizardV2 = ({
             });
 
             logger.log('✅ QR-запись успешно обновлена:', updateResult);
-            toast.success(t('misc.aw_record_updated_success'));
+            announceCompletion(t('misc.aw_record_updated_success'));
 
             // Завершаем без создания новых записей
             // (QW-08: removed dead if(!editMode){localStorage.removeItem(...)} block)
@@ -2419,7 +2424,7 @@ const AppointmentWizardV2 = ({
               toast.error(getErrorMessage(cancelError) || t('misc.aw_record_update_failed'));
               return;
             }
-            toast.success(t('misc.aw_record_updated_short'));
+            announceCompletion(t('misc.aw_record_updated_short'));
             onComplete?.(editDeltaResult);
             onClose?.();
             return;
@@ -2466,7 +2471,7 @@ const AppointmentWizardV2 = ({
               });
 
               logger.log('✅ Batch endpoint успешно создал записи:', batchResult);
-              toast.success(t('misc.aw_added_new_services_to_queue', { count: servicesWithSpecialist.length }));
+              announceCompletion(t('misc.aw_added_new_services_to_queue', { count: servicesWithSpecialist.length }));
 
               // Если есть услуги без специалиста, обрабатываем их через обычный cart endpoint
               if (newServicesWithoutDoctor.length > 0) {
@@ -2620,7 +2625,7 @@ const AppointmentWizardV2 = ({
             await cancelRemovedQueueEntries(Array.from(originalQueueIds), wizardData.cart.items, 'patient-update');
           }
 
-          toast.success(t('misc.aw_patient_data_updated'));
+          announceCompletion(t('misc.aw_patient_data_updated'));
           onComplete?.({ success: true, message: t('misc.aw_patient_data_updated') });
           onClose?.();
           return;
@@ -2798,7 +2803,7 @@ const AppointmentWizardV2 = ({
         return;
       }
 
-      toast.success(editMode ? t('misc.aw_record_updated_bang') : t('misc.aw_record_created_success'));
+      announceCompletion(editMode ? t('misc.aw_record_updated_bang') : t('misc.aw_record_created_success'));
 
       onComplete?.(result);
       onClose?.();

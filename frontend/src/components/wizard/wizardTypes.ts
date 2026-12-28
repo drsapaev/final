@@ -76,6 +76,8 @@ export interface WizardProps {
   isOpen?: boolean;
   onClose?: () => void;
   onComplete?: (result: unknown) => void;
+  /** The registrar uses the saved approval state to choose one completion notice. */
+  completionNoticeOwner?: 'wizard' | 'caller';
   isProcessing?: boolean;
   setIsProcessing?: (v: boolean) => void;
   activeTab?: string | null;

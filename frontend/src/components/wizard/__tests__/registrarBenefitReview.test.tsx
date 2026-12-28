@@ -19,13 +19,18 @@ const mocks = vi.hoisted(() => ({
   openPayment: vi.fn(),
   openPrint: vi.fn(),
   notifyInfo: vi.fn(),
+  wizardSuccess: vi.fn(),
+  notifySuccess: vi.fn(),
   reload: vi.fn(),
   reloadIntegrated: vi.fn(),
   role: 'Admin',
 }));
 
+vi.mock('react-toastify', () => ({
+  toast: { success: mocks.wizardSuccess, error: vi.fn(), info: vi.fn(), warning: vi.fn() },
+}));
 vi.mock('../../../services/notify', () => ({
-  default: { success: vi.fn(), info: mocks.notifyInfo },
+  default: { success: mocks.notifySuccess, info: mocks.notifyInfo },
 }));
 vi.mock('../../../api/client', () => ({ api: { get: mocks.get, post: mocks.post } }));
 vi.mock('../../../api/registrar', () => ({
@@ -50,8 +55,13 @@ vi.mock('../../common/RoleGuard', () => ({
   useRoleAccess: () => ({ hasRole: (roles: string[]) => roles.includes(mocks.role) }),
 }));
 vi.mock('../../common/ConfirmDialog', () => ({ useConfirm: () => [mocks.confirm, null] }));
-vi.mock('../../../i18n/useTranslation', () => {
-  const t = (key: string, options?: Record<string, unknown>) => options?.invoice ? `${key} ${options.invoice}` : key;
+vi.mock('../../../i18n/useTranslation', async () => {
+  const { default: ru } = await import('../../../i18n/locales/ru');
+  const t = (key: string, options?: Record<string, unknown>) => {
+    if (key === 'misc.aw_summary_total') return ru.misc.aw_summary_total.replace('{amount}', String(options?.amount));
+    if (key === 'misc.aw_currency_sum') return ru.misc.aw_currency_sum;
+    return options?.invoice ? `${key} ${options.invoice}` : key;
+  };
   return { useTranslation: () => ({ t }) };
 });
 vi.mock('../PatientStepV2', () => ({
@@ -109,6 +119,7 @@ function WizardHarness() {
     <AppointmentWizardV2
       isOpen={open}
       onClose={() => setOpen(false)}
+      completionNoticeOwner="caller"
       onComplete={flow.handleWizardComplete}
       isProcessing={flow.isProcessing}
       setIsProcessing={flow.setIsProcessing}
@@ -246,6 +257,8 @@ describe('registrar benefit review and payment handoff', () => {
     });
     expect(options).toEqual({ idempotencyKey: expect.any(String) });
     expect(mocks.createCart.mock.calls[1]).toEqual([body, options]);
+    expect(mocks.wizardSuccess).toHaveBeenCalledTimes(1);
+    expect(mocks.wizardSuccess).toHaveBeenCalledWith('misc.aw_record_created_success');
     expect(mocks.getPatient).not.toHaveBeenCalled();
   });
 
@@ -470,6 +483,20 @@ describe('registrar benefit review and payment handoff', () => {
     expect(mocks.post).not.toHaveBeenCalledWith(decisionPath, expect.anything());
   });
 
+  it('shows one currency on each line and one notice even if opening payment fails', async () => {
+    mocks.role = 'Registrar';
+    mocks.openPayment.mockImplementationOnce(() => { throw new Error('SYNTHETIC payment dialog'); });
+    await prepareCart();
+    fireEvent.click(screen.getByRole('button', { name: 'misc.aw_finish' }));
+    await waitFor(() => expect(mocks.openPayment).toHaveBeenCalledTimes(1));
+    const lines = mocks.confirm.mock.calls[0][0].description.split('\n');
+    expect(lines).toContain('• Synthetic laboratory test — 120 сум');
+    expect(lines).toContain('Итого: 120 сум');
+    expect(mocks.notifySuccess).toHaveBeenCalledTimes(1);
+    expect(mocks.notifySuccess).toHaveBeenCalledWith('registrarPanel.rp_notify_appointment_created');
+    expect(mocks.wizardSuccess).not.toHaveBeenCalled();
+  });
+
   it.each(['pending', 'approved'] as const)('respects the saved %s All Free decision', async (status) => {
     mocks.role = 'Registrar';
     const pending = status === 'pending';
@@ -497,6 +524,8 @@ describe('registrar benefit review and payment handoff', () => {
       expect.objectContaining({ idempotencyKey: expect.any(String) }),
     );
     expect(mocks.openPayment).not.toHaveBeenCalled();
+    expect(mocks.wizardSuccess).not.toHaveBeenCalled();
+    expect(mocks.notifySuccess).toHaveBeenCalledTimes(pending ? 0 : 1);
     if (pending) {
       expect(mocks.openPrint).not.toHaveBeenCalled();
       expect(mocks.notifyInfo).toHaveBeenCalledWith('admin2.af_status_pending');
