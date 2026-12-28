@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { api, getAuthSessionGeneration } from '../../api/client';
 import { useTranslation } from '../../i18n/useTranslation';
 import { Button, Textarea } from '../ui/macos';
+import { useLabDirtyGuard } from '../laboratory/LabDirtyGuardContext';
 import './DiagnosticRoom.css';
 
 type Room = { id: number; name: string };
@@ -23,6 +24,7 @@ export default function DiagnosticRoom({ onRoomOpenChange }: {
   onRoomOpenChange?: (open: boolean) => void;
 }) {
   const { t } = useTranslation();
+  const guard = useLabDirtyGuard();
   const [rooms, setRooms] = useState<Room[]>([]);
   const [selected, setSelected] = useState<Room>();
   const [failed, setFailed] = useState(false);
@@ -51,15 +53,20 @@ export default function DiagnosticRoom({ onRoomOpenChange }: {
     <div className="diagnostic-room__row">
       <strong>{t('imaging.title')}</strong>
       {rooms.map(room => <Button key={room.id} variant={selected?.id === room.id ? 'primary' : 'outline'}
-        aria-pressed={selected?.id === room.id} onClick={() => setSelected(selected?.id === room.id ? undefined : room)}>
+        aria-pressed={selected?.id === room.id} onClick={() => guard.guardRouteLeave(
+          () => setSelected(selected?.id === room.id ? undefined : room)
+        )}>
         {room.name}
       </Button>)}
     </div>
-    {selected && <RoomPanel key={session + '-' + selected.id} room={selected} session={session} />}
+    {selected && <RoomPanel key={session + '-' + selected.id} room={selected} session={session} guard={guard} />}
+    {guard.guardDialog}
   </section>;
 }
 
-function RoomPanel({ room, session }: {room: Room; session: number}) {
+function RoomPanel({ room, session, guard }: {
+  room: Room; session: number; guard: ReturnType<typeof useLabDirtyGuard>;
+}) {
   const { t } = useTranslation();
   const url = '/diagnostics/rooms/' + room.id;
   const [revision, refresh] = useState(0);
@@ -73,6 +80,28 @@ function RoomPanel({ room, session }: {room: Room; session: number}) {
   const [absent, setAbsent] = useState<number>();
   const [confirm, setConfirm] = useState(false);
   const pending = useRef(false);
+  const [interruption, setInterruption] = useState<{entry: Entry; line?: Line}>();
+  const [reason, setReason] = useState('');
+  const { registerDirtySource, setPendingOperationSources, setHistoryGuardPendingSources } = guard;
+  const changed = editing ? text !== (editing.conclusion ?? '') : Boolean(interruption && reason);
+  const sourceId = ['imaging', session, room.id, editing?.execution_id, editing?.version, interruption?.entry.id].join('-');
+  useLayoutEffect(() => {
+    if (!changed) return;
+    // No clinical text leaves the component. In particular, Save must never
+    // silently become Sign or persist the text in shared browser storage.
+    return registerDirtySource({ id: sourceId, isDirty: () => true, save: null });
+  }, [registerDirtySource, sourceId, changed]);
+
+  const writing = busy && pending.current;
+  useLayoutEffect(() => {
+    if (!writing) return;
+    setPendingOperationSources([sourceId]);
+    setHistoryGuardPendingSources([sourceId]);
+    return () => {
+      setPendingOperationSources([]);
+      setHistoryGuardPendingSources([]);
+    };
+  }, [writing, sourceId, setPendingOperationSources, setHistoryGuardPendingSources]);
 
   useEffect(() => {
     const abort = new AbortController();
@@ -106,6 +135,8 @@ function RoomPanel({ room, session }: {room: Room; session: number}) {
       await api.post(path, data);
       if (session !== getAuthSessionGeneration()) return;
       setEditing(undefined);
+      setInterruption(undefined);
+      setReason('');
       setConfirm(false);
       setText('');
       refresh(n => n + 1);
@@ -120,7 +151,26 @@ function RoomPanel({ room, session }: {room: Room; session: number}) {
 
   return <>
     {failure && <p role="alert">{t('imaging.error')}</p>}
-    {editing ? <div className="diagnostic-room__form">
+    {interruption ? <div className="diagnostic-room__form">
+      <strong>№{interruption.entry.number} · {interruption.entry.patient_name} {interruption.line?.name}</strong>
+      <label>{t('imaging.interruptReason')}
+        <Textarea value={reason} maxLength={200} minRows={2} readOnly={busy}
+          onChange={event => setReason(event.target.value)} />
+      </label>
+      <p>{t(interruption.line ? 'imaging.attemptHint' : 'imaging.entryHint')}</p>
+      <div className="diagnostic-room__row">
+        <Button variant="danger" disabled={busy || !reason.trim()} onClick={() => void action(
+          interruption.line
+            ? '/diagnostics/executions/' + interruption.line.in_progress_execution_id + '/incomplete'
+            : url + '/entries/' + interruption.entry.id + '/incomplete',
+          { reason: reason.trim() },
+        )}>{t(interruption.line ? 'imaging.interrupt' : 'imaging.endIncomplete')}</Button>
+        <Button variant="outline" disabled={busy} onClick={() => guard.guardRouteLeave(() => {
+          setInterruption(undefined);
+          setReason('');
+        })}>{t('imaging.back')}</Button>
+      </div>
+    </div> : editing ? <div className="diagnostic-room__form">
       <strong>{editing.patient_name} #{editing.patient_id} · {editing.service_name} · {t('imaging.visit')} #{editing.visit_id}</strong>
       <label>{t('imaging.conclusion')}
         <Textarea value={text} maxLength={20000} minRows={5} readOnly={busy || confirm}
@@ -136,7 +186,7 @@ function RoomPanel({ room, session }: {room: Room; session: number}) {
         }}>{t(confirm ? 'imaging.sign' : 'imaging.review')}</Button>
         <Button variant="outline" disabled={busy} onClick={() => {
           if (confirm) setConfirm(false);
-          else { setEditing(undefined); setText(''); refresh(n => n + 1); }
+          else guard.guardRouteLeave(() => { setEditing(undefined); setText(''); refresh(n => n + 1); });
         }}>{t('imaging.back')}</Button>
       </div>
     </div> : <>
@@ -159,11 +209,23 @@ function RoomPanel({ room, session }: {room: Room; session: number}) {
               {absent === entry.id && <Button disabled={busy} variant="ghost" onClick={() => setAbsent(undefined)}>{t('imaging.back')}</Button>}
             </>
             : entry.services.filter(line => line.pending || line.in_progress_execution_id).map(line =>
-              <Button key={line.visit_service_id} disabled={busy} onClick={() =>
+              <div key={line.visit_service_id} className="diagnostic-room__row">
+                <Button disabled={busy} onClick={() =>
                 line.in_progress_execution_id ?
                   void action('/diagnostics/executions/' + line.in_progress_execution_id + '/complete')
                   : void action(url + '/executions', { queue_entry_id: entry.id, visit_service_id: line.visit_service_id })
-              }>{t(line.in_progress_execution_id ? 'imaging.complete' : 'imaging.perform')} · {line.name}</Button>)}
+              }>{t(line.in_progress_execution_id ? 'imaging.complete' : 'imaging.perform')} · {line.name}</Button>
+                {line.in_progress_execution_id != null && (
+                  <Button variant="outline" disabled={busy} onClick={() => setInterruption({ entry, line })}>
+                    {t('imaging.interrupt')} · {line.name}
+                  </Button>
+                )}
+              </div>)}
+          {(entry.status === 'called' || !entry.services.some(line => line.in_progress_execution_id != null)) && (
+            <Button variant="outline" disabled={busy} onClick={() => setInterruption({ entry })}>
+              {t('imaging.endIncomplete')}
+            </Button>
+          )}
         </div>)}
       <strong>{t('imaging.studies')}</strong>
       {!busy && !failure && !studies.length && <span>{t('imaging.empty')}</span>}

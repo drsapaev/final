@@ -53,7 +53,8 @@ import { useTranslation } from '../../../i18n/useTranslation';
 export interface DirtyDraftSource {
   id: string;
   isDirty: () => boolean;
-  save: () => Promise<void>;
+  // Explicitly null for forms that have no server-side draft operation.
+  save: (() => Promise<void>) | null;
   /**
    * Сброс черновика к baseline загруженной цели. Вызывается только по
    * явному выбору «Выйти без сохранения». Источник без discard
@@ -226,6 +227,7 @@ export function useDirtyTransitionGuard(options?: {
     try {
       for (const source of selectScopedSources(sourcesRef.current, transition.sourceIds)) {
         if (source.isDirty()) {
+          if (!source.save) return;
           await source.save();
           if (pendingTransitionRef.current !== transition) return;
         }
@@ -313,6 +315,8 @@ export function useDirtyTransitionGuard(options?: {
     };
   }, [busy, pendingTransition]);
 
+  const canSave = pendingTransition && selectScopedSources(sourcesRef.current, pendingTransition.sourceIds)
+    .every(source => !source.isDirty() || source.save != null);
   const guardDialog = pendingTransition ? (
     <Modal isOpen onClose={cancel} closeOnEscape={false}>
       <ModalHeader>
@@ -328,9 +332,9 @@ export function useDirtyTransitionGuard(options?: {
         <Button variant="ghost" size="default" onClick={() => { void discardAndContinue(); }} disabled={busy}>
           {t('confirm.unsaved_discard_and_continue')}
         </Button>
-        <Button variant="primary" size="default" onClick={() => { void finishWithSave(); }} disabled={busy}>
+        {canSave && <Button variant="primary" size="default" onClick={() => { void finishWithSave(); }} disabled={busy}>
           {t('confirm.unsaved_save_and_continue')}
-        </Button>
+        </Button>}
       </ModalFooter>
     </Modal>
   ) : null;

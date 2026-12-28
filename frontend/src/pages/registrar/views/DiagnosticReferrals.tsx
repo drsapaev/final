@@ -12,6 +12,8 @@ interface Referral {
   service_id: number;
   service_name: string;
   queue_tag: string;
+  queue_resource_id: number;
+  unavailable_reason?: 'service' | 'room' | 'release' | 'active_ticket' | null;
   visit_date: string;
   price: string;
   currency: string;
@@ -19,9 +21,31 @@ interface Referral {
 
 interface Confirmation {
   referral: Referral;
+  additional: Referral[];
+  prices: Record<number, string>;
   token: string;
   total: string;
   key: string;
+}
+
+function compatible(first: Referral, candidate: Referral) {
+  return first.id !== candidate.id && !candidate.unavailable_reason &&
+    ['lab', 'laboratory'].includes(first.queue_tag) && first.queue_tag === candidate.queue_tag &&
+    first.queue_resource_id > 0 && first.queue_resource_id === candidate.queue_resource_id &&
+    first.patient_id === candidate.patient_id && first.source_visit_id === candidate.source_visit_id &&
+    first.currency === candidate.currency && first.visit_date === candidate.visit_date;
+}
+
+function cartLines(referral: Referral, additional: Referral[]) {
+  return [referral, ...additional].map(row => ({ service_id: row.service_id, quantity: 1 }));
+}
+
+function cents(value: unknown) {
+  const raw = String(value);
+  if (!/^\d+(\.\d{1,2})?$/.test(raw)) return NaN;
+  const [whole, part = ''] = raw.split('.');
+  const amount = Number(whole + part.padEnd(2, '0'));
+  return Number.isSafeInteger(amount) && amount > 0 ? amount : NaN;
 }
 
 type Ticket = { number: number; queue_tag: string; queue_cabinet?: string };
@@ -61,29 +85,32 @@ export default function DiagnosticReferrals({ disabled, onRegistered, t }: Props
     }
   };
 
-  const preview = async (referral: Referral) => {
+  const preview = async (referral: Referral, additional: Referral[] = []) => {
+    if (referral.unavailable_reason || additional.some(row => !compatible(referral, row))) return;
+    const requested = [referral, ...additional];
     const current = ++generation.current;
     setBusy(true);
     setError(null);
     setTicket(null);
     try {
       const { data } = await api.post('/registrar/cart/quote', {
-        items: [{ service_id: referral.service_id, quantity: 1 }],
+        items: cartLines(referral, additional),
         pricing_mode: 'cart', discount_mode: 'none', all_free: false,
       });
       if (current !== generation.current) return;
-      const item = data?.items?.[0];
+      const lines = Array.isArray(data?.items) ? data.items : [];
+      const quoted = requested.map(row => lines.find((item: { service_id: number }) => item.service_id === row.service_id));
       const total = String(data?.total_amount);
-      if (data?.items?.length !== 1 || item?.service_id !== referral.service_id ||
-          item.quantity !== 1 || item.service_name !== referral.service_name ||
+      if (lines.length !== requested.length ||
+          quoted.some((item, index) => item?.quantity !== 1 || item.service_name !== requested[index].service_name) ||
           data.currency !== referral.currency || data.approval_status !== 'approved' ||
           typeof data.quote_token !== 'string' || !data.quote_token.trim() ||
-          !/^\d+(\.\d{1,2})?$/.test(total) || Number(total) <= 0 ||
-          Number(item.final_price) !== Number(total)) {
+          quoted.reduce((sum, item) => sum + cents(item.final_price), 0) !== cents(total)) {
         setError('price');
         return;
       }
-      setConfirmation({ referral, token: data.quote_token, total, key: createIdempotencyKey() });
+      const prices = Object.fromEntries(requested.map((row, index) => [row.id, String(quoted[index].final_price)]));
+      setConfirmation({ referral, additional, prices, token: data.quote_token, total, key: createIdempotencyKey() });
     } catch {
       if (current === generation.current) setError('price');
     } finally {
@@ -96,17 +123,18 @@ export default function DiagnosticReferrals({ disabled, onRegistered, t }: Props
     submitting.current = true;
     setBusy(true);
     setError(null);
-    const { referral, token, key } = confirmation;
+    const { referral, additional, token, key } = confirmation;
     try {
       const result = await createRegistrarCart({
         patient_id: referral.patient_id,
         diagnostic_referral_id: referral.id,
+        ...(additional.length ? { additional_diagnostic_referral_ids: additional.map(row => row.id) } : {}),
         today_only: true,
         quote_token: token,
         visits: [{
           visit_date: referral.visit_date,
           department: referral.queue_tag,
-          services: [{ service_id: referral.service_id, quantity: 1 }],
+          services: cartLines(referral, additional),
         }],
       }, { idempotencyKey: key });
       const visits = result.visit_ids;
@@ -165,10 +193,28 @@ export default function DiagnosticReferrals({ disabled, onRegistered, t }: Props
         {error && <div role="alert">{t(`registrarPanel.referrals_${error}`)}</div>}
         {confirmation ? <>
           <strong>{confirmation.referral.patient_name} · #{confirmation.referral.patient_id}</strong>
-          <span>{confirmation.referral.service_name} · {confirmation.referral.visit_date}</span>
+          <span>{confirmation.referral.service_name} · {confirmation.referral.visit_date}
+            {confirmation.additional.length > 0 && ` · ${confirmation.prices[confirmation.referral.id]} ${confirmation.referral.currency}`}
+          </span>
           <span>{t('registrarPanel.referrals_source')} № {confirmation.referral.source_visit_id}</span>
+          {pending.some(row => compatible(confirmation.referral, row)) && (
+            <fieldset className="flex flex-col gap-2" disabled={busy || disabled || error === 'uncertain'}>
+              <legend>{t('registrarPanel.referrals_together')}</legend>
+              {pending.filter(row => compatible(confirmation.referral, row)).map(row => {
+                const selected = confirmation.additional.some(item => item.id === row.id);
+                const label = `${row.service_name} · ${confirmation.prices[row.id] ?? row.price} ${row.currency}`;
+                return <label key={row.id} className="flex items-center gap-2">
+                  <input type="checkbox" aria-label={label} checked={selected} onChange={() => void preview(
+                    confirmation.referral,
+                    selected ? confirmation.additional.filter(item => item.id !== row.id) : [...confirmation.additional, row]
+                  )} />
+                  {label}
+                </label>;
+              })}
+            </fieldset>
+          )}
           <strong>{confirmation.total} {confirmation.referral.currency}</strong>
-          <Button variant="primary" onClick={confirm} disabled={disabled || busy}>
+          <Button variant="primary" onClick={confirm} disabled={disabled || busy || error === 'price'}>
             {error === 'uncertain' ? t('registrarPanel.ds_retry') : t('registrarPanel.referrals_confirm')}
           </Button>
           {error !== 'uncertain' && <Button onClick={refresh} disabled={busy}>
@@ -177,9 +223,14 @@ export default function DiagnosticReferrals({ disabled, onRegistered, t }: Props
         </> : <>
           {!busy && !error && pending.length === 0 && <p>{t('registrarPanel.referrals_empty')}</p>}
           {!busy && !error && pending.map((row) => (
-            <Button key={row.id} onClick={() => preview(row)} disabled={disabled}>
-              {row.patient_name} · #{row.patient_id} · {row.service_name} · {row.price} {row.currency}
-            </Button>
+            <div key={row.id}>
+              <Button onClick={() => preview(row)} disabled={disabled || Boolean(row.unavailable_reason)}>
+                {row.patient_name} · #{row.patient_id} · {row.service_name} · {row.price} {row.currency}
+              </Button>
+              {row.unavailable_reason && <p role="status">
+                {t(`registrarPanel.referrals_blocked_${row.unavailable_reason}`)}
+              </p>}
+            </div>
           ))}
           <Button disabled={busy} onClick={refresh}>{t('registrarPanel.referrals_refresh')}</Button>
         </>}

@@ -1,11 +1,17 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import DiagnosticRoom from '../DiagnosticRoom';
+import { MemoryRouter } from 'react-router-dom';
+import { LabDirtyGuardProvider } from '../../laboratory/LabDirtyGuardContext';
+import { useDoctorTabState } from '../../../pages/doctor/useDoctorTabState';
 
 const { get, post } = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
 vi.mock('../../../api/client', () => ({ api: { get, post }, getAuthSessionGeneration: () => 1 }));
 vi.mock('../../../i18n/useTranslation', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
-vi.mock('../../ui/macos', () => ({ Button: 'button', Textarea: 'textarea' }));
+vi.mock('../../ui/macos', () => ({ Button: 'button', Textarea: 'textarea', Modal: 'section' }));
+vi.mock('../../ui/macos/Modal', () => ({
+  ModalContent: 'div', ModalFooter: 'div', ModalHeader: 'header', ModalTitle: 'h2',
+}));
 
 beforeEach(() => {
   get.mockReset().mockResolvedValue({ data: [] });
@@ -70,4 +76,55 @@ it('reports opening and closing a room so visit counts remain separate from stud
   expect(onRoomOpenChange).toHaveBeenLastCalledWith(true);
   fireEvent.click(room);
   expect(onRoomOpenChange).toHaveBeenLastCalledWith(false);
+});
+
+it('keeps a changed conclusion until the doctor explicitly leaves the study, room or dashboard', async () => {
+  get.mockResolvedValueOnce({ data: [{ id: 9, name: 'First' }, { id: 10, name: 'Other' }] })
+    .mockResolvedValueOnce({ data: { queue_resource_id: 9, waiting: [], active: [] } })
+    .mockResolvedValueOnce({ data: [{ execution_id: 57, patient_id: 1, patient_name: 'SYNTHETIC',
+      visit_id: 22, service_name: 'Study', version: 2, conclusion: 'prior' }] });
+  function Dashboard() {
+    const { activeTab, setDoctorTab } = useDoctorTabState();
+    return activeTab === 'queue' ? <p>Queue open</p> : <>
+      <button onClick={() => setDoctorTab('queue')}>Queue</button><DiagnosticRoom />
+    </>;
+  }
+  render(<MemoryRouter initialEntries={['/doctor']}><LabDirtyGuardProvider>
+    <Dashboard />
+  </LabDirtyGuardProvider></MemoryRouter>);
+  fireEvent.click(await screen.findByText('First'));
+  fireEvent.click(await screen.findByText(/imaging.amend/));
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'SYNTHETIC revision' } });
+  for (const button of ['imaging.back', 'First', 'Other', 'Queue']) {
+    fireEvent.click(screen.getByText(button));
+    expect(await screen.findByText('confirm.unsaved_title')).toBeInTheDocument();
+    expect(screen.queryByText('confirm.unsaved_save_and_continue')).toBeNull();
+    fireEvent.click(screen.getByText('confirm.cancel'));
+    expect(screen.getByRole('textbox')).toHaveValue('SYNTHETIC revision');
+  }
+  fireEvent.click(screen.getByText('Queue'));
+  fireEvent.click(await screen.findByText('confirm.unsaved_discard_and_continue'));
+  expect(await screen.findByText('Queue open')).toBeInTheDocument();
+  expect(post).not.toHaveBeenCalled();
+});
+
+it('requires a reason to stop the exact attempt, then offers to free its ticket', async () => {
+  const entry = { id: 31, number: 1, patient_name: 'SYNTHETIC-active', status: 'in_progress',
+    is_my_claim: true, services: [{ visit_service_id: 71, name: 'Study', in_progress_execution_id: 81 }] };
+  const station = { queue_resource_id: 9, waiting: [], active: [entry] };
+  get.mockResolvedValueOnce({ data: [{ id: 9, name: 'Room' }] })
+    .mockResolvedValueOnce({ data: station }).mockResolvedValueOnce({ data: [] })
+    .mockResolvedValueOnce({ data: { ...station, active: [{ ...entry, services: [] }] } })
+    .mockResolvedValueOnce({ data: [] });
+  render(<DiagnosticRoom />);
+  fireEvent.click(await screen.findByText('Room'));
+  fireEvent.click(await screen.findByText(/imaging.interrupt · Study/));
+  expect(screen.getByText('imaging.interrupt')).toBeDisabled();
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'SYNTHETIC stop' } });
+  fireEvent.click(screen.getByText('imaging.interrupt'));
+  await waitFor(() => expect(post).toHaveBeenCalledWith('/diagnostics/executions/81/incomplete', { reason: 'SYNTHETIC stop' }));
+  fireEvent.click(await screen.findByText('imaging.endIncomplete'));
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'SYNTHETIC end' } });
+  fireEvent.click(screen.getByText('imaging.endIncomplete'));
+  await waitFor(() => expect(post).toHaveBeenCalledWith('/diagnostics/rooms/9/entries/31/incomplete', { reason: 'SYNTHETIC end' }));
 });

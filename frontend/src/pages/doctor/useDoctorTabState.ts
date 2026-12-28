@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { useLocation } from 'react-router-dom';
+import { useGuardedLabNavigate } from '../../components/laboratory/LabDirtyGuardContext';
 
 import { resolveDoctorTab, clearPatientLinkParams } from '../../routing/panelTabs';
 import { DOCTOR_PANEL_TABS } from './doctorStatus';
@@ -21,7 +22,7 @@ import { DOCTOR_PANEL_TABS } from './doctorStatus';
  */
 export function useDoctorTabState() {
   const location = useLocation();
-  const navigate = useNavigate();
+  const navigate = useGuardedLabNavigate();
 
   const activeTab = resolveDoctorTab(new URLSearchParams(location.search));
 

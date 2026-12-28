@@ -118,3 +118,63 @@ describe('Paid diagnostic referrals', () => {
     expect(done).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('Compatible laboratory referrals', () => {
+  const first = { ...pending, queue_tag: 'laboratory', queue_resource_id: 3, service_name: 'SYNTHETIC-A' };
+  const second = { ...first, id: 13, service_id: 33, service_name: 'SYNTHETIC-B' };
+  const line = (row: typeof first) => ({
+    service_id: row.service_id, quantity: 1, service_name: row.service_name, final_price: row.price,
+  });
+  beforeEach(() => {
+    vi.mocked(api.get).mockReset();
+    vi.mocked(api.post).mockReset();
+    vi.mocked(createRegistrarCart).mockReset();
+    vi.mocked(api.post).mockResolvedValueOnce({
+      data: { ...quote, total_amount: first.price, items: [line(first)] },
+    } as never);
+  });
+
+  it('leaves blocked referrals visible without issuing a quote', async () => {
+    vi.mocked(api.get).mockResolvedValueOnce({ data: [
+      { ...first, unavailable_reason: 'active_ticket' },
+      { ...second, unavailable_reason: 'service' },
+    ] } as never);
+    render(<ThemeProvider><DiagnosticReferrals t={(k) => k} disabled={false} /></ThemeProvider>);
+    fireEvent.click(screen.getByText('registrarPanel.referrals_title'));
+    expect(await screen.findByText('registrarPanel.referrals_blocked_active_ticket')).toBeVisible();
+    expect(screen.getByText('registrarPanel.referrals_blocked_service')).toBeVisible();
+    expect(screen.getByRole('button', { name: /SYNTHETIC-A/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /SYNTHETIC-B/ })).toBeDisabled();
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
+  it('requotes only a compatible group and binds both lines to one new ticket', async () => {
+    vi.mocked(api.get).mockResolvedValueOnce({ data: [
+      first, second, { ...second, id: 14, source_visit_id: 46 }, { ...second, id: 15, patient_id: 9 },
+      { ...second, id: 16, queue_resource_id: 5 }, { ...second, id: 17, unavailable_reason: 'release' },
+    ] } as never).mockResolvedValue({ data: [] } as never);
+    vi.mocked(api.post).mockResolvedValueOnce({
+      data: { ...quote, total_amount: '181000.00', items: [
+        { ...line(second), final_price: '91000.00' }, line(first),
+      ], quote_token: 'combined' },
+    } as never);
+    vi.mocked(createRegistrarCart).mockResolvedValue({ ...receipt,
+      queue_numbers: { '71': [{ queue_tag: 'laboratory', number: 5 }] },
+    });
+    render(<ThemeProvider><DiagnosticReferrals t={(k) => k} disabled={false} /></ThemeProvider>);
+    fireEvent.click(screen.getByText('registrarPanel.referrals_title'));
+    fireEvent.click(await screen.findByText(/SYNTHETIC-A/));
+    fireEvent.click(await screen.findByRole('checkbox'));
+    expect(await screen.findByText('181000.00 UZS')).toBeVisible();
+    expect(screen.getByRole('checkbox', { name: /SYNTHETIC-B · 91000.00/ })).toBeChecked();
+    expect(createRegistrarCart).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('registrarPanel.referrals_confirm'));
+    expect(await screen.findByText(/№ 5/)).toBeVisible();
+    expect(createRegistrarCart).toHaveBeenCalledWith({
+      patient_id: 7, diagnostic_referral_id: 12, additional_diagnostic_referral_ids: [13],
+      today_only: true, quote_token: 'combined',
+      visits: [{ department: 'laboratory', visit_date: first.visit_date,
+        services: [{ service_id: 32, quantity: 1 }, { service_id: 33, quantity: 1 }] }],
+    }, { idempotencyKey: expect.any(String) });
+  });
+});
