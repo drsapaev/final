@@ -98,6 +98,15 @@ AUDITED_SITES: dict[str, dict[str, tuple[int, str]]] = {
             "в той же транзакции (P1 fix, owner fact-check 5625c8f1b)",
         ),
     },
+    "backend/app/crud/visit.py": {
+        "model_dml": (
+            1,
+            "Plain INSERT(Visit) for fresh ordinary PostgreSQL cart only; "
+            "database generates id, no source EMR exists for new visit (FK); "
+            "listener ignores ORM-new Visit too. Exact insert shape and later "
+            "ORM projection tested, no update or conflict clause.",
+        ),
+    },
     "backend/app/repositories/visit_payment_integration_repository.py": {
         "reflected_table": (
             1,
@@ -348,6 +357,55 @@ class TestDermaHistoryWritePathAudit:
             "rebuild_derma_history_entries "
             "(backend/scripts/resync_derma_history.py), либо расширить "
             "AUDITED_SITES с обоснованием аудита и перепином счётчика."
+        )
+
+    def test_cart_visit_dml_is_new_insert_only(self) -> None:
+        """The audited site must never become UPDATE, upsert or caller-id INSERT."""
+        path = REPO_ROOT / "backend/app/crud/visit.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        calls = [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id in {"insert", "update", "delete"}
+            and node.args
+            and isinstance(node.args[0], ast.Name)
+            and node.args[0].id == "Visit"
+        ]
+        assert len(calls) == 1 and calls[0].func.id == "insert"
+        chain = next(
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "values"
+            and node.func.value is calls[0]
+        )
+        assert not chain.args
+        assert all(kw.arg != "id" for kw in chain.keywords)
+        # The only expansion is the literal optional approval_status mapping.
+        for kw in chain.keywords:
+            if kw.arg is None:
+                assert isinstance(kw.value, ast.IfExp)
+                assert isinstance(kw.value.body, ast.Dict)
+                assert [key.value for key in kw.value.body.keys] == ["approval_status"]
+                assert (
+                    isinstance(kw.value.orelse, ast.Dict) and not kw.value.orelse.keys
+                )
+        returned = next(
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "returning"
+            and node.func.value is chain
+        )
+        assert len(returned.args) == 1 and isinstance(returned.args[0], ast.Name)
+        assert returned.args[0].id == "Visit"
+        assert not any(
+            isinstance(node, ast.Attribute) and node.value is returned
+            for node in ast.walk(tree)
         )
 
     def test_scanner_detects_all_four_dml_gateways(self) -> None:
