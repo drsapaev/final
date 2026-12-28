@@ -62697,6 +62697,38 @@
         }
       }
     },
+    "/api/v1/clinic/lab-physicians": {
+      "get": {
+        "tags": [
+          "clinic-management",
+          "lab-clinical-configuration"
+        ],
+        "summary": "Get Lab Physicians",
+        "description": "Available assignees for the clinical configuration editor only.",
+        "operationId": "get_lab_physicians_api_v1_clinic_lab_physicians_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/LabPhysicianOption"
+                  },
+                  "type": "array",
+                  "title": "Response Get Lab Physicians Api V1 Clinic Lab Physicians Get"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/clinic/lab-clinical-configurations": {
       "get": {
         "tags": [
@@ -106306,6 +106338,36 @@
           "reason"
         ],
         "title": "LabOrderedTestCancellation"
+      },
+      "LabPhysicianOption": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "username": {
+            "type": "string",
+            "title": "Username"
+          },
+          "full_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Full Name"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "username",
+          "full_name"
+        ],
+        "title": "LabPhysicianOption"
       },
       "LabQCEvidenceOut": {
         "properties": {

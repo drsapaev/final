@@ -19806,6 +19806,26 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/clinic/lab-physicians": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Lab Physicians
+         * @description Available assignees for the clinical configuration editor only.
+         */
+        get: operations["get_lab_physicians_api_v1_clinic_lab_physicians_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/clinic/lab-clinical-configurations": {
         parameters: {
             query?: never;
@@ -34712,6 +34732,15 @@ export type components = {
             order_id?: number | null;
             /** Reason */
             reason: string;
+        };
+        /** LabPhysicianOption */
+        LabPhysicianOption: {
+            /** Id */
+            id: number;
+            /** Username */
+            username: string;
+            /** Full Name */
+            full_name: string | null;
         };
         /** LabQCEvidenceOut */
         LabQCEvidenceOut: {
@@ -87834,6 +87863,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_lab_physicians_api_v1_clinic_lab_physicians_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LabPhysicianOption"][];
                 };
             };
         };
