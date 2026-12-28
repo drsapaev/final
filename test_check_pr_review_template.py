@@ -1,6 +1,16 @@
+import re
 import unittest
+from pathlib import Path
 
-from scripts.check_pr_review_template import validate_pr_body
+from scripts import check_pr_review_template
+from scripts.check_pr_review_template import (
+    CORE_SECTIONS,
+    REQUIRED_FIELDS_BY_SECTION,
+    REQUIRED_SECTIONS,
+    _extract_sections,
+    _strip_html_comments,
+    validate_pr_body,
+)
 
 
 VALID_DOCS_ONLY_BODY = """
@@ -264,6 +274,75 @@ not applicable - no user-facing panel or frontend data flow changed.
 
         self.assertTrue(any("## Frontend Resilience" in error for error in result.errors))
         self.assertTrue(any("Partial data proof" in error for error in result.errors))
+
+    def test_core_sections_cannot_be_dismissed_as_not_applicable(self):
+        for section in CORE_SECTIONS:
+            with self.subTest(section=section):
+                pattern = rf"(?ms)^## {re.escape(section)}\n.*?(?=^## |\Z)"
+                body = re.sub(
+                    pattern,
+                    f"## {section}\n\nnot applicable - no evidence available.\n\n",
+                    VALID_DOCS_ONLY_BODY,
+                )
+                result = validate_pr_body(body)
+                self.assertTrue(
+                    any(f"## {section}" in error for error in result.errors)
+                )
+
+    def test_core_summary_cannot_be_dismissed_with_markdown_bullet(self):
+        body = VALID_DOCS_ONLY_BODY.replace(
+            "- Add docs-only PR review process gate.\n- No runtime behavior changed.",
+            "- not applicable - no summary given.",
+        )
+        self.assertTrue(any("## Summary" in error for error in validate_pr_body(body).errors))
+
+    def test_rejects_placeholder_in_core_field(self):
+        body = VALID_DOCS_ONLY_BODY.replace("- Result: passed", "- Result: TBD")
+        result = validate_pr_body(body)
+        self.assertTrue(any("Result" in error for error in result.errors))
+
+    def test_core_execution_and_result_require_an_answer(self):
+        body = VALID_DOCS_ONLY_BODY.replace(
+            "- Fresh main sync: branch created from current origin/main",
+            "- Fresh main sync: not applicable - no sync attempted",
+        ).replace(
+            "- Result: passed", "- Result: not applicable - no test evidence available"
+        )
+        result = validate_pr_body(body)
+        self.assertTrue(any("Fresh main sync" in error for error in result.errors))
+        self.assertTrue(any("Result" in error for error in result.errors))
+
+    def test_deferral_is_reported_explicitly_not_as_a_passing_result(self):
+        body = VALID_DOCS_ONLY_BODY.replace(
+            "- Result: passed", "- Result: NOT RUN - backend infrastructure unavailable"
+        )
+        self.assertEqual(validate_pr_body(body).errors, [])
+
+    def test_template_contains_all_required_fields_and_headings(self):
+        template = (
+            Path(check_pr_review_template.__file__).resolve().parents[1]
+            / ".github"
+            / "pull_request_template.md"
+        )
+        sections = _extract_sections(
+            _strip_html_comments(template.read_text(encoding="utf-8"))
+        )
+        for section in REQUIRED_SECTIONS:
+            with self.subTest(section=section):
+                self.assertIn(section, sections)
+                for field in REQUIRED_FIELDS_BY_SECTION.get(section, ()):
+                    self.assertIn(f"- {field}:", sections[section])
+
+    def test_conditional_impact_requires_specific_reason_or_full_fields(self):
+        body = VALID_DOCS_ONLY_BODY.replace(
+            "not applicable - docs/process only, no API or frontend consumer contract changed.",
+            "not applicable - no change",
+        )
+        self.assertTrue(
+            any(
+                "## Contract Impact" in error for error in validate_pr_body(body).errors
+            )
+        )
 
     def test_accepts_docs_only_body_with_specific_not_applicable_reasons(self):
         result = validate_pr_body(VALID_DOCS_ONLY_BODY)
