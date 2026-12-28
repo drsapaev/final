@@ -197,6 +197,26 @@ describe('registrar benefit review and payment handoff', () => {
     mocks.post.mockImplementation(postWithoutDecision);
   });
 
+  it('waits for the server total without submitting or leaving a stale error', async () => {
+    mocks.role = 'Registrar';
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    mocks.post.mockImplementation(async (url: string) => {
+      if (url === quotePath) await held;
+      return postWithoutDecision(url);
+    });
+    await prepareCart();
+    const finish = screen.getByRole('button', { name: 'misc.aw_finish' });
+    expect(finish).toBeDisabled();
+    fireEvent.click(finish);
+    expect(mocks.confirm).not.toHaveBeenCalled();
+    expect(mocks.createCart).not.toHaveBeenCalled();
+    await act(async () => { release(); await held; });
+    await waitFor(() => expect(finish).toBeEnabled());
+    expect(screen.queryByText('misc.aw_quote_calculating')).not.toBeInTheDocument();
+    expect(mocks.createCart).not.toHaveBeenCalled();
+  });
+
   it('retries the add-today cart for the linked QR patient with the same idempotency key', async () => {
     mocks.role = 'Registrar';
     mocks.createCart.mockRejectedValueOnce(new Error('Synthetic response loss'));

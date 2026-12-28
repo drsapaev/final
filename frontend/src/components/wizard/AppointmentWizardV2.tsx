@@ -1640,6 +1640,7 @@ const AppointmentWizardV2 = ({
 
   // ===================== ЗАВЕРШЕНИЕ =====================
 
+  const quoteReady = cartQuoteStatus === 'ready' && cartQuote != null;
   const selectedPatientId = Number(wizardData.patient.id);
   const canStartBenefitReview = hasRole(['Admin']) && !editMode && currentStep === totalSteps &&
     Number.isInteger(selectedPatientId) && selectedPatientId > 0 &&
@@ -1736,12 +1737,10 @@ const AppointmentWizardV2 = ({
     // расчёт (квота). Раньше сумма считалась из item.price (несуществующее
     // поле) и показывала 0 для платных услуг. Если квота не готова —
     // завершение блокируется: недостоверную сумму показывать нельзя.
-    if (cartQuoteStatus !== 'ready' || !cartQuote) {
-      const quoteError =
-        cartQuoteStatus === 'loading'
-          ? t('misc.aw_quote_calculating')
-          : t('misc.aw_quote_error');
-      setErrors((prev) => ({ ...prev, quote: quoteError }));
+    if (!quoteReady || !cartQuote) {
+      // Keyboard shortcuts must respect the same guard as the Finish button.
+      // CartStep displays pending and failed quotes from the live request.
+      // Copying a loading message into errors leaves it there after success.
       setCurrentStep(STEP_CART);
       return;
     }
@@ -2862,7 +2861,7 @@ const AppointmentWizardV2 = ({
     onClick: currentStep === totalSteps ? () => { void handleComplete(); } : nextStep,
     variant: 'primary',
     icon: currentStep === totalSteps ? <Check size={16} /> : <ArrowRight size={16} />,
-    disabled: isProcessing,
+    disabled: isProcessing || (currentStep === totalSteps && !quoteReady),
     loading: isProcessing
   }] as Array<WizardAction | null>).
   filter((a): a is WizardAction => Boolean(a));
