@@ -285,7 +285,7 @@ def conclusion(db, report):
     return "\n".join(lines)
 
 
-def acknowledge(db, doctor, line, referral_id, version):
+def locked_release(db, doctor, line, referral_id, version):
     # Finalization also locks this exact root before publishing the replacement.
     # Re-read the latest leaf after obtaining that lock, not from an earlier inbox.
     root = db.scalar(
@@ -297,7 +297,13 @@ def acknowledge(db, doctor, line, referral_id, version):
     rows = released(db, doctor, referral_id=referral_id) if root else []
     if len(rows) != 1 or rows[0][3].id != version:
         raise HTTPException(409, "result_version_conflict")
-    _, _, _, report, _, reviewed = rows[0]
+    return rows[0]
+
+
+def acknowledge(db, doctor, line, referral_id, version):
+    _, _, _, report, _, reviewed = locked_release(
+        db, doctor, line, referral_id, version
+    )
     if reviewed:
         return None
     visit = db.get(Visit, line.visit_id)

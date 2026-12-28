@@ -51,6 +51,13 @@ def refer(data: dto.Order, db: DB, actor: Physician):
     return service.order(db, actor, data)
 
 
+@router.post("/referrals/{referral_id}/repeat", response_model=dto.RepeatReferral)
+def repeat_diagnostic_referral(
+    referral_id: int, data: dto.RepeatOrder, db: DB, actor: Physician
+):
+    return service.repeat_order(db, actor, referral_id, data)
+
+
 @router.get("/pending", response_model=list[dto.Pending])
 def pending(db: DB, actor: Registrar):
     return service.pending(db)

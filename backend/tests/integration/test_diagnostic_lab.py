@@ -40,7 +40,9 @@ from tests.unit.test_lab_managed_release import (
 
 
 @pytest.mark.usefixtures("migrated_visit_confirmation_context")
-@pytest.mark.parametrize("scenario", ["grouped", "direct", "single", "ambiguous"])
+@pytest.mark.parametrize(
+    "scenario", ["grouped", "direct", "single", "ambiguous", "repeat"]
+)
 def test_referred_lab_release_and_correction(
     client, db_session, registrar_user, scenario, admin_user
 ):
@@ -203,7 +205,8 @@ def test_referred_lab_release_and_correction(
         )
         if scenario == "grouped":
             additional.append(second["id"])
-    visit.status = "closed"
+    if scenario != "repeat":
+        visit.status = "closed"
     db.commit()
     pending = send(registrar_user, "GET", base + "/pending")[0]
     assert referral["id"] == pending["id"]
@@ -367,7 +370,8 @@ def test_referred_lab_release_and_correction(
         )
         assert all(item["lab_report_id"] != instance.id for item in results())
         if instance.supersedes_instance_id is None:
-            assert ticket.status == "waiting" and ticket.served_at is None
+            active_ticket = db.query(OnlineQueueEntry).filter_by(visit_id=instance.visit_id).one()
+            assert active_ticket.status == "waiting" and active_ticket.served_at is None
         return lab.finalize(
             instance.id,
             actor_user_id=primary.id,
@@ -379,6 +383,68 @@ def test_referred_lab_release_and_correction(
         db.commit()
     released = release(report, "135")
     db.expire_all()
+    if scenario == "repeat":
+        endpoint = base + f"/referrals/{row.id}/repeat"
+        repeat = {
+            "source_visit_id": visit.id,
+            "patient_id": patient.id,
+            "expected_version": released.id,
+            "repeat_reason": "SYNTHETIC repeat sample",
+            "request_id": str(uuid4()),
+            "confirm": True,
+        }
+        send(other, "POST", endpoint, repeat, (404,))
+        send(
+            source,
+            "POST",
+            endpoint,
+            {**repeat, "expected_version": released.id + 1},
+            (409,),
+        )
+        child = send(source, "POST", endpoint, repeat)
+        assert child == send(source, "POST", endpoint, repeat)
+        assert child["id"] != row.id and child["repeat_of_id"] == row.id
+        assert results()[0]["next_referral_id"] == child["id"]
+        assert not results()[0]["acknowledged"]
+        next_quote = send(registrar_user, "POST", cart + "/quote", {"items": items})
+        second = send(
+            registrar_user,
+            "POST",
+            cart,
+            {
+                "patient_id": patient.id,
+                "diagnostic_referral_id": child["id"],
+                "quote_token": next_quote["quote_token"],
+                "today_only": True,
+                "visits": [{"visit_date": pending["visit_date"], "services": items}],
+            },
+            key=str(uuid4()),
+        )
+        assert pay_cart(send, cashier, second)["id"] != payment["id"]
+        db.expire_all()
+        followup = db.get(DiagnosticReferral, child["id"])
+        assert followup.visit_id != row.visit_id
+        new_report = lab.create_instance(
+            {
+                **request,
+                "visit_id": followup.visit_id,
+                "visit_service_ids": [followup.visit_service_id],
+            },
+            actor_name=entrant.full_name,
+            actor_user_id=entrant.id,
+        )
+        approved = release(new_report, "142")
+        db.expire_all()
+        assert followup.visit_service_id != row.visit_service_id
+        assert report.order_id != approved.order_id
+        assert db.get(Visit, followup.visit_id).status == "completed"
+        assert ticket.status == "served" and ticket.served_at is not None
+        assert {(r["id"], r["lab_report_id"]) for r in results()} == {
+            (row.id, released.id),
+            (followup.id, approved.id),
+        }
+        assert sum("142" in r["conclusion"] for r in results()) == 1
+        return
     if additional:
         assert (ticket.status, study_visit.status, report.order.status) == (
             "waiting",

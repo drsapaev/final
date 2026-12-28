@@ -76,6 +76,7 @@ PII_FIELD_PATTERNS = [
     "laboratory",
     # Visit
     "visit_reason",
+    "repeat_reason",
     "latest_reason",
     "absence_reason",
     "patient_name",
@@ -643,6 +644,7 @@ def _mask_key_value(key: str, value: Any) -> Any:
         "allergies",
         "allergy",
         "visit_reason",
+        "repeat_reason",
         "latest_reason",
         "absence_reason",
         "doctor_notes",

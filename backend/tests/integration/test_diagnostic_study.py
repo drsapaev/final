@@ -39,6 +39,7 @@ BASE = "/api/v1/diagnostics"
         ("xray", False, "direct_multi"),
         ("ultrasound", True, "direct"),
         ("xray", False, "interrupt"),
+        ("xray", False, "repeat"),
         ("ultrasound", True, "referral"),
         ("xray", False, "referral"),
     ],
@@ -105,7 +106,20 @@ def test_imaging_workflow(
     assert response["status"] == "pending"
     assert send(source, "POST", BASE + "/referrals", payload) == response
     assert db.query(OnlineQueueEntry).count() == 0
-    visit.status = "closed"
+    repeat = BASE + f"/referrals/{response['id']}/repeat"
+    repeat_body = {
+        "source_visit_id": visit.id,
+        "patient_id": patient.id,
+        "request_id": str(uuid4()),
+        "expected_version": 1,
+        "confirm": True,
+        "repeat_reason": "SYNTHETIC follow-up",
+    }
+    if scenario == "repeat":
+        send(source, "POST", repeat, repeat_body, (409,))
+        assert db.query(DiagnosticReferral).count() == 1
+    else:
+        visit.status = "closed"
     db.commit()
     referral = send(registrar_user, "GET", BASE + "/pending")[0]
     assert referral["id"] == response["id"]
@@ -302,6 +316,139 @@ def test_imaging_workflow(
     assert study_visit.updated_at == completed_at and study_visit.status == "completed"
     assert db.query(DiagnosticAcknowledgement).count() == 1
     assert db.query(DiagnosticResult).count() == 2
+    if scenario == "repeat":
+        send(source, "POST", repeat, repeat_body, (409,))  # amended while reading
+        repeat_body["expected_version"] = 2
+        send(nurse, "POST", repeat, repeat_body, (403,))
+        send(signer, "POST", repeat, repeat_body, (404,))
+        send(source, "POST", repeat, {**repeat_body, "patient_id": 999}, (404,))
+        send(
+            source,
+            "POST",
+            repeat,
+            {**repeat_body, "source_visit_id": order.visit_id},
+            (404,),
+        )
+        for invalid in (
+            {"repeat_reason": "  "},
+            {"confirm": False},
+            {"confirm": 1},
+            {"request_id": ""},
+            {"repeat_reason": "x" * 501},
+            {"price": 0},
+        ):
+            send(source, "POST", repeat, {**repeat_body, **invalid}, (422,))
+        assert (
+            db.query(DiagnosticReferral).count()
+            == db.query(OnlineQueueEntry).count()
+            == 1
+        )
+        assert result["can_repeat"] is True
+        receipt = send(source, "POST", repeat, repeat_body)
+        assert receipt["id"] != order.id and receipt["repeat_of_id"] == order.id
+        assert receipt["status"] == "pending" and receipt["repeat_version"] == 2
+        assert send(source, "POST", repeat, repeat_body) == receipt
+        for conflict in (
+            {"request_id": str(uuid4())},
+            {"repeat_reason": "SYNTHETIC different"},
+        ):
+            send(source, "POST", repeat, {**repeat_body, **conflict}, (409,))
+        assert send(source, "POST", BASE + "/referrals", payload)["id"] == order.id
+        assert db.query(OnlineQueueEntry).count() == 1
+        service.price = 31000
+        db.commit()
+        (pending,) = send(registrar_user, "GET", BASE + "/pending")
+        assert pending["id"] == receipt["id"] and pending["repeat_of_id"] == order.id
+        assert "repeat_reason" not in pending and float(pending["price"]) == 31000
+        quote = send(registrar_user, "POST", cart + "/quote", {"items": items})
+        second_booking = {
+            **booking,
+            "diagnostic_referral_id": receipt["id"],
+            "quote_token": quote["quote_token"],
+        }
+        key = str(uuid4())
+        second = send(registrar_user, "POST", cart, second_booking, key=key)
+        retry = send(registrar_user, "POST", cart, second_booking, key=key)
+        assert second["visit_ids"] == retry["visit_ids"] != booked["visit_ids"]
+        db.expire_all()
+        child = db.get(DiagnosticReferral, receipt["id"])
+        assert child.price == 31000 and order.price == 24000
+        assert child.visit_service_id != order.visit_service_id
+        assert db.query(OnlineQueueEntry).count() == 2
+        next_entry = db.query(OnlineQueueEntry).filter_by(visit_id=child.visit_id).one()
+        assert send(signer, "POST", room + "/call")["entry"]["id"] == next_entry.id
+        start_again = room + f"/start/{next_entry.id}"
+        send(signer, "POST", start_again, expected=(409,))
+        assert pay_cart(send, cashier, second)["id"] != payment["id"]
+        send(signer, "POST", start_again)
+        run = send(
+            signer,
+            "POST",
+            room + "/executions",
+            {
+                "queue_entry_id": next_entry.id,
+                "visit_service_id": child.visit_service_id,
+            },
+        )
+        send(signer, "POST", BASE + f"/executions/{run['id']}/complete")
+        send(
+            signer,
+            "POST",
+            room + f"/studies/{run['id']}/sign",
+            {
+                "expected_version": 0,
+                "conclusion": "SYNTHETIC second finding",
+            },
+        )
+        db.expire_all()
+        assert db.get(Visit, child.visit_id).status == "completed"
+        reports = send(source, "GET", BASE + f"/visits/{visit.id}/results")
+        assert len(reports) == 2
+        by_id = {row["id"]: row for row in reports}
+        assert by_id[order.id]["next_referral_id"] == child.id
+        assert by_id[order.id]["can_repeat"] is False
+        assert by_id[child.id]["can_repeat"] is True
+        assert by_id[child.id]["repeat_reason"] == repeat_body["repeat_reason"]
+        assert by_id[child.id]["repeat_version"] == 2
+        assert by_id[child.id]["conclusion"] == "SYNTHETIC second finding"
+        send(
+            source, "POST", BASE + f"/referrals/{child.id}/acknowledge", {"version": 1}
+        )
+        inbox = send(source, "GET", BASE + "/inbox")
+        assert {r["id"] for r in inbox if r["acknowledged"]} == {child.id}
+        visit.status = "closed"
+        db.commit()
+        assert not any(r["can_repeat"] for r in send(source, "GET", BASE + "/inbox"))
+        assert send(source, "POST", repeat, repeat_body)["id"] == child.id
+        send(
+            source,
+            "POST",
+            BASE + f"/referrals/{child.id}/repeat",
+            {
+                **repeat_body,
+                "request_id": str(uuid4()),
+                "expected_version": 1,
+            },
+            (409,),
+        )
+        new_visit = Visit(
+            patient_id=patient.id,
+            doctor_id=doctor.id,
+            visit_date=clinic_today(db),
+            status="open",
+        )
+        db.add(new_visit)
+        db.commit()
+        fresh = send(
+            source,
+            "POST",
+            BASE + "/referrals",
+            {**payload, "source_visit_id": new_visit.id},
+        )
+        assert fresh["id"] not in {order.id, child.id}
+        assert db.get(DiagnosticReferral, fresh["id"]).repeat_of_id is None
+        assert visit.status == "closed"
+        return
     assert visit.status == "closed"
     from tests.integration.test_nurse_serving_endpoints import _entry
 

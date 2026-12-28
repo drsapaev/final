@@ -35,6 +35,9 @@ from app.services.registrar_doctor_eligibility import (
 IMAGING_TAGS = frozenset(
     {"ultrasound", "uzi", "usg", "xray", "x_ray", "x-ray", "radiology"}
 )
+ORDERABLE_VISIT_STATES = frozenset(
+    {"open", "in_progress", "in_visit", "started", "confirmed", "in_service"}
+)
 
 
 def _audit(db: Session, actor: User, event: str, entity, **values):
@@ -309,6 +312,7 @@ def order(db, actor, data):
             source_visit_id=visit.id,
             service_id=data.service_id,
             source_doctor_id=doctor.id,
+            repeat_of_id=None,
         )
         .first()
     )
@@ -316,14 +320,7 @@ def order(db, actor, data):
         return dto.Referral(
             id=previous.id, status="confirmed" if previous.visit_id else "pending"
         )
-    if visit.status.lower() not in {
-        "open",
-        "in_progress",
-        "in_visit",
-        "started",
-        "confirmed",
-        "in_service",
-    }:
+    if visit.status.lower() not in ORDERABLE_VISIT_STATES:
         raise HTTPException(409, "visit_not_open")
     room = next((r for s, r in _available(db) if s.id == data.service_id), None)
     if room is None:
@@ -339,6 +336,110 @@ def order(db, actor, data):
     db.flush()
     _audit(db, actor, "diagnostic_ordered", row)
     response = dto.Referral(id=row.id, status="pending")
+    _finish(db)
+    return response
+
+
+def _repeat_receipt(row):
+    return dto.RepeatReferral(
+        id=row.id,
+        status="confirmed" if row.visit_id is not None else "pending",
+        repeat_of_id=row.repeat_of_id,
+        repeat_version=row.repeat_version,
+    )
+
+
+def repeat_order(db, actor, referral_id, data):
+    """Order a distinct paid study from the exact result the doctor reviewed."""
+    doctor = _doctor(db, actor)
+    visit = (
+        db.query(Visit)
+        .filter_by(
+            id=data.source_visit_id, doctor_id=doctor.id, patient_id=data.patient_id
+        )
+        .populate_existing()
+        .with_for_update()
+        .first()
+    )
+    if not visit:
+        raise HTTPException(404, "visit_not_found")
+    original = (
+        db.query(DiagnosticReferral)
+        .filter_by(
+            id=referral_id,
+            source_visit_id=visit.id,
+            patient_id=visit.patient_id,
+            source_doctor_id=doctor.id,
+        )
+        .first()
+    )
+    if not original:
+        raise HTTPException(404, "referral_not_found")
+    # The source visit lock serializes first orders, repeats and closure.
+    # A retry of an already committed action is a read even after closure.
+    request_id = str(data.request_id)
+    previous = db.query(DiagnosticReferral).filter_by(repeat_of_id=original.id).first()
+    if previous:
+        if (
+            previous.repeat_request_id == request_id
+            and previous.repeat_version == data.expected_version
+            and previous.repeat_reason == data.repeat_reason
+        ):
+            return _repeat_receipt(previous)
+        raise HTTPException(409, "repeat_already_ordered")
+    if visit.status.lower() not in ORDERABLE_VISIT_STATES:
+        raise HTTPException(409, "visit_not_open")
+    if not original.visit_service_id:
+        raise HTTPException(409, "signed_result_required")
+    line = (
+        db.query(VisitService)
+        .filter_by(
+            id=original.visit_service_id,
+            visit_id=original.visit_id,
+            service_id=original.service_id,
+        )
+        .with_for_update()
+        .first()
+    )
+    if not line:
+        raise HTTPException(409, "signed_result_required")
+    signed = _reports(db, doctor).filter(DiagnosticReferral.id == original.id).first()
+    if signed:
+        if signed[1].version != data.expected_version:
+            raise HTTPException(409, "result_version_conflict")
+    else:
+        diagnostic_lab.locked_release(
+            db, doctor, line, original.id, data.expected_version
+        )
+    room = next((r for s, r in _available(db) if s.id == original.service_id), None)
+    if room is None:
+        raise HTTPException(422, "study_unavailable")
+    row = DiagnosticReferral(
+        source_visit_id=visit.id,
+        patient_id=visit.patient_id,
+        source_doctor_id=doctor.id,
+        service_id=original.service_id,
+        queue_resource_id=room.id,
+        repeat_of_id=original.id,
+        repeat_version=data.expected_version,
+        repeat_reason=data.repeat_reason,
+        repeat_request_id=request_id,
+    )
+    db.add(row)
+    try:
+        db.flush()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(409, "diagnostic_state_changed") from exc
+    _audit(
+        db,
+        actor,
+        "diagnostic_repeated",
+        row,
+        repeat_of_id=original.id,
+        repeat_version=data.expected_version,
+    )
+    response = _repeat_receipt(row)
     _finish(db)
     return response
 
@@ -381,6 +482,7 @@ def pending(db):
         result.append(
             dto.Pending(
                 id=row.id,
+                repeat_of_id=row.repeat_of_id,
                 patient_id=patient.id,
                 patient_name=_patient_name(patient),
                 source_visit_id=row.source_visit_id,
@@ -633,6 +735,9 @@ def inbox(db, actor, visit_id=None):
     results = [
         dto.Result(
             id=row.id,
+            repeat_of_id=row.repeat_of_id,
+            repeat_version=row.repeat_version,
+            repeat_reason=row.repeat_reason,
             source_visit_id=row.source_visit_id,
             visit_id=result.visit_id,
             patient_id=patient.id,
@@ -655,6 +760,9 @@ def inbox(db, actor, visit_id=None):
         results.append(
             dto.Result(
                 id=row.id,
+                repeat_of_id=row.repeat_of_id,
+                repeat_version=row.repeat_version,
+                repeat_reason=row.repeat_reason,
                 source_visit_id=row.source_visit_id,
                 visit_id=row.visit_id,
                 patient_id=patient.id,
@@ -672,6 +780,32 @@ def inbox(db, actor, visit_id=None):
             )
         )
         _audit(db, actor, "diagnostic_lab_read", report, referral_id=row.id)
+    if results:
+        # Grouped lookups preserve one result per referral, including older
+        # studies with the same service code and their separate review states.
+        children = dict(
+            db.query(DiagnosticReferral.repeat_of_id, DiagnosticReferral.id)
+            .filter(
+                DiagnosticReferral.source_doctor_id == doctor.id,
+                DiagnosticReferral.repeat_of_id.in_([item.id for item in results]),
+            )
+            .all()
+        )
+        active = set(
+            db.query(Visit.id, Visit.patient_id)
+            .filter(
+                Visit.doctor_id == doctor.id,
+                Visit.id.in_({item.source_visit_id for item in results}),
+                func.lower(Visit.status).in_(ORDERABLE_VISIT_STATES),
+            )
+            .all()
+        )
+        for item in results:
+            item.next_referral_id = children.get(item.id)
+            item.can_repeat = (
+                item.id not in children
+                and (item.source_visit_id, item.patient_id) in active
+            )
     if any(result.lab_report_id is not None for result in results):
         _finish(db)
     return sorted(

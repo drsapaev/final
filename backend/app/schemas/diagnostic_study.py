@@ -2,7 +2,15 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, PositiveInt
+from pydantic import (
+    UUID4,
+    BaseModel,
+    ConfigDict,
+    Field,
+    PositiveInt,
+    StrictBool,
+    field_validator,
+)
 
 
 class Request(BaseModel):
@@ -45,8 +53,30 @@ class Referral(BaseModel):
     status: Literal["pending", "confirmed"]
 
 
+class RepeatOrder(Request):
+    source_visit_id: PositiveInt
+    patient_id: PositiveInt
+    expected_version: PositiveInt
+    repeat_reason: str = Field(min_length=1, max_length=500)
+    request_id: UUID4
+    confirm: StrictBool
+
+    @field_validator("confirm")
+    @classmethod
+    def require_confirmation(cls, value: bool) -> bool:
+        if not value:
+            raise ValueError("Confirmation required")
+        return True
+
+
+class RepeatReferral(Referral):
+    repeat_of_id: int
+    repeat_version: int
+
+
 class Pending(Order):
     id: int
+    repeat_of_id: int | None = None
     patient_id: int
     patient_name: str
     service_name: str
@@ -85,6 +115,11 @@ class Study(StudyContext):
 class Result(StudyContext):
     id: int
     source_visit_id: int
+    repeat_of_id: int | None = None
+    repeat_version: int | None = None
+    repeat_reason: str | None = None
+    next_referral_id: int | None = None
+    can_repeat: bool = False
     signed_at: datetime
     acknowledged: bool
     # Only an imaging interpretation has a service execution and a Doctor.

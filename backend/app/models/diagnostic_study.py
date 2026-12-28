@@ -8,11 +8,13 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     ForeignKeyConstraint,
+    Index,
     Numeric,
     String,
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -49,7 +51,50 @@ class DiagnosticReferral(Base):
                 "visit_services.service_id",
             ],
         ),
-        UniqueConstraint("source_visit_id", "service_id"),
+        Index(
+            "uq_study_original",
+            "source_visit_id",
+            "service_id",
+            unique=True,
+            postgresql_where=text("repeat_of_id IS NULL"),
+            sqlite_where=text("repeat_of_id IS NULL"),
+        ),
+        UniqueConstraint(
+            "id",
+            "source_visit_id",
+            "patient_id",
+            "source_doctor_id",
+            "service_id",
+            name="uq_study_context",
+        ),
+        ForeignKeyConstraint(
+            [
+                "repeat_of_id",
+                "source_visit_id",
+                "patient_id",
+                "source_doctor_id",
+                "service_id",
+            ],
+            [
+                "diagnostic_referrals.id",
+                "diagnostic_referrals.source_visit_id",
+                "diagnostic_referrals.patient_id",
+                "diagnostic_referrals.source_doctor_id",
+                "diagnostic_referrals.service_id",
+            ],
+            name="fk_study_repeat",
+        ),
+        UniqueConstraint("repeat_of_id", name="uq_study_repeat"),
+        UniqueConstraint("repeat_request_id", name="uq_study_request"),
+        CheckConstraint(
+            "(repeat_of_id IS NULL AND repeat_version IS NULL "
+            "AND repeat_reason IS NULL AND repeat_request_id IS NULL) OR "
+            "(repeat_of_id IS NOT NULL AND repeat_of_id < id "
+            "AND repeat_version IS NOT NULL AND repeat_version > 0 "
+            "AND repeat_reason IS NOT NULL AND length(trim(repeat_reason)) BETWEEN 1 AND 500 "
+            "AND repeat_request_id IS NOT NULL AND length(repeat_request_id) = 36)",
+            name="ck_study_repeat",
+        ),
         CheckConstraint(
             "(visit_id IS NULL AND visit_service_id IS NULL AND confirmed_by IS NULL AND confirmed_at IS NULL AND price IS NULL AND currency IS NULL)"
             " OR (visit_id IS NOT NULL AND visit_id <> source_visit_id AND visit_service_id IS NOT NULL AND confirmed_by IS NOT NULL AND confirmed_at IS NOT NULL AND price > 0 AND price IS NOT NULL AND currency IS NOT NULL)",
@@ -71,6 +116,10 @@ class DiagnosticReferral(Base):
     currency: Mapped[str | None] = mapped_column(String(8))
     confirmed_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    repeat_of_id: Mapped[int | None]
+    repeat_version: Mapped[int | None]
+    repeat_reason: Mapped[str | None] = mapped_column(String(500))
+    repeat_request_id: Mapped[str | None] = mapped_column(String(36))
 
 
 class DiagnosticResult(Base):
