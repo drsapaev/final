@@ -198,9 +198,9 @@ const RegistrarPanel = () => {
 
   const [ticket, setTicket] = useState<{entryId: number; queueId: number; number: number} | null>(null);
   const openNew = () => { setWizardEditMode(false); setWizardInitialData(null); setShowWizard(true); };
-  const { toolbar, statusChips, statusFilterLabel, appliedSearch, classic, offline } = useRegistrarToolbar({
+  const { navigation, toolbar, statusFilterLabel, appliedSearch, classic, offline } = useRegistrarToolbar({
     currentView, activeDoctorId, searchParams, setSearchParams, searchQuery, statusFilter, selectedDate, navigate, onNew: openNew,
-    patientPrefillError, retryPatientPrefill,
+    patientPrefillError, retryPatientPrefill, isMobile,
   });
 
   const departmentStats = useMemo(
@@ -290,6 +290,7 @@ const RegistrarPanel = () => {
       {/* R-03 fix: breadcrumb навигация для wayfinding — extracted to
           RegistrarBreadcrumb (PR-UI-13-5). */}
       <RegistrarBreadcrumb
+        navigation={navigation}
         activeTab={activeTab} activeDoctorLabel={selectedDoctorLabel}
         queueProfiles={queueProfiles} searchQuery={searchQuery}
         wizardEditMode={wizardEditMode} showWizard={showWizard}
@@ -317,7 +318,7 @@ const RegistrarPanel = () => {
       {/* Современные вкладки */}
       {(!currentView || currentView !== 'welcome' && currentView !== 'queue') &&
       <div className="registrar-tabs-wrapper">
-          <Tabs activeTab={activeTab} activeDoctorId={activeDoctorId}
+          <Tabs quickSelect activeTab={activeTab} activeDoctorId={activeDoctorId}
             onTabChange={setActiveTab} onDoctorChange={setActiveDoctorId}
             doctors={doctors} onProfilesLoaded={handleProfilesLoaded}
             departmentStats={departmentStats} doctorStats={doctorStats}
@@ -327,7 +328,6 @@ const RegistrarPanel = () => {
         </div>
       }
 
-      {statusChips}
       {ticketRow && <div role="status" className="reg-toolbar">
         <button type="button" onClick={() => { void handleTableAction('print', { ...ticketRow }); setTicket(null); }}>
           {tI18n('misc.eat_print')} №{ticket?.number}

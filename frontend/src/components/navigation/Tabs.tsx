@@ -1,7 +1,7 @@
 import React, { type CSSProperties, useCallback, useEffect, useId, useRef, useState } from 'react';
 import { Heart, Activity, UserCheck, Smile, FlaskConical, Syringe, Calendar, Clock, AlertCircle,
   TrendingUp, Package, Stethoscope, TestTube, Scissors, FolderTree, Sparkles, Users } from 'lucide-react';
-import { getRegistrarTabs } from '../../api/registrarTabs';
+import { getRegistrarTabs, registrarTabIdentity } from '../../api/registrarTabs';
 import logger from '../../utils/logger';
 import './Tabs.css';
 import { useTranslation } from '../../i18n/useTranslation';
@@ -22,6 +22,7 @@ interface TabItem {
   queue_tags: string[]; icon: IconComponent; color: string; gradient: string;
 }
 interface TabsProps {
+  quickSelect?: boolean;
   activeTab?: string | null; activeDoctorId?: number | null;
   onTabChange?: (tab: string | null) => void;
   onDoctorChange?: (doctorId: number | null) => void;
@@ -32,7 +33,7 @@ interface TabsProps {
   doctors?: Doctor[]; language?: string; theme?: string; dynamicDepartments?: unknown[];
 }
 
-const Tabs = ({ activeTab, activeDoctorId = null, onTabChange, onDoctorChange, onProfilesLoaded,
+const Tabs = ({ activeTab, activeDoctorId = null, onTabChange, onDoctorChange, onProfilesLoaded, quickSelect,
   departmentStats = {}, doctorStats = {}, doctorCountLabel, language = 'ru' }: TabsProps) => {
   const { t } = useTranslation();
   const [tabs, setTabs] = useState<TabItem[]>([]);
@@ -132,8 +133,12 @@ const Tabs = ({ activeTab, activeDoctorId = null, onTabChange, onDoctorChange, o
     if (!button || !tabsRef.current) { setIndicatorStyle({ opacity: 0 }); return; }
     const rect = button.getBoundingClientRect();
     const container = tabsRef.current.getBoundingClientRect();
-    setIndicatorStyle({ left: rect.left - container.left, width: rect.width, opacity: 1 });
-  }, [activeTab, activeDoctorId, tabs]);
+    const left = rect.left - container.left + tabsRef.current.scrollLeft;
+    setIndicatorStyle({ left, width: rect.width, opacity: 1 });
+    if (quickSelect && (rect.left < container.left || rect.right > container.right)) {
+      tabsRef.current.scrollLeft = left;
+    }
+  }, [activeTab, activeDoctorId, tabs, quickSelect]);
 
   const statsFor = (tab: TabItem) => {
     const doctor = tab.target_kind === 'doctor';
@@ -190,10 +195,26 @@ const Tabs = ({ activeTab, activeDoctorId = null, onTabChange, onDoctorChange, o
     </div>}
     <div className="tabs-container">
       <button type="button" className={`tab-button all-departments ${isOverview ? 'active' : ''}`}
-        onClick={() => onTabChange?.(null)} aria-label={t('queue.all_departments')}>
+        onClick={clearFilter} aria-label={t('queue.all_departments')}>
         <div className="tab-icon"><TrendingUp size={16} /></div>
         <span className="tab-label">{t('queue.all_departments')}</span>
       </button>
+      {quickSelect && tabs.length > 8 && (
+        <select className="registrar-tab-picker" aria-label={t('registrarPanel.rt_add_target')}
+          value={selected ? registrarTabIdentity(selected) : ''}
+          onChange={(event) => {
+            const tab = tabs.find(item => registrarTabIdentity(item) === event.target.value);
+            if (tab?.target_kind === 'doctor') onDoctorChange?.(tab.target_id);
+            else if (tab) onTabChange?.(tab.key);
+          }}>
+          <option disabled value="">{t('registrarPanel.rt_add_target')} ({tabs.length})</option>
+          {tabs.map(tab => (
+            <option key={registrarTabIdentity(tab)} value={registrarTabIdentity(tab)}>
+              {tab.label}{hasStatusFor(tab) ? ` · ${statusTextFor(tab)}` : ''}
+            </option>
+          ))}
+        </select>
+      )}
       {tabs.length > 0 && <div className="tabs-divider" aria-hidden="true" />}
       <div className="department-tabs" role="tablist" ref={tabsRef}>
         <div className="tab-indicator" aria-hidden="true"

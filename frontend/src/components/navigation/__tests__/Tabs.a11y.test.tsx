@@ -4,7 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ResolvedRegistrarTab, RegistrarTabsResponse } from '../../../api/registrarTabs';
 import { toDoctorId } from '../../../types/domain/branded';
 
-vi.mock('../../../api/registrarTabs', () => ({ getRegistrarTabs: vi.fn() }));
+vi.mock('../../../api/registrarTabs', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../api/registrarTabs')>(), getRegistrarTabs: vi.fn(),
+}));
 vi.mock('../../../i18n/useTranslation', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('../../../utils/logger', () => ({ default: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), log: vi.fn() } }));
 import Tabs, { doctorTabButtonIdFor, tabButtonIdFor } from '../Tabs';
@@ -34,6 +36,32 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe('unified configured registrar strip', () => {
+  it('jumps between 25 configured profiles and doctors without relying on names or array offsets', async () => {
+    const profiles = Array.from({ length: 23 }, (_, index) =>
+      profile(index + 1, `dept-${index + 1}`, `SYNTHETIC Profile ${index + 1}`));
+    vi.mocked(getRegistrarTabs).mockResolvedValue(response([
+      ...profiles, doctor(7, 'SYNTHETIC Neuro'), doctor(8, 'SYNTHETIC Neuro'),
+      { ...doctor(9, 'SYNTHETIC Hidden'), visible: false },
+    ]));
+    const onDoctorChange = vi.fn();
+    const onTabChange = vi.fn();
+    render(<Tabs quickSelect activeDoctorId={8} doctorStats={{ 8: { todayCount: 3, hasPendingPayments: true } }}
+      onDoctorChange={onDoctorChange} onTabChange={onTabChange} />);
+    const picker = await screen.findByRole('combobox', { name: 'registrarPanel.rt_add_target' });
+    expect(picker).toHaveValue('doctor:8');
+    expect(within(picker).getAllByRole('option')).toHaveLength(26);
+    expect(within(picker).getByRole('option', { selected: true })).toHaveTextContent(
+      'SYNTHETIC Neuro · #8 · registrarPanel.pending_payments, registrarPanel.today: 3');
+    expect(screen.queryByText('SYNTHETIC Hidden')).not.toBeInTheDocument();
+    expect(screen.getAllByRole('tab')).toHaveLength(25);
+    fireEvent.change(picker, { target: { value: 'doctor:7' } });
+    expect(onDoctorChange).toHaveBeenCalledWith(7);
+    fireEvent.change(picker, { target: { value: 'profile:7' } });
+    expect(onTabChange).toHaveBeenCalledWith('dept-7');
+    fireEvent.click(screen.getByRole('button', { name: 'queue.all_departments' }));
+    expect(onDoctorChange).toHaveBeenLastCalledWith(null);
+  });
+
   it('keeps a saved empty list empty instead of appending doctors from the catalog', async () => {
     const onProfilesLoaded = vi.fn();
     vi.mocked(getRegistrarTabs).mockResolvedValue(response([]));

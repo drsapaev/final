@@ -177,9 +177,6 @@ const WorklistView = ({
         className="registrar-workflow-header"
         aria-label={tI18n('registrarPanel.rp_aria_worklist_summary')}>
         <div className="registrar-worklist-container">
-          <div className="registrar-worklist-meta">
-            {tI18n('registrarPanel.rp_worklist_root')}
-          </div>
           <h2 className="registrar-workflow-title">
             {tI18n('registrarPanel.rp_worklist_title', { label: currentWorklistLabel })}
           </h2>

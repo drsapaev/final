@@ -641,20 +641,11 @@
   gap: var(--mac-spacing-2);
 }
 
-/* Worklist meta label (uppercase, small) */
-.registrar-worklist-meta {
-  color: var(--mac-text-secondary);
-  font-size: var(--mac-font-size-xs);
-  font-weight: var(--mac-font-weight-semibold);
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  margin-bottom: var(--mac-spacing-1);
-}
-
 /* Worklist container (flex: 1 1 280px) */
 .registrar-worklist-container {
   min-width: 0;
   flex: 1 1 280px;
+  overflow-wrap: anywhere;
 }
 
 /* Flex start (alignItems: flex-start) */
@@ -732,6 +723,27 @@
   width: calc(100% - 2rem);
 }
 
+/* The reset and the full list stay within reach even on the last doctor. */
+.registrar-tabs-wrapper .modern-tabs { margin: 4px 0 0; }
+.registrar-tabs-wrapper .department-tabs {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.registrar-tabs-wrapper .registrar-tab-picker {
+  min-width: 0;
+  flex: 0 0 min(19rem, 35%);
+  margin: 4px;
+  padding: 0 8px;
+  border: 1px solid var(--mac-border, ButtonBorder);
+  border-radius: 8px;
+  background: var(--mac-bg-primary, Canvas);
+  color: var(--mac-text-primary, CanvasText);
+  text-overflow: ellipsis;
+}
+
 /* Table container — visually merges with tabs above.
    Background + borders + shadow are theme-aware via data-theme attribute
    (set automatically by ThemeContext on <html>). */
@@ -755,7 +767,15 @@
 
 .registrar-table-content { padding: 0; color: var(--mac-text-primary); }
 .registrar-table-content[data-breakpoint="mobile"]  { padding: 0.5rem; }
-.registrar-table-content[data-breakpoint="desktop"] { padding: 1rem; }
+.registrar-table-content[data-breakpoint="desktop"] { padding: 0.75rem; }
+.registrar-table-content .registrar-workflow-header {
+  gap: 8px;
+  padding: 0 0 8px;
+  margin-bottom: 0;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+}
 
 /* ─── Empty state + load-more button (Phase 3) ─── */
 .registrar-empty-heading-text { color: var(--mac-text-primary); }
@@ -1004,11 +1024,38 @@ body:has(.registrar-page-root .registrar-welcome-actions) .registrar-header-crea
 }
 
 .registrar-page-root .reg-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 12px; }
-.registrar-page-root .reg-toolbar :is(input, button), .registrar-page-root .reg-toolbar > span {
+.registrar-page-root .reg-toolbar :is(input, button, select), .registrar-page-root .reg-toolbar > span {
   border-radius: 8px; padding: 7px 10px; color: var(--mac-text-primary, CanvasText);
   border: 1px solid var(--mac-border, ButtonBorder); background: var(--mac-bg-primary, Canvas); max-width: 100%;
 }
 .registrar-page-root .reg-toolbar button { cursor: pointer; }
+.registrar-page-root .reg-navigation button {
+  background: transparent;
+  border-color: transparent;
+  min-height: 44px;
+  justify-content: center;
+  overflow-wrap: anywhere;
+}
+
+.registrar-page-root .reg-filters input { min-width: 0; }
+.registrar-page-root .reg-filters input[type="search"] { flex: 1 1 12rem; }
+.registrar-page-root .reg-status-filters { display: flex; flex-wrap: wrap; gap: 4px; }
+
+@media (max-width: 900px) {
+  .registrar-page-root .reg-toolbar :is(input, button, select) { min-height: 44px; }
+  .registrar-page-root .reg-filters :is(select, input[type="date"]) { flex: 1 1 48%; }
+  .registrar-page-root .reg-filters input[type="search"] { flex-basis: 100%; }
+  .registrar-tabs-wrapper .tabs-container { padding: 0; }
+  .registrar-tabs-wrapper .registrar-tab-picker { flex: 1 1 auto; min-height: 44px; }
+  .registrar-tabs-wrapper .registrar-tab-picker ~ :is(.tabs-divider, .department-tabs) { display: none; }
+}
+
+@media (max-width: 600px) {
+  .registrar-page-root .reg-navigation button { padding: 4px 6px; flex-grow: 1; }
+  .registrar-tabs-wrapper .tabs-container:has(.registrar-tab-picker) { flex-direction: column; }
+  .registrar-tabs-wrapper .tab-button.all-departments { justify-content: center; }
+}
+
 .registrar-page-root .reg-toolbar button:is(:hover, [aria-current], [aria-pressed="true"]) {
   border-color: var(--mac-accent-blue, LinkText);
   box-shadow: inset 0 -2px 0 var(--mac-accent-blue, LinkText);
