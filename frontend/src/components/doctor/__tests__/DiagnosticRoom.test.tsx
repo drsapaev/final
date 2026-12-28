@@ -38,3 +38,22 @@ it('uses the room claim and does not offer a colleague’s active ticket', async
   expect(screen.queryByText(/Other/)).toBeNull();
   await waitFor(() => expect(post).toHaveBeenCalledWith('/diagnostics/rooms/7/start/8', undefined));
 });
+
+it('offers a shift handover only for a ticket released by the server', async () => {
+  get.mockResolvedValueOnce({ data: [{ id: 9, name: 'SYNTHETIC-room' }] })
+    .mockResolvedValueOnce({ data: { queue_resource_id: 9, waiting: [], active: [
+      { id: 31, number: 1, patient_name: 'SYNTHETIC-active', status: 'called',
+        is_my_claim: false, actionable_by_current_user: false },
+      { id: 32, number: 2, patient_name: 'SYNTHETIC-relief', status: 'in_progress',
+        is_my_claim: false, actionable_by_current_user: true,
+        services: [{ visit_service_id: 71, name: 'SYNTHETIC-scan', in_progress_execution_id: 81 }] },
+    ] } }).mockResolvedValueOnce({ data: [] });
+  render(<DiagnosticRoom />);
+  fireEvent.click(await screen.findByText('SYNTHETIC-room'));
+  const complete = await screen.findByText(/imaging.complete/);
+  expect(screen.queryByText(/SYNTHETIC-active/)).toBeNull();
+  expect(screen.getByText(/SYNTHETIC-relief/)).toBeTruthy();
+  fireEvent.click(complete);
+  await waitFor(() => expect(post).toHaveBeenCalledWith('/diagnostics/executions/81/complete', undefined));
+  expect(post).toHaveBeenCalledTimes(1);
+});

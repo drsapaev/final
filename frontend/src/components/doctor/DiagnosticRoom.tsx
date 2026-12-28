@@ -11,7 +11,7 @@ type Line = {
 };
 type Entry = {
   id: number; number: number; patient_name: string; status: string;
-  is_my_claim: boolean; services: Line[];
+  is_my_claim: boolean; actionable_by_current_user?: boolean | null; services: Line[];
 };
 type Station = { queue_resource_id: number; waiting: Entry[]; active: Entry[] };
 type Study = {
@@ -140,7 +140,7 @@ function RoomPanel({ room, session }: {room: Room; session: number}) {
           onClick={() => void action(url + '/call')}>{t('imaging.call')} ({station?.waiting.length ?? 0})</Button>
       </div>
       {queueError && <p role="status">{t('imaging.noQueue')}</p>}
-      {station?.active.filter(entry => entry.is_my_claim).map(entry =>
+      {station?.active.filter(entry => entry.is_my_claim || entry.actionable_by_current_user === true).map(entry =>
         <div key={entry.id} className="diagnostic-room__row">
           <strong>№{entry.number} · {entry.patient_name}</strong>
           {entry.status === 'called' ?

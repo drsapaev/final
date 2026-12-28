@@ -187,14 +187,21 @@ def _assigned(db, actor, room_id):
 class DiagnosticStation(NurseServingApiService):
     """Same station locks, claims, service attempts and audit, separate role entitlement."""
 
-    def _active_assignment_or_error(self, user_id, queue_resource_id):
+    def _active_assignment_or_error(
+        self, user_id, queue_resource_id, *, for_write=False
+    ):
         return _assigned(self.db, self.db.get(User, user_id), queue_resource_id)
 
     def mark_called_absent(self, actor, room_id, entry_id, audit):
-        _, _, entry = self._terminal_entry(
+        resource, _, entry = self._terminal_entry(
             actor.id, room_id, entry_id, allowed_from=("called",)
         )
-        if entry.called_by_user_id != actor.id:
+        owner = entry.called_by_user_id
+        if (
+            owner is not None
+            and owner != actor.id
+            and owner in self._eligible_claim_owners({owner}, resource)
+        ):
             raise HTTPException(409, "not_your_call")
         return self.mark_entry_no_show(
             actor.id,
