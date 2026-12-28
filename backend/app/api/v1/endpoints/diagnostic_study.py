@@ -2,7 +2,7 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, BackgroundTasks, Depends
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
 
@@ -82,7 +82,9 @@ def queue(room_id: int, db: DB, actor: Physician):
 
 
 @router.post("/rooms/{room_id}/call", response_model=NurseServingCallNextResponse)
-async def call(room_id: int, db: DB, actor: Physician, audit: Audit):
+async def call(
+    room_id: int, db: DB, actor: Physician, audit: Audit, background_tasks: BackgroundTasks
+):
     result = await run_in_threadpool(
         lambda: _run(
             lambda: service.DiagnosticStation(db).call_next(
@@ -90,7 +92,9 @@ async def call(room_id: int, db: DB, actor: Physician, audit: Audit):
             )
         )
     )
-    return await notify_station_call(db, result, surface="diagnostics")
+    return await notify_station_call(
+        db, result, background_tasks=background_tasks, surface="diagnostics"
+    )
 
 
 @router.post(

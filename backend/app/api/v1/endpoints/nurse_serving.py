@@ -218,10 +218,12 @@ async def call_next_patient(
         )
     )
 
-    return await notify_station_call(db, result)
+    return await notify_station_call(db, result, background_tasks=background_tasks)
 
 
-async def notify_station_call(db: Session, result, *, surface: str = "nurse_serving"):
+async def notify_station_call(
+    db: Session, result, *, background_tasks: BackgroundTasks, surface: str = "nurse_serving"
+):
     # --- Notification contract (fresh claims only; best-effort) ---
     if result and result.get("entry") and not result.get("idempotent"):
         entry_id = result["entry"]["id"]
