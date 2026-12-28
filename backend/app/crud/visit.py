@@ -257,6 +257,9 @@ def create_visit(
         # repeat-proof, confirmation-token or reminder evidence. Keep the same
         # ORM defaults and generated fields, but leave unrelated nullable
         # columns to their database defaults instead of explicitly writing NULL.
+        # Derma projection ignores ORM-new Visit rows too: this plain INSERT
+        # obtains a fresh id, creates no EMR, and cannot update an existing
+        # visit. Later EMR creation or Visit changes still use the ORM listener.
         db.flush()
         visit = db.scalars(
             insert(Visit)

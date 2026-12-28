@@ -3,6 +3,7 @@ import logger from '../utils/logger';
 import {
   fetchAvailableSpecialists,
   fetchQueuesToday,
+  fetchReceptionState,
   generateDoctorQrToken,
   generateClinicQrToken,
   openReceptionSlot,
@@ -20,6 +21,10 @@ import type {
   GenerateDoctorQRCodeArgs,
   GenerateClinicQRCodeArgs,
   ReceptionSlotArgs,
+  OpenReceptionArgs,
+  CloseReceptionArgs,
+  ReceptionQueue,
+  ReceptionState,
   QueueActionResponse,
 } from '../types/domain/queue';
 
@@ -43,6 +48,7 @@ export type {
 // Hook-specific return type — React surface, stays local.
 export interface UseQueueManagerReturn {
   loading: boolean;
+  receptionState: (ReceptionState & { key: string; selected?: ReceptionQueue; needsChoice: boolean }) | null;
   specialists: QueueSpecialist[];
   queueData: QueueData | null;
   statistics: QueueStats | null;
@@ -51,8 +57,8 @@ export interface UseQueueManagerReturn {
   loadQueueSnapshot: (args: LoadQueueSnapshotArgs) => Promise<QueueData | null>;
   generateDoctorQRCode: (args: GenerateDoctorQRCodeArgs) => Promise<QrData>;
   generateClinicQRCode: (args: GenerateClinicQRCodeArgs) => Promise<QrData>;
-  openReceptionForDoctor: (args: ReceptionSlotArgs) => Promise<QueueActionResponse>;
-  closeReceptionForDoctor: (args: ReceptionSlotArgs) => Promise<QueueActionResponse>;
+  openReceptionForDoctor: (args: OpenReceptionArgs) => Promise<QueueActionResponse>;
+  closeReceptionForDoctor: (args: CloseReceptionArgs) => Promise<QueueActionResponse>;
   callNextPatientInQueue: (args: ReceptionSlotArgs) => Promise<QueueActionResponse>;
   setQrData: (data: QrData | null) => void;
 }
@@ -158,10 +164,25 @@ const buildStatsFromEntries = (entries: QueueEntry[] = []): QueueStats => ({
   completed: entries.filter((entry) => entry.status === 'completed').length,
 });
 
+// The today list groups entries by specialty. Its ordinal queue_id is not
+// the physical ID and a bucket may contain tickets from several queues.
+function dailyQueueSnapshot(payload: QueuePayload, selected: ReceptionQueue, specialistId: string | number): QueueData {
+  const entries = (payload.queues ?? []).flatMap(bucket => bucket.entries ?? [])
+    .filter(entry => entry.daily_queue_id === selected.id);
+  if (entries.some(entry => entry.queue_owner_kind === 'doctor' && Number(entry.queue_owner_id) !== Number(specialistId))) {
+    throw new Error('Queue owner mismatch');
+  }
+  return { entries, is_open: selected.opened_at !== null, opened_at: selected.opened_at };
+}
+
 export const useQueueManager = (): UseQueueManagerReturn => {
   const [loading, setLoading] = useState<boolean>(false);
   // REG-FE-035: монотонная эпоха снапшот-запросов (см. loadQueueSnapshot).
   const snapshotEpochRef = useRef(0);
+  // A sole queue is selected implicitly. Keep its physical ID across polls,
+  // failed reads and 409s until the user changes the selection.
+  const implicitQueue = useRef<{ key: string; id: number } | null>(null);
+  const [receptionState, setReceptionState] = useState<UseQueueManagerReturn['receptionState']>(null);
   const [specialists, setSpecialists] = useState<QueueSpecialist[]>([]);
   const [queueData, setQueueData] = useState<QueueData | null>(null);
   const [statistics, setStatistics] = useState<QueueStats | null>(null);
@@ -181,7 +202,7 @@ export const useQueueManager = (): UseQueueManagerReturn => {
   }, []);
 
   const loadQueueSnapshot = useCallback(
-    async ({ specialistId, targetDate, doctor }: LoadQueueSnapshotArgs): Promise<QueueData | null> => {
+    async ({ specialistId, targetDate, doctor, reception }: LoadQueueSnapshotArgs): Promise<QueueData | null> => {
       // REG-FE-035 (audit ledger 3803): эпоха запроса — последний выбранный
       // врач/дата владеет состоянием. Запоздалый ответ сменённого запроса
       // (успех, отказ или finally) не должен ни перезаписать более новый
@@ -192,6 +213,8 @@ export const useQueueManager = (): UseQueueManagerReturn => {
       // предыдущего врача: его запоздалый ответ проходил проверку эпохи и
       // воскрешал очередь ОТМЕНЁННОГО врача после очистки выбора.
       const epoch = ++snapshotEpochRef.current;
+      setReceptionState(null);
+      if (!specialistId || implicitQueue.current?.key !== reception?.key) implicitQueue.current = null;
 
       if (!specialistId) {
         // Отмена выбора: инкремент выше уже сместил любой запрос в полёте.
@@ -214,7 +237,10 @@ export const useQueueManager = (): UseQueueManagerReturn => {
 
       setLoading(true);
       try {
-        const payload = (await fetchQueuesToday(targetDate)) as QueuePayload;
+        const [payload, state] = await Promise.all([
+          fetchQueuesToday(targetDate),
+          reception ? fetchReceptionState({ specialistId, targetDate }) : null,
+        ]);
         if (epoch !== snapshotEpochRef.current) {
           return null;
         }
@@ -223,7 +249,22 @@ export const useQueueManager = (): UseQueueManagerReturn => {
         // QueueTable различает не-найденную очередь и реальную пустую.
         // Фабрика «пустой» очереди с id специалиста стирает это различие
         // и маскирует неверный выбор/владение — больше не подменяем.
-        const queue: QueueData | null = pickQueueForDoctor(payload, specialistId, doctor);
+        let queue: QueueData | null;
+        if (reception && state) {
+          if (payload.date !== targetDate) throw new Error('Queue date mismatch');
+          const id = reception.dailyQueueId ?? implicitQueue.current?.id;
+          const selected = id !== undefined
+            ? state.queues.find(row => row.id === id)
+            : state.queues.length === 1 ? state.queues[0] : undefined;
+          queue = selected ? dailyQueueSnapshot(payload, selected, specialistId) : null;
+          if (selected && reception.dailyQueueId === null) {
+            implicitQueue.current = { key: reception.key, id: selected.id };
+          }
+          const needsChoice = !selected && (state.queues.length > 0 || id !== undefined);
+          setReceptionState({ ...state, key: reception.key, selected, needsChoice });
+        } else {
+          queue = pickQueueForDoctor(payload, specialistId, doctor);
+        }
 
         setQueueData(queue);
 
@@ -341,18 +382,14 @@ export const useQueueManager = (): UseQueueManagerReturn => {
   );
 
   const openReceptionForDoctor = useCallback(
-    async ({ specialistId, targetDate }: ReceptionSlotArgs): Promise<QueueActionResponse> => {
-      if (!specialistId) {
+    async (args: OpenReceptionArgs): Promise<QueueActionResponse> => {
+      if (!args.specialistId) {
         throw new Error('Выберите врача');
       }
 
       setLoading(true);
       try {
-        const result = (await openReceptionSlot({
-          day: targetDate,
-          specialistId,
-        })) as QueueActionResponse;
-        return result;
+        return await openReceptionSlot(args);
       } catch (err: unknown) {
         throw toError(err, 'Ошибка открытия приема');
       } finally {
@@ -364,18 +401,14 @@ export const useQueueManager = (): UseQueueManagerReturn => {
 
   // UX Audit Registrar #7: closeReceptionForDoctor — закрытие приёма.
   const closeReceptionForDoctor = useCallback(
-    async ({ specialistId, targetDate }: ReceptionSlotArgs): Promise<QueueActionResponse> => {
-      if (!specialistId) {
+    async (args: CloseReceptionArgs): Promise<QueueActionResponse> => {
+      if (!args.specialistId) {
         throw new Error('Выберите врача');
       }
 
       setLoading(true);
       try {
-        const result = (await closeReceptionSlot({
-          day: targetDate,
-          specialistId,
-        })) as QueueActionResponse;
-        return result;
+        return await closeReceptionSlot(args);
       } catch (err: unknown) {
         throw toError(err, 'Ошибка закрытия приема');
       } finally {
@@ -413,6 +446,7 @@ export const useQueueManager = (): UseQueueManagerReturn => {
 
   return {
     loading,
+    receptionState,
     specialists,
     queueData,
     statistics,

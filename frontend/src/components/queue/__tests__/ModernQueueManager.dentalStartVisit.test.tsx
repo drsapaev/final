@@ -141,6 +141,7 @@ describe('ModernQueueManager dentist start-visit flow', () => {
         specialistId: '7',
         targetDate: expect.any(String),
         doctor: { id: '7', full_name: 'Registrar test doctor', specialty: 'cardiology' },
+        reception: { key: expect.any(String), dailyQueueId: null },
       });
     });
   });

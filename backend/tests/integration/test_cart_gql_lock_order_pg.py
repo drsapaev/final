@@ -589,3 +589,103 @@ def test_ordinary_cart_encounter_marker_rollback_and_identity(cart_gql_engine):
         stored = db.get(Encounter, encounter_id)
         assert stored is not None and stored.patient_id == patient_id
         assert stored.provenance == "new" and stored.legacy_visit_id is None
+
+
+def test_ordinary_cart_new_visit_preserves_derma_projection(cart_gql_engine):
+    from datetime import date, timedelta
+
+    from app.crud.visit import create_visit
+    from app.models.derma_history import DermaHistoryEntry
+    from app.models.emr_v2 import EMRRecord
+    from app.services.derma_history_projection import install_derma_history_listener
+    from app.services.encounter_creation import create_standalone_encounter
+    from tests.integration.test_derma_history_read_model import _derma_emr_data
+
+    install_derma_history_listener()
+    with Session(cart_gql_engine, expire_on_commit=False) as db:
+        patient = Patient(first_name="SYNTHETIC-Projection", last_name="SYNTHETIC-Cart")
+        db.add(patient)
+        db.flush()
+        old_date = date.today() - timedelta(days=5)
+        old = Visit(
+            patient_id=patient.id, visit_date=old_date, status="open", source="desk"
+        )
+        db.add(old)
+        db.flush()
+        old_emr = EMRRecord(
+            patient_id=patient.id,
+            visit_id=old.id,
+            data=_derma_emr_data(procedures=0),
+            created_by=1,
+        )
+        db.add(old_emr)
+        db.flush()
+        old_id, old_emr_id = old.id, old_emr.id
+        db.commit()
+        assert (
+            db.query(DermaHistoryEntry)
+            .filter_by(record_id=old_emr_id, source="emr", kind="examination")
+            .one()
+            .entry_date
+            == old_date
+        )
+
+        encounter = create_standalone_encounter(
+            db, patient_id=patient.id, ordinary_registrar_cart=True
+        )
+        today = date.today()
+        new_visit = create_visit(
+            db,
+            patient_id=patient.id,
+            encounter_id=encounter.id,
+            visit_date=today,
+            ordinary_registrar_cart=True,
+            commit=False,
+        )
+        assert new_visit.id != old_id
+        assert db.query(EMRRecord).filter_by(visit_id=new_visit.id).count() == 0
+        assert db.query(DermaHistoryEntry).filter_by(visit_id=new_visit.id).count() == 0
+        assert (
+            db.query(DermaHistoryEntry)
+            .filter_by(record_id=old_emr_id, source="emr", kind="examination")
+            .one()
+            .entry_date
+            == old_date
+        )
+        db.flush()
+        new_emr = EMRRecord(
+            patient_id=patient.id,
+            visit_id=new_visit.id,
+            data=_derma_emr_data(procedures=0),
+            created_by=1,
+        )
+        db.add(new_emr)
+        db.flush()
+        new_emr_id, new_visit_id = new_emr.id, new_visit.id
+        assert (
+            db.query(DermaHistoryEntry)
+            .filter_by(record_id=new_emr_id, source="emr", kind="examination")
+            .one()
+            .entry_date
+            == today
+        )
+        changed = today + timedelta(days=1)
+        new_visit.visit_date = changed
+        db.flush()
+        entry = (
+            db.query(DermaHistoryEntry)
+            .filter_by(record_id=new_emr_id, source="emr", kind="examination")
+            .one()
+        )
+        db.refresh(entry)
+        assert entry.entry_date == changed
+        db.rollback()
+        assert db.get(Visit, new_visit_id) is None
+        assert db.query(DermaHistoryEntry).filter_by(visit_id=new_visit_id).count() == 0
+        assert (
+            db.query(DermaHistoryEntry)
+            .filter_by(record_id=old_emr_id, source="emr", kind="examination")
+            .one()
+            .entry_date
+            == old_date
+        )
