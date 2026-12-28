@@ -16,6 +16,9 @@ import {
   fetchPublicQueueProfiles,
   fetchQrTokenInfo,
   fetchQueuesToday,
+  fetchReceptionState,
+  closeReceptionSlot,
+  openReceptionSlot,
   fetchQueueEntryTransferTargets,
   transferQueueEntry,
   startQueueJoinSession,
@@ -33,6 +36,21 @@ const apiMock = api as unknown as {
 describe('queue API', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it('rejects ambiguous or incomplete reception state and never posts unversioned closes', async () => {
+    const args = { specialistId: 7, targetDate: '2026-12-24' };
+    const row = { id: 52, active: true, tag: null, opened_at: null, cabinet: null };
+    for (const queues of [[row, row], [{ ...row, id: 0 }], [{ ...row, opened_at: undefined }], null]) {
+      apiMock.get.mockResolvedValueOnce({ data: { clinic_date: args.targetDate, queues } });
+      await expect(fetchReceptionState(args)).rejects.toThrow();
+    }
+    expect(apiMock.get).toHaveBeenCalledWith('/registrar/reception', {
+      params: { specialist_id: 7, day: args.targetDate },
+    });
+    await expect(closeReceptionSlot({ ...args, dailyQueueId: 52, expectedOpenedAt: '' })).rejects.toThrow();
+    await expect(openReceptionSlot({ ...args, dailyQueueId: -1 })).rejects.toThrow();
+    expect(apiMock.post).not.toHaveBeenCalled();
   });
 
   it('sends only the selected ticket, original queue, number, reason and allowed target', async () => {
