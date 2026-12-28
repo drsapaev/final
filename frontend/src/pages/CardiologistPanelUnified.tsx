@@ -1375,7 +1375,7 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
     // (dermatology's isSameDermatologyVisit recheck is the repo reference).
     const currentSelection = selectedPatientRef.current;
     if (
-      !completionStillOwned() ||
+      !completionStillOwned() || currentLocation.current !== location ||
       String(resolveDoctorQueueEntryId(currentSelection)) !== String(completionIdentity.queueEntryId) ||
       String(currentSelection?.patient?.id ?? currentSelection?.patient_id ?? currentSelection?.id ?? null) !== String(completionIdentity.patientId)
     ) {
@@ -1418,6 +1418,23 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
         return;
       }
 
+      // A sidebar click may change the tab but keep this exact selection.
+      // Retire a confirmed, closed chart without interrupting the newer page
+      // or calling the next patient from a background operation.
+      const latest = currentLocation.current;
+      if (latest !== location) {
+        if (latest && completionAck?.success === true) {
+          commitManualSelection(null);
+          const params = new URLSearchParams(latest.search);
+          const original = params.toString();
+          clearPatientLinkParams(params);
+          if (params.toString() !== original) {
+            navigate({ pathname: latest.pathname, search: params.toString(), hash: latest.hash },
+              { replace: true, state: latest.state });
+          }
+        }
+        return;
+      }
       if (completionAck?.success !== true) {
         const ackMessage = (completionAck as { message?: unknown } | undefined)?.message;
         notify.error(
@@ -1460,7 +1477,7 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
     } catch (error: unknown) {
       // The request may have failed after selecting a DIFFERENT patient.
       // A's network failure must not toast over B's clinical workspace.
-      if (!completionStillOwned()) {
+      if (!completionStillOwned() || currentLocation.current !== location) {
         logger.warn('[Cardiology] Stale completion network failure ignored for a changed selection');
         return;
       }
