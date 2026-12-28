@@ -648,7 +648,7 @@
       "id": "C04",
       "area": "Счёт",
       "source": "backend/alembic/versions/0134_registrar_cart_origin.py",
-      "catalog_intent": "payment_invoices и payment_invoice_visits INSERT/RETURNING/SELECT, владельцы и флаги триггеров включая deferred, запрет прямой смены сумм и оплаты",
+      "catalog_intent": "наблюдаемые поля INSERT обычного PostgreSQL pending cart для payment_invoices и payment_invoice_visits, SELECT id для RETURNING, владельцы и флаги триггеров включая deferred, запрет прямой смены сумм и оплаты; не полный контракт прав и политик",
       "behavior_intent": "неверная сумма, generation, другая связь, частичный COMMIT",
       "metadata_complete": false,
       "checks": [
@@ -657,9 +657,16 @@
           "table": "payment_invoices",
           "privilege": "INSERT",
           "columns": [
+            "commission",
+            "created_at",
+            "currency",
+            "notes",
             "patient_id",
-            "total_amount",
-            "status"
+            "payment_method",
+            "registrar_encounter_generation_snapshot",
+            "registrar_encounter_id_snapshot",
+            "status",
+            "total_amount"
           ]
         },
         {
@@ -667,14 +674,23 @@
           "table": "payment_invoice_visits",
           "privilege": "INSERT",
           "columns": [
+            "created_at",
             "invoice_id",
-            "visit_id",
-            "visit_amount"
+            "visit_amount",
+            "visit_id"
           ]
         },
         {
           "kind": "columns",
           "table": "payment_invoices",
+          "privilege": "SELECT",
+          "columns": [
+            "id"
+          ]
+        },
+        {
+          "kind": "columns",
+          "table": "payment_invoice_visits",
           "privilege": "SELECT",
           "columns": [
             "id"
