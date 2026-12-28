@@ -94,20 +94,37 @@ prepare() {
 }
 prepare /bin/bash /entrypoint.sh --prepare-only
 prepare python -m app.synthetic_seed --count-patients 8 --count-visits 0 --confirm-synthetic-seed
-prepare python - <<'PY'
+# Shared revision guard consumes actual database evidence, not a pinned
+# migration number. The served revision is independently checked below.
+"${compose[@]}" run --rm -T --no-deps \
+    -v "$PWD/scripts/check_acceptance_revision.py:/review/check_acceptance_revision.py:ro" \
+    backend python - <<'PY'
+import sys
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 from sqlalchemy import text
 
 from app.db.session import engine
 
+sys.path.insert(0, "/review")
+from check_acceptance_revision import verify_schema_evidence
+
 expected = ScriptDirectory.from_config(Config("alembic.ini")).get_heads()
 with engine.connect() as db:
-    actual = db.execute(text("SELECT version_num FROM alembic_version")).scalars().all()
+    db.execute(text("SET TRANSACTION READ ONLY"))
+    actual = db.execute(text("SELECT version_num FROM public.alembic_version")).scalars().all()
     total, synthetic = db.execute(text(
         "SELECT count(*), count(*) FILTER (WHERE starts_with(last_name, 'SYNTHETIC-')) FROM patients"
     )).one()
-assert len(expected) == 1 and expected == actual, (expected, actual)
+if len(expected) != 1:
+    raise SystemExit("Acceptance blocked: source must have one migration head")
+report = verify_schema_evidence(
+    declared_head=expected[0], source_heads=expected, observed_heads=actual,
+)
+if report["result"] != "PASS":
+    import json
+    print(json.dumps(report, sort_keys=True))
+    raise SystemExit(1)
 assert (total, synthetic) == (8, 8), (total, synthetic)
 PY
 
