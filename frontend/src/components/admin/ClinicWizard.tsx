@@ -11,6 +11,7 @@ import type { QueueAdminDirection } from '../../types/domain/adminQueueDirection
 import { Button, Checkbox } from '../ui/macos';
 import ClinicWizardDirections from './ClinicWizardDirections';
 import ClinicWizardNames from './ClinicWizardNames';
+import ClinicWizardTeam from './ClinicWizardTeam';
 import ClinicWizardStaff, { DiagnosticStaff } from './ClinicWizardStaff';
 import ClinicWizardTabs from './ClinicWizardTabs';
 import { clinicPresets, departmentEditor } from './clinicWizardPresets';
@@ -224,6 +225,8 @@ export default function ClinicWizard({ directions, onRefresh }: Props) {
         </div>}
       </>}
       {step >= 2 && !valid && <p role="alert">{t('clinicWizard.pick')}</p>}
+      {step === 3 && valid && <ClinicWizardTeam key={selected.join(',')} profiles={active}
+        locked={locked} onBusy={setBusy} onSaved={() => void request('refresh')} />}
       {step === 3 && valid && snapshot.names && <ClinicWizardNames
         key={'names-' + revision + '-' + selected.join(',')} {...shared}
         candidates={snapshot.names.filter(row => directions.some(d => selected.includes(d.profile.key) &&

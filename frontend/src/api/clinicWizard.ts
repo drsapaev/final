@@ -103,3 +103,27 @@ export async function updateDiagnosticAssignment(room: number, doctor: number, a
   });
   return diagnosticAssignments.parse(result.data);
 }
+
+const physician = z.object({
+  id: z.number().int().positive(), specialty: z.string(),
+  user: z.object({ username: z.string(), full_name: z.string().nullish(), is_active: z.boolean() }).nullish(),
+  schedules: z.array(z.object({ weekday: z.number().int(), active: z.boolean() })),
+});
+export async function readShiftOptions() {
+  const doctors: z.infer<typeof physician>[] = [];
+  for (;;) {
+    const result = await api.get('/admin/doctors', {
+      params: { skip: doctors.length, limit: 100, active_only: true },
+    });
+    const batch = z.array(physician).parse(result.data);
+    if (batch.some(row => doctors.some(prev => prev.id === row.id))) throw new Error('Duplicate staff page');
+    doctors.push(...batch);
+    if (batch.length < 100) return doctors;
+  }
+}
+
+export const saveFirstWeek = (id: number, days: number[], start: string, end: string) =>
+  api.put('/admin/doctors/' + id + '/schedule', {
+    only_if_empty: true,
+    schedules: days.map(weekday => ({ weekday, start_time: start, end_time: end, active: true })),
+  });

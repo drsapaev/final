@@ -572,3 +572,23 @@ def test_doctor_profile_price_string_branch_contract():
         assert re.match(_PRICE_STRING_PATTERN, bad) is None, bad
     for good in ("150000", "99999999.99", "0.01", "+150000"):
         assert re.match(_PRICE_STRING_PATTERN, good), good
+
+
+def test_first_shift_never_replaces_existing_schedule(client, auth_headers, db_session):
+    payload = {**_DOCTOR_PAYLOAD, "doctor_profile": {"specialty": "cardiology"}}
+    assert client.post("/api/v1/users/users", headers=auth_headers, json=payload).status_code == 200
+    doctor = db_session.query(Doctor).join(User).filter(User.username == payload["username"]).one()
+    url = f"/api/v1/admin/doctors/{doctor.id}/schedule"
+    first = {"weekday": 1, "start_time": "08:00", "end_time": "15:00"}
+
+    def write(shifts):
+        return client.put(url, headers=auth_headers, json={
+            "schedules": shifts, "only_if_empty": True,
+        })
+
+    for invalid in ([], [first, first], [{**first, "start_time": "16:00"}]):
+        assert write(invalid).status_code == 422
+    created = write([first])
+    assert created.status_code == 200
+    assert write([{**first, "weekday": 5}]).status_code == 409
+    assert client.get(url, headers=auth_headers).json() == created.json()

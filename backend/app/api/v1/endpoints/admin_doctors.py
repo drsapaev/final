@@ -937,7 +937,9 @@ def update_doctor_schedule(
                 detail=f"Врач с ID {doctor_id} не найден",
             )
         schedules_dict = [schedule.model_dump() for schedule in schedule_data.schedules]
-        return crud_clinic.update_weekly_schedule(db, doctor_id, schedules_dict)
+        return crud_clinic.update_weekly_schedule(
+            db, doctor_id, schedules_dict, only_if_empty=schedule_data.only_if_empty
+        )
     except HTTPException:
         raise
     except Exception as exc:
