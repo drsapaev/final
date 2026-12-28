@@ -399,7 +399,9 @@ describe('LabPanel pending/latest-wins and URL writer contracts (PR #3351)', () 
       path.resolve(__dirname, '../../App.tsx'),
       'utf8',
     );
-    expect(appSource).toContain('sidebarTabSearch(chrome.sidebarPresetKey, location.search, String(item.id))');
+    expect(appSource).toContain('window.location.pathname === location.pathname');
+    expect(appSource).toMatch(/\? window\.location\.search\s+: location\.search/);
+    expect(appSource).toContain('sidebarTabSearch(chrome.sidebarPresetKey, currentQuery, String(item.id))');
     expect(appSource).toContain('if (search === null) return;');
     expect(sidebarTabSearch('lab', '?tab=reports&instance=42', 'reports')).toBeNull();
     expect(sidebarTabSearch('lab', '?tab=reports&instance=42', 'worklist')).toBe('tab=worklist&instance=42');
