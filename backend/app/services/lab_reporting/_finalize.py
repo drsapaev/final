@@ -108,10 +108,15 @@ class FinalizeMixin(LabReportingServiceMixinBase):
         # Persist legacy evaluation before switching the report to its
         # immutable state. Managed values already contain the review snapshot.
         self.repository.flush()
+        finalized_at = datetime.now(UTC)
         if instance.managed_release and actor is not None:
+            if instance.visit_id and instance.supersedes_instance_id is None:
+                from app.services.diagnostic_lab import complete_single_referral
+
+                complete_single_referral(self.db, instance, actor, finalized_at)
             self._apply_managed_signer_snapshot(instance, actor)
         instance.status = "FINALIZED"
-        instance.finalized_at = datetime.now(UTC)
+        instance.finalized_at = finalized_at
         self._advance_instance_version(instance)
         if actor is not None:
             self._append_workflow_event(

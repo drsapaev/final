@@ -13,6 +13,7 @@ from app.models.lab import (
     LabResultReview,
     LabTemplateServiceBinding,
 )
+from app.models.online_queue import OnlineQueueEntry
 from app.models.role_permission import Permission
 from app.models.service import Service
 from app.models.visit import Visit
@@ -37,7 +38,10 @@ from tests.unit.test_lab_managed_release import (
 
 
 @pytest.mark.usefixtures("migrated_visit_confirmation_context")
-def test_referred_lab_release_and_correction(client, db_session, registrar_user):
+@pytest.mark.parametrize("other_order", [False, True])
+def test_referred_lab_release_and_correction(
+    client, db_session, registrar_user, other_order
+):
     db = db_session
     source = _user(db, "referring", "Doctor")
     cashier = _user(db, "SYNTHETIC-cashier", "Cashier")
@@ -176,6 +180,16 @@ def test_referred_lab_release_and_correction(client, db_session, registrar_user)
         .first()
     )
     pay_cart(send, cashier, booking)
+    ticket = db.query(OnlineQueueEntry).filter_by(visit_id=row.visit_id).one()
+    study_visit = db.get(Visit, row.visit_id)
+    for command in ("call", "start-visit", "complete"):
+        send(
+            primary,
+            "POST",
+            f"/api/v1/doctor/queue/{ticket.id}/{command}",
+            expected=(403,),
+        )
+    issued = ticket.number, ticket.queue_time
     report = lab.create_instance(
         request,
         actor_name=entrant.full_name,
@@ -223,13 +237,38 @@ def test_referred_lab_release_and_correction(client, db_session, registrar_user)
             expected_updated_at=instance.updated_at.isoformat(),
         )
         assert all(item["lab_report_id"] != instance.id for item in results())
+        if instance.supersedes_instance_id is None:
+            assert ticket.status == "waiting" and ticket.served_at is None
         return lab.finalize(
             instance.id,
             actor_user_id=primary.id,
             expected_updated_at=instance.updated_at.isoformat(),
         )
 
+    if other_order:
+        db.add(LabOrder(visit_id=row.visit_id, patient_id=patient.id, status="ordered"))
+        db.commit()
     released = release(report, "135")
+    db.expire_all()
+    if other_order:
+        # The signed report is available, but does not close an ambiguous visit.
+        assert results()[0]["lab_report_id"] == released.id
+        assert (ticket.status, study_visit.status, report.order.status) == (
+            "waiting",
+            "open",
+            "ordered",
+        )
+        assert ticket.served_at is None
+        return
+    assert (ticket.status, study_visit.status, report.order.status) == (
+        "served",
+        "completed",
+        "done",
+    )
+    assert ticket.served_by_user_id == study_visit.completed_by_user_id == primary.id
+    assert (ticket.number, ticket.queue_time) == issued
+    served_at = ticket.served_at
+    assert served_at is not None and visit.status == "closed"
     result = results()[0]
     assert [result] == send(source, "GET", base + "/inbox")
     assert result["id"] == row.id and result["source_visit_id"] == visit.id
@@ -256,6 +295,9 @@ def test_referred_lab_release_and_correction(client, db_session, registrar_user)
     )
     assert results()[0]["lab_report_id"] == report.id
     correction = release(revision, "136")
+    db.expire_all()
+    assert ticket.served_at == served_at
+    assert ticket.status == "served" and study_visit.status == "completed"
     fixed = results()[0]
     assert fixed["version"] == correction.id and not fixed["acknowledged"]
     assert "— 136" in fixed["conclusion"] and "— 135" not in fixed["conclusion"]

@@ -6,6 +6,7 @@ from fastapi import HTTPException
 from sqlalchemy import or_, select
 from sqlalchemy.orm import aliased, selectinload
 
+from app.crud import audit
 from app.models.diagnostic_study import DiagnosticReferral
 from app.models.lab import (
     FINAL_INSTANCE_STATUSES,
@@ -20,12 +21,16 @@ from app.models.lab import (
     LabTemplateServiceBinding,
 )
 from app.models.lab_release import LabReportWorkflowEvent
+from app.models.online_queue import DailyQueue, OnlineQueueEntry, QueueResource
 from app.models.patient import Patient
+from app.models.service_execution import ServiceExecution
 from app.models.user import User
 from app.models.visit import Visit, VisitService
+from app.services.diagnostic_payment import require_paid_diagnostic_referral
 from app.services.emr_lab_workspace_service import record_lab_review
 from app.services.lab_reporting import LabReportingService
 from app.services.service_mapping import normalize_service_code
+from app.services.visit_lifecycle_service import VisitLifecycleService
 
 LAB_TAGS = frozenset({"lab", "laboratory"})
 
@@ -80,6 +85,125 @@ def available_codes(db):
 
 def has_binding(service, codes):
     return normalize_service_code(service.service_code or service.code or "") in codes
+
+
+def complete_single_referral(db, report, actor, finalized_at):
+    """Stage completion in the first managed release's transaction, never in a correction."""
+    referral = db.scalar(
+        select(DiagnosticReferral)
+        .join(
+            LabOrderTest,
+            LabOrderTest.visit_service_id == DiagnosticReferral.visit_service_id,
+        )
+        .where(
+            DiagnosticReferral.visit_id == report.visit_id,
+            DiagnosticReferral.patient_id == report.patient_id,
+            LabOrderTest.report_instance_id == report.id,
+            LabOrderTest.order_id == report.order_id,
+            LabOrderTest.canceled_at.is_(None),
+        )
+    )
+    if not referral:
+        return
+    # This acquires the same financial and visit locks as cashier operations.
+    require_paid_diagnostic_referral(
+        db, report.visit_id, visit_service_id=referral.visit_service_id
+    )
+    visit = db.get(Visit, report.visit_id)
+    if (
+        not visit
+        or visit.doctor_id is not None
+        or visit.patient_id != report.patient_id
+        or visit.status not in ("open", "in_progress")
+    ):
+        return
+    lines = db.scalars(
+        select(VisitService).where(VisitService.visit_id == visit.id).limit(2)
+    ).all()
+    if (
+        len(lines) != 1
+        or lines[0].id != referral.visit_service_id
+        or lines[0].service_id != referral.service_id
+        or lines[0].qty != 1
+    ):
+        return
+    orders = db.scalars(
+        select(LabOrder)
+        .where(LabOrder.visit_id == visit.id)
+        .order_by(LabOrder.id)
+        .limit(2)
+        .execution_options(populate_existing=True)
+        .with_for_update()
+    ).all()
+    if (
+        len(orders) != 1
+        or orders[0].id != report.order_id
+        or orders[0].patient_id != report.patient_id
+        or orders[0].status not in ("ordered", "in_progress")
+        or db.scalar(
+            select(LabReportInstance.id)
+            .where(
+                LabReportInstance.order_id == report.order_id,
+                LabReportInstance.id != report.id,
+            )
+            .limit(1)
+        )
+        is not None
+    ):
+        return
+    tickets = db.execute(
+        select(OnlineQueueEntry, DailyQueue, QueueResource.queue_tag)
+        .join(DailyQueue, DailyQueue.id == OnlineQueueEntry.queue_id)
+        .outerjoin(QueueResource, QueueResource.id == DailyQueue.queue_resource_id)
+        .where(OnlineQueueEntry.visit_id == visit.id)
+        .order_by(OnlineQueueEntry.id)
+        .limit(2)
+        .execution_options(populate_existing=True)
+        .with_for_update(of=OnlineQueueEntry)
+    ).all()
+    if len(tickets) != 1:
+        return
+    ticket, queue, tag = tickets[0]
+    if (
+        tag not in LAB_TAGS
+        or queue.queue_resource_id != referral.queue_resource_id
+        or queue.specialist_id is not None
+        or queue.day != visit.visit_date
+        or ticket.patient_id != report.patient_id
+        or ticket.status not in ("waiting", "called", "in_progress")
+        or ticket.served_at is not None
+        or db.scalar(
+            select(ServiceExecution.id)
+            .where(
+                ServiceExecution.queue_entry_id == ticket.id,
+                ServiceExecution.status == "in_progress",
+            )
+            .limit(1)
+        )
+        is not None
+    ):
+        return
+    VisitLifecycleService(db).complete_visit(
+        visit_id=visit.id,
+        current_user=actor,
+        commit=False,
+        from_status=("open", "in_progress"),
+        completed_by_user_id=actor.id,
+    )
+    visit.updated_at = finalized_at
+    orders[0].status = "done"
+    orders[0].completed_at = finalized_at
+    ticket.status = "served"
+    ticket.served_by_user_id = actor.id
+    ticket.served_at = ticket.updated_at = finalized_at
+    audit.log(
+        db,
+        action="LAB_REFERRAL_COMPLETED",
+        entity_type=OnlineQueueEntry.__tablename__,
+        entity_id=ticket.id,
+        actor_user_id=actor.id,
+        payload={"referral_id": referral.id, "report_id": report.id},
+    )
 
 
 def _lineage(doctor, visit_id, referral_id):
