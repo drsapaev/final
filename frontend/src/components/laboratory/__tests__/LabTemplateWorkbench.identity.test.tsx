@@ -25,6 +25,7 @@
  * reproduce for the documented reasons.
  */
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ThemeProvider } from '@/contexts/ThemeContext';
 
@@ -201,6 +202,27 @@ beforeEach(() => {
   mockedApi.createTemplateVersion.mockResolvedValue({ id: 99 });
   mockedApi.updateTemplateVersion.mockResolvedValue({ id: 99 });
   mockedApi.publishTemplateVersion.mockResolvedValue({ id: 99 });
+});
+
+it('keeps section and field actions independently reachable by keyboard', async () => {
+  const user = userEvent.setup();
+  const { container } = render(workbench(TEMPLATE_A));
+  const section = screen.getByRole('button', { name: 'Секция: Секция 1' });
+  expect(container.querySelector('button button')).toBeNull();
+  section.focus();
+  await user.keyboard('{Enter}');
+  expect(section.getAttribute('aria-expanded')).toBe('false');
+  await user.keyboard(' ');
+  expect(section.getAttribute('aria-expanded')).toBe('true');
+  await user.tab();
+  expect(document.activeElement).toBe(screen.getAllByRole('button', { name: 'Переместить секцию вниз' })[0]);
+  const field = screen.getByRole('button', { name: 'Поле: Гемоглобин' });
+  field.focus();
+  await user.keyboard('{Enter}');
+  expect(field.getAttribute('aria-expanded')).toBe('true');
+  await user.tab();
+  expect(document.activeElement).toBe(screen.getAllByRole('button', { name: 'Переместить поле вниз' })[0]);
+  expect(section.getAttribute('aria-expanded')).toBe('true');
 });
 
 describe('TEMPL-FE-001 — a deferred catalog range applies only to its initiating field', () => {
