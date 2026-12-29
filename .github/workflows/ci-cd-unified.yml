@@ -65,6 +65,7 @@ jobs:
       frontend_e2e_required: ${{ steps.scope.outputs.frontend_e2e_required }}
       telegram_release_gate_required: ${{ steps.scope.outputs.telegram_release_gate_required }}
       workflow_changed: ${{ steps.scope.outputs.workflow_changed }}
+      unified_workflow_changed: ${{ steps.changes.outputs.unified_workflow }}
       skills_changed: ${{ steps.scope.outputs.skills_changed }}
       deps_changed: ${{ steps.scope.outputs.deps_changed }}
       root_deps_changed: ${{ steps.scope.outputs.root_deps_changed }}
@@ -83,6 +84,8 @@ jobs:
       uses: dorny/paths-filter@v3
       with:
         filters: |
+          unified_workflow:
+            - '.github/workflows/ci-cd-unified.yml'
           release:
             - '.github/workflows/ci-cd-unified.yml'
             - 'scripts/deploy_restart.ps1'
@@ -718,9 +721,13 @@ jobs:
         npm run audit:icon-controls:components
         echo "Strict accessibility control sweeps passed"
 
-  frontend-unit-tests:
-    name: Frontend unit tests
+  frontend-unit-shards:
+    name: Vitest group ${{ matrix.shard }}/2
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     timeout-minutes: 25
     needs: [ci-scope]
     if: |
@@ -751,9 +758,64 @@ jobs:
         npm ci --legacy-peer-deps
 
     - name: 🧪 Тесты frontend
+      env:
+        SHARD: ${{ matrix.shard }}
       run: |
         cd frontend
-        npm run test:run -- --coverage
+        npm run test:run -- --coverage --shard="$SHARD/2" \
+          --reporter=default --reporter=blob --outputFile.blob="$RUNNER_TEMP/vitest-$SHARD.json"
+
+    - uses: actions/upload-artifact@v7
+      with:
+        name: vitest-blob-${{ matrix.shard }}
+        path: ${{ runner.temp }}/vitest-${{ matrix.shard }}.json
+        if-no-files-found: error
+        retention-days: 1
+
+  # Keep the protected status and report coverage over the entire suite.
+  frontend-unit-tests:
+    name: Frontend unit tests
+    needs: [frontend-unit-shards]
+    if: always() && needs.frontend-unit-shards.result != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+    - name: Require both Vitest groups
+      env:
+        RESULT: ${{ needs.frontend-unit-shards.result }}
+      run: test "$RESULT" = success
+    - uses: actions/checkout@v7
+    - uses: actions/setup-node@v7
+      with:
+        node-version: ${{ env.NODE_VERSION }}
+        cache: 'npm'
+        cache-dependency-path: frontend/package-lock.json
+    - uses: actions/download-artifact@v8
+      with:
+        pattern: vitest-blob-*
+        merge-multiple: true
+        path: ${{ runner.temp }}/vitest-blobs
+    - name: Merge both test reports and coverage
+      working-directory: frontend
+      run: |
+        reports="$RUNNER_TEMP/vitest-blobs"
+        test -s "$reports/vitest-1.json"
+        test -s "$reports/vitest-2.json"
+        npm ci --legacy-peer-deps
+        node --test scripts/balancedVitestSequencer.test.mjs
+        npm run test:run -- --coverage --merge-reports="$reports" \
+          --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/merged.json"
+        # Compare the merged results with Vitest's unfiltered file discovery.
+        npx vitest list --filesOnly --json="$RUNNER_TEMP/expected.json"
+        cd "$RUNNER_TEMP"
+        node <<'NODE'
+        const { readFileSync } = require('node:fs');
+        const read = file => JSON.parse(readFileSync(file, 'utf8'));
+        const expected = read('expected.json').map(test => test.file).sort();
+        const actual = read('merged.json').testResults.map(result => result.name).sort();
+        require('node:assert/strict').deepEqual(actual, expected, 'Incomplete or duplicate Vitest files');
+        console.log('Verified all', expected.length, 'Vitest files');
+        NODE
 
   frontend-build:
     name: Frontend build
@@ -799,13 +861,14 @@ jobs:
         cd frontend
         npm run build:ssr
 
-  frontend-e2e:
-    name: Frontend e2e
+  frontend-e2e-groups:
+    name: Playwright ${{ matrix.suite }}
     runs-on: ubuntu-latest
-    # PR #3368 review P1: был 15 — job уже занимал ~10m (npm ci + install
-    # chromium + 128 тестов); добавленный блокирующий lab-dirty-guard suite
-    # (61 тест, workers=1 на CI) требует запаса, чтобы timeout не убивал
-    # валидный прогон на медленных раннерах.
+    # Separate runners keep the existing single worker and local server ports.
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [visual, flows]
     timeout-minutes: 35
     needs: [ci-scope]
     if: |
@@ -833,12 +896,13 @@ jobs:
         npm ci --legacy-peer-deps
 
     - name: 🔒 Type-check e2e specs + Playwright config (e2e/tsconfig.json)
+      if: matrix.suite == 'flows'
       run: |
         cd frontend
         npx tsc --noEmit -p e2e/tsconfig.json
         echo "✅ e2e type-check passed"
 
-    - name: 🧪 Registrar time and complaints theme e2e (Chromium)
+    - name: Install Chromium and dependencies
       run: |
         cd frontend
         # 2026-11-11: a sustained DNS outage of the runner's Ubuntu apt
@@ -857,11 +921,16 @@ jobs:
           sudo sed -i 's/azure\.archive\.ubuntu\.com/archive.ubuntu.com/g' /etc/apt/apt-mirrors.txt
           npx playwright install-deps chromium || echo "WARN: extra font packages unavailable; continuing on the runner's preinstalled fonts"
         fi
+    - name: 🧪 Registrar time and complaints theme e2e (Chromium)
+      if: matrix.suite == 'flows'
+      run: |
+        cd frontend
         # Spec migrated .spec.js -> .spec.ts in PR #2433 (TS migration).
         test -f e2e/complaints-theme-states.spec.ts
         npx playwright test e2e/registrar-time.spec.ts e2e/complaints-theme-states.spec.ts --project=chromium
 
     - name: 📸 UX Audit e2e + Visual regression (Chromium)
+      if: matrix.suite == 'visual'
       env:
         UPDATE_SNAPSHOTS_FLAG: ${{ github.event.inputs.update_snapshots == 'true' && '--update-snapshots' || '' }}
       run: |
@@ -892,6 +961,7 @@ jobs:
       # are tracked for follow-up. See PR description for details.
 
     - name: 🔒 UX/Visual E2E test count invariant
+      if: matrix.suite == 'visual'
       run: |
         cd frontend
         # Verify that Playwright actually executed the expected number of tests.
@@ -957,6 +1027,7 @@ jobs:
         echo "✓ UX/Visual E2E count invariant intact: $PASSED passed, $SKIPPED skipped, $FAILED failed (expected ≥ $EXPECTED_COUNT)."
 
     - name: 🧪 Lab dirty-guard e2e (Chromium)
+      if: matrix.suite == 'flows'
       run: |
         cd frontend
         # PR #3368 review P1: regression-пины lab dirty-navigation обязаны быть
@@ -973,6 +1044,7 @@ jobs:
         npx playwright test e2e/lab-dirty-guard.spec.ts --project=chromium --retries=0 2>&1 | tee lab-dirty-guard-output.txt
 
     - name: 🔒 Lab dirty-guard E2E test count invariant
+      if: matrix.suite == 'flows'
       run: |
         cd frontend
         # Тот же контракт, что у UX/Visual count invariant выше: suite реально
@@ -1009,6 +1081,7 @@ jobs:
         echo "✓ Lab dirty-guard E2E count invariant intact: $PASSED passed, $SKIPPED skipped, $FAILED failed (expected ≥ $EXPECTED_COUNT)."
 
     - name: 🧪 Lab full-path e2e (Chromium)
+      if: matrix.suite == 'flows'
       run: |
         cd frontend
         # Final gate remainder (codex-lab-workflow-hardening plan, §Final
@@ -1026,6 +1099,7 @@ jobs:
         npx playwright test e2e/lab-full-path.spec.ts --project=chromium --retries=0 2>&1 | tee lab-full-path-output.txt
 
     - name: 🔒 Lab full-path E2E test count invariant
+      if: matrix.suite == 'flows'
       run: |
         cd frontend
         # Тот же контракт, что у lab-dirty-guard count invariant выше: спека
@@ -1062,7 +1136,7 @@ jobs:
         echo "✓ Lab full-path E2E count invariant intact: $PASSED passed, $SKIPPED skipped, $FAILED failed (expected ≥ $EXPECTED_COUNT)."
 
     - name: 📸 Update visual regression baseline snapshots (manual only)
-      if: github.event_name == 'workflow_dispatch' && github.event.inputs.update_snapshots == 'true'
+      if: matrix.suite == 'visual' && github.event_name == 'workflow_dispatch' && github.event.inputs.update_snapshots == 'true'
       run: |
         cd frontend
         npx playwright test e2e/visual-regression.spec.ts --project=chromium --update-snapshots
@@ -1073,7 +1147,7 @@ jobs:
       # --update-snapshots rewrites files in e2e/visual-regression.spec.ts-snapshots/
       # (the __screenshots__/ dir only holds failure diffs) — upload them too,
       # so the operator can commit the regenerated linux baselines.
-      if: always()
+      if: always() && matrix.suite == 'visual'
       uses: actions/upload-artifact@v4
       with:
         name: visual-regression-screenshots
@@ -1084,12 +1158,14 @@ jobs:
         if-no-files-found: ignore
 
     - name: 🧪 Business + Security + Concurrency E2E (Chromium)
+      if: matrix.suite == 'flows'
       run: |
         cd frontend
         npx playwright test e2e/business/ e2e/concurrency/ e2e/integration/ e2e/security/ --project=chromium
       continue-on-error: true  # Non-blocking — these suites use route mocking, not live backend
 
     - name: 🧪 Load + Chaos E2E (Chromium)
+      if: matrix.suite == 'flows'
       run: |
         cd frontend
         npx playwright test e2e/load/ e2e/chaos/ --project=chromium
@@ -1099,10 +1175,22 @@ jobs:
       if: always()
       uses: actions/upload-artifact@v7
       with:
-        name: playwright-failure-artifacts
+        name: playwright-failure-artifacts-${{ matrix.suite }}
         path: frontend/test-results/
         retention-days: 14
         if-no-files-found: ignore
+
+  frontend-e2e:
+    name: Frontend e2e
+    needs: [frontend-e2e-groups]
+    if: always() && needs.frontend-e2e-groups.result != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+    - name: Require both Playwright groups
+      env:
+        RESULT: ${{ needs.frontend-e2e-groups.result }}
+      run: test "$RESULT" = success
 
   # --- Backend тесты ---
   frontend-release:
@@ -1656,13 +1744,19 @@ jobs:
           BUILDKIT_INLINE_CACHE=1
 
   # --- Интеграционные тесты ---
-  integration:
-    name: 🔗 Интеграционные тесты
+  # This runner owns its database and server and consumes no upstream build
+  # artifacts. Also exercise it on same-repository PRs changing this workflow.
+  integration-tests:
+    name: API integration through local PostgreSQL
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    needs: [backend-tests, frontend-lint, frontend-unit-tests, frontend-build, frontend-e2e, architecture-boundary, frontend-backend-parity]
-    # Integration remains a heavier gate: manual runs and push-to-main only.
-    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
+    needs: [ci-scope]
+    if: |
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       needs.ci-scope.outputs.unified_workflow_changed == 'true')
     services:
       postgres:
         image: postgres:16
@@ -1963,6 +2057,20 @@ jobs:
         if [ -f backend/server.pid ]; then
           kill $(cat backend/server.pid) 2>/dev/null || true
         fi
+
+  # Preserve the original integration status and all prerequisites for its
+  # consumers. A successful standalone API test cannot clear this gate alone.
+  integration:
+    name: 🔗 Интеграционные тесты
+    needs: [integration-tests, backend-tests, frontend-lint, frontend-unit-tests, frontend-build, frontend-e2e, architecture-boundary, frontend-backend-parity]
+    if: always() && needs.integration-tests.result != 'skipped'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+    - name: Require API integration and all original checks
+      env:
+        RESULTS: ${{ toJSON(needs.*.result) }}
+      run: jq -e 'length > 0 and all(.[]; . == "success")' <<< "$RESULTS"
 
   # --- Load Tests (Nightly/Manual) ---
   load-tests-nightly:
