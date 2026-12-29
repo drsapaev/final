@@ -8,10 +8,11 @@
 .cw-panel {
   --cw-line: var(--mac-border, #b7c3d1);
   --cw-highlight: var(--mac-accent, #0062c9);
+  --cw-panel-padding: clamp(12px, 2vw, 24px);
   display: grid;
   grid-template-columns: minmax(160px, 22%) minmax(0, 1fr);
   gap: 20px;
-  padding: clamp(12px, 2vw, 24px);
+  padding: var(--cw-panel-padding);
   border: 1px solid var(--cw-line);
   border-radius: 16px;
   color: var(--mac-text-primary);
