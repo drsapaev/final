@@ -12748,6 +12748,23 @@
               "title": "Target Date"
             },
             "description": "Дата очереди (YYYY-MM-DD), по умолчанию сегодня"
+          },
+          {
+            "name": "expected_daily_queue_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Expected Daily Queue Id"
+            }
           }
         ],
         "responses": {

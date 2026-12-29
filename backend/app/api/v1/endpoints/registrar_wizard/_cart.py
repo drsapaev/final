@@ -39,6 +39,10 @@ from app.services.encounter_creation import (
     resolve_new_encounter,
 )
 from app.services.encounter_financial_fence import FinancialFenceError
+from app.services.patient_access_audit import (
+    PatientAccessAuditError,
+    stage_registrar_cart_access,
+)
 from app.services.patient_subject_lock import (
     PatientSubjectLockError,
     lock_patient_subject,
@@ -337,7 +341,9 @@ def create_cart_appointments(
         # UPDATE either blocks (revalidated snapshot stays valid) or is
         # already visible here (cart rejected before any write).
         _revalidate_cart_doctor_eligibility_locked(db, cart_data.visits)
-        if all_free_service is not None and db.get_bind().dialect.name != "sqlite":
+        # A quote never reserves its patient. Lock every PostgreSQL cart in
+        # the existing order, after queue and doctor locks and before writes.
+        if db.get_bind().dialect.name != "sqlite":
             if not lock_patient_subject(db, cart_data.patient_id):
                 raise HTTPException(status_code=404, detail="Пациент не найден")
 
@@ -346,10 +352,6 @@ def create_cart_appointments(
         repeat_snapshots: dict[int, Any] = {}
         if effective_discount_mode == "repeat":
             try:
-                if db.get_bind().dialect.name != "sqlite" and not lock_patient_subject(
-                    db, cart_data.patient_id
-                ):
-                    raise HTTPException(status_code=404, detail="Пациент не найден")
                 # SQLite's FOR SHARE is a no-op; reread the doctor linkage
                 # after reserving its writer through the Patient capability.
                 _revalidate_cart_doctor_eligibility_locked(db, cart_data.visits)
@@ -806,6 +808,15 @@ def create_cart_appointments(
 
             confirm_in_cart(db, current_user, cart_data, created_visits)
         _attach_issued_ticket_prices(db, invoice_id, created_visits, queue_numbers)
+        # A failed response releases the idempotency claim. Make the first
+        # disclosure atomic with registration so a retry cannot double-book.
+        stage_registrar_cart_access(
+            db,
+            actor_user=current_user,
+            patient_id=cart_data.patient_id,
+            invoice_id=invoice_id,
+            request=http_request,
+        )
         if all_free_bearer is not None:
             check_bearer_expiry(all_free_bearer)
         db.commit()
@@ -962,19 +973,15 @@ def create_cart_appointments(
             print_tickets=print_tickets,
             created_visits=created_visits_info,
         )
-        from app.services.patient_access_audit import log_patient_access
-
-        log_patient_access(
-            db,
-            actor_user=current_user,
-            subject_patient_id=cart_data.patient_id,
-            resource_type="registrar_cart",
-            resource_id=str(response.invoice_id),
-            action="view",
-            request=http_request,
-        )
         return response
 
+    except PatientAccessAuditError:
+        db.rollback()
+        raise HTTPException(
+            status_code=503,
+            detail="Оформление временно недоступно",
+            headers={"Cache-Control": "no-store"},
+        ) from None
     except HTTPException:
         # Fix C (cart atomicity): ветка HTTPException (404 услуга и т.п.)
         # раньше делала raise без rollback — при внутренних коммитах

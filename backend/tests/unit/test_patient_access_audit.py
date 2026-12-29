@@ -22,11 +22,31 @@ import pytest
 from sqlalchemy.exc import StatementError
 
 from app.services.patient_access_audit import (
+    PatientAccessAuditError,
     _get_client_ip,
     _get_user_agent,
     log_patient_access,
     log_patient_access_many,
+    stage_registrar_cart_access,
 )
+
+
+def test_cart_access_requires_identified_staff_and_caller_commit():
+    db = MagicMock()
+    fields = dict(patient_id=42, invoice_id=17, request=None)
+    with pytest.raises(PatientAccessAuditError):
+        stage_registrar_cart_access(db, actor_user=SimpleNamespace(id=None), **fields)
+    db.add.assert_not_called()
+
+    stage_registrar_cart_access(
+        db, actor_user=SimpleNamespace(id=9, role="Registrar"), **fields
+    )
+    entry = db.add.call_args.args[0]
+    assert (entry.actor_staff_user_id, entry.subject_patient_id) == (9, 42)
+    assert (entry.resource_type, entry.resource_id) == ("registrar_cart", "17")
+    db.flush.assert_called_once_with([entry])
+    db.commit.assert_not_called()
+    db.rollback.assert_not_called()
 
 
 class TestPatientAccessAuditService:

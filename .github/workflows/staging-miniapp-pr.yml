@@ -64,6 +64,9 @@ on:
       native-lab-candidate:
         type: boolean
         default: false
+      native-lab-menu-drill:
+        type: boolean
+        default: false
       native-booking:
         type: boolean
         default: false
@@ -88,6 +91,7 @@ jobs:
     # Manual runs use main; the scoped infra PR can also prove the token-free job.
     if: >-
       github.repository == 'drsapaev/final' &&
+      !inputs.native-lab-menu-drill &&
       !inputs.native-arq &&
       !inputs.native-live &&
       !inputs.native-booking &&
@@ -746,9 +750,143 @@ jobs:
           printf 'Isolated Mini App teardown: %s.\n' "$result" >> "$GITHUB_STEP_SUMMARY"
           test "$result" = PASS
 
+  lab-menu-interruption:
+    if: >-
+      inputs.native-lab-menu-drill && github.repository == 'drsapaev/final' &&
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+      github.workflow_ref == 'drsapaev/final/.github/workflows/staging-miniapp-native-live.yml@refs/heads/main' &&
+      github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
+      github.run_attempt == '1' && github.workflow_sha == github.sha && inputs.source-sha == github.sha &&
+      !inputs.native-live && !inputs.native-live-merged && !inputs.native-menu && !inputs.native-booking &&
+      !inputs.native-arq && !inputs.native-registrar-arq && !inputs.native-registrar-candidate &&
+      !inputs.native-lab-arq && !inputs.native-lab-release && !inputs.native-lab-candidate &&
+      !inputs.native-queue-clear && !inputs.clear-staging-menu-queue && !inputs.confirm-queue-clear
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: staging-integrations
+    permissions: {}
+    env:
+      DRILL_SHA: ${{ github.workflow_sha }}
+    steps:
+      - name: Record the private menu before the drill
+        shell: bash
+        env:
+          STAGING_TELEGRAM_BOT_TOKEN: ${{ secrets.STAGING_TELEGRAM_BOT_TOKEN }}
+          STAGING_TELEGRAM_CHAT_ID: ${{ secrets.STAGING_TELEGRAM_CHAT_ID }}
+        run: |
+          set -euo pipefail
+          umask 077
+          cat > "$RUNNER_TEMP/lab-menu-drill.py" <<'PY'
+          import hmac
+          import http.client
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import sys
+          from urllib.parse import urlencode
+
+          URL = "https://miniapp-staging.finalclinic.fyi/telegram/mini-app/patient?section=appointments"
+
+          def require(ok):
+              if not ok:
+                  raise ValueError("menu drill stopped")
+
+          def call(method, data):
+              require(method in {"getMe", "getChat", "getWebhookInfo", "getChatMenuButton", "setChatMenuButton"})
+              token = os.environ["STAGING_TELEGRAM_BOT_TOKEN"]
+              conn = http.client.HTTPSConnection("api.telegram.org", timeout=8)
+              try:
+                  conn.request("POST", f"/bot{token}/{method}", urlencode(data),
+                               {"Content-Type": "application/x-www-form-urlencoded"})
+                  response = conn.getresponse()
+                  raw = response.read(65537)
+                  require(response.status == 200 and len(raw) <= 65536)
+                  result = json.loads(raw)
+                  require(result.get("ok") is True)
+                  return result["result"]
+              finally:
+                  conn.close()
+
+          def drill(phase):
+              token = os.environ["STAGING_TELEGRAM_BOT_TOKEN"]
+              raw = os.environ["STAGING_TELEGRAM_CHAT_ID"]
+              rid = os.environ["GITHUB_RUN_ID"]
+              require(re.fullmatch(r"[0-9]{3,20}:[A-Za-z0-9_-]{20,100}", token))
+              require(re.fullmatch(r"[1-9][0-9]{0,15}", raw) and int(raw) < 2**52)
+              require(re.fullmatch(r"[1-9][0-9]{0,18}", rid) and os.environ["GITHUB_RUN_ATTEMPT"] == "1")
+              require(os.environ["GITHUB_REF"] == "refs/heads/main" and
+                      os.environ["GITHUB_SHA"] == os.environ["DRILL_SHA"] == os.environ["LIVE_MAIN"])
+              args = {"chat_id": int(raw)}
+              me = call("getMe", {})
+              require(me["is_bot"] is True and me["username"].lower() == "kosmed_staging_bot"
+                      and type(me["id"]) is int and 0 < me["id"] < 2**52)
+              chat = call("getChat", args)
+              require(chat["id"] == int(raw) and chat["type"] == "private")
+              hook = call("getWebhookInfo", {})
+              require(hook["url"] == "" and hook["pending_update_count"] == 0)
+              default = call("getChatMenuButton", {})
+              prior = call("getChatMenuButton", args)
+              require(default in ({"type": "default"}, {"type": "commands"}))
+              require(prior in ({"type": "default"}, default))
+              # The recovery workflow binds v2 receipts to the exact bot, chat and attempt.
+              msg = f"kosmed/lab-menu-receipt/identity/v2\n{me['id']}\n{raw}\n{rid}\n1\n"
+              receipt = dict(v=2, run=rid, attempt="1", prior_default=default["type"],
+                             prior_chat=prior["type"], identity_binding=hmac.new(
+                                 token.encode("ascii"), msg.encode("ascii"), "sha256").hexdigest())
+              path = Path(os.environ["RUNNER_TEMP"]) / "menu-button-restore.json"
+              if phase == "snapshot":
+                  with path.open("x", encoding="utf-8") as out:
+                      json.dump(receipt, out, separators=(",", ":"))
+                  return
+              require(phase == "install" and re.fullmatch(r"[1-9][0-9]*", os.environ["ARTIFACT_ID"]))
+              require(json.loads(path.read_bytes()) == receipt)
+              button = dict(type="web_app", text=f"Mini App [{rid}.1]", web_app={"url": URL})
+              require(call("setChatMenuButton", {**args, "menu_button": json.dumps(button)}) is True)
+              require(call("getChatMenuButton", {}) == default and call("getChatMenuButton", args) == button)
+
+          if __name__ == "__main__":
+              try:
+                  drill(sys.argv[1])
+              except Exception:
+                  raise SystemExit("Lab drill stopped. Check the receipt and recover only the owned button.") from None
+          PY
+          LIVE_MAIN="$(env -u STAGING_TELEGRAM_BOT_TOKEN -u STAGING_TELEGRAM_CHAT_ID git ls-remote --exit-code https://github.com/drsapaev/final.git refs/heads/main | cut -f1)"
+          export LIVE_MAIN
+          python3 -I -B "$RUNNER_TEMP/lab-menu-drill.py" snapshot
+
+      - name: Save the immutable receipt before installing any button
+        id: drill-receipt
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: lab-menu-receipt-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/menu-button-restore.json
+          if-no-files-found: error
+          overwrite: false
+          retention-days: 7
+
+      - name: Install and verify only the run-owned staging button
+        shell: bash
+        env:
+          STAGING_TELEGRAM_BOT_TOKEN: ${{ secrets.STAGING_TELEGRAM_BOT_TOKEN }}
+          STAGING_TELEGRAM_CHAT_ID: ${{ secrets.STAGING_TELEGRAM_CHAT_ID }}
+          ARTIFACT_ID: ${{ steps.drill-receipt.outputs.artifact-id }}
+        run: |
+          set -euo pipefail
+          LIVE_MAIN="$(env -u STAGING_TELEGRAM_BOT_TOKEN -u STAGING_TELEGRAM_CHAT_ID git ls-remote --exit-code https://github.com/drsapaev/final.git refs/heads/main | cut -f1)"
+          export LIVE_MAIN
+          python3 -I -B "$RUNNER_TEMP/lab-menu-drill.py" install
+
+      - name: Interrupt the drill for separately approved menu recovery
+        shell: bash
+        run: |
+          echo "::error::Controlled interruption. Run staging-miniapp-menu-recovery.yml for $GITHUB_RUN_ID attempt 1 now."
+          exit 1
+
   native-protected-rehearsal:
     if: >-
       github.repository == 'drsapaev/final' &&
+      !inputs.native-lab-menu-drill &&
       github.event_name == 'workflow_dispatch' &&
       ((github.ref == 'refs/heads/main' && !inputs.native-menu) ||
        (github.ref == 'refs/heads/codex/telegram-patient-menu' && inputs.native-menu) ||
@@ -767,7 +905,7 @@ jobs:
         github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
         github.run_attempt == '1' && github.ref == 'refs/heads/main' && github.workflow_sha == github.sha &&
         github.workflow_ref == 'drsapaev/final/.github/workflows/staging-miniapp-native-live.yml@refs/heads/main' &&
-        inputs.source-sha == 'de42cd5325b8e33a022355c78ca5e55566984e91')) &&
+        inputs.source-sha == '892d40090aab5f0632204bb8537eebd07a28d8a9')) &&
       (!inputs.native-registrar-candidate ||
        (inputs.native-registrar-arq && inputs.native-arq && !inputs.native-lab-arq &&
         !inputs.native-lab-release && !inputs.native-lab-candidate && !inputs.native-protected &&
@@ -1174,7 +1312,7 @@ jobs:
             cat > "$d/verify-lab-candidate.sh" <<'SH'
           set -euo pipefail
           source=$1 sha=$2 workflow=$3 phase=$4
-          test "$sha" = de42cd5325b8e33a022355c78ca5e55566984e91
+          test "$sha" = 892d40090aab5f0632204bb8537eebd07a28d8a9
           [[ "$workflow" =~ ^[a-f0-9]{40}$ ]]
           test "$GITHUB_REPOSITORY" = drsapaev/final
           test "$GITHUB_EVENT_NAME" = workflow_dispatch
@@ -1188,10 +1326,10 @@ jobs:
             refs/heads/main:refs/remotes/origin/main
           test "$(git -C "$source" rev-parse refs/remotes/origin/main)" = "$workflow"
           git -C "$source" merge-base --is-ancestor "$sha" "$workflow"
-          test "$(git -C "$source" rev-parse "$sha^{tree}")" = 5ba60203dcaa46c61987417c37641e8ed2ad5a49
+          test "$(git -C "$source" rev-parse "$sha^{tree}")" = 8f35397b3087a8238a3ac84d227ae98df4ac9f4e
           test "$(git -C "$source" rev-parse "$sha:docs/audit-registry/registry.json")" = 093968f1364b9eb8004d6c5bf6bfa753e6f85045
-          # Pin both revisions across the reviewed Registrar role mapping change.
-          test "$(git -C "$source" rev-parse "$sha:ops/scripts/staging_lab_arq_worker.py")" = 56c7180509e4d4398ecd7cb69bd10ff4a88a941c
+          # Require the reviewed worker blob in both the candidate and the trusted workflow.
+          test "$(git -C "$source" rev-parse "$sha:ops/scripts/staging_lab_arq_worker.py")" = 18ea5817a158cc43f544b78b17097bf04813b274
           test "$(git -C "$source" rev-parse "$workflow:ops/scripts/staging_lab_arq_worker.py")" = 18ea5817a158cc43f544b78b17097bf04813b274
           test "$(git -C "$source" rev-parse "$workflow:ops/scripts/staging_miniapp_arq_check.py")" = 706ecb114ed1994c33ec552dd1514d9d6b787eaa
           git -C "$source" diff --quiet --no-ext-diff --no-textconv --no-renames --ignore-submodules=none \
@@ -2185,6 +2323,40 @@ jobs:
             emit_startup_failure backend_token
             exit 1
           fi
+      - name: Verify Lab candidate against its running backend and disposable database
+        if: inputs.native-lab-candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          d="$RUNNER_TEMP/miniapp-native-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          # The frozen application predates the verifier. Use the reviewed
+          # workflow copy, but resolve migration sources in the candidate.
+          checker="$d/check_acceptance_revision.py"
+          git -C "$d/source" show "$WORKFLOW_SHA:scripts/check_acceptance_revision.py" > "$checker"
+          test "$(git hash-object --no-filters "$checker")" = 7207fa75cb111a2a85d921bf35dab07955360d7a
+          if ! executed_sha="$("$d/compose" exec -T backend python -c \
+            'import json, urllib.request; print(json.load(urllib.request.urlopen("http://127.0.0.1:18000/", timeout=10))["version"])' 2>/dev/null)" ||
+            [[ ! "$executed_sha" =~ ^[a-f0-9]{40}$ ]]; then
+            echo '::error::Lab backend revision unavailable.'
+            exit 1
+          fi
+          # Preserve every row, including duplicates. Never consume partial output on failure.
+          if ! "$d/compose" exec -T postgres psql -XqAt -0 --set ON_ERROR_STOP=on \
+            -U miniapp_synthetic -d miniapp_synthetic \
+            -c 'BEGIN READ ONLY; SELECT version_num FROM public.alembic_version; COMMIT;' \
+            > "$d/lab-heads" 2>/dev/null; then
+            echo '::error::Lab database revision unavailable.'
+            exit 1
+          fi
+          mapfile -d '' -t heads < "$d/lab-heads"
+          observed=()
+          for head in "${heads[@]}"; do
+            observed+=("--observed-head=$head")
+          done
+          python3 -I -B "$checker" --repo "$d/source" --target-sha "$REVIEWED_SHA" \
+            --candidate-sha 892d40090aab5f0632204bb8537eebd07a28d8a9 --executed-sha "$executed_sha" \
+            --declared-head 0180_free_visit_guard "${observed[@]}" >> "$GITHUB_STEP_SUMMARY"
       - name: Verify Mini App revision and reject out-of-scope requests
         shell: bash
         run: |
@@ -2241,7 +2413,7 @@ jobs:
           )
           candidate_lab = (
               lab_probe and candidate == "true" and release == registrar == "false"
-              and reviewed == "de42cd5325b8e33a022355c78ca5e55566984e91"
+              and reviewed == "892d40090aab5f0632204bb8537eebd07a28d8a9"
           )
           if legacy_lab or candidate_lab:
               routes.append(f'    ~^POST:{prefix}sessions/list$ api;')
