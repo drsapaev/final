@@ -532,6 +532,7 @@ const en = {
     noQueue: "Today’s queue is unavailable. Check the schedule and room settings.",
   },
   common: {
+    session_extension_failed: 'Could not extend your session. Save your changes and sign in again.',
     clear: 'Clear input',
     save: 'Сохранить',
     save_draft: 'Сохранить черновик',

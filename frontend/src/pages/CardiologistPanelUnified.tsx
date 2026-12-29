@@ -10,6 +10,7 @@ import { useLocalStorage } from '../hooks/useLocalStorage';
 // P-021 (UX audit): warn the doctor 5 minutes before session expiry
 // so they can save their work instead of losing it to a silent 401.
 import { useSessionTimeoutWarning } from '../hooks/useSessionTimeoutWarning';
+import SessionWarningActions from '../components/common/SessionWarningActions';
 import { useCardiologistHotkeys } from '../hooks/useCardiologistHotkeys';
 // S-M-2 (история, ОТМЕНЕО Track 3-2): macos-Icon обёртка → lucide refs (§3.3)
 import { Card, Button } from '../components/ui/macos';
@@ -1991,30 +1992,18 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
               <p className="cardio-modal-text">
                 {tI18n('cardio.cardio_panel_session_warning_text')}
               </p>
-              <div className="cardio-modal-actions">
-                <Button
-                  variant="outline"
-                  onClick={() => {
-                    setSessionWarning(null);
-                    // Reset the warning flag so it can fire again if the
-                    // session is still expiring after dismissal.
-                  }}
-                >
-                  {tI18n('cardio.cardio_panel_session_warning_later')}
-                </Button>
-                <Button
-                  onClick={() => {
-                    setSessionWarning(null);
-                    // Trigger a token refresh by making any API call —
-                    // the api/client.js interceptor will refresh if needed.
-                    // A simple page reload also works but is more disruptive.
-                    notify.info(tI18n('cardio.session_extending'));
-                    loadMacOSCardiologyAppointments?.();
-                  }}
-                >
-                  {tI18n('cardio.cardio_panel_session_warning_extend')}
-                </Button>
-              </div>
+              <SessionWarningActions onRenewed={() => setSessionWarning(null)}>
+                {({ pending, extend }) => (
+                  <div className="cardio-modal-actions">
+                    <Button variant="outline" disabled={pending} onClick={() => setSessionWarning(null)}>
+                      {tI18n('cardio.cardio_panel_session_warning_later')}
+                    </Button>
+                    <Button disabled={pending} onClick={extend}>
+                      {pending ? tI18n('cardio.session_extending') : tI18n('cardio.cardio_panel_session_warning_extend')}
+                    </Button>
+                  </div>
+                )}
+              </SessionWarningActions>
             </div>
           </div>
         )}

@@ -1980,7 +1980,6 @@ const DermatologistPanelUnified = () => {
         <SessionWarningModal
           visible={!!sessionWarning}
           onDismiss={() => setSessionWarning(null)}
-          onExtend={() => notify.info(t('derma.session_extending'))}
         />
       )}
 

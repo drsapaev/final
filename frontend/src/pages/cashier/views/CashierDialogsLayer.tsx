@@ -27,7 +27,7 @@ import {
 } from '../../../components/ui/macos';
 import PaymentWidget from '../../../components/payment/PaymentWidget';
 import CashPaymentModal from '../../../components/payment/CashPaymentModal';
-import notify from '../../../services/notify';
+import SessionWarningActions from '../../../components/common/SessionWarningActions';
 import { formatUZS } from '../../../utils/formatCurrency';
 import type { Appointment } from '../../../types/domain/clinic';
 import {
@@ -371,20 +371,26 @@ const CashierDialogsLayer = ({
             <p className="cashier-session-warning-text">
               {tI18n('cashier.session_warning_text', { seconds: sessionSecondsLeft ?? '?' })}
             </p>
-            <div className="cashier-session-warning-actions">
-              <button
-                type="button"
-                onClick={dismissSessionWarning}
-                className="cashier-session-warning-btn cashier-session-warning-btn--secondary">
-                {tI18n('cashier.session_warning_dismiss')}
-              </button>
-              <button
-                type="button"
-                onClick={() => { dismissSessionWarning(); notify.info(tI18n('cashier.session_extending')); }}
-                className="cashier-session-warning-btn cashier-session-warning-btn--primary">
-                {tI18n('cashier.session_warning_extend')}
-              </button>
-            </div>
+            <SessionWarningActions onRenewed={dismissSessionWarning}>
+              {({ pending, extend }) => (
+                <div className="cashier-session-warning-actions">
+                  <button
+                    type="button"
+                    disabled={pending}
+                    onClick={dismissSessionWarning}
+                    className="cashier-session-warning-btn cashier-session-warning-btn--secondary">
+                    {tI18n('cashier.session_warning_dismiss')}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={pending}
+                    onClick={extend}
+                    className="cashier-session-warning-btn cashier-session-warning-btn--primary">
+                    {pending ? tI18n('cashier.session_extending') : tI18n('cashier.session_warning_extend')}
+                  </button>
+                </div>
+              )}
+            </SessionWarningActions>
           </div>
         </div>
       )}

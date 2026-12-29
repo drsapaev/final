@@ -532,6 +532,7 @@ const uzLatn = {
     noQueue: "Bugungi navbat mavjud emas. Jadval va xona sozlamalarini tekshiring.",
   },
   common: {
+    session_extension_failed: 'Sessiyani uzaytirib bo‘lmadi. O‘zgarishlarni saqlang va tizimga qayta kiring.',
     clear: 'Tozalash',
     save: 'Saqlash',
     save_draft: 'Qoralamani saqlash',

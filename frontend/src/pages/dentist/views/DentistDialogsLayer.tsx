@@ -13,7 +13,6 @@ import ProtocolTemplates from '../../../components/dental/ProtocolTemplates';
 import ScheduleNextModal from '../../../components/common/ScheduleNextModal';
 import SessionWarningModal from '../../../components/common/SessionWarningModal';
 import { XCircle } from 'lucide-react';
-import notify from '../../../services/notify';
 import logger from '../../../utils/logger';
 import { useTheme } from '../../../contexts/ThemeContext';
 import type { SelectedPatient } from '../dentistContracts';
@@ -325,7 +324,6 @@ export default function DentistDialogsLayer({
         <SessionWarningModal
           visible={!!sessionWarning}
           onDismiss={() => setSessionWarning(null)}
-          onExtend={() => notify.info(tI18n('dental.session_extending'))}
         />
       )}
     </>
