@@ -6,6 +6,7 @@ import type {
   QueuePayload,
   ReceptionState,
   ReceptionSlotArgs,
+  CallNextQueueArgs,
   OpenReceptionArgs,
   CloseReceptionArgs,
   QrData,
@@ -194,7 +195,8 @@ export async function fetchReceptionState({ targetDate, specialistId }: Receptio
     if (!Number.isSafeInteger(row?.id) || row.id <= 0 || ids.has(row.id)
       || typeof row.active !== 'boolean' || (row.opened_at !== null && !validOpening(row.opened_at))
       || (row.tag !== null && typeof row.tag !== 'string')
-      || (row.cabinet !== null && typeof row.cabinet !== 'string')) {
+      || (row.cabinet !== null && typeof row.cabinet !== 'string')
+      || (row.can_call_next !== undefined && typeof row.can_call_next !== 'boolean')) {
       throw new Error('Invalid daily queue');
     }
     ids.add(row.id);
@@ -241,15 +243,17 @@ export async function closeReceptionSlot({
 export async function callNextQueuePatient({
   specialistId,
   targetDate,
-}: {
-  specialistId: string | number;
-  targetDate: string;
-}): Promise<QueueActionResponse> {
+  expectedDailyQueueId,
+}: CallNextQueueArgs): Promise<QueueActionResponse> {
+  if (expectedDailyQueueId !== undefined
+    && (!Number.isSafeInteger(expectedDailyQueueId) || expectedDailyQueueId <= 0)) {
+    throw new Error('Invalid expected daily queue');
+  }
   const response = await api.post(
     `/queue/${Number(specialistId)}/call-next`,
     null,
     {
-      params: withParams({ target_date: targetDate }),
+      params: withParams({ target_date: targetDate, expected_daily_queue_id: expectedDailyQueueId }),
     }
   );
   return mapQueueActionResponseDto(response.data as Record<string, unknown>);

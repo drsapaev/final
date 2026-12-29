@@ -6,7 +6,7 @@ from sqlalchemy import event
 from app.crud.clinic import clinic_today
 from app.models.appointment import Appointment
 from app.models.clinic import Doctor
-from app.models.online_queue import DailyQueue, OnlineQueueEntry
+from app.models.online_queue import DailyQueue, OnlineQueueEntry, QueueResource
 from app.models.patient import Patient
 from app.models.queue_entry_transfer import QueueEntryTransfer
 from app.models.user import User
@@ -396,6 +396,64 @@ def test_doctor_cannot_use_registrar_transfer_route(
     ]
     source_row = next(row for row in worklist_rows if row["queue_entry_id"] == entry.id)
     assert "transfer_queue" not in source_row["available_actions"]
+
+
+def test_reception_call_capability_is_actor_and_day_scoped(
+    client, db_session, registrar_auth_headers, registrar_user, test_doctor
+):
+    from datetime import timedelta
+
+    from app.services.qr_queue_service import QRQueueService
+
+    physician = _source_queue(db_session, test_doctor)
+    resource_doctor = _target_doctor(
+        db_session, specialty="lab", username="synthetic_call_resource_owner"
+    )
+    resource = db_session.query(QueueResource).filter_by(queue_tag="lab").first()
+    if resource is None:
+        resource = QueueResource(
+            code="lab", queue_tag="lab", display_name="SYNTHETIC-LAB", active=True
+        )
+        db_session.add(resource)
+        db_session.flush()
+    current = DailyQueue(
+        day=physician.day, queue_resource_id=resource.id, queue_tag="lab", active=True
+    )
+    prior = DailyQueue(
+        day=physician.day - timedelta(days=1),
+        queue_resource_id=resource.id,
+        queue_tag="lab",
+        active=True,
+    )
+    db_session.add_all([current, prior])
+    db_session.commit()
+    for specialist, queue, allowed in (
+        (test_doctor, physician, False),
+        (resource_doctor, current, True),
+        (resource_doctor, prior, False),
+    ):
+        response = client.get(
+            "/api/v1/registrar/reception",
+            params={"day": queue.day.isoformat(), "specialist_id": specialist.id},
+            headers=registrar_auth_headers,
+        )
+        assert response.status_code == 200, response.text
+        rows = response.json()["queues"]
+        assert [row["id"] for row in rows] == [queue.id]
+        assert rows[0]["can_call_next"] is allowed
+
+    entry = _entry(db_session, current, 1)
+    db_session.commit()
+    called = QRQueueService(db_session).call_next_patient(
+        resource_doctor.id,
+        registrar_user.id,
+        current.day,
+        resource_allowed_roles=("Admin", "Doctor", "Registrar"),
+        expected_daily_queue_id=current.id,
+    )
+    assert called["patient"]["id"] == entry.id
+    db_session.refresh(entry)
+    assert entry.status == "called" and entry.called_by_user_id == registrar_user.id
 
 
 def test_reception_locks_the_selected_queue_and_rejects_outdated_commands(

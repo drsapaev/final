@@ -452,6 +452,8 @@ const ModernQueueManager = ({
     && specialists.some(item => String(item.id) === effectiveDoctor)
     && reception?.clinic_date === effectiveDate
     && !needsChoice && (selected ? selected.active : reception.queues.length === 0);
+  const registrarCanCall = Boolean(canManage && selected?.can_call_next === true
+    && reception?.queues.filter(row => row.active).length === 1);
 
   const changeReception = async () => {
     if (!canManage || !navigator.onLine) return;
@@ -494,6 +496,7 @@ const ModernQueueManager = ({
 
   // Вызов пациента
   const callPatient = async () => {
+    if (isRegistrarMode && (!registrarCanCall || !navigator.onLine)) return;
     if (actionSpecialty && (effectiveDate !== clinicDay || queueLoadError)) return;
     if (!effectiveDoctor) {
       toast.error(t('misc.mqm_select_doctor_only'));
@@ -503,7 +506,8 @@ const ModernQueueManager = ({
     try {
       const result = await callNextPatientInQueue({
         specialistId: effectiveDoctor,
-        targetDate: effectiveDate
+        targetDate: effectiveDate,
+        ...(isRegistrarMode && selected ? { expectedDailyQueueId: selected.id } : {}),
       });
       if (selectionKeyRef.current !== selectionKey) return;
 
@@ -519,6 +523,8 @@ const ModernQueueManager = ({
     } catch (error) {
       if (selectionKeyRef.current === selectionKey) {
         toast.error(getErrorMessage(error) || t('misc.mqm_call_patient_error'));
+        // A conflict or lost response invalidates the action hint, never retry the write.
+        if (isRegistrarMode) await loadQueue();
       }
     }
   };
@@ -837,7 +843,8 @@ const ModernQueueManager = ({
                 variant="primary"
                 size="default"
                 onClick={callPatient}
-                disabled={!effectiveDoctor || loading || Boolean(actionSpecialty && (effectiveDate !== clinicDay || queueLoadError))}
+                disabled={!effectiveDoctor || loading || (isRegistrarMode && !registrarCanCall)
+                  || Boolean(actionSpecialty && (effectiveDate !== clinicDay || queueLoadError))}
                 className="mqm-button-icon"
                 title="Backend call-next command">
                 <Bell size={16} color="white" aria-hidden="true" />
