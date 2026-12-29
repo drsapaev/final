@@ -34,7 +34,10 @@ def test_today_queues_exposes_actual_owner_for_each_entry(
     db_session.flush()
     test_doctor.cabinet = "205"
     second_doctor = Doctor(
-        user_id=second_user.id, specialty=test_doctor.specialty, active=True, cabinet="306"
+        user_id=second_user.id,
+        specialty=test_doctor.specialty,
+        active=True,
+        cabinet="306",
     )
     db_session.add(second_doctor)
 
@@ -236,7 +239,10 @@ def test_today_queues_exposes_actual_owner_for_each_entry(
         assert row["queue_cabinet"] == cabinet
         assert row["number"] == row["queue_position"] == 1
     for entry, year, address in zip(
-        entries, (1990, 1989, None), ("SYNTHETIC-A address", "SYNTHETIC-B address", None), strict=True
+        entries,
+        (1990, 1989, None),
+        ("SYNTHETIC-A address", "SYNTHETIC-B address", None),
+        strict=True,
     ):
         row = rows[("online_queue", entry.id)]
         assert row["patient_birth_year"] == year
@@ -314,14 +320,24 @@ def test_today_queues_projects_actions_from_the_linked_visit(
             department="cardiology",
             status=status,
         )
-        for status in ("pending_confirmation", "confirmed", "completed", "closed", "in_progress")
+        for status in (
+            "pending_confirmation",
+            "confirmed",
+            "completed",
+            "closed",
+            "in_progress",
+        )
     ]
     db_session.add_all(visits)
     db_session.flush()
-    db_session.add_all([
-        VisitService(visit_id=visit.id, service_id=test_service.id, name="SYNTHETIC", price=0)
-        for visit in visits
-    ])
+    db_session.add_all(
+        [
+            VisitService(
+                visit_id=visit.id, service_id=test_service.id, name="SYNTHETIC", price=0
+            )
+            for visit in visits
+        ]
+    )
     db_session.commit()
 
     response = client.get(
@@ -330,8 +346,16 @@ def test_today_queues_projects_actions_from_the_linked_visit(
         headers=registrar_auth_headers,
     )
     assert response.status_code == 200, response.text
-    rows = {row["visit_id"]: row for queue in response.json()["queues"] for row in queue["entries"]}
+    rows = {
+        row["visit_id"]: row
+        for queue in response.json()["queues"]
+        for row in queue["entries"]
+    }
     for visit in visits[:2]:
+        assert rows[visit.id]["queue_status"] is None
+        assert rows[visit.id]["visit_status"] == visit.status
+        assert rows[visit.id]["canonical_status"] == "scheduled"
+        assert not rows[visit.id]["can_start_visit"]
         assert rows[visit.id]["can_reschedule"] and rows[visit.id]["can_cancel"]
         assert {"reschedule", "cancel"} <= set(rows[visit.id]["available_actions"])
     for visit in visits[2:4]:
@@ -340,8 +364,12 @@ def test_today_queues_projects_actions_from_the_linked_visit(
     assert not rows[visits[4].id]["can_reschedule"]
 
     doctor_view = get_today_queues_page(
-        db=db_session, current_user=SimpleNamespace(role="Doctor"),
-        target_date=today.isoformat(), department=None, limit=100, offset=0,
+        db=db_session,
+        current_user=SimpleNamespace(role="Doctor"),
+        target_date=today.isoformat(),
+        department=None,
+        limit=100,
+        offset=0,
     )
     doctor_rows = [row for queue in doctor_view["queues"] for row in queue["entries"]]
     assert doctor_rows
@@ -398,24 +426,39 @@ def test_online_intake_direction_code_is_display_only(
     db_session.add(queue)
     db_session.flush()
     ticket = OnlineQueueEntry(
-        queue_id=queue.id, number=1, patient_name="SYNTHETIC-QR",
-        source="online", status="waiting",
+        queue_id=queue.id,
+        number=1,
+        patient_name="SYNTHETIC-QR",
+        source="online",
+        status="waiting",
     )
     desk = OnlineQueueEntry(
-        queue_id=queue.id, number=2, patient_name="SYNTHETIC-DESK",
-        source="desk", status="waiting",
+        queue_id=queue.id,
+        number=2,
+        patient_name="SYNTHETIC-DESK",
+        source="desk",
+        status="waiting",
     )
     procedure = Service(
-        name="SYNTHETIC procedure", queue_tag="cardiology",
-        service_code="K02", active=True, is_consultation=False,
+        name="SYNTHETIC procedure",
+        queue_tag="cardiology",
+        service_code="K02",
+        active=True,
+        is_consultation=False,
     )
     consultation = Service(
-        name="SYNTHETIC consultation", queue_tag="cardiology",
-        service_code="K01", active=False, is_consultation=True,
+        name="SYNTHETIC consultation",
+        queue_tag="cardiology",
+        service_code="K01",
+        active=False,
+        is_consultation=True,
     )
     other_consultation = Service(
-        name="SYNTHETIC other consultation", queue_tag="cardiology",
-        service_code="K03", active=False, is_consultation=True,
+        name="SYNTHETIC other consultation",
+        queue_tag="cardiology",
+        service_code="K03",
+        active=False,
+        is_consultation=True,
     )
     db_session.add_all([ticket, desk, procedure, consultation, other_consultation])
     db_session.commit()
@@ -457,9 +500,14 @@ def test_online_intake_direction_code_is_display_only(
     visit = Visit(patient_id=patient.id, doctor_id=test_doctor.id, visit_date=today)
     db_session.add(visit)
     db_session.flush()
-    db_session.add(VisitService(
-        visit_id=visit.id, service_id=procedure.id, name=procedure.name, price=20,
-    ))
+    db_session.add(
+        VisitService(
+            visit_id=visit.id,
+            service_id=procedure.id,
+            name=procedure.name,
+            price=20,
+        )
+    )
     ticket.patient_id = patient.id
     ticket.visit_id = visit.id
     db_session.commit()

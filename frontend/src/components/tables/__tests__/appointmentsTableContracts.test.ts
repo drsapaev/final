@@ -284,6 +284,26 @@ describe('appointmentsTableContracts — REG-FE-053 nested service search', () =
 });
 
 describe('appointmentsTableContracts — REG-FE-055 stable row keys', () => {
+  it('keeps unlinked QR entries distinct from equal visit IDs across pages', () => {
+    // Grouping by patient removes the individual ticket number and session.
+    const common = { record_type: 'online_queue', department: 'cardiology' };
+    const rows = Array.from({ length: 20 }, (_, index) => {
+      const id = index + 1;
+      return [
+        { ...common, id, visit_id: null, queue_entry_id: id },
+        { ...common, id: id + 20, visit_id: id, queue_entry_id: id + 20 },
+      ];
+    }).flat();
+    const keys = rows.map((row, index) => getEnhancedAppointmentRowKey(row as never, index % 20));
+    expect(new Set(keys).size).toBe(rows.length);
+    expect(getEnhancedAppointmentRowKey(rows[0] as never, 19)).toBe(keys[0]);
+  });
+
+  it('never uses a shared daily queue ID in place of an individual record ID', () => {
+    const key = (id: number) => getEnhancedAppointmentRowKey({ queue_id: 8, id } as never, 0);
+    expect(key(10)).not.toBe(key(11));
+  });
+
   it('the same record keeps its key when reordering changes its index', () => {
     const row = { appointment_id: 42, record_type: 'visit' } as never;
     const keyAtPosition0 = getEnhancedAppointmentRowKey(row, 0);

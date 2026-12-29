@@ -13,6 +13,7 @@
     any other deploy/restart attempt FAILS immediately without killing
     processes, restarting, or mutating git state.
 
+    Deploy checks the backend Python's Alembic CLI before stopping uvicorn.
     The managed uvicorn listener is stopped and verified absent BEFORE any
     migration runs. A failed stop prevents migrations; a failed migration
     leaves the listener stopped and does not launch the new runtime.
@@ -25,6 +26,8 @@
                        runtime. -SkipMigrations skips the alembic step for
                        a deliberate code-only deploy. -ExpectedRevision
                        requires the fetched main to match a tested Git SHA.
+                       Only a pinned deploy with migrations can attest frontend
+                       readiness. A failed attestation leaves the API running.
       -RestartRuntime  restart the CURRENTLY DEPLOYED runtime only — no git
                        fetch/pull/mutation, no migrations. This is the only
                        mode a watchdog may call (it must never deploy).
@@ -41,7 +44,7 @@ param(
     [switch]$RestartRuntime,
     [switch]$Deploy,
     [switch]$SkipMigrations,
-    [ValidatePattern('^[0-9a-fA-F]{40}$')]
+    [ValidatePattern('\A[0-9a-fA-F]{40}\z')]
     [string]$ExpectedRevision
 )
 
@@ -183,6 +186,37 @@ try {
     $launcher = Join-Path $MainTree 'scripts\run_uvicorn_prod.ps1'
     if (-not (Test-Path $launcher)) { Fail "launcher script not found at $launcher." }
 
+    # Probe the same isolated module used below. Windows application control
+    # can reject a generated console launcher even when venv Python works.
+    $runMigrations = $Deploy -and -not $SkipMigrations
+    if ($runMigrations) {
+        $alembicArgs = @('-I', '-B', '-m', 'alembic', '-c', 'alembic.ini')
+        foreach ($file in 'alembic.ini', 'alembic\env.py') {
+            if (-not (Test-Path -LiteralPath (Join-Path $backendDir $file) -PathType Leaf)) {
+                Fail "Alembic preflight failed: missing backend\$file."
+            }
+        }
+        Push-Location $backendDir
+        $previousPreference = $ErrorActionPreference
+        try {
+            # Windows PowerShell 5.1 reports redirected stderr as errors.
+            # Accept only the validated version and an explicit zero exit.
+            $global:LASTEXITCODE = -1
+            $ErrorActionPreference = 'Continue'
+            $version = @(& $python @alembicArgs --version 2>$null)
+            $probeExit = $LASTEXITCODE
+        } catch {
+            Fail 'Alembic preflight failed: could not launch backend Python.'
+        } finally {
+            $ErrorActionPreference = $previousPreference
+            Pop-Location
+        }
+        if ($probeExit -ne 0 -or $version.Count -ne 1 -or $version[0] -cnotmatch '^alembic [0-9]+\.[0-9]+(\.[0-9]+)?$') {
+            Fail 'Alembic preflight failed: check the Alembic installation in the backend venv.'
+        }
+        Write-Host 'deploy_restart: Alembic preflight passed.'
+    }
+
     # --- Stop current uvicorn -------------------------------------------------
     # Remember the OLD listener pid: if the kill fails (e.g. an elevated
     # process vs a non-elevated shell) and the same pid still answers the
@@ -216,20 +250,14 @@ try {
     # queue_entries.called_by_user_id before 0054 ran, and
     # /registrar/queues/today 500-ed for every registrar until the
     # migration was applied by hand.
-    if ($Deploy -and -not $SkipMigrations) {
+    if ($runMigrations) {
         Write-Host 'deploy_restart: applying database migrations (alembic upgrade head)...'
-        $alembic = Join-Path (Join-Path $backendDir '.venv\Scripts') 'alembic.exe'
         Push-Location $backendDir
         try {
-            # EAP=Continue around native 2>&1: alembic writes its INFO logs to
-            # stderr, and with EAP='Stop' the first one would be a terminating
-            # NativeCommandError before any migration output is visible.
-            $prevEap = $ErrorActionPreference
-            $ErrorActionPreference = 'Continue'
-            & $alembic upgrade head 2>&1 | ForEach-Object { Write-Host "alembic: $_" }
-            $alembicExit = $LASTEXITCODE
-            $ErrorActionPreference = $prevEap
-            if ($alembicExit -ne 0) {
+            # Keep native stderr separate so INFO lines are not PowerShell
+            # errors and a failed process launch still terminates the deploy.
+            & $python @alembicArgs upgrade head
+            if ($LASTEXITCODE -ne 0) {
                 Fail 'alembic upgrade head failed - resolve manually, then re-run deploy. The runtime was not restarted.'
             }
         } finally {
@@ -241,12 +269,24 @@ try {
     # Single launch point with persistent logging (tools\uvicorn_backend.log):
     # the same script the logon autostart uses, so the command line and the
     # log destination live in exactly one place.
+    $verifyFrontend = $runMigrations -and $ExpectedRevision
+    $launcherArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $launcher)
+    if ($verifyFrontend) {
+        # A later restart at the same commit cannot inherit this launch.
+        $frontendLaunchId = [guid]::NewGuid().ToString('N')
+        $launcherArgs += @('-FrontendLaunchId', $frontendLaunchId)
+    }
     Start-Process -FilePath 'powershell.exe' `
-        -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $launcher `
+        -ArgumentList $launcherArgs `
         -WorkingDirectory $MainTree `
         -WindowStyle Hidden
 
     # --- Health poll -----------------------------------------------------------
+    $healthOptions = @{}
+    if ($verifyFrontend) {
+        $healthOptions.MaximumRedirection = 0
+        $healthOptions.Headers = @{ 'Cache-Control' = 'no-cache' }
+    }
     $deadline = (Get-Date).AddSeconds($HealthTimeoutSec)
     $healthFailure = 'no healthy HTTP response'
     do {
@@ -257,10 +297,16 @@ try {
             continue
         }
         try {
-            $health = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/api/v1/health" -TimeoutSec 5
+            $health = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/api/v1/health" -TimeoutSec 5 @healthOptions
         } catch {
             $healthFailure = 'no healthy HTTP response'
             continue
+        }
+        # A string "false" is truthy in PowerShell. Array comparisons can
+        # also produce an empty result that looks like a successful match.
+        if ($verifyFrontend -and ($health.ok -isnot [bool] -or
+                $health.db -isnot [string] -or $health.revision -isnot [string])) {
+            Fail 'Cannot verify frontend readiness from the runtime health response.'
         }
         if (-not $health.ok) {
             $healthFailure = 'no healthy HTTP response'
@@ -282,6 +328,32 @@ try {
                 continue
             }
             Write-Host "deploy_restart: verified revision $deployRevision."
+        }
+        # Keep the deploy mutex while the isolated helper verifies the DB
+        # head and both API origins for this exact revision. Never retry a
+        # failed attestation by restarting an already healthy backend.
+        if ($verifyFrontend) {
+            try {
+                Push-Location $backendDir
+                $previousPreference = $ErrorActionPreference
+                try {
+                    $verifier = Join-Path $MainTree 'scripts\verify_frontend_release.py'
+                    # Windows PowerShell 5.1 wraps redirected native stderr
+                    # (even Alembic INFO) as errors. Only an explicit zero
+                    # from this invocation proves success.
+                    $global:LASTEXITCODE = -1
+                    $ErrorActionPreference = 'Continue'
+                    & $python -I -B $verifier --revision $deployRevision --launch-id $frontendLaunchId *> $null
+                    $verified = $LASTEXITCODE -eq 0
+                } finally {
+                    $ErrorActionPreference = $previousPreference
+                    Pop-Location
+                }
+            } catch {
+                $verified = $false
+            }
+            if (-not $verified) { Fail 'API running, frontend promotion held.' }
+            Write-Host "deploy_restart: frontend readiness verified for $deployRevision."
         }
         Write-Host "deploy_restart: healthy (db=$($health.db)) on port $Port (listener pid=$listenerPid)."
         exit 0

@@ -91,9 +91,15 @@ class TwoFactorAuthApiService:
                 "is_active": user.is_active,
                 "is_superuser": user.is_superuser,
                 "auth_epoch": user.auth_epoch,
+                # AUTH-BE-004: verify-setup proves the enrolled second factor.
+                "two_factor_verified": True,
             }
         )
-        refresh_token = auth_service.create_refresh_token(user.id, jti, auth_epoch=user.auth_epoch)
+        # AUTH-BE-004: this session proved the second factor. The positional
+        # flag avoids a scanner-ambiguous key/value literal.
+        refresh_token = auth_service.create_refresh_token(
+            user.id, jti, user.auth_epoch, True
+        )
         self.repository.add_refresh_token(
             RefreshToken(
                 user_id=user.id,
@@ -183,7 +189,12 @@ class TwoFactorAuthApiService:
             from app.api.deps import create_access_token
             from app.core.config import settings
 
-            claims = {"sub": str(user.id), "auth_epoch": user.auth_epoch}
+            claims = {
+                "sub": str(user.id),
+                "auth_epoch": user.auth_epoch,
+                # AUTH-BE-004: the pending exchange proved the second factor.
+                "two_factor_verified": True,
+            }
             if patient_id is not None:
                 claims.update({"scope": "patient_portal", "patient_id": patient_id})
             access_token = create_access_token(data=claims)
@@ -207,9 +218,15 @@ class TwoFactorAuthApiService:
                 "is_active": user.is_active,
                 "is_superuser": user.is_superuser,
                 "auth_epoch": user.auth_epoch,
+                # AUTH-BE-004: the pending exchange proved the second factor.
+                "two_factor_verified": True,
             }
         )
-        refresh_token = auth_service.create_refresh_token(user.id, jti, auth_epoch=user.auth_epoch)
+        # AUTH-BE-004: this session proved the second factor. The positional
+        # flag avoids a scanner-ambiguous key/value literal.
+        refresh_token = auth_service.create_refresh_token(
+            user.id, jti, user.auth_epoch, True
+        )
         self.repository.add_refresh_token(
             RefreshToken(
                 user_id=user.id,

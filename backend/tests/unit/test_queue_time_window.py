@@ -9,6 +9,7 @@ import app.services.queue_service as queue_service
 from app.models.clinic import Doctor
 from app.models.online_queue import DailyQueue, OnlineQueueEntry
 from app.models.patient import Patient
+from app.models.user import User
 from app.models.visit import Visit
 from app.services.queue_service import QueueBusinessService
 
@@ -238,7 +239,22 @@ def test_assign_queue_token_enforces_sensitive_qr_ttl_floor(monkeypatch):
 
 
 def _queue_with_entries(db_session, *, target_day: date):
-    doctor = Doctor(specialty="cardiology", cabinet="101")
+    user = User(
+        username=f"queue_time_doctor_{target_day.isoformat()}",
+        email=f"queue_time_doctor_{target_day.isoformat()}@example.test",
+        full_name="Queue Time Doctor",
+        hashed_password="x",
+        role="Doctor",
+        is_active=True,
+    )
+    db_session.add(user)
+    db_session.flush()
+    doctor = Doctor(
+        user_id=user.id,
+        specialty="cardiology",
+        cabinet="101",
+        active=True,
+    )
     db_session.add(doctor)
     db_session.flush()
 
@@ -319,7 +335,7 @@ def test_staff_call_next_patient_preserves_queue_time(db_session, monkeypatch):
         db_session,
         queue_id=daily_queue.id,
         target_date=target_day,
-        actor_user_id=42,
+        actor_user_id=daily_queue.specialist.user_id,
         commit=False,
     )
 

@@ -31,6 +31,8 @@ import { useConfirm } from '../../common/ConfirmDialog';
 // CANCELLED) забыли бы обновить LabResultsSection — пациенту показалось бы
 // 'Unknown'. Теперь используется единый источник истины.
 import { formatLabStatus, getLabStatusVariant } from '../../laboratory/labUiLabels';
+import LabCriticalAcknowledgement from '../../laboratory/LabCriticalAcknowledgement';
+import { getLabOperationsLabels } from '../../laboratory/labOperationsLabels';
 // STRAT#12: t() и tInterpolate() для i18n — order confirm dialog мигрирован.
 import logger from '@/utils/logger';
 import notify from '@/services/notify';
@@ -53,6 +55,8 @@ interface LabReportInstance {
   finalized_at?: string;
   updated_at?: string;
   flagged_findings_count?: number;
+  managed_release?: boolean;
+  supersedes_instance_id?: number | null;
   status?: string;
 }
 
@@ -73,6 +77,7 @@ interface LabTemplate {
 }
 
 interface LabResultsSectionProps {
+  viewOnly?: boolean;
   patientId?: string | number | null;
   visitId?: string | number | null;
   disabled?: boolean;
@@ -92,8 +97,9 @@ function formatDate(dateStr: unknown): string {
   }
 }
 
-export function LabResultsSection({ patientId, visitId, disabled = false, reviewerId }: LabResultsSectionProps) {
-  const { t: rawT } = useTranslation(); const t = rawT;
+export function LabResultsSection({ patientId, visitId, disabled = false, reviewerId, viewOnly = false }: LabResultsSectionProps) {
+  const { t, language } = useTranslation();
+  const labLabels = getLabOperationsLabels(language);
   // ADR-0015: lab reporting API accessed via hook.
   const labReportingApi = useLabReporting();
   const { listInstances } = labReportingApi;
@@ -117,6 +123,14 @@ export function LabResultsSection({ patientId, visitId, disabled = false, review
   const resultsFailed = !loading && activeResultList?.rows === null;
   const metadataFailed = activeLabState?.refresh === labReload && activeLabState.error;
   const canReview = !loading && !resultsFailed && activeLabState?.refresh === labReload && !activeLabState.error;
+  const criticalVisitId = Number(visitId);
+  // Exact-chart rows keep in-flight acknowledgements mounted during a refresh.
+  const criticalReports = patientId != null
+    && Number.isSafeInteger(criticalVisitId) && criticalVisitId > 0
+    ? instances.filter((instance) => String(instance.patient_id) === String(patientId)
+      && String(instance.visit_id) === String(visitId)
+      && Number.isSafeInteger(Number(instance.id)) && Number(instance.id) > 0)
+    : [];
 
   // UX-AUDIT-FIX9: useConfirm для подтверждения создания заказа на анализы.
   // Ранее один клик в модалке «Заказать анализы» мгновенно создавал заказ
@@ -179,6 +193,7 @@ export function LabResultsSection({ patientId, visitId, disabled = false, review
       const seenIds = new Set<string>();
       const merged = collected
         .filter((r) => r.status === 'FINALIZED' || r.status === 'PRINTED')
+        .filter((r) => !viewOnly || (r.visit_id != null && r.patient_id != null))
         .filter((r) => (r.visit_id === undefined || visitId == null || String(r.visit_id) === String(visitId))
           && (r.patient_id === undefined || patientId == null || String(r.patient_id) === String(patientId)))
         .filter((r) => {
@@ -199,7 +214,7 @@ export function LabResultsSection({ patientId, visitId, disabled = false, review
       logger.warn('[LabResultsSection] Failed to load lab instances', { error: errShape?.message });
       setResultList({ scope: labScope, refresh: labReload, rows: null });
     }
-  }, [labReload, labScope, listInstances, patientId, visitId]);
+  }, [labReload, labScope, listInstances, patientId, visitId, viewOnly]);
 
   useEffect(() => {
     if (!patientId && !visitId) return;
@@ -301,7 +316,7 @@ export function LabResultsSection({ patientId, visitId, disabled = false, review
   const handleOrder = async (templateId: string | number, templateName: string) => {
     const startContext = contextRef.current;
     const epoch = contextEpoch.current;
-    if (orderIntentRef.current === epoch || disabled || !patientId || !visitId) return;
+    if (orderIntentRef.current === epoch || disabled || viewOnly || !patientId || !visitId) return;
     orderIntentRef.current = epoch;
     setOrdering(true);
     const contextChanged = () =>
@@ -354,6 +369,10 @@ export function LabResultsSection({ patientId, visitId, disabled = false, review
     const reportDetails = new Map([
       ...(labs?.orders.flatMap(order => order.reports) ?? []), ...(labs?.unlinked_reports ?? []),
     ].map(report => [report.id, report]));
+    const replacedIds = new Set(instances.flatMap((instance) => {
+      const prior = instance.supersedes_instance_id ?? reportDetails.get(Number(instance.id))?.supersedes_instance_id;
+      return prior == null ? [] : [String(prior)];
+    }));
     const groups = new Map<number | undefined, LabReportInstance[]>();
     for (const instance of instances) {
       const orderId = reportOrder.get(Number(instance.id))?.id;
@@ -370,6 +389,7 @@ export function LabResultsSection({ patientId, visitId, disabled = false, review
           )}</h4>}
           {group.map((instance) => {
             const details = reportDetails.get(Number(instance.id));
+            const prior = instance.supersedes_instance_id ?? details?.supersedes_instance_id;
             const pdfPhase = pdfDownloads?.scope === labScope ? pdfDownloads.phases[String(instance.id)] : undefined;
             const reportTitle = instance.template?.name || instance.template?.code || details?.template_name
               || instance.template_name || instance.template_code || t('emr_workspace.lab_report', { id: instance.id });
@@ -403,6 +423,11 @@ export function LabResultsSection({ patientId, visitId, disabled = false, review
               </div>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+              {replacedIds.has(String(instance.id)) ? (
+                <Badge variant="default" size="small">{labLabels.replaced}</Badge>
+              ) : prior != null ? (
+                <Badge variant="default" size="small">{labLabels.corrected} #{prior}</Badge>
+              ) : null}
               <Badge variant={getLabStatusVariant(instance.status || '') || 'default'} size="small">
                 {formatLabStatus(instance.status || '') || instance.status}
               </Badge>
@@ -425,7 +450,7 @@ export function LabResultsSection({ patientId, visitId, disabled = false, review
           </div>
           {pdfPhase === 'error' && <p role="alert">{t('emr_workspace.lab_download_pdf_failed')}</p>}
           {details && visitId && patientId && <LabVersionReview key={`${labScope}:${details.id}`} report={details}
-            visitId={visitId} patientId={patientId} reviewerId={canReview ? reviewerId : undefined} retry={refreshLabs} />}
+            visitId={visitId} patientId={patientId} reviewerId={canReview && !viewOnly ? reviewerId : undefined} retry={refreshLabs} />}
           </div>;
           })}
         </section>)}
@@ -441,7 +466,7 @@ export function LabResultsSection({ patientId, visitId, disabled = false, review
           signed/read-only EMR (аккордеон раскрывается, PDF доступен);
           disabled больше не глушит pointer-events всего блока. */}
       <EMRSection
-        title="Результаты анализов"
+        title={t('misc.ppu_lab_results_title')}
         icon={<FileText size={16} aria-hidden="true" />}
         badge={instances.length ? String(instances.length) : undefined}
         defaultOpen={instances.length > 0}
@@ -449,19 +474,31 @@ export function LabResultsSection({ patientId, visitId, disabled = false, review
           <Button type="button" variant="ghost" size="small" onClick={refreshLabs} disabled={loading}>
             {t(resultsFailed || metadataFailed ? 'emr_workspace.retry' : 'emr_workspace.lab_refresh')}
           </Button>
-          {!disabled && patientId && <Button variant="outline" size="small" onClick={handleOpenOrderModal}>
+          {!disabled && !viewOnly && patientId && <Button variant="outline" size="small" onClick={handleOpenOrderModal}>
             <Plus size={14} style={{ marginRight: 4 }} aria-hidden="true" />
-            Заказать анализы
+            {t('misc.order_labs')}
           </Button>}
         </div> : null}
       >
         {renderContent()}
+        {/* Critical follow-up applies to both standard and managed releases. */}
+        {criticalReports.length > 0 && (
+          <LabCriticalAcknowledgement
+            viewOnly={viewOnly}
+            key={labScope}
+            visitId={criticalVisitId}
+            refresh={labReload}
+            reportsReady={!loading && !resultsFailed}
+            reportIds={criticalReports.map((instance) => Number(instance.id))}
+            labels={labLabels}
+          />
+        )}
       </EMRSection>
 
       {/* P1 fix: Order lab tests modal */}
-      {showOrderModal && (
+      {!viewOnly && showOrderModal && (
         <Dialog open={showOrderModal} onClose={() => setShowOrderModal(false)} maxWidth="sm" fullWidth>
-          <DialogTitle>Заказать анализы</DialogTitle>
+          <DialogTitle>{t('misc.order_labs')}</DialogTitle>
           <DialogContent className="emr-workspace-dialog-body">
             <div style={{ paddingTop: '8px', display: 'grid', gap: '8px' }}>
               {templatesLoading ? (

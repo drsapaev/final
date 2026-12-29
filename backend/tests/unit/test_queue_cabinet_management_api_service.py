@@ -275,7 +275,7 @@ class TestQueueCabinetManagementApiService:
 
         manager = SimpleNamespace(connections=[], broadcast_patient_call=AsyncMock())
         display_service = DisplayWebSocketApiService(
-            db=None,
+            db=db_session,
             repository=SimpleNamespace(
                 get_queue_entry=lambda _entry_id: SimpleNamespace(
                     id=entry.id,
@@ -293,7 +293,7 @@ class TestQueueCabinetManagementApiService:
         result = await display_service.call_patient(
             entry_id=entry.id,
             board_ids=[],
-            current_user=SimpleNamespace(id=admin_user.id, role="Admin"),
+            current_user=db_session.get(User, doctor.user_id),
         )
 
         assert result["call_data"]["cabinet"] == "305"
@@ -529,8 +529,10 @@ class TestQueueCabinetManagementApiService:
         ]
 
     def test_apply_endpoint_same_key_replays_without_duplicate_audit(
-        self, client, db_session, admin_auth_headers, monkeypatch
+        self, client, db_session, admin_user, admin_auth_headers, monkeypatch
     ):
+        admin_user.is_superuser = False
+        db_session.commit()
         clinic_day = date(2026, 10, 6)
         monkeypatch.setattr(
             "app.services.queue_cabinet_management_api_service.clinic_today",
@@ -571,6 +573,16 @@ class TestQueueCabinetManagementApiService:
         assert first.status_code == 200
         assert second.status_code == 200
         assert second.json() == first.json()
+
+        admin_user.role = "Registrar"
+        db_session.commit()
+        denied = client.post(
+            "/api/v1/admin/queues/cabinet-info/apply",
+            json=body,
+            headers=headers,
+        )
+        assert denied.status_code == 403, denied.text
+        assert "changed_queue_ids" not in denied.json()
         assert doctor_queue.cabinet_number == "302"
         assert (
             db_session.query(AuditLog)

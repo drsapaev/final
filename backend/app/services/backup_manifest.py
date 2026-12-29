@@ -8,7 +8,7 @@ retention -> R2 upload with size+SHA-256 HeadObject verification.
 ``read_backup_check()`` turns that manifest into the ``checks.backup``
 block: fresh + verified => ``ok``; manifest missing => ``none``;
 too old => ``stale``; manifest without a completed R2 verification =>
-``incomplete``; archive hash no longer matching the manifest =>
+``incomplete``; archive size or hash no longer matching the manifest =>
 ``hash_mismatch``. A stale/incomplete backup is NOT an API availability
 failure and must never flip the endpoint's overall status.
 """
@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -60,7 +61,9 @@ def read_backup_check(
         if completed_dt.tzinfo is None:
             completed_dt = completed_dt.replace(tzinfo=UTC)
         age_hours = round(
-            ((now if now is not None else time.time()) - completed_dt.timestamp()) / 3600.0, 1
+            ((now if now is not None else time.time()) - completed_dt.timestamp())
+            / 3600.0,
+            1,
         )
     except Exception:
         return {"status": "unknown", "error": "manifest has no valid completed_at_utc"}
@@ -81,6 +84,17 @@ def read_backup_check(
     if age_hours > STALE_AFTER_HOURS:
         return {**base, "status": "stale", "r2_verified": True}
 
+    expected = manifest.get("sha256")
+    expected_size = manifest.get("size_bytes")
+    if (
+        not isinstance(expected, str)
+        or re.fullmatch(r"[0-9a-fA-F]{64}", expected) is None
+        or not isinstance(expected_size, int)
+        or isinstance(expected_size, bool)
+        or expected_size <= 0
+    ):
+        return {**base, "status": "incomplete", "r2_verified": False}
+
     archive_name = str(manifest.get("archive") or "")
     archive_path = backup_dir / archive_name
     if not archive_name or not archive_path.is_file():
@@ -89,9 +103,11 @@ def read_backup_check(
         # passing; the R2 copy is still the offsite source of truth.
         return {**base, "status": "archive_missing", "r2_verified": True}
 
-    expected = str(manifest.get("sha256") or "")
-    actual = hashlib.sha256(archive_path.read_bytes()).hexdigest()
-    if expected and actual != expected:
+    archive = archive_path.read_bytes()
+    if (
+        len(archive) != expected_size
+        or hashlib.sha256(archive).hexdigest() != expected.lower()
+    ):
         return {**base, "status": "hash_mismatch", "r2_verified": True}
 
     return {**base, "status": "ok", "r2_verified": True, "archive_local": True}

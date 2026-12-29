@@ -1,0 +1,17 @@
+# Only for an isolated synthetic web booking probe after setup or setup-browser.
+# Start backend and frontend explicitly. No integration worker in this scope.
+services:
+  backend:
+    environment:
+      DATABASE_URL: postgresql+psycopg://staging_web_booking:${STAGING_WEB_PASSWORD:?missing disposable web password}@postgres:5432/clinic_web_staging
+      TRUSTED_DB_SCHEMA: public
+      TRUSTED_DB_SCHEMA_OWNER: pg_database_owner
+      TRUSTED_DB_RUNTIME_ROLE: staging_web_booking
+      TRUSTED_AUTH_TABLE_OWNER: clinic_web_seed
+      TRUSTED_AUTH_USERS_OWNER: clinic_web_seed
+      RUN_ALEMBIC_ON_START: "0"
+      ENSURE_ADMIN: "0"
+      ADMIN_PASSWORD: ""
+      WORKERS: "1"
+      ENABLE_FALLBACK_AUTH: "false"
+      IDEMPOTENCY_REDIS_URL: redis://redis:6379/0

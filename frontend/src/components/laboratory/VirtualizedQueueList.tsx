@@ -1,9 +1,6 @@
-
 import { useRef, useEffect } from 'react';
-import { useVirtualizer } from '@tanstack/react-virtual';
-// STRAT#28: QueueCard already wrapped in React.memo for per-item performance.
+import { measureElement as measureVirtualRow, useVirtualizer } from '@tanstack/react-virtual';
 import QueueCard from './QueueCard';
-// STRAT#27: t() for load-more button labels.
 import { Button } from '../ui/macos';
 import { useTranslation } from '../../i18n/useTranslation';
 import { ArrowDown, RotateCw } from 'lucide-react';
@@ -21,30 +18,12 @@ interface VirtualizedQueueListProps {
   hasMore?: boolean;
   loadingMore?: boolean;
   queueTotal?: number;
+  worklist?: boolean;
 }
 
-/**
- * STRAT#27: VirtualizedQueueList — virtualized rendering for 1000+ queue entries.
- *
- * Ранее LabQueueWorkbench рендерил все visibleCount записей через .slice().map().
- * При 100+ записях это вызывало тормоза DOM. Теперь используется
- * @tanstack/react-virtual (уже установлен в проекте, используется в ChatWindow)
- * — рендерятся только видимые в viewport карточки + overscan buffer.
- *
- * Performance: O(visible_count) вместо O(total_count) DOM nodes.
- * При 1000 записях рендерится ~15-20 карточек вместо всех 1000.
- *
- * Props:
- *   - appointments: full sorted array (virtualizer handles which to render)
- *   - selectedAppointment: for isSelected check
- *   - onOpenAppointment: click handler
- *   - onLoadMore: server-side pagination callback
- *   - hasMore: whether more entries can be loaded from server
- *   - loadingMore: loading state for load-more button
- *   - queueTotal: total entries on server (for remaining count)
- */
-const CARD_ESTIMATE_HEIGHT = 180; // average card height with services + badges
-const OVERSCAN = 5; // render 5 extra cards above/below viewport
+/** STRAT#27: keep large daily queues responsive through virtualized rows. */
+const CARD_ESTIMATE_HEIGHT = 76;
+const OVERSCAN = 6;
 
 export default function VirtualizedQueueList({
   appointments,
@@ -54,71 +33,62 @@ export default function VirtualizedQueueList({
   hasMore = false,
   loadingMore = false,
   queueTotal = 0,
+  worklist = false,
 }: VirtualizedQueueListProps) {
-  const { t: rawT } = useTranslation(); const t = rawT;
+  const { t } = useTranslation();
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  // PR7: локальный in-flight guard — синхронный burst scroll-событий не
-  // должен запускать onLoadMore повторно до обновления loadingMore state.
   const loadMoreInFlightRef = useRef(false);
 
   const rowVirtualizer = useVirtualizer({
     count: appointments.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => CARD_ESTIMATE_HEIGHT,
+    measureElement: (element, entry, instance) => measureVirtualRow(element, entry, instance) || CARD_ESTIMATE_HEIGHT,
     overscan: OVERSCAN,
   });
 
-  // STRAT#27: auto-load more when user scrolls near the bottom
-  // (infinite scroll pattern — complements the manual load-more button)
   useEffect(() => {
     if (!hasMore || loadingMore || !onLoadMore) return;
     const scrollEl = scrollRef.current;
     if (!scrollEl) return;
-
     const handleScroll = () => {
       const { scrollTop, scrollHeight, clientHeight } = scrollEl;
-      // Trigger load when user is within 3 card heights of the bottom
       if (scrollHeight - scrollTop - clientHeight < CARD_ESTIMATE_HEIGHT * 3) {
-        // PR7: in-flight guard — burst scroll-событий до обновления
-        // loadingMore не должен запускать повторные одновременные load-more.
         if (loadMoreInFlightRef.current) return;
         loadMoreInFlightRef.current = true;
         onLoadMore();
       }
     };
-
     scrollEl.addEventListener('scroll', handleScroll, { passive: true });
     return () => scrollEl.removeEventListener('scroll', handleScroll);
   }, [hasMore, loadingMore, onLoadMore]);
 
-  // PR7: сброс in-flight guard, когда родитель завершил (или не начал)
-  // загрузку: следующий подход к низу снова разрешён.
   useEffect(() => {
-    if (!loadingMore) {
-      loadMoreInFlightRef.current = false;
-    }
+    if (!loadingMore) loadMoreInFlightRef.current = false;
   }, [loadingMore]);
 
-  // PR7: динамическое измерение высоты карточек (measureElement) —
-  // фикс-оценка 180px перекрывала/раздвигала соседние карточки, когда
-  // реальная высота отличается (длинные услуги, много бейджей).
-  const measureElement = rowVirtualizer.measureElement;
-
   const virtualItems = rowVirtualizer.getVirtualItems();
+  const measureElement = rowVirtualizer.measureElement;
 
   return (
     <div
       ref={scrollRef}
-      className="lqw-virtualized-list"
-      style={{
-        height: '100%',
-        maxHeight: '70vh',
-        overflow: 'auto',
-        position: 'relative',
-      }}
+      className={`lqw-virtualized-list ${worklist ? 'lqw-virtualized-list-worklist' : ''}`}
+      role="region"
+      aria-label={worklist ? t('labWorkspace.title') : t('queue.title')}
     >
-      {/* Total height spacer — virtualizer positions items absolutely */}
+      {worklist && (
+        <div className="lqw-worklist-column-head" role="presentation">
+          <span>{t('labWorkspace.columnPatientOrder')}</span>
+          <span>{t('labWorkspace.columnStudies')}</span>
+          <span>{t('labWorkspace.columnStatus')}</span>
+          <span>{t('labWorkspace.columnDeadlineProgress')}</span>
+          <span>{t('labWorkspace.columnPriority')}</span>
+          <span aria-hidden="true" />
+        </div>
+      )}
       <div
+        role="list"
         style={{
           height: `${rowVirtualizer.getTotalSize()}px`,
           width: '100%',
@@ -133,13 +103,17 @@ export default function VirtualizedQueueList({
               key={appointment.id}
               data-index={virtualItem.index}
               ref={measureElement}
+              role="listitem"
+              className="lqw-virtual-row"
               style={{
                 position: 'absolute',
                 top: 0,
                 left: 0,
                 width: '100%',
                 transform: `translateY(${virtualItem.start}px)`,
-                paddingBottom: 'var(--mac-spacing-2)',
+                paddingBottom: worklist
+                  ? 'var(--lqw-worklist-row-padding, var(--mac-spacing-2, 8px))'
+                  : 'var(--mac-spacing-2)',
               }}
             >
               <QueueCard
@@ -151,17 +125,10 @@ export default function VirtualizedQueueList({
           );
         })}
       </div>
-
-      {/* Server-side load-more button (manual fallback for infinite scroll) */}
       {hasMore && onLoadMore && (
         <div className="lqw-load-more">
-          <Button
-            variant="outline"
-            onClick={onLoadMore}
-            disabled={loadingMore}
-            aria-label={t('queue.load_more_aria')}
-          >
-            {loadingMore  ? <RotateCw size={14} aria-hidden="true" /> : <ArrowDown size={14} aria-hidden="true" />}
+          <Button variant="outline" onClick={onLoadMore} disabled={loadingMore} aria-label={t('queue.load_more_aria')}>
+            {loadingMore ? <RotateCw size={14} aria-hidden="true" /> : <ArrowDown size={14} aria-hidden="true" />}
             {loadingMore
               ? t('queue.loading')
               : `${t('queue.show_more')} (${Math.max(0, queueTotal - appointments.length)} ${t('queue.remaining')})`}
@@ -171,4 +138,3 @@ export default function VirtualizedQueueList({
     </div>
   );
 }
-

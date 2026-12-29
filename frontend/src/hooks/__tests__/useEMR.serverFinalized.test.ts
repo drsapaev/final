@@ -389,6 +389,6 @@ describe('RETRO-4007-01: EMRContainerV2 renders the amendment branch in the serv
         // branch when the server finalized the record.
         expect(source).toMatch(/: !isSigned && !isAmended && !serverFinalized \? \(/);
         // The container destructures the marker from the hook.
-        expect(source).toMatch(/\bserverFinalized,\n/);
+        expect(source).toMatch(/\bserverFinalized,\r?\n/);
     });
 });

@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 from app.api.v1.endpoints.telegram_webhook import _handle_clinic_bot_update
 from app.db.session import SessionLocal
 from app.services.telegram_bot import get_telegram_bot_service
+
 # PR-3: update_id dedup shared with the webhook endpoint.
 from app.services.telegram_webhook_dedup import (
     CLAIMED,
@@ -109,9 +110,7 @@ class TelegramPollingWorker:
                     LOGGER.error("Telegram bot token was revoked — stopping")
                     return 2
                 if canonical != token:
-                    canonical_identity = await resolve_ledger_bot_identity(
-                        canonical
-                    )
+                    canonical_identity = await resolve_ledger_bot_identity(canonical)
                     identity_changed = canonical_identity != ledger_identity
                     LOGGER.info("Telegram bot token changed — reloading")
                     superseded_identity = ledger_identity
@@ -285,6 +284,14 @@ class TelegramPollingWorker:
             for update in updates:
                 update_id = update.get("update_id")
                 disposition = await self._handle_update(update, ledger_identity)
+                if disposition is None:
+                    # A higher offset acknowledges the entire prefix, including
+                    # this failure. Retry from the last safe offset before
+                    # dispatching any later update or counting this one.
+                    if self.once:
+                        return 1
+                    await asyncio.sleep(self.retry_delay)
+                    break
                 if disposition == IN_FLIGHT and update_id is not None:
                     # Codex round 22 (P1): do NOT confirm an in-flight
                     # update — advancing the offset past it would ACK it
@@ -294,8 +301,7 @@ class TelegramPollingWorker:
                     # once the owner completes (→ duplicate) or releases
                     # (→ reclaim/reprocess).
                     LOGGER.info(
-                        "Telegram update in flight — left unconfirmed "
-                        "update_id=%s",
+                        "Telegram update in flight — left unconfirmed " "update_id=%s",
                         update_id,
                     )
                     break
@@ -372,9 +378,9 @@ class TelegramPollingWorker:
     ) -> str | None:
         """Handle one update under ``bot_identity``; returns the claim
         disposition so ``run()`` knows whether the delivery was safely
-        handled (CLAIMED/DUPLICATE) or must stay unconfirmed
-        (IN_FLIGHT — codex round 22). None = the handler failed and the
-        claim was released (pre-existing crash-window semantics)."""
+        handled (CLAIMED, DUPLICATE, or successful fail-open UNAVAILABLE).
+        IN_FLIGHT and handler failure (None) must stay unconfirmed.
+        """
         update_id = update.get("update_id")
         db: Session = SessionLocal()
         # None until a claim is actually owned — the failure path must
@@ -435,6 +441,7 @@ class TelegramPollingWorker:
                 update_id,
                 type(exc).__name__,
             )
+            return None
         finally:
             db.close()
 

@@ -1,4 +1,4 @@
-import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
 
 import { usePayments } from '../usePayments';
@@ -66,5 +66,69 @@ describe('usePayments cashier payment history contract', () => {
         status: 'refunded',
       },
     });
+  });
+});
+
+
+describe('canonical cashier receipt delivery', () => {
+  const fakePdf = (prefix = '%PDF-') => {
+    const blob = new Blob([prefix], { type: 'application/pdf' });
+    // jsdom Blob does not implement text() on every supported test runner.
+    vi.spyOn(blob, 'slice').mockReturnValue({ text: async () => prefix } as Blob);
+    return blob;
+  };
+  const createObjectURL = vi.fn(() => 'blob:synthetic-receipt');
+  const revokeObjectURL = vi.fn();
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.useFakeTimers();
+    vi.stubGlobal('URL', Object.assign(class extends URL {}, { createObjectURL, revokeObjectURL }));
+  });
+  afterEach(() => {
+    vi.runOnlyPendingTimers();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+  it('opens the PDF preview synchronously and navigates only after exact server response', async () => {
+    const replace = vi.fn();
+    const target = { closed: false, opener: window, location: { replace }, close: vi.fn() };
+    const open = vi.spyOn(window, 'open').mockReturnValue(target as unknown as Window);
+    let resolveResponse!: (value: {data: Blob}) => void;
+    apiMock.get.mockImplementationOnce(() => new Promise(resolve => { resolveResponse = resolve; }));
+    const { result } = renderHook(() => usePayments());
+    const pending = result.current.getReceipt(201, { preview: true });
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(replace).not.toHaveBeenCalled();
+    expect(apiMock.get).toHaveBeenCalledWith('/cashier/payments/201/receipt', { responseType: 'blob' });
+    resolveResponse({ data: fakePdf() });
+    await expect(pending).resolves.toEqual({ success: true, delivery: 'preview' });
+    expect(target.opener).toBeNull();
+    expect(replace).toHaveBeenCalledWith('blob:synthetic-receipt');
+    expect(revokeObjectURL).not.toHaveBeenCalled();
+    target.closed = true;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:synthetic-receipt');
+  });
+  it('downloads the server PDF when preview is blocked, without claiming print success', async () => {
+    vi.spyOn(window, 'open').mockReturnValue(null);
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    apiMock.get.mockResolvedValueOnce({ data: fakePdf() });
+    const { result } = renderHook(() => usePayments());
+    await expect(result.current.getReceipt(202, { preview: true })).resolves.toEqual({ success: true, delivery: 'download' });
+    expect(click).toHaveBeenCalledTimes(1);
+  });
+  it('closes the blank window on non-PDF response or rejected receipt', async () => {
+    const replace = vi.fn();
+    const target = { closed: false, opener: window, location: { replace }, close: vi.fn() };
+    vi.spyOn(window, 'open').mockReturnValue(target as unknown as Window);
+    const { result } = renderHook(() => usePayments());
+    apiMock.get.mockResolvedValueOnce({ data: fakePdf('<html') });
+    await expect(result.current.getReceipt(203, { preview: true })).resolves.toMatchObject({ success: false });
+    apiMock.get.mockRejectedValueOnce(new Error('SYNTHETIC unavailable'));
+    await expect(result.current.getReceipt(203, { preview: true })).resolves.toMatchObject({ success: false });
+    expect(target.close).toHaveBeenCalledTimes(2);
+    expect(replace).not.toHaveBeenCalled();
+    expect(createObjectURL).not.toHaveBeenCalled();
   });
 });

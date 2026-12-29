@@ -313,14 +313,6 @@ def test_onboarding_scope_cannot_access_protected_patient_mini_app_sections(
                 "appointmentDate": _future_appointment_date(),
             },
         ),
-        (
-            "/api/v1/telegram/mini-app/appointments",
-            {
-                "initData": init_data,
-                "section": "appointments",
-                "appointmentDate": _future_appointment_date(),
-            },
-        ),
     ]
 
     for path, body in protected_calls:

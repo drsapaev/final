@@ -11,7 +11,418 @@
   display: grid;
   gap: 16px;
   background: var(--mac-bg-primary);
+  align-content: start;
   min-height: 100%;
+  min-width: 0;
+}
+
+.lab-workspace {
+  min-width: 0;
+}
+
+.lab-workspace-queue,
+.lab-workspace-report {
+  min-width: 0;
+}
+
+.lab-workspace-report:not([hidden]) {
+  display: grid;
+  gap: var(--mac-spacing-1, 4px);
+  align-content: start;
+}
+
+.lab-workspace-empty {
+  display: none;
+}
+
+.lab-worklist-filters,
+.lab-specimen-content,
+.lab-specimen-form {
+  display: grid;
+  gap: var(--mac-spacing-2, 8px);
+}
+
+.lab-worklist-filters {
+  margin-top: var(--mac-spacing-3, 12px);
+}
+
+.lab-worklist-toolbar,
+.lab-specimen-header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--mac-spacing-2, 8px);
+  min-width: 0;
+}
+
+.lab-worklist-toolbar > div:has(input:not([type=checkbox])) {
+  flex: 1 1 150px;
+  min-width: 0;
+}
+
+.lab-worklist-field {
+  display: grid;
+  flex: 1 1 120px;
+  gap: var(--mac-spacing-1, 4px);
+  min-width: 0;
+}
+
+.lab-worklist-field select {
+  width: 100%;
+}
+
+.lab-worklist-scan:not([hidden]) {
+  display: grid;
+  gap: var(--mac-spacing-1, 4px);
+}
+
+.lab-order-identity {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--mac-spacing-2, 8px);
+  padding: var(--mac-spacing-1, 4px) var(--mac-spacing-2, 8px);
+  background: var(--mac-bg-primary, Canvas);
+  border: 1px solid var(--mac-border, GrayText);
+  border-radius: var(--mac-radius-lg, 10px);
+  overflow-wrap: anywhere;
+}
+
+.lab-order-identity h2,
+.lab-order-identifiers,
+.lab-order-identifiers dd,
+.lab-specimen-form h3,
+.lab-specimen-content p {
+  margin: 0;
+}
+
+.lab-order-identity-key-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--mac-spacing-2, 8px) var(--mac-spacing-4, 16px);
+}
+
+.lab-order-identity-details > summary {
+  display: flex;
+  align-items: center;
+  min-height: 40px;
+  cursor: pointer;
+  color: var(--mac-accent);
+}
+
+.lab-order-identifiers {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: var(--mac-spacing-4, 16px);
+  row-gap: var(--mac-spacing-2, 8px);
+}
+
+.lab-order-identifiers dt {
+  color: var(--mac-text-secondary, CanvasText);
+  font-size: var(--mac-font-size-sm, 12px);
+}
+
+.lab-specimen-header {
+  justify-content: space-between;
+}
+
+.lab-ordered-tests {
+  padding: var(--mac-spacing-2, 8px) var(--mac-spacing-3, 12px);
+  border: 1px solid var(--mac-border, GrayText);
+  border-radius: var(--mac-radius-lg, 10px);
+}
+
+.lab-ordered-tests > ul {
+  margin-top: var(--mac-spacing-2, 8px);
+}
+
+.lab-specimen-list,
+.lab-specimen-events {
+  margin: 0;
+}
+
+.lab-specimen-list {
+  display: grid;
+  gap: var(--mac-spacing-2, 8px);
+  padding: 0;
+  list-style: none;
+}
+
+.lab-specimen-list > li,
+.lab-specimen-form {
+  display: grid;
+  gap: var(--mac-spacing-2, 8px);
+  padding: var(--mac-spacing-3, 12px);
+  border: 1px solid var(--mac-border, GrayText);
+  border-radius: var(--mac-radius-lg, 10px);
+  overflow-wrap: anywhere;
+}
+
+.lab-specimen-list > .lab-specimen-selected {
+  border-color: var(--mac-accent, Highlight);
+}
+
+.lab-specimen-targets {
+  display: grid;
+  gap: var(--mac-spacing-2, 8px);
+  min-width: 0;
+  margin: 0;
+  padding: var(--mac-spacing-2, 8px);
+  border: 1px solid var(--mac-border, GrayText);
+  border-radius: var(--mac-radius-md, 8px);
+}
+
+.lab-specimen-targets label {
+  display: flex;
+  align-items: center;
+  gap: var(--mac-spacing-2, 8px);
+}
+
+.lab-workspace--reports > .lab-workspace-queue {
+  display: none;
+}
+
+.lab-report-actions-dock {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--mac-spacing-2, 8px);
+  padding-block: var(--mac-spacing-2, 8px);
+  background: var(--mac-bg-secondary, Canvas);
+}
+
+.lab-report-actions-dock:empty {
+  display: none;
+}
+
+.lab-workflow-hold-near-action {
+  flex: 1 0 100%;
+  width: 100%;
+  min-width: 0;
+}
+
+.lab-workflow-hold-near-action ul {
+  margin-block: var(--mac-spacing-1, 4px);
+  padding-inline-start: var(--mac-spacing-5, 20px);
+}
+
+@media (min-height: 640px) {
+  /* The shell grid scrolls the report. Clip the Lab frame without making
+     it a second scroll container for the identity and actions. */
+  .app-main:has(> .lab-main .lab-workspace--reports) {
+    --app-main-overflow: clip;
+  }
+
+  .lab-order-identity {
+    position: sticky;
+    top: var(--mac-spacing-2, 8px);
+    z-index: 2;
+  }
+
+  .lab-report-actions-dock {
+    position: sticky;
+    bottom: 0;
+    z-index: 1;
+  }
+}
+
+@media (max-width: 600px) {
+  .lab-order-identity,
+  .lab-report-actions-dock {
+    position: static;
+    top: auto;
+    bottom: auto;
+    z-index: auto;
+  }
+
+  .lab-main {
+    padding: var(--mac-spacing-2, 8px);
+  }
+
+  .lab-card-header {
+    padding: var(--mac-spacing-2, 8px);
+  }
+
+  .lab-flex-between-wrap {
+    align-items: flex-start;
+    gap: var(--mac-spacing-2, 8px);
+  }
+
+  .lab-card-header .lab-flex-center-8 {
+    width: 100%;
+    min-width: 0;
+    flex-wrap: wrap;
+    justify-content: space-between;
+  }
+
+  .lab-card-header .lab-flex-center-8 .lab-tablist {
+    flex: 1 1 100%;
+    width: 100%;
+    min-width: 0;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: thin;
+  }
+
+  .lab-card-header .lab-flex-center-8 > button {
+    flex: 0 0 auto;
+    margin-inline-start: auto;
+  }
+
+  .lab-tablist > button {
+    flex: 0 0 auto;
+    min-height: 40px;
+    white-space: nowrap;
+  }
+
+  .lab-panel-title {
+    font-size: var(--mac-font-size-lg, 18px);
+  }
+
+  .lab-workspace .lqw-search-wrapper {
+    min-width: 0;
+  }
+
+  .lab-workspace .lqw-status-filter-group {
+    flex-wrap: wrap;
+  }
+}
+
+@media (min-width: 1280px) {
+  .lab-main {
+    padding: var(--mac-spacing-3, 12px);
+    gap: var(--mac-spacing-2, 8px);
+  }
+
+  .lab-workspace--queue:not([hidden]) {
+    display: block;
+  }
+
+  .lab-workspace--queue > .lab-workspace-empty {
+    display: none;
+  }
+
+  .lab-workspace--queue .lqw-card-header {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: var(--mac-spacing-1, 4px) var(--mac-spacing-2, 8px);
+    padding: var(--mac-spacing-2, 8px);
+  }
+
+  .lab-workspace--queue .lqw-card-title {
+    grid-column: 1;
+  }
+
+  .lab-workspace--queue .lqw-card-header > .lqw-meta-row {
+    grid-column: 2;
+    justify-content: flex-end;
+  }
+
+  .lab-workspace--queue .lab-worklist-filters {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: minmax(280px, 0.7fr) minmax(0, 1.3fr);
+    grid-template-areas:
+      'search views'
+      'secondary secondary';
+    align-items: center;
+    gap: var(--mac-spacing-1, 4px);
+    margin-top: 0;
+  }
+
+  .lab-workspace--queue .lab-worklist-search-row {
+    grid-area: search;
+    gap: var(--mac-spacing-1, 4px);
+  }
+
+  .lab-workspace--queue .lab-worklist-views {
+    grid-area: views;
+    gap: var(--mac-spacing-1, 4px);
+  }
+
+  .lab-workspace--queue .lab-worklist-view {
+    min-height: 32px;
+    gap: var(--mac-spacing-1, 4px);
+    padding: var(--mac-spacing-1, 4px) var(--mac-spacing-2, 8px);
+    font-size: var(--mac-font-size-xs, 12px);
+  }
+
+  .lab-workspace--queue .lab-worklist-secondary-toolbar {
+    grid-area: secondary;
+    gap: var(--mac-spacing-2, 8px);
+  }
+
+  .lab-workspace--queue .lab-worklist-date-filter > summary,
+  .lab-workspace--queue .lab-worklist-secondary-toolbar select {
+    min-height: 32px;
+  }
+
+  .lab-workspace--queue .lqw-worklist-card {
+    position: relative;
+  }
+
+  .lab-workspace--queue .lqw-worklist-row .lqw-worklist-open {
+    display: none;
+  }
+
+  .lab-workspace--queue .lqw-worklist-patient-id {
+    position: absolute;
+    inset-inline-end: var(--mac-spacing-2, 8px);
+    top: 50%;
+    z-index: 1;
+    transform: translateY(-50%);
+  }
+
+  .lab-workspace--queue .lqw-worklist-patient-id[open] {
+    padding: var(--mac-spacing-1, 4px) var(--mac-spacing-2, 8px);
+    border: 1px solid var(--mac-border, GrayText);
+    border-radius: var(--mac-radius-md, 8px);
+    background: var(--mac-bg-primary, Canvas);
+    box-shadow: var(--mac-shadow-md, 0 4px 12px rgba(0, 0, 0, 0.16));
+  }
+
+  .lab-workspace--queue .lqw-worklist-patient > strong {
+    font-size: var(--mac-font-size-xs, 12px);
+    line-height: 1.2;
+  }
+
+  .lab-workspace--queue .lqw-virtualized-list-worklist .lqw-virtual-row {
+    padding: 0;
+    --lqw-worklist-row-padding: 0px;
+  }
+
+  .lab-workspace--queue .lqw-virtualized-list-worklist {
+    max-height: var(--lab-queue-max-height, max(220px, calc(100dvh - 300px)));
+  }
+
+  .lab-workspace--reports > .lab-workspace-queue {
+    display: block;
+  }
+
+  .lab-workspace:not([hidden]) {
+    --lab-queue-max-height: max(220px, calc(100dvh - 300px));
+
+    display: grid;
+    grid-template-columns: minmax(260px, 1fr) minmax(0, 2.2fr);
+    gap: var(--mac-spacing-3, 12px);
+    align-items: start;
+  }
+
+  .lab-workspace-queue {
+    position: sticky;
+    top: var(--mac-spacing-2, 8px);
+  }
+
+  .lab-workspace-empty {
+    display: block;
+    padding: var(--mac-spacing-4, 16px);
+    color: var(--mac-text-secondary, CanvasText);
+  }
+
+  .lab-workspace-back {
+    display: none;
+  }
 }
 
 /* ─── Skip-to-content link (visually hidden until focused) ─── */
@@ -56,7 +467,7 @@
     var(--mac-bg-tertiary)
   );
   border-bottom: 1px solid var(--mac-border);
-  padding: 18px 20px;
+  padding: 4px 12px;
 }
 
 /* ─── Header inner row: flex space-between with wrap ─── */
@@ -127,19 +538,14 @@
   color: var(--mac-text-tertiary);
 }
 
-/* ─── Session timeout warning dialog (migrated from inline styles) ─── */
-.lab-session-warning-overlay {
-  position: fixed;
-  top: 0; left: 0; right: 0; bottom: 0;
+/* ─── Session timeout warning dialog ─── */
+.lab-session-warning-dialog::backdrop {
   background: rgba(0, 0, 0, 0.5);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 10000;
 }
 
 .lab-session-warning-dialog {
   background: var(--mac-bg-primary);
+  color: inherit;
   border: 1px solid var(--mac-border, #d8dde8);
   border-radius: 12px;
   padding: 24px;
@@ -719,3 +1125,717 @@
   opacity: 0.5;
 }
 
+/* Lab Panel v2 UX stage: give the worklist the whole screen until an order is
+   selected, then keep a compact, independently scrollable list beside it. */
+.lab-workspace--queue:not([hidden]) {
+  display: block;
+}
+
+.lab-worklist-search-row,
+.lab-worklist-scan-status,
+.lab-worklist-secondary-toolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--mac-spacing-2, 8px);
+  min-width: 0;
+}
+
+.lab-worklist-search-row > div:first-child {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+.lab-worklist-search-row > button {
+  flex: 0 0 auto;
+  min-height: 40px;
+}
+
+.lab-worklist-views {
+  display: flex;
+  gap: var(--mac-spacing-2, 8px);
+  overflow-x: auto;
+  padding-block: 2px;
+  scrollbar-width: thin;
+}
+
+.lab-worklist-view {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--mac-spacing-2, 8px);
+  flex: 0 0 auto;
+  min-height: 40px;
+  padding: var(--mac-spacing-2, 8px) var(--mac-spacing-3, 12px);
+  border: 1px solid var(--mac-border);
+  border-radius: var(--mac-radius-lg, 10px);
+  background: var(--mac-bg-primary);
+  color: var(--mac-text-primary);
+  font: inherit;
+  cursor: pointer;
+}
+
+.lab-worklist-view[aria-pressed='true'] {
+  border-color: var(--mac-accent);
+  background: var(--mac-bg-tertiary);
+  color: var(--mac-accent);
+  font-weight: 600;
+}
+
+.lab-worklist-view:focus-visible,
+.lqw-worklist-row:focus-visible,
+.lqw-worklist-patient-id summary:focus-visible {
+  outline: 2px solid var(--mac-accent);
+  outline-offset: 2px;
+}
+
+.lab-worklist-view-count {
+  min-width: 1.5em;
+  padding-inline: 4px;
+  border-radius: 999px;
+  background: var(--mac-bg-secondary);
+  text-align: center;
+  font-size: var(--mac-font-size-xs, 12px);
+  font-variant-numeric: tabular-nums;
+}
+
+.lab-worklist-secondary-toolbar {
+  flex-wrap: wrap;
+}
+
+.lab-worklist-date-filter {
+  position: relative;
+}
+
+.lab-worklist-date-filter > summary {
+  display: flex;
+  align-items: center;
+  gap: var(--mac-spacing-1, 4px);
+  min-height: 40px;
+  cursor: pointer;
+}
+
+.lab-worklist-date-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--mac-spacing-2, 8px);
+  padding: var(--mac-spacing-3, 12px);
+  border: 1px solid var(--mac-border);
+  border-radius: var(--mac-radius-lg, 10px);
+  background: var(--mac-bg-primary);
+}
+
+.lab-worklist-date-fields .lab-worklist-field {
+  flex-basis: 140px;
+}
+
+.lab-worklist-scan {
+  display: flex;
+  align-items: center;
+  gap: var(--mac-spacing-2, 8px);
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+.lab-worklist-scan > div:first-of-type {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+
+.lab-worklist-scan-status {
+  flex-wrap: wrap;
+  padding: var(--mac-spacing-2, 8px) var(--mac-spacing-3, 12px);
+  border: 1px solid var(--mac-border);
+  border-radius: var(--mac-radius-lg, 10px);
+  background: var(--mac-bg-primary);
+}
+
+.lab-worklist-scan-status code {
+  overflow-wrap: anywhere;
+}
+
+.lab-worklist-scan-match {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--mac-spacing-3, 12px);
+  margin: 0 var(--mac-spacing-4, 16px);
+  padding: var(--mac-spacing-3, 12px);
+  border: 1px solid var(--mac-accent);
+  border-radius: var(--mac-radius-lg, 10px);
+  background: var(--mac-bg-primary);
+}
+
+.lab-worklist-scan-match > div {
+  display: grid;
+  gap: var(--mac-spacing-1, 4px);
+  min-width: 0;
+}
+
+.lab-worklist-scan-match > div > span {
+  overflow-wrap: anywhere;
+}
+
+.lab-worklist-empty-state {
+  max-width: 720px;
+  margin-inline: auto;
+  text-align: center;
+}
+
+.lqw-virtualized-list-worklist {
+  max-height: max(280px, calc(100dvh - 430px));
+  overflow: auto;
+  overscroll-behavior: contain;
+  position: relative;
+  min-width: 0;
+  border: 1px solid var(--mac-border);
+  border-radius: var(--mac-radius-lg, 10px);
+}
+
+.lqw-worklist-column-head,
+.lqw-worklist-row {
+  display: grid;
+  grid-template-columns:
+    minmax(150px, 1.1fr)
+    minmax(170px, 1.4fr)
+    minmax(130px, 0.9fr)
+    minmax(140px, 1fr)
+    minmax(100px, 0.7fr)
+    auto;
+  align-items: center;
+  gap: var(--mac-spacing-1, 4px);
+}
+
+.lqw-worklist-column-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: var(--mac-spacing-1, 4px) var(--mac-spacing-2, 8px);
+  border-bottom: 1px solid var(--mac-border);
+  background: var(--mac-bg-secondary);
+  color: var(--mac-text-secondary);
+  font-size: var(--mac-font-size-xs, 12px);
+  line-height: 1.2;
+  font-weight: 600;
+}
+
+.lqw-virtual-row {
+  width: 100%;
+  padding: var(--mac-spacing-1, 4px) var(--mac-spacing-2, 8px);
+  box-sizing: border-box;
+}
+
+.lqw-worklist-card {
+  gap: 0;
+  padding: 0;
+  border-radius: var(--mac-radius-md, 8px);
+}
+
+.lqw-worklist-row {
+  width: 100%;
+  min-height: 44px;
+  padding: var(--mac-spacing-1, 4px) var(--mac-spacing-2, 8px);
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: var(--mac-text-primary);
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+}
+
+.lqw-worklist-patient,
+.lqw-worklist-study,
+.lqw-worklist-status,
+.lqw-worklist-progress {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.lqw-worklist-patient > strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lqw-worklist-patient > span,
+.lqw-worklist-progress,
+.lqw-worklist-study {
+  color: var(--mac-text-secondary);
+  font-size: var(--mac-font-size-xs, 12px);
+  line-height: 1.2;
+}
+
+.lqw-virtualized-list-worklist .lqw-virtual-row {
+  padding-bottom: var(--mac-spacing-1, 4px);
+}
+
+.lqw-worklist-study {
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.lqw-worklist-status,
+.lqw-worklist-priority {
+  justify-items: start;
+}
+
+.lqw-worklist-report,
+.lqw-worklist-hold {
+  color: var(--mac-text-secondary);
+  font-size: var(--mac-font-size-xs, 12px);
+}
+
+.lqw-worklist-priority,
+.lqw-worklist-open {
+  color: var(--mac-text-secondary);
+  font-size: var(--mac-font-size-sm, 13px);
+}
+
+.lqw-worklist-open {
+  color: var(--mac-accent);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.lqw-worklist-patient-id {
+  padding: 0 var(--mac-spacing-3, 12px) var(--mac-spacing-2, 8px);
+  color: var(--mac-text-tertiary);
+  font-size: var(--mac-font-size-xs, 12px);
+}
+
+.lqw-worklist-patient-id summary {
+  display: inline-block;
+  cursor: pointer;
+}
+
+.lqw-worklist-patient-id > span {
+  margin-inline-start: var(--mac-spacing-2, 8px);
+  font-family: monospace;
+}
+
+@media (min-width: 1280px) {
+  .lab-workspace--reports:not([hidden]) {
+    grid-template-columns: minmax(300px, 0.86fr) minmax(0, 2.14fr);
+  }
+
+  .lab-workspace--reports .lqw-card-content {
+    padding: var(--mac-spacing-2, 8px);
+  }
+
+  .lab-workspace--reports .lab-worklist-filters {
+    gap: var(--mac-spacing-1, 4px);
+    margin-top: var(--mac-spacing-2, 8px);
+  }
+
+  .lab-workspace--reports .lab-worklist-search-row {
+    flex-wrap: wrap;
+  }
+
+  .lab-workspace--reports .lab-worklist-search-row > div:first-child {
+    flex-basis: 180px;
+  }
+
+  .lab-workspace--reports .lab-worklist-secondary-toolbar {
+    align-items: flex-start;
+    gap: var(--mac-spacing-1, 4px);
+  }
+
+  .lab-workspace--reports .lab-worklist-views {
+    gap: var(--mac-spacing-1, 4px);
+  }
+
+  .lab-workspace--reports .lab-worklist-view {
+    min-height: 32px;
+    gap: var(--mac-spacing-1, 4px);
+    padding: var(--mac-spacing-1, 4px) var(--mac-spacing-2, 8px);
+    font-size: var(--mac-font-size-xs, 12px);
+  }
+
+  .lab-workspace--reports .lqw-worklist-column-head {
+    display: none;
+  }
+
+  .lab-workspace--reports .lqw-worklist-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      'patient status'
+      'study study'
+      'progress priority';
+    gap: var(--mac-spacing-1, 4px) var(--mac-spacing-2, 8px);
+    min-height: 82px;
+    padding: var(--mac-spacing-2, 8px);
+  }
+
+  .lab-workspace--reports .lqw-worklist-patient {
+    grid-area: patient;
+  }
+
+  .lab-workspace--reports .lqw-worklist-study {
+    grid-area: study;
+    -webkit-line-clamp: 1;
+  }
+
+  .lab-workspace--reports .lqw-worklist-status {
+    grid-area: status;
+    justify-items: end;
+  }
+
+  .lab-workspace--reports .lqw-worklist-progress {
+    grid-area: progress;
+  }
+
+  .lab-workspace--reports .lqw-worklist-priority {
+    grid-area: priority;
+    justify-items: end;
+  }
+
+  .lab-workspace--reports .lqw-worklist-open,
+  .lab-workspace--reports .lqw-worklist-patient-id {
+    display: none;
+  }
+
+  .lab-workspace--reports .lqw-virtualized-list-worklist {
+    max-height: var(--lab-queue-max-height);
+  }
+}
+
+@media (min-width: 768px) and (max-width: 1279px) {
+  .lqw-worklist-column-head,
+  .lqw-worklist-row {
+    grid-template-columns:
+      minmax(120px, 1.1fr)
+      minmax(120px, 1.2fr)
+      minmax(95px, 0.8fr)
+      minmax(115px, 1fr)
+      minmax(70px, 0.6fr)
+      auto;
+  }
+}
+
+@media (max-width: 767px) {
+  .lab-worklist-search-row {
+    flex-wrap: wrap;
+  }
+
+  .lab-worklist-search-row > div:first-child {
+    flex-basis: 100%;
+  }
+
+  .lab-worklist-search-row > button {
+    flex: 1 1 auto;
+  }
+
+  .lab-worklist-scan {
+    flex-wrap: wrap;
+  }
+
+  .lab-worklist-scan > div:first-of-type,
+  .lab-worklist-scan > button {
+    flex: 1 1 100%;
+  }
+
+  .lab-worklist-secondary-toolbar {
+    align-items: flex-start;
+  }
+
+  .lab-worklist-secondary-toolbar .lab-worklist-field,
+  .lab-worklist-secondary-toolbar .lab-worklist-date-filter,
+  .lab-worklist-secondary-toolbar > button {
+    flex: 1 1 auto;
+  }
+
+  .lqw-virtualized-list-worklist {
+    max-height: max(300px, calc(100dvh - 470px));
+  }
+
+  .lqw-worklist-column-head {
+    display: none;
+  }
+
+  .lqw-worklist-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      'patient status'
+      'study study'
+      'progress priority'
+      'open open';
+    gap: var(--mac-spacing-1, 4px) var(--mac-spacing-2, 8px);
+    padding: var(--mac-spacing-2, 8px);
+  }
+
+  .lqw-worklist-patient {
+    grid-area: patient;
+  }
+
+  .lqw-worklist-study {
+    grid-area: study;
+  }
+
+  .lqw-worklist-status {
+    grid-area: status;
+    justify-items: end;
+  }
+
+  .lqw-worklist-progress {
+    grid-area: progress;
+  }
+
+  .lqw-worklist-priority {
+    grid-area: priority;
+    justify-items: end;
+  }
+
+  .lqw-worklist-open {
+    grid-area: open;
+    justify-self: end;
+  }
+
+  .lab-worklist-scan-match {
+    margin-inline: var(--mac-spacing-2, 8px);
+  }
+}
+
+/* Keep the queue controls compact without shrinking result inputs. */
+.lab-main header.lqw-card-header {
+  padding-block: 4px;
+}
+
+.lab-specimens {
+  /* Align the scan field and specimen names with the result editor. */
+  min-width: 0;
+}
+
+.lab-specimen-content,
+.lab-specimen-header {
+  padding-inline: var(--mac-spacing-2, 8px);
+  padding-bottom: var(--mac-spacing-1, 4px);
+}
+
+.lab-active-report-heading:not(:focus-within) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.lab-active-report .lab-save-status:not([data-failure]) {
+  padding-block: 0;
+}
+
+.lab-main .lqw-card-content {
+  padding-block: 0;
+}
+
+.lab-workspace--queue .lab-worklist-secondary-toolbar .lab-worklist-field {
+  display: flex;
+  align-items: center;
+}
+
+.lab-main :is(.lab-card-header, .lab-worklist-search-row, .lqw-meta-row) .mac-button > span {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--mac-spacing-1, 4px);
+}
+
+.lab-workspace--queue .lab-worklist-secondary-toolbar > .lab-worklist-field {
+  max-width: 22rem;
+}
+
+.lab-main .lab-worklist-secondary-toolbar select {
+  padding-inline: var(--mac-spacing-2, 8px);
+  min-height: 32px;
+  border: 1px solid var(--mac-border, GrayText);
+  border-radius: var(--mac-radius-md, 8px);
+  color: var(--mac-text-primary, CanvasText);
+  background: var(--mac-bg-primary, Canvas);
+  min-width: 0;
+}
+
+.lab-order-identity-details[open],
+.lab-report-metadata details[open] {
+  flex-basis: 100%;
+}
+
+.lab-active-report,
+.lab-report-context {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--mac-spacing-1, 4px);
+}
+
+.lab-report-metadata,
+.lab-report-metadata .lab-report-study-date,
+.lab-specimen-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--mac-spacing-2, 8px);
+}
+
+.lab-report-metadata details,
+.lab-report-metadata .lab-report-study-date {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.lab-specimen-list > li {
+  padding: var(--mac-spacing-1, 4px) var(--mac-spacing-2, 8px);
+  min-width: 0;
+}
+
+.lab-specimen-list summary {
+  cursor: pointer;
+  line-height: 2;
+}
+
+.lab-specimen-list summary strong {
+  margin-inline-end: var(--mac-spacing-2, 8px);
+}
+
+.lab-specimen-info > .lab-worklist-toolbar {
+  margin-inline-start: auto;
+}
+
+.lab-specimen-list:has(> li:nth-child(3)) {
+  max-height: 12rem;
+  overflow-y: auto;
+  scroll-padding: 4px;
+}
+
+@media (min-width: 1280px) {
+  /* Leave room for the result and dock when wider system fonts wrap labels. */
+  .lab-main:has(.lab-workspace--reports) .lab-panel-title {
+    font-size: var(--mac-font-size-md, 16px);
+    gap: var(--mac-spacing-1, 4px);
+  }
+
+  .lab-workspace--reports .lab-order-identity {
+    font-size: var(--mac-font-size-sm, 14px);
+  }
+
+  .lab-workspace--reports .lab-order-identity h2 {
+    font-size: var(--mac-font-size-lg, 18px);
+  }
+
+  .lab-workspace--reports .lab-specimens:has(.lab-specimen-content > form:first-child:last-of-type) {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+  }
+
+  .lab-workspace--reports .lab-specimens:has(.lab-specimen-content > form:first-child:last-of-type) .lab-specimen-content {
+    display: contents;
+  }
+
+  .lab-specimen-content > :not(form) {
+    grid-column: 1 / -1;
+  }
+
+  .lab-specimen-list {
+    margin-inline: var(--mac-spacing-2, 8px);
+    margin-bottom: var(--mac-spacing-1, 4px);
+  }
+
+  .lab-specimen-content > form:not(.lab-specimen-form) {
+    display: grid;
+    font-size: var(--mac-font-size-sm, 14px);
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: var(--mac-spacing-2, 8px);
+    padding-inline: var(--mac-spacing-2, 8px);
+  }
+
+  .lab-workspace--queue .lab-worklist-secondary-toolbar {
+    align-items: center;
+  }
+
+  .lab-workspace--queue .lab-worklist-secondary-toolbar .lab-worklist-field {
+    white-space: nowrap;
+  }
+
+  .lab-workflow-hold-near-action ul:has(> li:only-child),
+  .lab-workflow-hold-near-action li:only-child {
+    display: inline;
+    margin: 0;
+    padding-inline-start: 4px;
+  }
+
+  .lab-workflow-hold-near-action strong + ul + strong::before {
+    content: '';
+    display: block;
+  }
+
+  .lab-workflow-hold-near-action {
+    flex: 1 1 340px;
+    width: auto;
+  }
+}
+
+@media (max-width: 767px) {
+  .lab-main {
+    gap: var(--mac-spacing-1, 4px);
+  }
+
+  .lab-card-header .lab-panel-title,
+  .lab-config-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .lab-card-header .lab-flex-center-8,
+  .lab-workspace--queue .lab-worklist-search-row:not(:has(.lab-worklist-scan)) {
+    flex-wrap: nowrap;
+  }
+
+  .lab-card-header .lab-flex-center-8 .lab-tablist,
+  .lab-workspace--queue .lab-worklist-search-row > div:first-child {
+    flex: 1 1 0;
+  }
+
+  .lab-workspace--queue .lab-worklist-search-row:not(:has(.lab-worklist-scan)) > button {
+    flex: 0 0 auto;
+  }
+
+  .lab-workspace--queue .lqw-card-header {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    align-items: center;
+    gap: var(--mac-spacing-1, 4px);
+    padding-inline: var(--mac-spacing-2, 8px);
+  }
+
+  .lab-workspace--queue .lab-worklist-filters {
+    grid-column: 1 / -1;
+    margin-top: 0;
+    gap: var(--mac-spacing-1, 4px);
+  }
+
+  .lab-workspace--queue .lab-worklist-secondary-toolbar > .lab-worklist-field {
+    flex: 1 1 150px;
+    flex-wrap: wrap;
+  }
+
+  .lab-workspace--queue .lab-worklist-secondary-toolbar > .lab-worklist-date-filter {
+    flex: 0 1 auto;
+    font-size: var(--mac-font-size-sm, 14px);
+  }
+
+  .lab-workspace--queue .lab-worklist-secondary-toolbar > .lab-worklist-date-filter[open] {
+    flex-basis: 100%;
+  }
+
+  .lab-workspace--queue .lqw-virtualized-list-worklist {
+    max-height: max(340px, calc(100dvh - 380px));
+  }
+
+  .lab-specimen-list summary {
+    min-height: 40px;
+  }
+}

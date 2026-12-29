@@ -19,6 +19,7 @@ import pytest
 from sqlalchemy.orm import sessionmaker
 
 from app.db import session as db_session_module
+from app.graphql import mutations as gql_mutations
 from app.graphql.schema import GraphQLContext, schema
 from app.models.appointment import Appointment
 from app.models.clinic import ClinicSettings, Doctor
@@ -34,6 +35,33 @@ from app.models.user_profile import UserAuditLog
 from app.models.visit import Visit, VisitService
 
 pytestmark = pytest.mark.integration
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_graphql_call_next_maps_queue_owner_denial_to_forbidden(monkeypatch):
+    actor = SimpleNamespace(id=41, role="Registrar")
+    info = SimpleNamespace(context=SimpleNamespace(user=actor))
+    monkeypatch.setattr(
+        gql_mutations.Mutation,
+        "_call_next_patient_impl",
+        staticmethod(
+            lambda info, doctor_id, queue_tag: {
+                "success": False,
+                "forbidden": True,
+                "message": "Нет прав для вызова пациента из этой очереди",
+            }
+        ),
+    )
+
+    response = await gql_mutations.Mutation().call_next_patient(
+        info,
+        doctor_id=17,
+        queue_tag=None,
+    )
+
+    assert response.success is False
+    assert response.errors == ["FORBIDDEN"]
 
 
 def _queue_day():
@@ -242,6 +270,11 @@ def gql_data(test_db, gql_session_factory, monkeypatch):
                 cleanup.query(Visit).filter(Visit.id.in_(visit_ids)).delete(
                     synchronize_session=False
                 )
+            from app.models.encounter import Encounter
+
+            cleanup.query(Encounter).filter(
+                Encounter.patient_id.in_(patient_ids)
+            ).delete(synchronize_session=False)
             if queue_ids:
                 cleanup.query(OnlineQueueEntry).filter(
                     OnlineQueueEntry.queue_id.in_(queue_ids)
@@ -280,17 +313,31 @@ def gql_data(test_db, gql_session_factory, monkeypatch):
             cleanup.close()
 
 
-def _execute(query: str, variables: dict | None = None):
+def _execute(
+    query: str,
+    variables: dict | None = None,
+    *,
+    actor_key: str = "admin_user",
+):
     """execute через event loop: callNextPatient — async-мутация."""
-    admin = gql_data_ctx["admin_user"]
+    from starlette.requests import Request
+
+    from tests.conftest import mint_access_token
+
+    actor = gql_data_ctx[actor_key]
     context = GraphQLContext(
         user=SimpleNamespace(
-            id=admin.id,
-            username=admin.username,
-            full_name=admin.full_name,
-            role="Admin",
-            is_active=True,
+            id=actor.id,
+            username=actor.username,
+            full_name=actor.full_name,
+            role=actor.role,
+            is_active=actor.is_active,
+            auth_epoch=actor.auth_epoch,
         )
+    )
+    token = mint_access_token(actor)
+    context.request = Request(
+        {"type": "http", "headers": [(b"authorization", f"Bearer {token}".encode())]}
     )
 
     async def _run():
@@ -485,7 +532,7 @@ def test_graphql_mutations_succeed_against_real_db(gql_data, monkeypatch):
     # --- updateAppointmentStatus / cancelAppointment ---
     # (SSOT: канонический enum AppointmentStatus; 'confirmed' -> 'paid')
     data = _execute(
-        "mutation($id: Int!) { updateAppointmentStatus(id: $id, status: \"paid\") "
+        'mutation($id: Int!) { updateAppointmentStatus(id: $id, status: "paid") '
         "{ success appointment { status } } }",
         {"id": appointment_id},
     )
@@ -493,7 +540,7 @@ def test_graphql_mutations_succeed_against_real_db(gql_data, monkeypatch):
     assert data["updateAppointmentStatus"]["appointment"]["status"] == "paid"
 
     data = _execute(
-        "mutation($id: Int!) { cancelAppointment(id: $id, reason: \"gql\") "
+        'mutation($id: Int!) { cancelAppointment(id: $id, reason: "gql") '
         "{ success appointment { status notes } } }",
         {"id": appointment_id},
     )
@@ -520,8 +567,8 @@ def test_graphql_mutations_succeed_against_real_db(gql_data, monkeypatch):
     visit_id = data["createVisit"]["visit"]["id"]
 
     data = _execute(
-        "mutation($id: Int!) { updateVisitStatus(id: $id, status: \"confirmed\") "
-        "{ success visit { status } } }",
+        'mutation($id: Int!) { updateVisitStatus(id: $id, status: "confirmed") '
+        "{ success message errors visit { status } } }",
         {"id": visit_id},
     )
     # Codex P1 (round-12): 'confirmed' идёт через канонический
@@ -553,13 +600,28 @@ def test_graphql_mutations_succeed_against_real_db(gql_data, monkeypatch):
 
     # --- Codex P1 (раунд 5): канонический прайсинг ДО персистенса.
     # repeat: repeat_visit_discount=20 (ClinicSettings) → 80% от 100000.
-    # benefit: benefit_consultation_free=True (дефолт) → 0.
+    # benefit waits for the shared administrator-approved ledger workflow.
     settings_owned = False
     # gql_session_factory уже пропатчил SessionLocal на тестовую БД —
     # саму фикстуру вызывать напрямую нельзя (pytest forbids).
     from app.db import session as db_session_module
 
     with db_session_module.SessionLocal() as s:
+        # A repeat discount now requires immutable completion-time evidence;
+        # the earlier open visit is intentionally insufficient.
+        s.add(
+            Visit(
+                patient_id=linked_patient_id,
+                doctor_id=d["doctor"].id,
+                visit_date=_queue_day(),
+                status="completed",
+                discount_mode="none",
+                repeat_evidence_generation=1,
+                repeat_proof_generation=1,
+                repeat_proof_consultation=True,
+                repeat_proof_doctor_user_id=d["user"].id,
+            )
+        )
         row = (
             s.query(ClinicSettings)
             .filter(ClinicSettings.key == "repeat_visit_discount")
@@ -576,7 +638,7 @@ def test_graphql_mutations_succeed_against_real_db(gql_data, monkeypatch):
         data = _execute(
             """
             mutation($input: VisitInput!) {
-              createVisit(input: $input) { success visit { id } }
+              createVisit(input: $input) { success errors visit { id } }
             }
             """,
             {
@@ -594,7 +656,7 @@ def test_graphql_mutations_succeed_against_real_db(gql_data, monkeypatch):
         data = _execute(
             """
             mutation($input: VisitInput!) {
-              createVisit(input: $input) { success visit { id } }
+              createVisit(input: $input) { success errors visit { id } }
             }
             """,
             {
@@ -606,8 +668,8 @@ def test_graphql_mutations_succeed_against_real_db(gql_data, monkeypatch):
                 }
             },
         )
-        assert data["createVisit"]["success"] is True, data["createVisit"]
-        benefit_visit_id = data["createVisit"]["visit"]["id"]
+        assert data["createVisit"]["success"] is False, data["createVisit"]
+        assert data["createVisit"]["errors"] == ["REVIEW_WORKFLOW_REQUIRED"]
 
         with db_session_module.SessionLocal() as s:
             repeat_vs = (
@@ -617,13 +679,6 @@ def test_graphql_mutations_succeed_against_real_db(gql_data, monkeypatch):
             )
             assert repeat_vs is not None
             assert float(repeat_vs.price) == 80000.0  # 100000 - 20%
-            benefit_vs = (
-                s.query(VisitService)
-                .filter(VisitService.visit_id == benefit_visit_id)
-                .first()
-            )
-            assert benefit_vs is not None
-            assert float(benefit_vs.price) == 0.0  # льгота: консультация 0
     finally:
         # не контаминировать общую session-scoped БД
         with db_session_module.SessionLocal() as s:
@@ -660,6 +715,7 @@ def test_graphql_mutations_succeed_against_real_db(gql_data, monkeypatch):
         "mutation($doctorId: Int!) { callNextPatient(doctorId: $doctorId) "
         "{ success queueEntry { id status calledAt } } }",
         {"doctorId": d["doctor"].id},
+        actor_key="user",
     )
     call = data["callNextPatient"]
     assert call["success"] is True, call
@@ -692,17 +748,35 @@ def test_join_queue_broadcasts_to_display_and_ws(gql_data, monkeypatch):
     """Codex P2 (раунд 5): успешный joinQueue broadcast-ит queue.created
     на TV-табло и entry_added в админский /ws/queue — как канонический
     REST /queue/join."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
     import app.ws.queue_ws as queue_ws_module
     from app.db import session as db_session_module
     from app.graphql import mutations as gql_mutations
 
-    # Time-of-day gotcha (#2992): фиксируем окно онлайн-набора.
+    timezone = ZoneInfo("Asia/Tashkent")
+    fixed_now = datetime(2026, 11, 19, 12, tzinfo=timezone)
+    queue_day = fixed_now.date()
+
+    class FixedClinicClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return (
+                fixed_now.replace(tzinfo=None)
+                if tz is None
+                else fixed_now.astimezone(tz)
+            )
+
+    # The v1 admission window ends before midnight. Keep the successful
+    # broadcast scenario inside that window regardless of the runner clock.
+    monkeypatch.setattr(gql_mutations, "datetime", FixedClinicClock)
     monkeypatch.setattr(
         gql_mutations,
         "get_queue_settings",
         lambda db: {
             "queue_start_hour": 0,
-            "timezone": "Asia/Tashkent",
+            "timezone": timezone.key,
             "auto_close_time": "23:59",
         },
     )
@@ -728,7 +802,7 @@ def test_join_queue_broadcasts_to_display_and_ws(gql_data, monkeypatch):
     queue_tag = f"gql-v1-quota-{suffix}"
     with db_session_module.SessionLocal() as queue_session:
         v1_queue = DailyQueue(
-            day=_queue_day(),
+            day=queue_day,
             specialist_id=d["doctor"].id,
             queue_tag=queue_tag,
             active=True,
@@ -761,7 +835,7 @@ def test_join_queue_broadcasts_to_display_and_ws(gql_data, monkeypatch):
     data = _execute(
         """
         mutation($input: QueueEntryInput!) {
-          joinQueue(input: $input) { success queueEntry { id number } }
+          joinQueue(input: $input) { success errors queueEntry { id number } }
         }
         """,
         {
@@ -786,7 +860,7 @@ def test_join_queue_broadcasts_to_display_and_ws(gql_data, monkeypatch):
     assert len(ws_calls) == 1, ws_calls
     ws = ws_calls[0]
     assert ws["department"] == f"specialist_{d['doctor'].id}"
-    assert ws["date"] == _queue_day().strftime("%Y-%m-%d")
+    assert ws["date"] == queue_day.isoformat()
     assert ws["event_type"] == "queue_update"
     assert ws["data"]["action"] == "entry_added"
     assert ws["data"]["entry_id"] == entry_id
@@ -855,46 +929,50 @@ def test_graphql_round6_guards(gql_data, monkeypatch):
             s.merge(d["queue"])
             s.commit()
 
-    # --- 2) Workstream A (per-doctor single queue): tagged-join резолвится
-    # в ЕДИНУЮ очередь врача дня — пациент, waiting в этой очереди,
-    # ДУБЛИКАТ (раньше тег форкал параллельную очередь врача, и пациент
-    # держал два номера одного врача). Верное поведение — ALREADY_IN_QUEUE.
-    data = _execute(
-        """
-        mutation($input: QueueEntryInput!) {
-          joinQueue(input: $input) { success errors queueEntry { number } }
-        }
-        """,
-        {
-            "input": {
-                "patientId": d["patient"].id,
-                "doctorId": d["doctor"].id,
-                "queueTag": f"r6-{suffix}",
+    def join_patient(**routing):
+        return _execute(
+            """
+            mutation($input: QueueEntryInput!) {
+              joinQueue(input: $input) { success errors queueEntry { id number } }
             }
-        },
-    )
-    tagged_join = data["joinQueue"]
-    assert tagged_join["success"] is False, tagged_join
-    assert "ALREADY_IN_QUEUE" in tagged_join["errors"], tagged_join
+            """,
+            {
+                "input": {
+                    "patientId": d["patient"].id,
+                    "doctorId": d["doctor"].id,
+                    **routing,
+                }
+            },
+        )["joinQueue"]
 
-    # а в самой tagged-очереди второй join того же пациента — дубликат
-    data = _execute(
-        """
-        mutation($input: QueueEntryInput!) {
-          joinQueue(input: $input) { success errors }
-        }
-        """,
-        {
-            "input": {
-                "patientId": d["patient"].id,
-                "doctorId": d["doctor"].id,
-                "queueTag": f"r6-{suffix}",
-            }
-        },
-    )
-    dup = data["joinQueue"]
+    original_dup = join_patient()
+    assert original_dup["success"] is False, original_dup
+    assert "ALREADY_IN_QUEUE" in original_dup["errors"], original_dup
+
+    # An ordinary tag reuses this doctor's current queue under ADR-001.
+    dup = join_patient(queueTag=f"r6-{suffix}")
     assert dup["success"] is False, dup
     assert "ALREADY_IN_QUEUE" in dup["errors"], dup
+
+    with S() as s:
+        rows = (
+            s.query(OnlineQueueEntry, DailyQueue)
+            .join(DailyQueue, DailyQueue.id == OnlineQueueEntry.queue_id)
+            .filter(
+                DailyQueue.day == d["queue"].day,
+                DailyQueue.specialist_id == d["doctor"].id,
+                OnlineQueueEntry.patient_id == d["patient"].id,
+            )
+            .all()
+        )
+        assert len({queue.id for _, queue in rows}) == 1
+        assert s.get(OnlineQueueEntry, d["entry"].id).queue_id == d["queue"].id
+        assert {
+            (entry.id, entry.number, entry.status, queue.queue_tag)
+            for entry, queue in rows
+        } == {
+            (d["entry"].id, d["entry"].number, "waiting", None),
+        }
 
     # --- 3) пагинация: per_page=0 больше не делит на ноль (clamp до 1),
     # гигантский per_page ограничен серверным максимумом 1000.
@@ -1105,6 +1183,7 @@ def test_graphql_round7_guards(gql_data, monkeypatch):
         "mutation($doctorId: Int!) { callNextPatient(doctorId: $doctorId) "
         "{ success queueEntry { id status } } }",
         {"doctorId": d["doctor"].id},
+        actor_key="user",
     )
     call = data["callNextPatient"]
     assert call["success"] is True, call
@@ -1575,6 +1654,7 @@ def test_graphql_round12(gql_data, monkeypatch):
         "mutation($doctorId: Int!) { callNextPatient(doctorId: $doctorId) "
         "{ success queueEntry { id } } }",
         {"doctorId": d["doctor"].id},
+        actor_key="user",
     )
     call = data["callNextPatient"]
     assert call["success"] is True, call
@@ -1582,7 +1662,8 @@ def test_graphql_round12(gql_data, monkeypatch):
     # вызван #5 из базовой очереди, а не свежий #1 tagged-очереди
     assert call["queueEntry"]["id"] == base_entry_id
 
-    # --- 2) all_free без автоаппрува -> approver-нотификация после коммита
+    # --- 2) Пока GraphQL не подключён к all-free ledger, нет ни записи,
+    # ни уведомления; рабочую авто-политику необходимо восстановить до merge.
     all_free_calls: list[dict] = []
 
     async def _stub_all_free(**kwargs):
@@ -1598,7 +1679,7 @@ def test_graphql_round12(gql_data, monkeypatch):
     data = _execute(
         """
         mutation($input: VisitInput!) {
-          createVisit(input: $input) { success visit { id } }
+          createVisit(input: $input) { success errors visit { id } }
         }
         """,
         {
@@ -1610,10 +1691,9 @@ def test_graphql_round12(gql_data, monkeypatch):
             }
         },
     )
-    assert data["createVisit"]["success"] is True, data["createVisit"]
-    created_visit_id = data["createVisit"]["visit"]["id"]
-    assert len(all_free_calls) == 1, all_free_calls
-    assert all_free_calls[0]["visit"].id == created_visit_id
+    assert data["createVisit"]["success"] is False, data["createVisit"]
+    assert data["createVisit"]["errors"] == ["REVIEW_WORKFLOW_REQUIRED"]
+    assert all_free_calls == []
 
 
 def test_graphql_round13(gql_data, monkeypatch):
@@ -1693,6 +1773,7 @@ def test_graphql_round13(gql_data, monkeypatch):
         "mutation($doctorId: Int!) { callNextPatient(doctorId: $doctorId) "
         "{ success queueEntry { id } } }",
         {"doctorId": d["doctor"].id},
+        actor_key="user",
     )
     call = data["callNextPatient"]
     assert call["success"] is True, call
@@ -1727,6 +1808,7 @@ def test_graphql_round13(gql_data, monkeypatch):
         "mutation($doctorId: Int!) { callNextPatient(doctorId: $doctorId) "
         "{ success queueEntry { id } } }",
         {"doctorId": d["doctor"].id},
+        actor_key="user",
     )
     call = data["callNextPatient"]
     assert call["success"] is True, call
@@ -1955,6 +2037,7 @@ def test_graphql_round14(gql_data, monkeypatch):
             "$doctorId, queueTag: $tag) { success message queueEntry { id number } "
             "} }",
             {"doctorId": d["doctor"].id, "tag": f"r14b-{suffix}"},
+            actor_key="user",
         )
     call = data["callNextPatient"]
     assert call["success"] is True, call
@@ -2075,6 +2158,13 @@ def test_graphql_round15(gql_data, monkeypatch, caplog):
 
     now = datetime.now(UTC)
     with S() as s:
+        # Round-15's first case deactivates this doctor to prove joinQueue
+        # rechecks eligibility after queue creation. The subsequent callNext
+        # audit-failure case needs its own active queue owner, so restore the
+        # synthetic doctor after that assertion.
+        s.query(Doctor).filter(Doctor.id == d["doctor"].id).update(
+            {Doctor.active: True}
+        )
         q15 = DailyQueue(
             day=_queue_day(),
             specialist_id=d["doctor"].id,
@@ -2103,6 +2193,7 @@ def test_graphql_round15(gql_data, monkeypatch, caplog):
             "$doctorId, queueTag: $tag) { success message queueEntry { id number } "
             "} }",
             {"doctorId": d["doctor"].id, "tag": f"r15b-{suffix}"},
+            actor_key="user",
         )
     call = data["callNextPatient"]
     assert call["success"] is True, call
@@ -2177,6 +2268,11 @@ def test_graphql_round15(gql_data, monkeypatch, caplog):
     assert data["updatePatient"]["success"] is True, data["updatePatient"]
 
     # --- 5) createVisit без visitDate -> день конфигурированной таймзоны
+    # Шаг 1 намеренно деактивировал врача; для новой записи его нужно
+    # вернуть в активное состояние, а не обходить проверку профиля.
+    with S() as s:
+        s.get(Doctor, d["doctor"].id).active = True
+        s.commit()
     data = _execute(
         """
         mutation($input: VisitInput!) {

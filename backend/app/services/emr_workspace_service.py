@@ -29,6 +29,10 @@ from app.schemas.emr_workspace import (
     WorkspaceVisit,
 )
 from app.services.emr_contract import get_emr_text_field
+from app.services.emr_lab_result_evidence import (
+    frozen_assessment,
+    released_numeric_observation,
+)
 from app.services.emr_v2_service import EMRPatientContextMismatch, emr_v2_service
 
 
@@ -86,7 +90,9 @@ def prepare_workspace_document(
     for selection in selections:
         marker = key(selection.model_dump())
         if marker in retained:
-            verified[marker] = retained[marker].model_dump(mode="json")
+            verified[marker] = retained[marker].model_dump(
+                mode="json", exclude_unset=True
+            )
             continue
         visit, patient = service.context(visit_id, None)
         source_key = (selection.source_visit_id, selection.source_version)
@@ -102,6 +108,7 @@ def prepare_workspace_document(
             **selection.model_dump(),
             source_patient_id=patient.id,
             source_document_id=source.id,
+            source_visit_date=source.visit_date,
             text=text,
             transferred_by=actor_id,
             transferred_at=datetime.now(UTC),
@@ -183,32 +190,51 @@ class EMRWorkspaceService:
             visit.id: current_lab_values,
             **{item.visit_id: item.laboratory for item in history_items},
         }
-        for row in self.repository.workspace_lab_values(patient.id, list(labs_by_visit)):
-            numeric = row.value_numeric
+        for row in self.repository.workspace_lab_values(
+            patient.id, list(labs_by_visit)
+        ):
+            value = row["value"]
+            snapshot = row["evaluation_snapshot"]
+            if not isinstance(snapshot, dict):
+                snapshot = {}
+            unit = snapshot.get("unit", row["unit"])
+            if unit is not None and not isinstance(unit, str):
+                unit = row["unit"]
+                snapshot = {}
+            status, interpretation, abnormal = frozen_assessment(snapshot, value)
+            observation = released_numeric_observation(
+                value, row["result_payload"], snapshot, row["value_numeric"]
+            )
             comparison = None
             if (
-                row.source_root_instance_id is not None
-                and row.test_code
-                and row.unit
-                and row.unit.strip()
-                and numeric is not None
-                and numeric.is_finite()
+                observation is not None
+                and row["released_at"] is not None
+                and row["test_code"]
             ):
                 comparison = WorkspaceLabComparison(
-                    key=dumps((row.template_version_id, row.test_code, row.unit)),
-                    field_key=row.test_code,
-                    template_name=row.template_name,
-                    template_version=row.template_version,
-                    value=format(numeric, "f"),
+                    key=dumps(
+                        (
+                            row["template_version_id"],
+                            row["test_code"],
+                            *observation.context,
+                        )
+                    ),
+                    field_key=row["test_code"],
+                    template_name=row["template_name"],
+                    template_version=row["template_version"],
+                    value=format(observation.value, "f"),
+                    observed_on=observation.observed_on,
                 )
-            labs_by_visit[row.visit_id].append(
+            labs_by_visit[row["source_visit_id"]].append(
                 WorkspaceLabValue(
-                    instance_id=row.instance_id,
-                    name=row.test_name,
-                    value=row.value,
-                    unit=row.unit,
-                    finalized_at=row.finalized_at,
-                    abnormal=row.abnormal,
+                    instance_id=row["source_instance_id"],
+                    name=row["test_name"],
+                    value=value,
+                    unit=unit,
+                    finalized_at=row["released_at"],
+                    abnormal=abnormal,
+                    evaluation_status=status,
+                    interpretation=interpretation,
                     comparison=comparison,
                 )
             )
@@ -297,14 +323,16 @@ class EMRWorkspaceService:
             source=payload.source,
             clinical_details=details,
             recorded_at=now,
-            confirmed_at=now
-            if payload.confirmed
-            else (
-                previous.confirmed_at
-                if previous
-                and previous.clinical_details == details
-                and previous.source == payload.source
-                else None
+            confirmed_at=(
+                now
+                if payload.confirmed
+                else (
+                    previous.confirmed_at
+                    if previous
+                    and previous.clinical_details == details
+                    and previous.source == payload.source
+                    else None
+                )
             ),
         )
         try:

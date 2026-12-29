@@ -20,7 +20,7 @@
  */
 
 import { useCallback } from 'react';
-import { Phone, Home, FileText, Eye, Edit, X, MoreHorizontal, CalendarClock, Calendar, Clock, Layers } from 'lucide-react';
+import { Phone, Home, FileText, Eye, Edit, X, MoreHorizontal, CalendarClock, Calendar, Clock, Layers, ArrowRightLeft } from 'lucide-react';
 import {
   CheckCircle,
   User,
@@ -30,12 +30,12 @@ import {
 import { Checkbox, Tooltip } from '../ui/macos';
 import type { DataTableColumn } from '../ui/DataTable';
 import { QueueActionButtons } from '../queue/QueueManagementCard';
-import logger from '../../utils/logger';
 import { getRegistrarTimestampDisplay } from '../../utils/dateUtils';
 import type { RegistrarTimestampRecord } from '../../utils/dateUtils';
 import { getLocalDateString } from '../../utils/dateUtils';
 import { getServiceDisplayName } from '../../utils/serviceCodeResolver';
-import { getRegistrarCancelTargets, getRegistrarRescheduleVisitIds } from '../../pages/registrar/registrarHelpers';
+import { isAllFreeApprovalPending, PAYMENT_RECONCILIATION_REQUIRED } from '../../utils/registrarAggregation';
+import { canAddServiceTodayForRow, getRegistrarCancelTargets, getRegistrarRescheduleVisitIds, isMultiRecordAggregateRow } from '../../pages/registrar/registrarHelpers';
 import type { Appointment, QueueNumberInfo } from '../../types/domain/clinic';
 import { normalizeIssuedQueueTicket } from '../../pages/registrar/registrarHelpers';
 import {
@@ -46,6 +46,12 @@ import {
   getBackendActionAvailability,
   getSessionColorIndex,
 } from './appointmentsTableContracts';
+
+function formatWorklistAmount(amount: number, currency: unknown, t: AppointmentsTranslationFn) {
+  return typeof currency === 'string' && currency && currency !== 'UZS'
+    ? `${amount.toLocaleString()} ${currency}`
+    : t('misc.eat_amount_with_currency', { amount: amount.toLocaleString() });
+}
 
 export interface UseAppointmentsTableRenderersParams {
   t: AppointmentsTranslationFn;
@@ -523,6 +529,7 @@ export const useAppointmentsTableRenderers = ({ t, services, data, preferCanonic
       free: '🆓',
       approval_pending: '📝',
       pending_payment: '⌛',
+      [PAYMENT_RECONCILIATION_REQUIRED]: '⚠️',
       unknown_payment: '💰',
       mixed_payment: '🔀'
     };
@@ -534,6 +541,7 @@ export const useAppointmentsTableRenderers = ({ t, services, data, preferCanonic
       free: 'var(--mac-warning)',
       approval_pending: 'var(--mac-warning)',
       pending_payment: 'var(--mac-warning)',
+      [PAYMENT_RECONCILIATION_REQUIRED]: 'var(--mac-warning)',
       unknown_payment: 'var(--mac-text-secondary)',
       mixed_payment: 'var(--mac-text-secondary)'
     };
@@ -548,6 +556,7 @@ export const useAppointmentsTableRenderers = ({ t, services, data, preferCanonic
       free: t('misc.eat_payment_free'),
       approval_pending: t('misc.eat_approval_pending'),
       pending_payment: t('misc.eat_pending_payment'),
+      [PAYMENT_RECONCILIATION_REQUIRED]: t('misc.eat_payment_reconciliation_required'),
       unknown_payment: t('misc.eat_unknown_payment'),
       mixed_payment: t('misc.eat_mixed_payment')
     };
@@ -792,7 +801,7 @@ export const useAppointmentsTableRenderers = ({ t, services, data, preferCanonic
       }
 
       // On the registrar worklist only, an absent ticket is truly absent.
-      if (preferCanonicalQueueNumber) return <span>—</span>;
+      if (preferCanonicalQueueNumber) return <span>{t('registrarPanel.rp_queue_no_ticket')}</span>;
 
       // Если нет номеров очередей, но запись на сегодня - показываем порядковый номер
       // Для этого нужно найти позицию записи среди всех записей на сегодня
@@ -846,6 +855,9 @@ export const useAppointmentsTableRenderers = ({ t, services, data, preferCanonic
 export interface AppointmentsTableColumnsDeps {
   t: AppointmentsTranslationFn;
   isDoctorView: boolean;
+  compactRegistrarWorklist?: boolean;
+  registrarWorklist?: boolean;
+  viewOnly?: boolean;
   showCheckboxes: boolean;
   selectedRows: Set<unknown>;
   paginatedData: AppointmentRow[];
@@ -864,6 +876,9 @@ export interface AppointmentsTableColumnsDeps {
 export const buildAppointmentsTableColumns = ({
   t,
   isDoctorView,
+  registrarWorklist = false,
+  compactRegistrarWorklist = false,
+  viewOnly = false,
   showCheckboxes,
   selectedRows,
   paginatedData,
@@ -945,11 +960,11 @@ export const buildAppointmentsTableColumns = ({
   columns.push({
     key: 'patient_fio',
     sortable: true,
-    title: <div className="eat-th-content" style={{ minWidth: isDoctorView ? '15%' : '200px' }}>{t('misc.eat_patient')}</div>,
+    title: <div className="eat-th-content" style={{ minWidth: compactRegistrarWorklist ? 0 : isDoctorView ? '15%' : '200px' }}>{t('misc.eat_patient')}</div>,
     render: (_value: unknown, row: AppointmentRow) => (
       <div
         className="eat-cell eat-cell--patient eat-cell--nowrap"
-        style={{ minWidth: isDoctorView ? '15%' : '200px' }}
+        style={{ minWidth: compactRegistrarWorklist ? 0 : isDoctorView ? '15%' : '200px' }}
         title={isDoctorView ? `${row.patient_fio || '—'}\n📞 ${formatPhoneNumber(row.patient_phone ?? '')}\n🏠 ${row.address || '—'}` : undefined}>
         <div>
           <div className="eat-td-flex">
@@ -985,11 +1000,112 @@ export const buildAppointmentsTableColumns = ({
               </span>
             }
           </div>
-          {typeof row.patient_birth_year === 'number' && row.patient_birth_year > 0 &&
+          {!compactRegistrarWorklist && typeof row.patient_birth_year === 'number' && row.patient_birth_year > 0 &&
             <div className="eat-patient-age">
               {t('misc.eat_years_old', { count: new Date().getFullYear() - row.patient_birth_year })}
             </div>
           }
+          {compactRegistrarWorklist && <small className="eat-identity">
+            {[row.patient_birth_year, row.patient_phone && '••• ' + String(row.patient_phone).replace(/\D/g, '').slice(-3)]
+              .filter(Boolean).join(' · ')}
+          </small>}
+          {compactRegistrarWorklist && (() => {
+            const groupedRecords = Array.isArray(row.grouped_records)
+              ? row.grouped_records as Array<Record<string, unknown>>
+              : [];
+            const detailRecords = groupedRecords.length > 0
+              ? groupedRecords
+              : [row as Record<string, unknown>];
+            const hasPatientDetails = Boolean(row.patient_phone || row.address || row.patient_birth_year);
+            const hasRecordDetails = detailRecords.some((record) =>
+              (Array.isArray(record.services) && record.services.length > 0)
+              || Boolean(record.service_name)
+              || (Array.isArray(record.service_codes) && record.service_codes.length > 0)
+              || Boolean(record.record_date || record.date || record.appointment_date || record.appointment_time || record.time)
+              || groupedRecords.length > 1,
+            );
+            if (!hasRecordDetails && !hasPatientDetails) return null;
+            return (
+              <details
+                className="eat-worklist-disclosure"
+                onClick={(event: React.MouseEvent<HTMLElement>) => event.stopPropagation()}
+                onKeyDown={(event: React.KeyboardEvent<HTMLElement>) => event.stopPropagation()}>
+                <summary>
+                  {t('misc.eat_more')}{groupedRecords.length > 1 ? ` · ${groupedRecords.length}` : ''}
+                </summary>
+                <div className="eat-worklist-disclosure-body">
+                  {Array.isArray(row.queue_numbers) && row.queue_numbers.map((ticket, index) => {
+                    const stamp = getRegistrarTimestampDisplay(ticket as RegistrarTimestampRecord);
+                    return stamp.primaryTime ? <div key={index}>{stamp.primaryLabel} {stamp.primaryTime}</div> : null;
+                  })}
+                  {hasPatientDetails && (
+                    <div className="eat-worklist-patient-details">
+                      {row.patient_phone && <span>{t('misc.eat_phone')}: {formatPhoneNumber(String(row.patient_phone))}</span>}
+                      {row.patient_birth_year && <span>{t('misc.eat_birth_year')}: {row.patient_birth_year}</span>}
+                      {Boolean(row.address) && <span>{t('misc.eat_address')}: {String(row.address)}</span>}
+                    </div>
+                  )}
+                  {hasRecordDetails && (
+                    <div className="eat-worklist-record-list">
+                      {detailRecords.map((record, index) => {
+                        const queueName = String(record.queue_name || record.queue_tag || '');
+                        const doctorName = String(record.doctor_name || '');
+                        const cabinet = record.queue_cabinet == null ? '' : String(record.queue_cabinet);
+                        const queueNumberValue = record.queue_number ?? record.number;
+                        const queueLabel = queueNumberValue == null
+                          ? queueName
+                          : `${queueName ? `${queueName}: ` : ''}№${String(queueNumberValue)}`;
+                        const recordDate = record.record_date ?? record.date ?? record.appointment_date;
+                        const recordDateText = recordDate == null ? '' : String(recordDate);
+                        const appointmentTime = record.appointment_time ?? record.time;
+                        const appointmentTimeText = appointmentTime == null ? '' : String(appointmentTime);
+                        const status = typeof record.status === 'string' ? record.status : '';
+                        const paymentStatus = typeof record.payment_status === 'string' ? record.payment_status : '';
+                        const paymentType = typeof record.payment_type === 'string'
+                          ? record.payment_type
+                          : 'pending_payment';
+                        const amount = Number(record.cost || 0);
+                        return (
+                          <div className="eat-worklist-record" key={`${String(record.visit_id ?? index)}:${index}`}>
+                            {queueLabel && <strong>{queueLabel}</strong>}
+                            {(doctorName || cabinet) && (
+                              <span>
+                                {doctorName}
+                                {doctorName && cabinet ? ' · ' : ''}
+                                {cabinet ? t('misc.aw_doctor_cabinet', { cabinet }) : ''}
+                              </span>
+                            )}
+                            {(() => {
+                              const recordServices = Array.isArray(record.services) && record.services.length > 0
+                                ? record.services
+                                : Array.isArray(record.service_codes) && record.service_codes.length > 0
+                                  ? record.service_codes
+                                  : record.service_name ? [record.service_name] : [];
+                              return recordServices.length > 0 ? <span>{renderServices(recordServices)}</span> : null;
+                            })()}
+                            {(recordDateText || appointmentTimeText) && (
+                              <span>{recordDateText}{recordDateText && appointmentTimeText ? ' · ' : ''}{appointmentTimeText}</span>
+                            )}
+                            {record.remaining_amount != null && <span>
+                              {t('registrarPanel.balanceDetails', {
+                                total: Number(record.total_amount).toLocaleString(), paid: Number(record.paid_amount).toLocaleString(),
+                                remaining: Number(record.remaining_amount).toLocaleString(), currency: record.currency,
+                              })}
+                            </span>}
+                            <span className="eat-worklist-record-status">
+                              {status ? renderStatus(status) : null}
+                              {paymentStatus ? <span>{renderPaymentType(paymentType, paymentStatus)}</span> : null}
+                              {amount > 0 && <span>{formatWorklistAmount(amount, record.currency, t)}</span>}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </details>
+            );
+          })()}
         </div>
       </div>
     )
@@ -1123,6 +1239,10 @@ export const buildAppointmentsTableColumns = ({
       <div className="eat-cell eat-cell--center" style={{ minWidth: isDoctorView ? '8%' : '100px' }}>
         {renderPaymentType(
           String((() => {
+            const paymentStatus = String(row.payment_status || '').toLowerCase();
+            if (paymentStatus === PAYMENT_RECONCILIATION_REQUIRED) {
+              return PAYMENT_RECONCILIATION_REQUIRED;
+            }
             if (row.payment_type === 'mixed_payment') {
               return 'mixed_payment';
             }
@@ -1133,10 +1253,9 @@ export const buildAppointmentsTableColumns = ({
               return 'free';
             }
             const discountMode = row.discount_mode;
-            const paymentStatus = (String(row.payment_status || '')).toLowerCase();
             const amount = getDisplayAmount(row as unknown as Appointment);
             const isApprovedAllFree = discountMode === 'all_free' && row.approval_status === 'approved';
-            const isPendingAllFree = discountMode === 'all_free' && row.approval_status !== 'approved';
+            const isPendingAllFree = isAllFreeApprovalPending(discountMode, row.approval_status);
             const isZeroCostDiscount = ['repeat', 'benefit'].includes(String(discountMode)) && amount <= 0 && paymentStatus !== 'paid';
 
             if (isPendingAllFree) {
@@ -1274,7 +1393,7 @@ export const buildAppointmentsTableColumns = ({
     )
   });
 
-  // Статус (+ payment sub-badge)
+  // Статус визита; in the compact registrar worklist payment has its own column.
   columns.push({
     key: 'status',
     sortable: true,
@@ -1283,7 +1402,7 @@ export const buildAppointmentsTableColumns = ({
       <div className="eat-cell eat-cell--center eat-cell--nowrap" style={{ minWidth: isDoctorView ? '7%' : '80px' }}>
         {/* UX Audit R-4.4: visit status (основной) + payment badge (если есть). */}
         {renderStatus(String(row.status ?? ''))}
-        {row.payment_status && row.payment_status !== 'paid' && (
+        {!compactRegistrarWorklist && row.payment_status && row.payment_status !== 'paid' && (
           <div style={{
             display: 'inline-flex',
             alignItems: 'center',
@@ -1308,36 +1427,31 @@ export const buildAppointmentsTableColumns = ({
     key: 'cost',
     sortable: true,
     title: <div className="eat-th-content eat-cell--end" style={{ minWidth: isDoctorView ? '8%' : '90px' }}>{t('misc.eat_cost')}</div>,
-    render: (_value: unknown, row: AppointmentRow) => (
-      <span
-        className="eat-cell eat-cell--end"
-        style={{
-          minWidth: isDoctorView ? '8%' : '90px',
-          color: (() => {
-            if (row.cost_display === 'free') return 'var(--mac-warning)';
-            const discountMode = row.discount_mode;
-            const amount = getDisplayAmount(row as unknown as Appointment);
-            const isZeroCostRegistration = ['all_free', 'repeat', 'benefit', 'mixed'].includes(String(discountMode)) && amount <= 0;
-            if (isZeroCostRegistration) return 'var(--mac-warning)';
-            return amount > 0 ? 'var(--mac-success, #34c759)' : 'var(--mac-text-secondary)';
-          })(),
-          fontSize: 'var(--mac-font-size-base)',
-          fontWeight: 'var(--mac-font-weight-semibold)'
-        }}>
-        {(() => {
-          if (row.cost_display === 'free') {
-            return t('misc.eat_payment_free');
-          }
-          const discountMode = row.discount_mode;
-          const amount = getDisplayAmount(row as unknown as Appointment);
-          const isZeroCostRegistration = ['all_free', 'repeat', 'benefit', 'mixed'].includes(String(discountMode)) && amount <= 0;
-          if (isZeroCostRegistration) {
-            return t('misc.eat_payment_free');
-          }
-          return amount > 0 ? t('misc.eat_amount_with_currency', { amount: amount.toLocaleString() }) : '—';
-        })()}
-      </span>
-    )
+    render: (_value: unknown, row: AppointmentRow) => {
+      const amount = getDisplayAmount(row as unknown as Appointment);
+      const pendingApproval = isAllFreeApprovalPending(row.discount_mode, row.approval_status);
+      const zeroCostRegistration = amount <= 0 &&
+        ['all_free', 'repeat', 'benefit', 'mixed'].includes(String(row.discount_mode));
+      const showFree = !pendingApproval && (row.cost_display === 'free' || zeroCostRegistration);
+      const color = showFree
+        ? 'var(--mac-warning)'
+        : amount > 0 ? 'var(--mac-success, #34c759)' : 'var(--mac-text-secondary)';
+      const display = showFree
+        ? t('misc.eat_payment_free')
+        : amount > 0 ? formatWorklistAmount(amount, row.currency, t) : '—';
+      return (
+        <span
+          className="eat-cell eat-cell--end"
+          style={{
+            minWidth: isDoctorView ? '8%' : '90px',
+            color,
+            fontSize: 'var(--mac-font-size-base)',
+            fontWeight: 'var(--mac-font-weight-semibold)'
+          }}>
+          {display}
+        </span>
+      );
+    }
   });
 
   // Действия
@@ -1346,6 +1460,17 @@ export const buildAppointmentsTableColumns = ({
     sortable: false,
     title: <div className="eat-th-content eat-cell--center" style={{ minWidth: isDoctorView ? '15%' : '200px' }}>{t('misc.eat_actions')}</div>,
     render: (_value: unknown, row: AppointmentRow) => {
+      if (viewOnly) {
+        return (
+          <button type="button" className="action-button" aria-label={t('misc.eat_view')}
+            onClick={event => {
+              event.stopPropagation();
+              onActionClick?.('view', row, event);
+            }}>
+            <Eye size={14} aria-hidden="true" />
+          </button>
+        );
+      }
       const rowRecord = row as Record<string, unknown>;
       const backendCanPay = getBackendActionAvailability(rowRecord, 'payment', 'can_mark_paid');
       const backendCanCall = getBackendActionAvailability(rowRecord, 'call', 'can_start_visit');
@@ -1361,6 +1486,69 @@ export const buildAppointmentsTableColumns = ({
       const canScheduleNext = isDoctorView && backendCanScheduleNext === true;
       const canCancel = !isDoctorView && getRegistrarCancelTargets(rowRecord).length > 0;
       const canReschedule = !isDoctorView && getRegistrarRescheduleVisitIds(rowRecord).length > 0;
+      const queueTickets = Array.isArray(rowRecord.queue_numbers)
+        ? rowRecord.queue_numbers as Array<Record<string, unknown>>
+        : [];
+      const groupedRecords = Array.isArray(rowRecord.grouped_records)
+        ? rowRecord.grouped_records as Array<Record<string, unknown>>
+        : [];
+      const canTransferQueue = !isDoctorView && (registrarWorklist || compactRegistrarWorklist) && (
+        [...queueTickets, ...groupedRecords].some((ticket) => Array.isArray(ticket.available_actions)
+          && ticket.available_actions.some((action: unknown) => String(action).trim().toLowerCase() === 'transfer_queue'))
+        || getBackendActionAvailability(rowRecord, 'transfer_queue', 'can_transfer_queue') === true
+      );
+      if (compactRegistrarWorklist && !isDoctorView) {
+        const multiple = groupedRecords.length > 1;
+        const actions: [string, string][] = [];
+        if (multiple) actions.push(['expand', t('registrarPanel.expandRecords')]);
+        if (canPay && Number(row.remaining_amount) > 0) actions.push(['payment', t('misc.eat_payment')]);
+        if (canPrint && !multiple) actions.push(['print', t('misc.eat_print')]);
+        actions.push(['view', t('misc.eat_view')]);
+        if (canAddServiceTodayForRow(rowRecord)) {
+          actions.push(['add_service_today', t('misc.acm_add_service_today')]);
+        } else if (/^[1-9]\d*$/.test(String(row.patient_id)) && Number.isSafeInteger(Number(row.patient_id)) && !isMultiRecordAggregateRow(rowRecord)) {
+          actions.push(['add_today', t('registrarPanel.addToday')]);
+        }
+        if (row.patient_phone) actions.push(['phone', t('misc.eat_phone')]);
+        if (!multiple) actions.push(['edit', t('misc.eat_edit')]);
+        if (canTransferQueue) actions.push(['transfer_queue', t('registrarPanel.rp_transfer_action')]);
+        if (canReschedule) actions.push(['reschedule', t('misc.eat_reschedule_aria')]);
+        if (canCancel) actions.push(['cancel', t('misc.eat_cancel_aria')]);
+        if (!multiple) actions.push(['force_majeure', t('misc.acm_fors_mazhor')]);
+        const button = ([action, label]: [string, string]) => (
+          <button type="button" key={action} className="action-button" onClick={event => {
+            event.stopPropagation();
+            const menu = event.currentTarget.closest('details');
+            if (action === 'payment') {
+              // A closed menu hides the payment button. Return focus to its visible disclosure.
+              const opener = menu?.querySelector('summary') ?? event.currentTarget;
+              opener.focus({ preventScroll: true });
+            }
+            if (menu) menu.open = false;
+            if (action === 'expand') {
+              const disclosure = event.currentTarget.closest('tr')?.querySelector<HTMLDetailsElement>('.eat-worklist-disclosure');
+              if (disclosure) disclosure.open = !disclosure.open;
+            } else onActionClick?.(action, row, event);
+          }}>{label}</button>
+        );
+        return <div className="eat-daily-actions" role="presentation" onClick={event => event.stopPropagation()}
+          onKeyDown={event => {
+            event.stopPropagation();
+            const menu = event.currentTarget.querySelector('details');
+            if (event.key === 'Escape' && menu?.open) {
+              menu.open = false;
+              menu.querySelector('summary')?.focus();
+            }
+          }}>
+          {button(actions[0])}
+          <details onBlur={event => {
+            if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
+          }}>
+            <summary aria-label={t('misc.eat_more')}>⋮</summary>
+            <div>{actions.slice(1).map(button)}</div>
+          </details>
+        </div>;
+      }
       return (
         <div
           className="eat-actions-cell"
@@ -1387,6 +1575,8 @@ export const buildAppointmentsTableColumns = ({
               onClick={(e: React.MouseEvent<HTMLElement>) => {
                 e.preventDefault();
                 e?.stopPropagation();
+                // Mouse down is suppressed to avoid row selection. Give the dialog a focus origin.
+                if (registrarWorklist) e.currentTarget.focus({ preventScroll: true });
                 onActionClick?.('payment', row as unknown as AppointmentRow, e);
               }}
               title={t('misc.eat_payment')}>
@@ -1462,8 +1652,7 @@ export const buildAppointmentsTableColumns = ({
                 can_incomplete: row.can_incomplete,
                 can_complete: getBackendActionAvailability(row as Record<string, unknown>, 'complete', 'can_complete')
               }}
-              onStatusChange={(action, entry, result) => {
-                logger.log(`[EnhancedAppointmentsTable] Queue action: ${action}`, entry, result);
+              onStatusChange={(action) => {
                 // Передаём событие наружу для обновления списка
                 onActionClick?.(`queue_${action}`, row as unknown as AppointmentRow, null);
               }}
@@ -1476,7 +1665,6 @@ export const buildAppointmentsTableColumns = ({
             onMouseDown={(e: React.MouseEvent<HTMLElement>) => {
               e.preventDefault();
               e?.stopPropagation();
-              logger.log('[EnhancedAppointmentsTable] Кнопка Просмотр нажата:', row);
             }}
             onClick={(e: React.MouseEvent<HTMLElement>) => {
               e.preventDefault();
@@ -1494,7 +1682,6 @@ export const buildAppointmentsTableColumns = ({
             onMouseDown={(e: React.MouseEvent<HTMLElement>) => {
               e.preventDefault();
               e?.stopPropagation();
-              logger.log('[EnhancedAppointmentsTable] Кнопка Редактировать нажата:', row);
             }}
             onClick={(e: React.MouseEvent<HTMLElement>) => {
               e.preventDefault();
@@ -1544,6 +1731,26 @@ export const buildAppointmentsTableColumns = ({
               aria-label={t('misc.eat_reschedule_aria')}>
               <CalendarClock size={14} />
             </button>
+            </Tooltip>
+          ) : null}
+
+          {canTransferQueue ? (
+            <Tooltip content={t('registrarPanel.rp_transfer_action')}>
+              <button
+                className="action-button"
+                onMouseDown={(e: React.MouseEvent<HTMLElement>) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                }}
+                onClick={(e: React.MouseEvent<HTMLElement>) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onActionClick?.('transfer_queue', row as unknown as AppointmentRow, e);
+                }}
+                aria-label={t('registrarPanel.rp_transfer_action')}
+                title={t('registrarPanel.rp_transfer_action')}>
+                <ArrowRightLeft size={14} />
+              </button>
             </Tooltip>
           ) : null}
 
@@ -1603,5 +1810,85 @@ export const buildAppointmentsTableColumns = ({
       );
     }
   });
-  return columns;
+  if (!compactRegistrarWorklist || isDoctorView) return columns;
+
+  const columnsByKey = new Map(columns.map((column) => [column.key, column]));
+  const paymentColumn = columnsByKey.get('payment_type');
+  const costColumn = columnsByKey.get('cost');
+  const actionsColumn = columnsByKey.get('actions');
+  const compactPaymentCostColumn: DataTableColumn<AppointmentRow> | undefined = paymentColumn && costColumn ? {
+    ...costColumn,
+    key: 'payment_type',
+    sortable: false,
+    title: (
+      <div className="eat-th-content eat-cell--center">
+        {t('misc.eat_payment_type')}
+      </div>
+    ),
+    render: (_value: unknown, row: AppointmentRow, rowIndex: number) => (
+      <div className="eat-worklist-payment-cost">
+        <div>{paymentColumn.render?.(row.payment_type, row, rowIndex)}</div>
+        {(() => {
+          const paymentStatus = String(row.payment_status || '').toLowerCase();
+          const statusLabel = paymentStatus === 'partial'
+            ? t('admin2.bill_status_partially_paid')
+            : paymentStatus === 'paid_pending' || paymentStatus === 'pending'
+              ? t('misc.eat_pending_payment')
+              : paymentStatus === 'paid'
+                ? t('misc.eat_status_paid')
+                : paymentStatus === 'failed' ? t('misc.pay_dlg_payment_failed') : '';
+          const remainingAmount = row.remaining_amount;
+          const hasRemainingAmount = typeof remainingAmount === 'number'
+            ? Number.isFinite(remainingAmount)
+            : typeof remainingAmount === 'string' && remainingAmount.trim() !== '' && Number.isFinite(Number(remainingAmount));
+          return (
+            <>
+              {statusLabel && <span className="eat-worklist-payment-status">{statusLabel}</span>}
+              {hasRemainingAmount && Number(remainingAmount) > 0 && (
+                <span className="eat-worklist-payment-balance">
+                  {typeof row.currency === 'string' && row.currency && row.currency !== 'UZS'
+                    ? `${t('admin2.bill_balance_due')} ${formatWorklistAmount(Number(remainingAmount), row.currency, t)}`
+                    : t('misc.eat_remaining_amount', { amount: Number(remainingAmount).toLocaleString() })}
+                </span>
+              )}
+            </>
+          );
+        })()}
+        {row.remaining_amount == null && row.payment_type !== 'free' && row.payment_type !== 'approval_pending'
+          ? <span>{t('registrarPanel.verifyAmount')}</span>
+          : <div>{costColumn.render?.(row.cost, row, rowIndex)}</div>}
+      </div>
+    ),
+  } : costColumn;
+  const doctorRoomColumn: DataTableColumn<AppointmentRow> = {
+    key: 'queue_doctor_name',
+    sortable: false,
+    title: <div className="eat-th-content">{t('misc.eat_doctor')}</div>,
+    render: (_value: unknown, row: AppointmentRow) => {
+      const doctorName = row.queue_doctor_name || row.doctor_name || row.specialist_name
+        || (row.queue_owner_kind === 'resource' ? row.queue_name : null);
+      const cabinet = row.queue_cabinet ?? row.doctor_cabinet ?? row.effective_cabinet;
+      return (
+        <div className="eat-worklist-doctor-room" title={doctorName ? String(doctorName) : undefined}>
+          <span>{doctorName ? String(doctorName) : '—'}</span>
+          {cabinet != null && String(cabinet).trim() !== '' && <small>{t('misc.aw_doctor_cabinet', { cabinet })}</small>}
+        </div>
+      );
+    },
+  };
+
+  const compactActionsColumn: DataTableColumn<AppointmentRow> | undefined = actionsColumn ? {
+    ...actionsColumn,
+    title: <div className="eat-th-content eat-cell--center">{t('misc.eat_actions')}</div>,
+  } : undefined;
+
+  return [
+    ...(columnsByKey.has('select') ? [columnsByKey.get('select') as DataTableColumn<AppointmentRow>] : []),
+    columnsByKey.get('queue_number'),
+    columnsByKey.get('patient_fio'),
+    doctorRoomColumn,
+    columnsByKey.get('status'),
+    compactPaymentCostColumn,
+    compactActionsColumn,
+  ].filter((column): column is DataTableColumn<AppointmentRow> => Boolean(column));
 };

@@ -55,6 +55,7 @@ from app.services.file_system_service import (
     PROTECTED_FILE_DOMAIN_TAGS,
     get_file_system_service,
 )
+from app.services.visit_state_checks import is_terminal_visit
 from app.utils.file_validator import validate_upload_file
 
 router = APIRouter()
@@ -104,6 +105,24 @@ def _require_dermatology_file_visit_access(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="File not found or access denied",
+        )
+
+
+def _require_dermatology_visit_mutable(db: Session, *, visit_id: int | None) -> None:
+    """DERMAGALLERY-BE-008: terminal visits keep read-only photo history.
+
+    Ownership is checked by the caller; this guard only answers whether the
+    owned visit still accepts gallery writes. ``closed``/``canceled``/
+    ``expired`` are terminal in the canonical visit state machine, so the
+    dermatology gallery must not upload or delete photos for them.
+    """
+    if visit_id is None:
+        return
+    visit_status = db.query(Visit.status).filter(Visit.id == visit_id).scalar()
+    if isinstance(visit_status, str) and is_terminal_visit(visit_status):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Visit is closed; dermatology photos are read-only",
         )
 
 
@@ -226,6 +245,7 @@ async def upload_file(
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail="Visit not found or access denied",
                 )
+            _require_dermatology_visit_mutable(db, visit_id=visit_id)
 
         # Парсим теги
         tags_list = []
@@ -779,6 +799,7 @@ async def delete_file(
 
         if _is_dermatology_user(current_user):
             _require_dermatology_file_visit_access(db, current_user, db_file)
+            _require_dermatology_visit_mutable(db, visit_id=db_file.visit_id)
 
         # Сохраняем данные для аудита перед удалением
         old_data, _ = extract_model_changes(db_file, None)

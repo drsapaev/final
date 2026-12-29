@@ -21,6 +21,7 @@ from __future__ import annotations
 from datetime import UTC, date, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from uuid import uuid4
 
 import pytest
 from sqlalchemy.orm import Session
@@ -56,7 +57,7 @@ def _make_user(db: Session, username: str, role: str = "Admin") -> User:
 def _make_doctor(db: Session, specialty: str) -> Doctor:
     user = _make_user(
         db,
-        f"doc_{specialty}_{datetime.now(UTC).timestamp()}",
+        f"doc_{specialty}_{uuid4().hex}",
         role="Doctor",
     )
     doctor = Doctor(user_id=user.id, specialty=specialty, active=True)
@@ -144,9 +145,9 @@ def test_repository_load_counts_only_canonical_day(db_session, monkeypatch):
     assert legacy.id == doctor_a.id, "host-date fallback unchanged"
 
     canonical = repo.get_active_doctor_by_specialty("dentistry", day=CLINIC_DAY)
-    assert canonical.id == doctor_b.id, (
-        "the chooser must rank by the canonical (clinic) day, not the host date"
-    )
+    assert (
+        canonical.id == doctor_b.id
+    ), "the chooser must rank by the canonical (clinic) day, not the host date"
 
 
 # ---------------------------------------------------------------------------
@@ -176,7 +177,7 @@ async def test_quick_call_selects_by_clinic_day(db_session, monkeypatch):
     result = await service.quick_call_next(
         specialty="dentistry",
         board_id=None,
-        current_user=SimpleNamespace(role="Admin"),
+        current_user=db_session.get(User, doctor_b.user_id),
     )
 
     assert result.get("success") is True, result

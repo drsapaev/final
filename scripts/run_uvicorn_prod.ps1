@@ -7,11 +7,11 @@
 .DESCRIPTION
     Both the logon autostart (Startup folder .cmd) and
     scripts/deploy_restart.ps1 start the backend through this script, so
-    the uvicorn command line lives in exactly one place.
+    the Windows listener and Uvicorn settings live in app.windows_server.
 
     stdout+stderr are APPENDED to C:\final\tools\uvicorn_backend.log via
     cmd redirection (Start-Process cannot append and cannot merge both
-    streams into one file). The backend runs with --log-level warning,
+    streams into one file). The backend runs at warning level,
     so the file carries warnings and errors only — including the
     request.slow entries (#2996) that name slow endpoints during SLA
     spikes; before this, uvicorn logged into a minimized console window
@@ -21,9 +21,16 @@
     grows past a few MB.
 #>
 [CmdletBinding()]
-param()
+param([string]$FrontendLaunchId)
 
 $ErrorActionPreference = 'Stop'
+
+# Explicitly block both an inherited marker and a backend/.env default on
+# logon and watchdog launches. Only a pinned deploy supplies a valid ID.
+$env:APP_FRONTEND_LAUNCH_ID = 'unverified'
+if ($PSBoundParameters.ContainsKey('FrontendLaunchId') -and $FrontendLaunchId -cnotmatch '\A[0-9a-f]{32}\z') {
+    throw 'Invalid frontend launch identifier.'
+}
 
 $Repo   = 'C:\final'
 $Python = Join-Path $Repo 'backend\.venv\Scripts\python.exe'
@@ -65,6 +72,7 @@ function Get-StartupGitRevision {
 $env:APP_GIT_REVISION = 'unverified'
 $startupRevision = Get-StartupGitRevision
 if ($startupRevision) { $env:APP_GIT_REVISION = $startupRevision }
+if ($FrontendLaunchId) { $env:APP_FRONTEND_LAUNCH_ID = $FrontendLaunchId }
 
 Set-Location (Join-Path $Repo 'backend')
 
@@ -74,5 +82,5 @@ Set-Location (Join-Path $Repo 'backend')
 $env:PYTHONUTF8 = '1'
 $env:PYTHONIOENCODING = 'utf-8'
 
-& "$env:ComSpec" /c "`"$Python`" -m uvicorn app.main:app --host 127.0.0.1 --port 18000 --log-level warning >> `"$Log`" 2>&1"
+& "$env:ComSpec" /c "`"$Python`" -m app.windows_server >> `"$Log`" 2>&1"
 exit $LASTEXITCODE

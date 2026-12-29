@@ -187,7 +187,12 @@ class TestAddAttachmentServiceLayer:
                 mock_file.__enter__.return_value.read.return_value = b"fake image data"
                 mock_open.return_value = mock_file
                 asyncio.run(svc._add_attachment(msg, {"type": "image", "filename": "out.png", "path": clean_name}))
-                mock_open.assert_called_once_with(clean_name, "rb")
+                opened_path, opened_mode = mock_open.call_args[0]
+                assert opened_mode == "rb"
+                assert os.path.basename(opened_path) == clean_name
+                assert os.path.dirname(opened_path) == os.path.realpath(
+                    os.getcwd()
+                )
         finally:
             os.unlink(tmp_path)
 

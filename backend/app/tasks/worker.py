@@ -40,6 +40,10 @@ logger = logging.getLogger(__name__)
 # the worst dispatch: arq's job_timeout is 300s, so a 10-minute TTL can
 # only expire for a DEAD worker, never for a live one still awaiting the
 # provider.
+from app.tasks.invitation_delivery import (  # noqa: E402
+    deliver_visit_invitation,
+    run_visit_invitation_sweep,
+)
 from app.tasks.lease import LEASE_TTL  # noqa: E402
 
 # ---------------------------------------------------------------------------
@@ -578,6 +582,7 @@ async def send_visit_reminder(
         raise
     finally:
         db.close()
+        engine.dispose()
 
 
 # Reminder horizon shared by the sweep producer and the worker's service
@@ -681,8 +686,16 @@ async def run_visit_reminder_sweep(ctx) -> None:
         # lost forever, and Codex round 15, P2: NO candidate LIMIT before
         # the exact due check — a limit would permanently starve due
         # visits behind a full page of not-yet-due rows.
+        # The producer needs only the schedule and lease. Do not materialize
+        # patient identifiers, notes or confirmation credentials for a scan.
         candidates = (
-            db.query(Visit)
+            db.query(
+                Visit.id,
+                Visit.visit_date,
+                Visit.visit_time,
+                Visit.reminder_claimed_at,
+                Visit.reminder_generation,
+            )
             .filter(
                 Visit.status == "pending_confirmation",
                 Visit.reminder_sent_at.is_(None),
@@ -768,6 +781,7 @@ async def run_visit_reminder_sweep(ctx) -> None:
         logger.exception("job.run_visit_reminder_sweep failed")
     finally:
         db.close()
+        engine.dispose()
 
 
 async def run_data_retention(ctx) -> None:
@@ -807,6 +821,22 @@ async def run_public_site_analytics_retention(_ctx) -> int:
     return removed
 
 
+def _purge_public_booking_attempt_recoveries() -> int:
+    from app.db.session import SessionLocal
+    from app.services.public_booking_attempt_recovery_service import (
+        PublicBookingAttemptRecoveryService,
+    )
+
+    with SessionLocal() as db:
+        return PublicBookingAttemptRecoveryService(db).delete_expired()
+
+
+async def run_public_booking_attempt_recovery_retention(_ctx) -> int:
+    removed = await asyncio.to_thread(_purge_public_booking_attempt_recoveries)
+    logger.info("job.run_public_booking_attempt_recovery_retention removed=%d", removed)
+    return removed
+
+
 def _process_public_booking_request_notification_outbox_batch(
     database_url: str,
 ) -> dict[str, int]:
@@ -837,16 +867,22 @@ async def run_public_booking_request_notification_outbox(ctx) -> None:
         )
         logger.info(
             "job.public_booking_notification_outbox complete claimed=%d "
-            "delivered=%d deferred=%d",
+            "delivered=%d deferred=%d superseded=%d dead_lettered=%d",
             result["claimed"],
             result["delivered"],
             result["deferred"],
+            result.get("superseded", 0),
+            result.get("dead_lettered", 0),
         )
     except Exception as exc:
-        logger.warning(
+        # NOTIFYPBROUTWORKERFAIL-BE-001: a batch-wide failure must surface as a
+        # failed ARQ job so task-status monitoring sees it; swallowing the
+        # exception into a warning made a dead outbox sweep look healthy.
+        logger.exception(
             "job.public_booking_notification_outbox failed error_type=%s",
             type(exc).__name__,
         )
+        raise
 
 
 async def generate_scheduled_report(
@@ -862,6 +898,14 @@ async def generate_scheduled_report(
     # For now, log and complete successfully.
     await asyncio.sleep(0.1)
     logger.info("job.generate_scheduled_report complete (stub)")
+
+
+async def run_lab_critical_communications(ctx) -> None:
+    from app.db.session import SessionLocal
+    from app.services.lab_critical_communication import dispatch_pending
+
+    with SessionLocal() as db:
+        await dispatch_pending(db)
 
 
 async def run_lab_follow_up_reminders(ctx) -> None:
@@ -950,10 +994,14 @@ class WorkerSettings:
         send_visit_reminder,
         run_data_retention,
         run_public_site_analytics_retention,
+        run_public_booking_attempt_recovery_retention,
         run_public_booking_request_notification_outbox,
         generate_scheduled_report,
         run_lab_follow_up_reminders,
+        run_lab_critical_communications,
         run_visit_reminder_sweep,
+        deliver_visit_invitation,
+        run_visit_invitation_sweep,
     ]
 
     on_startup = startup
@@ -974,13 +1022,21 @@ class WorkerSettings:
     # path ever called enqueue_reminder and patients never got reminders.
     cron_jobs = [
         cron(run_data_retention, hour=3, minute=0),  # Daily 03:00 UTC
+        cron(run_visit_invitation_sweep, minute=set(range(60))),
         # Hourly, so the purge follows the Tashkent day rollover independently of worker TZ.
         cron(run_public_site_analytics_retention, minute=0),
+        cron(
+            run_public_booking_attempt_recovery_retention,
+            minute=set(
+                range(60)
+            ),  # Expired payloads are purged at least once a minute.
+        ),
         cron(
             run_public_booking_request_notification_outbox,
             minute=set(range(60)),  # every minute, lease-safe across workers
         ),
         cron(run_lab_follow_up_reminders, hour=8, minute=0),  # Daily 08:00 UTC
+        cron(run_lab_critical_communications, minute=set(range(60))),
         cron(
             run_visit_reminder_sweep,
             minute=set(range(0, 60, 5)),  # every 5 minutes
@@ -995,8 +1051,11 @@ __all__ = [
     "send_visit_reminder",
     "run_data_retention",
     "run_public_site_analytics_retention",
+    "run_public_booking_attempt_recovery_retention",
     "run_public_booking_request_notification_outbox",
     "generate_scheduled_report",
     "run_lab_follow_up_reminders",
     "run_visit_reminder_sweep",
+    "deliver_visit_invitation",
+    "run_visit_invitation_sweep",
 ]

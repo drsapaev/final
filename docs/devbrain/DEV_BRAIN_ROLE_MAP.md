@@ -32,31 +32,24 @@ DevBrain is an assisted-development system. The active model reasons and execute
 
 ## Boundary Rules
 
-- `Automatic local memory != legacy retrieval`: agent-called checkpoints/local knowledge and tracked curated facts are separate from dormant LlamaIndex/LightRAG indexes.
-- `LlamaIndex != LightRAG`: if explicitly inspected, LlamaIndex provides lexical lookup and LightRAG relationship hints; neither is current project truth.
-- `LightRAG != agent_gate`: LightRAG suggests relationship context; `agent_gate.py` sets deterministic execution boundaries for risky work.
-- `AGENTS.md != PROJECT_MEMORY`: `AGENTS.md` is operating law; `PROJECT_MEMORY.md` is compact durable project memory.
-- `AI Factory != PROJECT_MEMORY`: AI Factory stores operational logs, dossiers, and patch evidence; PROJECT_MEMORY stores repeated canonical ownership facts.
-- `Skills != AGENTS`: skills advise by domain; `AGENTS.md` and project source/tests remain stronger authority.
-- `CI != reasoning`: CI proves checks and evidence discipline; it does not decide architecture or product intent.
-- `Model != durable memory`: the active model reasons from evidence; durable repository facts belong in reviewed memory files, while task state belongs in the local helper.
+Use [AGENTS.md](../../AGENTS.md#task-execution) for operating rules and [memory routing](MEMORY_ROUTING.md#routing-table) for evidence storage. Source and tests resolve ownership. Memory, skills and CI results cannot grant access or waive checks.
 
 ## Mode Routing
 
 | Task type | Components to use | Do not use |
 | --- | --- | --- |
-| Simple narrow task | Model/Codex, `AGENTS.md`, source/tests | Full gate, LightRAG, dossier ritual |
+| Confirmed low-risk direct task | Model/Codex, `AGENTS.md`, source/tests | Full gate, LightRAG, dossier ritual |
 | Graph-heavy task | `PROJECT_MEMORY.md`, exact-task recall, relevant curated facts, canonical sources/tests, AI Factory dossier if useful | Assuming dormant LlamaIndex/LightRAG are available |
 | Risky execution task | `AGENTS.md`, `PROJECT_MEMORY.md`, `agent_gate.py`, relevant skills, narrow validation | Skills or LightRAG as override authority |
-| Known root-cause task | `agent_gate.py --known-root-cause` only if risky; otherwise direct execute with explicit boundary | Repeated gate retries after confirmed misroute |
+| Known root-cause task | Apply root risk rules first. When a gate applies, use its PowerShell launcher with a confirmed owner and reviewed scope. Follow the migration exception for a missing table. | Repeated gate retries after confirmed misroute |
 | DB/Alembic migration task | `AGENTS.md`, `PROJECT_MEMORY.md`, `agent_gate.py` migration mode, Alembic validation | Telegram/UI/status routing as first-touch |
 | UI/UX task | `clinic-ui-ux-master` or `clinic-frontend-design`, route/design anchors, browser/static QA | Backend/contract/RBAC/payment changes in visual cleanup |
 | CI failure task | GitHub Actions logs, PR/CI gates, `gh-fix-ci` or GitHub Actions docs, targeted local repro | Product refactor unless failure proves scope |
-| Notification / Telegram / Queue / Payment task | `PROJECT_MEMORY.md`, LightRAG relationship hints, `agent_gate.py` if risky, relevant domain skill as advisory | Frontend-only assumptions for backend-owned state |
+| Notification / Telegram / Queue / Payment task | `PROJECT_MEMORY.md`, canonical sources and tests, root execution rules and all mandatory checks | Frontend-only assumptions for backend-owned state |
 
 ## Health Checks
 
-Use these commands from `C:\final`:
+Use these commands from the root of your isolated worktree:
 
 ```powershell
 .\scripts\devbrain_inventory.ps1
@@ -71,7 +64,7 @@ refreshing ignored local retrieval artifacts.
 
 What they prove:
 
-- Inventory checks portable DevBrain files and local memory health. Legacy retrieval is reported dormant unless explicitly inspected.
+- Inventory reports the portable catalog counts separately from local store health. Legacy retrieval is reported dormant unless explicitly inspected.
 - Acceptance proves `agent_gate.py` handles critical routing scenarios.
 - Default regression checks inventory, acceptance, memory probes, and portable guardrails. Retrieval probes run only with `-IncludeRetrieval` and use existing artifacts.
 - Default refresh checks file-backed memory and portable regression. `-RefreshRetrieval` is the only mode that invokes legacy Python retrieval entry points, without rewriting durable status policy.

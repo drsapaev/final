@@ -39,6 +39,19 @@ def _build_record(exc: BaseException) -> logging.LogRecord:
     )
 
 
+def _record_from_source(filename: str) -> logging.LogRecord:
+    """Keep the live traceback independent of numbers in the checkout path."""
+
+    def capture() -> logging.LogRecord:
+        try:
+            raise ConnectionError("database unavailable")
+        except ConnectionError as exc:
+            return _build_record(exc)
+
+    capture.__code__ = capture.__code__.replace(co_filename=filename)
+    return capture()
+
+
 class TestJsonLogFormatterFormatException:
     """Validate the PII-scrubbing override of ``formatException``."""
 
@@ -127,7 +140,7 @@ class TestJsonLogFormatterFormatException:
         assert "•••567" in tb
 
     def test_format_exception_without_pii_is_unchanged(self) -> None:
-        """When ``str(exc)`` has no PII patterns, the patched
+        """When the full traceback has no PII patterns, the patched
         ``JsonLogFormatter.formatException()`` output must be byte-identical
         to the base ``logging.Formatter.formatException()`` output for the
         SAME ``exc_info`` — masking is a no-op.
@@ -137,10 +150,7 @@ class TestJsonLogFormatterFormatException:
         side effects on non-PII text. Protects against accidental regex
         substitutions on ordinary tracebacks.
         """
-        try:
-            raise ConnectionError("database unavailable")
-        except ConnectionError as exc:
-            record = _build_record(exc)
+        record = _record_from_source("synthetic/worker.py")
 
         # Same exc_info tuple passed to BOTH formatters — apples-to-apples.
         same_exc_info = record.exc_info
@@ -151,7 +161,16 @@ class TestJsonLogFormatterFormatException:
         # Base logging.Formatter — bypasses our override entirely.
         parent_output = logging.Formatter().formatException(same_exc_info)
 
+        assert "synthetic/worker.py" in parent_output
         assert patched_output == parent_output
+
+    def test_format_exception_masks_phone_pattern_in_source_path(self) -> None:
+        record = _record_from_source("synthetic/000-000-000/worker.py")
+        original = logging.Formatter().formatException(record.exc_info)
+        assert "000-000-000" in original
+        assert JsonLogFormatter().formatException(record.exc_info) == original.replace(
+            "000-000-000", "•••000"
+        )
 
     def test_format_exception_preserves_unicode_around_pii(self) -> None:
         """When ``str(exc)`` mixes Cyrillic/Uzbek/emoji text with a phone

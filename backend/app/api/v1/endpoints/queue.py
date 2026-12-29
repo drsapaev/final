@@ -21,9 +21,12 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_current_user, require_roles
 from app.crud.queue_owner_invariant import QueueProfileBindingChanged
 from app.db.session import get_db
-from app.models.clinic import Doctor
 from app.models.user import User
 from app.services.queue_api_service import QueueApiService
+from app.services.queue_call_authorization import (
+    QueueCallAuthorizationError,
+    authorize_queue_call,
+)
 from app.services.queue_service import (
     QueueConflictError,
     QueueNotFoundError,
@@ -64,20 +67,23 @@ def _ensure_doctor_can_call_legacy_entry(
     entry,
     current_user: User,
 ) -> None:
-    if _role_name(current_user) != "Doctor":
-        return
-
-    doctor = (
-        db.query(Doctor)
-        .filter(Doctor.user_id == current_user.id, Doctor.active.is_(True))
-        .first()
-    )
-    if not doctor:
-        raise HTTPException(status_code=403, detail="Access denied")
-
     queue = getattr(entry, "queue", None)
-    if not queue or getattr(queue, "specialist_id", None) != doctor.id:
-        raise HTTPException(status_code=403, detail="Access denied")
+    try:
+        authorize_queue_call(
+            db,
+            actor=current_user,
+            queue=queue,
+            # The route's existing can_read_queue check is its resource ACL.
+            # Preserve that access on pure resource queues while applying the
+            # exact-owner rule to every physician-owned queue.
+            resource_allowed_roles=(
+                ()
+                if _role_name(current_user) == "Doctor"
+                else (_role_name(current_user),)
+            ),
+        )
+    except QueueCallAuthorizationError as exc:
+        raise HTTPException(status_code=403, detail="Access denied") from exc
 
 
 # Pydantic схемы
@@ -146,6 +152,7 @@ def generate_qr_token(
 
         # Проверка прав доступа — M5.2: centralized authorization
         from app.services.authorization.staff import staff_authorization_service
+
         if not staff_authorization_service.can_manage_queue(current_user):
             raise HTTPException(status_code=403, detail="Недостаточно прав")
 
@@ -276,6 +283,7 @@ def join_queue(request: QueueJoinRequest, db: Session = Depends(get_db)):
         # UX Audit Stage 3 (Queue WebSocket): broadcast to /ws/queue admin panel.
         try:
             from app.ws.queue_ws import broadcast_queue_update, queue_update_departments
+
             # QD-2C (Codex round-18 P2): комната — маршрутизирующая
             # идентичность: legacy-join на ресурсной очереди (specialist
             # NULL — конструктор/резолвер ресурсной оси) broadcast'ил бы
@@ -283,16 +291,22 @@ def join_queue(request: QueueJoinRequest, db: Session = Depends(get_db)):
             # та же ось, что restore/no-show (round-17) и подбор очереди в
             # queue manager'е. Врач-очереди — легаси-комната байт-идентично.
             _join_queue = (
-                daily_queue
-                if daily_queue
-                else getattr(queue_entry, "queue", None)
+                daily_queue if daily_queue else getattr(queue_entry, "queue", None)
             )
             for _dept in queue_update_departments(db, _join_queue):
                 broadcast_queue_update(
                     department=_dept,
-                    date=queue_day.strftime("%Y-%m-%d") if hasattr(queue_day, "strftime") else str(queue_day),
+                    date=(
+                        queue_day.strftime("%Y-%m-%d")
+                        if hasattr(queue_day, "strftime")
+                        else str(queue_day)
+                    ),
                     event_type="queue_update",
-                    data={"action": "entry_added", "entry_id": queue_entry.id, "number": queue_entry.number},
+                    data={
+                        "action": "entry_added",
+                        "entry_id": queue_entry.id,
+                        "number": queue_entry.number,
+                    },
                 )
         except Exception as ws_error:
             logger.warning("Queue WS broadcast failed: %s", ws_error, exc_info=True)
@@ -396,10 +410,7 @@ def get_queue_statistics(
                 if daily_queue.queue_resource_id is not None
                 else (
                     daily_queue.specialist.user.full_name
-                    if (
-                        daily_queue.specialist
-                        and daily_queue.specialist.user
-                    )
+                    if (daily_queue.specialist and daily_queue.specialist.user)
                     else f"Врач #{specialist_id}"
                 )
             ),
@@ -429,14 +440,21 @@ def open_queue(
 
         # Проверка прав доступа — M5.2: centralized authorization
         from app.services.authorization.staff import staff_authorization_service
+
         if not staff_authorization_service.can_manage_queue(current_user):
             raise HTTPException(status_code=403, detail="Недостаточно прав")
 
-        # Получение или создание очереди
-        daily_queue = queue_api_service.get_or_create_daily_queue(
-            day=day,
-            specialist_id=specialist_id,
-        )
+        from app.crud.clinic import clinic_today
+        from app.crud.online_queue import lock_reception_queue
+
+        if day != clinic_today(db):
+            raise HTTPException(409, "Дата приёма изменилась. Обновите список")
+        daily_queue = lock_reception_queue(db, day, specialist_id, None)
+        if daily_queue is None:
+            daily_queue = queue_api_service.get_or_create_daily_queue(
+                day=day,
+                specialist_id=specialist_id,
+            )
 
         if daily_queue.opened_at:
             raise HTTPException(status_code=400, detail="Прием уже открыт")
@@ -458,6 +476,8 @@ def open_queue(
 # UX Audit Registrar #7: close_queue — закрытие приёма (reopen online QR booking).
 @router.post("/close", response_model=dict[str, Any])
 def close_queue(
+    daily_queue_id: int | None = Query(None, gt=0),
+    expected_opened_at: datetime | None = Query(None),
     day: date = Query(..., description="День очереди"),
     specialist_id: int = Query(..., description="ID специалиста"),
     db: Session = Depends(get_db),
@@ -473,10 +493,17 @@ def close_queue(
         if current_user.role not in ["Admin", "Registrar"]:
             raise HTTPException(status_code=403, detail="Недостаточно прав")
 
-        daily_queue = queue_api_service.get_daily_queue(
-            day=day,
-            specialist_id=specialist_id,
-        )
+        from app.crud.clinic import clinic_today
+        from app.crud.online_queue import lock_reception_queue
+
+        daily_queue = lock_reception_queue(db, day, specialist_id, daily_queue_id)
+        if day != clinic_today(db) or (
+            expected_opened_at is not None
+            and (not daily_queue or daily_queue.opened_at != expected_opened_at)
+        ):
+            raise HTTPException(
+                409, "Дата или состояние приёма изменились. Обновите список"
+            )
 
         if not daily_queue:
             raise HTTPException(status_code=404, detail="Очередь не найдена")
@@ -602,6 +629,7 @@ def call_patient(
     """
     # Проверка прав доступа — M5.2: centralized authorization
     from app.services.authorization.staff import staff_authorization_service
+
     if not staff_authorization_service.can_read_queue(current_user):
         raise HTTPException(status_code=403, detail="Недостаточно прав")
 

@@ -1,0 +1,50 @@
+-- Cluster-wide reservation only. Run as a single statement in a fresh psql
+-- session. Never adopt or modify an existing identity, even on a retry.
+DO $reserve$
+DECLARE
+    wanted CONSTANT text[] := ARRAY[
+        'clinic_prod_runtime', 'clinic_prod_backup', 'clinic_prod_migrator'
+    ];
+    identity_name text;
+BEGIN
+    SET LOCAL search_path = pg_catalog;
+    SET LOCAL lock_timeout = '2s';
+    IF (current_database() = 'clinic_prod_local'
+        AND inet_server_addr() = '127.0.0.1'::inet
+        AND inet_client_addr() = '127.0.0.1'::inet
+        AND inet_server_port() = 5432
+        AND current_setting('server_version_num')::int BETWEEN 170000 AND 179999
+        AND current_user = session_user
+        AND NOT pg_is_in_recovery()
+        AND EXISTS (SELECT FROM pg_roles WHERE rolname = current_user AND rolsuper)
+    ) IS NOT TRUE THEN
+        RAISE EXCEPTION 'Unexpected PostgreSQL administrative session';
+    END IF;
+
+    IF EXISTS (SELECT FROM pg_roles WHERE rolname = ANY(wanted)) THEN
+        RAISE EXCEPTION 'Windows service identity already exists';
+    END IF;
+
+    FOREACH identity_name IN ARRAY wanted LOOP
+        EXECUTE format(
+            'CREATE ROLE %I NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB '
+            'NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD NULL',
+            identity_name
+        );
+    END LOOP;
+
+    IF (SELECT count(*) FROM pg_authid r
+        WHERE r.rolname = ANY(wanted)
+          AND NOT (r.rolcanlogin OR r.rolinherit OR r.rolsuper OR r.rolcreatedb
+                   OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls)
+          AND r.rolpassword IS NULL
+          AND NOT EXISTS (SELECT FROM pg_auth_members m
+                          WHERE m.member = r.oid OR m.roleid = r.oid)
+          AND NOT has_database_privilege(r.oid, current_database(), 'CREATE')
+          AND NOT EXISTS (SELECT FROM pg_namespace n
+                          WHERE has_schema_privilege(r.oid, n.oid, 'CREATE'))
+    ) <> cardinality(wanted) THEN
+        RAISE EXCEPTION 'Unexpected effective rights on Windows service identity';
+    END IF;
+END
+$reserve$;

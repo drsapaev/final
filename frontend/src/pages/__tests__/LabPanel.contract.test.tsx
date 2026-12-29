@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
+import { sidebarTabSearch } from '../../routing/panelTabs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const labPanelPath = path.resolve(__dirname, '../LabPanel.tsx');
@@ -65,7 +66,8 @@ describe('LabPanel queue/report status contract', () => {
     expect(loadMoreBlock).toContain('limit: LAB_QUEUE_PAGE_SIZE');
     expect(loadMoreBlock).toContain('offset: queueOffset');
     // Аппендит к существующему списку, не заменяет
-    expect(loadMoreBlock).toContain('setAppointments((current) => [...current, ...newEntries])');
+    expect(loadMoreBlock).toContain('const merged = [...appointmentsRef.current, ...newEntries.filter');
+    expect(loadMoreBlock).toContain('setAppointments(merged)');
     // Обновляет offset и hasMore
     expect(loadMoreBlock).toContain('setQueueOffset((current) => current + newEntries.length)');
     expect(loadMoreBlock).toContain('setHasMoreQueue(');
@@ -77,6 +79,13 @@ describe('LabPanel queue/report status contract', () => {
     expect(source).toContain('hasMore={hasMoreQueue}');
     expect(source).toContain('loadingMore={loadingMore}');
     expect(source).toContain('queueTotal={queueTotal}');
+  });
+
+  it('exposes clinic clinical configuration without changing the workbench tab contract', () => {
+    const source = readLabPanelSource();
+    expect(source).toContain('const LAB_TAB_IDS = [\'queue\', \'templates\', \'reports\', \'operations\'] as const');
+    expect(source).toContain('aria-controls="lab-clinical-config-panel"');
+    expect(source).toContain('<LabClinicalConfigurationPanel');
   });
 
   it('STRAT#16: AbortController in loadLabAppointments and loadMoreAppointments', () => {
@@ -205,7 +214,7 @@ describe('LabPanel queue/report status contract', () => {
     expect(source).toContain('void applyInstanceTransition(instanceId, { clearCurrent: true })');
     expect(source).toContain('instanceIdsMatch(instanceId, pendingSync.targetId)');
     expect(source).toContain('instanceIdsMatch(activeInstanceId, pendingSync.targetId)');
-    expect(source).toContain("change.kind === 'update'");
+    expect(source).toContain('change.kind === \'update\'');
     expect(source).toContain('change.expectedInstanceId');
     expect(source).toContain('change.operation.epoch');
     expect(source).toContain('getOperationContext={getReportOperationContext}');
@@ -278,9 +287,9 @@ describe('LabPanel pending/latest-wins and URL writer contracts (PR #3351)', () 
   it('marks each transition with its affected source scope', () => {
     const source = readLabPanelSource();
     // Смена пациента / Escape / внутренние открытия отчёта — report-область.
-    expect(source).toContain("{ sourceIds: ['report'] }");
+    expect(source).toContain('{ sourceIds: [\'report\'] }');
     // Смена шаблона / retry списка шаблонов — template-область.
-    expect(source).toContain("{ sourceIds: ['template'] }");
+    expect(source).toContain('{ sourceIds: [\'template\'] }');
     // PR 3351 (review round 2, P1): смена report instance — даже из внешнего
     // URL (urlIntent) — тоже report-область: смена отчёта не уничтожает
     // template-черновик (секции смонтированы одновременно через hidden).
@@ -295,8 +304,8 @@ describe('LabPanel pending/latest-wins and URL writer contracts (PR #3351)', () 
     );
     // PR 3351: archive/clone меняют только шаблон — dirty report-draft не
     // должен спрашиваться и сбрасываться (сценарий A из ревью).
-    expect(templateSource).toContain("guardTransition(archiveAndRefresh, { sourceIds: ['template'] })");
-    expect(templateSource).toContain("guardTransition(cloneAndRefresh, { sourceIds: ['template'] })");
+    expect(templateSource).toContain('guardTransition(archiveAndRefresh, { sourceIds: [\'template\'] })');
+    expect(templateSource).toContain('guardTransition(cloneAndRefresh, { sourceIds: [\'template\'] })');
     expect(templateSource).not.toContain('guardTransition(archiveAndRefresh)');
     expect(templateSource).not.toContain('guardTransition(cloneAndRefresh)');
   });
@@ -326,7 +335,7 @@ describe('LabPanel pending/latest-wins and URL writer contracts (PR #3351)', () 
     expect(appSource).toContain('useGuardedLabNavigate()');
     expect(searchSource).toContain('useGuardedLabNavigate()');
     // Logout: clearToken только после подтверждённого перехода (onLeave).
-    expect(headerSource).toContain("navigate(loginRoute, { onLeave: () => { auth.clearToken(); setProfile(null); } })");
+    expect(headerSource).toContain('navigate(loginRoute, { onLeave: () => { auth.clearToken(); setProfile(null); } })');
     expect(headerSource).not.toContain('auth.clearToken(); setProfile(null); navigate(loginRoute)');
   });
 
@@ -377,7 +386,7 @@ describe('LabPanel pending/latest-wins and URL writer contracts (PR #3351)', () 
       path.resolve(__dirname, '../../routing/routeRegistry.ts'),
       'utf8',
     );
-    expect(registrySource).toContain("matchPath({ path: route.path, end: true }, pathname)");
+    expect(registrySource).toContain('matchPath({ path: route.path, end: true }, pathname)');
     expect(registrySource).not.toContain('route.path === pathname');
 
     // PR 3351 (review round 4, P2): query-навигация sidebar для /lab —
@@ -390,7 +399,10 @@ describe('LabPanel pending/latest-wins and URL writer contracts (PR #3351)', () 
       path.resolve(__dirname, '../../App.tsx'),
       'utf8',
     );
-    expect(appSource).toContain('search: `?${params.toString()}` }, { replace: replaceQueryEntry })');
+    expect(appSource).toContain('sidebarTabSearch(chrome.sidebarPresetKey, location.search, String(item.id))');
+    expect(appSource).toContain('if (search === null) return;');
+    expect(sidebarTabSearch('lab', '?tab=reports&instance=42', 'reports')).toBeNull();
+    expect(sidebarTabSearch('lab', '?tab=reports&instance=42', 'worklist')).toBe('tab=worklist&instance=42');
 
     const guardSource = fs.readFileSync(
       path.resolve(__dirname, '../../components/laboratory/LabDirtyGuardContext.tsx'),
@@ -425,17 +437,21 @@ describe('LabPanel pending/latest-wins and URL writer contracts (PR #3351)', () 
       path.resolve(__dirname, '../../App.tsx'),
       'utf8',
     );
-    expect(appSource).toContain('const replaceQueryEntry = chrome.route?.component === \'LabPanel\'');
-    expect(appSource).toContain('{ replace: replaceQueryEntry }');
-    // Безусловный replace из round 4 убран — doctor-панели вернулись на push.
-    expect(appSource).not.toContain('search: `?${params.toString()}` }, { replace: true })');
+    const queryWriter = extractBlock(appSource, 'if (search === null) return;', '} else if (item.to');
+    expect(queryWriter).toContain('navigate({ pathname: location.pathname, search: \'?\' + search }, {');
+    expect(queryWriter).toContain('replace: chrome.route?.component === \'LabPanel\',');
+    expect(queryWriter).not.toContain('replace: true');
 
     // P-029 push-контракт doctor-панелей не тронут.
     const doctorStateSource = fs.readFileSync(
       path.resolve(__dirname, '../../hooks/useDoctorPanelState.ts'),
       'utf8',
     );
-    expect(doctorStateSource).toContain('navigate({ pathname: location.pathname, search: params.toString() }, { replace: false })');
+    const tabWriter = extractBlock(doctorStateSource, 'const sameTab =', 'onLeave: beforeTransition');
+    expect(tabWriter).toContain('resolvedTab === activeTabRef.current');
+    expect(tabWriter).toContain('guardedNavigate({ pathname: location.pathname, search: params.toString() }, {');
+    expect(tabWriter).toContain('replace: sameTab,');
+    expect(tabWriter).not.toContain('replace: true');
 
     // PR 3351 (review round 5, P1): push поверх sentinel'а закрыт системно —
     // на уровне guarded navigator-а. Любой in-lab переход (Header brand →
@@ -504,7 +520,8 @@ describe('LabPanel pending/latest-wins and URL writer contracts (PR #3351)', () 
     expect(hookSource).toContain('setRedirectPending(true)');
     expect(hookSource).toContain('onExpiredRef.current();');
     // Не-dismissable диалог «операция завершается, затем переход».
-    expect(labPanelSource).toContain('sessionRedirectPending && (');
+    expect(labPanelSource).toContain('sessionWarning !== null || sessionRedirectPending');
+    expect(labPanelSource).toContain('dialog.showModal();');
     expect(labPanelSource).toContain('lp_sessiya_istekla_zavershenie');
   });
 
@@ -516,7 +533,7 @@ describe('LabPanel pending/latest-wins and URL writer contracts (PR #3351)', () 
     // canonical /lab рассинхронизировали адрес и экран.
     const labPanelSource = readLabPanelSource();
     expect(labPanelSource).toContain('function resolveLabTabId(');
-    expect(labPanelSource).toContain('const LAB_TAB_IDS = [\'queue\', \'templates\', \'reports\'] as const;');
+    expect(labPanelSource).toContain('const LAB_TAB_IDS = [\'queue\', \'templates\', \'reports\', \'operations\'] as const;');
     // Ранний выход «нет таба → ничего не делать» удалён.
     expect(labPanelSource).not.toContain('if (!nextTab) {');
     // Нормализация применяется и к initial state, и к tab-sync эффекту.
@@ -562,8 +579,8 @@ describe('LabPanel pending/latest-wins and URL writer contracts (PR #3351)', () 
     // дубль. Теперь CREATE блокирует ОБА уровня наравне с save/autosave/
     // finalize/revise/print.
     expect(workbenchSource)
-      .toContain('const reportBlocksContextTransition = saving || autoSaving;');
-    expect(workbenchSource).toContain('const reportBlocksDocumentLeave = saving || autoSaving;');
+      .toContain('const reportBlocksContextTransition = saving;');
+    expect(workbenchSource).toContain('const reportBlocksDocumentLeave = saving;');
     expect(workbenchSource).toContain('blocksContextTransition: reportBlocksContextTransition,');
     expect(workbenchSource).toContain('blocksDocumentLeave: reportBlocksDocumentLeave,');
     // Stale-ветка (onInstanceChange отклонил поздний ответ) не теряет
@@ -770,15 +787,11 @@ describe('LabPanel pending/latest-wins and URL writer contracts (PR #3351)', () 
     expect(catchBlock).toContain('instanceIdsMatch(currentUrlInstanceId, transitionSourceUrlId)');
   });
 
-  it('sends a persistent Idempotency-Key for report CREATE: bind/proceed on retry, clear on confirmed outcome (review round 9)', () => {
+  it('passes a persistent CREATE idempotency key and clears it on confirmed outcome (review round 9)', () => {
     const workbenchSource = fs.readFileSync(
       path.resolve(__dirname, '../../components/laboratory/LabReportWorkbench.tsx'),
       'utf8',
     );
-    const apiSource = fs.readFileSync(
-      path.resolve(__dirname, '../../api/labReporting.ts'),
-      'utf8',
-    ).replace(/\r\n/g, '\n');
     const idempotencySource = fs.readFileSync(
       path.resolve(__dirname, '../../components/laboratory/createInstanceIdempotency.ts'),
       'utf8',
@@ -791,9 +804,7 @@ describe('LabPanel pending/latest-wins and URL writer contracts (PR #3351)', () 
     expect(workbenchSource).toContain('const idempotencyKey = await resolveCreateInstanceIdempotencyKey(createPayload);');
     expect(workbenchSource).toContain('await labReportingApi.createInstance(createPayload, { idempotencyKey });');
     expect(workbenchSource).toContain('clearCreateInstanceIdempotencyKey(createPayload);');
-    // api-клиент: Idempotency-Key — opt-in заголовок (middleware без него
-    // пропускает POST без координации).
-    expect(apiSource).toContain('options.idempotencyKey\n        ? { headers: { \'Idempotency-Key\': options.idempotencyKey } }');
+    // Передачу заголовка POST проверяет API-тест labReporting.contract.test.ts.
     // Модуль: proceed (тот же payload digest → тот же ключ), rotate (изменённый
     // payload → новая операция), reload-safe sessionStorage-слоты; raw payload
     // в storage не пишется (CodeQL #1315, round 10) — только односторонний

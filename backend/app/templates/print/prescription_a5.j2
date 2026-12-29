@@ -1,7 +1,7 @@
-{% comment %}
+{#
 Шаблон рецепта для печати на A5
 Основа: passport.md стр. 1925-2063
-{% endcomment %}
+#}
 <!DOCTYPE html>
 <html lang="ru">
 <head>
@@ -151,7 +151,7 @@
         <strong>Дата рождения:</strong> {{ patient.birth_date | strftime('%d.%m.%Y') }}<br>
         <strong>Адрес:</strong> {{ patient.address or 'Не указан' }}<br>
         <strong>Телефон:</strong> {{ patient.phone }}<br>
-        {% if visit.diagnosis %}
+        {% if visit and visit.diagnosis %}
         <strong>Диагноз:</strong> {{ visit.diagnosis }}
         {% if visit.icd10 %} ({{ visit.icd10 }}){% endif %}
         {% endif %}

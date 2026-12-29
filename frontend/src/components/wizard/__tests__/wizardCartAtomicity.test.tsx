@@ -80,7 +80,8 @@ describe('Fix C: wizard duplicate-submit contract', () => {
       source.indexOf('===================== ЗАВЕРШЕНИЕ')
     );
     expect(keydownBlock).toContain('if (isProcessing) return;');
-    expect(keydownBlock).toContain('[isOpen, currentStep, totalSteps, isProcessing]');
+    expect(keydownBlock).toContain('[isOpen, currentStep, totalSteps, isProcessing, awaitingTodayCard]');
+    expect(keydownBlock).toContain('if (!isOpen || awaitingTodayCard || pendingBenefitReviewRef.current) return;');
   });
 
   it('guards handleComplete against re-entrant invocation', () => {
@@ -106,14 +107,14 @@ describe('Fix C: wizard duplicate-submit contract', () => {
     expect(source).toContain('cartIdempotencyPayloadRef = useRef<string | null>(null);');
     // Снимок payload и сравнение вынесены в чистую гвардию wizardUtils (потолок LOC PR-45)
     expect(source).toContain('payload: JSON.stringify(cartData),');
-    expect(source).toContain("idemGuard.action === 'block'");
+    expect(source).toContain('idemGuard.action === \'block\'');
     const utilsSource = fs.readFileSync(
       path.resolve(__dirname, '../wizardUtils.ts'),
       'utf8'
     );
-    expect(utilsSource).toContain("args.existingPayload !== args.payload");
-    expect(utilsSource).toContain("return { action: 'block', key: args.existingKey, payload: args.existingPayload }");
-    expect(source).toContain("t('misc.aw_cart_retry_payload_changed')");
+    expect(utilsSource).toContain('args.existingPayload !== args.payload');
+    expect(utilsSource).toContain('return { action: \'block\', key: args.existingKey, payload: args.existingPayload }');
+    expect(source).toContain('t(\'misc.aw_cart_retry_payload_changed\')');
     // Успех очищает и payload-снимок; сброс ключа при закрытии/очистке — тоже
     expect(source).toContain('cartIdempotencyPayloadRef.current = null;');
     // i18n-ключ существует во всех 5 локалях (правило Codex R1 PR 3088)
@@ -129,8 +130,8 @@ describe('Fix C: wizard duplicate-submit contract', () => {
 
   it('api client forwards the Idempotency-Key header', () => {
     const apiSource = readPatientsApiSource();
-    expect(apiSource).toContain("options: { idempotencyKey?: string } = {}");
-    expect(apiSource).toContain("'Idempotency-Key': options.idempotencyKey");
+    expect(apiSource).toContain('options: { idempotencyKey?: string } = {}');
+    expect(apiSource).toContain('\'Idempotency-Key\': options.idempotencyKey');
   });
 });
 
@@ -204,10 +205,10 @@ describe('Fix C (Codex R11 PR 3092): uncertain-outcome 409 recovery path', () =>
     const end = source.indexOf('if (isPermissionError) {', start);
     const catchBlock = source.slice(start, end);
     // код ошибки различается на уровне контракта
-    expect(catchBlock).toContain("backendCode === 'idempotency_uncertain_outcome'");
+    expect(catchBlock).toContain('backendCode === \'idempotency_uncertain_outcome\'');
     expect(catchBlock).toContain('cartErr.status === 409');
     // осмысленная сверка: диалог подтверждения перед ротацией
-    expect(catchBlock).toContain("t('misc.aw_idem_uncertain_message')");
+    expect(catchBlock).toContain('t(\'misc.aw_idem_uncertain_message\')');
     expect(catchBlock).toContain('const reconciled = await confirm(');
     // ротация = освобождение связки ключ+payload (следующий сабмит биндит новый)
     expect(catchBlock).toContain('cartIdempotencyKeyRef.current = null;');
@@ -233,10 +234,10 @@ describe('Fix C (Codex R16 PR 3095): stale-quote 409 rotates the idempotency bin
     const catchBlock = source.slice(start, end);
     // цитата-409 различает idempotency-409 (code idempotency_*) от
     // pre-commit валидационных 409 (stale quote, нет цены)
-    expect(catchBlock).toContain("cartErr.status === 409 && !backendCode?.startsWith('idempotency')");
+    expect(catchBlock).toContain('cartErr.status === 409 && !backendCode?.startsWith(\'idempotency\')');
     // ротация происходит ВНУТРИ той же ветки, что и инвалидация квоты
     const quoteBranch = catchBlock.slice(
-      catchBlock.indexOf("cartErr.status === 409 && !backendCode?.startsWith('idempotency')")
+      catchBlock.indexOf('cartErr.status === 409 && !backendCode?.startsWith(\'idempotency\')')
     );
     const branchBody = quoteBranch.slice(0, quoteBranch.indexOf('}'));
     expect(branchBody).toContain('setQuoteRefreshNonce((n) => n + 1);');
@@ -253,8 +254,8 @@ describe('Fix C (Codex R16 PR 3095): stale-quote 409 rotates the idempotency bin
     const start = source.indexOf('} catch (cartError: unknown) {');
     const end = source.indexOf('if (isPermissionError) {', start);
     const catchBlock = source.slice(start, end);
-    const uncertainIdx = catchBlock.indexOf("backendCode === 'idempotency_uncertain_outcome'");
-    const refreshIdx = catchBlock.indexOf("!backendCode?.startsWith('idempotency')");
+    const uncertainIdx = catchBlock.indexOf('backendCode === \'idempotency_uncertain_outcome\'');
+    const refreshIdx = catchBlock.indexOf('!backendCode?.startsWith(\'idempotency\')');
     expect(uncertainIdx).toBeGreaterThanOrEqual(0);
     expect(refreshIdx).toBeGreaterThan(uncertainIdx);
   });

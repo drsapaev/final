@@ -17,6 +17,7 @@ import {
   formatRegistrarDate,
   formatRegistrarDateTime,
   formatRegistrarTime,
+  getLocale,
   parseRegistrarTimestamp,
 } from '../utils/dateUtils';
 import { finalizePrintableWindow, openPrintableWindow, type PrintableWindowResult } from '../utils/printWindow';
@@ -54,19 +55,44 @@ function tryParsePrintableDate(value: unknown): Date | null {
   return null;
 }
 
-function formatPrintableDate(date: Date | string | null | undefined): string | null {
-  return formatRegistrarDate(date);
+// undefined is the historical synchronous payload API; null means the
+// authoritative settings request did not provide a usable timezone.
+type TicketTimeZone = string | null | undefined;
+
+function resolveTicketTimeZone(settings: unknown): string | null {
+  if (!Array.isArray(settings)) return null;
+  const value = settings.find((entry) => entry?.key === 'clinic_timezone')?.value;
+  if (typeof value !== 'string' || !value.trim()) return null;
+  try {
+    return new Intl.DateTimeFormat('en', { timeZone: value }).resolvedOptions().timeZone;
+  } catch {
+    return null;
+  }
 }
 
-function formatPrintableTime(date: Date | string | null | undefined): string | null {
-  return formatRegistrarTime(date);
+function formatPrintableDate(date: Date, timeZone?: TicketTimeZone): string {
+  if (timeZone === undefined) return formatRegistrarDate(date);
+  if (timeZone === null) return '—';
+  return date.toLocaleDateString(getLocale(), {
+    timeZone, day: '2-digit', month: '2-digit', year: 'numeric',
+  });
 }
 
-function formatPrintableDateTime(date: Date | string | null | undefined): string | null {
-  return formatRegistrarDateTime(date);
+function formatPrintableTime(date: Date, timeZone?: TicketTimeZone): string {
+  if (timeZone === undefined) return formatRegistrarTime(date);
+  if (timeZone === null) return '—';
+  return date.toLocaleTimeString(getLocale(), {
+    timeZone, hour: '2-digit', minute: '2-digit',
+  });
 }
 
-function normalizeDateOnly(value: unknown): string | null {
+function formatPrintableDateTime(date: Date, timeZone?: TicketTimeZone): string {
+  if (timeZone === undefined) return formatRegistrarDateTime(date);
+  if (timeZone === null) return '—';
+  return `${formatPrintableDate(date, timeZone)} ${formatPrintableTime(date, timeZone)}`;
+}
+
+function normalizeDateOnly(value: unknown, timeZone?: TicketTimeZone): string | null {
   const normalized = normalizePrintableDateString(value);
   if (!normalized) {
     return null;
@@ -78,10 +104,10 @@ function normalizeDateOnly(value: unknown): string | null {
   }
 
   const parsed = tryParsePrintableDate(normalized);
-  return parsed ? formatPrintableDate(parsed) : null;
+  return parsed ? formatPrintableDate(parsed, timeZone) : null;
 }
 
-function normalizeTimeOnly(value: unknown): string | null {
+function normalizeTimeOnly(value: unknown, timeZone?: TicketTimeZone): string | null {
   const normalized = normalizePrintableDateString(value);
   if (!normalized) {
     return null;
@@ -93,7 +119,7 @@ function normalizeTimeOnly(value: unknown): string | null {
   }
 
   const parsed = tryParsePrintableDate(normalized);
-  return parsed ? formatPrintableTime(parsed) : null;
+  return parsed ? formatPrintableTime(parsed, timeZone) : null;
 }
 
 // REG-FE-081 (follow-up audit 2026-11-02): источник времени талона.
@@ -109,11 +135,11 @@ export interface TicketTimeWindow {
   source: TicketTimeWindowSource;
 }
 
-function formatTicketTimeWindow(row: Record<string, unknown>): TicketTimeWindow {
+function formatTicketTimeWindow(row: Record<string, unknown>, timeZone?: TicketTimeZone): TicketTimeWindow {
   // 1. Каноническое время приёма — выше всего.
   const parsedAppointment = tryParsePrintableDate(row?.appointment_time);
   if (parsedAppointment) {
-    return { value: formatPrintableDateTime(parsedAppointment), source: 'appointment' };
+    return { value: formatPrintableDateTime(parsedAppointment, timeZone), source: 'appointment' };
   }
 
   // REG-FE-081: ЯВНО назначенный приём (visit_date + visit_time) теперь
@@ -121,8 +147,8 @@ function formatTicketTimeWindow(row: Record<string, unknown>): TicketTimeWindow 
   // назначения: пациент, записанный на 03.11 14:00, но зарегистрированный
   // в очереди 02.11 09:00, получал на талоне штамп регистрации, а не время
   // приёма. Формат «дд.мм.гггг чч:мм» сохранён.
-  const visitDate = normalizeDateOnly(row?.visit_date);
-  const visitTime = normalizeTimeOnly(row?.visit_time);
+  const visitDate = normalizeDateOnly(row?.visit_date, timeZone);
+  const visitTime = normalizeTimeOnly(row?.visit_time, timeZone);
   if (visitDate && visitTime) {
     return { value: `${visitDate} ${visitTime}`, source: 'scheduled' };
   }
@@ -136,24 +162,24 @@ function formatTicketTimeWindow(row: Record<string, unknown>): TicketTimeWindow 
   const registrationCandidate = getFirstDefined(row?.queue_time, row?.created_at);
   const parsedRegistration = tryParsePrintableDate(registrationCandidate);
   if (parsedRegistration) {
-    return { value: formatPrintableDateTime(parsedRegistration), source: 'registration' };
+    return { value: formatPrintableDateTime(parsedRegistration, timeZone), source: 'registration' };
   }
 
   // visit_datetime — datetime самой записи приёма (не штамп регистрации).
   const parsedVisitDatetime = tryParsePrintableDate(row?.visit_datetime);
   if (parsedVisitDatetime) {
-    return { value: formatPrintableDateTime(parsedVisitDatetime), source: 'appointment' };
+    return { value: formatPrintableDateTime(parsedVisitDatetime, timeZone), source: 'appointment' };
   }
 
   // Хвостовые одиночные поля — как прежде, но с источником.
   const parsedVisitTime = tryParsePrintableDate(row?.visit_time);
   if (parsedVisitTime) {
-    return { value: formatPrintableDateTime(parsedVisitTime), source: 'scheduled' };
+    return { value: formatPrintableDateTime(parsedVisitTime, timeZone), source: 'scheduled' };
   }
 
   const parsedVisitDate = tryParsePrintableDate(row?.visit_date);
   if (parsedVisitDate) {
-    return { value: formatPrintableDate(parsedVisitDate), source: 'scheduled' };
+    return { value: formatPrintableDate(parsedVisitDate, timeZone), source: 'scheduled' };
   }
 
   return { value: null, source: null };
@@ -422,6 +448,7 @@ function buildPanelTicketPayloadForSource(
   source: Record<string, unknown>,
   overrides: Record<string, unknown>,
   singleTicket: boolean,
+  timeZone?: TicketTimeZone,
 ): Record<string, unknown> {
   const mergedRow: Record<string, unknown> = {
     ...row,
@@ -507,15 +534,15 @@ function buildPanelTicketPayloadForSource(
   }
   // A parent amount can cover several tickets. Print only the recorded charge for this ticket.
   return {
-    ...buildPanelTicketPayload(mergedRow, overrides),
+    ...buildPanelTicketPayload(mergedRow, overrides, timeZone),
     service_price: resolveServicePriceForTicket(row, source, overrides),
   };
 }
 
-export function resolvePanelTicketPayloads(row: Record<string, unknown>, overrides: Record<string, unknown> = {}): Record<string, unknown>[] {
+export function resolvePanelTicketPayloads(row: Record<string, unknown>, overrides: Record<string, unknown> = {}, timeZone?: TicketTimeZone): Record<string, unknown>[] {
   const ticketSources = normalizeTicketSources(row, overrides);
   if (ticketSources.length === 0) {
-    return [buildPanelTicketPayload(row, overrides)];
+    return [buildPanelTicketPayload(row, overrides, timeZone)];
   }
 
   const seenKeys = new Set();
@@ -532,7 +559,7 @@ export function resolvePanelTicketPayloads(row: Record<string, unknown>, overrid
     // placeholder when its own visit already has an issued queue number.
     if (ticketSources.length > 1 && !readTicketNumber(ticket) &&
       (!ticket.visit_id || issuedVisitIds.has(String(ticket.visit_id)))) continue;
-    const payload = buildPanelTicketPayloadForSource(row, ticket, overrides, ticketSources.length === 1);
+    const payload = buildPanelTicketPayloadForSource(row, ticket, overrides, ticketSources.length === 1, timeZone);
     const dedupeKey = [
       payload.queue_number,
       payload.specialty_name,
@@ -548,10 +575,10 @@ export function resolvePanelTicketPayloads(row: Record<string, unknown>, overrid
     }
   }
 
-  return payloads.length > 0 ? payloads : [buildPanelTicketPayload(row, overrides)];
+  return payloads.length > 0 ? payloads : [buildPanelTicketPayload(row, overrides, timeZone)];
 }
 
-export function buildPanelTicketPayload(row: Record<string, unknown>, overrides: Record<string, unknown> = {}): Record<string, unknown> {
+export function buildPanelTicketPayload(row: Record<string, unknown>, overrides: Record<string, unknown> = {}, timeZone?: TicketTimeZone): Record<string, unknown> {
   const queueNumber = resolveQueueNumber(row);
   if (!queueNumber) {
     // Desk/laboratory visits never join the queue machinery (prod:
@@ -575,7 +602,7 @@ export function buildPanelTicketPayload(row: Record<string, unknown>, overrides:
     logger.info('[PanelPrint] No queue entry — printing visit-based talon', {
       visitId: visitFallback,
     });
-    const timeWindow = formatTicketTimeWindow(row);
+    const timeWindow = formatTicketTimeWindow(row, timeZone);
     return {
       queue_number: `В-${visitFallback}`,
       doctor_name:
@@ -610,7 +637,7 @@ export function buildPanelTicketPayload(row: Record<string, unknown>, overrides:
     };
   }
 
-  const timeWindow = formatTicketTimeWindow(row);
+  const timeWindow = formatTicketTimeWindow(row, timeZone);
   return {
     queue_number: String(queueNumber),
     doctor_name:
@@ -743,8 +770,8 @@ function renderPanelTicketMarkup(payload: Record<string, unknown>, settings: Rec
   `;
 }
 
-function renderPanelTicketHtml(payloads: unknown, settings: Record<string, unknown>, branding: Record<string, unknown>) {
-  const issuedAt = formatRegistrarDateTime(new Date().toISOString());
+function renderPanelTicketHtml(payloads: unknown, settings: Record<string, unknown>, branding: Record<string, unknown>, timeZone: string | null) {
+  const issuedAt = formatPrintableDateTime(new Date(), timeZone);
   const safePayloads = Array.isArray(payloads) && payloads.length > 0 ? payloads : [];
   const documentTitle = safePayloads.length > 1
     ? `Талоны (${safePayloads.length})`
@@ -925,8 +952,6 @@ async function loadPanelTicketRenderContextForRows(
   // CSH-FE-045: контекст рендера умеет собирать НЕСКОЛЬКО строк в один
   // документ (один запрос настроек на весь пакет) — основа для
   // пакетной печати одним окном из прямого жеста пользователя.
-  const payloads = rows.flatMap((row) => resolvePanelTicketPayloads(row, overrides));
-
   const [ticketSettingsResult, clinicSettingsResult] = await Promise.allSettled([
     fetchTicketPrintSettings(),
     fetchClinicSettings('clinic'),
@@ -949,7 +974,11 @@ async function loadPanelTicketRenderContextForRows(
           return { clinic_name: '', logo_url: '' };
         })();
 
-  return { payloads, settings, branding };
+  const timeZone = clinicSettingsResult.status === 'fulfilled'
+    ? resolveTicketTimeZone(clinicSettingsResult.value)
+    : null;
+  const payloads = rows.flatMap((row) => resolvePanelTicketPayloads(row, overrides, timeZone));
+  return { payloads, settings, branding, timeZone };
 }
 
 async function loadPanelTicketRenderContext(row: Record<string, unknown>, overrides: Record<string, unknown> = {}): Promise<any> {
@@ -957,8 +986,8 @@ async function loadPanelTicketRenderContext(row: Record<string, unknown>, overri
 }
 
 export async function buildPanelTicketPrintableHtml(row: Record<string, unknown>, overrides: Record<string, unknown> = {}): Promise<any> {
-  const { payloads, settings, branding } = await loadPanelTicketRenderContext(row, overrides);
-  return renderPanelTicketHtml(payloads, settings, branding);
+  const { payloads, settings, branding, timeZone } = await loadPanelTicketRenderContext(row, overrides);
+  return renderPanelTicketHtml(payloads, settings, branding, timeZone);
 }
 
 // CSH-FE-045: HTML одного документа с несколькими талонами (по одному
@@ -971,8 +1000,8 @@ export async function buildPanelTicketsBatchPrintableHtml(
   if (!Array.isArray(rows) || rows.length === 0) {
     throw new Error('Пакетная печать: список талонов пуст');
   }
-  const { payloads, settings, branding } = await loadPanelTicketRenderContextForRows(rows, overrides);
-  return renderPanelTicketHtml(payloads, settings, branding);
+  const { payloads, settings, branding, timeZone } = await loadPanelTicketRenderContextForRows(rows, overrides);
+  return renderPanelTicketHtml(payloads, settings, branding, timeZone);
 }
 
 async function buildAndFinalizePanelTicketWindow(printWindow: Window, row: Record<string, unknown>, overrides: Record<string, unknown> = {}) {

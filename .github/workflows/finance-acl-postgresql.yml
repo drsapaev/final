@@ -1,0 +1,89 @@
+name: PostgreSQL finance ACL
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/finance-acl-postgresql.yml'
+      - 'backend/alembic/versions/**'
+      - 'backend/requirements.txt'
+      - 'backend/pytest.ini'
+      - 'backend/tests/_pg_admin_guard.py'
+      - 'backend/tests/integration/test_encounter_migration_pg.py'
+      - 'backend/tests/integration/test_finance_*_acl_pg.py'
+      - 'scripts/provision_finance_default_acl.py'
+
+permissions:
+  contents: read
+
+jobs:
+  finance-acl:
+    name: PostgreSQL finance ACL (no skips)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: clinic_test_finance
+          POSTGRES_USER: clinic
+          POSTGRES_PASSWORD: clinic_local_test_only
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U clinic -d clinic_test_finance"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.11.10'
+
+      - name: Install test dependencies
+        run: >-
+          python -m pip install
+          'pytest>=8,<10' 'SQLAlchemy>=2.0,<2.2'
+          'psycopg[binary]>=3.1,<4' 'alembic>=1.13,<1.21'
+
+      - name: Run both suites and reject skipped or incomplete checks
+        working-directory: backend
+        env:
+          PG_TEST_PORT: ${{ job.services.postgres.ports['5432'] }}
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+        run: |
+          export DATABASE_URL="postgresql+psycopg://clinic:clinic_local_test_only@127.0.0.1:${PG_TEST_PORT:?}/clinic_test_finance"
+          report="$(mktemp)"
+          trap 'rm -f "$report"' EXIT
+          python -m pytest --noconftest -o junit_family=xunit2 --junitxml="$report" \
+            tests/integration/test_finance_truncate_acl_pg.py \
+            tests/integration/test_finance_default_acl_pg.py
+          python - "$report" <<'PY'
+          import sys
+          from collections import Counter
+          from xml.etree import ElementTree
+
+          expected = {
+              "tests.integration.test_finance_truncate_acl_pg": 22,
+              "tests.integration.test_finance_default_acl_pg": 12,
+          }
+          root = ElementTree.parse(sys.argv[1]).getroot()
+          seen = set()
+          counts = Counter()
+          for case in root.iter("testcase"):
+              identity = (case.get("classname"), case.get("name"))
+              if identity[0] not in expected or not identity[1] or identity in seen:
+                  raise SystemExit("Unexpected, unnamed or duplicate finance ACL check")
+              if any(case.find(tag) is not None for tag in ("skipped", "error", "failure")):
+                  raise SystemExit("A finance ACL check did not pass")
+              seen.add(identity)
+              counts[identity[0]] += 1
+          if any(counts[suite] < minimum for suite, minimum in expected.items()):
+              raise SystemExit(f"Incomplete finance ACL results: {dict(counts)}")
+          print(f"Finance ACL: {sum(counts.values())} passed; 0 skipped")
+          PY

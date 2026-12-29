@@ -15,7 +15,13 @@ set -uo pipefail
 REPO="${GITHUB_REPOSITORY:-drsapaev/final}"
 API="https://api.github.com/repos/${REPO}"
 
-api() { curl -sS -H "Authorization: Bearer ${GITHUB_TOKEN}" -H "Accept: application/vnd.github+json" "$1"; }
+# HTTP/transport failures must not look like an empty, successful REST response.
+# Keep diagnostics categorical: do not echo tokens, response bodies or raw errors.
+api() {
+  [ -n "${GITHUB_TOKEN:-}" ] || return 1
+  curl --fail --silent --show-error --connect-timeout 10 --max-time 30 -H "Authorization: Bearer ${GITHUB_TOKEN}" \
+    -H "Accept: application/vnd.github+json" "$1" 2>/dev/null
+}
 
 # jq is preinstalled on GitHub runners; fail early with a clear message if not.
 command -v jq >/dev/null || { echo "jq is required"; exit 1; }
@@ -37,21 +43,46 @@ WORKFLOWS=(
   "weekly-maintenance.yml|weekly maintenance|schedule|weekly|-"
 )
 
-# Latest completed run of a workflow for a given event (empty if none).
+# Empty output means a confirmed empty collection, not failed evidence retrieval.
 latest_run() {
-  api "${API}/actions/workflows/$1/runs?status=completed&event=$2&per_page=5" \
-    | jq -r '[.workflow_runs[] | select(.head_branch == "main" or .event == "workflow_dispatch")][0] // empty'
+  local response selected
+  response="$(api "${API}/actions/workflows/$1/runs?status=completed&event=$2&per_page=5")" || return 1
+  jq -e 'type == "object" and (.workflow_runs | type == "array") and
+    all(.workflow_runs[]; type == "object" and (.event | type == "string") and
+      has("head_branch") and (.head_branch | type == "string" or type == "null"))' <<<"$response" >/dev/null 2>&1 || return 1
+  selected="$(jq -c '[.workflow_runs[] | select(.head_branch == "main" or .event == "workflow_dispatch")][0] // empty' <<<"$response" 2>/dev/null)" || return 1
+  [ -n "$selected" ] || return 0
+  jq -e '(.id | type == "number" and . > 0) and
+    (.run_number | type == "number" and . > 0) and
+    (.conclusion | type == "string" and length > 0) and
+    (.created_at | type == "string") and (.updated_at | type == "string")' \
+    <<<"$selected" >/dev/null 2>&1 || return 1
+  printf '%s\n' "$selected"
+}
+
+artifact_names() {
+  local response
+  response="$(api "${API}/actions/runs/$1/artifacts?per_page=100")" || return 1
+  jq -e 'type == "object" and (.artifacts | type == "array") and
+    (.total_count | type == "number" and . >= 0) and
+    (.total_count == (.artifacts | length)) and
+    all(.artifacts[]; type == "object" and (.name | type == "string"))' \
+    <<<"$response" >/dev/null 2>&1 || return 1
+  jq -r '.artifacts[].name' <<<"$response" 2>/dev/null
 }
 
 # Human duration from run timestamps (n/a on any parse failure).
 # Deliberately plain: single-field jq extracts + GNU date arithmetic — the
 # earlier multi-line jq program failed silently on the runner (rendered n/a).
 run_duration() {
-  local start end secs
+  local start end start_secs end_secs secs
   start=$(jq -r '.created_at // empty' <<<"$1")
   end=$(jq -r '.updated_at // empty' <<<"$1")
   if [ -z "$start" ] || [ -z "$end" ]; then echo "n/a"; return; fi
-  secs=$(( $(date -u -d "$end" +%s) - $(date -u -d "$start" +%s) ))
+  start_secs="$(date -u -d "$start" +%s 2>/dev/null)" || { echo "n/a"; return; }
+  end_secs="$(date -u -d "$end" +%s 2>/dev/null)" || { echo "n/a"; return; }
+  secs=$(( end_secs - start_secs ))
+  if [ "$secs" -lt 0 ]; then echo "n/a"; return; fi
   if [ "$secs" -ge 3600 ]; then
     echo "$(( secs / 3600 ))h $(( (secs % 3600) / 60 ))m"
   elif [ "$secs" -ge 60 ]; then
@@ -73,7 +104,10 @@ run_duration() {
 
   for entry in "${WORKFLOWS[@]}"; do
     IFS='|' read -r file name event cadence artifacts <<<"$entry"
-    run_json="$(latest_run "$file" "$event")"
+    if ! run_json="$(latest_run "$file" "$event")"; then
+      echo "| ${name} | ${cadence} | — | ⚠️ API UNAVAILABLE | — | — | — |"
+      continue
+    fi
     if [ -z "$run_json" ]; then
       echo "| ${name} | ${cadence} | — | ⚠️ NO COMPLETED RUN | — | — | — |"
       continue
@@ -93,10 +127,13 @@ run_duration() {
     if [ "$artifacts" != "-" ]; then
       art_cell=""
       IFS=',' read -ra expected <<<"$artifacts"
-      got=$(api "${API}/actions/runs/${run_id}/artifacts?per_page=100" | jq -r '.artifacts[].name')
-      for want in "${expected[@]}"; do
-        if grep -qx "$want" <<<"$got"; then art_cell+="✅ ${want}<br>"; else art_cell+="❌ ${want} MISSING<br>"; fi
-      done
+      if got="$(artifact_names "$run_id")"; then
+        for want in "${expected[@]}"; do
+          if grep -Fqx -- "$want" <<<"$got"; then art_cell+="✅ ${want}<br>"; else art_cell+="❌ ${want} MISSING<br>"; fi
+        done
+      else
+        art_cell="⚠️ ARTIFACT EVIDENCE UNAVAILABLE"
+      fi
     fi
 
     echo "| ${name} | ${cadence} | #${run_number} (${created%%T*}, ${event}) | ${icon} | ${duration} | ${art_cell} | [run ${run_id}](https://github.com/${REPO}/actions/runs/${run_id}) |"

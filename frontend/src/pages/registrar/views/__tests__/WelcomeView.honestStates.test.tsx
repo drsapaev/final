@@ -53,6 +53,9 @@ vi.mock('@/components/tables/EnhancedAppointmentsTable', () => ({
       {data?.map((row, index) => (
         <div key={String(row.id ?? index)}>
           <button type="button" onClick={() => onRowClick?.(row)}>Open {index}</button>
+          {['view', 'edit', 'payment', 'call', 'more', 'print'].map(action =>
+            <button key={action} onClick={() => onActionClick?.(action, row)}>test-{action}</button>
+          )}
           <button type="button" onClick={() => onActionClick?.('in_cabinet', row)}>test-in-cabinet</button>
           <button type="button" onClick={() => onActionClick?.('complete', row)}>test-complete</button>
         </div>
@@ -194,6 +197,19 @@ describe('REG-FE-027 — morning checklist owner groups and honest counts', () =
     render(<WelcomeView {...makeProps({ appointments: [] })} />);
 
     expect(screen.queryByText('Сегодня: записи по очередям и врачам')).toBeNull();
+  });
+
+  it('counts partial payments with an outstanding balance and trusts an explicit zero balance', () => {
+    render(<WelcomeView {...makeProps({ appointments: [
+      { id: 'partial-balance', payment_status: 'partial', remaining_amount: 2500 },
+      { id: 'partial-settled', payment_status: 'partial', remaining_amount: 0 },
+      { id: 'pending-settled', payment_status: 'pending', remaining_amount: '0' },
+      { id: 'pending-unknown-balance', payment_status: 'pending' },
+      { id: 'legacy-pending', canonical_status: 'paid_pending' },
+    ] })} />);
+
+    const label = screen.getByText(ru.registrarPanel.rp_welcome_payment_pending);
+    expect(label.nextElementSibling).toHaveTextContent('3');
   });
 });
 
@@ -424,6 +440,29 @@ describe('REG-FE-006 — Welcome clinical actions share the confirm-gated router
 });
 
 describe('Welcome workflow', () => {
+  it.each([{ stale: true }, { appointmentsLoading: true }])(
+    'only previews retained rows until a successful refresh (%o)',
+    blocked => {
+      const row = { id: 'SYNTHETIC-1' };
+      const props = makeProps({ appointments: [row], filteredAppointments: [row] });
+      const view = render(<WelcomeView {...props} {...blocked} />);
+      const click = (action: string) => fireEvent.click(screen.getByText(`test-${action}`));
+      for (const action of ['view', 'edit', 'payment', 'call', 'more', 'print', 'in-cabinet', 'complete']) {
+        click(action);
+      }
+      expect(props.openRecordPreview).toHaveBeenCalledWith(row);
+      for (const handler of [props.openRecordEditor, props.setPaymentDialog, props.handleStartVisit,
+        props.setContextMenu, props.setPrintDialog, props.handleTableAction]) {
+        expect(handler).not.toHaveBeenCalled();
+      }
+      view.rerender(<WelcomeView {...props} />);
+      click('edit');
+      click('payment');
+      expect(props.openRecordEditor).toHaveBeenCalledWith(row);
+      expect(props.setPaymentDialog).toHaveBeenCalledWith(expect.objectContaining({ open: true, row }));
+    },
+  );
+
   it('exposes the three start-of-shift actions first and uses the existing routes', () => {
     const props = makeProps();
     render(<WelcomeView {...props} />);

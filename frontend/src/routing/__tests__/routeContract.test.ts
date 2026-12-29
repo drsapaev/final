@@ -345,6 +345,14 @@ describe('route contract invariants', () => {
     }
   });
 
+  it('hides the shell sidebar on the lab route while keeping its navigation preset resolvable', () => {
+    const chrome = getRouteChromeState('/lab', '', { role: 'Lab' });
+
+    expect(chrome.hideSidebar).toBe(true);
+    expect(chrome.sidebarItems.length).toBeGreaterThan(0);
+    expect(chrome.sidebarPreset?.navigation).toBe('query');
+  });
+
   it('keeps protected patient forms entry as query-route fallback', () => {
     const route = getRouteById('patient-forms-entry');
 

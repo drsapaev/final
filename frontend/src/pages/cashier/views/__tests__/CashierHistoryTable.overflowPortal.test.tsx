@@ -49,25 +49,25 @@ const mkRow = (id: number): CashierPaymentRow =>
 
 const rows: CashierPaymentRow[] = [mkRow(1), mkRow(2), mkRow(3)];
 
-const renderTable = () =>
+const renderTable = (payments = rows, onPrint = vi.fn()) =>
   render(
     <ThemeProvider>
       <CashierHistoryTable
         historyLoading={false}
         historyError={null}
-        filteredPayments={rows}
+        filteredPayments={payments}
         sortField="date"
         sortDir="asc"
         onToggleSort={() => {}}
         confirmPayment={() => {}}
         openCancelDialog={() => {}}
         openRefundDialog={() => {}}
-        handlePrintReceipt={() => {}}
+        handlePrintReceipt={onPrint}
         processingAction={null}
         currentPage={1}
         onCurrentPageChange={() => {}}
         totalPages={1}
-        totalItems={rows.length}
+        totalItems={payments.length}
         tI18n={tI18n}
       />
     </ThemeProvider>,
@@ -118,6 +118,16 @@ describe('CSH-FE-046 — overflow menu renders OUTSIDE the scroll container', ()
     const top = Number.parseFloat(popover.style.top);
     expect(top).toBeLessThan(600);
     expect(top).toBeGreaterThan(0);
+  });
+
+  it('offers each exact member receipt of a grouped row, never its aggregate', async () => {
+    const onPrint = vi.fn();
+    const { container } = renderTable([{ ...mkRow(7), grouped_payments: [7, 8] }], onPrint);
+    fireEvent.click(container.querySelector('.cashier-overflow-menu summary') as Element);
+    const popover = await screen.findByTestId('cashier-overflow-popover');
+    expect(popover.querySelectorAll('[role="menuitem"]').length).toBe(4);
+    fireEvent.click(screen.getByRole('menuitem', { name: 'cashier.print_receipt_aria #8' }));
+    expect(onPrint).toHaveBeenCalledExactlyOnceWith(8);
   });
 
   it('menu carries exactly the three backend-gated actions', async () => {

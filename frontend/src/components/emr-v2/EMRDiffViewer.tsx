@@ -1,14 +1,14 @@
 
 /**
  * EMRDiffViewer - Field-level comparison of two EMR versions
- * 
+ *
  * Features:
  * - Compare vX ↔ vY
  * - Field-by-field diff: added / changed / removed
  * - JSON → human-readable labels
  * - Fixed field order
  * - Hides empty/unchanged fields
- * 
+ *
  * NOT included (by design):
  * - Raw JSON view
  * - Character-level diff
@@ -16,8 +16,10 @@
  */
 
 import React, { useState, useEffect, useRef } from 'react';
+import { normalizeEMRData } from '../../utils/emrSpecialty';
 import { apiClient } from '../../api/client';
 import logger from '../../utils/logger';
+import { Modal } from '../ui/macos';
 import './EMRDiffViewer.css';
 import { useTranslation } from '../../i18n/useTranslation';
 
@@ -101,19 +103,40 @@ function formatValue(value: unknown, t: (key: string, options?: Record<string, u
     if (typeof value === 'boolean') {
         return value ? t('misc.edv_yes') : t('misc.edv_no');
     }
-    return String(value || '—');
+    return value === '' ? '—' : String(value);
 }
 
 /**
  * EMRDiffViewer Component
- * 
+ *
  * @param {Object} props
  * @param {number} props.visitId - Visit ID
  * @param {number} props.versionFrom - Left version for comparison
  * @param {number} props.versionTo - Right version for comparison
  * @param {Function} props.onClose - Close callback
  */
+function canonicalValue(value: unknown): unknown {
+    if (Array.isArray(value)) return value.map(canonicalValue);
+    if (!value || typeof value !== 'object') return value;
+    return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b))
+        .map(([key, item]) => [key, canonicalValue(item)]));
+}
+
+function compareDraft(server: Record<string, unknown>, local: Record<string, unknown>): EMRDiffData {
+    const fields = new Set([...Object.keys(server), ...Object.keys(local)]);
+    const changes: EMRDiffChange[] = [];
+    for (const field of fields) {
+        const before = server[field];
+        const after = local[field];
+        if (JSON.stringify(canonicalValue(before)) === JSON.stringify(canonicalValue(after))) continue;
+        changes.push({ field, change_type: 'modified', old_value: before, new_value: after });
+    }
+    return { changes };
+}
+
 interface EMRDiffViewerProps {
+    patientId?: string | number | null;
+    localDraft?: Record<string, unknown> | null;
     visitId?: string | number | null;
     versionFrom?: string | number | null;
     versionTo?: string | number | null;
@@ -124,6 +147,8 @@ export function EMRDiffViewer({
     visitId,
     versionFrom,
     versionTo,
+    patientId,
+    localDraft,
     onClose,
 }: EMRDiffViewerProps) {
     const { t: rawT } = useTranslation(); const t = rawT;
@@ -142,7 +167,7 @@ export function EMRDiffViewer({
 
     // Load diff when versions change
     useEffect(() => {
-        if (!visitId || !versionFrom || !versionTo) return;
+        if (!visitId || !versionFrom || (localDraft === undefined && !versionTo)) return;
 
         const epoch = fetchEpochRef.current + 1;
         fetchEpochRef.current = epoch;
@@ -154,6 +179,20 @@ export function EMRDiffViewer({
 
         const loadDiff = async () => {
             try {
+                if (localDraft !== undefined) {
+                    const { data: row } = await apiClient.get(`/v2/emr/${visitId}`, { silent: true });
+                    if (epoch !== fetchEpochRef.current) return;
+                    if (!localDraft || !patientId || String(row?.visit_id) !== String(visitId)
+                        || String(row?.patient_id) !== String(patientId)
+                        || String(row?.row_version) !== String(versionFrom)
+                        || !row.data || typeof row.data !== 'object' || Array.isArray(row.data)) {
+                        setError(t('emr_workspace.version_conflict_reload_error'));
+                        return;
+                    }
+                    const specialty = String(localDraft.specialty ?? 'general');
+                    setDiff(compareDraft(normalizeEMRData(row.data, specialty), normalizeEMRData(localDraft, specialty)));
+                    return;
+                }
                 const response = await apiClient.get(
                     `/v2/emr/${visitId}/diff?v1=${versionFrom}&v2=${versionTo}`
                 );
@@ -161,6 +200,10 @@ export function EMRDiffViewer({
                 setDiff(response.data);
             } catch (err) {
                 if (epoch !== fetchEpochRef.current) return;
+                if (localDraft !== undefined) {
+                    setError(t('emr_workspace.version_conflict_reload_error'));
+                    return;
+                }
                 logger.error('Failed to load diff:', err);
                 setError((err instanceof Error ? err.message : String(err)) || t('misc.edv_ne_udalos_zagruzit_sravnenie'));
             } finally {
@@ -172,7 +215,7 @@ export function EMRDiffViewer({
         return () => {
             fetchEpochRef.current += 1;
         };
-    }, [visitId, versionFrom, versionTo]);
+    }, [visitId, versionFrom, versionTo, patientId, localDraft]);
 
     /**
      * Sort changes by fixed field order
@@ -220,30 +263,21 @@ export function EMRDiffViewer({
     // RENDER
     // =========================================================================
 
-    return (
+    const title = localDraft !== undefined
+        ? t('emr_workspace.version_conflict_title')
+        : t('workbench.save_compare') + ' v' + versionFrom + ' → v' + versionTo;
+    const content = (
         <div className="emr-diff">
-            {/* Header */}
-            <div className="emr-diff__header">
-                <h3>
-                    📊 Сравнение: v{versionFrom} → v{versionTo}
-                </h3>
-                {onClose && (
-                    <button className="emr-diff__close" onClick={onClose}>
-                        ×
-                    </button>
-                )}
-            </div>
-
-            {/* Content */}
+            {!onClose && <div className="emr-diff__header"><h3>{title}</h3></div>}
             <div className="emr-diff__content">
                 {loading && (
                     <div className="emr-diff__loading">
-                        Загрузка...
+                        {t('common.loading')}
                     </div>
                 )}
 
                 {error && (
-                    <div className="emr-diff__error">
+                    <div role="alert" className="emr-diff__error">
                         ❌ {error}
                     </div>
                 )}
@@ -258,7 +292,7 @@ export function EMRDiffViewer({
                         {/* No changes */}
                         {sortedChanges.length === 0 && (
                             <div className="emr-diff__no-changes">
-                                ✓ Нет различий между версиями
+                                {t('misc.edv_no_changes')}
                             </div>
                         )}
 
@@ -285,7 +319,7 @@ export function EMRDiffViewer({
                                             {/* Old value (for modified/removed) */}
                                             {(change.change_type === 'modified' || change.change_type === 'removed') && (
                                                 <div className="emr-diff__value emr-diff__value--old">
-                                                    <span className="emr-diff__value-label">{t('misc.edv_bylo')}</span>
+                                                    <span className="emr-diff__value-label">{t(localDraft !== undefined ? 'emr_workspace.version_conflict_server' : 'misc.edv_bylo')}</span>
                                                     <span className="emr-diff__value-content">
                                                         {formatValue(change.old_value, t)}
                                                     </span>
@@ -295,7 +329,7 @@ export function EMRDiffViewer({
                                             {/* New value (for modified/added) */}
                                             {(change.change_type === 'modified' || change.change_type === 'added') && (
                                                 <div className="emr-diff__value emr-diff__value--new">
-                                                    <span className="emr-diff__value-label">{t('misc.edv_stalo')}</span>
+                                                    <span className="emr-diff__value-label">{t(localDraft !== undefined ? 'emr_workspace.version_conflict_local' : 'misc.edv_stalo')}</span>
                                                     <span className="emr-diff__value-content">
                                                         {formatValue(change.new_value, t)}
                                                     </span>
@@ -311,7 +345,9 @@ export function EMRDiffViewer({
             </div>
         </div>
     );
+    return onClose
+        ? <Modal isOpen title={title} onClose={onClose} size="large">{content}</Modal>
+        : content;
 }
 
 export default EMRDiffViewer;
-

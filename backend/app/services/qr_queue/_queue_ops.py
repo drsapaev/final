@@ -11,8 +11,8 @@ from app.crud.clinic import clinic_today
 from app.crud.daily_queue_creation_policy import (
     OnlineAdmissionWindow,
     evaluate_online_admission_window,
-    online_admission_window,
 )
+from app.crud.queue_call_order import waiting_call_order
 from app.crud.queue_resource_routing import (
     find_inactive_daily_queue_for_specialist,
     prefer_registry_surface,
@@ -20,8 +20,10 @@ from app.crud.queue_resource_routing import (
     resolve_tag_resource,
 )
 from app.models.clinic import Doctor
+from app.services import morning_qr
 from app.services.qr_queue._base import *  # noqa: F401, F403
 from app.services.qr_queue._base import QRQueueServiceMixinBase, _now
+from app.services.queue_call_authorization import authorize_queue_call_by_user_id
 
 
 def _before_start_wait_fields(
@@ -38,6 +40,10 @@ def _before_start_wait_fields(
         "opens_at_datetime": opens_at.isoformat(),
         "countdown_text": f"Откроется через {minutes_until_open} мин",
     }
+
+
+class QueueCallSelectionChanged(ValueError):
+    """The operator snapshot no longer matches the server-selected queue."""
 
 
 class QueueOpsMixin(QRQueueServiceMixinBase):
@@ -144,6 +150,8 @@ class QueueOpsMixin(QRQueueServiceMixinBase):
         called_by_user_id: int,
         target_date: date | None = None,
         queue_tag: str | None = None,
+        resource_allowed_roles: tuple[str, ...] | None = None,
+        expected_daily_queue_id: int | None = None,
     ) -> dict[str, Any]:
         """
         Вызывает следующего пациента в очереди
@@ -155,6 +163,11 @@ class QueueOpsMixin(QRQueueServiceMixinBase):
             queue_tag: Опциональный тег очереди (GQL-AUDIT-28 follow-up):
                 когда задан, вызов происходит из очереди этого тега, а не
                 из произвольной активной очереди специалиста
+            resource_allowed_roles: Existing route roles permitted to call a
+                pure resource queue. Physician-owned queues always require
+                the exact active doctor owner.
+            expected_daily_queue_id: Optional current-day operator snapshot.
+                It constrains the canonical winner; it never changes ordering.
 
         Returns:
             Информация о вызванном пациенте
@@ -164,6 +177,8 @@ class QueueOpsMixin(QRQueueServiceMixinBase):
         # тот же ранний-вечернийUTC-хост искал вчерашнюю очередь и
         # «Очередь не активна» при живом ресурсном пациенте.
         queue_date = target_date if target_date else clinic_today(self.db)
+        if expected_daily_queue_id is not None and queue_date != clinic_today(self.db):
+            raise QueueCallSelectionChanged()
         queue_query = self.db.query(DailyQueue).filter(
             DailyQueue.day == queue_date,
             DailyQueue.specialist_id == specialist_id,
@@ -223,6 +238,8 @@ class QueueOpsMixin(QRQueueServiceMixinBase):
         # порядок вызова — как в queue_svc/_helpers.py staff_call_next_patient:
         # priority DESC, coalesce(queue_time, created_at) ASC, id ASC.
         if not candidate_queues:
+            if expected_daily_queue_id is not None:
+                raise QueueCallSelectionChanged()
             raise ValueError(f"Очередь не активна на дату {queue_date}")
         if len(candidate_queues) == 1:
             daily_queue = candidate_queues[0]
@@ -238,14 +255,7 @@ class QueueOpsMixin(QRQueueServiceMixinBase):
                     OnlineQueueEntry.queue_id.in_([q.id for q in candidate_queues]),
                     OnlineQueueEntry.status == "waiting",
                 )
-                .order_by(
-                    OnlineQueueEntry.priority.desc(),
-                    func.coalesce(
-                        OnlineQueueEntry.queue_time,
-                        OnlineQueueEntry.created_at,
-                    ).asc(),
-                    OnlineQueueEntry.id.asc(),
-                )
+                .order_by(*waiting_call_order())
                 .with_for_update()
                 .first()
             )
@@ -260,6 +270,22 @@ class QueueOpsMixin(QRQueueServiceMixinBase):
         if not daily_queue:
             raise ValueError(f"Очередь не активна на дату {queue_date}")
 
+        # Resolve and authorize the actual winning bucket before reading or
+        # changing its next entry. Same-specialty membership does not confer
+        # call rights, and the chosen bucket remains the existing fairness
+        # winner across this doctor's queue tags.
+        authorize_queue_call_by_user_id(
+            self.db,
+            actor_user_id=called_by_user_id,
+            queue=daily_queue,
+            resource_allowed_roles=resource_allowed_roles,
+        )
+        if (
+            expected_daily_queue_id is not None
+            and daily_queue.id != expected_daily_queue_id
+        ):
+            raise QueueCallSelectionChanged()
+
         # Находим следующего пациента в статусе "waiting" — тот же
         # канонический порядок (round-13), что и при выборе очереди выше:
         # вызван должен быть именно канонически самый ранний кандидат.
@@ -271,14 +297,7 @@ class QueueOpsMixin(QRQueueServiceMixinBase):
                 OnlineQueueEntry.queue_id == daily_queue.id,
                 OnlineQueueEntry.status == "waiting",
             )
-            .order_by(
-                OnlineQueueEntry.priority.desc(),
-                func.coalesce(
-                    OnlineQueueEntry.queue_time,
-                    OnlineQueueEntry.created_at,
-                ).asc(),
-                OnlineQueueEntry.id.asc(),
-            )
+            .order_by(*waiting_call_order())
             .with_for_update()
             .first()
         )
@@ -429,7 +448,11 @@ class QueueOpsMixin(QRQueueServiceMixinBase):
         # ✅ НОВОЕ: Dev Mode - отключение временных ограничений для разработки
         import os
 
-        if os.getenv("DISABLE_QUEUE_TIME_RESTRICTIONS", "").lower() == "true":
+        morning = token.startswith(morning_qr.SESSION_PREFIX)
+        if (
+            not morning
+            and os.getenv("DISABLE_QUEUE_TIME_RESTRICTIONS", "").lower() == "true"
+        ):
             logger.info(
                 "[_check_online_time_restrictions] ⚠️ DEV MODE: Временные ограничения отключены"
             )
@@ -461,8 +484,10 @@ class QueueOpsMixin(QRQueueServiceMixinBase):
 
         queue_settings = get_queue_settings(self.db)
         _tz_name = queue_settings.get("timezone", "Asia/Tashkent")
-        now = _now(ZoneInfo(_tz_name))
+        now = morning_qr.now() if morning else _now(ZoneInfo(_tz_name))
         today = now.date()
+        if morning and (reason := morning_qr.refusal(target_date, at=now)):
+            return {"allowed": False, "message": reason, "status": "unavailable"}
 
         logger.debug("[_check_online_time_restrictions] Ищем DailyQueue:")
         logger.debug(f"  target_date: {target_date}")
@@ -492,9 +517,8 @@ class QueueOpsMixin(QRQueueServiceMixinBase):
                         "message": f"Нельзя записаться на прошедшую дату ({target_date.strftime('%d.%m.%Y')})",
                     }
 
-                window = online_admission_window(
-                    daily_queue=None,
-                    settings=queue_settings,
+                window = morning_qr.admission_window(
+                    daily_queue=None, settings=queue_settings, morning=morning
                 )
                 window_fields = {
                     "policy_version": window.policy_version,
@@ -576,12 +600,13 @@ class QueueOpsMixin(QRQueueServiceMixinBase):
                 # Opening one direction closes admission only for that
                 # queue. Other directions may have a later frozen v1 window
                 # and remain selectable through the clinic-wide overview.
-                if queue.opened_at is not None:
+                if queue.opened_at is not None or (
+                    morning and morning_qr.closed(queue)
+                ):
                     opened_queues.append(queue)
                     continue
-                queue_window = online_admission_window(
-                    daily_queue=queue,
-                    settings=queue_settings,
+                queue_window = morning_qr.admission_window(
+                    daily_queue=queue, settings=queue_settings, morning=morning
                 )
                 result = evaluate_online_admission_window(
                     target_date, now, queue_window
@@ -593,8 +618,35 @@ class QueueOpsMixin(QRQueueServiceMixinBase):
                 elif result == "after_end":
                     after_end_queues.append((queue, queue_window))
 
+            # A doctor can receive today's first patient before a queue row
+            # exists. Only hide already opened owners on a shared poster.
+            morning_choices = None
+            if morning and opened_queues:
+                closed_ids = {
+                    row.specialist_id
+                    for row in opened_queues
+                    if row.specialist_id is not None
+                }
+                morning_choices = [
+                    option
+                    for option in self._get_clinic_wide_selectable_specialists()
+                    if option.get("entity_type") == "doctor"
+                    and option["id"] not in closed_ids
+                ]
+                if not morning_choices:
+                    return {
+                        "allowed": False,
+                        "message": "Утренняя запись закрыта. Обратитесь в регистратуру.",
+                        "status": "closed_reception_opened",
+                        "selectable_specialists": [],
+                    }
+
             if available_queues:
                 daily_queue, _ = available_queues[0]
+            elif morning_choices:
+                # Only closed rows exist, but another listed doctor has no
+                # daily row yet. Admission still locks the selected owner.
+                daily_queue = None
             elif before_start_queues:
                 _, window = min(
                     before_start_queues,
@@ -746,9 +798,8 @@ class QueueOpsMixin(QRQueueServiceMixinBase):
                     else getattr(doctor, "max_online_per_day", None)
                 )
                 max_online_entries = 15 if owner_default is None else owner_default
-                window = online_admission_window(
-                    daily_queue=None,
-                    settings=queue_settings,
+                window = morning_qr.admission_window(
+                    daily_queue=None, settings=queue_settings, morning=morning
                 )
                 is_v1 = window.policy_version == "daily_online_issuances_v1"
                 return {
@@ -813,7 +864,7 @@ class QueueOpsMixin(QRQueueServiceMixinBase):
             }
 
             # Проверяем, открыт ли прием
-            if daily_queue.opened_at:
+            if daily_queue.opened_at or (morning and morning_qr.closed(daily_queue)):
                 return {
                     "allowed": False,
                     "message": "Запись закрыта - прием уже открыт",
@@ -821,9 +872,8 @@ class QueueOpsMixin(QRQueueServiceMixinBase):
                     **concrete_quota_fields,
                 }
 
-        window = online_admission_window(
-            daily_queue=daily_queue,
-            settings=queue_settings,
+        window = morning_qr.admission_window(
+            daily_queue=daily_queue, settings=queue_settings, morning=morning
         )
         window_fields = {
             "policy_version": window.policy_version,
@@ -837,6 +887,8 @@ class QueueOpsMixin(QRQueueServiceMixinBase):
         }
         is_clinic_wide = qr_token.is_clinic_wide or qr_token.specialist_id is None
         if is_clinic_wide:
+            if morning_choices is not None:
+                window_fields["selectable_specialists"] = morning_choices
             window_fields.update(
                 {
                     "queue_length": overview_queue_length,

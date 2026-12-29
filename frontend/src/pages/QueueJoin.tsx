@@ -39,6 +39,7 @@ interface QueueJoinPageInfo {
   department_name?: string;
   queue_name?: string;
   minutes_until_open?: number;
+  opens_at_datetime?: string;
   start_time?: string;
   queue_length?: number;
   specialty?: string;
@@ -1554,26 +1555,27 @@ const QueueJoin = () => {
     let interval: ReturnType<typeof setInterval> | undefined;
 
     if (step === 'waiting' && queueInfo?.minutes_until_open) {
-      setCountdown(queueInfo.minutes_until_open * 60); // переводим в секунды
-
-      interval = setInterval(() => {
-        setCountdown(prev => {
-          if (prev === null || prev <= 1) {
-            // Время истекло, перезагружаем информацию
-            loadTokenInfo();
-            return 0;
-          }
-          return prev - 1;
-        });
-      }, 1000);
+      // A paper code scanned at 06:59:59 should refresh at 07:00, even
+      // after the browser has been asleep. Only the server admits a patient.
+      const now = Date.now();
+      const opens = legacyToken?.startsWith('morning1.') && queueInfo.opens_at_datetime
+        ? Date.parse(queueInfo.opens_at_datetime) : NaN;
+      const upperBound = now + queueInfo.minutes_until_open * 60000;
+      const deadline = opens > now ? Math.min(upperBound, opens) : upperBound;
+      const tick = () => {
+        const left = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+        setCountdown(left);
+        if (left === 0) {
+          clearInterval(interval);
+          void loadTokenInfo();
+        }
+      };
+      interval = setInterval(tick, 1000);
+      tick();
     }
 
-    return () => {
-      if (interval) {
-        clearInterval(interval);
-      }
-    };
-  }, [step, queueInfo?.minutes_until_open, loadTokenInfo]);
+    return () => clearInterval(interval);
+  }, [step, queueInfo, legacyToken, loadTokenInfo]);
 
   const handleFormSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -2542,7 +2544,9 @@ const QueueJoin = () => {
             letterSpacing: '-0.02em'
           }}>{t('misc.qj_waiting_title')}</h2>
           <p className="qj-body-text-mb6">
-            {t('misc.qj_waiting_will_open_at', { time: queueInfo?.start_time })}
+            {legacyToken?.startsWith('morning1.') && queueInfo?.target_date
+              ? t('misc.mqm_morning_starts', { date: queueInfo.target_date.split('-').reverse().join('.') })
+              : t('misc.qj_waiting_will_open_at', { time: queueInfo?.start_time })}
           </p>
 
           {/* Обратный отсчет - macOS стиль */}

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from decimal import Decimal
 from typing import Any
 
 from app.api.v1.endpoints.registrar_integration._helpers import *  # noqa
@@ -12,6 +13,7 @@ from app.api.v1.endpoints.registrar_integration._helpers import (
 from app.api.v1.endpoints.registrar_integration._queue_ops import (  # noqa: F401
     _REGISTRAR_QUEUE_CACHE_KEY,
     _build_queue_payload,
+    _cached_daily_queue,
     _cached_service_by_id,
     _cached_service_by_name,
     _cached_services_for_ids,
@@ -75,11 +77,11 @@ def _resolve_entry_department(
             return None, None
         # Для Appointment получаем из услуг или напрямую
         appointment_obj = entry_data
-        if hasattr(appointment_obj, 'services') and appointment_obj.services:
+        if hasattr(appointment_obj, "services") and appointment_obj.services:
             for service_item in appointment_obj.services:
                 svc = None
                 if isinstance(service_item, dict):
-                    service_id = service_item.get('id')
+                    service_id = service_item.get("id")
                     if service_id:
                         svc = _cached_service_by_id(db, service_id)
                 elif isinstance(service_item, int):
@@ -181,9 +183,8 @@ def _process_visits_for_queues(
         )
 
         # [OK] Определяем specialty: если есть ЭКГ, разделяем на отдельные очереди
-        visit_date = (
-            visit.visit_date or today
-        )  # noqa: F841  # manual-review: variable intentionally kept for debugging/future use
+        # manual-review: variable intentionally kept for debugging/future use
+        visit_date = visit.visit_date or today  # noqa: F841
         patient_id = visit.patient_id
 
         if has_ecg and not has_only_ecg:
@@ -252,10 +253,10 @@ def _process_visits_for_queues(
             # payload's "specialists" list hides a doctor that really has a
             # visit in the queue.
             _register_bucket_doctor(
-                queues_by_specialty[specialty_ecg], getattr(visit, 'doctor', None)
+                queues_by_specialty[specialty_ecg], getattr(visit, "doctor", None)
             )
             _register_bucket_doctor(
-                queues_by_specialty[specialty], getattr(visit, 'doctor', None)
+                queues_by_specialty[specialty], getattr(visit, "doctor", None)
             )
             continue  # Переходим к следующему визиту
         elif has_ecg and has_only_ecg:
@@ -293,7 +294,7 @@ def _process_visits_for_queues(
             # "specialists" is not empty while the queue holds that doctor's
             # visit.
             _register_bucket_doctor(
-                queues_by_specialty[specialty], getattr(visit, 'doctor', None)
+                queues_by_specialty[specialty], getattr(visit, "doctor", None)
             )
             continue  # Переходим к следующему визиту
         else:
@@ -322,8 +323,8 @@ def _process_visits_for_queues(
 
         # Безопасно получаем дату создания
         # [OK] УПРОЩЕНО: Используем getattr вместо try/except (Single Source of Truth)
-        visit_created_at = getattr(visit, 'confirmed_at', None) or getattr(
-            visit, 'created_at', None
+        visit_created_at = getattr(visit, "confirmed_at", None) or getattr(
+            visit, "created_at", None
         )
 
         # ✅ ИСПРАВЛЕНО: Получаем queue_time из связанной записи в queue_entries
@@ -357,13 +358,13 @@ def _process_visits_for_queues(
         # ✅ ИСПРАВЛЕНО: Для visit записей обновляем doctor_id только если doctor ещё не установлен
         # Это предотвращает перезапись doctor_id, установленного online_queue записями
         if not queues_by_specialty[specialty]["doctor"]:
-            visit_doctor = getattr(visit, 'doctor', None)
+            visit_doctor = getattr(visit, "doctor", None)
             if visit_doctor:
                 queues_by_specialty[specialty]["doctor"] = visit_doctor
                 # ✅ ИСПРАВЛЕНО: Обновляем doctor_id, если doctor найден
                 queues_by_specialty[specialty]["doctor_id"] = visit_doctor.id
         _register_bucket_doctor(
-            queues_by_specialty[specialty], getattr(visit, 'doctor', None)
+            queues_by_specialty[specialty], getattr(visit, "doctor", None)
         )
         # ✅ ИСПРАВЛЕНО: Убрана логика обновления doctor_id для visit записей, если specialty уже существует
         # Это предотвращает перезапись doctor_id, установленного online_queue записями (которые обрабатываются позже)
@@ -416,6 +417,34 @@ def _entry_dedupe_key(entry: dict) -> tuple:
     return entry_type, entry_id, slice_key
 
 
+_BALANCE_ROLES = frozenset({"admin", "registrar", "cashier"})
+
+
+def _visible_visit_balance(
+    cache, *, role, visit_id, patient_id, payment_status, awaiting_decision
+):
+    """Never attach a quote by position, queue number or an unverified visit link."""
+    if (
+        role not in _BALANCE_ROLES
+        or awaiting_decision
+        or not visit_id
+        or not patient_id
+    ):
+        return None
+    visit = cache.get("visits", {}).get(visit_id)
+    balance = cache.get("balances", {}).get(visit_id)
+    if (
+        visit is None
+        or visit.patient_id != patient_id
+        or not balance
+        or balance["balance_visit_id"] != visit_id
+        or payment_status == "reconciliation_required"
+        or (payment_status == "paid" and Decimal(balance["remaining_amount"]) > 0)
+    ):
+        return None
+    return balance
+
+
 def _build_queue_result(
     db: Session,
     current_user,
@@ -433,11 +462,16 @@ def _build_queue_result(
     """
     from datetime import datetime
 
+    from app.crud.clinic import clinic_today
+
     result = []
     queue_number = 1
     seen_entry_keys = set()
     user_role = str(getattr(current_user, "role", "")).strip().lower()
     can_include_patient_gender = user_role in {"admin", "registrar"}
+    # Only transfer operators need the clinic day for the action check.
+    can_transfer = user_role in {"admin", "registrar"}
+    current_day = clinic_today(db) if can_transfer else None
     queue_cache = db.info.get(_REGISTRAR_QUEUE_CACHE_KEY, {})
     cached_patients = queue_cache.get("patients", {})
     cached_visits = queue_cache.get("visits", {})
@@ -644,6 +678,13 @@ def _build_queue_result(
                 legacy_paid_at=getattr(entry_data, "payment_processed_at", None),
             )
             canonical_status = _normalize_queue_status_for_registrar(entry_status)
+            if (
+                not hasattr(entry_data, "queue_id")
+                and not entry_wrapper.get("queue_entry_id")
+                and not queue_entry_number
+                and canonical_status in {"waiting", "queued"}
+            ):
+                canonical_status = "scheduled"
             available_actions = _registrar_available_actions(
                 user=current_user,
                 payment_status=payment_status,
@@ -661,6 +702,27 @@ def _build_queue_result(
                     service_details=service_details,
                 )
             )
+            queue_entry_id = (
+                getattr(entry_data, "id", None)
+                if entry_type == "online_queue" and hasattr(entry_data, "queue_id")
+                else entry_wrapper.get("queue_entry_id")
+            )
+            queue_row = _cached_daily_queue(db, daily_queue_id)
+            if (
+                can_transfer
+                and queue_entry_id is not None
+                and queue_owner_kind == "doctor"
+                and queue_row is not None
+                and queue_row.active
+                and queue_row.queue_resource_id is None
+                and queue_row.day == today == current_day
+                and canonical_status in {"waiting", "queued"}
+            ):
+                available_actions.append("transfer_queue")
+            if entry_wrapper.get("awaits_all_free_decision"):
+                available_actions = [
+                    action for action in available_actions if action != "mark_paid"
+                ]
             # R-22 Phase 4: entry serialization extracted to helper
             # (can_* flags are computed inside _serialize_queue_entry)
             serialized_entry = _serialize_queue_entry(
@@ -696,9 +758,34 @@ def _build_queue_result(
                 queue_owner_kind=queue_owner_kind,
                 queue_owner_id=queue_owner_id,
                 daily_queue_id=daily_queue_id,
+                queue_entry_id=queue_entry_id,
                 # W2-PR2: канонический день строки read-модели — день,
                 # для которого построен лист (target_date запроса).
                 record_date=today,
+            )
+            balance = _visible_visit_balance(
+                queue_cache,
+                role=user_role,
+                visit_id=entry_visit_id,
+                patient_id=patient_id,
+                payment_status=payment_status,
+                awaiting_decision=entry_wrapper.get("awaits_all_free_decision"),
+            )
+            if balance:
+                serialized_entry.update(balance)
+            serialized_entry["opened_at"] = (
+                queue_row.opened_at.isoformat()
+                if queue_row and queue_row.opened_at
+                else None
+            )
+            serialized_entry["queue_status"] = (
+                canonical_status if queue_entry_id else None
+            )
+            serialized_entry["visit_status"] = getattr(
+                cached_visits.get(entry_visit_id), "status", None
+            )
+            serialized_entry["appointment_status"] = (
+                entry_data.status if entry_type == "appointment" else None
             )
             serialized_entry["queue_cabinet"] = _resolve_registrar_queue_cabinet(
                 db, daily_queue_id
@@ -759,14 +846,8 @@ def _build_queue_result_page(
 
         entries_list.sort(
             key=lambda entry: (
-                entry.get("queue_time")
-                or entry.get("created_at")
-                or datetime.max,
-                (
-                    entry.get("data").id
-                    if hasattr(entry.get("data"), "id")
-                    else 0
-                ),
+                entry.get("queue_time") or entry.get("created_at") or datetime.max,
+                (entry.get("data").id if hasattr(entry.get("data"), "id") else 0),
             )
         )
 
@@ -798,9 +879,13 @@ def _build_queue_result_page(
     selected_candidates = candidates[offset : offset + limit]
     selected_queues: dict = {}
 
-    for specialty, queue_data, original_queue_number, original_idx, entry in (
-        selected_candidates
-    ):
+    for (
+        specialty,
+        queue_data,
+        original_queue_number,
+        original_idx,
+        entry,
+    ) in selected_candidates:
         selected_queue = selected_queues.get(specialty)
         if selected_queue is None:
             selected_queue = {
@@ -844,8 +929,14 @@ def _get_today_queues_payload(
         department_filter = _normalize_department_filter(department)
 
         visits, appointments, online_entries = _load_queue_data_for_date(db, today)
+        role = str(getattr(current_user, "role", "")).strip().lower()
         db.info[_REGISTRAR_QUEUE_CACHE_KEY] = _prime_registrar_queue_read_cache(
-            db, today, visits, appointments, online_entries
+            db,
+            today,
+            visits,
+            appointments,
+            online_entries,
+            include_balances=role in _BALANCE_ROLES,
         )
 
         queues_by_specialty = {}
@@ -885,11 +976,19 @@ def _get_today_queues_payload(
                 offset=offset,
             )
 
+        from app.crud.clinic import clinic_today, get_queue_settings
+
+        timezone = get_queue_settings(db).get("timezone", "Asia/Tashkent")
+        for bucket in result:
+            bucket["timezone"] = timezone
+            for row in bucket["entries"]:
+                row["timezone"] = timezone
         payload = {
+            "clinic_date": clinic_today(db).isoformat(),
             "queues": result,
             "total_queues": len(result),
             "date": today.isoformat(),
-            "timezone": "Asia/Tashkent",
+            "timezone": timezone,
         }
         if total_entries is not None:
             payload["total_entries"] = total_entries
@@ -1214,7 +1313,7 @@ def create_queue_entries_batch(
                 # Получаем имя и телефон пациента
                 patient_name = (
                     patient.short_name()
-                    if hasattr(patient, 'short_name')
+                    if hasattr(patient, "short_name")
                     else f"{patient.last_name} {patient.first_name}"
                 )
                 patient_phone = patient.phone or None

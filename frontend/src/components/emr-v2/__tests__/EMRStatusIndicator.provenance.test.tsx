@@ -105,3 +105,28 @@ describe('RETRO-3994-01: signed provenance tooltip interpolates the timestamp', 
     expect(title).not.toContain('{formatAbsoluteTime');
   });
 });
+
+describe('autosave delay tooltip', () => {
+  const autosaveConfig = { debounceMs: 4200, enabled: true };
+
+  it('shows the numeric delay when there are unsaved changes', () => {
+    const { container } = render(<EMRStatusIndicator isDirty autosaveConfig={autosaveConfig} />);
+    expect(container.firstElementChild?.getAttribute('title'))
+      .toBe('Задержка автосохранения: 4 сек.');
+  });
+
+  it('describes the configured delay after a save without promising exact timing', () => {
+    const { container } = render(
+      <EMRStatusIndicator lastAutosave="2026-11-10T12:00:00Z" autosaveConfig={autosaveConfig} />,
+    );
+    expect(container.firstElementChild?.getAttribute('title'))
+      .toMatch(/ \(задержка автосохранения: 4 сек\.\)$/);
+  });
+
+  it.each(LOCALES)('%s uses the same numeric placeholder for both tooltips', (loc) => {
+    for (const key of ['esi_avtosohranenie_cherez_math_r', 'esi_avtosohranenie_kazhdye_math_']) {
+      const value = extractValue(readLocale(loc), key);
+      expect(value.match(/\{[^}]+\}/g)).toEqual(['{delaySeconds}']);
+    }
+  });
+});

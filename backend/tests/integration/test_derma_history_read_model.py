@@ -1,13 +1,17 @@
 from __future__ import annotations
 
+from copy import deepcopy
 from datetime import UTC, date, datetime, timedelta
 from uuid import uuid4
+
+from sqlalchemy import event
 
 from app.models.derma_examination import DermaExamination
 from app.models.derma_history import DermaHistoryEntry
 from app.models.derma_procedure import DermaProcedure
 from app.models.emr_v2 import EMRRecord
 from app.models.visit import Visit
+from app.services.derma_history_projection import resync_derma_history_for_visits
 
 READ_MODEL_ORDER = (
     DermaHistoryEntry.entry_date.desc(),
@@ -126,6 +130,11 @@ class TestDermaHistoryReadModelProjection:
         assert exam_entry.payload["source"] == "emr"
         assert exam_entry.payload["skin_type"] == "combination"
         assert exam_entry.payload["diagnosis"] == "Розацеа"
+        # DERMAHIST-BE-002: draft provenance travels with the projected row.
+        assert exam_entry.payload["emr_status"] == "draft"
+        assert exam_entry.payload["is_signed"] is False
+        assert exam_entry.payload["signed_at"] is None
+        assert [p.payload["emr_status"] for p in procs] == ["draft", "draft"]
 
         # порядок внутри записи = порядок массива (position asc)
         assert [e.position for e in procs] == [0, 1]
@@ -133,6 +142,100 @@ class TestDermaHistoryReadModelProjection:
             "Процедура 0",
             "Процедура 1",
         ]
+
+    def test_signed_provenance_and_stale_payload_enrichment(
+        self, client, db_session, auth_headers, test_patient, test_doctor, admin_user
+    ):
+        """DERMAHIST-BE-002: история несёт провенанс подписи ЭМК.
+
+        Свежая проекция пишет emr_status/is_signed/signed_at сразу, а
+        строки, сохранённые до контракта (payload без ключей провенанса),
+        обогащаются на чтении из живой ЭМК: черновик не может выглядеть
+        подписанным, а подписанная запись — черновиком.
+        """
+        visit = _add_visit(db_session, patient=test_patient, doctor=test_doctor)
+        emr = _add_emr(
+            db_session,
+            visit=visit,
+            data=_derma_emr_data(procedures=1, with_exam=True),
+            created_by=admin_user.id,
+        )
+        exam_id = f"emr-{emr.id}"
+        proc_id = f"emr-{emr.id}-0"
+
+        def read_history(path: str) -> dict:
+            response = client.get(
+                f"{path}?patient_id={test_patient.id}&page=1&size=50",
+                headers=auth_headers,
+            )
+            assert response.status_code == 200
+            return {item["id"]: item for item in response.json()["items"]}
+
+        exams = read_history("/api/v1/derma/examinations")
+        procs = read_history("/api/v1/derma/procedures")
+        assert exams[exam_id]["emr_status"] == "draft"
+        assert exams[exam_id]["is_signed"] is False
+        assert exams[exam_id]["signed_at"] is None
+        assert procs[proc_id]["is_signed"] is False
+
+        # Pre-upgrade rows: the stored payload has no provenance keys.
+        for kind in ("examination", "procedure"):
+            for entry in _entries(
+                db_session, kind=kind, source="emr", record_id=emr.id
+            ):
+                payload = dict(entry.payload)
+                for key in ("emr_status", "is_signed", "signed_at"):
+                    payload.pop(key, None)
+                entry.payload = payload
+        db_session.commit()
+
+        stale = read_history("/api/v1/derma/examinations")
+        assert stale[exam_id]["emr_status"] == "draft"
+        assert stale[exam_id]["is_signed"] is False
+        assert stale[exam_id]["signed_at"] is None
+
+        signed_at = datetime.now(UTC).replace(microsecond=0)
+        emr.status = "signed"
+        emr.signed_at = signed_at
+        db_session.commit()
+
+        signed = read_history("/api/v1/derma/examinations")
+        signed_procs = read_history("/api/v1/derma/procedures")
+        assert signed[exam_id]["emr_status"] == "signed"
+        assert signed[exam_id]["is_signed"] is True
+        # SQLite can omit the UTC suffix when it reads the timestamp back.
+        returned = datetime.fromisoformat(signed[exam_id]["signed_at"])
+        assert returned.replace(tzinfo=None) == signed_at.replace(tzinfo=None)
+        assert signed_procs[proc_id]["emr_status"] == "signed"
+        assert signed_procs[proc_id]["is_signed"] is True
+
+        # A stored "signed" payload never overrides a live draft source:
+        # the read-time overlay is authoritative in both directions.
+        forged_visit = _add_visit(
+            db_session, patient=test_patient, doctor=test_doctor
+        )
+        forged_emr = _add_emr(
+            db_session,
+            visit=forged_visit,
+            data=_derma_emr_data(procedures=0, with_exam=True),
+            created_by=admin_user.id,
+        )
+        forged_id = f"emr-{forged_emr.id}"
+        (forged_entry,) = _entries(
+            db_session, kind="examination", source="emr", record_id=forged_emr.id
+        )
+        forged_entry.payload = {
+            **forged_entry.payload,
+            "emr_status": "signed",
+            "is_signed": True,
+            "signed_at": signed_at.isoformat(),
+        }
+        db_session.commit()
+
+        corrected = read_history("/api/v1/derma/examinations")
+        assert corrected[forged_id]["emr_status"] == "draft"
+        assert corrected[forged_id]["is_signed"] is False
+        assert corrected[forged_id]["signed_at"] is None
 
     def test_non_derma_and_empty_emr_project_nothing(
         self, db_session, test_patient, test_doctor, admin_user
@@ -261,6 +364,93 @@ class TestDermaHistoryReadModelProjection:
         assert _entries(db_session, kind="examination")[
             0
         ].entry_date == date.today() + timedelta(days=30)
+
+    def test_scoped_resync_restores_historical_localization(
+        self, client, db_session, auth_headers, test_patient, test_doctor, admin_user
+    ):
+        target_visit = _add_visit(db_session, patient=test_patient, doctor=test_doctor)
+        other_visit = _add_visit(db_session, patient=test_patient, doctor=test_doctor)
+        emrs = []
+        for visit, description in (
+            (target_visit, "Участок осмотра A"),
+            (other_visit, "Участок осмотра B"),
+        ):
+            data = _derma_emr_data(procedures=1)
+            data["specialty_data"]["localization"] = {"description": description}
+            emrs.append(
+                _add_emr(db_session, visit=visit, data=data, created_by=admin_user.id)
+            )
+        target, other = emrs
+        target_key = f"emr-{target.id}"
+        other_key = f"emr-{other.id}"
+        original = (deepcopy(target.data), target.status, target.version, target.updated_at)
+        legacy = DermaExamination(
+            patient_id=test_patient.id,
+            doctor_id=test_doctor.id,
+            examination_date=date.today() - timedelta(days=10),
+            skin_type="dry",
+        )
+        db_session.add(legacy)
+        db_session.commit()
+        legacy_id = legacy.id
+
+        def read_history():
+            response = client.get(
+                "/api/v1/derma/examinations",
+                params={"patient_id": test_patient.id, "page": 1, "size": 50},
+                headers=auth_headers,
+            )
+            assert response.status_code == 200
+            rows = response.json()["items"]
+            assert len(rows) == 3
+            return {row["id"]: row for row in rows}
+
+        fresh = read_history()
+        assert fresh[target_key]["localization"] == "Участок осмотра A"
+        assert fresh[other_key]["localization"] == "Участок осмотра B"
+        assert fresh[legacy_id]["source"] == "legacy"
+        assert fresh[legacy_id]["localization"] is None
+
+        # Simulate stored pre-upgrade payloads while keeping their source EMRs.
+        for record in emrs:
+            (entry,) = _entries(
+                db_session, kind="examination", source="emr", record_id=record.id
+            )
+            old_payload = dict(entry.payload)
+            del old_payload["localization"]
+            entry.payload = old_payload
+        db_session.commit()
+
+        stale = read_history()
+        assert stale[target_key]["localization"] is None
+        assert stale[other_key]["localization"] is None
+        counts = {"visits": 1, "emr_records": 1, "entries": 2}
+        assert resync_derma_history_for_visits(db_session, [target_visit.id]) == counts
+        db_session.rollback()
+        assert read_history() == stale
+
+        assert resync_derma_history_for_visits(db_session, [target_visit.id]) == counts
+        db_session.commit()
+        restored = read_history()
+        # SQLite can omit the UTC suffix when it reads the timestamp back.
+        before_created = datetime.fromisoformat(fresh[target_key]["created_at"])
+        after_created = datetime.fromisoformat(restored[target_key]["created_at"])
+        assert before_created.replace(tzinfo=before_created.tzinfo or UTC) == (
+            after_created.replace(tzinfo=after_created.tzinfo or UTC)
+        )
+        assert restored == {
+            **stale,
+            target_key: {
+                **fresh[target_key],
+                "created_at": restored[target_key]["created_at"],
+            },
+        }
+
+        assert resync_derma_history_for_visits(db_session, [target_visit.id]) == counts
+        db_session.commit()
+        assert read_history() == restored
+        db_session.refresh(target)
+        assert (target.data, target.status, target.version, target.updated_at) == original
 
     def test_read_model_order_matches_endpoint(
         self, client, db_session, auth_headers, test_patient, test_doctor, admin_user
@@ -482,6 +672,28 @@ class TestAfterFlushJointState:
     flush'ы Visit + EMRRecord — пути, где листенер обязан видеть
     согласованное состояние обоих источников.
     """
+
+    def test_approval_flush_does_not_read_emr(self, db_session, test_patient, test_doctor, admin_user):
+        visit = _add_visit(db_session, patient=test_patient, doctor=test_doctor)
+        _add_emr(
+            db_session, visit=visit, data=_derma_emr_data(), created_by=admin_user.id,
+        )
+        clinical_reads = []
+
+        def record_select(conn, cursor, statement, parameters, context, executemany):
+            normalized = statement.lstrip().lower()
+            if normalized.startswith("select") and "emr_records" in normalized:
+                clinical_reads.append(True)
+
+        connection = db_session.connection()
+        event.listen(connection, "before_cursor_execute", record_select)
+        try:
+            visit.approval_status = "approved"
+            db_session.flush()
+        finally:
+            event.remove(connection, "before_cursor_execute", record_select)
+
+        assert not clinical_reads
 
     def test_joint_create_visit_and_emr_single_flush(
         self, db_session, test_patient, test_doctor, admin_user

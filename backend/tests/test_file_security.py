@@ -614,6 +614,71 @@ class TestFileSecurity:
         delete_response = client.delete(f"/api/v1/files/{file_id}", headers=headers)
         assert delete_response.status_code == 200
 
+    def test_dermatology_gallery_writes_are_read_only_on_terminal_visit(
+        self, client: TestClient, db_session: Session, test_patient
+    ):
+        """DERMAGALLERY-BE-008: closed/canceled/expired visits accept no
+        gallery writes, while the existing photo history stays readable."""
+        _, _, visit, headers = _create_file_access_actor(
+            db_session,
+            client,
+            test_patient,
+            role="derma",
+            suffix=secrets.token_hex(8),
+        )
+
+        upload_response = _upload_test_photo(
+            client,
+            headers=headers,
+            patient_id=test_patient.id,
+            visit_id=visit.id,
+            tags="dermatology,photo,examination",
+        )
+        assert upload_response.status_code == 200
+        file_id = upload_response.json()["id"]
+
+        for terminal_status in ("closed", "canceled", "expired"):
+            visit.status = terminal_status
+            db_session.commit()
+
+            blocked_upload = _upload_test_photo(
+                client,
+                headers=headers,
+                patient_id=test_patient.id,
+                visit_id=visit.id,
+                tags="dermatology,photo,examination",
+            )
+            assert blocked_upload.status_code == 409
+
+            blocked_delete = client.delete(f"/api/v1/files/{file_id}", headers=headers)
+            assert blocked_delete.status_code == 409
+
+            list_response = client.get(
+                "/api/v1/files/",
+                params={"patient_id": test_patient.id, "visit_id": visit.id},
+                headers=headers,
+            )
+            assert list_response.status_code == 200
+            assert [item["id"] for item in list_response.json()["files"]] == [file_id]
+            assert (
+                client.get(f"/api/v1/files/{file_id}", headers=headers).status_code
+                == 200
+            )
+            assert (
+                client.get(
+                    f"/api/v1/files/{file_id}/preview", headers=headers
+                ).status_code
+                == 200
+            )
+
+        # Reopening the visit restores writes: the guard follows live state.
+        visit.status = "in_progress"
+        db_session.commit()
+        assert (
+            client.delete(f"/api/v1/files/{file_id}", headers=headers).status_code
+            == 200
+        )
+
     def test_dermatology_file_list_requires_patient_and_visit_filters(
         self, client: TestClient, db_session: Session, test_patient
     ):

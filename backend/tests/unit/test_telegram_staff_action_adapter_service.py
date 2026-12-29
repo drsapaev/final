@@ -3,6 +3,7 @@ from decimal import Decimal
 
 import pytest
 
+from app.crud.clinic import clinic_today
 from app.models.audit import AuditLog
 from app.models.clinic import Schedule
 from app.models.online_queue import DailyQueue, OnlineQueueEntry
@@ -23,7 +24,7 @@ def _linked_queue_entry(
     # callers that need a second entry pass a distinct tag (two ACTIVE
     # rows on one key are now rejected by the doctor-axis unique).
     queue = DailyQueue(
-        day=date.today(),
+        day=clinic_today(db_session),
         specialist_id=test_doctor.id,
         queue_tag=tag,
         active=True,
@@ -171,6 +172,34 @@ def test_staff_cancel_visit_adapter_mutates_visit_and_queue_with_audit(
         key: value for key, value in completed.payload.items() if key != "timestamp"
     }
     assert "7701" not in str(non_timestamp_payload)
+
+
+def test_staff_call_preflight_denies_physician_queue_before_audit_or_mutation(
+    db_session, registrar_user, test_visit, test_doctor, test_patient
+):
+    from app.services.queue_call_authorization import QueueCallAuthorizationError
+
+    entry = _linked_queue_entry(
+        db_session,
+        visit_id=test_visit.id,
+        test_doctor=test_doctor,
+        test_patient=test_patient,
+        tag="telegram_call_owner_guard",
+    )
+    before_audit = _audit_actions(db_session)
+
+    with pytest.raises(QueueCallAuthorizationError):
+        TelegramStaffActionAdapterService(db_session).staff_call_next_patient(
+            actor_user_id=registrar_user.id,
+            telegram_chat_id=7702,
+            commit=False,
+        )
+
+    db_session.refresh(entry)
+    assert entry.status == "waiting"
+    assert entry.called_at is None
+    assert entry.called_by_user_id is None
+    assert _audit_actions(db_session) == before_audit
 
 
 def test_staff_move_visit_adapter_updates_date_and_preserves_queue_time(
@@ -379,6 +408,31 @@ def test_staff_provider_refund_requires_cashier_and_preserves_local_state(
     assert payment.refunded_amount in {None, Decimal("0")}
     assert invoice.status == "paid"
     assert invoice.paid_at is not None
+    assert _audit_actions(db_session) == ["staff_action_failed"]
+
+
+@pytest.mark.parametrize("amount", ["0.001", "NaN"])
+def test_staff_refund_requires_exact_amount(db_session, admin_user, test_visit, amount):
+    payment = Payment(
+        visit_id=test_visit.id,
+        amount=Decimal("10.00"),
+        currency="UZS",
+        method="cash",
+        status="paid",
+    )
+    db_session.add(payment)
+    db_session.commit()
+
+    with pytest.raises(
+        TelegramStaffActionAdapterError, match="payment_refund_amount_invalid"
+    ):
+        TelegramStaffActionAdapterService(db_session).staff_refund_payment(
+            payment_id=payment.id,
+            amount=amount,
+            actor_user_id=admin_user.id,
+            commit=False,
+        )
+    assert payment.status == "paid" and payment.refunded_amount is None
     assert _audit_actions(db_session) == ["staff_action_failed"]
 
 

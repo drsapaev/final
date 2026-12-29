@@ -96,7 +96,7 @@ export const getDoctorStatusText = (status: string | undefined, t: TranslateFn) 
     'incomplete': t('doctor.status_incomplete'),
     'no_show': t('doctor.status_no_show')
   };
-  return statusMap[status ?? ''] || (status ?? '');
+  return statusMap[status ?? ''] || status || t('status.unknown');
 };
 
 // PR-UI-15-1: a11y context helpers (verbatim from DoctorPanel).

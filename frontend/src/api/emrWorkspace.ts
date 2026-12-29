@@ -35,8 +35,17 @@ export interface WorkspaceLabValue {
   value: string;
   unit: string | null;
   finalized_at: string | null;
-  abnormal: boolean;
-  comparison?: { key: string; field_key?: string; template_name: string; template_version: number; value: string } | null;
+  abnormal: boolean | null;
+  evaluation_status?: string;
+  interpretation?: string | null;
+  comparison?: {
+    key: string;
+    field_key?: string;
+    template_name: string;
+    template_version: number;
+    value: string;
+    observed_on?: string;
+  } | null;
 }
 
 export interface HistorySummary {
@@ -69,9 +78,24 @@ export interface TransferSelection {
 export interface TransferredField extends TransferSelection {
   source_patient_id: number;
   source_document_id: number;
+  source_visit_date?: string | null;
   text: string;
   transferred_by?: number;
   transferred_at?: string;
+}
+
+// Older drafts did not keep the visit date. Only use the exact source in
+// this patient's loaded history, never the transfer timestamp or today's date.
+export function transferVisitDate(
+  item: TransferredField,
+  workspace?: { patient: { id: number }; history?: HistorySummary[] },
+) {
+  if (item.source_visit_date !== undefined) return item.source_visit_date;
+  if (!workspace || workspace.patient.id !== item.source_patient_id) return undefined;
+  return workspace.history?.find(source =>
+    source.visit_id === item.source_visit_id && source.id === item.source_document_id
+    && source.version === item.source_version
+  )?.visit_date;
 }
 
 export interface FollowUp {

@@ -101,6 +101,19 @@ if ($memoryLauncherExists) {
     }
     elseif ($memoryStatus.status -eq "OK") {
         $active.Add("Shared local filesystem memory ($($memoryStatus.event_count) events)") | Out-Null
+        if ($memoryStatus.PSObject.Properties['curated_freshness']) {
+            $fresh = $memoryStatus.curated_freshness
+            $coverage = "Portable memory: $($fresh.sources_match)/$($memoryStatus.curated_count) current, $($fresh.source_changed) changed, $($fresh.source_missing) missing, $($fresh.worktree_only) worktree-only"
+            if ($memoryStatus.curated_count -eq 0 -or $fresh.sources_match -ne $memoryStatus.curated_count) {
+                $stale.Add($coverage) | Out-Null
+            }
+            else {
+                $active.Add($coverage) | Out-Null
+            }
+        }
+        else {
+            $stale.Add("Portable memory freshness unavailable") | Out-Null
+        }
     }
     else {
         $stale.Add("Local memory is $($memoryStatus.status); inspect status errors") | Out-Null

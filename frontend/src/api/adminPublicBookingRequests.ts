@@ -23,6 +23,7 @@ export interface StaffPublicBookingRequest {
   appointmentDate: string;
   appointmentTime: string;
   status: StaffBookingRequestStatus;
+  sourceChannel: PublicBookingRequestPatientOutDto['source_channel'];
   version: number;
   createdAt: string;
 }
@@ -40,6 +41,7 @@ function toStaffPublicBookingRequest(
     appointmentDate: request.appointment_date,
     appointmentTime: request.appointment_time,
     status: request.status,
+    sourceChannel: request.source_channel,
     version: request.version,
     createdAt: request.created_at,
   };

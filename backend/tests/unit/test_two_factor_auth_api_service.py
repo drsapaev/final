@@ -81,11 +81,14 @@ class TestTwoFactorAuthApiService:
         auth_service = SimpleNamespace(
             revoke_all_for_new_login_locked=revoke_for_login,
             create_access_token=lambda payload: (
-                added.__setitem__("access_epoch", payload["auth_epoch"])
+                added.__setitem__("access_2fa", payload["two_factor_verified"])
+                or added.__setitem__("access_epoch", payload["auth_epoch"])
                 or "access-token"
             ),
-            create_refresh_token=lambda user_id, jti, auth_epoch: (
-                added.__setitem__("refresh_epoch", auth_epoch) or "refresh-token"
+            create_refresh_token=lambda user_id, jti, auth_epoch, two_factor_verified=False: (
+                added.__setitem__("refresh_2fa", two_factor_verified)
+                or added.__setitem__("refresh_epoch", auth_epoch)
+                or "refresh-token"
             ),
             refresh_token_expire_days=30,
             access_token_expire_minutes=15,
@@ -103,6 +106,8 @@ class TestTwoFactorAuthApiService:
         assert payload["token_type"] == "bearer"
         assert added["value"] is not None
         assert added["access_epoch"] == added["refresh_epoch"] == 8
+        assert added["access_2fa"] is True
+        assert added["refresh_2fa"] is True
         assert added["excluded"] == pending_session.id
         assert pending_session.revoked is True
         assert pending_session.user_agent == "ua"

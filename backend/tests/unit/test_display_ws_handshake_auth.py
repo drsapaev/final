@@ -47,9 +47,9 @@ import app.api.v1.endpoints.display_websocket as dw
 from app.api.v1.endpoints.websocket_auth import _resolve_websocket_user
 from app.core.config import settings
 from app.db.base_class import Base
+from app.models.authentication import TokenBlacklist
 from app.models.clinic import Doctor
 from app.models.department import Department
-from app.models.authentication import TokenBlacklist
 from app.models.display_config import DisplayBoard, DisplayBoardDevice
 from app.models.user import User
 from app.services.display_device_credentials import (
@@ -360,10 +360,9 @@ def test_department_queue_socket_closes_after_doctor_profile_deactivation(
     doctor_user = _make_user(
         handshake_env.factory, role="cardiology", username="board_doctor"
     )
-    doctor_id = _make_doctor(
-        handshake_env.factory, doctor_user, specialty="cardiology"
-    )
-    monkeypatch.setattr(dw, "DISPLAY_WS_AUTH_RECHECK_SECONDS", 0.001)
+    doctor_id = _make_doctor(handshake_env.factory, doctor_user, specialty="cardiology")
+    # A receive timeout must trigger revalidation even on coarse monotonic clocks.
+    monkeypatch.setattr(dw, "DISPLAY_WS_AUTH_RECHECK_SECONDS", 0.0)
 
     def deactivate_doctor():
         session = handshake_env.factory()
@@ -475,7 +474,8 @@ def test_established_display_socket_closes_after_user_deactivation(
     handshake_env, monkeypatch
 ):
     user = _make_user(handshake_env.factory, role="Registrar", username="live_reg")
-    monkeypatch.setattr(dw, "DISPLAY_WS_AUTH_RECHECK_SECONDS", 0.001)
+    # A receive timeout must trigger revalidation even on coarse monotonic clocks.
+    monkeypatch.setattr(dw, "DISPLAY_WS_AUTH_RECHECK_SECONDS", 0.0)
 
     def deactivate_user():
         session = handshake_env.factory()
@@ -522,7 +522,8 @@ def test_device_board_socket_closes_after_device_revocation(handshake_env, monke
     finally:
         session.close()
 
-    monkeypatch.setattr(dw, "DISPLAY_WS_AUTH_RECHECK_SECONDS", 0.001)
+    # A receive timeout must trigger revalidation even on coarse monotonic clocks.
+    monkeypatch.setattr(dw, "DISPLAY_WS_AUTH_RECHECK_SECONDS", 0.0)
 
     def revoke_device():
         session = handshake_env.factory()

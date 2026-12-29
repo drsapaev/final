@@ -124,14 +124,21 @@ export function generateCSV(data: Record<string, unknown>[], options: Record<str
  */
 export function downloadCSV(content: string, filename: string) {
   const blob = new Blob(['\ufeff' + content], { type: 'text/csv;charset=utf-8;' });
-  const link = document.createElement('a');
   const url = URL.createObjectURL(blob);
+  // REGCSV-FE-001: a long-lived registrar tab used to retain one Blob URL
+  // per export until unload. Revoke on every path, including a throwing
+  // click handler, and always detach the temporary anchor.
+  const link = document.createElement('a');
   link.setAttribute('href', url);
   link.setAttribute('download', filename);
   link.style.visibility = 'hidden';
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
+  try {
+    document.body.appendChild(link);
+    link.click();
+  } finally {
+    link.remove();
+    URL.revokeObjectURL(url);
+  }
 }
 
 export default { generateCSV, downloadCSV };

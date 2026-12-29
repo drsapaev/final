@@ -1,6 +1,6 @@
 /**
  * EMRSection - Base wrapper for EMR sections
- * 
+ *
  * Rules (Phase 4):
  * - Section receives data + setField (from parent)
  * - Section does NOT know about API, versions, autosave
@@ -9,29 +9,31 @@
  */
 
 import React from 'react';
+import type { VisitSection } from '../workspace/VisitNavigation';
 import './EMRSection.css';
 
 /**
  * EMRSection Component - Collapsible section wrapper
- * 
+ *
  * @param {Object} props
  * @param {string} props.title - Section title
  * @param {string} props.icon - Emoji icon
  * @param {React.ReactNode} props.children - Section content
  * @param {boolean} props.defaultOpen - Start expanded (default: true)
  * @param {string} props.badge - Optional badge text
- * @param {React.ReactNode} props.headerAction - Optional action button in header
+ * @param props.headerAction - Optional action or render function for actions that need to reveal the section
  * @param {string} props.className - Additional CSS class
  * @param {boolean} props.required - Show required indicator
  * @param {boolean} props.disabled - Section is disabled
  */
 interface EMRSectionProps {
+  sectionKey?: VisitSection;
   title?: string;
   icon?: React.ReactNode;
   children?: React.ReactNode;
   defaultOpen?: boolean;
   badge?: string;
-  headerAction?: React.ReactNode;
+  headerAction?: React.ReactNode | ((expand: () => void) => React.ReactNode);
   className?: string;
   required?: boolean;
   disabled?: boolean;
@@ -39,6 +41,7 @@ interface EMRSectionProps {
 }
 
 export function EMRSection({
+    sectionKey,
     title,
     icon,
     children,
@@ -60,7 +63,7 @@ export function EMRSection({
     const bodyId = React.useId();
 
     return (
-        <section className={`emr-section ${className} ${disabled ? 'emr-section--disabled' : ''}`}>
+        <section data-visit-section={sectionKey} className={`emr-section ${className} ${disabled ? 'emr-section--disabled' : ''}`}>
             <div className="emr-section__header-wrapper">
                 {/* EMRREAD-FE-001 (audit 3886, round 21): the header toggle stays
                     clickable when the section is read-only — the CSS now scopes
@@ -92,7 +95,7 @@ export function EMRSection({
                     // action can never dispatch through the toggle anyway. A
                     // plain wrapper keeps the actions alive and a11y-clean.
                     <div className="emr-section__header-action">
-                        {headerAction}
+                        {typeof headerAction === 'function' ? headerAction(() => setIsOpen(true)) : headerAction}
                     </div>
                 )}
             </div>
@@ -115,4 +118,3 @@ export function EMRSection({
 }
 
 export default EMRSection;
-

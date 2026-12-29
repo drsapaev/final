@@ -25,6 +25,7 @@ CI:  .github/workflows/uptime-guard-tests.yml (paths-filtered).
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -122,6 +123,119 @@ def structural_checks() -> tuple[str, str]:
           "consecutive >= threshold" in incident_script)
 
     return probe_run, incident_script
+
+
+# --- health-probe harness -----------------------------------------------------
+
+CURL_STUB = r"""#!/usr/bin/env bash
+set -eu
+out=
+url=
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -o) out="$2"; shift 2 ;;
+        -w|-A|-m) shift 2 ;;
+        -s) shift ;;
+        https://uptime.test.invalid/health*) url="$1"; shift ;;
+        *) exit 98 ;;
+    esac
+done
+case "$url" in
+    */health/detailed)
+        printf '%s' "$MOCK_DETAIL_BODY" > "$out"
+        printf '%s' "$MOCK_DETAIL_STATUS"
+        ;;
+    */health)
+        printf '%s' "$MOCK_HEALTH_BODY" > "$out"
+        printf '%s' "$MOCK_HEALTH_STATUS"
+        ;;
+    *) exit 99 ;;
+esac
+"""
+
+
+def health_probe_checks(probe_run: str) -> None:
+    """Exercise the actual bash step against synthetic HTTP responses only."""
+    cases = [
+        ("healthy database", "200", '{"ok":true,"db":"ok"}', True),
+        ("database error despite HTTP 200", "200", '{"ok":true,"db":"error: OperationalError"}', False),
+        ("missing database status", "200", '{"ok":true}', False),
+        ("false ok flag", "200", '{"ok":false,"db":"ok"}', False),
+        ("non-boolean ok flag", "200", '{"ok":"true","db":"ok"}', False),
+        ("malformed response", "200", '{broken', False),
+        ("non-object response", "200", '[]', False),
+        ("non-200 response", "503", '{"ok":true,"db":"ok"}', False),
+    ]
+    ok_detail = '{"checks":{"backup":{"status":"ok","age_hours":2}}}'
+    stale_detail = '{"checks":{"backup":{"status":"stale","age_hours":31}}}'
+    cases = [
+        (name, code, body, healthy, "200", ok_detail,
+         ("ok", "2") if healthy else (None, None))
+        for name, code, body, healthy in cases
+    ] + [
+        ("successful stale backup report", "200", '{"ok":true,"db":"ok"}',
+         True, "200", stale_detail, ("stale", "31")),
+        ("detailed upstream failure", "200", '{"ok":true,"db":"ok"}',
+         True, "502", "<upstream-error>", (None, None)),
+        ("detailed unavailable despite healthy JSON", "200", '{"ok":true,"db":"ok"}',
+         True, "503", ok_detail, (None, None)),
+        ("detailed malformed JSON", "200", '{"ok":true,"db":"ok"}',
+         True, "200", "{broken", (None, None)),
+        ("detailed missing backup check", "200", '{"ok":true,"db":"ok"}',
+         True, "200", '{"checks":{}}', (None, None)),
+        ("detailed missing status", "200", '{"ok":true,"db":"ok"}',
+         True, "200", '{"checks":{"backup":{"age_hours":3}}}', (None, None)),
+        ("detailed null status", "200", '{"ok":true,"db":"ok"}',
+         True, "200", '{"checks":{"backup":{"status":null}}}', (None, None)),
+        ("detailed unrecognized status", "200", '{"ok":true,"db":"ok"}',
+         True, "200", '{"checks":{"backup":{"status":"unexpected"}}}', (None, None)),
+        ("explicit unknown with invalid age", "200", '{"ok":true,"db":"ok"}',
+         True, "200", '{"checks":{"backup":{"status":"unknown","age_hours":"invalid"}}}',
+         ("unknown", "?")),
+    ] + [
+        (f"explicit backup status {detail_status}", "200", '{"ok":true,"db":"ok"}',
+         True, "200", '{"checks":{"backup":{"status":"%s"}}}' % detail_status,
+         (detail_status, "?"))
+        for detail_status in ("none", "incomplete", "archive_missing", "hash_mismatch")
+    ]
+    for name, code, body, healthy, detail_code, detail_body, expected_backup in cases:
+        with tempfile.TemporaryDirectory(prefix="uptime-guard-") as tmp:
+            root = Path(tmp)
+            curl = root / "curl"
+            curl.write_text(CURL_STUB, encoding="utf-8")
+            curl.chmod(0o700)
+            output = root / "outputs"
+            env = {
+                **os.environ,
+                "PATH": f"{root}{os.pathsep}{os.environ['PATH']}",
+                "HEALTH_URL": "https://uptime.test.invalid/health",
+                "UPTIME_UA": "uptime-guard-test",
+                "GITHUB_OUTPUT": str(output),
+                "MOCK_HEALTH_BODY": body,
+                "MOCK_HEALTH_STATUS": code,
+                "MOCK_DETAIL_BODY": detail_body,
+                "MOCK_DETAIL_STATUS": detail_code,
+            }
+            isolated_run = probe_run.replace("/tmp/body", str(root / "body")).replace(
+                "/tmp/detailed", str(root / "detailed")
+            )
+            proc = subprocess.run(
+                ["bash", "-c", isolated_run], cwd=root, env=env,
+                capture_output=True, text=True, timeout=10, check=False,
+            )
+            outputs = dict(
+                line.split("=", 1)
+                for line in output.read_text(encoding="utf-8").splitlines()
+            )
+            expected = "success" if healthy else "failure"
+            backup = (outputs.get("backup_status"), outputs.get("backup_age"))
+            check(
+                f"health probe: {name}",
+                outputs.get("status") == code and outputs.get("result") == expected
+                and (proc.returncode == (0 if healthy else 1))
+                and backup == expected_backup,
+                f"exit={proc.returncode}, outputs={outputs!r}, stderr={proc.stderr!r}",
+            )
 
 
 # --- behavioral harness -------------------------------------------------------
@@ -230,7 +344,6 @@ def run_scenario(script: str, scenario: dict) -> list[dict]:
         js_file = root / "scenario.mjs"
         js_file.write_text(js, encoding="utf-8")
 
-        import os
         env = dict(os.environ)
         env["GUARD_SCENARIO"] = json.dumps(scenario)
         env["CONSECUTIVE_FAILURES"] = "2"
@@ -366,7 +479,9 @@ def behavioral_checks(script: str) -> None:
 
 def main() -> int:
     print(f"workflow guard checks: {WORKFLOW}")
-    _probe_run, incident_script = structural_checks()
+    probe_run, incident_script = structural_checks()
+    print("health probe scenarios (real bash step with synthetic responses):")
+    health_probe_checks(probe_run)
     print("behavioral scenarios (real github-script step under node):")
     behavioral_checks(incident_script)
     print()

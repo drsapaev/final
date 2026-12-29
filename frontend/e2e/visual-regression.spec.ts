@@ -72,6 +72,15 @@ function jsonResponse(body: unknown): { status: number; contentType: string; bod
   return { status: 200, contentType: 'application/json; charset=utf-8', body: JSON.stringify(body) };
 }
 
+const emptyLabVisualWorklist = {
+  entries: [],
+  total: 0,
+  counts: { actionable: 0, today: 0, overdue: 0, awaiting_specimen: 0, in_review: 0, ready: 0 },
+  next_cursor: null,
+  date: '2026-08-29',
+  timezone: 'Asia/Tashkent',
+};
+
 const registrarVisualTabs = createRegistrarTabsQaPayload([
   {
     target_kind: 'profile', target_id: 91001, custom_title: null,
@@ -339,7 +348,7 @@ test.describe('Visual regression — registrar wizard', () => {
     await page.goto('/registrar');
     await page.waitForTimeout(2000);
     // Open wizard
-    await page.locator('text=Новая запись').first().click();
+    await page.locator('.app-header').getByRole('button', { name: 'Новая запись' }).click();
     await page.waitForTimeout(1500);
     // Screenshot the step progress
     const progress = page.locator('.wizard-progress').first();
@@ -353,7 +362,7 @@ test.describe('Visual regression — registrar wizard', () => {
     // TODO(VISUAL-REGRESSION): no baseline + wizard crashes.
     await page.goto('/registrar');
     await page.waitForTimeout(2000);
-    await page.locator('text=Новая запись').first().click();
+    await page.locator('.app-header').getByRole('button', { name: 'Новая запись' }).click();
     await page.waitForTimeout(1500);
     // Screenshot the patient step form
     const patientStep = page.locator('.patient-step-v2').first();
@@ -400,7 +409,10 @@ test.describe('Visual regression — registrar wizard', () => {
  */
 
 test.describe('Visual regression — registrar EAT', () => {
+  const clinicDay = '2026-08-29';
   test.beforeEach(async ({ page }) => {
+    // The calendar and the mocked queue must describe the same clinic day.
+    await page.clock.setFixedTime(new Date(clinicDay + 'T12:00:00+05:00'));
     await page.addInitScript(({ token, profile }: { token: string; profile: typeof registrarProfile }) => {
       sessionStorage.setItem('auth_token', token);
       sessionStorage.setItem('refresh_token', token);
@@ -431,14 +443,14 @@ test.describe('Visual regression — registrar EAT', () => {
       if (pathname === '/api/v1/registrar/doctors') { await route.fulfill(jsonResponse({ doctors: [{ id: 1, full_name: 'Dr Test', specialty: 'cardiology', cabinet: '12' }] })); return; }
       if (pathname === '/api/v1/registrar/services') { await route.fulfill(jsonResponse({ services_by_group: { cardio: [{ id: 101, code: 'C001', name: 'Консультация кардиолога', price: 150000, requires_doctor: true, is_consultation: true, department_key: 'cardiology' }] } })); return; }
       if (pathname === '/api/v1/registrar/queues/today') {
-        await route.fulfill(jsonResponse({ queues: [], total_queues: 0, date: new Date().toISOString().split('T')[0], timezone: 'Asia/Tashkent' }));
+        await route.fulfill(jsonResponse({ queues: [], total_queues: 0, date: clinicDay, timezone: 'Asia/Tashkent' }));
         return;
       }
       // Provide at least one appointment so EAT renders a row (covers the
       // "table with data" surface — baseline locks the canonical macos/Table
       // row rendering).
       if (pathname === '/api/v1/registrar/appointments' || pathname === '/api/v1/registrar/all-appointments') {
-        const today = new Date().toISOString().split('T')[0];
+        const today = clinicDay;
         await route.fulfill(jsonResponse({
           appointments: [{
             id: 5001,
@@ -569,15 +581,18 @@ test.describe('Visual regression — PR-UI-12-4 five clinical screens', () => {
   // Flat queue entry shape consumed by useQueueManager/QueueTable (mirrors
   // registrar-time.spec.ts — the REAL /registrar/queues/today entry shape).
   // PII policy: synthetic "Тестов Тест Тестович" (derived from "test").
+  const queueDay = '2026-08-29';
+  const receptionQueue = { id: 701, tag: 'A1', cabinet: '12', active: true, opened_at: queueDay + 'T09:00:00+05:00' };
   const queueEntry = (i: number) => ({
+    daily_queue_id: receptionQueue.id,
     id: 2000 + i,
     number: i + 1,
     patient_id: 100 + i,
     patient_name: `Тестов Тест Тестович ${i + 1}`,
     patient_phone: '+998900000000',
     queue_number: i + 1,
-    queue_time: `2026-08-29T09:${String(i * 3).padStart(2, '0')}:00+05:00`,
-    created_at: `2026-08-29T09:${String(i * 3).padStart(2, '0')}:00+05:00`,
+    queue_time: `${queueDay}T09:${String(i * 3).padStart(2, '0')}:00+05:00`,
+    created_at: `${queueDay}T09:${String(i * 3).padStart(2, '0')}:00+05:00`,
     status: i === 0 ? 'called' : 'waiting',
     source: i % 2 === 0 ? 'online' : 'desk',
     payment_status: 'paid',
@@ -604,10 +619,10 @@ test.describe('Visual regression — PR-UI-12-4 five clinical screens', () => {
       cabinet: '12',
       entries,
       stats: { total: entries.length, waiting: entries.length - 1, called: 1, served: 0, online_entries: 0 },
-      opened_at: '2026-08-29T09:00:00+05:00',
+      opened_at: receptionQueue.opened_at,
     }],
     total_queues: 1,
-    date: '2026-08-29',
+    date: queueDay,
     timezone: 'Asia/Tashkent',
   });
 
@@ -652,6 +667,8 @@ test.describe('Visual regression — PR-UI-12-4 five clinical screens', () => {
   // specialist (QueueView wires searchParams.doctor into selectedDoctor), so
   // the queue snapshot loads without any dropdown interaction.
   test('PR-UI-12-4 queue screen — sticky header under bounded viewport', async ({ page }) => {
+    // The list, reception state and browser must agree on the selected clinic day.
+    await page.clock.setFixedTime(new Date(queueDay + 'T12:00:00+05:00'));
     await installAuth(page, registrarProfile);
     await page.route('**/api/v1/**', async (route) => {
       const url = new URL(route.request().url());
@@ -664,6 +681,10 @@ test.describe('Visual regression — PR-UI-12-4 five clinical screens', () => {
       }
       if (pathname === '/api/v1/registrar/tabs') {
         await route.fulfill(jsonResponse(createRegistrarTabsQaPayload([registrarVisualTabs.tabs[1]])));
+        return;
+      }
+      if (pathname === '/api/v1/registrar/reception') {
+        await route.fulfill(jsonResponse({ clinic_date: queueDay, queues: [receptionQueue] }));
         return;
       }
       if (pathname === '/api/v1/registrar/queues/today') {
@@ -782,6 +803,8 @@ test.describe('Visual regression — PR-UI-12-4 five clinical screens', () => {
       const { pathname } = url;
       if (pathname === '/api/v1/setup/status') { await route.fulfill(jsonResponse({ initialized: true })); return; }
       if (pathname === '/api/v1/auth/me') { await route.fulfill(jsonResponse(registrarProfile)); return; }
+      // A successful visit lookup is a list, including when no visits match.
+      if (pathname === '/api/v1/visits/visits') { await route.fulfill(jsonResponse([])); return; }
       if (pathname === '/api/v1/patients/') {
         await route.fulfill(jsonResponse(Array.from({ length: 4 }, (_, i) => ({
           id: 300 + i,
@@ -809,7 +832,8 @@ test.describe('Visual regression — PR-UI-12-4 five clinical screens', () => {
     // display joins last/first/middle name — identical across fixtures; the
     // accessible name comes from the button's text content).
     await expect(page.getByRole('button', { name: /Открыть пациента/ })).toHaveCount(4, { timeout: 15000 });
-    await page.waitForTimeout(300);
+    await expect(page.getByText('Визиты (0)', { exact: true })).toBeVisible();
+    await expect(page.getByRole('alert')).toHaveCount(0);
 
     await expect(page.locator('#main-content')).toHaveScreenshot('pr124-patients-screen.png', {
       maxDiffPixelRatio: 0.01,
@@ -817,29 +841,39 @@ test.describe('Visual regression — PR-UI-12-4 five clinical screens', () => {
     });
   });
 
-  // --- Surface 4/5: Lab (/lab → LabPanel). No data table on this screen
-  // (queue cards + virtualized card list) — nothing to wire sticky headers
-  // on; the baseline locks the zero-delta invariant for the screen.
-  test('PR-UI-12-4 lab screen — lab queue (zero-delta lock, no tables)', async ({ page }) => {
+  // --- Surface 4/5: Lab (/lab → LabPanel). The populated server worklist
+  // pins the Lab v2 filters, counts and queue cards.
+  test('PR-UI-12-4 lab screen — populated lab worklist', async ({ page }) => {
+    await page.clock.setFixedTime(new Date('2026-08-29T12:00:00+05:00'));
     await installAuth(page, labProfile);
     await page.route('**/api/v1/**', async (route) => {
       const url = new URL(route.request().url());
       const { pathname } = url;
       if (pathname === '/api/v1/setup/status') { await route.fulfill(jsonResponse({ initialized: true })); return; }
       if (pathname === '/api/v1/auth/me') { await route.fulfill(jsonResponse(labProfile)); return; }
-      if (pathname === '/api/v1/lab/queue/today') {
+      if (pathname === '/api/v1/lab/worklist/search' && route.request().method() === 'POST') {
         await route.fulfill(jsonResponse({
+          ...emptyLabVisualWorklist,
           entries: Array.from({ length: 5 }, (_, i) => ({
-            id: 600 + i,
+            id: `order:${600 + i}`,
+            order_id: 600 + i,
             appointment_id: 600 + i,
-            patient_fio: `Тестов Тест Тестович ${i + 1}`,
+            visit_id: 700 + i,
+            patient_fio: `SYNTHETIC-LAB ${i + 1}`,
             patient_id: 400 + i,
-            status: i === 0 ? 'in_progress' : 'waiting',
+            status: i === 0 ? 'in_progress' : 'pending',
+            work_date: emptyLabVisualWorklist.date,
             created_at: '2026-08-29T09:00:00+05:00',
+            service_details: [{
+              id: 800 + i, visit_service_id: 900 + i, code: 'L01', name: 'Общий анализ крови', quantity: 1,
+            }],
             services: ['Общий анализ крови'],
+            service_codes: ['L01'],
+            progress: { total_reports: 0, released_reports: 0, ordered_tests: 1, released_tests: 0, canceled_tests: 0 },
             queue_number: i + 1,
           })),
           total: 5,
+          counts: { ...emptyLabVisualWorklist.counts, actionable: 5, today: 5 },
         }));
         return;
       }
@@ -853,11 +887,12 @@ test.describe('Visual regression — PR-UI-12-4 five clinical screens', () => {
     });
 
     await page.goto('/lab');
-    await page.locator('.lqw-root').first().waitFor({ state: 'visible', timeout: 15000 });
-    await expect(page.locator('.lqw-root').getByText('Тестов Тест Тестович 1').first()).toBeVisible();
+    const worklist = page.locator('.lqw-root');
+    await expect(worklist.getByText('Рабочий список', { exact: true })).toBeVisible({ timeout: 15000 });
+    await expect(worklist.getByText('SYNTHETIC-LAB 1', { exact: true })).toBeVisible();
     await page.waitForTimeout(300);
 
-    await expect(page.locator('.lqw-root').first()).toHaveScreenshot('pr124-lab-screen.png', {
+    await expect(worklist).toHaveScreenshot('pr124-lab-screen.png', {
       maxDiffPixelRatio: 0.01,
       animations: 'disabled',
     });
@@ -978,8 +1013,10 @@ test.describe('Visual regression — PR-UI-12-4 five clinical screens', () => {
     const identity = editor.getByRole('heading', { name: 'SYNTHETIC-EMR', exact: true });
     await expect(identity).toBeVisible({ timeout: 20000 });
     await expect(editor.getByRole('heading', { name: 'Текущий приём', exact: true })).toBeVisible();
-    await expect(editor.getByText('Возраст: 36')).toBeVisible();
-    await expect(editor.getByText('Специальность: Дерматология')).toBeVisible();
+    const identityMeta = editor.locator('.visit-identity__meta');
+    for (const label of ['Пациент #101', 'Возраст: 36', 'Дерматология', 'Визит №501 · 29.08.2026', 'Приём идёт']) {
+      await expect(identityMeta.getByText(label, { exact: true })).toBeVisible();
+    }
     await editor.evaluate(element => element.scrollIntoView({ block: 'start', inline: 'nearest' }));
     await expect(identity).toBeInViewport();
     await expect(editor.getByRole('heading', { name: 'Клиническая сводка', exact: true })).toBeInViewport();
@@ -987,9 +1024,10 @@ test.describe('Visual regression — PR-UI-12-4 five clinical screens', () => {
     const sectionsBox = await editor.locator('.emr-v2-sections').boundingBox();
     if (!summaryBox || !sectionsBox) throw new Error('EMR columns have no layout bounds');
     expect(summaryBox.x + summaryBox.width).toBeLessThanOrEqual(sectionsBox.x + 1);
-    const summaryShare = summaryBox.width / (summaryBox.width + sectionsBox.width);
-    expect(summaryShare).toBeGreaterThanOrEqual(0.18);
-    expect(summaryShare).toBeLessThanOrEqual(0.25);
+    // M16 keeps the summary readable on narrower desktops and caps it on wide screens.
+    const workspaceWidth = sectionsBox.x + sectionsBox.width - summaryBox.x;
+    const expectedSummaryWidth = Math.min(350, Math.max(250, workspaceWidth * 0.25));
+    expect(Math.abs(summaryBox.width - expectedSummaryWidth)).toBeLessThanOrEqual(1);
     await expect(editor.getByRole('button', { name: 'Первичный', exact: true })).toBeVisible();
     await expect(editor.getByRole('button', { name: 'Повторный', exact: true })).toBeVisible();
     const visitHeadingBounds = await editor.getByRole('heading', { name: 'Текущий приём', exact: true }).boundingBox();
@@ -1001,6 +1039,30 @@ test.describe('Visual regression — PR-UI-12-4 five clinical screens', () => {
     await expect(vitals.getByRole('spinbutton', { name: 'Пульс', exact: true })).toHaveValue('');
     await expect(vitals.getByRole('textbox', { name: 'Частота дыхания', exact: true })).toHaveValue('');
     await expect(vitals.getByRole('textbox', { name: 'Температура', exact: true })).toHaveValue('');
+
+    // A column can fit the viewport but still break individual words inside
+    // its flex rows. Check the translated labels rather than clinical content.
+    const expectSummaryLabelsToFit = async () => {
+      const labels = editor.locator('.emr-workspace-sidebar .emr-workspace-line :is(h4, button)');
+      expect(await labels.count()).toBeGreaterThan(1);
+      const splitWords = await labels.evaluateAll(elements => {
+        const range = document.createRange();
+        const split: string[] = [];
+        for (const element of elements) {
+          const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+          for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+            for (const word of (node.textContent ?? '').matchAll(/\p{L}+/gu)) {
+              range.setStart(node, word.index);
+              range.setEnd(node, word.index + word[0].length);
+              if (range.getClientRects().length > 1) split.push(word[0]);
+            }
+          }
+        }
+        return split;
+      });
+      expect(splitWords).toEqual([]);
+    };
+    await expectSummaryLabelsToFit();
 
     // Capture the visible editor, where the identity, vitals and summary are rendered.
     const bounds = await editor.boundingBox();
@@ -1028,10 +1090,11 @@ test.describe('Visual regression — PR-UI-12-4 five clinical screens', () => {
     await refresh;
     await expect(actionMenu).not.toHaveAttribute('open');
 
-    const allergyNotice = editor.getByText('Аллергии. Сведения ещё не сверены', { exact: true });
+    const allergyNotice = editor.locator('.emr-v2-header .emr-workspace-allergy');
     const previousPlan = editor.getByRole('region', { name: 'План предыдущего приёма' });
     await expect(allergyNotice).toBeVisible();
-    await expect(previousPlan).toContainText('2026-08-01');
+    await expect(allergyNotice).toHaveText('Аллергии · Сведения ещё не сверены');
+    await expect(previousPlan).toContainText('Визит №499 · 01.08.2026 · Версия 2');
     await expect(previousPlan).toContainText('SYNTHETIC-PRIOR-PLAN');
     const historyDetails = editor.locator('.emr-workspace-history-details');
     await expect(historyDetails).not.toHaveAttribute('open', '');
@@ -1101,6 +1164,7 @@ test.describe('Visual regression — PR-UI-12-4 five clinical screens', () => {
       await page.setViewportSize(viewport);
       await page.evaluate(() => window.scrollTo({ top: 0, left: 0, behavior: 'instant' }));
       await waitForStableResponsiveLayout(`${viewport.width}px`);
+      await expectSummaryLabelsToFit();
       const layout = await editor.evaluate(element => ({ clientWidth: element.clientWidth, scrollWidth: element.scrollWidth }));
       expect(layout.scrollWidth).toBeLessThanOrEqual(layout.clientWidth + 1);
       const summary = await editor.locator('.emr-workspace-sidebar').boundingBox();
@@ -1148,6 +1212,7 @@ test.describe('Visual regression — PR-UI-12-4 five clinical screens', () => {
         await page.setViewportSize(viewport);
         await page.evaluate(() => window.scrollTo({ top: 0, left: 0, behavior: 'instant' }));
         await waitForStableResponsiveLayout(`${locale.name} at ${viewport.width}px`);
+        await expectSummaryLabelsToFit();
         const layout = await editor.evaluate(element => ({ clientWidth: element.clientWidth, scrollWidth: element.scrollWidth }));
         expect(layout.scrollWidth).toBeLessThanOrEqual(layout.clientWidth + 1);
         const summary = await editor.locator('.emr-workspace-sidebar').boundingBox();
@@ -1688,6 +1753,10 @@ test.describe('Visual regression — PR-UI-18 twelve screens · part 2: doctor, 
     await page.clock.install({ time: PR18P2_INSTANT });
     await page.routeWebSocket('**/*', ws => { ws.close(); });
     await installAuthenticatedQaHarness(page, { role });
+    if (role === 'Lab') {
+      await page.route('**/api/v1/lab/worklist/search', (route) =>
+        route.fulfill(jsonResponse(emptyLabVisualWorklist)));
+    }
     await pinPr18Part2Theme(page, mode);
     await page.goto(path);
     await expect(page.locator(`.app-shell[data-route-id="${routeId}"]`)).toBeVisible({ timeout: 15000 });
@@ -1695,6 +1764,11 @@ test.describe('Visual regression — PR-UI-18 twelve screens · part 2: doctor, 
       async () => (await page.locator('body').innerText()).trim().length,
       { message: `${routeId} should render non-empty body text` }
     ).toBeGreaterThan(0);
+    if (role === 'Lab') {
+      const worklist = page.locator('.lqw-root');
+      await expect(worklist.getByText('Рабочий список', { exact: true })).toBeVisible();
+      await expect(worklist.getByText('Всего: 0', { exact: true })).toBeVisible();
+    }
     await settleForPr18Part2Capture(page);
     await expectPr18Part2ThemeApplied(page, mode);
     await expect(page).toHaveScreenshot(baselineName, {

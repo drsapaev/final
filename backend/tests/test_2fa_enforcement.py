@@ -283,6 +283,26 @@ class Test2FAEnforcement:
         assert verify_data["success"] is True, "2FA verification should succeed"
         assert "access_token" in verify_data, "access_token should be returned after 2FA verification"
 
+        # AUTH-BE-004: the pending exchange must carry the session-level claim,
+        # and /status must read that claim instead of the profile flag.
+        import jwt
+
+        from app.core.config import settings
+
+        claims = jwt.decode(
+            verify_data["access_token"],
+            settings.SECRET_KEY,
+            algorithms=[settings.ALGORITHM],
+        )
+        assert claims["two_factor_verified"] is True
+        status = client.get(
+            "/api/v1/authentication/status",
+            headers={"Authorization": f"Bearer {verify_data['access_token']}"},
+        )
+        assert status.status_code == 200, status.text
+        assert status.json()["two_factor_required"] is True
+        assert status.json()["two_factor_verified"] is True
+
     def test_admin_cannot_login_with_incorrect_otp(
         self, client: TestClient, admin_user_with_2fa: tuple[User, str], admin_password: str
     ):

@@ -23,19 +23,32 @@ class FakeSession:
         self.close_calls += 1
 
 
+def install_idle_clock(monkeypatch):
+    """Simulate one full recheck interval without changing the global event loop."""
+    clock = SimpleNamespace(now=0.0)
+    loop = SimpleNamespace(time=lambda: clock.now)
+    monkeypatch.setattr(
+        endpoint,
+        "asyncio",
+        SimpleNamespace(get_running_loop=lambda: loop, wait_for=asyncio.wait_for),
+    )
+    return clock
+
+
 class FakeSocket:
-    def __init__(self, messages=(), slow_first_receive: bool = False) -> None:
+    def __init__(self, messages=(), idle_clock=None) -> None:
         self.messages = list(messages)
-        self.slow_first_receive = slow_first_receive
+        self.idle_clock = idle_clock
         self.closed: list[int] = []
         self.sent: list[dict] = []
 
     async def receive_text(self) -> str:
-        if self.slow_first_receive:
-            self.slow_first_receive = False
-            # Force the periodic-recheck timeout path deterministically:
-            # the receive blocks longer than the patched recheck interval.
-            await asyncio.sleep(0.05)
+        if self.idle_clock is not None:
+            # One idle interval elapses before the next receive. The real
+            # loop clock can advance in coarse steps on Windows.
+            self.idle_clock.now += endpoint.NOTIFICATION_WS_AUTH_RECHECK_SECONDS
+            self.idle_clock = None
+            raise TimeoutError
         if self.messages:
             item = self.messages.pop(0)
             if isinstance(item, BaseException):
@@ -237,8 +250,7 @@ async def test_established_notification_socket_closes_when_authorization_is_revo
     """
     principal = SimpleNamespace(id=41, username="synthetic-registrar")
     db, manager, user = wire_endpoint(monkeypatch, auth_results=[principal, None])
-    monkeypatch.setattr(endpoint, "NOTIFICATION_WS_AUTH_RECHECK_SECONDS", 0.001, raising=False)
-    socket = FakeSocket(slow_first_receive=True)
+    socket = FakeSocket(idle_clock=install_idle_clock(monkeypatch))
 
     await endpoint.websocket_notifications(socket)
 
@@ -255,11 +267,12 @@ async def test_notification_socket_survives_valid_periodic_recheck(monkeypatch):
     processing messages across periodic re-checks, and the socket must end
     with the normal client-disconnect teardown (no policy close)."""
     principal = SimpleNamespace(id=41, username="synthetic-registrar")
-    db, manager, user = wire_endpoint(monkeypatch, auth_results=[principal, principal, principal])
-    monkeypatch.setattr(endpoint, "NOTIFICATION_WS_AUTH_RECHECK_SECONDS", 0.001, raising=False)
+    db, manager, user = wire_endpoint(
+        monkeypatch, auth_results=[principal, principal, principal]
+    )
     socket = FakeSocket(
         messages=['{"type": "notification_sync", "cursor": null, "limit": 50}'],
-        slow_first_receive=True,
+        idle_clock=install_idle_clock(monkeypatch),
     )
 
     await endpoint.websocket_notifications(socket)

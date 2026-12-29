@@ -356,7 +356,7 @@ async def test_untargeted_call_reaches_db_board_on_other_worker(
     call for the registry board (kiosks connected to another worker receive
     it via the per-board Redis channel). Pre-fix: no publish at all."""
     day = datetime.now(UTC).date()
-    user = _make_user(db_session, "relay_admin_1")
+    user = _make_user(db_session, "relay_doctor_1", role="Doctor")
     doctor = _make_doctor(db_session, user.id, "cardiology")
     queue = _make_queue(db_session, day, specialist_id=doctor.id)
     entry = _make_entry(db_session, queue, 5, patient_name="SYNTHETIC-Petrov Ivan")
@@ -421,7 +421,7 @@ async def test_untargeted_merges_registry_and_local_rooms_dedup(
     deduplicated, so a locally connected board is delivered directly and a
     remote-only board is still published."""
     day = datetime.now(UTC).date()
-    user = _make_user(db_session, "relay_admin_2")
+    user = _make_user(db_session, "relay_doctor_2", role="Doctor")
     doctor = _make_doctor(db_session, user.id, "cardiology")
     queue = _make_queue(db_session, day, specialist_id=doctor.id)
     entry = _make_entry(db_session, queue, 6, patient_name="SYNTHETIC-Petrov Ivan")
@@ -626,7 +626,7 @@ async def test_untargeted_call_excludes_inactive_boards(db_session, monkeypatch)
     (active=False) with a live local socket gets no un-targeted publish and
     its 'none' policy must not force unrelated active boards to mask names."""
     day = datetime.now(UTC).date()
-    user = _make_user(db_session, "relay_admin_3")
+    user = _make_user(db_session, "relay_doctor_3", role="Doctor")
     doctor = _make_doctor(db_session, user.id, "cardiology")
     queue = _make_queue(db_session, day, specialist_id=doctor.id)
     entry = _make_entry(db_session, queue, 7, patient_name="SYNTHETIC-Ivanov Petro")

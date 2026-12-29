@@ -52,3 +52,34 @@ test.describe('Doctor panel sidebar history contract (PR 3351 review round 5)', 
     await expect.poll(() => new URL(page.url()).pathname, { timeout: 4000 }).toBe('/health');
   });
 });
+
+test('the general doctor sidebar drops the old patient request when leaving Patients', async ({ page }) => {
+  await installAuthenticatedQaHarness(page, { role: 'Doctor' });
+  let release!: () => void;
+  const delayed = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/api/v1/patients/42', async route => {
+    await delayed;
+    await route.fulfill({ json: { id: 42, first_name: 'SYNTHETIC-DELAYED' } });
+  });
+  const request = page.waitForRequest('**/api/v1/patients/42');
+  await page.goto('/doctor?patientId=42&view=day');
+  await request;
+  const nav = page.locator('.mac-sidebar-nav');
+  await expect(nav.getByRole('button', { name: 'Пациенты' })).toHaveAttribute('aria-current', 'page');
+  await nav.getByRole('button', { name: 'Очередь' }).click();
+  await expect(page).toHaveURL(/view=day&tab=queue$/);
+  release();
+  await expect(nav.getByRole('button', { name: 'Очередь' })).toHaveAttribute('aria-current', 'page');
+  await expect(page.getByText('SYNTHETIC-DELAYED')).toHaveCount(0);
+});
+
+test('cardiology normalizes an unknown tab and ignores a repeated click on the current tab', async ({ page }) => {
+  await installAuthenticatedQaHarness(page, { role: 'Doctor' });
+  await page.goto('/doctor/cardiology?tab=bogus');
+  const queue = page.locator('.mac-sidebar-nav').getByRole('button', { name: 'Очередь' });
+  await expect(queue).toHaveAttribute('aria-current', 'page');
+  await expect(page).toHaveURL(/tab=queue$/);
+  const before = await page.evaluate(() => window.history.length);
+  await queue.click();
+  expect(await page.evaluate(() => window.history.length)).toBe(before);
+});

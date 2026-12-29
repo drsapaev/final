@@ -984,3 +984,45 @@
 .registrar-welcome-section summary {
   cursor: pointer;
 }
+
+/* Keep one reachable create action,
+   preferring the panel when the header navigation can scroll off screen. */
+body:has(.registrar-page-root .registrar-welcome-actions) .registrar-header-create {
+  display: none;
+}
+
+@media (max-width: 900px) {
+  body:has(.registrar-page-root .registrar-local-create) .registrar-header-create {
+    display: none;
+  }
+}
+
+@media (width > 900px) {
+  body:has(.registrar-header-create) .registrar-page-root .registrar-local-create {
+    display: none;
+  }
+}
+
+.registrar-page-root .reg-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 12px; }
+.registrar-page-root .reg-toolbar :is(input, button), .registrar-page-root .reg-toolbar > span {
+  border-radius: 8px; padding: 7px 10px; color: var(--mac-text-primary, CanvasText);
+  border: 1px solid var(--mac-border, ButtonBorder); background: var(--mac-bg-primary, Canvas); max-width: 100%;
+}
+.registrar-page-root .reg-toolbar button { cursor: pointer; }
+.registrar-page-root .reg-toolbar button:is(:hover, [aria-current], [aria-pressed="true"]) {
+  border-color: var(--mac-accent-blue, LinkText);
+  box-shadow: inset 0 -2px 0 var(--mac-accent-blue, LinkText);
+}
+
+.registrar-selected-card {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--mac-spacing-2, 8px);
+  padding: var(--mac-spacing-2, 8px) var(--mac-spacing-3, 12px);
+  margin-bottom: var(--mac-spacing-3, 12px);
+  border-radius: var(--mac-radius-md, 8px);
+  background: var(--mac-bg-secondary, ButtonFace);
+}
+.registrar-selected-card-name { min-width: 0; overflow-wrap: anywhere; }

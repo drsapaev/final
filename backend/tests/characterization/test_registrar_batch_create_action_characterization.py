@@ -158,7 +158,9 @@ def test_registrar_batch_create_action_characterization_mounted_path_creates_que
     assert created_entries[0].source == "batch_update"
     assert created_entries[0].status == "waiting"
     assert created_entries[0].number == 1
-    assert created_entries[0].service_codes == [normalize_service_code(service.service_code)]
+    assert created_entries[0].service_codes == [
+        normalize_service_code(service.service_code)
+    ]
     assert created_entries[0].queue_time is not None
 
     created_queue = (
@@ -273,7 +275,9 @@ def test_registrar_batch_create_action_characterization_duplicate_scenario_creat
     assert patient_entries[0].status == "diagnostics"
     assert patient_entries[1].number == 9
     assert patient_entries[1].source == "batch_update"
-    assert patient_entries[1].service_codes == [normalize_service_code(service.service_code)]
+    assert patient_entries[1].service_codes == [
+        normalize_service_code(service.service_code)
+    ]
 
 
 @pytest.mark.integration
@@ -313,6 +317,87 @@ def test_registrar_batch_cancel_rejects_queue_entry_for_other_patient(
     assert response.status_code == 400
     db_session.refresh(unrelated_entry)
     assert unrelated_entry.status == "waiting"
+
+
+@pytest.mark.integration
+@pytest.mark.queue
+@pytest.mark.parametrize(
+    ("stored_mode", "approval", "requested_mode", "status"),
+    (
+        ("none", "none", "percent_10", 200),
+        ("none", "none", " ALL_FREE ", 409),
+        ("none", "none", "benefit", 409),
+        ("all_free", "pending", "none", 409),
+        ("all_free", "approved", "none", 409),
+        ("all_free", "rejected", "none", 409),
+    ),
+)
+def test_registrar_batch_preserves_discount_decisions_before_changes(
+    client,
+    db_session,
+    registrar_auth_headers,
+    test_patient,
+    test_doctor,
+    stored_mode,
+    approval,
+    requested_mode,
+    status,
+):
+    entry = _create_existing_entry(
+        db_session,
+        patient_id=test_patient.id,
+        doctor_id=test_doctor.id,
+        number=40,
+        queue_tag="cardiology",
+    )
+    visit = _create_visit_with_id(
+        db_session,
+        visit_id=900000 + entry.id,
+        patient_id=test_patient.id,
+        doctor_id=test_doctor.id,
+    )
+    visit.discount_mode = stored_mode
+    visit.approval_status = approval
+    db_session.commit()
+
+    response = client.patch(
+        f"/api/v1/registrar/batch/patients/{test_patient.id}/entries/{visit.visit_date}",
+        headers=registrar_auth_headers,
+        json={
+            # A routine registrar edit must exercise discount atomicity
+            # independently of the physician-only call transition.
+            "entries": [
+                {
+                    "id": entry.id,
+                    "entry_type": "online_queue",
+                    "action": "update",
+                    "status": "queued",
+                }
+            ],
+            "common_updates": {
+                "discount_mode": requested_mode,
+                "notes": "SYNTHETIC-Routine edit",
+            },
+        },
+    )
+    assert response.status_code == status, response.text
+    db_session.refresh(entry)
+    db_session.refresh(visit)
+    assert visit.approval_status == approval
+    assert entry.called_by_user_id is None
+    if status == 200:
+        assert entry.status == "queued"
+        assert (visit.discount_mode, visit.notes) == (
+            requested_mode,
+            "SYNTHETIC-Routine edit",
+        )
+    else:
+        assert "согласован" in response.json()["detail"]
+        assert (entry.status, visit.discount_mode, visit.notes) == (
+            "waiting",
+            stored_mode,
+            None,
+        )
 
 
 @pytest.mark.integration
@@ -454,7 +539,10 @@ def test_registrar_batch_update_uses_typed_visit_when_ids_collide(
     db_session.refresh(queue_entry)
     db_session.refresh(visit)
     assert queue_entry.status == "waiting"
-    assert visit.status in ("canceled", "cancelled")  # Issue #06: state machine normalizes to "canceled"
+    assert visit.status in (
+        "canceled",
+        "cancelled",
+    )  # Issue #06: state machine normalizes to "canceled"
 
 
 @pytest.mark.integration
@@ -497,6 +585,12 @@ def test_registrar_batch_cancel_all_uses_typed_actions_when_ids_collide(
     assert payload["cancelled_count"] == 2
     db_session.refresh(queue_entry)
     db_session.refresh(visit)
-    assert queue_entry.status in ("canceled", "cancelled")  # Issue #06: state machine normalizes to "canceled"
+    assert queue_entry.status in (
+        "canceled",
+        "cancelled",
+    )  # Issue #06: state machine normalizes to "canceled"
     assert queue_entry.cancel_reason == "collision bulk cancel"
-    assert visit.status in ("canceled", "cancelled")  # Issue #06: state machine normalizes to "canceled"
+    assert visit.status in (
+        "canceled",
+        "cancelled",
+    )  # Issue #06: state machine normalizes to "canceled"

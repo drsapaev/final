@@ -25,8 +25,8 @@ frontend React/Vite
 
 ## Frontend Boundaries
 
-- Route SSOT lives in `frontend/src/routing/routeRegistry.js`.
-- Access and route selectors live in `frontend/src/routing/routeSelectors.js` and `routeGuards.jsx`.
+- Route SSOT lives in `frontend/src/routing/routeRegistry.ts`.
+- Access and route selectors live in `frontend/src/routing/routeSelectors.ts` and `frontend/src/routing/routeGuards.tsx`.
 - Role pages live in `frontend/src/pages`.
 - Shared UI and domain widgets live in `frontend/src/components`.
 - API clients live in `frontend/src/api`.

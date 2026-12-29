@@ -34,6 +34,7 @@ Codex R3 #3092 additions:
      / compare-and-delete) — a stale worker can neither extend nor delete a
      replacement claim acquired by another worker.
 """
+
 from __future__ import annotations
 
 import json
@@ -176,9 +177,9 @@ class FakeRedis:
 
 def auth_headers(sub: str = "1") -> dict[str, str]:
     """Bearer token for a verified principal (Codex R3 #3092 P1)."""
-    from app.core.security import create_access_token
+    from app.api.deps import create_access_token
 
-    return {"Authorization": f"Bearer {create_access_token(sub)}"}
+    return {"Authorization": f"Bearer {create_access_token({'sub': sub})}"}
 
 
 def nkey(sub: str, key: str, kind: str, path: str = "/echo") -> str:
@@ -222,11 +223,15 @@ def _make_app(counter: dict, call_next_error: Exception | None = None) -> FastAP
         counter["calls"] += 1
         return {"ok": True, "calls": counter["calls"]}
 
+    _echo.idempotency_replay_global_roles = ("Admin", "Registrar", "Doctor", "Patient")
+
     @app.post("/cart-like")
     async def _cart_like(_policy: None = Depends(_policy_dep)) -> dict[str, Any]:
         # /registrar/cart accepts BOTH Admin and Registrar (_cart.py:14-18)
         counter["calls"] += 1
         return {"ok": True, "calls": counter["calls"]}
+
+    _cart_like.idempotency_replay_global_roles = ("Admin", "Registrar")
 
     @app.post("/inline-auth")
     async def _inline_auth() -> Any:
@@ -238,7 +243,9 @@ def _make_app(counter: dict, call_next_error: Exception | None = None) -> FastAP
 
         counter["inline"]["calls"] += 1
         if not counter["inline"]["allowed"]:
-            return JSONResponse(status_code=403, content={"detail": "inline authz refused"})
+            return JSONResponse(
+                status_code=403, content={"detail": "inline authz refused"}
+            )
         return {"ok": True, "patient_name": "Тестовый Пациент"}
 
     @app.post("/boom")
@@ -274,13 +281,21 @@ def two_workers(fake_redis: FakeRedis):
     saved_auth = idem_module._check_principal_authorized_sync
     saved_resolve = idem_module._resolve_principal_id_sync
     saved_patient_policy = idem_module._patient_replay_policy_sync
-    idem_module._patient_replay_policy_sync = lambda request, canonical_id: ("", False, True)
+    idem_module._patient_replay_policy_sync = lambda request, canonical_id: (
+        "",
+        False,
+        True,
+    )
     idem_module._distributed_claim = _make_claim(fake_redis)
     # Round-9: the deployment-wide bridge anchor cache must not leak
     # between tests (each test's fake store anchors its own window).
     saved_anchor_cache = idem_module._BRIDGE_ANCHOR_CACHE
     idem_module._BRIDGE_ANCHOR_CACHE = (False, 0.0)
-    idem_module._check_principal_authorized_sync = lambda *a, **k: (True, "Registrar", False)
+    idem_module._check_principal_authorized_sync = lambda *a, **k: (
+        True,
+        "Registrar",
+        False,
+    )
     # Codex R11 #3092: the canonical resolution is stubbed — numeric subs are
     # user ids as-is; username subjects get a stable synthetic id (same
     # username -> same namespace within the harness run).
@@ -292,9 +307,13 @@ def two_workers(fake_redis: FakeRedis):
         if not username:
             return None
         return subject_ids.setdefault(username, 9000 + len(subject_ids) + 1)
+
     idem_module._resolve_principal_id_sync = _harness_resolve
 
-    counters = {"w1": {"calls": 0, "inline": {"calls": 0, "allowed": True}}, "w2": {"calls": 0, "inline": {"calls": 0, "allowed": True}}}
+    counters = {
+        "w1": {"calls": 0, "inline": {"calls": 0, "allowed": True}},
+        "w2": {"calls": 0, "inline": {"calls": 0, "allowed": True}},
+    }
     client1 = TestClient(_make_app(counters["w1"]), raise_server_exceptions=False)
     client2 = TestClient(_make_app(counters["w2"]), raise_server_exceptions=False)
     yield client1, client2, counters, fake_redis
@@ -372,12 +391,14 @@ def test_in_flight_overlap_returns_409_not_second_execution(two_workers):
     claim_key = nkey("1", "overlap-key", "claim")
     fake_redis.store[claim_key] = uuid.uuid4().hex
 
-    response = client2.post("/echo", headers={**auth_headers("1"), "Idempotency-Key": "overlap-key"})
+    response = client2.post(
+        "/echo", headers={**auth_headers("1"), "Idempotency-Key": "overlap-key"}
+    )
     assert response.status_code == 409
     assert response.headers.get("Retry-After") == "1"
-    assert counters["w2"]["calls"] == 0, (
-        "overlapping retry must not execute the handler a second time"
-    )
+    assert (
+        counters["w2"]["calls"] == 0
+    ), "overlapping retry must not execute the handler a second time"
 
 
 def test_in_flight_claim_replays_if_response_landed_between_attempts(two_workers):
@@ -409,21 +430,25 @@ def test_handler_crash_keeps_intent_retry_reconciles_instead_of_rerunning(two_wo
     key can never silently re-execute its way to a duplicate."""
     client1, client2, counters, fake_redis = two_workers
 
-    first = client1.post("/boom", headers={**auth_headers("1"), "Idempotency-Key": "crash-key"})
+    first = client1.post(
+        "/boom", headers={**auth_headers("1"), "Idempotency-Key": "crash-key"}
+    )
     assert first.status_code == 500
-    assert nkey("1", "crash-key", "claim", path="/boom") not in fake_redis.store, (
-        "crashed handler must release the in-flight claim"
-    )
-    assert nkey("1", "crash-key", "intent", path="/boom") in fake_redis.store, (
-        "the pre-execution intent marker survives the crash (unknown outcome)"
-    )
+    assert (
+        nkey("1", "crash-key", "claim", path="/boom") not in fake_redis.store
+    ), "crashed handler must release the in-flight claim"
+    assert (
+        nkey("1", "crash-key", "intent", path="/boom") in fake_redis.store
+    ), "the pre-execution intent marker survives the crash (unknown outcome)"
 
-    second = client2.post("/boom", headers={**auth_headers("1"), "Idempotency-Key": "crash-key"})
+    second = client2.post(
+        "/boom", headers={**auth_headers("1"), "Idempotency-Key": "crash-key"}
+    )
     assert second.status_code == 409
     assert counters["w1"]["calls"] == 1
-    assert counters["w2"]["calls"] == 0, (
-        "retry after an unknown-outcome crash must NOT re-execute the write"
-    )
+    assert (
+        counters["w2"]["calls"] == 0
+    ), "retry after an unknown-outcome crash must NOT re-execute the write"
 
 
 def test_returned_non_2xx_clears_intent_so_retry_reruns(two_workers):
@@ -432,18 +457,22 @@ def test_returned_non_2xx_clears_intent_so_retry_reruns(two_workers):
     documented retry-with-the-same-key contract keeps working."""
     client1, client2, counters, fake_redis = two_workers
 
-    first = client1.post("/bad", headers={**auth_headers("1"), "Idempotency-Key": "bad-key"})
-    assert first.status_code == 400
-    assert nkey("1", "bad-key", "intent", path="/bad") not in fake_redis.store, (
-        "a returned error clears the intent marker (outcome known: nothing applied)"
+    first = client1.post(
+        "/bad", headers={**auth_headers("1"), "Idempotency-Key": "bad-key"}
     )
+    assert first.status_code == 400
+    assert (
+        nkey("1", "bad-key", "intent", path="/bad") not in fake_redis.store
+    ), "a returned error clears the intent marker (outcome known: nothing applied)"
 
-    second = client2.post("/bad", headers={**auth_headers("1"), "Idempotency-Key": "bad-key"})
+    second = client2.post(
+        "/bad", headers={**auth_headers("1"), "Idempotency-Key": "bad-key"}
+    )
     assert second.status_code == 400
     assert counters["w1"]["calls"] == 1
-    assert counters["w2"]["calls"] == 1, (
-        "retry after a known-outcome failure re-executes (errors are not cached)"
-    )
+    assert (
+        counters["w2"]["calls"] == 1
+    ), "retry after a known-outcome failure re-executes (errors are not cached)"
 
 
 def test_lost_outcome_retry_refused_then_replays_once_response_lands(two_workers):
@@ -460,7 +489,9 @@ def test_lost_outcome_retry_refused_then_replays_once_response_lands(two_workers
         idem_module.IdempotencyMiddleware._namespace(1, "POST:/echo"), "lost-key"
     )
 
-    retry = client2.post("/echo", headers={**auth_headers("1"), "Idempotency-Key": "lost-key"})
+    retry = client2.post(
+        "/echo", headers={**auth_headers("1"), "Idempotency-Key": "lost-key"}
+    )
     assert retry.status_code == 409
     assert counters["w2"]["calls"] == 0, "no blind re-execution over an unknown outcome"
 
@@ -474,7 +505,9 @@ def test_lost_outcome_retry_refused_then_replays_once_response_lands(two_workers
         payload_hash=idem_module.payload_hash(b""),
         principal_role="Registrar",
     )
-    replay = client2.post("/echo", headers={**auth_headers("1"), "Idempotency-Key": "lost-key"})
+    replay = client2.post(
+        "/echo", headers={**auth_headers("1"), "Idempotency-Key": "lost-key"}
+    )
     assert replay.status_code == 200
     assert replay.json()["recovered"] is True
     assert counters["w2"]["calls"] == 0, "replay, not re-execution"
@@ -486,13 +519,21 @@ def test_redis_unavailable_falls_back_to_in_memory(monkeypatch):
     saved_auth = idem_module._check_principal_authorized_sync
     saved_resolve = idem_module._resolve_principal_id_sync
     saved_patient_policy = idem_module._patient_replay_policy_sync
-    idem_module._patient_replay_policy_sync = lambda request, canonical_id: ("", False, True)
+    idem_module._patient_replay_policy_sync = lambda request, canonical_id: (
+        "",
+        False,
+        True,
+    )
     claim = object.__new__(DistributedIdempotencyClaim)
     claim._ttl = 24 * 60 * 60
     claim._client = None
     claim._available = False
     idem_module._distributed_claim = claim
-    idem_module._check_principal_authorized_sync = lambda *a, **k: (True, "Registrar", False)
+    idem_module._check_principal_authorized_sync = lambda *a, **k: (
+        True,
+        "Registrar",
+        False,
+    )
     idem_module._resolve_principal_id_sync = lambda request, user_id, username: (
         user_id if user_id is not None else 9001
     )
@@ -526,7 +567,9 @@ def test_store_response_snapshot_round_trip(fake_redis):
         headers={"X-Custom": "abc"},
         media_type="application/json",
     )
-    claim.store_response(7, "k", original, payload_hash="deadbeef", principal_role="Registrar")
+    claim.store_response(
+        7, "k", original, payload_hash="deadbeef", principal_role="Registrar"
+    )
     replayed, stored_hash, stored_role = claim.load_response(7, "k")
     assert replayed is not None
     assert replayed.status_code == 200
@@ -550,12 +593,16 @@ def test_changed_payload_with_reused_key_gets_409_not_original_success(two_worke
     key = "codex-r2-payload-binding"
     h1 = auth_headers("1")
 
-    first = client1.post("/echo", json={"doctor": 1}, headers={**h1, "Idempotency-Key": key})
+    first = client1.post(
+        "/echo", json={"doctor": 1}, headers={**h1, "Idempotency-Key": key}
+    )
     assert first.status_code == 200
     assert counters["w1"]["calls"] == 1
 
     # Registrar changed the cart before retrying — same key, different body
-    changed = client2.post("/echo", json={"doctor": 2}, headers={**h1, "Idempotency-Key": key})
+    changed = client2.post(
+        "/echo", json={"doctor": 2}, headers={**h1, "Idempotency-Key": key}
+    )
     assert changed.status_code == 409
     assert "different request payload" in changed.text
     # The changed retry must NOT execute the handler either
@@ -563,7 +610,9 @@ def test_changed_payload_with_reused_key_gets_409_not_original_success(two_worke
 
     # Unchanged retry (lost-response replay scenario) still replays the
     # original 200 with the original body.
-    same = client2.post("/echo", json={"doctor": 1}, headers={**h1, "Idempotency-Key": key})
+    same = client2.post(
+        "/echo", json={"doctor": 1}, headers={**h1, "Idempotency-Key": key}
+    )
     assert same.status_code == 200
     assert same.json()["ok"] is True
     assert counters["w2"]["calls"] == 0
@@ -577,7 +626,9 @@ def test_changed_payload_local_cache_mismatch_returns_409(two_workers):
 
     first = client1.post("/echo", json={"v": 1}, headers={**h1, "Idempotency-Key": key})
     assert first.status_code == 200
-    second = client1.post("/echo", json={"v": 999}, headers={**h1, "Idempotency-Key": key})
+    second = client1.post(
+        "/echo", json={"v": 999}, headers={**h1, "Idempotency-Key": key}
+    )
     assert second.status_code == 409
     assert counters["w1"]["calls"] == 1, "changed payload must not execute the handler"
 
@@ -704,12 +755,12 @@ def test_unverified_principal_bypasses_idempotency_entirely(two_workers):
     r2 = client2.post("/echo", headers={"Idempotency-Key": "anon-key"})
     assert r2.status_code == 200
     assert counters["w1"]["calls"] == 1
-    assert counters["w2"]["calls"] == 1, (
-        "unauthenticated requests bypass idempotency — no cross-user replay"
-    )
-    assert not any("anon-key" in k for k in fake_redis.store), (
-        "nothing may be stored without a verified principal"
-    )
+    assert (
+        counters["w2"]["calls"] == 1
+    ), "unauthenticated requests bypass idempotency — no cross-user replay"
+    assert not any(
+        "anon-key" in k for k in fake_redis.store
+    ), "nothing may be stored without a verified principal"
 
     # A garbage token is equally untrusted
     bad = client2.post(
@@ -733,7 +784,9 @@ def test_verified_principal_replays_across_workers(two_workers):
 
     second = client2.post("/echo", headers={**h1, "Idempotency-Key": key})
     assert second.status_code == 200
-    assert counters["w2"]["calls"] == 0, "same verified principal → replay, not re-execution"
+    assert (
+        counters["w2"]["calls"] == 0
+    ), "same verified principal → replay, not re-execution"
 
 
 def test_cross_principal_replay_is_blocked(two_workers):
@@ -749,11 +802,13 @@ def test_cross_principal_replay_is_blocked(two_workers):
     assert first.status_code == 200
     assert counters["w1"]["calls"] == 1
 
-    second = client2.post("/echo", json={"v": 1}, headers={**h2, "Idempotency-Key": key})
-    assert second.status_code == 200
-    assert counters["w2"]["calls"] == 1, (
-        "principal 2 must execute its own handler, never replay principal 1's response"
+    second = client2.post(
+        "/echo", json={"v": 1}, headers={**h2, "Idempotency-Key": key}
     )
+    assert second.status_code == 200
+    assert (
+        counters["w2"]["calls"] == 1
+    ), "principal 2 must execute its own handler, never replay principal 1's response"
 
 
 def test_replay_refused_when_principal_no_longer_authorized(two_workers, monkeypatch):
@@ -775,13 +830,15 @@ def test_replay_refused_when_principal_no_longer_authorized(two_workers, monkeyp
     # The DB authorization check now fails for this principal
     original_check = idem_module._check_principal_authorized_sync
     monkeypatch.setattr(
-        idem_module, "_check_principal_authorized_sync", lambda *a, **k: (False, None, False)
+        idem_module,
+        "_check_principal_authorized_sync",
+        lambda *a, **k: (False, None, False),
     )
     second = client2.post("/echo", headers={**h1, "Idempotency-Key": key})
     assert second.status_code == 403  # non-executing refusal (Codex R8)
-    assert counters["w2"]["calls"] == 0, (
-        "unauthorized principal must not receive the cached response NOR re-execute the write"
-    )
+    assert (
+        counters["w2"]["calls"] == 0
+    ), "unauthorized principal must not receive the cached response NOR re-execute the write"
 
     # After the principal is authorized again, the SAME key replays the
     # stored snapshot (it was kept, not evicted).
@@ -815,13 +872,14 @@ def test_principal_authorization_check_fails_closed(fake_redis, monkeypatch):
     assert _check_principal_authorized_sync(request, None, None, None)[0] is False
 
 
-def test_authorization_resolves_through_dependency_override():
+def test_authorization_resolves_through_dependency_override(monkeypatch):
     """The check must query the SAME DB the endpoint authenticates against:
     when the app overrides get_db (test world), the middleware follows the
     override instead of opening a second connection to another database."""
     from types import SimpleNamespace
 
     from app.api.deps import get_db
+    from app.db import trusted_schema
     from app.middleware.idempotency_middleware import _check_principal_authorized_sync
 
     class SessionSpy:
@@ -831,7 +889,25 @@ def test_authorization_resolves_through_dependency_override():
         def execute(self, stmt):
             self.used = True
             # user found, active, not blacklisted, role Registrar, not superuser
-            return SimpleNamespace(first=lambda: (7, True, "Registrar", False, False, False))
+            return SimpleNamespace(
+                first=lambda: (7, True, "Registrar", False, False, False)
+            )
+
+        def get_bind(self):
+            return SimpleNamespace(dialect=SimpleNamespace(name="synthetic"))
+
+        def query(self, *_args):
+            self.used = True
+            return self
+
+        def filter(self, *_args):
+            return self
+
+        def with_for_update(self, **_kwargs):
+            return self
+
+        def first(self):
+            return (7,)
 
     class Override:
         def __init__(self) -> None:
@@ -841,8 +917,15 @@ def test_authorization_resolves_through_dependency_override():
             yield self.session
 
     override = Override()
-    request = SimpleNamespace(app=SimpleNamespace(dependency_overrides={get_db: override}))
-    authorized, role, is_superuser = _check_principal_authorized_sync(request, 7, None, None)
+    monkeypatch.setattr(
+        trusted_schema, "pin_application_schema", lambda *_a, **_k: None
+    )
+    request = SimpleNamespace(
+        app=SimpleNamespace(dependency_overrides={get_db: override})
+    )
+    authorized, role, is_superuser = _check_principal_authorized_sync(
+        request, 7, None, None
+    )
     assert authorized is True
     assert role == "Registrar"
     assert is_superuser is False
@@ -881,22 +964,29 @@ def test_login_and_refresh_token_shapes_share_one_namespace(two_workers, monkeyp
 
     login_payload = {
         "sub": "1",
+        "jti": "SYNTHETIC-login-session",
         "exp": datetime.now(UTC) + timedelta(minutes=5),
     }
     login_token = pyjwt.encode(login_payload, settings.SECRET_KEY, algorithm="HS256")
 
-    first = client1.post("/echo", headers={**{"Authorization": f"Bearer {login_token}"}, "Idempotency-Key": key})
+    first = client1.post(
+        "/echo",
+        headers={**{"Authorization": f"Bearer {login_token}"}, "Idempotency-Key": key},
+    )
     assert first.status_code == 200
     assert counters["w1"]["calls"] == 1
 
     # Attempt 2: refreshed token carries the same numeric sub and an
     # optional username; it must address the same idempotency namespace.
     refreshed = create_canonical_token(sub="1", username="alice.smith")
-    second = client2.post("/echo", headers={"Authorization": f"Bearer {refreshed}", "Idempotency-Key": key})
-    assert second.status_code == 200
-    assert counters["w2"]["calls"] == 0, (
-        "the post-refresh retry must REPLAY the stored outcome (one namespace), not re-execute"
+    second = client2.post(
+        "/echo",
+        headers={"Authorization": f"Bearer {refreshed}", "Idempotency-Key": key},
     )
+    assert second.status_code == 200
+    assert (
+        counters["w2"]["calls"] == 0
+    ), "the post-refresh retry must REPLAY the stored outcome (one namespace), not re-execute"
 
 
 def test_unresolvable_principal_is_refused_non_executing(two_workers, monkeypatch):
@@ -907,19 +997,33 @@ def test_unresolvable_principal_is_refused_non_executing(two_workers, monkeypatc
     client1, client2, counters, fake_redis = two_workers
     saved_resolve = idem_module._resolve_principal_id_sync
     saved_patient_policy = idem_module._patient_replay_policy_sync
-    idem_module._patient_replay_policy_sync = lambda request, canonical_id: ("", False, True)
-    monkeypatch.setattr(idem_module, "_patient_replay_policy_sync", lambda request, canonical_id: ("", False, True))
+    idem_module._patient_replay_policy_sync = lambda request, canonical_id: (
+        "",
+        False,
+        True,
+    )
+    monkeypatch.setattr(
+        idem_module,
+        "_patient_replay_policy_sync",
+        lambda request, canonical_id: ("", False, True),
+    )
     monkeypatch.setattr(idem_module, "_resolve_principal_id_sync", lambda *a, **k: None)
 
-    response = client1.post("/echo", headers={**auth_headers("1"), "Idempotency-Key": "ghost-key"})
+    response = client1.post(
+        "/echo", headers={**auth_headers("1"), "Idempotency-Key": "ghost-key"}
+    )
     assert response.status_code == 403
     assert counters["w1"]["calls"] == 0, "non-executing refusal"
 
     # Nothing was stored under ANY namespace: after the resolution recovers,
     # the same key executes fresh (no stale replay surface exists).
-    monkeypatch.setattr(idem_module, "_patient_replay_policy_sync", saved_patient_policy)
+    monkeypatch.setattr(
+        idem_module, "_patient_replay_policy_sync", saved_patient_policy
+    )
     monkeypatch.setattr(idem_module, "_resolve_principal_id_sync", saved_resolve)
-    response2 = client1.post("/echo", headers={**auth_headers("1"), "Idempotency-Key": "ghost-key"})
+    response2 = client1.post(
+        "/echo", headers={**auth_headers("1"), "Idempotency-Key": "ghost-key"}
+    )
     assert response2.status_code == 200
     assert counters["w1"]["calls"] == 1
 
@@ -946,14 +1050,16 @@ def test_post_inflight_replay_is_authorized_too(two_workers, monkeypatch):
     # then finds the snapshot — and must authorize BEFORE replaying.
     fake_redis.store[nkey("1", key, "claim")] = uuid.uuid4().hex
     monkeypatch.setattr(
-        idem_module, "_check_principal_authorized_sync", lambda *a, **k: (False, None, False)
+        idem_module,
+        "_check_principal_authorized_sync",
+        lambda *a, **k: (False, None, False),
     )
     second = client2.post("/echo", headers={**h1, "Idempotency-Key": key})
     # Codex R8 #3092 (P1): non-executing refusal instead of fall-through.
     assert second.status_code == 403
-    assert counters["w2"]["calls"] == 0, (
-        "post-inflight replay must not bypass authorization NOR re-execute the write"
-    )
+    assert (
+        counters["w2"]["calls"] == 0
+    ), "post-inflight replay must not bypass authorization NOR re-execute the write"
 
 
 def test_execute_path_refused_principal_does_not_execute(two_workers, monkeypatch):
@@ -971,16 +1077,18 @@ def test_execute_path_refused_principal_does_not_execute(two_workers, monkeypatc
     # The user was deactivated AFTER login: canonical auth would let the
     # request through, but the DB authorization check refuses it.
     monkeypatch.setattr(
-        idem_module, "_check_principal_authorized_sync", lambda *a, **k: (False, None, False)
+        idem_module,
+        "_check_principal_authorized_sync",
+        lambda *a, **k: (False, None, False),
     )
     refused = client2.post("/echo", headers={**h1, "Idempotency-Key": key})
     assert refused.status_code == 403
-    assert counters["w2"]["calls"] == 0, (
-        "a refused principal must never reach the handler (no duplicate commits)"
-    )
-    assert not any("deactivated-registrar" in k for k in fake_redis.store), (
-        "no outcome is stored for a refused principal"
-    )
+    assert (
+        counters["w2"]["calls"] == 0
+    ), "a refused principal must never reach the handler (no duplicate commits)"
+    assert not any(
+        "deactivated-registrar" in k for k in fake_redis.store
+    ), "no outcome is stored for a refused principal"
 
     # Reactivation: the same key now executes normally (nothing was stored).
     monkeypatch.setattr(idem_module, "_check_principal_authorized_sync", original_check)
@@ -1000,7 +1108,9 @@ def test_require_roles_publishes_policy_for_introspection():
     assert getattr(dep, "required_roles", None) == ("Admin", "Registrar")
 
 
-def test_role_change_between_authorized_roles_replays_snapshot(two_workers, monkeypatch):
+def test_role_change_between_authorized_roles_replays_snapshot(
+    two_workers, monkeypatch
+):
     """Codex R6 #3092 (P1): /registrar/cart accepts BOTH Admin and Registrar.
     A role change between two roles the endpoint still authorizes must
     REPLAY the committed snapshot — the R4 label-comparison evicted it and
@@ -1011,7 +1121,9 @@ def test_role_change_between_authorized_roles_replays_snapshot(two_workers, monk
     h1 = auth_headers("1")
 
     monkeypatch.setattr(
-        idem_module, "_check_principal_authorized_sync", lambda *a, **k: (True, "Admin", False)
+        idem_module,
+        "_check_principal_authorized_sync",
+        lambda *a, **k: (True, "Admin", False),
     )
     first = client1.post("/cart-like", headers={**h1, "Idempotency-Key": key})
     assert first.status_code == 200
@@ -1020,13 +1132,15 @@ def test_role_change_between_authorized_roles_replays_snapshot(two_workers, monk
     # The same principal is now a Registrar — still authorized by the policy.
     # Cross-worker retry: the distributed snapshot must be replayed.
     monkeypatch.setattr(
-        idem_module, "_check_principal_authorized_sync", lambda *a, **k: (True, "Registrar", False)
+        idem_module,
+        "_check_principal_authorized_sync",
+        lambda *a, **k: (True, "Registrar", False),
     )
     second = client2.post("/cart-like", headers={**h1, "Idempotency-Key": key})
     assert second.status_code == 200
-    assert counters["w2"]["calls"] == 0, (
-        "role change between two allowed roles → replay the committed outcome, not re-execution"
-    )
+    assert (
+        counters["w2"]["calls"] == 0
+    ), "role change between two allowed roles → replay the committed outcome, not re-execution"
 
     # Same-worker retry (w1 holds the local cache entry from the first
     # request) exercises the LOCAL cache branch with the same policy
@@ -1035,7 +1149,9 @@ def test_role_change_between_authorized_roles_replays_snapshot(two_workers, monk
     assert counters["w1"]["calls"] == 1
 
 
-def test_role_change_to_unauthorized_role_refuses_but_keeps_snapshot(two_workers, monkeypatch):
+def test_role_change_to_unauthorized_role_refuses_but_keeps_snapshot(
+    two_workers, monkeypatch
+):
     """Codex R6 #3092 (P1): when the endpoint policy refuses the new role the
     replay falls through (require_roles 403s + audits exactly as for a fresh
     request), but the committed snapshot is KEPT — when the principal regains
@@ -1046,7 +1162,9 @@ def test_role_change_to_unauthorized_role_refuses_but_keeps_snapshot(two_workers
     h1 = auth_headers("1")
 
     monkeypatch.setattr(
-        idem_module, "_check_principal_authorized_sync", lambda *a, **k: (True, "Admin", False)
+        idem_module,
+        "_check_principal_authorized_sync",
+        lambda *a, **k: (True, "Admin", False),
     )
     first = client1.post("/cart-like", headers={**h1, "Idempotency-Key": key})
     assert first.status_code == 200
@@ -1054,19 +1172,27 @@ def test_role_change_to_unauthorized_role_refuses_but_keeps_snapshot(two_workers
 
     # Demoted to a role the endpoint does not accept → no replay.
     monkeypatch.setattr(
-        idem_module, "_check_principal_authorized_sync", lambda *a, **k: (True, "Doctor", False)
+        idem_module,
+        "_check_principal_authorized_sync",
+        lambda *a, **k: (True, "Doctor", False),
     )
     second = client2.post("/cart-like", headers={**h1, "Idempotency-Key": key})
-    assert second.status_code == 200  # fell through (the endpoint 403s in production)
-    assert counters["w2"]["calls"] == 1, "policy-refused role must not receive the cached response"
+    assert second.status_code == 403
+    assert (
+        counters["w2"]["calls"] == 0
+    ), "policy-refused role must not execute or receive the cached response"
 
     # Re-promoted → the SAME snapshot replays (retention, not eviction).
     monkeypatch.setattr(
-        idem_module, "_check_principal_authorized_sync", lambda *a, **k: (True, "Admin", False)
+        idem_module,
+        "_check_principal_authorized_sync",
+        lambda *a, **k: (True, "Admin", False),
     )
     third = client2.post("/cart-like", headers={**h1, "Idempotency-Key": key})
     assert third.status_code == 200
-    assert counters["w2"]["calls"] == 1, "re-promoted principal replays the retained snapshot"
+    assert (
+        counters["w2"]["calls"] == 0
+    ), "re-promoted principal replays the retained snapshot"
 
 
 def test_superuser_replays_across_role_change(two_workers, monkeypatch):
@@ -1078,14 +1204,18 @@ def test_superuser_replays_across_role_change(two_workers, monkeypatch):
     h1 = auth_headers("1")
 
     monkeypatch.setattr(
-        idem_module, "_check_principal_authorized_sync", lambda *a, **k: (True, "Admin", False)
+        idem_module,
+        "_check_principal_authorized_sync",
+        lambda *a, **k: (True, "Admin", False),
     )
     first = client1.post("/cart-like", headers={**h1, "Idempotency-Key": key})
     assert first.status_code == 200
     assert counters["w1"]["calls"] == 1
 
     monkeypatch.setattr(
-        idem_module, "_check_principal_authorized_sync", lambda *a, **k: (True, "Doctor", True)
+        idem_module,
+        "_check_principal_authorized_sync",
+        lambda *a, **k: (True, "Doctor", True),
     )
     second = client2.post("/cart-like", headers={**h1, "Idempotency-Key": key})
     assert second.status_code == 200
@@ -1108,10 +1238,16 @@ def test_role_permitted_treats_empty_policy_as_unknown():
     # _endpoint_allowed_roles is a staticmethod and must stay untouched for
     # the resolver test below).
     middleware._endpoint_allowed_roles = lambda req: frozenset()
-    assert middleware._role_permitted_for_replay(request, "Registrar", "Cashier", False) is None
+    assert (
+        middleware._role_permitted_for_replay(request, "Registrar", "Cashier", False)
+        is None
+    )
     # Same-role replay keeps working through the R4 fallback (handled by
     # the caller: None + unchanged role label → replay).
-    assert middleware._role_permitted_for_replay(request, "Registrar", "Registrar", False) is None
+    assert (
+        middleware._role_permitted_for_replay(request, "Registrar", "Registrar", False)
+        is None
+    )
 
 
 def test_role_change_does_not_bypass_inline_authorization(two_workers, monkeypatch):
@@ -1134,31 +1270,28 @@ def test_role_change_does_not_bypass_inline_authorization(two_workers, monkeypat
     assert first.status_code == 200
     assert counters["w1"]["inline"]["calls"] == 1
 
-    # Same-role replay still works (R4 fallback: unchanged role label).
+    # The inline resource policy is unknown even when the role is unchanged.
     same_role = client2.post("/inline-auth", headers={**h1, "Idempotency-Key": key})
-    assert same_role.status_code == 200
-    assert counters["w2"]["inline"]["calls"] == 0, (
-        "same-role replay must not re-execute the handler"
-    )
+    assert same_role.status_code == 409
+    assert (
+        counters["w2"]["inline"]["calls"] == 0
+    ), "same-role replay must not re-execute the handler"
 
     # The principal's role changes (Registrar → Cashier); the handler's
     # INLINE authorization now refuses (can_read_queue / ownership fail).
     monkeypatch.setattr(
-        idem_module, "_check_principal_authorized_sync", lambda *a, **k: (True, "Cashier", False)
+        idem_module,
+        "_check_principal_authorized_sync",
+        lambda *a, **k: (True, "Cashier", False),
     )
     counters["w2"]["inline"]["allowed"] = False
 
     second = client2.post("/inline-auth", headers={**h1, "Idempotency-Key": key})
-    assert second.status_code == 403, (
-        "empty allowed set must NOT authorize a role-changed replay — "
-        "the inline authorization must re-run"
-    )
-    assert counters["w2"]["inline"]["calls"] == 1, (
-        "the handler (inline authorization) must have re-executed"
-    )
-    assert "patient_name" not in second.text, (
-        "the cached Registrar response must not be exposed to the Cashier role"
-    )
+    assert second.status_code == 409
+    assert counters["w2"]["inline"]["calls"] == 0
+    assert (
+        "patient_name" not in second.text
+    ), "the cached Registrar response must not be exposed to the Cashier role"
 
 
 def test_role_change_with_unknown_policy_blocks_replay(two_workers, monkeypatch):
@@ -1171,7 +1304,9 @@ def test_role_change_with_unknown_policy_blocks_replay(two_workers, monkeypatch)
     h1 = auth_headers("1")
 
     monkeypatch.setattr(
-        idem_module, "_check_principal_authorized_sync", lambda *a, **k: (True, "Registrar", False)
+        idem_module,
+        "_check_principal_authorized_sync",
+        lambda *a, **k: (True, "Registrar", False),
     )
     monkeypatch.setattr(
         IdempotencyMiddleware, "_endpoint_allowed_roles", lambda self, request: None
@@ -1181,57 +1316,48 @@ def test_role_change_with_unknown_policy_blocks_replay(two_workers, monkeypatch)
     assert counters["w1"]["calls"] == 1
 
     monkeypatch.setattr(
-        idem_module, "_check_principal_authorized_sync", lambda *a, **k: (True, "Doctor", False)
+        idem_module,
+        "_check_principal_authorized_sync",
+        lambda *a, **k: (True, "Doctor", False),
     )
     second = client2.post("/echo", headers={**h1, "Idempotency-Key": key})
-    assert second.status_code == 200  # re-executed under the new role
-    assert counters["w2"]["calls"] == 1, (
-        "unknown policy + changed role → conservative re-execution, no replay"
-    )
+    assert second.status_code == 409
+    assert counters["w2"]["calls"] == 0
 
-    # Each further same-role retry replays the response stored under the
-    # CURRENT role binding (no endless refusals, no duplicate executions)
+    # Repeated attempts remain non-executing and preserve the original outcome.
     third = client2.post("/echo", headers={**h1, "Idempotency-Key": key})
-    assert third.status_code == 200
-    assert counters["w2"]["calls"] == 1
+    assert third.status_code == 409
+    assert counters["w2"]["calls"] == 0
 
 
 def test_endpoint_allowed_roles_resolves_matched_route():
-    """Codex R6 #3092 (P1): the policy resolver walks the app router, matches
-    the request scope against the routes and unions the published
-    required_roles of the matched route's dependencies; an unrestricted
-    route resolves to an empty frozenset (any authenticated principal)."""
+    """Resolve the handler's explicit contract through a nested router."""
     from types import SimpleNamespace
 
+    from fastapi import APIRouter
+
     middleware = IdempotencyMiddleware(app=None)
+    app = FastAPI()
+    router = APIRouter(prefix="/nested")
 
-    class _Route:
-        def __init__(self, path: str, roles) -> None:
-            self.path = path
-            self._roles = roles
+    @router.post("/cart-like")
+    async def endpoint():
+        return {"ok": True}
 
-        def matches(self, scope):
-            from starlette.routing import Match
-
-            if scope.get("path") == self.path and scope.get("method") == "POST":
-                return Match.FULL, {}
-            return Match.NONE, {}
-
-        @property
-        def dependant(self):
-            dep = SimpleNamespace(call=_policy_dep)
-            return SimpleNamespace(dependencies=[dep])
-
-    class _App:
-        def __init__(self, routes) -> None:
-            self.router = SimpleNamespace(routes=routes)
-
-    request = SimpleNamespace(scope={"path": "/cart-like", "method": "POST"})
-    app = _App([
-        _Route("/cart-like", _policy_dep.required_roles),
-    ])
+    endpoint.idempotency_replay_global_roles = ("Admin", "Registrar")
+    app.include_router(router, prefix="/v1")
+    request = SimpleNamespace(
+        scope={
+            "type": "http",
+            "path": "/v1/nested/cart-like",
+            "root_path": "",
+            "method": "POST",
+        }
+    )
     request.scope["app"] = app
-    assert middleware._endpoint_allowed_roles(request) == frozenset({"admin", "registrar"})
+    assert middleware._endpoint_allowed_roles(request) == frozenset(
+        {"admin", "registrar"}
+    )
 
 
 def test_execute_path_authorizes_once_and_retains_outcome(two_workers, monkeypatch):
@@ -1255,9 +1381,9 @@ def test_execute_path_authorizes_once_and_retains_outcome(two_workers, monkeypat
     first = client1.post("/echo", headers={**h1, "Idempotency-Key": key})
     assert first.status_code == 200
     assert counters["w1"]["calls"] == 1
-    assert calls["n"] == 1, (
-        "exactly ONE DB authorization query (pre-execution); the post-commit re-check is gone"
-    )
+    assert (
+        calls["n"] == 1
+    ), "exactly ONE DB authorization query (pre-execution); the post-commit re-check is gone"
 
     # The committed outcome is retained: a lost-response retry on another
     # worker replays it (the replay path's own authorization query is the
@@ -1277,7 +1403,9 @@ def test_pre_execution_authorization_failure_stores_nothing(two_workers, monkeyp
     not re-verify is_active, so the old fall-through executed the command
     and duplicated committed state on a lost-response retry)."""
     monkeypatch.setattr(
-        idem_module, "_check_principal_authorized_sync", lambda *a, **k: (False, None, False)
+        idem_module,
+        "_check_principal_authorized_sync",
+        lambda *a, **k: (False, None, False),
     )
     client1, client2, counters, _ = two_workers
     key = "pre-exec-fail"
@@ -1289,9 +1417,9 @@ def test_pre_execution_authorization_failure_stores_nothing(two_workers, monkeyp
 
     second = client2.post("/echo", headers={**h1, "Idempotency-Key": key})
     assert second.status_code == 403
-    assert counters["w2"]["calls"] == 0, (
-        "nothing was stored for the unauthorized principal — the retry re-executes"
-    )
+    assert (
+        counters["w2"]["calls"] == 0
+    ), "nothing was stored for the unauthorized principal — the retry re-executes"
 
 
 def test_expired_token_bypasses_replay_zero_leeway(two_workers):
@@ -1310,12 +1438,14 @@ def test_expired_token_bypasses_replay_zero_leeway(two_workers):
     assert first.status_code == 200
     assert counters["w1"]["calls"] == 1
 
-    expired = {"Authorization": f"Bearer {create_access_token('1', expires_minutes=-1)}"}
+    expired = {
+        "Authorization": f"Bearer {create_access_token('1', expires_minutes=-1)}"
+    }
     second = client2.post("/echo", headers={**expired, "Idempotency-Key": key})
     assert second.status_code == 200
-    assert counters["w2"]["calls"] == 1, (
-        "expired token bypasses idempotency — the endpoint re-authenticates (401 in production)"
-    )
+    assert (
+        counters["w2"]["calls"] == 1
+    ), "expired token bypasses idempotency — the endpoint re-authenticates (401 in production)"
 
 
 # ===================== Codex R9 #3092 (P1): canonical subject =====================
@@ -1336,14 +1466,17 @@ def test_replay_authorizes_by_numeric_subject_not_username(two_workers, monkeypa
 
     token = create_canonical_token(sub="42", username="registrar_1")
     first = client1.post(
-        "/echo", headers={"Authorization": f"Bearer {token}", "Idempotency-Key": "subj-key"}
+        "/echo",
+        headers={"Authorization": f"Bearer {token}", "Idempotency-Key": "subj-key"},
     )
     assert first.status_code == 200
     assert captured["user_id"] == 42
     assert captured["username"] is None
 
 
-def test_replay_refused_after_owner_revocation_even_when_name_is_reused(two_workers, monkeypatch):
+def test_replay_refused_after_owner_revocation_even_when_name_is_reused(
+    two_workers, monkeypatch
+):
     """A cached response for user A must never be replayed as renamed user B."""
     client1, client2, counters, fake_redis = two_workers
 
@@ -1359,7 +1492,8 @@ def test_replay_refused_after_owner_revocation_even_when_name_is_reused(two_work
 
     monkeypatch.setattr(idem_module, "_check_principal_authorized_sync", check)
     first = client1.post(
-        "/echo", headers={"Authorization": f"Bearer {token}", "Idempotency-Key": "rename-key"}
+        "/echo",
+        headers={"Authorization": f"Bearer {token}", "Idempotency-Key": "rename-key"},
     )
     assert first.status_code == 200
 
@@ -1368,11 +1502,12 @@ def test_replay_refused_after_owner_revocation_even_when_name_is_reused(two_work
     accounts[42].update(username="renamed_registrar", revoked=True)
     accounts[99] = {"username": "registrar_1", "revoked": False}
     replay = client2.post(
-        "/echo", headers={"Authorization": f"Bearer {token}", "Idempotency-Key": "rename-key"}
+        "/echo",
+        headers={"Authorization": f"Bearer {token}", "Idempotency-Key": "rename-key"},
     )
-    assert replay.status_code == 403, (
-        "a stored response must not replay for a principal the endpoint would refuse"
-    )
+    assert (
+        replay.status_code == 403
+    ), "a stored response must not replay for a principal the endpoint would refuse"
     assert counters["w2"]["calls"] == 0
     assert observed == [42, 42]
 
@@ -1382,12 +1517,13 @@ def test_replay_refused_after_owner_revocation_even_when_name_is_reused(two_work
 
 def create_canonical_token(sub: str, username: str) -> str:
     """A canonical 2FA-style token: numeric sub AND username claim."""
-    from app.core.security import create_access_token
+    from app.api.deps import create_access_token
 
     return create_access_token({"sub": sub, "username": username})
 
 
 # ===================== Codex R7 #3092 (P1×2): fail-closed coordination =====================
+
 
 def _down_claim(required: bool) -> DistributedIdempotencyClaim:
     """Claim instance marked REQUIRED whose Redis is unreachable (bypasses
@@ -1412,9 +1548,85 @@ def test_acquire_fails_closed_no_synthetic_local_token(monkeypatch):
     monkeypatch.setattr(idem_module, "_RECONNECT_COOLDOWN_SECONDS", 0.0)
     claim = _down_claim(required=False)
     token = claim.acquire("u1", "outage-key")
-    assert token is None, (
-        "degraded acquire must NOT fabricate a local execution token"
-    )
+    assert token is None, "degraded acquire must NOT fabricate a local execution token"
+
+
+@pytest.mark.parametrize("failure", ["snapshot", "claim", "recheck"])
+def test_required_redis_timeout_is_not_a_competing_worker(
+    two_workers, monkeypatch, failure
+):
+    client1, client2, counters, redis = two_workers
+    claim = idem_module._distributed_claim
+    monkeypatch.setattr(claim, "_required", True)
+    # Exercise the current namespace directly, including the post-rollout path.
+    monkeypatch.setattr(idem_module, "_legacy_bridge_active", lambda: False)
+    key = f"required-timeout-{failure}"
+    headers = {**auth_headers("1"), "Idempotency-Key": key}
+    original_set = redis.set
+
+    def interrupted_set(*args, **kwargs):
+        if failure == "claim":
+            raise TimeoutError("simulated claim timeout")
+        # Another worker may have finished. The follow-up GET cannot confirm it.
+        redis.fail_next_ops = 1
+        return False
+
+    if failure == "snapshot":
+        redis.fail_next_ops = 1
+    else:
+        monkeypatch.setattr(redis, "set", interrupted_set)
+    refused = client1.post("/cart-like", headers=headers)
+    assert refused.status_code == 503
+    assert refused.json()["code"] == "idempotency_unavailable"
+    assert refused.headers["retry-after"] == "2"
+    assert refused.headers["cache-control"] == "no-store"
+    assert counters["w1"]["calls"] == counters["w2"]["calls"] == 0
+
+    monkeypatch.setattr(redis, "set", original_set)
+    monkeypatch.setattr(idem_module, "_RECONNECT_COOLDOWN_SECONDS", 0.0)
+    retry = client2.post("/cart-like", headers=headers)
+    assert retry.status_code == 200
+    assert client1.post("/cart-like", headers=headers).content == retry.content
+    assert counters["w1"]["calls"] == 0
+    assert counters["w2"]["calls"] == 1
+
+
+@pytest.mark.parametrize("stage", ["legacy", "lease"])
+def test_required_redis_timeout_during_fence_recheck(two_workers, monkeypatch, stage):
+    client1, _, counters, redis = two_workers
+    claim = idem_module._distributed_claim
+    monkeypatch.setattr(claim, "_required", True)
+    monkeypatch.setattr(idem_module, "_legacy_bridge_active", lambda: stage == "legacy")
+    key = f"required-{stage}-recheck"
+    headers = {**auth_headers("1"), "Idempotency-Key": key}
+
+    if stage == "legacy":
+        # The old worker holds the fence. Its outcome cannot be read.
+        redis.store[_legacy_nkey("1", key, "claim")] = "other-worker"
+        original_get = redis.get
+
+        def unreadable_snapshot(name):
+            if name == _legacy_nkey("1", key, "resp"):
+                raise TimeoutError("legacy snapshot read")
+            return original_get(name)
+
+        monkeypatch.setattr(redis, "get", unreadable_snapshot)
+    else:
+        # Lose our lease, then time out reading the replacement's result.
+        def lost_lease(user_id, request_key, token):
+            redis.store[claim._claim_key(user_id, request_key)] = "other-worker"
+            redis.fail_next_ops = 1
+            return False
+
+        monkeypatch.setattr(claim, "renew", lost_lease)
+
+    refused = client1.post("/echo", headers=headers)
+    assert refused.status_code == 503
+    assert refused.json()["code"] == "idempotency_unavailable"
+    assert refused.headers["retry-after"] == "2"
+    assert refused.headers["cache-control"] == "no-store"
+    assert counters["w1"]["calls"] == counters["w2"]["calls"] == 0
+    assert "other-worker" in redis.store.values()
 
 
 def test_required_redis_down_refuses_keyed_write_then_recovers(monkeypatch):
@@ -1426,10 +1638,18 @@ def test_required_redis_down_refuses_keyed_write_then_recovers(monkeypatch):
     saved_auth = idem_module._check_principal_authorized_sync
     saved_resolve = idem_module._resolve_principal_id_sync
     saved_patient_policy = idem_module._patient_replay_policy_sync
-    idem_module._patient_replay_policy_sync = lambda request, canonical_id: ("", False, True)
+    idem_module._patient_replay_policy_sync = lambda request, canonical_id: (
+        "",
+        False,
+        True,
+    )
     claim = _down_claim(required=True)
     idem_module._distributed_claim = claim
-    idem_module._check_principal_authorized_sync = lambda *a, **k: (True, "Registrar", False)
+    idem_module._check_principal_authorized_sync = lambda *a, **k: (
+        True,
+        "Registrar",
+        False,
+    )
     idem_module._resolve_principal_id_sync = lambda request, user_id, username: (
         user_id if user_id is not None else 9002
     )
@@ -1465,10 +1685,18 @@ def test_optional_redis_down_keeps_in_memory_degrade(monkeypatch):
     saved_auth = idem_module._check_principal_authorized_sync
     saved_resolve = idem_module._resolve_principal_id_sync
     saved_patient_policy = idem_module._patient_replay_policy_sync
-    idem_module._patient_replay_policy_sync = lambda request, canonical_id: ("", False, True)
+    idem_module._patient_replay_policy_sync = lambda request, canonical_id: (
+        "",
+        False,
+        True,
+    )
     claim = _down_claim(required=False)
     idem_module._distributed_claim = claim
-    idem_module._check_principal_authorized_sync = lambda *a, **k: (True, "Registrar", False)
+    idem_module._check_principal_authorized_sync = lambda *a, **k: (
+        True,
+        "Registrar",
+        False,
+    )
     idem_module._resolve_principal_id_sync = lambda request, user_id, username: (
         user_id if user_id is not None else 9003
     )
@@ -1520,12 +1748,12 @@ def test_compose_files_never_evict_idempotency_state():
         effective = "\n".join(
             line for line in text.splitlines() if not line.lstrip().startswith("#")
         )
-        assert "noeviction" in effective, (
-            f"{compose} must use --maxmemory-policy noeviction"
-        )
-        assert "allkeys-lru" not in effective, (
-            f"{compose} must not evict idempotency claims/snapshots"
-        )
+        assert (
+            "noeviction" in effective
+        ), f"{compose} must use --maxmemory-policy noeviction"
+        assert (
+            "allkeys-lru" not in effective
+        ), f"{compose} must not evict idempotency claims/snapshots"
 
 
 def test_required_intent_write_must_be_confirmed_before_execution(monkeypatch):
@@ -1547,7 +1775,11 @@ def test_required_intent_write_must_be_confirmed_before_execution(monkeypatch):
     saved_auth = idem_module._check_principal_authorized_sync
     saved_resolve = idem_module._resolve_principal_id_sync
     saved_patient_policy = idem_module._patient_replay_policy_sync
-    idem_module._patient_replay_policy_sync = lambda request, canonical_id: ("", False, True)
+    idem_module._patient_replay_policy_sync = lambda request, canonical_id: (
+        "",
+        False,
+        True,
+    )
     claim = object.__new__(DistributedIdempotencyClaim)
     claim._ttl = 24 * 60 * 60
     claim._prefix = "idem"
@@ -1557,7 +1789,11 @@ def test_required_intent_write_must_be_confirmed_before_execution(monkeypatch):
     claim._available = True
     claim._failed_at = 0.0
     idem_module._distributed_claim = claim
-    idem_module._check_principal_authorized_sync = lambda *a, **k: (True, "Registrar", False)
+    idem_module._check_principal_authorized_sync = lambda *a, **k: (
+        True,
+        "Registrar",
+        False,
+    )
     idem_module._resolve_principal_id_sync = lambda request, user_id, username: (
         user_id if user_id is not None else 9010
     )
@@ -1568,9 +1804,7 @@ def test_required_intent_write_must_be_confirmed_before_execution(monkeypatch):
         r1 = client.post("/echo", headers={**h1, "Idempotency-Key": "intent-key"})
         assert r1.status_code == 503, r1.text
         assert r1.json()["code"] == "idempotency_unavailable"
-        assert counter["calls"] == 0, (
-            "unconfirmed intent must not reach the handler"
-        )
+        assert counter["calls"] == 0, "unconfirmed intent must not reach the handler"
     finally:
         idem_module._distributed_claim = saved
         idem_module._check_principal_authorized_sync = saved_auth
@@ -1587,11 +1821,17 @@ def test_replay_rechecks_resource_authorization_for_same_role(monkeypatch):
     saved_auth = idem_module._check_principal_authorized_sync
     saved_resolve = idem_module._resolve_principal_id_sync
     saved_patient_policy = idem_module._patient_replay_policy_sync
-    idem_module._patient_replay_policy_sync = lambda request, canonical_id: ("", False, True)
+    idem_module._patient_replay_policy_sync = lambda request, canonical_id: (
+        "",
+        False,
+        True,
+    )
 
     calls: list[bool] = []
 
-    def _auth_stub(request, user_id, username, jti, require_active_doctor_profile=False):
+    def _auth_stub(
+        request, user_id, username, jti, require_active_doctor_profile=False
+    ):
         calls.append(bool(require_active_doctor_profile))
         if require_active_doctor_profile:
             # второй вызок — replay: профиль Doctor дезактивирован
@@ -1678,7 +1918,9 @@ def test_lease_renewal_starts_during_preexecution_phase(two_workers, monkeypatch
 
     monkeypatch.setattr(IdempotencyMiddleware, "_principal_authorized", slow_auth)
 
-    r = client1.post("/echo", headers={**auth_headers("1"), "Idempotency-Key": "r16-eager"})
+    r = client1.post(
+        "/echo", headers={**auth_headers("1"), "Idempotency-Key": "r16-eager"}
+    )
     assert r.status_code == 200
     assert counters["w1"]["calls"] == 1
 
@@ -1691,7 +1933,9 @@ def test_lease_renewal_starts_during_preexecution_phase(two_workers, monkeypatch
     )
 
 
-def test_ownership_lost_before_execution_refuses_409_not_duplicate(two_workers, monkeypatch):
+def test_ownership_lost_before_execution_refuses_409_not_duplicate(
+    two_workers, monkeypatch
+):
     """Lease lapsed during pre-execution and ANOTHER worker re-acquired the
     key → this worker must NOT execute: CAS re-verify fails → 409 in-flight,
     handler untouched. The old code executed anyway (duplicate cart)."""
@@ -1712,7 +1956,9 @@ def test_ownership_lost_before_execution_refuses_409_not_duplicate(two_workers, 
     r = client1.post("/echo", headers={**auth_headers("1"), "Idempotency-Key": key})
     assert r.status_code == 409, r.text
     assert r.json()["code"] == "idempotency_in_flight"
-    assert counters["w1"]["calls"] == 0, "executing without ownership duplicates the write"
+    assert (
+        counters["w1"]["calls"] == 0
+    ), "executing without ownership duplicates the write"
 
 
 def test_ownership_lost_replays_outcome_stored_by_new_owner(two_workers, monkeypatch):
@@ -1735,7 +1981,11 @@ def test_ownership_lost_replays_outcome_stored_by_new_owner(two_workers, monkeyp
         claim.store_response(
             user_id,
             k,
-            StarletteResponse(content=_json.dumps({"done": True}), status_code=200, media_type="application/json"),
+            StarletteResponse(
+                content=_json.dumps({"done": True}),
+                status_code=200,
+                media_type="application/json",
+            ),
             payload_hash=payload_hash(b""),
             principal_role="Registrar",
         )
@@ -1791,7 +2041,9 @@ def _plant_lapse(claim, fake, key: str, *, stored_body: dict, stored_role: str):
             user_id,
             k,
             StarletteResponse(
-                content=_json.dumps(stored_body), status_code=200, media_type="application/json"
+                content=_json.dumps(stored_body),
+                status_code=200,
+                media_type="application/json",
             ),
             payload_hash=payload_hash(b""),
             principal_role=stored_role,
@@ -1801,7 +2053,9 @@ def _plant_lapse(claim, fake, key: str, *, stored_body: dict, stored_role: str):
     return steal_and_store
 
 
-def test_lease_lapse_replay_refused_for_inactive_doctor_profile(two_workers, monkeypatch):
+def test_lease_lapse_replay_refused_for_inactive_doctor_profile(
+    two_workers, monkeypatch
+):
     """Codex R17 #3267 (P1): the lease-lapse replay must run the SAME fresh
     replay authorization with require_active_doctor_profile=True. Active User
     + role Doctor + INACTIVE Doctor profile → non-executing 403: no stored
@@ -1825,7 +2079,9 @@ def test_lease_lapse_replay_refused_for_inactive_doctor_profile(two_workers, mon
         claim,
         "execution_intent_exists",
         _plant_lapse(
-            claim, fake, key,
+            claim,
+            fake,
+            key,
             stored_body={"patient_name": "PHI-не-для-выдачи"},
             stored_role="Doctor",
         ),
@@ -1833,11 +2089,19 @@ def test_lease_lapse_replay_refused_for_inactive_doctor_profile(two_workers, mon
 
     r = client1.post("/echo", headers={**auth_headers("1"), "Idempotency-Key": key})
 
-    assert r.status_code == 403, f"stored body must not be returned to an inactive Doctor: {r.status_code} {r.text}"
-    assert r.json() == {"detail": "Пользователь деактивирован или сессия недействительна"}
+    assert (
+        r.status_code == 403
+    ), f"stored body must not be returned to an inactive Doctor: {r.status_code} {r.text}"
+    assert r.json() == {
+        "detail": "Пользователь деактивирован или сессия недействительна"
+    }
     assert "PHI" not in r.text, "the stored snapshot body must not leak"
-    assert counters["w1"]["calls"] == 0, "non-executing refusal: the handler must not run"
-    assert True in checks, "the replay authorization must run with require_active_doctor_profile=True"
+    assert (
+        counters["w1"]["calls"] == 0
+    ), "non-executing refusal: the handler must not run"
+    assert (
+        True in checks
+    ), "the replay authorization must run with require_active_doctor_profile=True"
     # Snapshot KEPT (Codex R8 contract): re-activation restores the replay.
     assert nkey("1", key, "resp") in fake.store
 
@@ -1860,7 +2124,9 @@ def test_lease_lapse_replay_replays_for_active_doctor_profile(two_workers, monke
     monkeypatch.setattr(
         claim,
         "execution_intent_exists",
-        _plant_lapse(claim, fake, key, stored_body={"done": True}, stored_role="Doctor"),
+        _plant_lapse(
+            claim, fake, key, stored_body={"done": True}, stored_role="Doctor"
+        ),
     )
 
     r = client1.post("/echo", headers={**auth_headers("1"), "Idempotency-Key": key})
@@ -1871,7 +2137,9 @@ def test_lease_lapse_replay_replays_for_active_doctor_profile(two_workers, monke
     assert True in checks
 
 
-def test_cancellation_during_preexecution_authorization_stops_lease_renewals(two_workers, monkeypatch):
+def test_cancellation_during_preexecution_authorization_stops_lease_renewals(
+    two_workers, monkeypatch
+):
     """Codex R17 #3267 (P2): cancelling the request while it awaits the
     pre-execution authorization must stop the eager lease task. The old code
     cancelled it only around call_next, so the orphaned loop renewed the
@@ -1982,7 +2250,11 @@ def test_cancellation_during_preexecution_authorization_stops_lease_renewals(two
             "claim must be released: nothing was executed (no intent marker, "
             "handler never ran), so a same-key retry must acquire immediately"
         )
-        pending = [t for t in asyncio.all_tasks() if t is not asyncio.current_task() and not t.done()]
+        pending = [
+            t
+            for t in asyncio.all_tasks()
+            if t is not asyncio.current_task() and not t.done()
+        ]
         assert not pending, f"no task may outlive the cancelled request: {pending}"
         assert counters["w1"]["calls"] == 0
 
@@ -1996,7 +2268,9 @@ def test_cancellation_during_preexecution_authorization_stops_lease_renewals(two
 # ложный локальный маркер и блокировал восстановительный повтор.
 
 
-def test_post_acquire_replay_when_response_lands_between_read_and_acquire(two_workers, monkeypatch):
+def test_post_acquire_replay_when_response_lands_between_read_and_acquire(
+    two_workers, monkeypatch
+):
     """Махмудбек R18 #3277 (P1): воркер B завершает запрос строго между
     первым load_response() воркера A и его успешным acquire() — A возвращает
     сохранённый исход, суммарное число исполнений остаётся равным ОДНОМУ.
@@ -2035,11 +2309,14 @@ def test_post_acquire_replay_when_response_lands_between_read_and_acquire(two_wo
 
     monkeypatch.setattr(claim, "load_response", _load_with_b_finishing)
 
-    second = client2.post("/echo", headers={**auth_headers("1"), "Idempotency-Key": key})
-    assert second.status_code == 200, second.text
-    assert second.json() == {"ok": True, "calls": 1}, (
-        "the outcome stored by the finished first attempt must be replayed"
+    second = client2.post(
+        "/echo", headers={**auth_headers("1"), "Idempotency-Key": key}
     )
+    assert second.status_code == 200, second.text
+    assert second.json() == {
+        "ok": True,
+        "calls": 1,
+    }, "the outcome stored by the finished first attempt must be replayed"
     assert counters["w2"]["calls"] == 0, (
         "a SUCCESSFUL acquire must re-check the stored outcome: the operation "
         "already completed, re-executing it duplicates visits/invoices/queue"
@@ -2049,7 +2326,9 @@ def test_post_acquire_replay_when_response_lands_between_read_and_acquire(two_wo
     assert nkey("1", key, "claim") not in fake_redis.store
 
 
-def test_post_acquire_payload_mismatch_returns_409_not_second_execution(two_workers, monkeypatch):
+def test_post_acquire_payload_mismatch_returns_409_not_second_execution(
+    two_workers, monkeypatch
+):
     """Махмудбек R18 #3277 (P1, вариант с другим payload): в том же окне
     между чтением и захватом чужой исход сохранён под ДРУГИМ payload —
     повтор обязан получить 409 idempotency_payload_mismatch, а не второе
@@ -2071,7 +2350,9 @@ def test_post_acquire_payload_mismatch_returns_409_not_second_execution(two_work
             claim.store_response(
                 ns,
                 key,
-                FastAPIResponse(content=b'{"ok": true, "other": "payload"}', status_code=200),
+                FastAPIResponse(
+                    content=b'{"ok": true, "other": "payload"}', status_code=200
+                ),
                 payload_hash="0" * 64,  # не совпадает с payload_hash(b"")
                 principal_role="Registrar",
             )
@@ -2079,12 +2360,14 @@ def test_post_acquire_payload_mismatch_returns_409_not_second_execution(two_work
 
     monkeypatch.setattr(claim, "load_response", _load_with_foreign_payload)
 
-    second = client2.post("/echo", headers={**auth_headers("1"), "Idempotency-Key": key})
+    second = client2.post(
+        "/echo", headers={**auth_headers("1"), "Idempotency-Key": key}
+    )
     assert second.status_code == 409, second.text
     assert second.json()["code"] == "idempotency_payload_mismatch"
-    assert counters["w2"]["calls"] == 0, (
-        "changed data under a reused key must be neither executed nor replayed"
-    )
+    assert (
+        counters["w2"]["calls"] == 0
+    ), "changed data under a reused key must be neither executed nor replayed"
     assert nkey("1", key, "claim") not in fake_redis.store
 
 
@@ -2118,7 +2401,11 @@ def test_failed_intent_write_recovery_does_not_block_same_key_retry(monkeypatch)
     saved_auth = idem_module._check_principal_authorized_sync
     saved_resolve = idem_module._resolve_principal_id_sync
     saved_patient_policy = idem_module._patient_replay_policy_sync
-    idem_module._patient_replay_policy_sync = lambda request, canonical_id: ("", False, True)
+    idem_module._patient_replay_policy_sync = lambda request, canonical_id: (
+        "",
+        False,
+        True,
+    )
     claim = object.__new__(DistributedIdempotencyClaim)
     claim._ttl = 24 * 60 * 60
     claim._prefix = "idem"
@@ -2128,7 +2415,11 @@ def test_failed_intent_write_recovery_does_not_block_same_key_retry(monkeypatch)
     claim._available = True
     claim._failed_at = 0.0
     idem_module._distributed_claim = claim
-    idem_module._check_principal_authorized_sync = lambda *a, **k: (True, "Registrar", False)
+    idem_module._check_principal_authorized_sync = lambda *a, **k: (
+        True,
+        "Registrar",
+        False,
+    )
     idem_module._resolve_principal_id_sync = lambda request, user_id, username: (
         user_id if user_id is not None else 9012
     )
@@ -2144,12 +2435,12 @@ def test_failed_intent_write_recovery_does_not_block_same_key_retry(monkeypatch)
         assert r1.status_code == 503, r1.text
         assert r1.json()["code"] == "idempotency_unavailable"
         assert counter["calls"] == 0
-        assert nkey("1", key, "intent") not in fake.store, (
-            "the failed SET must not leave a distributed intent marker"
-        )
-        assert nkey("1", key, "claim") not in fake.store, (
-            "the refused attempt must release its claim"
-        )
+        assert (
+            nkey("1", key, "intent") not in fake.store
+        ), "the failed SET must not leave a distributed intent marker"
+        assert (
+            nkey("1", key, "claim") not in fake.store
+        ), "the refused attempt must release its claim"
 
         # Инфраструктура восстановилась (Redis вернулся, lease истёк):
         # повтор с тем же ключом обязан исполниться один раз, а не
@@ -2277,7 +2568,9 @@ def test_r19_real_redis_tokenless_call_does_not_overwrite(r19_real_claim):
 
 
 @pytest.mark.redis
-def test_r19_real_redis_lost_reply_cleans_only_own_landed_intent(r19_real_claim, monkeypatch):
+def test_r19_real_redis_lost_reply_cleans_only_own_landed_intent(
+    r19_real_claim, monkeypatch
+):
     claim, client, ns, key = r19_real_claim
     token = claim.acquire(ns, key)
     original_eval = client.eval
@@ -2347,9 +2640,17 @@ def test_recovered_tokenless_attempt_refuses_over_foreign_intent(monkeypatch):
     saved_auth = idem_module._check_principal_authorized_sync
     saved_resolve = idem_module._resolve_principal_id_sync
     saved_patient_policy = idem_module._patient_replay_policy_sync
-    idem_module._patient_replay_policy_sync = lambda request, canonical_id: ("", False, True)
+    idem_module._patient_replay_policy_sync = lambda request, canonical_id: (
+        "",
+        False,
+        True,
+    )
     idem_module._distributed_claim = _wire_outage_claim(fake)
-    idem_module._check_principal_authorized_sync = lambda *a, **k: (True, "Registrar", False)
+    idem_module._check_principal_authorized_sync = lambda *a, **k: (
+        True,
+        "Registrar",
+        False,
+    )
     idem_module._resolve_principal_id_sync = lambda request, user_id, username: (
         user_id if user_id is not None else 9012
     )
@@ -2384,12 +2685,12 @@ def test_recovered_tokenless_attempt_refuses_over_foreign_intent(monkeypatch):
 
         assert response.status_code == 409, response.text
         assert response.json()["code"] == "idempotency_in_flight"
-        assert counter["calls"] == 0, (
-            "a tokenless degraded attempt must never execute over a foreign intent"
-        )
-        assert fake.store.get(intent_key) == "attempt-B", (
-            "the foreign unknown-outcome marker must survive the refusal"
-        )
+        assert (
+            counter["calls"] == 0
+        ), "a tokenless degraded attempt must never execute over a foreign intent"
+        assert (
+            fake.store.get(intent_key) == "attempt-B"
+        ), "the foreign unknown-outcome marker must survive the refusal"
     finally:
         idem_module._distributed_claim = saved
         idem_module._check_principal_authorized_sync = saved_auth
@@ -2412,9 +2713,17 @@ def test_recovered_tokenless_attempt_executes_once_without_foreign_intent(monkey
     saved_auth = idem_module._check_principal_authorized_sync
     saved_resolve = idem_module._resolve_principal_id_sync
     saved_patient_policy = idem_module._patient_replay_policy_sync
-    idem_module._patient_replay_policy_sync = lambda request, canonical_id: ("", False, True)
+    idem_module._patient_replay_policy_sync = lambda request, canonical_id: (
+        "",
+        False,
+        True,
+    )
     idem_module._distributed_claim = _wire_outage_claim(fake)
-    idem_module._check_principal_authorized_sync = lambda *a, **k: (True, "Registrar", False)
+    idem_module._check_principal_authorized_sync = lambda *a, **k: (
+        True,
+        "Registrar",
+        False,
+    )
     idem_module._resolve_principal_id_sync = lambda request, user_id, username: (
         user_id if user_id is not None else 9012
     )
@@ -2442,9 +2751,9 @@ def test_recovered_tokenless_attempt_executes_once_without_foreign_intent(monkey
         assert response.status_code == 200, response.text
         assert counter["calls"] == 1
         # Known outcome: the attempt's OWN anonymous marker is gone.
-        assert intent_key not in fake.store, (
-            "the tokenless attempt must clean its own anonymous marker"
-        )
+        assert (
+            intent_key not in fake.store
+        ), "the tokenless attempt must clean its own anonymous marker"
     finally:
         idem_module._distributed_claim = saved
         idem_module._check_principal_authorized_sync = saved_auth
@@ -2525,9 +2834,17 @@ def test_tokenless_lost_set_response_cleans_own_marker(monkeypatch):
     saved_auth = idem_module._check_principal_authorized_sync
     saved_resolve = idem_module._resolve_principal_id_sync
     saved_patient_policy = idem_module._patient_replay_policy_sync
-    idem_module._patient_replay_policy_sync = lambda request, canonical_id: ("", False, True)
+    idem_module._patient_replay_policy_sync = lambda request, canonical_id: (
+        "",
+        False,
+        True,
+    )
     idem_module._distributed_claim = _wire_outage_claim(fake)
-    idem_module._check_principal_authorized_sync = lambda *a, **k: (True, "Registrar", False)
+    idem_module._check_principal_authorized_sync = lambda *a, **k: (
+        True,
+        "Registrar",
+        False,
+    )
     idem_module._resolve_principal_id_sync = lambda request, user_id, username: (
         user_id if user_id is not None else 9012
     )
@@ -2590,9 +2907,9 @@ def test_owned_cleanup_bypasses_reconnect_cooldown():
     assert claim.try_available() is False
 
     claim.clear_execution_intent_owned("1", "k9", marker)
-    assert claim._intent_key("1", "k9") not in fake.store, (
-        "the owned cleanup must bypass the reconnect cooldown (direct client)"
-    )
+    assert (
+        claim._intent_key("1", "k9") not in fake.store
+    ), "the owned cleanup must bypass the reconnect cooldown (direct client)"
     # codex round 3: a successful direct eval proves Redis is reachable —
     # the worker's coordination state must be restored, so the Retry-After
     # retry re-enters the distributed protocol instead of degrading to the
@@ -2629,18 +2946,18 @@ def test_owned_cleanup_failure_keeps_local_intent_and_sets_cooldown():
 
     claim.clear_execution_intent_owned("1", "kc1", "marker-A")
 
-    assert fake.store[claim._intent_key("1", "kc1")] == foreign, (
-        "the foreign unknown-outcome marker must survive the failed cleanup"
-    )
-    assert idem_module._local_execution_intent_exists("1", "kc1"), (
-        "a failed compare-and-delete must keep the local intent mirror"
-    )
-    assert claim._available is False, (
-        "a failed compare-and-delete must not leave the claim 'available'"
-    )
-    assert 0.0 < claim._failed_at <= _time.time(), (
-        "the claim must enter the reconnect cooldown on the time.time() scale"
-    )
+    assert (
+        fake.store[claim._intent_key("1", "kc1")] == foreign
+    ), "the foreign unknown-outcome marker must survive the failed cleanup"
+    assert idem_module._local_execution_intent_exists(
+        "1", "kc1"
+    ), "a failed compare-and-delete must keep the local intent mirror"
+    assert (
+        claim._available is False
+    ), "a failed compare-and-delete must not leave the claim 'available'"
+    assert (
+        0.0 < claim._failed_at <= _time.time()
+    ), "the claim must enter the reconnect cooldown on the time.time() scale"
     idem_module._local_execution_intents.clear()
 
 
@@ -2709,9 +3026,17 @@ def test_failed_owned_cleanup_keeps_fast_retries_fail_closed(monkeypatch):
     saved_auth = idem_module._check_principal_authorized_sync
     saved_resolve = idem_module._resolve_principal_id_sync
     saved_patient_policy = idem_module._patient_replay_policy_sync
-    idem_module._patient_replay_policy_sync = lambda request, canonical_id: ("", False, True)
+    idem_module._patient_replay_policy_sync = lambda request, canonical_id: (
+        "",
+        False,
+        True,
+    )
     idem_module._distributed_claim = _wire_outage_claim(fake)
-    idem_module._check_principal_authorized_sync = lambda *a, **k: (True, "Registrar", False)
+    idem_module._check_principal_authorized_sync = lambda *a, **k: (
+        True,
+        "Registrar",
+        False,
+    )
     idem_module._resolve_principal_id_sync = lambda request, user_id, username: (
         user_id if user_id is not None else 9012
     )
@@ -2743,12 +3068,12 @@ def test_failed_owned_cleanup_keeps_fast_retries_fail_closed(monkeypatch):
         )
         assert first.status_code == 409, first.text
         assert first.json()["code"] == "idempotency_in_flight"
-        assert counter["calls"] == 0, (
-            "the tokenless attempt must never execute over a foreign intent"
-        )
-        assert fake.store.get(intent_key) == "attempt-B", (
-            "the foreign marker must survive the refused attempt"
-        )
+        assert (
+            counter["calls"] == 0
+        ), "the tokenless attempt must never execute over a foreign intent"
+        assert (
+            fake.store.get(intent_key) == "attempt-B"
+        ), "the foreign marker must survive the refused attempt"
 
         # The outage persists; restore the PRODUCTION cooldown so the fast
         # retries (Retry-After: 1 < 5 s) run INSIDE it and skip every
@@ -2772,12 +3097,12 @@ def test_failed_owned_cleanup_keeps_fast_retries_fail_closed(monkeypatch):
         )
         # Post-conditions of the FAILED owned cleanup: the local mirror is
         # kept and the claim is in the reconnect cooldown.
-        assert any(k[1] == key for k in idem_module._local_execution_intents), (
-            "the failed compare-and-delete must keep the local intent mirror"
-        )
-        assert idem_module._distributed_claim._available is False, (
-            "the failed compare-and-delete must not leave the claim 'available'"
-        )
+        assert any(
+            k[1] == key for k in idem_module._local_execution_intents
+        ), "the failed compare-and-delete must keep the local intent mirror"
+        assert (
+            idem_module._distributed_claim._available is False
+        ), "the failed compare-and-delete must not leave the claim 'available'"
         assert fake.store.get(intent_key) == "attempt-B"
     finally:
         idem_module._distributed_claim = saved
@@ -2809,13 +3134,13 @@ def test_known_non_2xx_clears_pre_handler_legacy_intent(two_workers):
 
     first = client1.post("/bad", headers={**auth_headers("1"), "Idempotency-Key": key})
     assert first.status_code == 400
-    assert _legacy_nkey("1", key, "intent") not in fake_redis.store, (
-        "the pre-handler legacy intent is cleared on a known non-2xx"
-    )
+    assert (
+        _legacy_nkey("1", key, "intent") not in fake_redis.store
+    ), "the pre-handler legacy intent is cleared on a known non-2xx"
     assert nkey("1", key, "intent", path="/bad") not in fake_redis.store
-    assert f"idem:{legacy_ns}:{key}:claim" not in fake_redis.store, (
-        "the fence is released on a known non-2xx"
-    )
+    assert (
+        f"idem:{legacy_ns}:{key}:claim" not in fake_redis.store
+    ), "the fence is released on a known non-2xx"
 
 
 # ── Round-7 (owner review on 9bb31dc, PR #3340) ─────────────────────────
@@ -2868,12 +3193,12 @@ def test_redis_death_at_store_response_keeps_legacy_intent_and_fence(
         "the pre-handler legacy intent must survive the post-commit outage — "
         "old workers reconcile against it instead of an empty namespace"
     )
-    assert nkey("1", key, "intent") in fake_redis.store, (
-        "the new-namespace intent stays up for same-key retries"
-    )
-    assert f"idem:{legacy_ns}:{key}:claim" in fake_redis.store, (
-        "the fence is NOT released on a non-durable outcome (lapses with its lease)"
-    )
+    assert (
+        nkey("1", key, "intent") in fake_redis.store
+    ), "the new-namespace intent stays up for same-key retries"
+    assert (
+        f"idem:{legacy_ns}:{key}:claim" in fake_redis.store
+    ), "the fence is NOT released on a non-durable outcome (lapses with its lease)"
 
     # Redis recovers (the outage was transient). The retry emulates a COLD
     # second worker: this harness shares one process, so the shared local
@@ -2895,9 +3220,9 @@ def test_redis_death_at_store_response_keeps_legacy_intent_and_fence(
     late_retry = client2.post("/echo", headers=headers)
     assert late_retry.status_code == 409
     assert late_retry.json()["code"] == "idempotency_uncertain_outcome"
-    assert counters["w1"]["calls"] == 1 and counters["w2"]["calls"] == 0, (
-        "one logical submit, one execution — the committed write is never re-run"
-    )
+    assert (
+        counters["w1"]["calls"] == 1 and counters["w2"]["calls"] == 0
+    ), "one logical submit, one execution — the committed write is never re-run"
 
 
 def test_legacy_intent_mark_transport_failure_is_fail_closed_for_required(
@@ -2934,12 +3259,12 @@ def test_legacy_intent_mark_transport_failure_is_fail_closed_for_required(
 
     assert response.status_code == 503
     assert response.json()["code"] == "idempotency_unavailable"
-    assert counters["w1"]["calls"] == 0, (
-        "a required write never executes without its legacy migration guard"
-    )
-    assert nkey("1", key, "intent") not in fake_redis.store, (
-        "the attempt cleaned its own new-namespace marker before the 503"
-    )
+    assert (
+        counters["w1"]["calls"] == 0
+    ), "a required write never executes without its legacy migration guard"
+    assert (
+        nkey("1", key, "intent") not in fake_redis.store
+    ), "the attempt cleaned its own new-namespace marker before the 503"
     assert _legacy_nkey("1", key, "intent") not in fake_redis.store
 
 
@@ -2963,12 +3288,16 @@ def test_relinked_card_refused_after_invalid_key_flood(two_workers, monkeypatch)
     saved_resolve = idem_module._resolve_principal_id_sync
     saved_claim = idem_module._distributed_claim
     idem_module._distributed_claim = _make_claim(fake_redis)
-    idem_module._check_principal_authorized_sync = lambda *a, **k: (True, "Patient", False)
+    idem_module._check_principal_authorized_sync = lambda *a, **k: (
+        True,
+        "Patient",
+        False,
+    )
     idem_module._resolve_principal_id_sync = lambda request, user_id, username: (
         user_id or 1
     )
     idem_module._patient_replay_policy_sync = lambda request, canonical_id: (
-        "patient:7",
+        "patient:1:7",
         False,
         True,
     )
@@ -2988,6 +3317,7 @@ def test_relinked_card_refused_after_invalid_key_flood(two_workers, monkeypatch)
         counter["calls"] += 1
         return {"ok": True}
 
+    _booking_like.idempotency_replay_global_roles = ("Patient",)
     client = TC(app, raise_server_exceptions=False)
     origin_ns = IdempotencyMiddleware._namespace(1, "POST:/booking-like")
     key = "relink-flood-1"
@@ -3000,7 +3330,7 @@ def test_relinked_card_refused_after_invalid_key_flood(two_workers, monkeypatch)
         # The durable successful binding exists locally AND in Redis.
         assert (origin_ns, key) in idem_module._local_scope_bindings
         pscope_key = f"idem:{origin_ns}:{key}:pscope"
-        assert fake_redis.store.get(pscope_key, "").startswith("patient:7|")
+        assert fake_redis.store.get(pscope_key, "").startswith("patient:1:7|")
 
         # The flood: 120 unique keys that all end in a KNOWN non-2xx — 120
         # >> the 50-entry bound, the exact round-6 eviction vector.
@@ -3014,7 +3344,10 @@ def test_relinked_card_refused_after_invalid_key_flood(two_workers, monkeypatch)
         # Round-7 fix (d): the flood left NOTHING behind — every invalid
         # key's binding was dropped at its known outcome, so the durable
         # successful binding SURVIVED (round-6 LRU-evicted it here).
-        assert (origin_ns, key) in idem_module._local_scope_bindings, (
+        assert (
+            origin_ns,
+            key,
+        ) in idem_module._local_scope_bindings, (
             "the durable successful binding must survive an invalid-key flood"
         )
         assert not any(
@@ -3030,17 +3363,17 @@ def test_relinked_card_refused_after_invalid_key_flood(two_workers, monkeypatch)
 
         # The account is re-linked to card B; the same key must refuse.
         idem_module._patient_replay_policy_sync = lambda request, canonical_id: (
-            "patient:8",
+            "patient:1:8",
             False,
             True,
         )
         replay = client.post("/booking-like", headers=headers)
         assert replay.status_code == 409, replay.text
         assert replay.json()["code"] == "idempotency_scope_mismatch"
-        assert counter["calls"] == 1, (
-            "one logical submit — the re-linked card never gets a second record"
-        )
-        assert fake_redis.store.get(pscope_key, "").startswith("patient:7|")
+        assert (
+            counter["calls"] == 1
+        ), "one logical submit — the re-linked card never gets a second record"
+        assert fake_redis.store.get(pscope_key, "").startswith("patient:1:7|")
     finally:
         idem_module._patient_replay_policy_sync = saved_policy
         idem_module._check_principal_authorized_sync = saved_auth
@@ -3063,7 +3396,7 @@ def test_patient_outcome_replays_atomically_and_survives_local_eviction(
     client1, client2, counters, fake_redis = two_workers
     saved_policy = idem_module._patient_replay_policy_sync
     idem_module._patient_replay_policy_sync = lambda request, canonical_id: (
-        "patient:7",
+        "patient:1:7",
         False,
         True,
     )
@@ -3079,7 +3412,7 @@ def test_patient_outcome_replays_atomically_and_survives_local_eviction(
 
         # The atomic entry carries scope + snapshot (never a bare binding).
         entry = idem_module._local_scope_bindings.get((origin_ns, key))
-        assert entry is not None and entry[1] == "patient:7"
+        assert entry is not None and entry[1] == "patient:1:7"
         assert entry[2] is not None, "the snapshot is attached to the binding"
 
         # Same-card retry on a COLD worker replays through the distributed
@@ -3095,7 +3428,7 @@ def test_patient_outcome_replays_atomically_and_survives_local_eviction(
 
         # The re-linked card is STILL refused — the durable Redis binding.
         idem_module._patient_replay_policy_sync = lambda request, canonical_id: (
-            "patient:8",
+            "patient:1:8",
             False,
             True,
         )
@@ -3106,15 +3439,15 @@ def test_patient_outcome_replays_atomically_and_survives_local_eviction(
 
         # And the SAME card replays from Redis — never re-executes.
         idem_module._patient_replay_policy_sync = lambda request, canonical_id: (
-            "patient:7",
+            "patient:1:7",
             False,
             True,
         )
         same_card = client2.post("/echo", headers=headers)
         assert same_card.status_code == 200
-        assert counters["w2"]["calls"] == 0, (
-            "eviction of the local mirror must not make a live outcome re-executable"
-        )
+        assert (
+            counters["w2"]["calls"] == 0
+        ), "eviction of the local mirror must not make a live outcome re-executable"
     finally:
         idem_module._patient_replay_policy_sync = saved_policy
         idem_module._local_scope_bindings.clear()
@@ -3135,29 +3468,36 @@ def test_scope_binding_store_stays_incremental_after_fill(monkeypatch):
         # with an immediately-expiring TTL the very set() that wrote the
         # entry purges it again (no full sweep needed).
         idem_module._CACHE_TTL_SECONDS = -1
-        idem_module._local_scope_binding_set("ns", "expired-1", "patient:1")
-        assert ("ns", "expired-1") not in idem_module._local_scope_bindings, (
+        idem_module._local_scope_binding_set("ns", "expired-1", "patient:1:1")
+        assert (
+            "ns",
+            "expired-1",
+        ) not in idem_module._local_scope_bindings, (
             "expired entries are reclaimed by the bounded-budget purge"
         )
-        assert idem_module._local_scope_bindings_expiry == [], (
-            "the heap record is pruned together with the entry"
-        )
+        assert (
+            idem_module._local_scope_bindings_expiry == []
+        ), "the heap record is pruned together with the entry"
         idem_module._CACHE_TTL_SECONDS = saved_ttl
 
         # A flood of unique keys at the bound: the store stays bounded and
         # the heap is compacted to the live set (no stale-record growth).
         for i in range(300):
-            idem_module._local_scope_binding_set("ns", f"f{i}", "patient:1")
+            idem_module._local_scope_binding_set("ns", f"f{i}", "patient:1:1")
         assert len(idem_module._local_scope_bindings) <= 50
-        assert len(idem_module._local_scope_bindings_expiry) <= len(
-            idem_module._local_scope_bindings
-        ) + 64, "stale heap records are compacted once they outgrow the store"
+        assert (
+            len(idem_module._local_scope_bindings_expiry)
+            <= len(idem_module._local_scope_bindings) + 64
+        ), "stale heap records are compacted once they outgrow the store"
         # The current record of a live entry is findable in the heap.
         _live_expires = idem_module._local_scope_bindings[("ns", "f299")][0]
-        assert (_live_expires, ("ns", "f299")) in idem_module._local_scope_bindings_expiry
+        assert (
+            _live_expires,
+            ("ns", "f299"),
+        ) in idem_module._local_scope_bindings_expiry
         # The newest entries are alive, the oldest evicted (LRU intact).
         assert idem_module._local_scope_binding_get("ns", "f0") is None
-        assert idem_module._local_scope_binding_get("ns", "f299") == "patient:1"
+        assert idem_module._local_scope_binding_get("ns", "f299") == "patient:1:1"
     finally:
         idem_module._CACHE_TTL_SECONDS = saved_ttl
         idem_module._local_scope_bindings.clear()
@@ -3198,11 +3538,7 @@ def test_store_response_reports_confirmed_writes(fake_redis):
 
 
 def test_pre_deploy_legacy_outcome_replays_and_migrates(two_workers):
-    """Rollout compatibility: the namespace became operation-scoped in
-    #3340, but outcomes committed by the PREVIOUS deployment live under the
-    user-only hash for up to 24h. A same-key retry after deploy must replay
-    that committed outcome (never re-execute the write) and migrate it to
-    the current namespace so later replays resolve without the legacy read."""
+    """A legacy namespace outcome with matching operation evidence replays."""
     from starlette.responses import Response
 
     client1, client2, counters, fake_redis = two_workers
@@ -3216,11 +3552,10 @@ def test_pre_deploy_legacy_outcome_replays_and_migrates(two_workers):
     claim.store_response(
         IdempotencyMiddleware._namespace(1),
         key,
-        Response(
-            content=legacy_body, status_code=200, media_type="application/json"
-        ),
+        Response(content=legacy_body, status_code=200, media_type="application/json"),
         payload_hash=idem_module.payload_hash(b""),
         principal_role="Registrar",
+        operation_scope="POST:/echo",
     )
     assert _legacy_nkey("1", key, "resp") in fake_redis.store
 
@@ -3228,15 +3563,47 @@ def test_pre_deploy_legacy_outcome_replays_and_migrates(two_workers):
     # has nothing — the legacy reconciliation must supply the outcome.
     replayed = client2.post("/echo", headers=headers)
     assert replayed.status_code == 200
-    assert replayed.content == legacy_body, (
-        "the pre-deploy committed outcome must replay, not re-execute"
-    )
+    assert (
+        replayed.content == legacy_body
+    ), "the pre-deploy committed outcome must replay, not re-execute"
     assert counters["w2"]["calls"] == 0
 
     # Migration: the snapshot now lives under the CURRENT namespace too.
-    assert nkey("1", key, "resp") in fake_redis.store, (
-        "the legacy outcome must migrate so subsequent replays skip the legacy read"
+    assert (
+        nkey("1", key, "resp") in fake_redis.store
+    ), "the legacy outcome must migrate so subsequent replays skip the legacy read"
+
+
+@pytest.mark.parametrize("in_flight", [False, True])
+def test_unstamped_legacy_outcome_is_preserved_for_reconciliation(
+    two_workers, in_flight
+):
+    from starlette.responses import Response
+
+    _client1, client2, counters, fake_redis = two_workers
+    key = "legacy-unknown-operation"
+    legacy_ns = IdempotencyMiddleware._namespace(1)
+    claim = idem_module._distributed_claim
+    claim.store_response(
+        legacy_ns,
+        key,
+        Response(content=b'{"private":"SYNTHETIC"}', status_code=200),
+        payload_hash=idem_module.payload_hash(b""),
+        principal_role="Registrar",
     )
+    if in_flight:
+        assert fake_redis.set(
+            _legacy_nkey("1", key, "claim"), "SYNTHETIC-old-worker", nx=True, ex=90
+        )
+    response = client2.post(
+        "/echo", headers={**auth_headers("1"), "Idempotency-Key": key}
+    )
+    assert response.status_code == 409
+    assert response.json()["code"] == "idempotency_reconciliation_required"
+    assert "private" not in response.text
+    assert counters["w2"]["calls"] == 0
+    assert _legacy_nkey("1", key, "resp") in fake_redis.store
+    assert nkey("1", key, "resp") not in fake_redis.store
 
 
 def test_pre_deploy_legacy_intent_refused_conservatively(two_workers):
@@ -3249,18 +3616,16 @@ def test_pre_deploy_legacy_intent_refused_conservatively(two_workers):
     headers = {**auth_headers("1"), "Idempotency-Key": key}
 
     claim = idem_module._distributed_claim
-    confirmed = claim.mark_execution_intent(
-        IdempotencyMiddleware._namespace(1), key
-    )
+    confirmed = claim.mark_execution_intent(IdempotencyMiddleware._namespace(1), key)
     assert confirmed is True
     assert _legacy_nkey("1", key, "intent") in fake_redis.store
 
     retry = client2.post("/echo", headers=headers)
     assert retry.status_code == 409
     assert retry.json()["code"] == "idempotency_uncertain_outcome"
-    assert counters["w2"]["calls"] == 0, (
-        "the legacy unknown outcome must never re-execute the write"
-    )
+    assert (
+        counters["w2"]["calls"] == 0
+    ), "the legacy unknown outcome must never re-execute the write"
 
 
 def test_pre_deploy_legacy_in_flight_claim_refused(two_workers):
@@ -3304,7 +3669,7 @@ def test_patient_scope_principal_skips_legacy_reconciliation(two_workers):
     # This worker resolves an ACTIVE patient card (round-3 policy hook).
     saved_policy = idem_module._patient_replay_policy_sync
     idem_module._patient_replay_policy_sync = lambda request, canonical_id: (
-        "patient:5",
+        "patient:1:5",
         False,
         True,
     )
@@ -3314,9 +3679,9 @@ def test_patient_scope_principal_skips_legacy_reconciliation(two_workers):
         idem_module._patient_replay_policy_sync = saved_policy
 
     assert fresh.status_code == 200
-    assert fresh.json()["calls"] == 1, (
-        "the legacy snapshot must NOT replay for a patient-scope principal"
-    )
+    assert (
+        fresh.json()["calls"] == 1
+    ), "the legacy snapshot must NOT replay for a patient-scope principal"
     assert counters["w2"]["calls"] == 1
 
 
@@ -3332,9 +3697,9 @@ def test_scope_binding_refuses_relinked_card_across_workers(two_workers):
 
     saved_policy = idem_module._patient_replay_policy_sync
     try:
-        # Card A: the booking commits, binding written (patient:7).
+        # Card A: the booking commits, binding written (patient:1:7).
         idem_module._patient_replay_policy_sync = lambda request, canonical_id: (
-            "patient:7",
+            "patient:1:7",
             False,
             True,
         )
@@ -3343,14 +3708,14 @@ def test_scope_binding_refuses_relinked_card_across_workers(two_workers):
         assert counters["w1"]["calls"] == 1
         # The binding lives under the ORIGIN namespace (no patient scope).
         origin_ns = IdempotencyMiddleware._namespace(1, "POST:/echo")
-        assert fake_redis.store.get(
-            f"idem:{origin_ns}:{key}:pscope", ""
-        ).startswith("patient:7|")
+        assert fake_redis.store.get(f"idem:{origin_ns}:{key}:pscope", "").startswith(
+            "patient:1:7|"
+        )
 
         # The account is re-linked to card B; the retry (same key + body)
         # lands on ANOTHER worker — the binding refuses it there too.
         idem_module._patient_replay_policy_sync = lambda request, canonical_id: (
-            "patient:8",
+            "patient:1:8",
             False,
             True,
         )
@@ -3383,9 +3748,9 @@ def test_pre_deploy_legacy_claim_and_intent_returns_in_flight(two_workers):
 
     retry = client2.post("/echo", headers=headers)
     assert retry.status_code == 409, retry.text
-    assert retry.json()["code"] == "idempotency_in_flight", (
-        "an executing old worker must answer in-flight, not uncertain-outcome"
-    )
+    assert (
+        retry.json()["code"] == "idempotency_in_flight"
+    ), "an executing old worker must answer in-flight, not uncertain-outcome"
     assert retry.headers.get("Retry-After") == "1"
     assert counters["w2"]["calls"] == 0
 
@@ -3401,12 +3766,13 @@ def test_pre_deploy_legacy_claim_and_intent_returns_in_flight(two_workers):
         payload_hash=idem_module.payload_hash(b""),
         principal_role="Registrar",
     )
-    # The stored outcome answers the retry (the uncertain intent is cleared
-    # by the completing old worker); a bare intent would still reconcile.
+    # The old worker's unstamped outcome is retained for reconciliation;
+    # its source route cannot be proven from the user-only namespace.
     del fake_redis.store[_legacy_nkey("1", key, "intent")]
     final = client2.post("/echo", headers=headers)
-    assert final.status_code == 200
-    assert final.content == b'{"ok": true, "late": "old-worker"}'
+    assert final.status_code == 409
+    assert final.json()["code"] == "idempotency_reconciliation_required"
+    assert _legacy_nkey("1", key, "resp") in fake_redis.store
     assert counters["w2"]["calls"] == 0
 
 
@@ -3440,7 +3806,7 @@ def test_required_redis_failure_on_scope_binding_refuses_503(monkeypatch):
     saved_resolve = idem_module._resolve_principal_id_sync
     saved_patient_policy = idem_module._patient_replay_policy_sync
     idem_module._patient_replay_policy_sync = lambda request, canonical_id: (
-        "patient:5",
+        "patient:1:5",
         False,
         True,
     )
@@ -3450,7 +3816,11 @@ def test_required_redis_failure_on_scope_binding_refuses_503(monkeypatch):
     claim._lease_seconds = 90
     claim._failed_at = 0.0
     idem_module._distributed_claim = claim
-    idem_module._check_principal_authorized_sync = lambda *a, **k: (True, "Patient", False)
+    idem_module._check_principal_authorized_sync = lambda *a, **k: (
+        True,
+        "Patient",
+        False,
+    )
     idem_module._resolve_principal_id_sync = lambda request, user_id, username: (
         user_id if user_id is not None else 9005
     )
@@ -3459,14 +3829,12 @@ def test_required_redis_failure_on_scope_binding_refuses_503(monkeypatch):
         counter = {"calls": 0}
         client = TestClient(_make_app(counter), raise_server_exceptions=False)
         h1 = auth_headers("1")
-        r1 = client.post(
-            "/echo", headers={**h1, "Idempotency-Key": "scope-fail-req-1"}
-        )
+        r1 = client.post("/echo", headers={**h1, "Idempotency-Key": "scope-fail-req-1"})
         assert r1.status_code == 503, r1.text
         assert r1.json()["code"] == "idempotency_unavailable"
-        assert counter["calls"] == 0, (
-            "required coordination that fails on the binding must not execute"
-        )
+        assert (
+            counter["calls"] == 0
+        ), "required coordination that fails on the binding must not execute"
         assert not any(
             k[1] == "scope-fail-req-1" for k in idem_module._local_scope_bindings
         ), "the refused attempt must not leave a local binding for the key"
@@ -3495,7 +3863,7 @@ def test_relinked_card_outage_refuses_via_mirrored_binding(two_workers, monkeypa
     try:
         # Card A books with Redis up: binding lands in Redis AND the mirror.
         idem_module._patient_replay_policy_sync = lambda request, canonical_id: (
-            "patient:7",
+            "patient:1:7",
             False,
             True,
         )
@@ -3503,9 +3871,9 @@ def test_relinked_card_outage_refuses_via_mirrored_binding(two_workers, monkeypa
         assert first.status_code == 200
         assert counters["w1"]["calls"] == 1
         origin_ns = IdempotencyMiddleware._namespace(1, "POST:/echo")
-        assert fake_redis.store.get(
-            f"idem:{origin_ns}:{key}:pscope", ""
-        ).startswith("patient:7|")
+        assert fake_redis.store.get(f"idem:{origin_ns}:{key}:pscope", "").startswith(
+            "patient:1:7|"
+        )
         assert any(
             k[1] == key for k in idem_module._local_scope_bindings
         ), "the Redis-resolved binding must be mirrored for outage resilience"
@@ -3518,7 +3886,7 @@ def test_relinked_card_outage_refuses_via_mirrored_binding(two_workers, monkeypa
         # The account is re-linked to card B; the same key during the outage
         # must be refused by the MIRRORED binding — never re-bound.
         idem_module._patient_replay_policy_sync = lambda request, canonical_id: (
-            "patient:8",
+            "patient:1:8",
             False,
             True,
         )
@@ -3527,15 +3895,17 @@ def test_relinked_card_outage_refuses_via_mirrored_binding(two_workers, monkeypa
         assert replay.json()["code"] == "idempotency_scope_mismatch"
         assert counters["w2"]["calls"] == 0
         # The binding was never re-written to card B.
-        assert fake_redis.store.get(
-            f"idem:{origin_ns}:{key}:pscope", ""
-        ).startswith("patient:7|")
+        assert fake_redis.store.get(f"idem:{origin_ns}:{key}:pscope", "").startswith(
+            "patient:1:7|"
+        )
     finally:
         idem_module._patient_replay_policy_sync = saved_policy
         idem_module._local_scope_bindings.clear()
 
 
-def test_degraded_binding_unknown_scope_refuses_conservatively(two_workers, monkeypatch):
+def test_degraded_binding_unknown_scope_refuses_conservatively(
+    two_workers, monkeypatch
+):
     """Round-5 owner P1 (fix 4): with degraded coordination and NO known
     binding, the key may be bound in Redis only (invisible while Redis is
     down). The attempt is refused conservatively — binding the key to the
@@ -3549,7 +3919,7 @@ def test_degraded_binding_unknown_scope_refuses_conservatively(two_workers, monk
     saved_policy = idem_module._patient_replay_policy_sync
     try:
         idem_module._patient_replay_policy_sync = lambda request, canonical_id: (
-            "patient:9",
+            "patient:1:9",
             False,
             True,
         )
@@ -3561,9 +3931,9 @@ def test_degraded_binding_unknown_scope_refuses_conservatively(two_workers, monk
         response = client1.post("/echo", headers=headers)
         assert response.status_code == 503, response.text
         assert response.json()["code"] == "idempotency_unavailable"
-        assert counters["w1"]["calls"] == 0, (
-            "an unknown binding under degraded coordination must not execute"
-        )
+        assert (
+            counters["w1"]["calls"] == 0
+        ), "an unknown binding under degraded coordination must not execute"
         assert not any(
             k[1] == key for k in idem_module._local_scope_bindings
         ), "the conservative refusal must not bind the key to the current card"
@@ -3586,48 +3956,56 @@ def test_scope_binding_extend_is_value_guarded(fake_redis):
     claim._failed_at = 0.0
     origin_ns = "extend-ns"
     outcome, bound = claim.bind_scope_if_absent(
-        origin_ns, "k-ext", "patient:1", "gen-a"
+        origin_ns, "k-ext", "patient:1:1", "gen-a"
     )
     assert outcome == idem_module._SCOPE_BINDING_RESOLVED
-    assert bound == "patient:1"
+    assert bound == "patient:1:1"
     scope_key = f"idem:{origin_ns}:k-ext:pscope"
-    assert fake_redis.store[scope_key] == "patient:1|gen-a"
+    assert fake_redis.store[scope_key] == "patient:1:1|gen-a"
 
     # A foreign scope never overwrites the binding (and reports False).
-    assert claim.extend_scope_binding(origin_ns, "k-ext", "patient:2", "gen-b") is False
-    assert fake_redis.store[scope_key] == "patient:1|gen-a"
-    # A prefix collision (patient:1 vs patient:12) must not pass the guard.
-    fake_redis.store[f"idem:{origin_ns}:k-prefix:pscope"] = "patient:12|other"
     assert (
-        claim.extend_scope_binding(origin_ns, "k-prefix", "patient:1", "gen-p")
+        claim.extend_scope_binding(origin_ns, "k-ext", "patient:1:2", "gen-b") is False
+    )
+    assert fake_redis.store[scope_key] == "patient:1:1|gen-a"
+    # A prefix collision (patient:1:1 vs patient:1:12) must not pass the guard.
+    fake_redis.store[f"idem:{origin_ns}:k-prefix:pscope"] = "patient:1:12|other"
+    assert (
+        claim.extend_scope_binding(origin_ns, "k-prefix", "patient:1:1", "gen-p")
         is False
     )
-    assert fake_redis.store[f"idem:{origin_ns}:k-prefix:pscope"] == "patient:12|other"
+    assert fake_redis.store[f"idem:{origin_ns}:k-prefix:pscope"] == "patient:1:12|other"
     # Our own scope refresh re-stamps the generation and re-arms the TTL.
-    assert claim.extend_scope_binding(origin_ns, "k-ext", "patient:1", "gen-b") is True
-    assert fake_redis.store[scope_key] == "patient:1|gen-b"
+    assert (
+        claim.extend_scope_binding(origin_ns, "k-ext", "patient:1:1", "gen-b") is True
+    )
+    assert fake_redis.store[scope_key] == "patient:1:1|gen-b"
     assert fake_redis.ttls[scope_key] == claim._ttl
     # Round-8: an ABSENT binding is RESTORED (never left missing while the
     # snapshot it guards is alive).
     del fake_redis.store[scope_key]
-    assert claim.extend_scope_binding(origin_ns, "k-ext", "patient:1", "gen-c") is True
-    assert fake_redis.store[scope_key] == "patient:1|gen-c"
+    assert (
+        claim.extend_scope_binding(origin_ns, "k-ext", "patient:1:1", "gen-c") is True
+    )
+    assert fake_redis.store[scope_key] == "patient:1:1|gen-c"
 
     # The known non-2xx cleanup is a FULL compare-and-delete: only the
     # binding value THIS attempt wrote (scope AND generation) is removed.
-    assert claim.clear_scope_binding(origin_ns, "k-ext", "patient:1", "gen-x") is False
-    assert fake_redis.store[scope_key] == "patient:1|gen-c", (
-        "a foreign generation never deletes the binding"
+    assert (
+        claim.clear_scope_binding(origin_ns, "k-ext", "patient:1:1", "gen-x") is False
     )
-    assert claim.clear_scope_binding(origin_ns, "k-ext", "patient:1", "gen-c") is True
+    assert (
+        fake_redis.store[scope_key] == "patient:1:1|gen-c"
+    ), "a foreign generation never deletes the binding"
+    assert claim.clear_scope_binding(origin_ns, "k-ext", "patient:1:1", "gen-c") is True
     assert scope_key not in fake_redis.store
 
     # A legacy bare-scope value (no generation) still reads as the scope.
-    fake_redis.store[f"idem:{origin_ns}:k-legacy:pscope"] = "patient:5"
+    fake_redis.store[f"idem:{origin_ns}:k-legacy:pscope"] = "patient:1:5"
     outcome, bound = claim.bind_scope_if_absent(
-        origin_ns, "k-legacy", "patient:5", "gen-l"
+        origin_ns, "k-legacy", "patient:1:5", "gen-l"
     )
-    assert outcome == idem_module._SCOPE_BINDING_RESOLVED and bound == "patient:5"
+    assert outcome == idem_module._SCOPE_BINDING_RESOLVED and bound == "patient:1:5"
 
 
 # ── Round-6 (owner review on 113d155, PR #3340): migration fence ────────────
@@ -3691,9 +4069,8 @@ def test_legacy_outcome_landing_between_fence_and_probe_replays(
     """The second round-4/5 hole: the old worker completes BETWEEN the three
     separate probe GETs — the response read saw nothing, by the marker reads
     the response was stored and the markers dropped → three misses and the
-    write re-executed. Round-6 reads the legacy artifacts only AFTER owning
-    the fence: an old worker completing in that window is REPLAYED and
-    migrated, never re-executed."""
+    write re-executed. The response is read after acquiring the fence; an
+    unstamped old outcome is retained for reconciliation, never re-executed."""
     client1, client2, counters, fake_redis = two_workers
     key = "fence-complete-1"
     headers = {**auth_headers("1"), "Idempotency-Key": key}
@@ -3722,20 +4099,23 @@ def test_legacy_outcome_landing_between_fence_and_probe_replays(
         return real_probe(self, ns, k)
 
     monkeypatch.setattr(
-        DistributedIdempotencyClaim, "probe_legacy_artifacts", completing_old_worker_probe
+        DistributedIdempotencyClaim,
+        "probe_legacy_artifacts",
+        completing_old_worker_probe,
     )
     try:
         response = client1.post("/echo", headers=headers)
     finally:
         monkeypatch.undo()
 
-    assert response.status_code == 200
-    assert response.content == b'{"ok": true, "committed": "old-worker"}'
-    assert counters["w1"]["calls"] == 0, (
-        "the just-completed legacy outcome must replay, never re-execute"
-    )
-    # Migrated to the current namespace; the fence is released.
-    assert nkey("1", key, "resp") in fake_redis.store
+    assert response.status_code == 409
+    assert response.json()["code"] == "idempotency_reconciliation_required"
+    assert (
+        counters["w1"]["calls"] == 0
+    ), "the unscoped legacy outcome must never re-execute"
+    # The original outcome is retained; the fence is released.
+    assert _legacy_nkey("1", key, "resp") in fake_redis.store
+    assert nkey("1", key, "resp") not in fake_redis.store
     assert f"idem:{legacy_ns}:{key}:claim" not in fake_redis.store
 
 
@@ -3755,18 +4135,18 @@ def test_fence_dual_writes_outcome_to_legacy_namespace(two_workers):
     assert first.status_code == 200
     assert counters["w1"]["calls"] == 1
 
-    assert _legacy_nkey("1", key, "resp") in fake_redis.store, (
-        "the outcome must be dual-written to the legacy namespace"
-    )
-    assert f"idem:{legacy_ns}:{key}:claim" not in fake_redis.store, (
-        "the fence must be released after completion"
-    )
+    assert (
+        _legacy_nkey("1", key, "resp") in fake_redis.store
+    ), "the outcome must be dual-written to the legacy namespace"
+    assert (
+        f"idem:{legacy_ns}:{key}:claim" not in fake_redis.store
+    ), "the fence must be released after completion"
     # Round-7 (owner P1): the pre-handler LEGACY intent (written under the
     # fence before execution) is cleared together with the new-namespace
     # marker once the outcome is CONFIRMED durable in both namespaces.
-    assert _legacy_nkey("1", key, "intent") not in fake_redis.store, (
-        "the pre-handler legacy intent is cleared after the confirmed dual-write"
-    )
+    assert (
+        _legacy_nkey("1", key, "intent") not in fake_redis.store
+    ), "the pre-handler legacy intent is cleared after the confirmed dual-write"
     assert nkey("1", key, "intent") not in fake_redis.store
     # The dual-written snapshot replays under the SAME replay contract the
     # legacy read applies (load_response reads the legacy namespace).
@@ -3791,15 +4171,15 @@ def test_crash_dual_writes_legacy_intent_and_keeps_fence(two_workers):
     first = client1.post("/boom", headers=headers)
     assert first.status_code == 500
 
-    assert nkey("1", key, "claim", path="/boom") not in fake_redis.store, (
-        "the new-namespace claim is released on crash (R9 contract)"
-    )
-    assert f"idem:{legacy_ns}:{key}:intent" in fake_redis.store, (
-        "the unknown-outcome intent must be dual-written to the legacy namespace"
-    )
-    assert f"idem:{legacy_ns}:{key}:claim" in fake_redis.store, (
-        "the legacy fence stays held after a crash (lapses with its lease)"
-    )
+    assert (
+        nkey("1", key, "claim", path="/boom") not in fake_redis.store
+    ), "the new-namespace claim is released on crash (R9 contract)"
+    assert (
+        f"idem:{legacy_ns}:{key}:intent" in fake_redis.store
+    ), "the unknown-outcome intent must be dual-written to the legacy namespace"
+    assert (
+        f"idem:{legacy_ns}:{key}:claim" in fake_redis.store
+    ), "the legacy fence stays held after a crash (lapses with its lease)"
 
 
 def test_required_redis_death_at_fence_returns_503(two_workers, monkeypatch):
@@ -3871,18 +4251,18 @@ def test_local_scope_bindings_bounded_lru(monkeypatch):
     idem_module._local_scope_bindings_expiry.clear()
     try:
         for i in range(120):
-            idem_module._local_scope_binding_set("ns", f"k{i}", "patient:1")
+            idem_module._local_scope_binding_set("ns", f"k{i}", "patient:1:1")
         assert len(idem_module._local_scope_bindings) <= 50
         # Oldest entries evicted, newest present.
         assert idem_module._local_scope_binding_get("ns", "k0") is None
-        assert idem_module._local_scope_binding_get("ns", "k119") == "patient:1"
+        assert idem_module._local_scope_binding_get("ns", "k119") == "patient:1:1"
         # LRU: a GET makes the entry recent; later inserts must not evict it.
-        assert idem_module._local_scope_binding_get("ns", "k100") == "patient:1"
+        assert idem_module._local_scope_binding_get("ns", "k100") == "patient:1:1"
         for i in range(120, 160):
-            idem_module._local_scope_binding_set("ns", f"k{i}", "patient:2")
-        assert idem_module._local_scope_binding_get("ns", "k100") == "patient:1", (
-            "a recently used binding must survive LRU eviction"
-        )
+            idem_module._local_scope_binding_set("ns", f"k{i}", "patient:1:2")
+        assert (
+            idem_module._local_scope_binding_get("ns", "k100") == "patient:1:1"
+        ), "a recently used binding must survive LRU eviction"
         assert len(idem_module._local_scope_bindings) <= 50
 
         # Round-7: the outcome is stored ATOMICALLY with the binding —
@@ -3894,10 +4274,10 @@ def test_local_scope_bindings_bounded_lru(monkeypatch):
             content=b'{"ok": true}', status_code=200, media_type="application/json"
         )
         idem_module._local_patient_outcome_store(
-            "ns", "atomic-1", "patient:3", outcome, "hash-1", "Patient"
+            "ns", "atomic-1", "patient:1:3", outcome, "hash-1", "Patient"
         )
         entry = idem_module._local_scope_bindings[("ns", "atomic-1")]
-        assert entry[1] == "patient:3"
+        assert entry[1] == "patient:1:3"
         assert entry[2] is not None and entry[2][4] == "hash-1"
         replayed, mismatch, role = idem_module._local_patient_outcome_get(
             "ns", "atomic-1", "hash-1"
@@ -3907,25 +4287,32 @@ def test_local_scope_bindings_bounded_lru(monkeypatch):
         changed, mismatch, _role = idem_module._local_patient_outcome_get(
             "ns", "atomic-1", "hash-2"
         )
-        assert changed is not None and mismatch is True, (
-            "a changed payload is flagged from the atomic snapshot"
-        )
+        assert (
+            changed is not None and mismatch is True
+        ), "a changed payload is flagged from the atomic snapshot"
 
         # Value-guarded drop (known non-2xx): our own binding is removed,
         # a foreign one is never touched.
-        idem_module._local_scope_binding_drop("ns", "atomic-1", "patient:9")
+        idem_module._local_scope_binding_drop("ns", "atomic-1", "patient:1:9")
         assert ("ns", "atomic-1") in idem_module._local_scope_bindings
-        idem_module._local_scope_binding_drop("ns", "atomic-1", "patient:3")
+        idem_module._local_scope_binding_drop("ns", "atomic-1", "patient:1:3")
         assert ("ns", "atomic-1") not in idem_module._local_scope_bindings
 
         # Snapshot-only forget (role-changed re-execution): the binding
         # survives, the snapshot is gone; a foreign scope is never touched.
-        idem_module._local_scope_binding_set("ns", "forget-1", "patient:4")
-        idem_module._local_patient_outcome_forget_snapshot("ns", "forget-1", "patient:9")
-        assert ("ns", "forget-1") in idem_module._local_scope_bindings, (
+        idem_module._local_scope_binding_set("ns", "forget-1", "patient:1:4")
+        idem_module._local_patient_outcome_forget_snapshot(
+            "ns", "forget-1", "patient:1:9"
+        )
+        assert (
+            "ns",
+            "forget-1",
+        ) in idem_module._local_scope_bindings, (
             "a foreign scope never rewrites the entry"
         )
-        idem_module._local_patient_outcome_forget_snapshot("ns", "forget-1", "patient:4")
+        idem_module._local_patient_outcome_forget_snapshot(
+            "ns", "forget-1", "patient:1:4"
+        )
         assert idem_module._local_scope_bindings[("ns", "forget-1")][2] is None
         assert (
             idem_module._local_scope_bindings[("ns", "forget-1")][0]
@@ -3949,20 +4336,30 @@ def test_local_only_binding_outlives_response_snapshot(two_workers, monkeypatch)
     saved_resolve = idem_module._resolve_principal_id_sync
     saved_policy = idem_module._patient_replay_policy_sync
     idem_module._distributed_claim = None
-    idem_module._check_principal_authorized_sync = lambda *a, **k: (True, "Patient", False)
+    idem_module._check_principal_authorized_sync = lambda *a, **k: (
+        True,
+        "Patient",
+        False,
+    )
     idem_module._resolve_principal_id_sync = lambda request, user_id, username: (
         user_id or 1
     )
     idem_module._patient_replay_policy_sync = lambda request, canonical_id: (
-        "patient:7",
+        "patient:1:7",
         False,
         True,
     )
     idem_module._local_scope_bindings.clear()
 
+    # Two wall-clock reads can land on the same tick on Windows. Advance
+    # only the middleware clock so this test still detects a missing refresh.
+    from types import SimpleNamespace
+
     from fastapi import FastAPI
     from fastapi.testclient import TestClient as TC
 
+    now = idem_module.time.time()
+    monkeypatch.setattr(idem_module, "time", SimpleNamespace(time=lambda: now))
     key = "local-extend-1"
     origin_ns = IdempotencyMiddleware._namespace(1, "POST:/booking-like")
     seen = {}
@@ -3975,9 +4372,12 @@ def test_local_only_binding_outlives_response_snapshot(two_workers, monkeypatch)
         # Capture the binding expiry DURING the handler (before the
         # response snapshot is stored).
         entry = idem_module._local_scope_bindings.get((origin_ns, key))
+        nonlocal now
         seen["during"] = entry[0] if entry else None
+        now += 1.0
         return {"ok": True}
 
+    _booking_like.idempotency_replay_global_roles = ("Patient",)
     client = TC(app, raise_server_exceptions=False)
     headers = {**auth_headers("1"), "Idempotency-Key": key}
     try:
@@ -4014,7 +4414,7 @@ def test_redis_scope_mirror_preserves_local_snapshot(two_workers, monkeypatch):
     client1, client2, counters, fake_redis = two_workers
     saved_policy = idem_module._patient_replay_policy_sync
     idem_module._patient_replay_policy_sync = lambda request, canonical_id: (
-        "patient:7",
+        "patient:1:7",
         False,
         True,
     )
@@ -4028,9 +4428,9 @@ def test_redis_scope_mirror_preserves_local_snapshot(two_workers, monkeypatch):
         assert first.status_code == 200
         assert counters["w1"]["calls"] == 1
         entry = idem_module._local_scope_bindings.get((origin_ns, key))
-        assert entry is not None and entry[2] is not None, (
-            "the atomic entry carries the binding AND the snapshot"
-        )
+        assert (
+            entry is not None and entry[2] is not None
+        ), "the atomic entry carries the binding AND the snapshot"
 
         # Redis answers the scope GET but refuses the response GET — the
         # exact ordering that made the erased snapshot unrecoverable.
@@ -4069,7 +4469,7 @@ def test_non_2xx_binding_cleanup_precedes_claim_release(two_workers, monkeypatch
     client1, client2, counters, fake_redis = two_workers
     saved_policy = idem_module._patient_replay_policy_sync
     idem_module._patient_replay_policy_sync = lambda request, canonical_id: (
-        "patient:7",
+        "patient:1:7",
         False,
         True,
     )
@@ -4092,6 +4492,7 @@ def test_non_2xx_binding_cleanup_precedes_claim_release(two_workers, monkeypatch
         counter["calls"] += 1
         return {"ok": True}
 
+    _booking_like.idempotency_replay_global_roles = ("Patient",)
     from fastapi.testclient import TestClient as TC
 
     worker_a = TC(app, raise_server_exceptions=False)
@@ -4119,7 +4520,9 @@ def test_non_2xx_binding_cleanup_precedes_claim_release(two_workers, monkeypatch
         resume_a.wait(5)
         return real_clear(self, o_ns, k, scope, generation)
 
-    monkeypatch.setattr(DistributedIdempotencyClaim, "clear_scope_binding", pausing_clear)
+    monkeypatch.setattr(
+        DistributedIdempotencyClaim, "clear_scope_binding", pausing_clear
+    )
     try:
         a_result = {}
 
@@ -4131,9 +4534,9 @@ def test_non_2xx_binding_cleanup_precedes_claim_release(two_workers, monkeypatch
         ta = threading.Thread(target=_a_attempt)
         ta.start()
         assert pause_a.wait(5), "A must reach its binding cleanup"
-        assert fake_redis.store.get(pscope_key, "").startswith("patient:7|"), (
-            "the binding still exists while A is frozen before the cleanup"
-        )
+        assert fake_redis.store.get(pscope_key, "").startswith(
+            "patient:1:7|"
+        ), "the binding still exists while A is frozen before the cleanup"
 
         # B (corrected body) arrives while A is mid-cleanup: the claim is
         # still held, so B must be refused in-flight — never started.
@@ -4165,20 +4568,20 @@ def test_non_2xx_binding_cleanup_precedes_claim_release(two_workers, monkeypatch
     # B retries with the corrected body — binding absent, it re-binds and
     # executes; its completed outcome re-stamps the binding (generation B).
     idem_module._patient_replay_policy_sync = lambda request, canonical_id: (
-        "patient:7",
+        "patient:1:7",
         False,
         True,
     )
     retry = worker_b.post("/booking-like", headers=b_headers, content=b"{}")
     assert retry.status_code == 200
     assert counter["calls"] == 1
-    assert fake_redis.store.get(pscope_key, "").startswith("patient:7|"), (
-        "the Redis origin binding must REMAIN after B's success"
-    )
+    assert fake_redis.store.get(pscope_key, "").startswith(
+        "patient:1:7|"
+    ), "the Redis origin binding must REMAIN after B's success"
 
     # The re-linked card never re-runs the key.
     idem_module._patient_replay_policy_sync = lambda request, canonical_id: (
-        "patient:8",
+        "patient:1:8",
         False,
         True,
     )
@@ -4210,39 +4613,39 @@ def test_store_response_with_scope_atomic_contract(fake_redis):
         "k1",
         resp,
         origin_ns="ons",
-        patient_scope="patient:1",
+        patient_scope="patient:1:1",
         generation="g1",
     )
     assert ok is True and ext is True
     assert "idem:rns:k1:resp" in fake_redis.store
-    assert fake_redis.store["idem:ons:k1:pscope"] == "patient:1|g1"
+    assert fake_redis.store["idem:ons:k1:pscope"] == "patient:1:1|g1"
     assert fake_redis.ttls["idem:ons:k1:pscope"] == claim._ttl
 
     # Foreign scope: response stored, binding untouched, NOT durable.
-    fake_redis.store["idem:ons:k2:pscope"] = "patient:9|foreign"
+    fake_redis.store["idem:ons:k2:pscope"] = "patient:1:9|foreign"
     ok2, ext2 = claim.store_response_with_scope(
         "rns",
         "k2",
         resp,
         origin_ns="ons",
-        patient_scope="patient:1",
+        patient_scope="patient:1:1",
         generation="g2",
     )
     assert ok2 is True and ext2 is False
-    assert fake_redis.store["idem:ons:k2:pscope"] == "patient:9|foreign"
+    assert fake_redis.store["idem:ons:k2:pscope"] == "patient:1:9|foreign"
 
-    # Prefix collision must not pass the value guard (patient:1 vs patient:12).
-    fake_redis.store["idem:ons:k3:pscope"] = "patient:12|other"
+    # Prefix collision must not pass the value guard (patient:1:1 vs patient:1:12).
+    fake_redis.store["idem:ons:k3:pscope"] = "patient:1:12|other"
     ok3, ext3 = claim.store_response_with_scope(
         "rns",
         "k3",
         resp,
         origin_ns="ons",
-        patient_scope="patient:1",
+        patient_scope="patient:1:1",
         generation="g3",
     )
     assert ok3 is True and ext3 is False
-    assert fake_redis.store["idem:ons:k3:pscope"] == "patient:12|other"
+    assert fake_redis.store["idem:ons:k3:pscope"] == "patient:1:12|other"
 
     # Absent binding is RESTORED atomically with the response.
     del fake_redis.store["idem:ons:k1:pscope"]
@@ -4251,11 +4654,11 @@ def test_store_response_with_scope_atomic_contract(fake_redis):
         "k1",
         resp,
         origin_ns="ons",
-        patient_scope="patient:1",
+        patient_scope="patient:1:1",
         generation="g4",
     )
     assert ok4 is True and ext4 is True
-    assert fake_redis.store["idem:ons:k1:pscope"] == "patient:1|g4"
+    assert fake_redis.store["idem:ons:k1:pscope"] == "patient:1:1|g4"
 
     # Degraded transport reports (False, False) and stores NOTHING.
     claim._available = False
@@ -4265,7 +4668,7 @@ def test_store_response_with_scope_atomic_contract(fake_redis):
         "k5",
         resp,
         origin_ns="ons",
-        patient_scope="patient:1",
+        patient_scope="patient:1:1",
         generation="g5",
     )
     assert ok5 is False and ext5 is False
@@ -4281,7 +4684,7 @@ def test_scope_extension_failure_keeps_outcome_non_durable(two_workers, monkeypa
     client1, client2, counters, fake_redis = two_workers
     saved_policy = idem_module._patient_replay_policy_sync
     idem_module._patient_replay_policy_sync = lambda request, canonical_id: (
-        "patient:7",
+        "patient:1:7",
         False,
         True,
     )
@@ -4292,7 +4695,7 @@ def test_scope_extension_failure_keeps_outcome_non_durable(two_workers, monkeypa
     origin_ns = IdempotencyMiddleware._namespace(1, "POST:/echo")
     # The outcome namespace of a patient-scope request carries the card
     # scope (resp/intent), unlike the ORIGIN namespace (pscope).
-    scoped_ns = IdempotencyMiddleware._namespace(1, "POST:/echo", "patient:7")
+    scoped_ns = IdempotencyMiddleware._namespace(1, "POST:/echo", "patient:1:7")
 
     real_eval = fake_redis.eval
 
@@ -4311,7 +4714,7 @@ def test_scope_extension_failure_keeps_outcome_non_durable(two_workers, monkeypa
         # …the pre-handler binding exists but was never extended, and the
         # unknown-outcome guards stay up.
         assert fake_redis.store.get(f"idem:{origin_ns}:{key}:pscope", "").startswith(
-            "patient:7|"
+            "patient:1:7|"
         )
         assert f"idem:{scoped_ns}:{key}:intent" in fake_redis.store
     finally:
@@ -4330,7 +4733,7 @@ def test_scope_extension_failure_keeps_outcome_non_durable(two_workers, monkeypa
     idem_module._local_scope_bindings_expiry.clear()
     saved_policy = idem_module._patient_replay_policy_sync
     idem_module._patient_replay_policy_sync = lambda request, canonical_id: (
-        "patient:7",
+        "patient:1:7",
         False,
         True,
     )
@@ -4392,20 +4795,20 @@ def test_legacy_bridge_cutoff_disables_user_only_writes(two_workers, monkeypatch
         first = client1.post("/echo", headers=headers)
         assert first.status_code == 200
         assert counters["w1"]["calls"] == 1
-        assert _legacy_nkey("1", key, "resp") not in fake_redis.store, (
-            "no legacy dual-write after the cutoff"
-        )
-        assert _legacy_nkey("1", key, "claim") not in fake_redis.store, (
-            "no legacy fence after the cutoff"
-        )
-        assert _legacy_nkey("1", key, "intent") not in fake_redis.store, (
-            "no legacy intent after the cutoff"
-        )
+        assert (
+            _legacy_nkey("1", key, "resp") not in fake_redis.store
+        ), "no legacy dual-write after the cutoff"
+        assert (
+            _legacy_nkey("1", key, "claim") not in fake_redis.store
+        ), "no legacy fence after the cutoff"
+        assert (
+            _legacy_nkey("1", key, "intent") not in fake_redis.store
+        ), "no legacy intent after the cutoff"
         replay = client2.post("/echo", headers=headers)
         assert replay.status_code == 200
-        assert counters["w2"]["calls"] == 0, (
-            "same-key retries replay from the operation-scoped namespace"
-        )
+        assert (
+            counters["w2"]["calls"] == 0
+        ), "same-key retries replay from the operation-scoped namespace"
     finally:
         monkeypatch.undo()
 
@@ -4446,12 +4849,12 @@ def test_legacy_intent_lost_ack_cleaned_by_owner(two_workers, monkeypatch):
     assert response.status_code == 503
     assert response.json()["code"] == "idempotency_unavailable"
     assert counters["w1"]["calls"] == 0, "the handler never ran"
-    assert _legacy_nkey("1", key, "intent") not in fake_redis.store, (
-        "the landed-but-unacknowledged OWN legacy intent is cleaned"
-    )
-    assert nkey("1", key, "intent") not in fake_redis.store, (
-        "the own new-namespace marker is cleaned too"
-    )
+    assert (
+        _legacy_nkey("1", key, "intent") not in fake_redis.store
+    ), "the landed-but-unacknowledged OWN legacy intent is cleaned"
+    assert (
+        nkey("1", key, "intent") not in fake_redis.store
+    ), "the own new-namespace marker is cleaned too"
     # The in-flight markers (claim + fence) are released best-effort through
     # the reconnect cooldown — here the cooldown holds, so they lapse with
     # their 90 s leases instead; the key stays blocked for seconds, which is
@@ -4501,10 +4904,12 @@ class _RelinkedAtReassertRedis(_ReassertScenarioRedis):
     The upsert then correctly refuses to touch the foreign binding."""
 
     def _on_reassert(self, scope_key: str) -> None:
-        self.store[scope_key] = "patient:99|stale-attempt"
+        self.store[scope_key] = "patient:1:99|stale-attempt"
 
 
-def _install_patient_worker(monkeypatch, fake_redis, patient_scope: str = "patient:7"):
+def _install_patient_worker(
+    monkeypatch, fake_redis, patient_scope: str = "patient:1:7"
+):
     """Wire ONE harness worker with a patient-scoped policy (round-7 test
     pattern): saves and restores every singleton the dispatch reads."""
     saved = (
@@ -4563,6 +4968,7 @@ def test_scope_reassert_transport_failure_fails_closed_503(monkeypatch):
         counter["calls"] += 1
         return {"ok": True}
 
+    _booking_like.idempotency_replay_global_roles = ("Patient",)
     client = TC(app, raise_server_exceptions=False)
     key = "reassert-503-1"
     headers = {**auth_headers("1"), "Idempotency-Key": key}
@@ -4581,7 +4987,7 @@ def test_scope_reassert_transport_failure_fails_closed_503(monkeypatch):
         # The claim (and intent) namespaces carry the PATIENT scope — the
         # origin namespace is only the scope binding's.
         claim_ns = IdempotencyMiddleware._namespace(
-            1, "POST:/booking-like", "patient:7"
+            1, "POST:/booking-like", "patient:1:7"
         )
         fake.store.pop(f"idem:{claim_ns}:{key}:claim", None)
 
@@ -4610,6 +5016,7 @@ def test_scope_reassert_lost_to_relinked_card_refuses_409(monkeypatch):
         counter["calls"] += 1
         return {"ok": True}
 
+    _booking_like.idempotency_replay_global_roles = ("Patient",)
     client = TC(app, raise_server_exceptions=False)
     key = "reassert-409-1"
     headers = {**auth_headers("1"), "Idempotency-Key": key}
@@ -4617,14 +5024,14 @@ def test_scope_reassert_lost_to_relinked_card_refuses_409(monkeypatch):
         response = client.post("/booking-like", headers=headers)
         assert response.status_code == 409, response.text
         assert response.json()["code"] == "idempotency_scope_mismatch"
-        assert counter["calls"] == 0, (
-            "the attempt that lost the binding to a foreign card never executes"
-        )
+        assert (
+            counter["calls"] == 0
+        ), "the attempt that lost the binding to a foreign card never executes"
         # The foreign binding survives untouched (compare semantics).
         assert fake.store.get(
             f"idem:{IdempotencyMiddleware._namespace(1, 'POST:/booking-like')}:{key}:pscope",
             "",
-        ).startswith("patient:99|")
+        ).startswith("patient:1:99|")
     finally:
         restore()
 
@@ -4643,7 +5050,7 @@ def test_local_snapshot_expiry_does_not_slide_on_mirror(monkeypatch):
     try:
         key = "no-slide-1"
         snapshot = (201, {"x": "1"}, b"{}", "application/json", "hash1", "Patient")
-        idem_module._local_scope_binding_set("ns1", key, "patient:7", snapshot)
+        idem_module._local_scope_binding_set("ns1", key, "patient:1:7", snapshot)
         cache_key = ("ns1", key)
         entry = idem_module._local_scope_bindings[cache_key]
 
@@ -4652,12 +5059,12 @@ def test_local_snapshot_expiry_does_not_slide_on_mirror(monkeypatch):
         idem_module._local_scope_bindings[cache_key] = aged
 
         # A Redis→local mirror at hour 23 (scope-only rebind).
-        idem_module._local_scope_binding_mirror("ns1", key, "patient:7")
+        idem_module._local_scope_binding_mirror("ns1", key, "patient:1:7")
         mirrored = idem_module._local_scope_bindings[cache_key]
         assert mirrored[2] == snapshot, "the snapshot is preserved (round-8)"
-        assert mirrored[0] == aged[0], (
-            "the fixed window must NOT slide on a mirror/replay"
-        )
+        assert (
+            mirrored[0] == aged[0]
+        ), "the fixed window must NOT slide on a mirror/replay"
 
         # After the fixed window lapses there is NO local replay left.
         idem_module._local_scope_bindings[cache_key] = (
@@ -4674,18 +5081,18 @@ def test_local_snapshot_expiry_does_not_slide_on_mirror(monkeypatch):
         idem_module._local_patient_outcome_store(
             "ns1",
             key,
-            "patient:7",
+            "patient:1:7",
             Response(content=b"{}", status_code=201, media_type="application/json"),
             "hash2",
             "Patient",
         )
         restored = idem_module._local_scope_bindings[cache_key]
-        assert restored[0] > _time.time() + 3600 * 23, (
-            "a fresh outcome starts a fresh fixed window"
-        )
+        assert (
+            restored[0] > _time.time() + 3600 * 23
+        ), "a fresh outcome starts a fresh fixed window"
 
         # A foreign-scope mirror never inherits the entry (or its window).
-        idem_module._local_scope_binding_mirror("ns1", "other-key", "patient:8")
+        idem_module._local_scope_binding_mirror("ns1", "other-key", "patient:1:8")
         foreign = idem_module._local_scope_bindings[("ns1", "other-key")]
         assert foreign[2] is None
     finally:
@@ -4764,9 +5171,7 @@ def test_legacy_bridge_anchor_is_shared_across_workers(monkeypatch):
     saved_cache = idem_module._BRIDGE_ANCHOR_CACHE
     saved_epoch = idem_module._LEGACY_BRIDGE_EPOCH
     try:
-        monkeypatch.setattr(
-            settings, "IDEMPOTENCY_LEGACY_BRIDGE_CUTOFF_EPOCH", None
-        )
+        monkeypatch.setattr(settings, "IDEMPOTENCY_LEGACY_BRIDGE_CUTOFF_EPOCH", None)
         t0 = _time.time()
 
         # Worker 1 anchors the deployment window at its first check.
@@ -4783,9 +5188,9 @@ def test_legacy_bridge_anchor_is_shared_across_workers(monkeypatch):
         monkeypatch.setattr(idem_module, "_BRIDGE_ANCHOR_CACHE", (False, 0.0))
         monkeypatch.setattr(idem_module, "_LEGACY_BRIDGE_EPOCH", t0 + 3600)
         assert idem_module._legacy_bridge_active() is True
-        assert fake.store["idem:legacy_bridge_anchor"] == anchor, (
-            "the anchor is written once per deployment (SETNX)"
-        )
+        assert (
+            fake.store["idem:legacy_bridge_anchor"] == anchor
+        ), "the anchor is written once per deployment (SETNX)"
 
         # A RESTART of a worker (fresh process cache, fresh process epoch)
         # cannot re-open the window — the shared anchor still governs.
@@ -4806,6 +5211,7 @@ def test_legacy_bridge_anchor_is_shared_across_workers(monkeypatch):
         idem_module._LEGACY_BRIDGE_EPOCH = saved_epoch
         monkeypatch.undo()
 
+
 # ---------------------------------------------------------------------------
 # Round-10 (owner review, PR #3340): replay PHI-audit + expired-snapshot guard
 # ---------------------------------------------------------------------------
@@ -4822,8 +5228,6 @@ def test_patient_replay_writes_audit_row_on_distributed_replay(
     calls = 1 (worker 2 never executes), the distributed replay carries its
     own audited row; the FIRST execution writes no middleware row (its trail
     row is the endpoint's business)."""
-    import tempfile
-
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
 
@@ -4848,7 +5252,7 @@ def test_patient_replay_writes_audit_row_on_distributed_replay(
     # The harness fixture stubs the policy WITHOUT a patient scope; this
     # contract needs the patient-scoped dispatch.
     idem_module._patient_replay_policy_sync = lambda request, canonical_id: (
-        "patient:7",
+        "patient:1:7",
         False,
         True,
     )
@@ -4886,9 +5290,9 @@ def test_patient_replay_writes_audit_row_on_distributed_replay(
         replay = client2.post("/echo", headers=headers)
         assert replay.status_code == 200
         assert replay.json() == first.json(), "the stored snapshot is replayed"
-        assert counters["w1"]["calls"] == 1 and counters["w2"]["calls"] == 0, (
-            "the distributed replay never re-executes the handler"
-        )
+        assert (
+            counters["w1"]["calls"] == 1 and counters["w2"]["calls"] == 0
+        ), "the distributed replay never re-executes the handler"
 
         rows = _rows()
         assert len(rows) == 1, "exactly one row: THIS replay attempt"
@@ -4934,7 +5338,7 @@ def test_expired_local_binding_snapshot_is_not_resurrected_by_mirror(monkeypatch
         # The entry was born 24 h ago and its window has ALREADY lapsed —
         # with the snapshot still attached (the pre-fix store state: the
         # lazy expiry purge has not touched it yet).
-        expired = (_time.time() - 1, "patient:7", snapshot)
+        expired = (_time.time() - 1, "patient:1:7", snapshot)
         idem_module._local_scope_bindings[("ns1", key)] = expired
         import heapq
 
@@ -4944,15 +5348,15 @@ def test_expired_local_binding_snapshot_is_not_resurrected_by_mirror(monkeypatch
         )
 
         # The dispatch's Redis-resolved-binding mirror step.
-        idem_module._local_scope_binding_mirror("ns1", key, "patient:7")
+        idem_module._local_scope_binding_mirror("ns1", key, "patient:1:7")
 
         mirrored = idem_module._local_scope_bindings[("ns1", key)]
-        assert mirrored[0] > _time.time(), (
-            "the BINDING is restored after the concurrent-eviction window"
-        )
-        assert mirrored[2] is None, (
-            "an EXPIRED entry's snapshot is never carried into a fresh window"
-        )
+        assert (
+            mirrored[0] > _time.time()
+        ), "the BINDING is restored after the concurrent-eviction window"
+        assert (
+            mirrored[2] is None
+        ), "an EXPIRED entry's snapshot is never carried into a fresh window"
 
         # The local outcome lookup that follows in dispatch: a MISS.
         response, mismatch, role = idem_module._local_patient_outcome_get(
@@ -4979,7 +5383,7 @@ def test_expired_local_snapshot_does_not_replay_in_dispatch(two_workers):
 
     client1, client2, counters, fake_redis = two_workers
     idem_module._patient_replay_policy_sync = lambda request, canonical_id: (
-        "patient:7",
+        "patient:1:7",
         False,
         True,
     )
@@ -5002,7 +5406,7 @@ def test_expired_local_snapshot_does_not_replay_in_dispatch(two_workers):
         # namespace AND the legacy dual-write copy (the round-6 fence).
         claim = idem_module._distributed_claim
         claim.forget_response(
-            IdempotencyMiddleware._namespace(1, "POST:/echo", "patient:7"), key
+            IdempotencyMiddleware._namespace(1, "POST:/echo", "patient:1:7"), key
         )
         claim.forget_response(IdempotencyMiddleware._namespace(1), key)
         cache_key = (origin_ns, key)
@@ -5020,12 +5424,12 @@ def test_expired_local_snapshot_does_not_replay_in_dispatch(two_workers):
         # the handler runs as a NEW attempt.
         retry = client1.post("/echo", headers=headers)
         assert retry.status_code == 200, retry.json()
-        assert counters["w1"]["calls"] == 2, (
-            "a lapsed local window never replays — the retry executes"
-        )
-        assert retry.json()["calls"] == 2, (
-            "the response is the NEW attempt's body, not the stale snapshot"
-        )
+        assert (
+            counters["w1"]["calls"] == 2
+        ), "a lapsed local window never replays — the retry executes"
+        assert (
+            retry.json()["calls"] == 2
+        ), "the response is the NEW attempt's body, not the stale snapshot"
 
         # The new attempt re-stores its OWN outcome (fresh window).
         re_stored = idem_module._local_scope_bindings[cache_key]
@@ -5070,15 +5474,15 @@ def test_bridge_anchor_returns_none_and_is_not_cached_on_redis_failure(monkeypat
         # Transient failure on the anchor GET (try_available() succeeded a
         # moment earlier — Redis died between the ping and the read).
         fake.fail_next_ops = 1
-        assert claim.bridge_anchor(_time.time()) is None, (
-            "an unproven probe answers None — never the `now` fallback"
-        )
+        assert (
+            claim.bridge_anchor(_time.time()) is None
+        ), "an unproven probe answers None — never the `now` fallback"
 
         # The caller contract: a None is NEVER cached as resolved.
         value = idem_module._bridge_anchor()
-        assert value == idem_module._LEGACY_BRIDGE_EPOCH, (
-            "the unresolved process stays on the process-start fallback"
-        )
+        assert (
+            value == idem_module._LEGACY_BRIDGE_EPOCH
+        ), "the unresolved process stays on the process-start fallback"
         assert idem_module._BRIDGE_ANCHOR_CACHE[0] is False, (
             "the fallback must not be cached as a resolved anchor (the "
             "pre-fix bug pinned: cache stayed (True, now) for the "
@@ -5093,9 +5497,9 @@ def test_bridge_anchor_returns_none_and_is_not_cached_on_redis_failure(monkeypat
         assert idem_module._bridge_anchor() == pytest.approx(shared_anchor)
         resolved, cached_value = idem_module._BRIDGE_ANCHOR_CACHE
         assert resolved is True
-        assert cached_value == pytest.approx(shared_anchor), (
-            "the SHARED anchor governs — not a process-local fallback"
-        )
+        assert cached_value == pytest.approx(
+            shared_anchor
+        ), "the SHARED anchor governs — not a process-local fallback"
     finally:
         idem_module._distributed_claim = saved_claim
         idem_module._BRIDGE_ANCHOR_CACHE = saved_cache
@@ -5142,7 +5546,7 @@ def _audit_replay_harness(monkeypatch, tmp_path):
 
     monkeypatch.setattr(idem_module, "_resolve_request_db", _fake_resolve_db)
     idem_module._patient_replay_policy_sync = lambda request, canonical_id: (
-        "patient:7",
+        "patient:1:7",
         False,
         True,
     )
@@ -5209,9 +5613,9 @@ def test_patient_replay_audited_at_post_inflight_race_exit(
         replay = client2.post("/echo", headers=headers)
         assert replay.status_code == 200, replay.text
         assert replay.json() == first.json(), "the stored outcome is replayed"
-        assert counters["w1"]["calls"] == 1 and counters["w2"]["calls"] == 0, (
-            "the post-inflight replay never executes the handler"
-        )
+        assert (
+            counters["w1"]["calls"] == 1 and counters["w2"]["calls"] == 0
+        ), "the post-inflight replay never executes the handler"
 
         rows = _rows()
         assert len(rows) == 1, "exactly one row: THIS race-exit replay attempt"
@@ -5267,9 +5671,9 @@ def test_patient_replay_audited_at_post_acquire_race_exit(
         replay = client2.post("/echo", headers=headers)
         assert replay.status_code == 200, replay.text
         assert replay.json() == first.json()
-        assert counters["w2"]["calls"] == 0, (
-            "the post-acquire replay never executes the handler"
-        )
+        assert (
+            counters["w2"]["calls"] == 0
+        ), "the post-acquire replay never executes the handler"
 
         rows = _rows()
         assert len(rows) == 1, "exactly one row: THIS race-exit replay attempt"
@@ -5324,12 +5728,12 @@ def test_patient_replay_audited_at_lease_lapse_race_exit(
 
         replay = client2.post("/echo", headers=headers)
         assert replay.status_code == 200, replay.text
-        assert replay.json() == first.json(), (
-            "the outcome stored by the (previous) owner is replayed"
-        )
-        assert counters["w2"]["calls"] == 0, (
-            "the lease-lapse replay never executes the handler"
-        )
+        assert (
+            replay.json() == first.json()
+        ), "the outcome stored by the (previous) owner is replayed"
+        assert (
+            counters["w2"]["calls"] == 0
+        ), "the lease-lapse replay never executes the handler"
 
         rows = _rows()
         assert len(rows) == 1, "exactly one row: THIS race-exit replay attempt"

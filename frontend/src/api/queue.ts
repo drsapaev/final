@@ -1,8 +1,14 @@
 import { api } from './client';
+import type { components } from '../types/api';
 import type {
   QueueSpecialist,
   QueueData,
   QueuePayload,
+  ReceptionState,
+  ReceptionSlotArgs,
+  CallNextQueueArgs,
+  OpenReceptionArgs,
+  CloseReceptionArgs,
   QrData,
   QueueActionResponse,
   QueueJoinSessionData,
@@ -35,13 +41,29 @@ export async function fetchPublicQueueProfiles(): Promise<QueueProfilesResponse>
   return (response.data as QueueProfilesResponse) ?? { profiles: [] };
 }
 
+export type MorningPoster = components['schemas']['MorningPosterResponse'];
+
+export async function createMorningPoster(
+  request: components['schemas']['MorningPosterRequest']
+): Promise<MorningPoster> {
+  const { data } = await api.post<MorningPoster>('/queue/admin/morning-qr', request);
+  if (data.target_date !== request.target_date || data.scope !== request.scope ||
+      (data.specialist_id ?? null) !== (request.specialist_id ?? null) ||
+      !data.qr_code_base64?.startsWith('data:image/png;base64,')) {
+    throw new Error('Invalid poster response');
+  }
+  return data;
+}
+
 export async function fetchQrTokenInfo(token: string): Promise<QrTokenInfo> {
   const response = await api.get(`/queue/qr-tokens/${token}/info`);
   return response.data as QrTokenInfo;
 }
 
 export async function startQueueJoinSession(token: string): Promise<QueueJoinSessionData> {
-  const response = await api.post('/queue/join/start', { token });
+  const response = token.startsWith('morning1.')
+    ? await api.post('/queue/morning-qr/start', { token })
+    : await api.post('/queue/join/start', { token });
   return response.data as QueueJoinSessionData;
 }
 
@@ -84,6 +106,39 @@ export async function fetchQueuesToday(targetDate: string): Promise<QueuePayload
   return mapQueuePayloadDto(response.data as Record<string, unknown>);
 }
 
+export type QueueTransferTargets = components['schemas']['QueueTransferTargetsResponse'];
+export type QueueTransferReason = components['schemas']['QueueTransferRequest']['reason_code'];
+type QueueTransferResult = components['schemas']['QueueTransferResponse'];
+
+export async function fetchQueueEntryTransferTargets(entryId: number): Promise<QueueTransferTargets> {
+  const { data } = await api.get<QueueTransferTargets>(
+    `/registrar/queue/entries/${entryId}/transfer-targets`
+  );
+  if (data.entry_id !== entryId || !Array.isArray(data.targets)) throw new Error('Invalid transfer targets');
+  return data;
+}
+
+export async function transferQueueEntry(
+  entryId: number, targetQueueId: number, source: QueueTransferTargets, reason: QueueTransferReason,
+): Promise<QueueTransferResult> {
+  if (entryId !== source.entry_id || !source.targets.some(t => t.queue_id === targetQueueId)) {
+    throw new Error('Invalid transfer selection');
+  }
+  const request: components['schemas']['QueueTransferRequest'] = {
+    target_queue_id: targetQueueId, source_queue_id: source.queue_id,
+    source_number: source.number, reason_code: reason,
+  };
+  const { data } = await api.post<QueueTransferResult>(
+    `/registrar/queue/entries/${entryId}/transfer`, request
+  );
+  if (data.entry_id !== entryId || data.source_queue_id !== source.queue_id ||
+      data.source_number !== source.number || data.target_queue_id !== targetQueueId ||
+      !Number.isSafeInteger(data.target_number) || data.target_number <= 0) {
+    throw new Error('Invalid transfer result');
+  }
+  return data;
+}
+
 export async function generateDoctorQrToken({
   specialistId,
   department,
@@ -123,17 +178,42 @@ export async function generateClinicQrToken({
   return mapQrDataDto(response.data as Record<string, unknown>);
 }
 
+// Preserve the original timestamp (including fractional seconds and offset).
+// A JS Date round-trip would change the PostgreSQL concurrency token.
+const validOpening = (value: unknown): value is string =>
+  typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(value)
+  && Number.isFinite(Date.parse(value));
+
+export async function fetchReceptionState({ targetDate, specialistId }: ReceptionSlotArgs): Promise<ReceptionState> {
+  const { data } = await api.get<ReceptionState>('/registrar/reception', {
+    params: { day: targetDate, specialist_id: specialistId },
+  });
+  if (typeof data?.clinic_date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(data.clinic_date)
+    || !Array.isArray(data.queues)) throw new Error('Invalid reception state');
+  const ids = new Set<number>();
+  for (const row of data.queues) {
+    if (!Number.isSafeInteger(row?.id) || row.id <= 0 || ids.has(row.id)
+      || typeof row.active !== 'boolean' || (row.opened_at !== null && !validOpening(row.opened_at))
+      || (row.tag !== null && typeof row.tag !== 'string')
+      || (row.cabinet !== null && typeof row.cabinet !== 'string')
+      || (row.can_call_next !== undefined && typeof row.can_call_next !== 'boolean')) {
+      throw new Error('Invalid daily queue');
+    }
+    ids.add(row.id);
+  }
+  return data;
+}
+
 export async function openReceptionSlot({
-  day,
-  specialistId,
-}: {
-  day: string;
-  specialistId: string | number;
-}): Promise<QueueActionResponse> {
+  targetDate, specialistId, dailyQueueId,
+}: OpenReceptionArgs): Promise<QueueActionResponse> {
+  // Zero is the server's compare-and-create guard for a confirmed empty list.
+  if (!Number.isSafeInteger(dailyQueueId) || dailyQueueId < 0) throw new Error('Invalid daily queue');
   const response = await api.post('/registrar/open-reception', null, {
     params: {
-      day,
+      day: targetDate,
       specialist_id: specialistId,
+      daily_queue_id: dailyQueueId,
     },
   });
   return mapQueueActionResponseDto(response.data as Record<string, unknown>);
@@ -144,16 +224,17 @@ export async function openReceptionSlot({
 // (queue.py is mounted with prefix="/queue/legacy" in api.py:389).
 // The previous /queue/close path was a frontend orphan — no backend match.
 export async function closeReceptionSlot({
-  day,
-  specialistId,
-}: {
-  day: string;
-  specialistId: string | number;
-}): Promise<QueueActionResponse> {
+  targetDate, specialistId, dailyQueueId, expectedOpenedAt,
+}: CloseReceptionArgs): Promise<QueueActionResponse> {
+  if (!Number.isSafeInteger(dailyQueueId) || dailyQueueId <= 0 || !validOpening(expectedOpenedAt)) {
+    throw new Error('Invalid reception version');
+  }
   const response = await api.post('/queue/legacy/close', null, {
     params: {
-      day,
+      day: targetDate,
       specialist_id: specialistId,
+      daily_queue_id: dailyQueueId,
+      expected_opened_at: expectedOpenedAt,
     },
   });
   return mapQueueActionResponseDto(response.data as Record<string, unknown>);
@@ -162,15 +243,17 @@ export async function closeReceptionSlot({
 export async function callNextQueuePatient({
   specialistId,
   targetDate,
-}: {
-  specialistId: string | number;
-  targetDate: string;
-}): Promise<QueueActionResponse> {
+  expectedDailyQueueId,
+}: CallNextQueueArgs): Promise<QueueActionResponse> {
+  if (expectedDailyQueueId !== undefined
+    && (!Number.isSafeInteger(expectedDailyQueueId) || expectedDailyQueueId <= 0)) {
+    throw new Error('Invalid expected daily queue');
+  }
   const response = await api.post(
     `/queue/${Number(specialistId)}/call-next`,
     null,
     {
-      params: withParams({ target_date: targetDate }),
+      params: withParams({ target_date: targetDate, expected_daily_queue_id: expectedDailyQueueId }),
     }
   );
   return mapQueueActionResponseDto(response.data as Record<string, unknown>);

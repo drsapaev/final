@@ -54,6 +54,9 @@ const EnhancedAppointmentsTable = ({
   outerBorder = true,
   showCheckboxes = true,
   preferCanonicalQueueNumber = false,
+  registrarWorklist = false,
+  compactRegistrarWorklist = false,
+  viewOnly = false,
   filteredExport,
   view = 'registrar'
 }: EnhancedAppointmentsTableProps): React.JSX.Element | null => {
@@ -123,6 +126,9 @@ const EnhancedAppointmentsTable = ({
   const columns = buildAppointmentsTableColumns({
     t,
     isDoctorView,
+    registrarWorklist,
+    compactRegistrarWorklist,
+    viewOnly,
     showCheckboxes,
     selectedRows,
     paginatedData,
@@ -141,16 +147,17 @@ const EnhancedAppointmentsTable = ({
   return (
     <div
       ref={containerRef}
-      className={`enhanced-table ${isDark ? 'dark-theme' : ''}`}
+      className={`enhanced-table ${compactRegistrarWorklist ? 'enhanced-table--registrar-worklist' : ''} ${isDark ? 'dark-theme' : ''}`}
       style={{
         overflow: 'hidden',
         border: outerBorder ? '1px solid var(--mac-border)' : 'none',
         borderRadius: outerBorder ? 'var(--mac-radius-lg)' : '0'
       }}>
-      
+
       <div className="eat-toolbar">
         <div className="eat-toolbar-inner">
-          
+
+          {!compactRegistrarWorklist && <>
           <div className="eat-search-input-wrap">
             <Input
               type="text"
@@ -162,7 +169,7 @@ const EnhancedAppointmentsTable = ({
 
           </div>
 
-          
+
           <Select
             value={filterConfig.status}
             onChange={(e: SelectChangeEvent) => setFilterConfig((prev) => ({ ...prev, status: e.target.value }))}
@@ -178,9 +185,10 @@ const EnhancedAppointmentsTable = ({
             { value: 'paid', label: t('misc.eat_payment_paid') }]
             }
             className="eat-filter-select" />
+          </>}
 
 
-          
+
           <Button
             variant="outline"
             onClick={handleExport}
@@ -191,7 +199,7 @@ const EnhancedAppointmentsTable = ({
             {filteredExport?.label ?? t('misc.eat_export')}
           </Button>
 
-          
+
           {showCheckboxes && selectedRows.size > 0 &&
           <Badge variant="info">
               {t('misc.eat_selected')}: {selectedRows.size}
@@ -200,7 +208,7 @@ const EnhancedAppointmentsTable = ({
         </div>
       </div>
 
-      
+
       {loading ? loaderNode : null}
       <div className="eat-table-scroll" aria-busy={loading} aria-live="polite">
         <div className="admin-table-wrapper">
@@ -234,18 +242,20 @@ const EnhancedAppointmentsTable = ({
             striped
             hoverable={false}
             variant="minimal"
-            className="eat-table-container"
-            style={{ minWidth: isDoctorView ? '100%' : '1400px', tableLayout: 'auto' }}
+            className={`eat-table-container ${compactRegistrarWorklist ? 'eat-table-container--registrar-worklist' : ''}`}
+            density={compactRegistrarWorklist ? 'compact' : undefined}
+            style={{ minWidth: compactRegistrarWorklist || isDoctorView ? '100%' : '1400px', tableLayout: compactRegistrarWorklist ? 'fixed' : 'auto' }}
           />
         </div>
       </div>
 
-      
+
       {totalPages > 1 &&
       <div className="eat-pagination">
           <div className="eat-pagination-info">
             <span>{t('misc.eat_page')}</span>
             <select
+            aria-label={t('misc.eat_page')}
             value={currentPage}
             onChange={(e: React.ChangeEvent<HTMLSelectElement>) => setCurrentPage(parseInt(e.target.value))}
             className="eat-pagination-select">

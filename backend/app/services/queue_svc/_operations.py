@@ -28,6 +28,8 @@ from app.models.online_queue import DailyQueue, QueueResource
 # codes; imported by NAME at module level so tests can monkeypatch the
 # generator on this module (the global UNIQUE constraint arbitrates).
 from app.models.queue_direction_public_address import generate_public_code
+from app.models.queue_entry_transfer import QueueEntryTransfer
+from app.services import morning_qr
 from app.services.queue_claim_service import (
     QueueClaimConflictError,
     lock_and_resolve_active_tag_claim,
@@ -37,6 +39,10 @@ from app.services.queue_svc._base import QueueBusinessServiceMixinBase, _now
 from app.services.queue_svc._core import (
     qr_doctor_owner_eligibility_filters,
     queue_settings_command,
+)
+from app.services.queue_svc._ticket_visibility import (
+    QueueNumberVisibilityError,
+    ticket_visibility,
 )
 from app.services.user_mgmt._base import (
     INCOMPLETE_DOCTOR_SPECIALTY,
@@ -50,6 +56,7 @@ def _unbookable_doctor_ids(
     day,
     queue_tag: str | None = None,
     settings: dict[str, Any] | None = None,
+    morning: bool = False,
 ) -> set[int]:
     """Doctors of ``doctors`` whose online queue for ``day`` can NOT accept
     a new entry (mirror of check_queue_time_window + check_queue_limits):
@@ -71,7 +78,7 @@ def _unbookable_doctor_ids(
     doctor_ids = [d.id for d in doctors]
     queue_settings = settings or get_queue_settings(db) or {}
     timezone = ZoneInfo(queue_settings.get("timezone", "Asia/Tashkent"))
-    now = _now(timezone)
+    now = morning_qr.now() if morning else _now(timezone)
     today = now.date()
     if day < today:
         return set(doctor_ids)
@@ -112,7 +119,12 @@ def _unbookable_doctor_ids(
 
     for doctor_id in doctor_ids:
         queue = queues_by_doctor.get(doctor_id)
-        window = online_admission_window(daily_queue=queue, settings=queue_settings)
+        if morning and morning_qr.closed(queue):
+            unbookable.add(doctor_id)
+            continue
+        window = morning_qr.admission_window(
+            daily_queue=queue, settings=queue_settings, morning=morning
+        )
         if evaluate_online_admission_window(day, now, window) != "available":
             unbookable.add(doctor_id)
             continue
@@ -1076,6 +1088,26 @@ class OperationsMixin(QueueBusinessServiceMixinBase):
 
         return None, ""
 
+    @staticmethod
+    def _last_transferred_ticket(db: Session, queue_id: int | None) -> int:
+        """Moving a ticket never releases either of its issued numbers."""
+        history = QueueEntryTransfer
+        source = select(func.max(history.source_number))
+        target = select(func.max(history.target_number))
+        if queue_id is not None:
+            source = source.where(history.source_queue_id == queue_id)
+            target = target.where(history.target_queue_id == queue_id)
+        old, new, visible = db.execute(
+            select(
+                source.scalar_subquery(),
+                target.scalar_subquery(),
+                ticket_visibility(db),
+            )
+        ).one()
+        if visible is not True:
+            raise QueueNumberVisibilityError()
+        return max(old or 0, new or 0)
+
     @classmethod
     def calculate_next_number(cls, db: Session, daily_queue: DailyQueue) -> int:
         """Вычислить следующий номер в очереди.
@@ -1100,6 +1132,10 @@ class OperationsMixin(QueueBusinessServiceMixinBase):
                 start_number = int(resource.start_number_online)
         if not start_number:
             start_number = cls.SPECIALTY_START_NUMBERS.get("default", 1)
+        if daily_queue.specialist_id is not None:
+            max_number = max(
+                max_number, cls._last_transferred_ticket(db, daily_queue.id)
+            )
         return max(max_number + 1, start_number)
 
     @classmethod
@@ -1171,6 +1207,7 @@ class OperationsMixin(QueueBusinessServiceMixinBase):
         specialist_id: int | None,
         queue_tag: str | None = None,
         defaults: dict[str, Any] | None = None,
+        reuse_other_doctor_tags: bool = True,
     ) -> DailyQueue:
         """
         Получить или создать ежедневную очередь
@@ -1195,6 +1232,9 @@ class OperationsMixin(QueueBusinessServiceMixinBase):
                 ветка не требует врача)
             queue_tag: Тег очереди (опционально)
             defaults: Значения по умолчанию
+            reuse_other_doctor_tags: Reuse another tag for ordinary doctor-day
+                bookings. A QR direction with tag-scoped admission and claims
+                disables this fallback.
 
         Returns:
             DailyQueue instance
@@ -1365,7 +1405,7 @@ class OperationsMixin(QueueBusinessServiceMixinBase):
         # keep their committed entries; only NEW resolutions converge.
         # The advisory lock above serializes (day, specialist) creators,
         # so this read cannot race a concurrent doctor-queue insert.
-        if queue_tag:
+        if queue_tag and reuse_other_doctor_tags:
             doctor_day_queue = (
                 db.query(DailyQueue)
                 .filter(
@@ -1447,6 +1487,7 @@ class OperationsMixin(QueueBusinessServiceMixinBase):
         default_start: int | None = None,
         queue_tag: str | None = None,
         scope: str = "per_queue",
+        live_numbering: bool = False,
     ) -> int:
         """
         Возвращает следующий номер в очереди.
@@ -1489,6 +1530,7 @@ class OperationsMixin(QueueBusinessServiceMixinBase):
 
         if scope == "global":
             max_number = db.query(func.max(OnlineQueueEntry.number)).scalar() or 0
+            max_number = max(max_number, self._last_transferred_ticket(db, None))
             return max(max_number + 1, fallback_start)
 
         if daily_queue is None:
@@ -1513,11 +1555,49 @@ class OperationsMixin(QueueBusinessServiceMixinBase):
             # the next writer re-reads a fresh snapshot (READ COMMITTED)
             # after the previous number landed. Per-queue scope only —
             # numbers may still repeat ACROSS queues.
-            db.execute(
+            locked_id = db.execute(
                 select(DailyQueue.id)
                 .where(DailyQueue.id == daily_queue.id)
                 .with_for_update()
-            )
+            ).scalar_one_or_none()
+            # A stale or RLS-filtered queue can yield no row and take no lock.
+            if locked_id is None:
+                raise QueueNotFoundError(f"DailyQueue {daily_queue.id} not found")
+
+        if live_numbering:
+            # Bare historical "online" rows can be morning QR entries.
+            # Do not infer remote reservations from that ambiguous source.
+            # A still-waiting, never-called confirmation may reserve a slot
+            # ahead of the live sequence, but no existing number is reused.
+            occupied_numbers: set[int] = set()
+            last_issued = 0
+            for number, source, status, called_at in db.execute(
+                select(
+                    OnlineQueueEntry.number,
+                    OnlineQueueEntry.source,
+                    OnlineQueueEntry.status,
+                    OnlineQueueEntry.called_at,
+                ).where(
+                    OnlineQueueEntry.queue_id == daily_queue.id,
+                    OnlineQueueEntry.number >= 1,
+                )
+            ):
+                occupied_numbers.add(number)
+                if not (
+                    source == "confirmation"
+                    and status == "waiting"
+                    and called_at is None
+                ):
+                    last_issued = max(last_issued, number)
+
+            if daily_queue.specialist_id is not None:
+                last_issued = max(
+                    last_issued, self._last_transferred_ticket(db, daily_queue.id)
+                )
+            candidate = last_issued + 1
+            while candidate in occupied_numbers:
+                candidate += 1
+            return candidate
 
         return self.calculate_next_number(db, daily_queue)
 
@@ -1534,6 +1614,7 @@ class OperationsMixin(QueueBusinessServiceMixinBase):
         is_clinic_wide: bool = False,
         queue_tag: str | None = None,
         commit: bool = True,
+        morning: bool = False,
     ) -> tuple[str, dict[str, Any]]:
         """
         Создаёт QR-токен для очереди и возвращает его вместе с метаданными.
@@ -1592,6 +1673,10 @@ class OperationsMixin(QueueBusinessServiceMixinBase):
         expires_at = now_local + timedelta(minutes=expires_minutes)
 
         token_value = secrets.token_urlsafe(32)
+        if morning:
+            # Private, short-lived and minted only by a verified poster scan.
+            morning_qr.require_open_day(day)
+            token_value = morning_qr.SESSION_PREFIX + token_value
         queue_token = QueueToken(
             token=token_value,
             day=day,
@@ -1805,6 +1890,7 @@ class OperationsMixin(QueueBusinessServiceMixinBase):
         day,
         queue_tag: str | None = None,
         settings: dict[str, Any] | None = None,
+        morning: bool = False,
     ) -> Doctor | None:
         """D-2 least-loaded routing: pick the doctor with the shortest
         ACTIVE queue (waiting+called entries) for ``day``; ties break to
@@ -1865,7 +1951,7 @@ class OperationsMixin(QueueBusinessServiceMixinBase):
 
         # Codex round-1 P1: rank BOOKABLE doctors first (see docstring).
         unbookable_ids = _unbookable_doctor_ids(
-            db, doctors, day, queue_tag, settings=settings
+            db, doctors, day, queue_tag, settings=settings, morning=morning
         )
         candidates = [d for d in doctors if d.id not in unbookable_ids]
         if not candidates:
@@ -2189,6 +2275,7 @@ class OperationsMixin(QueueBusinessServiceMixinBase):
             dict с полями entry, duplicate, specialist_name и т.д.
         """
         token_obj, token_meta = self.validate_queue_token(db, token_str)
+        morning = token_str.startswith(morning_qr.SESSION_PREFIX)
         queue_settings = self._load_queue_settings(db)
 
         day = token_meta.get("day") or token_obj.day
@@ -2449,6 +2536,7 @@ class OperationsMixin(QueueBusinessServiceMixinBase):
                             day,
                             queue_tag=profile_key,
                             settings=queue_settings,
+                            morning=morning,
                         )
 
                         # Если не нашли - это ошибка сопоставления профиля, а не повод
@@ -2471,6 +2559,7 @@ class OperationsMixin(QueueBusinessServiceMixinBase):
                                 specialist_id=doctor.id,
                                 queue_tag=queue_tag,
                                 defaults=defaults,
+                                reuse_other_doctor_tags=False,
                             )
                             if doctor.user:
                                 specialist_name = (
@@ -2570,6 +2659,7 @@ class OperationsMixin(QueueBusinessServiceMixinBase):
                         specialist_id=doctor.id,
                         queue_tag=queue_tag,
                         defaults=defaults,
+                        reuse_other_doctor_tags=False,
                     )
                 if doctor.user:
                     specialist_name = doctor.user.full_name or doctor.user.username
@@ -2710,14 +2800,21 @@ class OperationsMixin(QueueBusinessServiceMixinBase):
             raise QueueNotFoundError("Очередь больше не активна")
         db.refresh(daily_queue)
 
-        time_allowed, time_message = self.check_queue_time_window(
-            day,
-            daily_queue.opened_at,
-            daily_queue=daily_queue,
-            settings=queue_settings,
-        )
-        if not time_allowed:
-            raise QueueValidationError(time_message)
+        if morning:
+            # Re-read after locking. A form opened before reception cannot
+            # allocate a number once the registrar has opened the desk.
+            rejection = morning_qr.refusal(day, daily_queue)
+            if rejection:
+                raise QueueValidationError(rejection)
+        else:
+            time_allowed, time_message = self.check_queue_time_window(
+                day,
+                daily_queue.opened_at,
+                daily_queue=daily_queue,
+                settings=queue_settings,
+            )
+            if not time_allowed:
+                raise QueueValidationError(time_message)
 
         limits_ok, limits_message = self.check_queue_limits(db, daily_queue)
         if not limits_ok:
@@ -2732,6 +2829,7 @@ class OperationsMixin(QueueBusinessServiceMixinBase):
             telegram_id=telegram_id,
             source=source,
             auto_number=True,
+            live_numbering=True,
             commit=False,
         )
 
@@ -2783,6 +2881,7 @@ class OperationsMixin(QueueBusinessServiceMixinBase):
         status: str = "waiting",
         queue_time: datetime | None = None,
         auto_number: bool = False,
+        live_numbering: bool = False,
         commit: bool = True,
     ) -> OnlineQueueEntry:
         """
@@ -2809,6 +2908,7 @@ class OperationsMixin(QueueBusinessServiceMixinBase):
                 db,
                 daily_queue=queue_obj,
                 queue_tag=queue_obj.queue_tag,
+                live_numbering=live_numbering or source in {"desk", "qr"},
             )
 
         queue_dt = queue_time or self.get_local_timestamp(db)

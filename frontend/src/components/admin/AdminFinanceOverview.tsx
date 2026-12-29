@@ -269,7 +269,7 @@ const AdminFinanceOverview = () => {
           </div>
           <Select
             value={filterType}
-            onChange={(value: unknown) => setFilterType(String(value))}
+            onValueChange={(value) => setFilterType(String(value))}
             options={[
               { value: '', label: t('admin2.fo_filter_type_all') },
               { value: 'income', label: t('admin2.fo_filter_type_income') },
@@ -278,12 +278,12 @@ const AdminFinanceOverview = () => {
           />
           <Select
             value={filterCategory}
-            onChange={(value: unknown) => setFilterCategory(String(value))}
+            onValueChange={(value) => setFilterCategory(String(value))}
             options={getCategoryOptions(t)}
           />
           <Select
             value={filterDateRange}
-            onChange={(value: unknown) => setFilterDateRange(String(value))}
+            onValueChange={(value) => setFilterDateRange(String(value))}
             options={[
               { value: '', label: t('admin2.fo_filter_date_all') },
               { value: 'today', label: t('admin2.fo_filter_date_today') },
@@ -294,7 +294,7 @@ const AdminFinanceOverview = () => {
           />
           <Select
             value={financeFilterStatus}
-            onChange={(value: unknown) => setFinanceFilterStatus(String(value))}
+            onValueChange={(value) => setFinanceFilterStatus(String(value))}
             options={[
               { value: '', label: t('admin2.fo_filter_status_all') },
               { value: 'pending', label: t('admin2.fo_status_pending') },

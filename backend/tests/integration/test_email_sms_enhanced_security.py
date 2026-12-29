@@ -405,9 +405,21 @@ async def test_sms_transport_exception_does_not_expose_provider_payload(
     sender.sms_api_key = 'SYNTHETIC-API-KEY'
     sender.sms_api_url = 'https://example.invalid'
     post = AsyncMock(side_effect=RuntimeError('SYNTHETIC-CLINICAL-CANARY'))
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+    FakeClient.post = post
     monkeypatch.setattr(
         'app.services.email_sms_enhanced.httpx.AsyncClient',
-        lambda: SimpleNamespace(post=post),
+        FakeClient,
     )
     with caplog.at_level('ERROR'):
         ok, message = await sender.send_sms_enhanced(
@@ -487,9 +499,21 @@ def actual_sender(monkeypatch):
         raise_for_status=lambda: None, json=lambda: {'success': True}
     )
     post = AsyncMock(return_value=response)
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+    FakeClient.post = post
     monkeypatch.setattr(
         'app.services.email_sms_enhanced.httpx.AsyncClient',
-        lambda: SimpleNamespace(post=post),
+        FakeClient,
     )
     monkeypatch.setattr(endpoint, 'get_email_sms_enhanced_service', lambda: sender)
     return SimpleNamespace(sender=sender, post=post, mail=mail)

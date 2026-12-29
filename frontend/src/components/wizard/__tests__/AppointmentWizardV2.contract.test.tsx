@@ -156,7 +156,7 @@ describe('AppointmentWizardV2 registrar metadata contract', () => {
     expect(servicesLoadBlock).toContain('groupServices.map(wizardServiceFromCatalogEntry)');
     expect(servicesLoadBlock).toContain('setServicesData(allServices);');
     expect(servicesLoadBlock).not.toContain('getWizardServiceTabFilter(activeTab');
-    expect(servicesLoadBlock).not.toContain("api.get('/queues/profiles");
+    expect(servicesLoadBlock).not.toContain('api.get(\'/queues/profiles');
   });
 
   it('loads all services in edit mode while keeping category tabs active', () => {
@@ -277,8 +277,8 @@ describe('AppointmentWizardV2 pre-save revalidation contract (RQ-27.b, S-28)', (
     // Cart items without service_id → explicit re-add prompt; visits without
     // a valid service → explicit reload prompt. Both are early-return guards
     // BEFORE any write command — the registrar keeps their input.
-    expect(source).toContain("t('misc.aw_services_unprocessable_readd')");
-    expect(source).toContain("t('misc.aw_services_unprocessable_reload')");
+    expect(source).toContain('t(\'misc.aw_services_unprocessable_readd\')');
+    expect(source).toContain('t(\'misc.aw_services_unprocessable_reload\')');
   });
 
   it('stays isolated from catalog revalidation: no subscription to refresh events (input is never wiped mid-edit)', () => {
@@ -287,9 +287,27 @@ describe('AppointmentWizardV2 pre-save revalidation contract (RQ-27.b, S-28)', (
     // change/manual reload button. The RQ-27.a/.b revalidation events must
     // never reach the wizard — otherwise a background refresh could clobber
     // the unsaved draft.
-    expect(source).not.toContain("'registrar:session-refresh'");
-    expect(source).not.toContain("'queue-profiles:updated'");
-    expect(source).not.toContain("'departments:updated'");
-    expect(source).not.toContain("addEventListener('visibilitychange'");
+    expect(source).not.toContain('\'registrar:session-refresh\'');
+    expect(source).not.toContain('\'queue-profiles:updated\'');
+    expect(source).not.toContain('\'departments:updated\'');
+    expect(source).not.toContain('addEventListener(\'visibilitychange\'');
+  });
+});
+
+describe('registrar patient handoff from global search', () => {
+  it('opens the service step with the selected existing patient and offers an identity check', () => {
+    const source = readWizardSource();
+    expect(source).toContain('const selectedPatientId = !editMode');
+    expect(source).toContain('setCurrentStep(STEP_CART)');
+    expect(source).toContain('role="group"');
+    expect(source).toContain('t(\'misc.aw_selected_patient\')');
+    expect(source).toContain('t(\'misc.aw_change_patient\')');
+    expect(source).toContain('setCurrentStep(STEP_PATIENT)');
+  });
+
+  it('creates a visit using the clinic calendar day rather than the browser UTC date', () => {
+    const source = readWizardSource();
+    expect(source).toContain('const visitDate = getLocalDateString();');
+    expect(source).not.toContain('new Date().toISOString().split(\'T\')[0]');
   });
 });

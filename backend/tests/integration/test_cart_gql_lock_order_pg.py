@@ -36,11 +36,12 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date
+from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
@@ -59,12 +60,13 @@ from app.models import (  # noqa: F401 - register the complete metadata
     VisitService,
 )
 from app.models.clinic import ClinicSettings
+from app.models.encounter import Encounter
 from app.models.online_queue import DailyQueue, OnlineQueueEntry
 from app.models.payment_invoice import PaymentInvoice
 
 
 @pytest.fixture
-def cart_gql_engine():
+def cart_gql_engine(bind_owner_cart_lock):
     database_url = os.environ.get("DATABASE_URL", "sqlite:///:memory:")
     url = make_url(database_url)
     if url.get_backend_name() != "postgresql":
@@ -96,6 +98,7 @@ def cart_gql_engine():
     )
     try:
         Base.metadata.create_all(engine)
+        bind_owner_cart_lock(engine)
         yield engine
     finally:
         engine.dispose()
@@ -169,9 +172,9 @@ def test_cart_and_graphql_join_complete_without_deadlock(
         )
         seed.add(service)
         seed.flush()
-        # clinic day == host UTC day and an always-open online window: the
-        # cart computes its scope from date.today() while joinQueue uses the
-        # configured timezone — both must agree on the SAME (day, tag).
+        # An always-open online window with an explicit clinic timezone:
+        # the cart and joinQueue must agree on the same (clinic day, tag),
+        # even when the host and clinic calendar dates differ.
         seed.add_all(
             [
                 ClinicSettings(key="timezone", value="UTC", category="queue"),
@@ -179,6 +182,9 @@ def test_cart_and_graphql_join_complete_without_deadlock(
             ]
         )
         seed.commit()
+        from app.crud.clinic import clinic_today
+
+        clinic_day = clinic_today(seed)
         ids = {
             "admin": admin_user.id,
             "doctor": doctor.id,
@@ -243,6 +249,9 @@ def test_cart_and_graphql_join_complete_without_deadlock(
     # Pin the doctor lock MODE the mutation actually emits (FOR SHARE —
     # the FK-KEY-SHARE-compatible half of the fix pair).
     doctor_row_locks: list[str] = []
+    invoice_insert_columns: list[set[str]] = []
+    encounter_insert_columns: list[set[str]] = []
+    visit_insert_columns: list[set[str]] = []
 
     @event.listens_for(cart_gql_engine, "before_cursor_execute")
     def _capture_doctor_row_locks(
@@ -252,6 +261,24 @@ def test_cart_and_graphql_join_complete_without_deadlock(
             "FOR SHARE" in statement or "FOR UPDATE" in statement
         ):
             doctor_row_locks.append(statement)
+        if getattr(thread_role, "value", None) == "a":
+            match = re.match(
+                r"^\s*INSERT INTO payment_invoices\s*\(([^)]+)\)", statement
+            )
+            if match:
+                invoice_insert_columns.append(
+                    {column.strip().strip('"') for column in match.group(1).split(",")}
+                )
+            match = re.match(r"^\s*INSERT INTO encounters\s*\(([^)]+)\)", statement)
+            if match:
+                encounter_insert_columns.append(
+                    {column.strip().strip('"') for column in match.group(1).split(",")}
+                )
+            match = re.match(r"^\s*INSERT INTO visits\s*\(([^)]+)\)", statement)
+            if match:
+                visit_insert_columns.append(
+                    {column.strip().strip('"') for column in match.group(1).split(",")}
+                )
 
     # ── worker B: the REAL GraphQL join (DB part) ──────────────────────
     def run_graphql_join():  # type: ignore[no-untyped-def]
@@ -291,7 +318,7 @@ def test_cart_and_graphql_join_complete_without_deadlock(
                     services=[
                         ServiceItemRequest(service_id=ids["service"], quantity=1)
                     ],
-                    visit_date=date.today(),
+                    visit_date=clinic_day,
                     visit_time="10:00",
                     department="cardiology",
                 )
@@ -373,6 +400,46 @@ def test_cart_and_graphql_join_complete_without_deadlock(
     assert cart_assignment["queue_tag"] == queue_tag
     assert cart_assignment["number"] != gql_number
 
+    # A new cart encounter is not a legacy linkage operation.
+    assert len(encounter_insert_columns) == 1
+    assert "legacy_visit_id" not in encounter_insert_columns[0]
+
+    # An ordinary new visit has no completion, appointment-start,
+    # confirmation-token, repeat-proof or reminder evidence to write.
+    assert len(visit_insert_columns) == 1
+    assert visit_insert_columns[0] == {
+        "patient_id",
+        "encounter_id",
+        "status",
+        "notes",
+        "created_at",
+        "updated_at",
+        "completed_as_covering",
+        "discount_mode",
+        "approval_status",
+        "doctor_id",
+        "visit_date",
+        "visit_time",
+        "calendar_rescheduled",
+        "department",
+        "department_id",
+        "confirmed_at",
+        "confirmed_by",
+        "reminder_generation",
+        "source",
+    }
+
+    # Registering a pending invoice must not write provider/settlement fields.
+    assert len(invoice_insert_columns) == 1
+    assert not invoice_insert_columns[0] & {
+        "provider",
+        "provider_payment_id",
+        "provider_transaction_id",
+        "payment_url",
+        "updated_at",
+        "paid_at",
+    }
+
     # the doctor row lock the mutation emitted is FOR SHARE, never
     # FOR UPDATE (FK KEY SHARE compatibility is part of the fix contract)
     assert doctor_row_locks, "no doctor row lock was captured for joinQueue"
@@ -384,7 +451,7 @@ def test_cart_and_graphql_join_complete_without_deadlock(
         queue = (
             verify.query(DailyQueue)
             .filter(
-                DailyQueue.day == date.today(),
+                DailyQueue.day == clinic_day,
                 DailyQueue.specialist_id == ids["doctor"],
                 DailyQueue.queue_tag == queue_tag,
             )
@@ -408,10 +475,218 @@ def test_cart_and_graphql_join_complete_without_deadlock(
         assert visit is not None
         assert visit.patient_id == ids["cart_patient"]
         assert visit.status == "open"
-        # the cart's invoice was committed with the same transaction
+        assert visit.completed_by_user_id is None and not visit.completed_as_covering
         assert (
+            visit.started_appointment_id is None
+            and not visit.started_appointment_checked
+        )
+        assert visit.confirmation_token is None and visit.confirmation_channel is None
+        assert visit.confirmation_expires_at is None
+        assert (
+            visit.repeat_proof_generation is None
+            and visit.repeat_proof_consultation is None
+        )
+        assert visit.repeat_proof_doctor_user_id is None
+        assert visit.reminder_sent_at is None and visit.reminder_claimed_at is None
+        assert visit.price_context_generation >= 1
+        # Metadata-only fixture has no migration-installed triggers. A real
+        # migrated database must still generate its own assignment and epochs;
+        # the ordinary INSERT must never supply or suppress those fields.
+        migrated = verify.scalar(
+            text("SELECT to_regclass('alembic_version') IS NOT NULL")
+        )
+        if migrated:
+            owner = verify.get(Doctor, ids["doctor"])
+            assert owner is not None
+            assert visit.repeat_assigned_doctor_user_id == owner.user_id
+            assert (
+                visit.repeat_assigned_owner_generation == owner.repeat_owner_generation
+            )
+            assert visit.confirmation_context_epoch > 0
+            assert visit.repeat_evidence_generation > 0
+        else:
+            assert visit.repeat_assigned_doctor_user_id is None
+            assert visit.repeat_assigned_owner_generation is None
+            assert visit.confirmation_context_epoch == 0
+            assert visit.repeat_evidence_generation == 0
+        assert visit.allfree_encounter_identity == f"I{visit.encounter_id}"
+        encounter = verify.get(Encounter, visit.encounter_id)
+        assert encounter is not None
+        assert encounter.patient_id == ids["cart_patient"]
+        assert encounter.provenance == "new" and encounter.legacy_visit_id is None
+        assert encounter.generation > 0
+        # the cart's invoice was committed with the same transaction
+        invoice = (
             verify.query(PaymentInvoice)
             .filter(PaymentInvoice.patient_id == ids["cart_patient"])
-            .count()
-            == 1
+            .one()
+        )
+        assert invoice.id == outcome_a.invoice_id
+        assert invoice.status == "pending"
+        assert invoice.payment_method == "cash"
+        assert invoice.total_amount == outcome_a.total_amount == Decimal("100000.00")
+        assert invoice.registrar_encounter_id_snapshot == visit.encounter_id
+        assert invoice.registrar_encounter_generation_snapshot > 0
+        assert invoice.provider is None and invoice.provider_payment_id is None
+        assert invoice.provider_transaction_id is None and invoice.payment_url is None
+        assert invoice.paid_at is None and invoice.updated_at is None
+
+
+def test_ordinary_cart_encounter_marker_rollback_and_identity(cart_gql_engine):
+    from app.crud.visit import create_visit
+    from app.services.encounter_creation import (
+        EncounterCreationError,
+        create_standalone_encounter,
+        resolve_new_encounter,
+    )
+
+    with Session(cart_gql_engine, expire_on_commit=False) as db:
+        patient = Patient(first_name="SYNTHETIC-Cart", last_name="SYNTHETIC-Marker")
+        other = Patient(first_name="SYNTHETIC-Other", last_name="SYNTHETIC-Marker")
+        db.add_all([patient, other])
+        db.commit()
+        patient_id, other_id = patient.id, other.id
+        encounter = create_standalone_encounter(
+            db, patient_id=patient_id, ordinary_registrar_cart=True
+        )
+        assert (
+            resolve_new_encounter(db, patient_id=patient_id, encounter_id=encounter.id)
+            is encounter
+        )
+        with pytest.raises(EncounterCreationError):
+            resolve_new_encounter(db, patient_id=other_id, encounter_id=encounter.id)
+        encounter_id = encounter.id
+        with pytest.raises(EncounterCreationError):
+            create_visit(
+                db,
+                patient_id=other_id,
+                encounter_id=encounter_id,
+                ordinary_registrar_cart=True,
+                commit=False,
+            )
+        visit = create_visit(
+            db,
+            patient_id=patient_id,
+            encounter_id=encounter_id,
+            ordinary_registrar_cart=True,
+            commit=False,
+        )
+        visit_id = visit.id
+        assert visit.patient_id == patient_id and visit.encounter_id == encounter_id
+        assert visit.approval_status == "none"
+        db.rollback()
+        assert db.get(Visit, visit_id) is None
+        assert db.get(Encounter, encounter_id) is None
+        with pytest.raises(EncounterCreationError):
+            resolve_new_encounter(db, patient_id=patient_id, encounter_id=encounter_id)
+
+        encounter = create_standalone_encounter(
+            db, patient_id=patient_id, ordinary_registrar_cart=True
+        )
+        encounter_id = encounter.id
+        db.commit()
+        with pytest.raises(EncounterCreationError):
+            resolve_new_encounter(db, patient_id=patient_id, encounter_id=encounter_id)
+        stored = db.get(Encounter, encounter_id)
+        assert stored is not None and stored.patient_id == patient_id
+        assert stored.provenance == "new" and stored.legacy_visit_id is None
+
+
+def test_ordinary_cart_new_visit_preserves_derma_projection(cart_gql_engine):
+    from datetime import date, timedelta
+
+    from app.crud.visit import create_visit
+    from app.models.derma_history import DermaHistoryEntry
+    from app.models.emr_v2 import EMRRecord
+    from app.services.derma_history_projection import install_derma_history_listener
+    from app.services.encounter_creation import create_standalone_encounter
+    from tests.integration.test_derma_history_read_model import _derma_emr_data
+
+    install_derma_history_listener()
+    with Session(cart_gql_engine, expire_on_commit=False) as db:
+        patient = Patient(first_name="SYNTHETIC-Projection", last_name="SYNTHETIC-Cart")
+        db.add(patient)
+        db.flush()
+        old_date = date.today() - timedelta(days=5)
+        old = Visit(
+            patient_id=patient.id, visit_date=old_date, status="open", source="desk"
+        )
+        db.add(old)
+        db.flush()
+        old_emr = EMRRecord(
+            patient_id=patient.id,
+            visit_id=old.id,
+            data=_derma_emr_data(procedures=0),
+            created_by=1,
+        )
+        db.add(old_emr)
+        db.flush()
+        old_id, old_emr_id = old.id, old_emr.id
+        db.commit()
+        assert (
+            db.query(DermaHistoryEntry)
+            .filter_by(record_id=old_emr_id, source="emr", kind="examination")
+            .one()
+            .entry_date
+            == old_date
+        )
+
+        encounter = create_standalone_encounter(
+            db, patient_id=patient.id, ordinary_registrar_cart=True
+        )
+        today = date.today()
+        new_visit = create_visit(
+            db,
+            patient_id=patient.id,
+            encounter_id=encounter.id,
+            visit_date=today,
+            ordinary_registrar_cart=True,
+            commit=False,
+        )
+        assert new_visit.id != old_id
+        assert db.query(EMRRecord).filter_by(visit_id=new_visit.id).count() == 0
+        assert db.query(DermaHistoryEntry).filter_by(visit_id=new_visit.id).count() == 0
+        assert (
+            db.query(DermaHistoryEntry)
+            .filter_by(record_id=old_emr_id, source="emr", kind="examination")
+            .one()
+            .entry_date
+            == old_date
+        )
+        db.flush()
+        new_emr = EMRRecord(
+            patient_id=patient.id,
+            visit_id=new_visit.id,
+            data=_derma_emr_data(procedures=0),
+            created_by=1,
+        )
+        db.add(new_emr)
+        db.flush()
+        new_emr_id, new_visit_id = new_emr.id, new_visit.id
+        assert (
+            db.query(DermaHistoryEntry)
+            .filter_by(record_id=new_emr_id, source="emr", kind="examination")
+            .one()
+            .entry_date
+            == today
+        )
+        changed = today + timedelta(days=1)
+        new_visit.visit_date = changed
+        db.flush()
+        entry = (
+            db.query(DermaHistoryEntry)
+            .filter_by(record_id=new_emr_id, source="emr", kind="examination")
+            .one()
+        )
+        db.refresh(entry)
+        assert entry.entry_date == changed
+        db.rollback()
+        assert db.get(Visit, new_visit_id) is None
+        assert db.query(DermaHistoryEntry).filter_by(visit_id=new_visit_id).count() == 0
+        assert (
+            db.query(DermaHistoryEntry)
+            .filter_by(record_id=old_emr_id, source="emr", kind="examination")
+            .one()
+            .entry_date
+            == old_date
         )

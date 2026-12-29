@@ -1,14 +1,15 @@
 """Exercise the actual deploy script with every host mutation replaced.
 
-No real git sync, process kill/start, network call or migration is possible:
+No real git sync, process kill/start, HTTP call, migration or release proof:
 all commands are mocked inside a disposable PowerShell child. Only the
-hard-coded root, mutex name and alembic executable are redirected; the
+hard-coded root, mutex name and Python executable are redirected; the
 script's control flow is executed unchanged.
 """
 from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -25,6 +26,9 @@ $script:OtherRevision = 'b' * 40
 $script:RemoteRevision = $script:Revision
 $script:LocalRevision = $script:Revision
 $script:Started = $false
+$script:Migrated = $false
+$script:FreshHealth = $false
+$script:LaunchId = $null
 $script:Listener = 12001
 $script:Now = [datetime]'2026-01-01T00:00:00Z'
 if ($env:PROBE_SCENARIO -eq 'no-listener') { $script:Listener = $null }
@@ -57,9 +61,18 @@ function git {
     throw "Unexpected mocked git command: $args"
 }
 function Set-Location { param($LiteralPath) }
-function Push-Location { param($Path) }
-function Pop-Location { }
-function Test-Path { param($Path, $LiteralPath) return $true }
+function Push-Location {
+    param($Path)
+    if ($Path -ne (Join-Path $env:PROBE_ROOT 'backend')) { throw 'Wrong working directory' }
+    $script:InBackend = $true
+}
+function Pop-Location { $script:InBackend = $false }
+function Test-Path {
+    param($Path, $LiteralPath, $PathType)
+    if ($env:PROBE_SCENARIO -eq 'missing-config' -and $LiteralPath -like '*alembic.ini') { return $false }
+    if ($env:PROBE_SCENARIO -eq 'missing-env' -and $LiteralPath -like '*env.py') { return $false }
+    return $true
+}
 function New-ProbeListener([int]$ProcessId, [string]$Address = '127.0.0.1') {
     return [pscustomobject]@{ OwningProcess = $ProcessId; LocalAddress = $Address; LocalPort = 18000 }
 }
@@ -91,20 +104,79 @@ function Get-Date {
     return $script:Now
 }
 function Invoke-MigrationProbe {
+    if (-not $script:InBackend) { throw 'Python must run from backend' }
+    $command = $args -join ' '
+    $helper = Join-Path $env:PROBE_ROOT 'scripts\verify_frontend_release.py'
+    if ($script:LaunchId -and $args.Count -eq 7 -and
+        $command -ceq "-I -B $helper --revision $script:Revision --launch-id $script:LaunchId") {
+        if (-not $script:DeployMutex -or -not $script:Migrated -or -not $script:FreshHealth) {
+            throw 'Release proof before verified rollout'
+        }
+        Record-Probe 'verify-release'
+        switch ($env:PROBE_SCENARIO) {
+            'release-launch-failure' { throw 'private diagnostic' }
+            'release-no-exit-code' {
+                Write-Error 'private diagnostic'
+                return
+            }
+            # Windows PowerShell 5.1 maps redirected native stderr (including
+            # informational messages) to this nonterminating error stream.
+            'release-stderr' { Write-Error 'private diagnostic' }
+            'release-rejected' {
+                $global:LASTEXITCODE = 1
+                return 'private diagnostic'
+            }
+        }
+        $global:LASTEXITCODE = 0
+        return
+    }
+    if ($command -ceq '-I -B -m alembic -c alembic.ini --version') {
+        Record-Probe 'preflight'
+        $global:LASTEXITCODE = 0
+        switch ($env:PROBE_SCENARIO) {
+            'blocked-launch' { throw 'private diagnostic' }
+            'preflight-stderr' { Write-Error 'private diagnostic' }
+            'module-failure' { $global:LASTEXITCODE = 1 }
+            'invalid-version' { return 'private diagnostic' }
+        }
+        return 'alembic 1.18.4'
+    }
+    if ($command -cne '-I -B -m alembic -c alembic.ini upgrade head') {
+        throw 'Unexpected migration command'
+    }
     Record-Probe 'migrate'
     $global:LASTEXITCODE = 0
     if ($env:PROBE_SCENARIO -eq 'migration-failure') { $global:LASTEXITCODE = 1 }
+    $script:Migrated = $global:LASTEXITCODE -eq 0
 }
 function Start-Process {
     param($FilePath, $ArgumentList, $WorkingDirectory, $WindowStyle)
+    $launcher = Join-Path $env:PROBE_ROOT 'scripts\run_uvicorn_prod.ps1'
+    if ($FilePath -cne 'powershell.exe' -or
+        ($ArgumentList[0..4] -join ' ') -cne "-NoProfile -ExecutionPolicy Bypass -File $launcher") {
+        throw 'Unexpected launcher'
+    }
+    if ($env:PROBE_SCENARIO -in @('deploy', 'default-deploy', 'no-listener', 'restart', 'skip-migrations', 'pinned-skip')) {
+        if ($ArgumentList.Count -ne 5) { throw 'Unexpected frontend launch parameter' }
+    } else {
+        if (-not $script:Migrated -or $ArgumentList.Count -ne 7 -or $ArgumentList[5] -cne '-FrontendLaunchId' -or
+            $ArgumentList[6] -cnotmatch '\A[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}\z' -or
+            $ArgumentList[6] -eq $env:APP_FRONTEND_LAUNCH_ID) { throw 'Missing fresh launch ID' }
+        $script:LaunchId = $ArgumentList[6]
+    }
     Record-Probe 'start'
     $script:Started = $true
     $script:Listener = 12002
 }
 function Invoke-RestMethod {
-    param($Uri, $TimeoutSec)
+    param($Uri, $TimeoutSec, $MaximumRedirection, $Headers)
     if ($Uri -ne 'http://127.0.0.1:18000/api/v1/health') { throw 'Unexpected mocked HTTP request' }
+    $script:FreshHealth = $script:Started -and $MaximumRedirection -eq 0 -and $Headers['Cache-Control'] -eq 'no-cache'
     switch ($env:PROBE_SCENARIO) {
+        'health-not-boolean' { return [pscustomobject]@{ ok = 'false'; db = 'ok'; revision = $script:Revision } }
+        'health-not-ready' { return [pscustomobject]@{ ok = $false; db = 'ok'; revision = $script:Revision } }
+        'database-array' { return [pscustomobject]@{ ok = $true; db = @('ok'); revision = $script:Revision } }
+        'revision-array' { return [pscustomobject]@{ ok = $true; db = 'ok'; revision = @($script:Revision) } }
         'revision-missing' { return [pscustomobject]@{ ok = $true; db = 'ok' } }
         'revision-wrong' {
             return [pscustomobject]@{ ok = $true; db = 'ok'; revision = $script:OtherRevision }
@@ -123,21 +195,27 @@ function Invoke-RestMethod {
 $text = [IO.File]::ReadAllText($env:PROBE_SOURCE)
 $rootAssignment = "`$MainTree = 'C:\final'"
 $mutexAssignment = "`$MutexName = 'Global\FinalClinicProductionRestart'"
-$alembicAssignment = "`$alembic = Join-Path (Join-Path `$backendDir '.venv\Scripts') 'alembic.exe'"
-foreach ($anchor in @($rootAssignment, $mutexAssignment, $alembicAssignment)) {
+$pythonAssignment = "`$python = Join-Path `$backendDir '.venv\Scripts\python.exe'"
+foreach ($anchor in @($rootAssignment, $mutexAssignment, $pythonAssignment)) {
     if (-not $text.Contains($anchor)) { throw "Test anchor missing; refuse execution" }
 }
 $text = $text.Replace($rootAssignment, ("`$MainTree = '" + $env:PROBE_ROOT + "'"))
-$text = $text.Replace($mutexAssignment, ("`$MutexName = 'review-test-" + [guid]::NewGuid().ToString('N') + "'"))
-$text = $text.Replace($alembicAssignment, "`$alembic = 'Invoke-MigrationProbe'")
+$text = $text.Replace($mutexAssignment, ("`$MutexName = 'review-test-" + [guid]::NewGuid().ToString('D') + "'"))
+$text = $text.Replace($pythonAssignment, "`$python = 'Invoke-MigrationProbe'")
 $block = [scriptblock]::Create($text)
 switch ($env:PROBE_SCENARIO) {
+    'deploy' { & $block -Deploy }
+    'default-deploy' { & $block }
+    'no-listener' { & $block -Deploy }
     'restart' { & $block -RestartRuntime }
     'check-only' { & $block -CheckOnly }
     'skip-migrations' { & $block -Deploy -SkipMigrations }
-    'pinned-deploy' { & $block -Deploy -ExpectedRevision $script:Revision }
-    'pin-mismatch' { & $block -Deploy -ExpectedRevision $script:Revision }
-    default { & $block -Deploy }
+    'pinned-skip' { & $block -Deploy -SkipMigrations -ExpectedRevision $script:Revision }
+    'pin-abbreviated' { & $block -Deploy -ExpectedRevision 'abcdef1' }
+    'pin-trailing-newline' { & $block -Deploy -ExpectedRevision ($script:Revision + [char]10) }
+    'pin-restart' { & $block -RestartRuntime -ExpectedRevision $script:Revision }
+    'pin-check' { & $block -CheckOnly -ExpectedRevision $script:Revision }
+    default { & $block -Deploy -ExpectedRevision $script:Revision }
 }
 """
 
@@ -145,49 +223,78 @@ switch ($env:PROBE_SCENARIO) {
 @pytest.mark.parametrize(
     ('scenario', 'expected_exit', 'expected_events'),
     [
-        ('deploy', 0, ['fetch', 'stop', 'migrate', 'start']),
-        ('pinned-deploy', 0, ['fetch', 'merge', 'stop', 'migrate', 'start']),
+        ('deploy', 0, ['fetch', 'preflight', 'stop', 'migrate', 'start']),
+        ('default-deploy', 0, ['fetch', 'preflight', 'stop', 'migrate', 'start']),
+        ('pinned-deploy', 0, ['fetch', 'merge', 'preflight', 'stop', 'migrate', 'start', 'verify-release']),
+        ('pinned-synced', 0, ['fetch', 'preflight', 'stop', 'migrate', 'start', 'verify-release']),
+        ('preflight-stderr', 0, ['fetch', 'preflight', 'stop', 'migrate', 'start', 'verify-release']),
+        ('release-stderr', 0, ['fetch', 'preflight', 'stop', 'migrate', 'start', 'verify-release']),
+        ('release-no-exit-code', 1, ['fetch', 'preflight', 'stop', 'migrate', 'start', 'verify-release']),
+        ('release-launch-failure', 1, ['fetch', 'preflight', 'stop', 'migrate', 'start', 'verify-release']),
+        ('release-rejected', 1, ['fetch', 'preflight', 'stop', 'migrate', 'start', 'verify-release']),
+        ('pin-abbreviated', 1, []),
+        ('pin-trailing-newline', 1, []),
+        ('pin-restart', 1, []),
+        ('pin-check', 1, []),
         ('pin-mismatch', 1, ['fetch']),
         ('invalid-origin-revision', 1, ['fetch']),
-        ('stop-failure', 1, ['fetch', 'stop']),
-        ('migration-failure', 1, ['fetch', 'stop', 'migrate']),
+        ('missing-config', 1, ['fetch']),
+        ('missing-env', 1, ['fetch']),
+        ('blocked-launch', 1, ['fetch', 'preflight']),
+        ('module-failure', 1, ['fetch', 'preflight']),
+        ('invalid-version', 1, ['fetch', 'preflight']),
+        ('stop-failure', 1, ['fetch', 'preflight', 'stop']),
+        ('migration-failure', 1, ['fetch', 'preflight', 'stop', 'migrate']),
         ('restart', 0, ['stop', 'start']),
         ('check-only', 0, ['fetch']),
         ('skip-migrations', 0, ['fetch', 'stop', 'start']),
-        ('no-listener', 0, ['fetch', 'migrate', 'start']),
-        ('database-unavailable', 1, ['fetch', 'stop', 'migrate', 'start']),
-        ('revision-missing', 1, ['fetch', 'stop', 'migrate', 'start']),
-        ('revision-wrong', 1, ['fetch', 'stop', 'migrate', 'start']),
-        ('listener-missing', 1, ['fetch', 'stop', 'migrate', 'start']),
-        ('listener-old', 1, ['fetch', 'stop', 'migrate', 'start']),
-        ('listener-ambiguous', 1, ['fetch', 'stop', 'migrate', 'start']),
-        ('listener-wildcard', 1, ['fetch', 'stop', 'migrate', 'start']),
-        ('listener-unknown-pid', 1, ['fetch', 'stop', 'migrate', 'start']),
+        ('pinned-skip', 0, ['fetch', 'stop', 'start']),
+        ('no-listener', 0, ['fetch', 'preflight', 'migrate', 'start']),
+        ('health-not-boolean', 1, ['fetch', 'preflight', 'stop', 'migrate', 'start']),
+        ('health-not-ready', 1, ['fetch', 'preflight', 'stop', 'migrate', 'start']),
+        ('database-array', 1, ['fetch', 'preflight', 'stop', 'migrate', 'start']),
+        ('revision-array', 1, ['fetch', 'preflight', 'stop', 'migrate', 'start']),
+        ('database-unavailable', 1, ['fetch', 'preflight', 'stop', 'migrate', 'start']),
+        ('revision-missing', 1, ['fetch', 'preflight', 'stop', 'migrate', 'start']),
+        ('revision-wrong', 1, ['fetch', 'preflight', 'stop', 'migrate', 'start']),
+        ('listener-missing', 1, ['fetch', 'preflight', 'stop', 'migrate', 'start']),
+        ('listener-old', 1, ['fetch', 'preflight', 'stop', 'migrate', 'start']),
+        ('listener-ambiguous', 1, ['fetch', 'preflight', 'stop', 'migrate', 'start']),
+        ('listener-wildcard', 1, ['fetch', 'preflight', 'stop', 'migrate', 'start']),
+        ('listener-unknown-pid', 1, ['fetch', 'preflight', 'stop', 'migrate', 'start']),
         (
             'listener-replaced-during-health',
             1,
-            ['fetch', 'stop', 'migrate', 'start', 'replace-listener'],
+            ['fetch', 'preflight', 'stop', 'migrate', 'start', 'replace-listener'],
         ),
     ],
 )
-def test_deploy_migration_order(tmp_path, scenario, expected_exit, expected_events):
-    pwsh = shutil.which('pwsh')
+@pytest.mark.parametrize('shell', ['pwsh', 'powershell.exe'] if os.name == 'nt' else ['pwsh'])
+def test_deploy_migration_order(tmp_path, scenario, expected_exit, expected_events, shell):
+    pwsh = shutil.which(shell)
     if not pwsh:
         pytest.skip('PowerShell is required for the host-command mock harness')
     harness = tmp_path / 'harness.ps1'
     harness.write_text(HARNESS)
     log = tmp_path / 'events.log'
-    env = dict(os.environ, PROBE_SCENARIO=scenario, PROBE_SOURCE=str(SOURCE),
+    env = dict(os.environ, PROBE_SCENARIO=scenario, PROBE_SOURCE=str(SOURCE), APP_FRONTEND_LAUNCH_ID="c" * 32,
                PROBE_ROOT=str(tmp_path), PROBE_LOG=str(log))
     result = subprocess.run(
         [pwsh, '-NoProfile', '-File', str(harness)],
-        env=env, capture_output=True, text=True, timeout=30, check=False,
+        cwd=tmp_path, env=env, capture_output=True, text=True, errors='replace', timeout=30, check=False,
     )
     events = log.read_text().splitlines() if log.exists() else []
     evidence = json.dumps({'scenario': scenario, 'exit': result.returncode, 'events': events})
     output = result.stdout + result.stderr
+    assert not re.search(r"\b[0-9a-f]{32}\b", output), "Launch identifier in deploy output"
     assert result.returncode == expected_exit, evidence + output
     assert events == expected_events, evidence
+    assert 'private diagnostic' not in output
+    assert ('frontend readiness verified' in output) == (expected_exit == 0 and 'verify-release' in expected_events)
+    if scenario in ('release-launch-failure', 'release-no-exit-code', 'release-rejected'):
+        assert 'API running, frontend promotion held' in output
+    if scenario in ('missing-config', 'missing-env', 'blocked-launch', 'module-failure', 'invalid-version'):
+        assert 'Alembic preflight failed' in output
     if expected_exit == 0 and 'start' in expected_events:
         assert 'deploy_restart: healthy' in output
         assert ('deploy_restart: verified revision ' in output) == (scenario != 'restart')

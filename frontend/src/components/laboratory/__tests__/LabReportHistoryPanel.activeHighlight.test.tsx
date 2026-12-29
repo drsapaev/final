@@ -13,9 +13,10 @@
  * Red-first: on the pre-fix source no row is highlighted even with an open
  * report.
  */
-import { render, screen } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ThemeProvider } from '@/contexts/ThemeContext';
+import i18n from '@/i18n';
 
 import LabReportHistoryPanel from '../LabReportHistoryPanel';
 
@@ -84,5 +85,59 @@ describe('LABH-FE-001 — the open report is highlighted in the history', () => 
     renderPanel(null);
     expect(historyRow('SYNTHETIC Пациент А').getAttribute('aria-current')).toBeNull();
     expect(historyRow('SYNTHETIC Пациент Б').getAttribute('aria-current')).toBeNull();
+  });
+});
+
+describe('Recent report filters and accessible report identity', () => {
+  afterEach(async () => {
+    await act(async () => { await i18n.changeLanguage('ru'); });
+  });
+
+  it('distinguishes a filtered-out result from no saved reports', () => {
+    const onSeverityFilterChange = vi.fn();
+    const recent = (reports: typeof HISTORY_ITEMS, filter: string) => (
+      <ThemeProvider>
+        <LabReportHistoryPanel showRecentReportsBrowser recentReports={reports} historySeverityFilter={filter}
+          onSeverityFilterChange={onSeverityFilterChange} onOpenInstance={vi.fn()} />
+      </ThemeProvider>
+    );
+    const { rerender } = render(recent(HISTORY_ITEMS, 'all'));
+    fireEvent.click(screen.getByRole('button', { name: 'Критические' }));
+    expect(onSeverityFilterChange).toHaveBeenCalledWith('critical');
+    rerender(recent(HISTORY_ITEMS, 'critical'));
+    expect(screen.getByText(i18n.t('queue.history_no_matches'))).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Критические', pressed: true })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Все', pressed: false })).toBeVisible();
+    rerender(recent([], 'all'));
+    expect(screen.getByText(i18n.t('queue.history_no_saved'))).toBeVisible();
+  });
+
+  it.each([
+    ['ru', 'Без отклонений', 'Критично'], ['en', 'No abnormalities', 'Critical'],
+    ['kk', 'Ауытқулар жоқ', 'Критикалық'], ['uz-Latn', 'Og‘ishlar yo‘q', 'Kritik'],
+    ['uz-Cyrl', 'Оғишлар йўқ', 'Критик'],
+  ])('distinguishes otherwise identical reports in %s and preserves keyboard navigation', async (language, clean, critical) => {
+    await act(async () => { await i18n.changeLanguage(language); });
+    const onOpenInstance = vi.fn();
+    const reports = [
+      { ...HISTORY_ITEMS[0], visit_id: 801 },
+      { ...HISTORY_ITEMS[0], id: 78, visit_id: 802, critical_findings_count: 1 },
+    ];
+    render(<ThemeProvider>
+      <LabReportHistoryPanel showRecentReportsBrowser recentReports={reports}
+        onSeverityFilterChange={vi.fn()} onOpenInstance={onOpenInstance} />
+    </ThemeProvider>);
+    const first = screen.getByRole('button', { name: /#78/ });
+    const second = screen.getByRole('button', { name: /#77/ });
+    expect(first).toHaveAccessibleName(new RegExp(critical));
+    expect(second).toHaveAccessibleName(new RegExp(clean));
+    expect(first).toHaveAccessibleName(/802/);
+    expect(second).toHaveAccessibleName(/801/);
+    expect(first).toHaveTextContent(new Date(HISTORY_ITEMS[0].created_at).toLocaleString(language));
+    first.focus();
+    fireEvent.keyDown(first, { key: 'ArrowDown' });
+    expect(second).toHaveFocus();
+    fireEvent.click(second);
+    expect(onOpenInstance).toHaveBeenCalledWith(77);
   });
 });

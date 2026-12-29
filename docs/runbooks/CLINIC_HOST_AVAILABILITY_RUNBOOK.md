@@ -103,6 +103,48 @@ No task settings change is required, but diagnostics become active only after
 the tracked runner reaches the Windows host. This does not explain historical
 task errors that were not recorded.
 
+### Windows PostgreSQL archive coverage
+
+Before changing the application's database login, follow
+[Windows PostgreSQL role separation](WINDOWS_POSTGRES_ROLE_SEPARATION.md).
+A split installation uses its own scheduled reader and separate profile.
+The backend scheduler and in-process dump and restore cannot use that login.
+
+For local public backups the runner checks read access in a read-only,
+repeatable-read transaction. Where RLS applies it requires a literal
+unconditional permissive SELECT policy for this login and rejects filtering
+restrictive policies. It exports the snapshot to pg_dump, compares each
+table's row count against the archive COPY stream in memory and checks all
+sequence entries before encryption. The counts include empty tables.
+Unproven visibility, unsupported relation types, missing schemas or mismatched
+coverage stop publication. Investigate the fixed stage in the attempt report.
+Never add a bare --enable-row-security to work around a failed dump.
+
+Check the actual Task Scheduler action and installed script before manual recovery.
+Pass both local executables together with --pg-dump and --pg-restore. Use
+--preserve-existing for scheduled and manual recovery runs. This retains all
+local encrypted files and records an independent report for each run. Without
+this flag a successful offsite run rotates local archives to the most recent 14.
+Monitor free space before running the job.
+
+The original --source local --schema public command remains public only.
+When private capabilities exist, public by itself cannot restore their
+cross-schema dependencies. Use --include-capabilities with those two options
+to select exactly public and its derived capability namespace. First test
+locally without --offsite-r2. With approval for this expanded offsite scope,
+add --offsite-r2 and check the verified public+capabilities manifest,
+local_prod_paired_ archive and daily/encrypted-paired/ key. These archives
+have separate retention. To roll back the scope, remove the opt-in flag
+and preserve the last verified paired archive. Do not treat public-only
+success as proof of full recovery.
+
+Run backend/tests/integration/test_windows_backup_restore_scope_pg.py with
+BACKUP_SCOPE_PG_BIN set to the PostgreSQL bin directory for an isolated
+synthetic rehearsal. Check role provisioning and restore dependencies
+separately before a recovery. Sequence values are nontransactional.
+The snapshot proves table visibility and counts, not a global freeze of
+sequence values or a complete disaster-recovery rehearsal.
+
 ## 4. Morning-after checklist
 
 1. `curl https://api.finalclinic.fyi/api/v1/health` → `{"ok":true,"db":"ok"}`.
@@ -110,7 +152,7 @@ task errors that were not recorded.
    `checks.backup.status == "ok"` (the manifest-based check: the scheduled
    task writes `backups/last_backup_report.json` only after the full chain
    — dump → archive verify → encrypt → R2 upload with SHA-256 — succeeded;
-   `archive` names today's `local_prod_schema_public_*.dump.enc`).
+   the archive name matches the configured public or paired scope).
 3. R2 bucket `finalclinic-db-backups` lists the same key under
    `daily/encrypted-public/`.
 4. `tools/cloudflared.log` tail shows 4× `Registered tunnel connection`
@@ -121,8 +163,19 @@ task errors that were not recorded.
 ## 5. Known operational boundaries
 
 - Host sleep/hibernate on AC = **forbidden** (§1).
-- No process supervisor yet: a killed uvicorn stays dead until reboot or
-  manual start — chaos-scenario #1 in #2774 measures this deliberately
-  before any watchdog decision.
+- The Windows launcher runs `app.windows_server` on 127.0.0.1:18000. A
+  disconnect during AcceptEx (WinError 64) gets up to four retries, 50 ms
+  apart. Other accept errors propagate immediately. If the listener closes,
+  Uvicorn drains requests and exits with a failure code. Its graceful
+  connection drain has a 30 second timeout.
+- Verify the scheduled watchdog is active. The recovery path in
+  `ops/windows/watchdog_runtime.ps1` uses the deployment mutex and
+  `-RestartRuntime` after consecutive failures. Check the listener and
+  `/api/v1/health` locally and through the public API. Record a continued
+  outage if either check fails. A running Python process alone is insufficient.
+- Validate changes on an ephemeral loopback port using
+  `scripts/tests/test_windows_uvicorn_accept.py` and the launcher harness.
+  Roll out only via the guarded main deployment. To roll back this fix,
+  revert the launcher and entry point together and revalidate the release.
 - Offsite copies live in R2 (`daily/` ×30d, `weekly/` ×84d lifecycle,
   owner-managed). Local copies are convenience, not the backup of record.

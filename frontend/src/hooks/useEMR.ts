@@ -246,21 +246,17 @@ export function useEMR(
         if (isPatientContextMismatch(error)) return handlePatientContextChanged();
         const status = error?.response?.status;
         const message = getAccessDeniedMessage(error);
-        logger.warn(`[FIX:EMR${status}] ${operation} blocked by access control`, {
-            visitId,
-            specialty,
-            status,
-            message
-        });
+        logger.warn(`[FIX:EMR${status}] ${operation} blocked by access control`, { status });
         writeAccessDeniedRef.current = true;
         setWriteAccessDenied(true);
-        dispatch(emrActions.saveError(message));
+        // The UI needs the status, not a server message or a guessed error category.
+        dispatch(emrActions.saveError({ status }));
         return {
             accessDenied: true,
             status,
             message
         };
-    }, [handlePatientContextChanged, specialty, visitId]);
+    }, [handlePatientContextChanged]);
 
     // =========================================================================
     // LOAD EMR
@@ -731,6 +727,14 @@ export function useEMR(
                 // error state for the current one.
                 return null;
             }
+            // Amendment input belongs to the modal, not to the ordinary draft
+            // conflict flow. A stale row must be reloaded before another write.
+            const detail = apiError.response?.data?.detail;
+            if (apiError.response?.status === 409 && typeof detail === 'object' && detail !== null
+                && 'error' in detail && detail.error === 'CONFLICT') {
+                dispatch(emrActions.saveError({ status: 409 }));
+                return { conflict: true };
+            }
             dispatch(emrActions.saveError(apiError.message || 'Ошибка внесения поправки'));
             throw error;
         }
@@ -775,13 +779,25 @@ export function useEMR(
 
     const canUndo = state.history.length > 0;
     const canRedo = state.future.length > 0;
+    // SET_FIELD appends one provenance entry in the same undo frame as the
+    // inserted text. Never undo an intervening edit, even in another section.
+    const priorSources = state.history.at(-1)?.content_sources;
+    const sources = state.data.content_sources;
+    const latest = Array.isArray(sources) ? sources.at(-1) : null;
+    const canUndoTreatmentInsertion = canUndo && Array.isArray(sources)
+        && sources.length === (Array.isArray(priorSources) ? priorSources.length : 0) + 1
+        && latest?.field === 'medications'
+        && (latest.source === 'template' || latest.source === 'section_template');
 
     // =========================================================================
     // AUTO-LOAD
     // =========================================================================
     useEffect(() => {
         if (autoLoad && visitId) {
-            loadEMR();
+            // Another tab may have saved since this visit was last closed.
+            // Revalidate on entry only. loadEMR still coalesces pending reads
+            // and reports failures to the reducer for the current visit.
+            void loadEMR(true).catch(() => undefined);
         }
     }, [autoLoad, visitId, loadEMR]);
 
@@ -814,6 +830,7 @@ export function useEMR(
         isSigned: state.emr?.status === 'signed',
         isAmended: state.emr?.status === 'amended',
         canUndo,
+        canUndoTreatmentInsertion,
         canRedo,
 
         // Actions

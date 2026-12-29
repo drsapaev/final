@@ -91,7 +91,8 @@ describe('Telegram Mini App deep-link guardrails', () => {
     });
 
     expect(panelGates).toContain('selectedCapability?.preview_enabled');
-    expect(panelGates).toContain('selectedCapability?.create_enabled');
+    expect(panelGates).not.toContain('selectedCapability?.create_enabled');
+    expect(appSource).toContain('<PatientBookingPanel');
     expect(panelGates).not.toContain('URLSearchParams');
     expect(panelGates).not.toContain('location.search');
     expect(capabilityGrid).toContain('const isSelected = key === selectedSection;');

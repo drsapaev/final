@@ -1,5 +1,6 @@
 import { useTranslation } from '../../i18n/useTranslation';
-import { api } from '../../api/client';
+import { buildApiUrl } from '../../api/runtime';
+import { ensureCSRFToken } from '../../api/client';
 import { useEffect, useMemo, useState } from 'react';
 import type { CSSProperties } from 'react';
 import {
@@ -137,6 +138,28 @@ const parseRecipients = (value: string) =>
     .map((recipient: string) => recipient.trim())
     .filter(Boolean);
 
+export const buildBulkRecipients = (type: string, recipients: string[]) =>
+  recipients.map((recipient) =>
+    type === 'email' ? { email: recipient } : { phone: recipient }
+  );
+
+export const buildBulkQuery = (batchSize: number, delay: number) => {
+  const params = new URLSearchParams({
+    batch_size: String(batchSize),
+    delay_between_batches: String(delay)
+  });
+  return params.toString();
+};
+
+export const buildMutationHeaders = async () => {
+  const csrfToken = await ensureCSRFToken();
+  return {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${tokenManager.getAccessToken()}`,
+    ...(csrfToken ? { 'X-CSRF-Token': csrfToken } : {})
+  } as Record<string, string>;
+};
+
 const EmailSMSManager = () => {
   useTheme();
   const { t: rawT } = useTranslation();
@@ -191,7 +214,7 @@ const EmailSMSManager = () => {
   const loadStatistics = async () => {
     try {
       setLoading(true);
-      const response = await fetch('/email-sms/statistics', {
+      const response = await fetch(buildApiUrl('/email-sms/statistics'), {
         headers: { Authorization: `Bearer ${tokenManager.getAccessToken()}` }
       });
       const data = await response.json();
@@ -207,7 +230,7 @@ const EmailSMSManager = () => {
 
   const loadTemplates = async () => {
     try {
-      const response = await fetch('/email-sms/templates', {
+      const response = await fetch(buildApiUrl('/email-sms/templates'), {
         headers: { Authorization: `Bearer ${tokenManager.getAccessToken()}` }
       });
       const data = await response.json();
@@ -222,12 +245,10 @@ const EmailSMSManager = () => {
   const sendTestEmail = async () => {
     try {
       setLoading(true);
-      const response = await fetch('/email-sms/test-email', {
+      const response = await fetch(buildApiUrl('/email-sms/test-email'), {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${tokenManager.getAccessToken()}`
-        },
+        headers: await buildMutationHeaders(),
+        credentials: 'include',
         body: JSON.stringify({
           to_email: emailForm.to,
           subject: emailForm.subject || t('misc.esm_test_email_subject_default'),
@@ -247,12 +268,10 @@ const EmailSMSManager = () => {
   const sendTestSMS = async () => {
     try {
       setLoading(true);
-      const response = await fetch('/email-sms/test-sms', {
+      const response = await fetch(buildApiUrl('/email-sms/test-sms'), {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${tokenManager.getAccessToken()}`
-        },
+        headers: await buildMutationHeaders(),
+        credentials: 'include',
         body: JSON.stringify({
           phone: smsForm.phone,
           message: smsForm.message || t('misc.esm_test_sms_message_default')
@@ -272,19 +291,17 @@ const EmailSMSManager = () => {
     try {
       setLoading(true);
       const endpoint = bulkForm.type === 'email' ? 'send-bulk-email' : 'send-bulk-sms';
-      const response = await fetch(`/email-sms/${endpoint}`, {
+      const query = buildBulkQuery(bulkForm.batchSize, bulkForm.delay);
+      const response = await fetch(buildApiUrl(`/email-sms/${endpoint}?${query}`), {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${tokenManager.getAccessToken()}`
-        },
+        headers: await buildMutationHeaders(),
+        credentials: 'include',
         body: JSON.stringify({
-          recipients: bulkForm.recipients,
-          subject: bulkForm.subject,
-          message: bulkForm.message,
-          template_name: bulkForm.template,
-          batch_size: bulkForm.batchSize,
-          delay_between_batches: bulkForm.delay
+          recipients: buildBulkRecipients(bulkForm.type, bulkForm.recipients),
+          ...(bulkForm.type === 'email'
+            ? { subject: bulkForm.subject }
+            : { message: bulkForm.message }),
+          template_name: bulkForm.template || undefined
         })
       });
       const data = await response.json();
@@ -300,9 +317,10 @@ const EmailSMSManager = () => {
   const resetStatistics = async () => {
     try {
       setLoading(true);
-      const response = await fetch('/email-sms/reset-statistics', {
+      const response = await fetch(buildApiUrl('/email-sms/reset-statistics'), {
         method: 'POST',
-        headers: { Authorization: `Bearer ${tokenManager.getAccessToken()}` }
+        headers: await buildMutationHeaders(),
+        credentials: 'include',
       });
       const data = await response.json();
       if (data.success) {

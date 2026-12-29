@@ -9,6 +9,7 @@ import { visualizer } from "rollup-plugin-visualizer";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { productionApiMarker } from "./src/api/productionBuild";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -18,9 +19,18 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 function serviceWorkerCacheBustingPlugin(): Plugin {
   const version =
     process.env.VERCEL_GIT_COMMIT_SHA || `local-${Date.now().toString(36)}`;
+  let releaseMarker = "";
   return {
     name: "clinic-sw-cache-busting",
     apply: "build",
+    configResolved(config) {
+      releaseMarker = productionApiMarker(
+        process.env.VERCEL_ENV,
+        version,
+        config.env.VITE_API_BASE_URL,
+        config.define?.["import.meta.env.VITE_API_BASE_URL"],
+      );
+    },
     generateBundle() {
       const template = fs.readFileSync(
         path.resolve(__dirname, "sw.template.js"),
@@ -29,7 +39,7 @@ function serviceWorkerCacheBustingPlugin(): Plugin {
       this.emitFile({
         type: "asset",
         fileName: "sw.js",
-        source: template.replaceAll("__SW_BUILD_VERSION__", version),
+        source: releaseMarker + template.replaceAll("__SW_BUILD_VERSION__", version),
       });
     },
   };
@@ -109,7 +119,9 @@ function createPlugins(enableBundleVisualizer: boolean, enableNitro: boolean): P
   return plugins;
 }
 
-export default defineConfig(({ mode }) => ({
+export default defineConfig(({ command, mode }) => ({
+  // Strip diagnostics from built chunks only. Keep the dev server console intact.
+  esbuild: command === 'build' ? { drop: ['console', 'debugger'] } : {},
   plugins: createPlugins(
     mode === "analyze" ||
       process.env.ANALYZE_BUNDLE === "true" ||
@@ -150,14 +162,7 @@ export default defineConfig(({ mode }) => ({
   build: {
     // Увеличиваем лимит для больших файлов (vendor чанк может быть большим)
     chunkSizeWarningLimit: 1500,
-    // Минификация
-    minify: 'terser',
-    terserOptions: {
-      compress: {
-        drop_console: true,
-        drop_debugger: true
-      }
-    },
+    minify: 'esbuild',
     // audit/phase-final, BS-63: manualChunks splits vendor bundle.
     // Previously all vendor code landed in one chunk via Vite's default
     // heuristic. recharts (300KB+) was eagerly imported in CashierPanel;

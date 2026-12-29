@@ -231,6 +231,53 @@ describe('DermaVisitGallery', () => {
     expect(body.get('tags')).toBe('dermatology,photo,after');
   });
 
+  it('keeps browsing and AI available in read-only mode while blocking upload and delete (DERMAGALLERY-FE-008)', async () => {
+    const files = [
+      { id: 5, mime_type: 'image/jpeg', tags: ['dermatology', 'photo', 'examination'] },
+    ];
+    apiState.get.mockImplementation(async (url: string) => {
+      if (url === '/files/') return listResponse(files, 2);
+      if (url === '/files/5/preview') return { data: imageBlob };
+      throw new Error(`unexpected GET ${url}`);
+    });
+    apiState.post.mockResolvedValue({ data: { status: 'error' } });
+
+    render(<DermaVisitGallery patientId={42} visitId={900} readOnly />);
+    await waitFor(() => {
+      expect(screen.getByRole('img')).toBeTruthy();
+    });
+
+    const input = screen.getByLabelText('derma.derma_gallery_upload_aria') as HTMLInputElement;
+    expect(input.disabled).toBe(true);
+    fireEvent.change(input, {
+      target: { files: fileList([new File(['synthetic'], 'blocked.jpg', { type: 'image/jpeg' })]) },
+    });
+    expect(apiState.post).not.toHaveBeenCalled();
+
+    // Browsing controls stay live: category chips and pagination are enabled.
+    const beforeChip = screen.getByRole('button', { name: 'derma.derma_gallery_category_before' }) as HTMLButtonElement;
+    expect(beforeChip.disabled).toBe(false);
+    const loadMore = screen.getByRole('button', { name: 'derma.derma_gallery_load_more' }) as HTMLButtonElement;
+    expect(loadMore.disabled).toBe(false);
+
+    // AI analysis remains available in read-only mode.
+    fireEvent.click(screen.getByTitle('derma.derma_gallery_ai_button'));
+    await waitFor(() => {
+      expect(apiState.post).toHaveBeenCalledWith('/ai/v2/analyze-skin-file', {
+        visit_id: 900,
+        file_id: 5,
+      });
+    });
+
+    // No delete affordance is rendered.
+    expect(screen.queryByTitle('derma.derma_gallery_delete_confirm')).toBeNull();
+
+    fireEvent.click(beforeChip);
+    await waitFor(() => {
+      expect(screen.getByText('derma.derma_gallery_empty_category')).toBeTruthy();
+    });
+  });
+
   it('deletes a photo only after an explicit confirmation and refreshes the list (DERMAGALLERY-FE-006)', async () => {
     let files = [
       { id: 5, mime_type: 'image/jpeg', tags: ['dermatology', 'photo', 'examination'] },

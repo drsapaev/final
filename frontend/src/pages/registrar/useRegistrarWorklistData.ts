@@ -41,7 +41,6 @@ import logger from '../../utils/logger';
 import tokenManager from '../../utils/tokenManager';
 import notify from '../../services/notify';
 import { getLocalDateString } from '../../utils/dateUtils';
-import { getErrorMessage } from '../../utils/errorHandler';
 import type { HttpApiError } from '../../types/errors';
 import type { Appointment } from '../../types/domain/clinic';
 import { adaptQueueEntry } from './registrarQueueAdapter';
@@ -293,9 +292,9 @@ export const useRegistrarWorklistData = ({
       }
 
       // Используем новый эндпоинт для получения очередей на указанную дату
-      const dateParam = calendarDate || getLocalDateString();
+      let dateParam = calendarDate || getLocalDateString();
 
-      const response = await api.get('/registrar/queues/today', { params: { target_date: dateParam } }) as import('axios').AxiosResponse<Record<string, unknown>>;
+      const response = await api.get('/registrar/queues/today', { params: { target_date: calendarDate || undefined } }) as import('axios').AxiosResponse<Record<string, unknown>>;
 
       // RQ-22 (S-19): a newer request has started while this one was in
       // flight — this response is stale and must not overwrite the sample.
@@ -305,6 +304,10 @@ export const useRegistrarWorklistData = ({
 
       // Axios successful response
       const data = response.data;
+      if (typeof data.date === 'string') {
+        if (calendarDate && data.date !== calendarDate) throw new Error('Queue day changed');
+        dateParam = data.date;
+      }
 
       // REG-FE-034 (audit ledger 3803): контракт канонического ответа —
       // объект с массивом queues (backend _today_queues.py сериализует
@@ -360,11 +363,6 @@ export const useRegistrarWorklistData = ({
         });
 
         logger.info(`📊 Загружено ${appointmentsData.length} записей для специальности: ${activeTab || 'все'}`);
-
-        // Отладка: показываем ID всех загруженных записей
-        if (appointmentsData.length > 0) {
-          logger.info('📋 ID всех загруженных записей:', appointmentsData.map((a) => a.id));
-        }
 
         // ✅ ИСПРАВЛЕНО: Пустая очередь - это нормально, не переключаемся в демо-режим
         if (appointmentsData.length === 0) {
@@ -446,8 +444,7 @@ export const useRegistrarWorklistData = ({
         return 'failed';
       } else {
         // Other errors (network, 404, 500, etc.)
-        logger.error('❌ Backend недоступен для загрузки записей:', getErrorMessage(error));
-        logger.error('❌ Детали ошибки:', error);
+        logger.error('[Registrar] Queue data unavailable');
         if (isSuperseded()) {
           return 'superseded';
         }
@@ -479,6 +476,17 @@ export const useRegistrarWorklistData = ({
     // change effect re-run behavior on language switch, e.g. an extra
     // calendar-date reload while the calendar is open on a non-today date).
   }, [enrichAppointmentsWithPatientData, calendarDate, activeTab, appointmentsCount]);
+
+  useEffect(() => {
+    let day = getLocalDateString();
+    const refresh = () => { void loadAppointments({ source: 'clinic_day_refresh' }); };
+    const timer = window.setInterval(() => {
+      const next = getLocalDateString();
+      if (day !== next) { day = next; refresh(); }
+    }, 15000);
+    window.addEventListener('online', refresh);
+    return () => { window.clearInterval(timer); window.removeEventListener('online', refresh); };
+  }, [loadAppointments]);
 
   // Слушаем обновления отделений от админ-панели
   useEffect(() => {
@@ -620,8 +628,8 @@ export const useRegistrarWorklistData = ({
     try {
       logger.info('RegistrarPanel: load-more delegates to canonical queue loader');
       await loadAppointments({ source: 'load_more', silent: true });
-    } catch (error: unknown) {
-      logger.error('Ошибка загрузки дополнительных записей:', error);
+    } catch {
+      logger.error('[Registrar] Cannot load additional rows');
     } finally {
       dispatch({ type: 'PAGINATION_PATCH', patch: { loadingMore: false } });
     }

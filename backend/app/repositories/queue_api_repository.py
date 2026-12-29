@@ -132,6 +132,8 @@ class QueueApiRepository:
 
     # UX Audit Registrar #7: close_daily_queue — сброс opened_at.
     def set_opened_at_none(self, daily_queue: DailyQueue) -> None:
+        if daily_queue.morning_qr_closed_at is None:
+            daily_queue.morning_qr_closed_at = daily_queue.opened_at
         daily_queue.opened_at = None
         self.db.commit()
 
@@ -150,6 +152,8 @@ class QueueApiRepository:
         return (
             self.db.query(OnlineQueueEntry)
             .filter(OnlineQueueEntry.id == entry_id)
+            .populate_existing()
+            .with_for_update(of=OnlineQueueEntry)
             .first()
         )
 

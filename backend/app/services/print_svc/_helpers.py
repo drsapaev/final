@@ -2,6 +2,7 @@
 
 Split from print_service.py.
 """
+
 from __future__ import annotations
 
 from app.services.print_svc._base import *  # noqa: F401, F403
@@ -24,7 +25,6 @@ class HelpersMixin(PrintServiceMixinBase):
             logger.warning("[FIX] System printer discovery failed: %s", e)
             return []
 
-
     async def sync_system_printers(self) -> list[PrinterConfig]:
         """Синхронизировать локальные системные принтеры в БД."""
         discovered = await self.discover_system_printers()
@@ -44,7 +44,6 @@ class HelpersMixin(PrintServiceMixinBase):
             logger.info("[FIX] Synced %s system printers", len(synced))
 
         return synced
-
 
     def _discover_windows_printers_sync(self) -> list[dict[str, Any]]:
         """Обнаружить локальные принтеры в Windows через PowerShell."""
@@ -81,7 +80,6 @@ class HelpersMixin(PrintServiceMixinBase):
                 discovered.append(normalized)
 
         return discovered
-
 
     def _discover_unix_printers_sync(self) -> list[dict[str, Any]]:
         """Обнаружить локальные принтеры в Unix-подобных системах."""
@@ -127,7 +125,6 @@ class HelpersMixin(PrintServiceMixinBase):
 
         return [item for item in discovered if item]
 
-
     def _normalize_discovered_printer(
         self, raw: dict[str, Any], *, system_name: str
     ) -> dict[str, Any] | None:
@@ -142,14 +139,18 @@ class HelpersMixin(PrintServiceMixinBase):
         if not name:
             return None
 
-        driver_name = str(raw.get("DriverName") or raw.get("driverName") or name).strip()
+        driver_name = str(
+            raw.get("DriverName") or raw.get("driverName") or name
+        ).strip()
         port_name = str(raw.get("PortName") or raw.get("portName") or name).strip()
         comment = str(raw.get("Comment") or raw.get("comment") or "").strip()
         location = str(raw.get("Location") or raw.get("location") or "").strip()
         display_name = comment or location or name
         printer_type = self._infer_printer_type(name, driver_name)
         paper_width, paper_height = self._infer_paper_size(printer_type)
-        is_default = bool(raw.get("Default") or raw.get("default") or raw.get("isDefault"))
+        is_default = bool(
+            raw.get("Default") or raw.get("default") or raw.get("isDefault")
+        )
         status = self._infer_printer_status(raw)
 
         return {
@@ -169,7 +170,6 @@ class HelpersMixin(PrintServiceMixinBase):
             "location": location,
         }
 
-
     def _infer_printer_type(self, name: str, driver_name: str) -> str:
         haystack = f"{name} {driver_name}".lower()
 
@@ -184,14 +184,14 @@ class HelpersMixin(PrintServiceMixinBase):
 
         return "A4"
 
-
     def _infer_paper_size(self, printer_type: str) -> tuple[int | None, int | None]:
         if printer_type == "ESC/POS":
-            return 58, None
+            # Printer/driver names identify a thermal device, not its media.
+            # Neither discovery command reads the actual selected paper form.
+            return None, None
         if printer_type == "A5":
             return 148, 210
         return 210, 297
-
 
     def _infer_printer_status(self, raw: dict[str, Any]) -> str:
         if raw.get("WorkOffline") or raw.get("workOffline"):
@@ -209,10 +209,7 @@ class HelpersMixin(PrintServiceMixinBase):
 
         return "online"
 
-
-    def _upsert_discovered_printer(
-        self, printer_data: dict[str, Any]
-    ) -> PrinterConfig:
+    def _upsert_discovered_printer(self, printer_data: dict[str, Any]) -> PrinterConfig:
         """Создать или обновить конфигурацию принтера из системного инвентаря."""
         printer = crud_print.get_printer_by_name(self.db, printer_data["name"])
         if not printer:
@@ -235,8 +232,8 @@ class HelpersMixin(PrintServiceMixinBase):
             printer.printer_type = printer_data["printer_type"]
             printer.connection_type = printer_data["connection_type"]
             printer.device_path = printer_data["device_path"]
-            printer.paper_width = printer_data["paper_width"]
-            printer.paper_height = printer_data["paper_height"]
+            # Inventory refresh has no measured media geometry. Keep the
+            # configured paper form (including intentionally unknown sizes).
             printer.margins = printer_data["margins"]
             printer.encoding = printer_data["encoding"]
             printer.active = True
@@ -245,7 +242,6 @@ class HelpersMixin(PrintServiceMixinBase):
         self.db.commit()
         self.db.refresh(printer)
         return printer
-
 
     async def generate_receipt(
         self,
@@ -312,21 +308,15 @@ class HelpersMixin(PrintServiceMixinBase):
         )
         receipt_data.setdefault(
             "clinic_phone",
-            receipt_data.get("clinic_phone")
-            or clinic_data.get("phone")
-            or "",
+            receipt_data.get("clinic_phone") or clinic_data.get("phone") or "",
         )
         receipt_data.setdefault(
             "clinic_address",
-            receipt_data.get("clinic_address")
-            or clinic_data.get("address")
-            or "",
+            receipt_data.get("clinic_address") or clinic_data.get("address") or "",
         )
         receipt_data.setdefault(
             "clinic_website",
-            receipt_data.get("clinic_website")
-            or clinic_data.get("website")
-            or "",
+            receipt_data.get("clinic_website") or clinic_data.get("website") or "",
         )
         receipt_data.setdefault(
             "cashier",
@@ -336,7 +326,11 @@ class HelpersMixin(PrintServiceMixinBase):
         receipt_data.setdefault(
             "doctor",
             receipt_data.get("doctor")
-            or {"full_name": user.full_name if user else "Врач", "specialty_name": "", "cabinet": ""},
+            or {
+                "full_name": user.full_name if user else "Врач",
+                "specialty_name": "",
+                "cabinet": "",
+            },
         )
 
         # Дополняем данными из БД
@@ -370,12 +364,20 @@ class HelpersMixin(PrintServiceMixinBase):
 
         payment_block = receipt_data.setdefault("payment", {})
         if isinstance(payment_block, dict):
-            payment_block["services"] = payment_block.get("services") or receipt_data.get("services", [])
+            payment_block["services"] = payment_block.get(
+                "services"
+            ) or receipt_data.get("services", [])
             payment_block["method_name"] = payment_block.get("method_name") or "cash"
-            payment_block["total"] = payment_block.get("total", receipt_data.get("amount", 0))
-            payment_block["subtotal"] = payment_block.get("subtotal", payment_block.get("total", 0))
+            payment_block["total"] = payment_block.get(
+                "total", receipt_data.get("amount", 0)
+            )
+            payment_block["subtotal"] = payment_block.get(
+                "subtotal", payment_block.get("total", 0)
+            )
             payment_block["discount"] = payment_block.get("discount", 0)
-            payment_block["paid_amount"] = payment_block.get("paid_amount", payment_block.get("total", 0))
+            payment_block["paid_amount"] = payment_block.get(
+                "paid_amount", payment_block.get("total", 0)
+            )
             payment_block["change"] = payment_block.get("change", 0)
 
         # Добавляем метаданные
@@ -395,7 +397,6 @@ class HelpersMixin(PrintServiceMixinBase):
             printer_name=printer_name,
             user=user,
         )
-
 
     async def generate_ticket(
         self,
@@ -496,7 +497,6 @@ class HelpersMixin(PrintServiceMixinBase):
             user=user,
         )
 
-
     def get_print_template(
         self,
         document_type: str,
@@ -538,7 +538,6 @@ class HelpersMixin(PrintServiceMixinBase):
             ),
         }
 
-
     def test_print(self, printer_name: str) -> dict[str, Any]:
         """Тестовая печать"""
         test_data = {
@@ -574,5 +573,3 @@ def get_print_service() -> PrintService:
 
     db = SessionLocal()
     return PrintService(db)
-
-

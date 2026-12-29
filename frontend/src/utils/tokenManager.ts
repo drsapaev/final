@@ -12,10 +12,62 @@
 import logger from './logger';
 import { safeJsonParse } from '../utils/safeJsonParse';
 import { decodeJwtClaims, numericClaim } from './jwt';
+import { changeRefreshGeneration } from '../api/refreshCoordination';
 
 const TOKEN_KEY = 'auth_token';
 const REFRESH_TOKEN_KEY = 'refresh_token';
 const USER_KEY = 'user';
+
+// The Mini App has a different principal, audience and refresh endpoint.
+// Keep its credentials in a dedicated tab-scoped namespace.
+const MINI_APP_SESSION_KEY = 'telegram_mini_app_session';
+export interface TelegramMiniAppStoredSession {
+  context: string;
+  access_token: string;
+  refresh_token: string;
+  expires_at: number;
+}
+let miniAppMemory: TelegramMiniAppStoredSession | null = null;
+let miniAppStorageAvailable = true;
+
+export const miniAppTokenManager = {
+  get(): TelegramMiniAppStoredSession | null {
+    if (!miniAppStorageAvailable) return miniAppMemory;
+    let serialized: string | null;
+    try {
+      serialized = sessionStorage.getItem(MINI_APP_SESSION_KEY);
+    } catch {
+      miniAppStorageAvailable = false;
+      return miniAppMemory;
+    }
+    try {
+      const value: unknown = JSON.parse(serialized || 'null');
+      if (!value || typeof value !== 'object') return null;
+      const row = value as Record<string, unknown>;
+      if (typeof row.context !== 'string' || typeof row.access_token !== 'string'
+        || typeof row.refresh_token !== 'string' || typeof row.expires_at !== 'number') return null;
+      return row as unknown as TelegramMiniAppStoredSession;
+    } catch {
+      return null;
+    }
+  },
+  set(value: TelegramMiniAppStoredSession): void {
+    miniAppMemory = value;
+    try {
+      sessionStorage.setItem(MINI_APP_SESSION_KEY, JSON.stringify(value));
+    } catch {
+      miniAppStorageAvailable = false;
+    }
+  },
+  clear(): void {
+    miniAppMemory = null;
+    try {
+      sessionStorage.removeItem(MINI_APP_SESSION_KEY);
+    } catch {
+      miniAppStorageAvailable = false;
+    }
+  },
+};
 
 /**
  * Менеджер токенов
@@ -65,10 +117,12 @@ export const tokenManager = {
   setRefreshToken(token: string | null | undefined): void {
     try {
       if (token) {
+        if (sessionStorage.getItem(REFRESH_TOKEN_KEY) === token) return;
         sessionStorage.setItem(REFRESH_TOKEN_KEY, token);
       } else {
         sessionStorage.removeItem(REFRESH_TOKEN_KEY);
       }
+      changeRefreshGeneration(Boolean(token));
     } catch (error) {
       logger.error('Error setting refresh token:', error);
     }
@@ -106,6 +160,7 @@ export const tokenManager = {
     try {
       sessionStorage.removeItem(TOKEN_KEY);
       sessionStorage.removeItem(REFRESH_TOKEN_KEY);
+      changeRefreshGeneration(false);
       sessionStorage.removeItem(USER_KEY);
     } catch (error) {
       logger.error('Error clearing tokens:', error);

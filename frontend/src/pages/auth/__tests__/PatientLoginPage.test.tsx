@@ -48,7 +48,10 @@ vi.mock('../../../api/publicBooking', async () => {
     getPublicBookingOptions: vi.fn(),
     getPublicBookingAvailability: vi.fn(),
     createPatientPublicBookingRequest: vi.fn(),
-    resubmitPatientPublicBookingRequest: vi.fn(),
+    getPatientPublicBookingAttemptRecovery: vi.fn(),
+    createPatientPublicBookingAttemptRecovery: vi.fn(),
+    resolvePatientPublicBookingAttemptRecovery: vi.fn(),
+    submitPatientPublicBookingAttemptRecovery: vi.fn(),
     getPublicBookingPath: (locale: string) => locale === 'ru' ? '/ru/booking' : '/booking',
   };
 });
@@ -73,11 +76,14 @@ import { ensureCSRFToken } from '../../../api/client';
 import { replaceAccessOnlySession, setProfile, setToken } from '../../../stores/auth';
 import {
   clearPendingPublicBookingSelection,
+  createPatientPublicBookingAttemptRecovery,
   createPatientPublicBookingRequest,
+  getPatientPublicBookingAttemptRecovery,
   getPendingPublicBookingLocale,
   getPublicBookingAvailability,
   getPublicBookingOptions,
-  resubmitPatientPublicBookingRequest,
+  resolvePatientPublicBookingAttemptRecovery,
+  submitPatientPublicBookingAttemptRecovery,
 } from '../../../api/publicBooking';
 
 const mockedRequestOtp = vi.mocked(requestPatientOtp);
@@ -171,7 +177,17 @@ describe('PatientLoginPage (Phase 0 PR-B)', () => {
       slots: ['09:00:00'],
     }) as never);
     vi.mocked(createPatientPublicBookingRequest).mockResolvedValue({ id: 'new-request' } as never);
-    vi.mocked(resubmitPatientPublicBookingRequest).mockResolvedValue({ id: 'same-request', status: 'pending' } as never);
+    vi.mocked(getPatientPublicBookingAttemptRecovery).mockResolvedValue(null);
+    vi.mocked(createPatientPublicBookingAttemptRecovery).mockImplementation(async (input) => ({
+      id: 'recovery-record',
+      operation: input.operation,
+      request_id: input.requestId ?? null,
+      idempotency_key: input.idempotencyKey,
+      request_body: input.requestBody,
+      expires_at: new Date(Date.now() + 15 * 60_000).toISOString(),
+    }) as never);
+    vi.mocked(resolvePatientPublicBookingAttemptRecovery).mockResolvedValue(undefined);
+    vi.mocked(submitPatientPublicBookingAttemptRecovery).mockResolvedValue(undefined);
   });
 
   it.each(['sms', 'passkey'])('requires a second factor after %s before installing a session', async (method) => {
@@ -489,14 +505,29 @@ describe('PatientLoginPage (Phase 0 PR-B)', () => {
     fireEvent.click(resubmitButton);
     await screen.findByRole('heading', { name: /Новое время отправлено регистратору/ });
 
-    expect(resubmitPatientPublicBookingRequest).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(resubmitPatientPublicBookingRequest).mock.calls[0][0]).toBe(requestId);
-    expect(vi.mocked(resubmitPatientPublicBookingRequest).mock.calls[0][1]).toMatchObject({
+    expect(createPatientPublicBookingAttemptRecovery).toHaveBeenCalledTimes(1);
+    const recoveryInput = vi.mocked(createPatientPublicBookingAttemptRecovery).mock.calls[0][0];
+    expect(recoveryInput).toMatchObject({
+      operation: 'resubmit_request',
+      requestId,
+      sessionGeneration: 1,
+    });
+    expect(JSON.parse(recoveryInput.requestBody)).toMatchObject({
       expected_version: 6,
       appointment_date: todayInTashkent(),
       appointment_time: '09:00',
       expected_settings_version: 1,
     });
+    expect(submitPatientPublicBookingAttemptRecovery).toHaveBeenCalledWith(
+      expect.objectContaining({
+        operation: 'resubmit_request',
+        request_id: requestId,
+        idempotency_key: recoveryInput.idempotencyKey,
+        request_body: recoveryInput.requestBody,
+      }),
+      1,
+    );
+    expect(resolvePatientPublicBookingAttemptRecovery).toHaveBeenCalledWith('recovery-record', 1);
     expect(createPatientPublicBookingRequest).not.toHaveBeenCalled();
   });
 });

@@ -2,8 +2,9 @@
  * REG-FE-056 — registrar queue ticket identity belongs to the backend.
  * These are synthetic UI fixtures; never use production patient records.
  */
-import { afterEach, describe, expect, it } from 'vitest';
-import { cleanup, render, renderHook, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react';
+import type { ReactNode } from 'react';
 import type { Appointment } from '../../../types/domain/clinic';
 import type { AppointmentRow } from '../appointmentsTableContracts';
 import { buildAppointmentsTableColumns, useAppointmentsTableRenderers } from '../appointmentsTableColumns';
@@ -11,6 +12,14 @@ import { getLocalDateString } from '../../../utils/dateUtils';
 import { generateCSV } from '../../../pages/registrar/registrarCsv';
 import { adaptQueueEntry } from '../../../pages/registrar/registrarQueueAdapter';
 import { computeRegistrarWorklistRows } from '../../../pages/registrar/registrarWorklistRows';
+
+vi.mock('../../ui/macos', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../ui/macos')>();
+  return {
+    ...actual,
+    Tooltip: ({ children }: { children: ReactNode }) => children,
+  };
+});
 
 afterEach(() => cleanup());
 
@@ -81,7 +90,7 @@ describe('REG-FE-056: registrar ticket column', () => {
       queue_numbers: [],
       cabinet: '205',
     });
-    expect(screen.getByText('—')).toBeTruthy();
+    expect(screen.getByText('registrarPanel.rp_queue_no_ticket')).toBeTruthy();
     expect(screen.queryByText('1')).toBeNull();
     expect(screen.queryByText('205')).toBeNull();
   });
@@ -109,7 +118,7 @@ describe('REG-FE-056: registrar ticket column', () => {
       queue_numbers: [{ number: sentinel, queue_tag: 'cardiology', status: 'waiting' }],
       daily_queue_id: null,
     });
-    expect(screen.getByText('—')).toBeTruthy();
+    expect(screen.getByText('registrarPanel.rp_queue_no_ticket')).toBeTruthy();
     expect(screen.queryByText(String(sentinel))).toBeNull();
   });
 
@@ -302,5 +311,270 @@ describe('registrar online intake direction', () => {
     expect(cell).toBeDefined();
     render(<div>{cell?.(null, visible, 0)}</div>);
     expect(screen.getByText('K01')).toBeTruthy();
+  });
+});
+
+describe('registrar daily worklist layout', () => {
+  const getColumns = (isDoctorView = false, onActionClick = () => {}, compact = true) => {
+    const { result } = renderHook(() => useAppointmentsTableRenderers({
+      t,
+      services: {},
+      data: [] as AppointmentRow[],
+      preferCanonicalQueueNumber: true,
+    }));
+    return buildAppointmentsTableColumns({
+      t,
+      isDoctorView,
+      compactRegistrarWorklist: compact,
+      registrarWorklist: !isDoctorView,
+      showCheckboxes: false,
+      selectedRows: new Set(),
+      paginatedData: [],
+      handleRowSelect: () => {},
+      handleSelectAll: () => {},
+      onActionClick,
+      ...result.current,
+      formatPhoneNumber: (phone) => phone,
+      getDisplayAmount: (record) => Number(record.cost ?? 0),
+    });
+  };
+
+  it.each([false, true])('keeps a visible payment opener for focus return (compact %s)', (compact) => {
+    const row: AppointmentRow = {
+      id: 401,
+      remaining_amount: 10000,
+      available_actions: ['mark_paid'],
+      grouped_records: [
+        { visit_id: 401, available_actions: ['mark_paid'] },
+        { visit_id: 402, available_actions: [] },
+      ],
+    };
+    const onActionClick = vi.fn(() => document.activeElement);
+    const column = getColumns(false, onActionClick, compact).find(({ key }) => key === 'actions');
+    const { container } = render(<div>{column?.render?.(null, row, 0)}</div>);
+    const pay = screen.getByText('misc.eat_payment');
+    const menu = container.querySelector('details');
+    if (compact) {
+      expect(menu).toBeTruthy();
+      menu!.open = true;
+      pay.focus();
+    }
+    fireEvent.mouseDown(pay);
+    fireEvent.click(pay);
+    expect(onActionClick).toHaveBeenCalledOnce();
+    expect(onActionClick.mock.results[0].value).toBe(compact ? menu?.querySelector('summary') : pay);
+    if (compact) expect(menu?.open).toBe(false);
+  });
+
+  it.each([false, true])('keeps the server currency on verified totals (compact %s)', (compact) => {
+    const row: AppointmentRow = { id: 401, cost: 42000, currency: 'KZT', remaining_amount: 27000 };
+    const column = getColumns(false, vi.fn(), compact).find(({ key }) => key === (compact ? 'payment_type' : 'cost'));
+    const { container } = render(<div>{column?.render?.(null, row, 0)}</div>);
+    expect(container).toHaveTextContent('KZT');
+    expect(container).not.toHaveTextContent('misc.eat_amount_with_currency');
+    if (compact) expect(container.querySelector('.eat-worklist-payment-balance')).toHaveTextContent('KZT');
+  });
+
+  it('uses six daily-action columns in the recommended order', () => {
+    const columns = getColumns();
+    expect(columns.map(({ key }) => key)).toEqual([
+      'queue_number', 'patient_fio', 'queue_doctor_name', 'status', 'payment_type', 'actions',
+    ]);
+  });
+
+  it('keeps a single visit service and date available in the patient disclosure', () => {
+    const row: AppointmentRow = {
+      id: 410,
+      patient_fio: 'SYNTHETIC-TABLE',
+      queue_number: 12,
+      queue_name: 'Кардиология',
+      service_name: 'SYNTHETIC ECG',
+      appointment_date: '2026-04-15',
+      appointment_time: '10:30',
+    };
+    const patientColumn = getColumns().find(({ key }) => key === 'patient_fio');
+    const content = patientColumn?.render?.(row.patient_fio, row, 0);
+    const { container } = render(<div>{content}</div>);
+
+    fireEvent.click(screen.getByText('misc.eat_more'));
+    const disclosure = container.querySelector('.eat-worklist-disclosure-body');
+    expect(disclosure?.textContent).toContain('SYNTHETIC ECG');
+    expect(disclosure?.textContent).toContain('2026-04-15');
+    expect(disclosure?.textContent).toContain('10:30');
+  });
+
+  it('keeps doctor tables in their existing separate-record layout', () => {
+    const keys = getColumns(true).map(({ key }) => key);
+    expect(keys).not.toContain('patient_phone');
+    expect(keys).not.toContain('patient_address');
+    expect(keys).toContain('patient_birth_year');
+    expect(keys).toContain('visit_type');
+    expect(keys).not.toContain('queue_doctor_name');
+  });
+
+  it('expands each all-departments ticket with its own doctor, room, service and status', () => {
+    const row: AppointmentRow = {
+      id: 401,
+      patient_fio: 'SYNTHETIC-TABLE',
+      patient_phone: '+998000000000',
+      patient_birth_year: 1990,
+      address: 'Тестовый адрес',
+      grouped_records: [
+        {
+          visit_id: 401,
+          queue_number: 4,
+          queue_name: 'Кардиология',
+          queue_tag: 'cardiology',
+          doctor_name: 'Кардиолог Б',
+          queue_cabinet: '202',
+          services: [{ name: 'ЭКГ' }],
+          record_date: '2026-04-15',
+          appointment_time: '10:00',
+          status: 'waiting',
+          payment_status: 'pending',
+          cost: 12000,
+        },
+        {
+          visit_id: 402,
+          queue_number: 5,
+          queue_name: 'Лаборатория',
+          queue_tag: 'lab',
+          doctor_name: 'Лаборант',
+          queue_cabinet: '310',
+          services: [{ name: 'Общий анализ крови' }],
+          record_date: '2026-04-15',
+          appointment_time: '10:15',
+          status: 'confirmed',
+          payment_status: 'paid',
+          cost: 18000,
+        },
+      ],
+    };
+    const patientColumn = getColumns().find(({ key }) => key === 'patient_fio');
+    const content = patientColumn?.render?.(row.patient_fio, row, 0);
+    const { container } = render(<div>{content}</div>);
+
+    fireEvent.click(screen.getByText('misc.eat_more · 2'));
+
+    const disclosure = container.querySelector('.eat-worklist-disclosure-body');
+    expect(disclosure?.textContent).toContain('Кардиология: №4');
+    expect(disclosure?.textContent).toContain('Кардиолог Б');
+    expect(disclosure?.textContent).toContain('202');
+    expect(disclosure?.textContent).toContain('ЭКГ');
+    expect(disclosure?.textContent).toContain('10:00');
+    expect(disclosure?.textContent).toContain('Лаборатория: №5');
+    expect(disclosure?.textContent).toContain('Общий анализ крови');
+    expect(disclosure?.textContent).toContain('Тестовый адрес');
+  });
+
+  it('routes an unlinked single QR row from the compact list to the shared card-choice action', () => {
+    const onActionClick = vi.fn();
+    const row = {
+      id: 4317,
+      queue_entry_id: 4317,
+      record_kind: 'online_queue',
+      source_kind: 'online',
+      patient_id: null,
+      patient_fio: 'SYNTHETIC-QR',
+      grouped_records: [],
+    } as unknown as AppointmentRow;
+    const actionColumn = getColumns(false, onActionClick).find(({ key }) => key === 'actions');
+
+    render(<div>{actionColumn?.render?.(null, row, 0)}</div>);
+    fireEvent.click(screen.getByLabelText('misc.eat_more'));
+    fireEvent.click(screen.getByRole('button', { name: 'misc.acm_add_service_today' }));
+
+    expect(onActionClick).toHaveBeenCalledWith('add_service_today', row, expect.anything());
+  });
+
+  it('does not implicitly choose a patient from a multi-record aggregate row', () => {
+    const onActionClick = vi.fn();
+    const row = {
+      id: 4317,
+      record_kind: 'online_queue',
+      source_kind: 'online',
+      patient_id: 4317,
+      grouped_records: [{ record_id: 4317 }, { record_id: 4318 }],
+      grouped_record_refs: [
+        { record_kind: 'online_queue', record_id: 4317 },
+        { record_kind: 'online_queue', record_id: 4318 },
+      ],
+    } as unknown as AppointmentRow;
+    const actionColumn = getColumns(false, onActionClick).find(({ key }) => key === 'actions');
+
+    render(<div>{actionColumn?.render?.(null, row, 0)}</div>);
+    fireEvent.click(screen.getByLabelText('misc.eat_more'));
+
+    expect(screen.queryByRole('button', { name: 'misc.acm_add_service_today' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'registrarPanel.addToday' })).toBeNull();
+  });
+
+  it('keeps ordinary patient booking from the compact list for a non-QR record', () => {
+    const onActionClick = vi.fn();
+    const row = {
+      id: 99,
+      record_kind: 'visit',
+      source_kind: 'desk',
+      patient_id: 999,
+      grouped_records: [],
+    } as unknown as AppointmentRow;
+    const actionColumn = getColumns(false, onActionClick).find(({ key }) => key === 'actions');
+
+    render(<div>{actionColumn?.render?.(null, row, 0)}</div>);
+    fireEvent.click(screen.getByLabelText('misc.eat_more'));
+    fireEvent.click(screen.getByRole('button', { name: 'registrarPanel.addToday' }));
+
+    expect(onActionClick).toHaveBeenCalledWith('add_today', row, expect.anything());
+  });
+
+  it.each([true, false])('offers only preview for retained rows (compact=%s)', compactRegistrarWorklist => {
+    const { result } = renderHook(() => useAppointmentsTableRenderers({
+      t, services: {}, data: [], preferCanonicalQueueNumber: true,
+    }));
+    const onActionClick = vi.fn();
+    const columns = buildAppointmentsTableColumns({
+      t, isDoctorView: false, compactRegistrarWorklist, viewOnly: true, showCheckboxes: false,
+      selectedRows: new Set(), paginatedData: [], handleRowSelect: vi.fn(), handleSelectAll: vi.fn(),
+      onActionClick, ...result.current, formatPhoneNumber: phone => phone, getDisplayAmount: () => 0,
+    });
+    const row = { id: 7, remaining_amount: 50000, available_actions: ['payment', 'transfer_queue'] } as AppointmentRow;
+    render(<div>{columns.find(column => column.key === 'actions')?.render?.(null, row, 0)}</div>);
+    expect(screen.getAllByRole('button')).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: 'misc.eat_view' }));
+    expect(onActionClick).toHaveBeenCalledWith('view', row, expect.anything());
+  });
+
+  it('offers transfer only for a backend-approved doctor ticket in the registrar worklist', () => {
+    const { result } = renderHook(() => useAppointmentsTableRenderers({
+      t,
+      services: {},
+      data: [] as AppointmentRow[],
+      preferCanonicalQueueNumber: true,
+    }));
+    const onActionClick = vi.fn();
+    const columns = buildAppointmentsTableColumns({
+      t,
+      isDoctorView: false,
+      compactRegistrarWorklist: true,
+      showCheckboxes: false,
+      selectedRows: new Set(),
+      paginatedData: [],
+      handleRowSelect: () => {},
+      handleSelectAll: () => {},
+      onActionClick,
+      ...result.current,
+      formatPhoneNumber: (phone) => phone,
+      getDisplayAmount: () => 0,
+    });
+    const actionColumn = columns.find((column) => column.key === 'actions');
+    const row = {
+      id: 42,
+      queue_numbers: [{ queue_entry_id: 101, available_actions: ['transfer_queue'] }],
+    } as unknown as AppointmentRow;
+    render(<div>{actionColumn?.render?.(null, row, 0)}</div>);
+    fireEvent.click(screen.getByLabelText('misc.eat_more'));
+    fireEvent.click(screen.getByRole('button', { name: 'registrarPanel.rp_transfer_action' }));
+    expect(onActionClick).toHaveBeenCalledWith('transfer_queue', row, expect.anything());
+
   });
 });

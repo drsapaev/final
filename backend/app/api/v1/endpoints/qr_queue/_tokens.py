@@ -1,5 +1,5 @@
-"""Split from qr_queue.py.
-"""
+"""Split from qr_queue.py."""
+
 from __future__ import annotations
 
 from app.api.v1.endpoints.qr_queue._helpers import *  # noqa: F401, F403
@@ -7,6 +7,7 @@ from app.api.v1.endpoints.qr_queue._helpers import (
     _ensure_doctor_can_mutate_specialist_queue,
     router,
 )
+from app.crud.clinic import clinic_today
 
 
 @router.post("/admin/qr-tokens/generate", response_model=QRTokenResponse)
@@ -34,11 +35,11 @@ def generate_qr_token(
         try:
             token_value, token_meta = queue_service.assign_queue_token(
                 db,
-            specialist_id=request.specialist_id,
-            department=request.department,
-            generated_by_user_id=current_user.id,
+                specialist_id=request.specialist_id,
+                department=request.department,
+                generated_by_user_id=current_user.id,
                 target_date=target_date,
-            expires_hours=request.expires_hours,
+                expires_hours=request.expires_hours,
                 is_clinic_wide=False,
             )
         except QueueValidationError as exc:
@@ -89,9 +90,11 @@ def generate_clinic_qr_token(
     Доступно только администраторам и регистраторам
     """
     try:
-        target_date = date.today()
-        if request.target_date:
-            target_date = datetime.strptime(request.target_date, "%Y-%m-%d").date()
+        target_date = (
+            datetime.strptime(request.target_date, "%Y-%m-%d").date()
+            if request.target_date
+            else clinic_today(db)
+        )
 
         token, token_data = queue_service.assign_queue_token(
             db,
@@ -142,6 +145,12 @@ def get_qr_token_info(token: str, db: Session = Depends(get_db)):
     Получает информацию о QR токене (публичный эндпоинт)
     """
     try:
+        from app.services.morning_qr import POSTER_PREFIX
+
+        if token.startswith(POSTER_PREFIX):
+            from ._morning import morning_preview
+
+            return morning_preview(token, db)
         service = QRQueueService(db)
 
         token_info = service.get_qr_token_info(token)
@@ -156,7 +165,6 @@ def get_qr_token_info(token: str, db: Session = Depends(get_db)):
     except HTTPException:
         raise
     except Exception as e:
-
         logger.error(
             "[get_qr_token_info] ОШИБКА: %s: %s",
             type(e).__name__,
@@ -185,7 +193,7 @@ def get_active_qr_tokens(
     tokens = service.get_active_qr_tokens(current_user.id)
 
     # P1 FIX: cap results to prevent unbounded response
-    return [ActiveQRTokenResponse(**token) for token in tokens[offset:offset + limit]]
+    return [ActiveQRTokenResponse(**token) for token in tokens[offset : offset + limit]]
 
 
 @router.delete("/admin/qr-tokens/{token}", response_model=dict[str, Any])
@@ -216,11 +224,13 @@ def deactivate_qr_token(
 
 class RestoreToNextRequest(BaseModel):
     """Запрос на восстановление пациента следующим в очереди"""
+
     reason: str | None = Field(None, description="Причина восстановления")
 
 
 class SetIncompleteRequest(BaseModel):
     """Запрос на установку статуса incomplete"""
-    reason: str = Field(..., min_length=3, max_length=200, description="Причина незавершённости")
 
-
+    reason: str = Field(
+        ..., min_length=3, max_length=200, description="Причина незавершённости"
+    )

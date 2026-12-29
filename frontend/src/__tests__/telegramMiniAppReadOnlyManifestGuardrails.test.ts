@@ -3,6 +3,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 const appSource = fs.readFileSync(path.resolve(process.cwd(), 'src/pages/TelegramMiniAppPatientShell.tsx'), 'utf8').replace(/\r\n/g, '\n');
+const bookingPanelSource = fs.readFileSync(path.resolve(process.cwd(), 'src/components/patient/PatientBookingPanel.tsx'), 'utf8').replace(/\r\n/g, '\n');
 
 function sourceBetween(source: string, start: string, end: string) {
   const startIndex = source.indexOf(start);
@@ -49,12 +50,15 @@ describe('Telegram Mini App protected runtime guardrails', () => {
       '/telegram/mini-app/forms/preview',
       '/telegram/mini-app/forms/submissions',
       '/telegram/mini-app/reports/download',
-      '/telegram/mini-app/appointments/preview',
-      '/telegram/mini-app/appointments',
     ].forEach((endpoint) => {
       expect(shellSource).toContain(endpoint);
     });
 
+    expect(bookingPanelSource).toContain('/telegram/mini-app/booking-requests/list');
+    expect(bookingPanelSource).toContain('/telegram/mini-app/booking-requests');
+    expect(bookingPanelSource).toContain('{ silent: true }');
+    expect(bookingPanelSource).toContain('describePatientError');
+    expect(bookingPanelSource).not.toContain('/telegram/mini-app/appointments');
     expect(shellSource).toContain('authPayload');
     expect(shellSource).toContain('MINI_APP_HANDLED_ERROR_REQUEST_CONFIG');
     expect(shellSource).not.toContain('/patient?tab=');
@@ -80,7 +84,7 @@ describe('Telegram Mini App protected runtime guardrails', () => {
     const reportDownloadHandler = sourceBetween(
       appSource,
       'const handleReportDownload = (report: Record<string, any>) => () => {',
-      'const previewAppointment = appointmentPreview.payload?.appointment || null;'
+      'const patientForms = (formsPreview.payload?.forms || []).map((form: Record<string, any>) => ('
     );
 
     expect(reportDownloadHandler).toContain('getTelegramMiniAppAuthPayload(location.search, \'results\')');

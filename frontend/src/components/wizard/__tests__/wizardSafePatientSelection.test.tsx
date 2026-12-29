@@ -32,7 +32,7 @@ import { useWizardEditBirthDate } from '../useWizardEditBirthDate';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const wizardPath = path.resolve(__dirname, '../AppointmentWizardV2.tsx');
-const readWizardSource = () => fs.readFileSync(wizardPath, 'utf8');
+const readWizardSource = () => fs.readFileSync(wizardPath, 'utf8').replace(/\r\n/g, '\n');
 
 // =====================================================================
 // 1. Pure helpers (real behavior)

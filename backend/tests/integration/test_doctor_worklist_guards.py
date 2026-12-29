@@ -89,7 +89,8 @@ class TestDoctorWorklistGuards:
         the host clock: a UTC backend behind the clinic read the wrong day
         and answered queue_exists=false while patients were waiting."""
         doctor = _make_general_doctor(db_session, test_doctor_user)
-        clinic_day = clinic_today(db_session)
+        # Seed and read the same synthetic day even if login crosses midnight.
+        clinic_day = date(2026, 12, 25)
         _queue, entry = _make_queue_with_entry(
             db_session, doctor, test_patient, clinic_day, active=True
         )
@@ -100,8 +101,11 @@ class TestDoctorWorklistGuards:
         )
 
         headers = _login(client, test_doctor_user)
+        clinic_day_source = Mock(return_value=clinic_day)
+        monkeypatch.setattr("app.crud.clinic.clinic_today", clinic_day_source)
         response = client.get(TODAY_URL, headers=headers)
 
+        clinic_day_source.assert_called_once()
         assert response.status_code == 200, response.text
         payload = response.json()
         assert payload["queue_exists"] is True, payload
@@ -204,6 +208,7 @@ class TestDoctorWorklistGuards:
         async def record_send(message, board_ids):
             assert asyncio.get_running_loop().is_running()
             effects.append("send")
+            return dict.fromkeys(board_ids, "published_only")
 
         sender = AsyncMock(side_effect=record_send)
         monkeypatch.setattr(manager, "broadcast_patient_call_data", sender)
@@ -218,11 +223,13 @@ class TestDoctorWorklistGuards:
         assert entry.status == "called", entry.status
         assert entry.called_by_user_id == test_doctor_user.id
         assert effects == ["commit", "send"]
+        assert response.json()["display_delivery"] == "published_only"
         name_format.assert_called_once_with(boards)
         assert sender.await_count == 1
         message, = sender.await_args.args
         assert sender.await_args.kwargs == {"board_ids": boards}
         assert message["data"]["queue_entry_id"] == entry.id
         assert message["data"]["called_at"] == response.json()["entry"]["called_at"]
+        assert message["data"]["called_at"] == entry.called_at.isoformat()
         assert message["data"]["patient_name"] == "Пациент"
         assert message["data"]["cabinet"] == doctor.cabinet

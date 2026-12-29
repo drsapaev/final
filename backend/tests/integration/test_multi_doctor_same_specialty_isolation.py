@@ -15,16 +15,14 @@ accidental second POST and the DB constraint landing).
 Covers, for Doctor A and Doctor B with the SAME specialty (stomatology):
 - registrar doctor selector returns BOTH doctors, deterministically ordered;
 - admin doctor list is deterministically ordered;
-- same-specialty collaboration per ADR-001 ("Any doctor of the same
-  specialty can call/start/cancel patients from any same-specialty
-  queue"): Doctor A CAN call an entry in Doctor B's queue via the
-  canonical /doctor/queue/{entry_id}/call endpoint (PR-26 semantics);
+- only the active physician owning the selected doctor queue can call;
 - a doctor of a DIFFERENT specialty is denied (403);
 - Doctor A cannot save EMR into Doctor B's visit (403);
-- admin keeps cross-doctor queue privileges (200);
+- admin and registrar calls into doctor queues are denied (403);
 - registrar can still pick a specific doctor (both visible);
 - app-level duplicate User↔Doctor link stays rejected (400).
 """
+
 from __future__ import annotations
 
 from contextlib import contextmanager
@@ -156,19 +154,16 @@ def test_admin_doctor_list_deterministically_ordered(client, db_session, auth_he
     )
     assert response.status_code == 200, response.text
     body = response.json()
-    items = body if isinstance(body, list) else body.get("items", body.get("doctors", []))
+    items = (
+        body if isinstance(body, list) else body.get("items", body.get("doctors", []))
+    )
     ids = [d["id"] for d in items if d["id"] in (doctor_a.id, doctor_b.id)]
     assert doctor_a.id in ids and doctor_b.id in ids
     assert ids == sorted(ids)
 
 
-def test_same_specialty_colleague_can_call_entry_per_adr001(client, db_session):
-    """ADR-001: any doctor of the SAME specialty may call another
-    same-specialty doctor's queue entry (canonical /doctor/queue endpoint,
-    PR-26 semantics — 'Allow if caller is the queue owner OR has the same
-    specialty'). The legacy /queue/legacy/call owner-only restriction is
-    deliberately NOT asserted here: it is a deprecated surface whose strict
-    behavior contradicts the accepted collaboration workflow."""
+def test_same_specialty_colleague_cannot_call_entry_per_adr001(client, db_session):
+    """Specialty membership grants no call right on a colleague's queue."""
     user_a, _doctor_a = _create_dentist(db_session, "5")
     _user_b, doctor_b = _create_dentist(db_session, "6")
     patient = _patient(db_session)
@@ -180,16 +175,20 @@ def test_same_specialty_colleague_can_call_entry_per_adr001(client, db_session):
         f"/api/v1/doctor/queue/{foreign_entry.id}/call",
         headers=_login_headers(client, user=user_a, password="secret123"),
     )
-    assert response.status_code == 200, response.text
+    assert response.status_code == 403, response.text
 
     db_session.refresh(foreign_entry)
-    assert foreign_entry.status == "called"
+    assert foreign_entry.status == "waiting"
+    assert foreign_entry.called_at is None
+    assert foreign_entry.called_by_user_id is None
 
 
 def test_different_specialty_doctor_cannot_call_entry(client, db_session):
     """ADR-001 isolation boundary: a doctor of a DIFFERENT specialty is
     neither the owner nor a same-specialty colleague — 403, entry untouched."""
-    user_cardio, _cardio_doctor = _create_dentist(db_session, "5c", specialty="cardiology")
+    user_cardio, _cardio_doctor = _create_dentist(
+        db_session, "5c", specialty="cardiology"
+    )
     _user_b, doctor_b = _create_dentist(db_session, "6")
     patient = _patient(db_session)
     foreign_entry = _seed_queue_entry(
@@ -225,9 +224,7 @@ def test_doctor_can_call_own_queue_entry_same_specialty_setup(client, db_session
     assert own_entry.status == "called"
 
 
-def test_admin_keeps_cross_doctor_queue_privileges(
-    client, db_session, admin_user
-):
+def test_admin_cannot_call_doctor_queue(client, db_session, admin_user):
     _user_a, doctor_a = _create_dentist(db_session, "9")
     _user_b, _doctor_b = _create_dentist(db_session, "10")
     patient = _patient(db_session)
@@ -237,14 +234,15 @@ def test_admin_keeps_cross_doctor_queue_privileges(
         f"/api/v1/queue/legacy/call/{entry.id}",
         headers=_admin_headers(client, admin_user),
     )
-    assert response.status_code == 200, response.text
+    assert response.status_code == 403, response.text
 
     db_session.refresh(entry)
-    assert entry.status == "called"
+    assert entry.status == "waiting"
+    assert entry.called_at is None
+    assert entry.called_by_user_id is None
 
 
-def test_registrar_can_call_entry_in_any_queue(client, db_session, registrar_user):
-    """Registrar keeps the ability to operate a chosen doctor's queue."""
+def test_registrar_cannot_call_doctor_queue(client, db_session, registrar_user):
     _user_a, doctor_a = _create_dentist(db_session, "11")
     _user_b, _doctor_b = _create_dentist(db_session, "12")
     patient = _patient(db_session)
@@ -254,10 +252,12 @@ def test_registrar_can_call_entry_in_any_queue(client, db_session, registrar_use
         f"/api/v1/queue/legacy/call/{entry.id}",
         headers=_login_headers(client, user=registrar_user, password="registrar123"),
     )
-    assert response.status_code == 200, response.text
+    assert response.status_code == 403, response.text
 
     db_session.refresh(entry)
-    assert entry.status == "called"
+    assert entry.status == "waiting"
+    assert entry.called_at is None
+    assert entry.called_by_user_id is None
 
 
 def test_duplicate_user_link_rejected_app_level(client, db_session, auth_headers):
@@ -306,6 +306,7 @@ def test_multiple_dentists_have_independent_queues_and_ids(client, db_session):
 # emitted SQL itself is asserted: removing .order_by(Doctor.id.asc()) from
 # any of the three resolvers fails these tests.
 # ---------------------------------------------------------------------------
+
 
 @contextmanager
 def _captured_sql(db_session):

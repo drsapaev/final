@@ -12,9 +12,16 @@ import { api } from '../client';
 import {
   applyRegistrarEditDelta,
   completeQueueJoinSession,
+  createMorningPoster,
   fetchPublicQueueProfiles,
   fetchQrTokenInfo,
   fetchQueuesToday,
+  fetchReceptionState,
+  closeReceptionSlot,
+  callNextQueuePatient,
+  openReceptionSlot,
+  fetchQueueEntryTransferTargets,
+  transferQueueEntry,
   startQueueJoinSession,
 } from '../queue';
 import { mapQueuePayloadDto } from '../mappers/queue';
@@ -30,6 +37,85 @@ const apiMock = api as unknown as {
 describe('queue API', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it('rejects ambiguous or incomplete reception state and never posts unversioned closes', async () => {
+    const args = { specialistId: 7, targetDate: '2026-12-24' };
+    const row = { id: 52, active: true, tag: null, opened_at: null, cabinet: null };
+    for (const queues of [[row, row], [{ ...row, id: 0 }], [{ ...row, opened_at: undefined }], null]) {
+      apiMock.get.mockResolvedValueOnce({ data: { clinic_date: args.targetDate, queues } });
+      await expect(fetchReceptionState(args)).rejects.toThrow();
+    }
+    expect(apiMock.get).toHaveBeenCalledWith('/registrar/reception', {
+      params: { specialist_id: 7, day: args.targetDate },
+    });
+    await expect(closeReceptionSlot({ ...args, dailyQueueId: 52, expectedOpenedAt: '' })).rejects.toThrow();
+    await expect(openReceptionSlot({ ...args, dailyQueueId: -1 })).rejects.toThrow();
+    expect(apiMock.post).not.toHaveBeenCalled();
+  });
+
+  it('validates optional call capability and forwards the exact expected queue', async () => {
+    const args = { specialistId: 7, targetDate: '2026-12-24' };
+    const row = { id: 52, active: true, tag: null, opened_at: null, cabinet: null };
+    apiMock.get.mockResolvedValueOnce({ data: { clinic_date: args.targetDate, queues: [{ ...row, can_call_next: 'true' }] } });
+    await expect(fetchReceptionState(args)).rejects.toThrow();
+    apiMock.get.mockResolvedValueOnce({ data: { clinic_date: args.targetDate, queues: [row] } });
+    expect((await fetchReceptionState(args)).queues[0].can_call_next).not.toBe(true);
+    await expect(callNextQueuePatient({ ...args, expectedDailyQueueId: 0 })).rejects.toThrow();
+    expect(apiMock.post).not.toHaveBeenCalled();
+    apiMock.post.mockResolvedValueOnce({ data: { success: true } });
+    await callNextQueuePatient({ ...args, expectedDailyQueueId: 52 });
+    expect(apiMock.post).toHaveBeenCalledWith('/queue/7/call-next', null, {
+      params: { target_date: args.targetDate, expected_daily_queue_id: 52 },
+    });
+    apiMock.post.mockResolvedValueOnce({ data: { success: true } });
+    await callNextQueuePatient(args);
+    expect(apiMock.post).toHaveBeenLastCalledWith('/queue/7/call-next', null, {
+      params: { target_date: args.targetDate },
+    });
+  });
+
+  it('sends only the selected ticket, original queue, number, reason and allowed target', async () => {
+    const source = {
+      entry_id: 8, number: 12, queue_id: 3, doctor_id: 1, doctor_name: 'SYNTHETIC-A',
+      queue_tag: 'cardio', targets: [{ queue_id: 5, doctor_id: 2, doctor_name: 'SYNTHETIC-B' }],
+    };
+    apiMock.get.mockResolvedValueOnce({ data: source });
+    expect(await fetchQueueEntryTransferTargets(8)).toEqual(source);
+    expect(apiMock.get).toHaveBeenCalledWith('/registrar/queue/entries/8/transfer-targets');
+    await expect(transferQueueEntry(8, 6, source, 'doctor_replacement')).rejects.toThrow();
+    await expect(transferQueueEntry(7, 5, source, 'patient_request')).rejects.toThrow();
+    expect(apiMock.post).not.toHaveBeenCalled();
+    const data = { entry_id: 8, source_queue_id: 3, target_queue_id: 5, source_number: 12, target_number: 4 };
+    apiMock.post.mockResolvedValueOnce({ data });
+    expect(await transferQueueEntry(8, 5, source, 'patient_request')).toEqual(data);
+    expect(apiMock.post).toHaveBeenCalledWith('/registrar/queue/entries/8/transfer', {
+      target_queue_id: 5, source_queue_id: 3, source_number: 12, reason_code: 'patient_request',
+    });
+    apiMock.post.mockResolvedValueOnce({ data: { ...data, entry_id: 9 } });
+    await expect(transferQueueEntry(8, 5, source, 'patient_request')).rejects.toThrow();
+  });
+
+  it('requests the selected future day and rejects a stale or misrouted sheet', async () => {
+    const request = { target_date: '2031-01-05', scope: 'doctor' as const, specialist_id: 11 };
+    const data = { ...request, qr_code_base64: 'data:image/png;base64,YQ==' };
+    apiMock.post.mockResolvedValueOnce({ data });
+    await expect(createMorningPoster(request)).resolves.toEqual(data);
+    expect(apiMock.post).toHaveBeenCalledWith('/queue/admin/morning-qr', request);
+    for (const change of [
+      { target_date: '2031-01-04' }, { specialist_id: 12 }, { scope: 'clinic' },
+      { qr_code_base64: 'invalid' },
+    ]) {
+      apiMock.post.mockResolvedValueOnce({ data: { ...data, ...change } });
+      await expect(createMorningPoster(request)).rejects.toThrow('Invalid poster response');
+    }
+  });
+
+  it('exchanges only printed morning addresses at the dedicated session endpoint', async () => {
+    const token = 'morning1.SYNTHETIC';
+    apiMock.post.mockResolvedValueOnce({ data: {} });
+    await startQueueJoinSession(token);
+    expect(apiMock.post).toHaveBeenCalledWith('/queue/morning-qr/start', { token });
   });
 
   it('loads public queue profiles', async () => {

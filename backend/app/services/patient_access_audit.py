@@ -6,12 +6,12 @@ patient-facing endpoints. Called from every telegram mini-app endpoint
 that accesses patient PHI.
 
 Design decisions:
-- Non-blocking: audit-log failure must NOT break the request.
-  If db.add/commit fails, log warning but don't raise.
+- Best effort by default. A caller requiring a complete batch must withhold
+  its response if the audit transaction fails.
 - Context-rich: captures subject_patient_id, actor info, resource details,
   request metadata (IP, user-agent), and optional correlation_id.
-- Future-proofing: actor_type supports 'self' (current) and 'guardian'/'heir'
-  (future M4-P1-3 context roles).
+- A requested patient ID identifies the subject only. A verified patient
+  accessing a different subject is not evidence of guardianship.
 - Immutable: append-only. No UPDATE/DELETE methods exposed.
 
 Usage:
@@ -110,32 +110,34 @@ def _build_patient_access_entry(
     actor_patient_id: int | None = None
     actor_staff_user_id: int | None = None
     actor_telegram_user_id: int | None = None
-    actor_type = "self"  # default for patient self-access
 
     if scope is not None:
         if scope.scope_type == "patient":
             actor_patient_id = scope.patient_id
             actor_telegram_user_id = scope.telegram_user_id
-            actor_type = "self"  # M4-P1-3 will add guardian/heir
         elif scope.scope_type == "staff":
             actor_staff_user_id = scope.staff_user_id
             actor_telegram_user_id = scope.telegram_user_id
-            actor_type = "staff"
     elif actor_user is not None:
         # JWT endpoints serve both staff users and Patient self-access.
         # Preserve the actor axis used by Mini App scopes instead of
         # misclassifying every JWT principal as staff.
-        actor_patient = getattr(actor_user, "patient", None)
-        actor_patient_id_value = getattr(actor_patient, "id", None)
-        if (
-            str(getattr(actor_user, "role", "")).strip().casefold() == "patient"
-            and actor_patient_id_value is not None
-        ):
-            actor_patient_id = int(actor_patient_id_value)
-            actor_type = "self"
+        if str(getattr(actor_user, "role", "")).strip().casefold() == "patient":
+            actor_patient_id = getattr(getattr(actor_user, "patient", None), "id", None)
         else:
-            actor_staff_user_id = actor_user.id
-            actor_type = "staff"
+            actor_staff_user_id = getattr(actor_user, "id", None)
+
+    if type(actor_patient_id) is not int or actor_patient_id <= 0:
+        actor_patient_id = None
+    if type(actor_staff_user_id) is not int or actor_staff_user_id <= 0:
+        actor_staff_user_id = None
+
+    if actor_patient_id is not None:
+        actor_type = "self" if actor_patient_id == subject_patient_id else "patient"
+    elif actor_staff_user_id is not None:
+        actor_type = "staff"
+    else:
+        actor_type = "unknown"
 
     # Bound request metadata to the audit columns' lengths BEFORE the
     # insert. The helper is deliberately non-blocking: if an oversized
@@ -217,11 +219,47 @@ def log_patient_access(
             pass
         logger.warning(
             "Failed to write patient access audit log "
-            "(resource_type=%s, action=%s): %s",
+            "(resource_type=%s, action=%s, error_type=%s)",
             resource_type,
             action,
-            exc,
+            type(exc).__name__,
         )
+
+
+class PatientAccessAuditError(Exception):
+    """The required read trail could not be committed in full."""
+
+
+def stage_registrar_cart_access(
+    db: Session,
+    *,
+    actor_user: User,
+    patient_id: int,
+    invoice_id: int,
+    request: Request | None,
+    replay: bool = False,
+) -> None:
+    """Require a staff read trail. The caller must commit before disclosure."""
+    try:
+        entry = _build_patient_access_entry(
+            db,
+            actor_user=actor_user,
+            subject_patient_id=patient_id,
+            resource_type="registrar_cart",
+            resource_id=str(invoice_id),
+            action="view",
+            request=request,
+            extra_data={"replay": True} if replay else None,
+        )
+        if entry is None or entry.actor_staff_user_id is None:
+            raise PatientAccessAuditError()
+        db.add(entry)
+        # Flush only this entry. The cart and its deferred constraints still
+        # belong to the caller's transaction, including the final expiry check.
+        db.flush([entry])
+    except Exception as exc:
+        logger.warning("Required cart access audit failed (%s)", type(exc).__name__)
+        raise PatientAccessAuditError() from None
 
 
 def log_patient_access_many(
@@ -233,8 +271,12 @@ def log_patient_access_many(
     resource_type: str,
     action: str,
     request: Request | None = None,
+    required: bool = False,
 ) -> None:
     """Batch PHI read-trail: one transaction for EVERY subject in the list.
+
+    With required=True a missing entry or failed commit aborts the entire
+    batch and raises PatientAccessAuditError without driver details.
 
     Codex round-7 P2: ``log_patient_access`` commits per call, so a permitted
     ``perPage: 1000`` admin query executed up to 1000 sequential transactions
@@ -263,22 +305,26 @@ def log_patient_access_many(
                 action=action,
                 request=request,
             )
-            if entry is not None:
-                db.add(entry)
-                added += 1
+            if entry is None:
+                if required:
+                    raise PatientAccessAuditError()
+                continue
+            db.add(entry)
+            added += 1
         if added:
             db.commit()
     except Exception as exc:
-        # Non-blocking: audit-log failure must NOT break the request.
         try:
             db.rollback()
         except Exception:
             pass
         logger.warning(
             "Failed to write batched patient access audit logs "
-            "(resource_type=%s, action=%s, subjects=%s): %s",
+            "(resource_type=%s, action=%s, subjects=%s, error_type=%s)",
             resource_type,
             action,
             len(resource_entries or subject_patient_ids or []),
-            exc,
+            type(exc).__name__,
         )
+        if required:
+            raise PatientAccessAuditError() from None

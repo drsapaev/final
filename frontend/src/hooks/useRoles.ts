@@ -95,7 +95,7 @@ export function useRoles({ includeAll = false }: UseRolesOptions = {}): UseRoles
     try {
       setRequestState(loadingState<unknown>());
 
-      const response = await api.get('/roles');
+      const response = await api.get('/roles/');
       setRoles((response.data as { roles?: Role[] }).roles || []);
       setRequestState(successState<unknown>(null));
     } catch (err) {

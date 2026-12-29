@@ -67,6 +67,20 @@ describe('RETRO-3930-01: late failures of the previous visit cannot lock or erro
         authState.profile = { id: 1 };
     });
 
+    it.each([401, 403])('preserves the draft and the exact denial status %i without exposing response details', async status => {
+        const id = 9000 + status;
+        apiClientMock.get.mockResolvedValueOnce({ status: 200, data: serverEmr(id) });
+        const { result } = renderHook(() => useEMR(id, { specialty: 'therapy' }));
+        await waitFor(() => expect(result.current.emr).not.toBeNull());
+        act(() => result.current.setField('complaints', 'DEV-DEMO local'));
+        apiClientMock.post.mockRejectedValueOnce({ response: { status, data: { detail: 'internal reason' } } });
+        await act(async () => { await result.current.saveEMR(); });
+        expect(result.current.accessDenied).toBe(true);
+        expect(result.current.error).toEqual({ status });
+        expect(result.current.data.complaints).toBe('DEV-DEMO local');
+        expect(result.current.isDirty).toBe(true);
+    });
+
     it('a deferred 403 of visit A does not lock or error visit B (and B still saves)', async () => {
         // Visit A mounts; its GET stays pending.
         const gateA = deferred<{ status: number; data: unknown }>();

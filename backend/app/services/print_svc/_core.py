@@ -4,8 +4,37 @@ Split from print_service.py.
 """
 from __future__ import annotations
 
+from hashlib import sha256
+
+from jinja2 import Undefined
+from markupsafe import Markup
+
 from app.services.print_svc._base import *  # noqa: F401, F403
 from app.services.print_svc._base import PrintServiceMixinBase
+
+# Migration 0021 copied the stock files into the database. Only exact
+# originals follow the repaired templates. Edited copies stay in the database.
+_LEGACY_PRINT_DEFAULTS = {
+    ("prescription", "761222d1e087d1d526e9cb405eabae8f9aeb5661720f573d9ff8a2af6db57112"):
+        "prescription_a5.j2",
+    ("medical_certificate", "5a42e635f180d639fe50ba0fc3af2d66382526619958cb16d2038414b4b156bb"):
+        "medical_certificate_a4.j2",
+    ("ticket", "ae74d8aea5ec79033b170ffdfaeb045e0018d8386e2d429890cbc382d6966931"):
+        "ticket_escpos.j2",
+    ("receipt", "8c24d8a479d54fbe073c6bc28f3fee2a9bd1ee38c7a842c0ddf0f94d3714abed"):
+        "payment_receipt_escpos.j2",
+}
+
+
+def _print_source(template: PrintTemplate) -> str:
+    source = template.template_content
+    if "{% raw %}" in source or "{% comment %}" in source:
+        digest = sha256(source.replace("\r\n", "\n").encode("utf-8")).hexdigest()
+        stock = _LEGACY_PRINT_DEFAULTS.get((getattr(template, "template_type", None), digest))
+        if stock:
+            path = Path(__file__).resolve().parents[2] / "templates" / "print" / stock
+            return path.read_text(encoding="utf-8")
+    return LEGACY_COMMENT_BLOCK_RE.sub("", source)
 
 
 class CoreMixin(PrintServiceMixinBase):
@@ -31,7 +60,7 @@ class CoreMixin(PrintServiceMixinBase):
 
     def _strftime_filter(self, date, fmt='%d.%m.%Y'):
         """Фильтр для форматирования дат"""
-        if date is None:
+        if date is None or isinstance(date, Undefined):
             return ''
         if isinstance(date, str):
             return date
@@ -49,7 +78,8 @@ class CoreMixin(PrintServiceMixinBase):
         """Фильтр для замены переносов строк на <br>"""
         if not text:
             return ''
-        return text.replace('\n', '<br>')
+        lines = str(text).replace("\r\n", "\n").replace("\r", "\n").split("\n")
+        return Markup("<br>").join(lines)
 
 
     async def print_document(
@@ -219,7 +249,7 @@ class CoreMixin(PrintServiceMixinBase):
     def _render_template(self, template: PrintTemplate, data: dict[str, Any]) -> str:
         """Рендерить шаблон с данными"""
         try:
-            template_source = LEGACY_COMMENT_BLOCK_RE.sub("", template.template_content)
+            template_source = _print_source(template)
             jinja_template = self.jinja_env.from_string(template_source)
             return jinja_template.render(**data)
         except Exception:

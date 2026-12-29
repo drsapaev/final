@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from . import discount_benefits as _discount_benefits  # noqa: F401
 from .activation import Activation
 from .activation_rate_budget import ActivationRateBudget
 from .ai_chat import AIChatFeedback, AIChatMessage, AIChatSession
@@ -22,6 +23,13 @@ from .authentication import (
 )
 from .cardio_blood_test import CardioBloodTest
 from .cardio_ecg_record import CardioECGRecord
+from .click_callback_receipt import ClickCallbackReceipt, ClickReceiptKeyVersion
+from .click_prepare import (
+    ClickIssuedAttempt,
+    ClickPrepare,
+    ClickReceiptReconciliationLink,
+)
+from .click_reconciliation_review import ClickReconciliationReview
 from .clinic import (
     Backup,
     BackupStatus,
@@ -81,6 +89,12 @@ from .display_config import (
     DisplayTheme,  # noqa: F401  # manual-review: re-export — add to __all__ or keep for external import
 )
 from .doctor_phrase_history import DoctorPhraseHistory
+from .doctor_price_intent import (
+    DoctorPriceHmacKeyVersion,
+    DoctorPriceIntent,
+    DoctorPriceIntentKey,
+    DoctorPriceIntentLine,
+)
 from .doctor_price_override import DoctorPriceOverride
 from .doctor_templates import (
     DoctorTreatmentTemplate,
@@ -99,7 +113,14 @@ from .emr_v2 import (
     EMRRevision,
 )
 from .emr_version import EMRVersion
-from .patient_clinical import PatientClinicalRevision
+from .encounter import Encounter
+from .encounter_benefit_ledger import (
+    EncounterBenefitAllocation,
+    EncounterBenefitApplication,
+    EncounterBenefitEvent,
+    EncounterBenefitQuotaAnchor,
+    EncounterBenefitVisitSnapshot,
+)
 from .family_relation import FamilyRelation, RelationType
 from .feature_flags import FeatureFlag, FeatureFlagHistory
 from .file_system import (
@@ -122,21 +143,33 @@ from .lab import (
     LabCatalogAnalyte,
     LabCatalogReferenceRange,
     LabCatalogUnit,
+    LabClinicalConfigurationVersion,
+    LabEquipmentIntegrationProfile,
+    LabEquipmentIntegrationProfileVersion,
     LabOrder,
+    LabOrderTest,
     LabReportFieldDef,
     LabReportInstance,
-    LabResultReview,
     LabReportSection,
     LabReportTemplate,
     LabReportTemplateVersion,
     LabReportValue,
     LabResult,
+    LabResultReview,  # noqa: F401  # manual-review: model registry re-export
     LabTemplateServiceBinding,
 )
+from .lab_critical_communication import (
+    LabCriticalCommunication,
+    LabCriticalCommunicationEvent,
+)
+from .lab_import import LabImportReceipt
+from .lab_release import LabReportWorkflowEvent
+from .lab_specimen import LabSpecimen, LabSpecimenAssignment, LabSpecimenEvent
 from .medical_specialty import MedicalSpecialty  # noqa: F401
 from .message import Message
 from .notification import (
     NotificationDelivery,
+    NotificationDeliveryStat,  # noqa: F401  # manual-review: model registry re-export
     NotificationEvent,
     NotificationHistory,
     NotificationTemplate,
@@ -155,6 +188,9 @@ from .online_queue import (  # noqa: F401  # manual-review: registry re-export
 from .passkey_credential import PasskeyCredential  # M4-P1-4: WebAuthn passkeys
 from .patient import Patient
 from .patient_access_audit import PatientAccessAuditLog  # M4-P0-1: PHI audit trail
+from .patient_clinical import (
+    PatientClinicalRevision,  # noqa: F401  # manual-review: model registry re-export
+)
 from .patient_relationship import (  # M4-P1-3: context roles
     PatientRelationship,
     RelationshipType,  # noqa: F401
@@ -163,6 +199,16 @@ from .payment import Payment, PaymentClientRequest
 from .payment_invoice import PaymentInvoice, PaymentInvoiceVisit
 from .payment_webhook import PaymentProvider, PaymentTransaction, PaymentWebhook
 from .print_config import PrinterConfig, PrintJob, PrintTemplate
+from .provider_attempt import (
+    ProviderActiveVisitReservation,
+    ProviderAttempt,
+    ProviderAttemptVisit,
+)
+from .provider_reconciliation import (
+    ProviderReconciliationConflict,
+    ProviderReconciliationEvent,
+)
+from .public_booking_attempt_recovery import PublicBookingAttemptRecovery
 from .public_booking_request import (
     PublicBookingRequest,
     PublicBookingRequestEvent,
@@ -174,6 +220,7 @@ from .push_device import PushDevice  # noqa: F401  # PR-6: registry re-export
 from .queue_direction_public_address import (  # noqa: F401  # RQ-16.c: public-address registry re-export
     QueueDirectionPublicAddress,
 )
+from .queue_entry_transfer import QueueEntryTransfer
 from .queue_profile import INITIAL_QUEUE_PROFILES, QueueProfile
 from .refund_deposit import (
     DepositTransaction,
@@ -208,6 +255,7 @@ from .telegram_config import (
     TelegramTemplate,
     TelegramUser,
 )
+from .telegram_mini_app_session import TelegramMiniAppSession
 from .telegram_webhook_dedup import TelegramWebhookDedup  # noqa: F401
 from .two_factor_auth import (
     TwoFactorAuth,
@@ -291,9 +339,13 @@ __all__ = [
     "UserGroup",
     "UserPermissionOverride",
     "LabCatalogUnit",
+    "LabClinicalConfigurationVersion",
+    "LabEquipmentIntegrationProfile",
+    "LabEquipmentIntegrationProfileVersion",
     "LabCatalogAnalyte",
     "LabCatalogReferenceRange",
     "LabOrder",
+    "LabOrderTest",
     "LabReportTemplate",
     "LabTemplateServiceBinding",
     "LabReportTemplateVersion",
@@ -302,6 +354,13 @@ __all__ = [
     "LabReportInstance",
     "LabReportValue",
     "LabResult",
+    "LabCriticalCommunication",
+    "LabCriticalCommunicationEvent",
+    "LabImportReceipt",
+    "LabReportWorkflowEvent",
+    "LabSpecimen",
+    "LabSpecimenAssignment",
+    "LabSpecimenEvent",
     "AuditLog",
     "NotificationEvent",
     "NotificationDelivery",
@@ -335,6 +394,7 @@ __all__ = [
     "SystemInfo",
     "DailyQueue",
     "OnlineQueueEntry",
+    "QueueEntryTransfer",
     # NURSE-V2 N2-2
     "NurseWorkplaceAssignment",
     "ServiceExecution",
@@ -349,6 +409,12 @@ __all__ = [
     "TelegramPatientFormSubmission",
     "PatientOnboardingRequest",
     "DoctorPriceOverride",
+    "Encounter",
+    "EncounterBenefitAllocation",
+    "EncounterBenefitApplication",
+    "EncounterBenefitEvent",
+    "EncounterBenefitQuotaAnchor",
+    "EncounterBenefitVisitSnapshot",
     "DoctorPhraseHistory",
     "DoctorTreatmentTemplate",
     "DoctorTreatmentTemplateBase",
@@ -356,6 +422,16 @@ __all__ = [
     "DoctorTreatmentTemplatesListResponse",
     "PaymentInvoice",
     "PaymentInvoiceVisit",
+    "ProviderActiveVisitReservation",
+    "DoctorPriceHmacKeyVersion",
+    "DoctorPriceIntent",
+    "DoctorPriceIntentKey",
+    "DoctorPriceIntentLine",
+    "ProviderReconciliationConflict",
+    "ProviderReconciliationEvent",
+    "ProviderAttempt",
+    "ProviderAttemptVisit",
+    "PublicBookingAttemptRecovery",
     "PublicBookingRequest",
     "PublicBookingRequestEvent",
     "PublicBookingRequestNotificationOutbox",
@@ -397,4 +473,22 @@ __all__ = [
     "AIPromptTemplate",
     "AIProvider",
     "AIUsageLog",
+    "TelegramMiniAppSession",
+    "VisitInvitationDelivery",
+    "VisitInvitationIssuerAuth",
+    "VisitInvitationPriceApprovalAuth",
+    "VisitInvitationApprovalRecovery",
+    "ClickCallbackReceipt",
+    "ClickReceiptKeyVersion",
+    "ClickIssuedAttempt",
+    "ClickPrepare",
+    "ClickReconciliationReview",
+    "ClickReceiptReconciliationLink",
 ]
+
+from .visit_invitation_delivery import (
+    VisitInvitationApprovalRecovery,
+    VisitInvitationDelivery,
+    VisitInvitationIssuerAuth,
+    VisitInvitationPriceApprovalAuth,
+)

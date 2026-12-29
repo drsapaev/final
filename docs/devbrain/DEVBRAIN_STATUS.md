@@ -34,10 +34,9 @@ Use the shared local memory helper through its PowerShell launcher:
 .\scripts\run_devbrain_memory.ps1 -Action Capture -InputFile ".scratch\devbrain-capture.json"
 ```
 
-The store is local to one clone and shared by that clone's Git worktrees. It is
-not synchronized to other clones or machines. Status reports store health and
-counts without dumping saved content. Agent calls are instruction-driven, not
-client hooks or background conversation analysis.
+Read `status` and `curated_freshness` separately. `OK` means the helper could read the records. Compare `sources_match` with `curated_count`. A zero count or a shortfall needs review. Inventory reports the counts without printing claim text. Use the [source review procedure](AUTOMATIC_MEMORY.md#portable-curated-knowledge) before changing any pin.
+
+Local checkpoints are shared by worktrees of one clone. A clean machine can have the complete portable catalog and no task history. Agent calls are instruction-driven. A successful helper call does not verify a client adapter.
 
 ## Guardrail acceptance
 

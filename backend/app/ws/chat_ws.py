@@ -479,7 +479,7 @@ async def chat_websocket_handler(websocket: WebSocket):
         logger.warning("Chat WS rate limit exceeded for IP %s: %s", ip_address, reason)
         await websocket.close(code=4008, reason=f"Rate limit: {reason}")
         return
-    websocket_rate_limiter.record_connection(ip_address)
+    connection_token = websocket_rate_limiter.record_connection(ip_address)
 
     token = auth_msg["token"]
     revoked = asyncio.Event()
@@ -627,4 +627,4 @@ async def chat_websocket_handler(websocket: WebSocket):
         with suppress(asyncio.CancelledError):
             await watchdog
         chat_manager.disconnect(user.id, websocket)
-        websocket_rate_limiter.remove_connection(ip_address)
+        websocket_rate_limiter.remove_connection(ip_address, connection_token)

@@ -11,7 +11,7 @@ import { useTranslation } from '@/i18n/useTranslation';
 
 /**
  * AnamnesisVitaeSection Component
- * 
+ *
  * @param {Object} props
  * @param {string} props.value - Current value
  * @param {Function} props.onChange - Change handler
@@ -38,6 +38,7 @@ export function AnamnesisVitaeSection({
     vitals,
     onVitalsChange
 }: AnamnesisVitaeSectionProps) {
+    const { t } = useTranslation();
     const [showMyExperience, setShowMyExperience] = useState(false);
 
     // Get section templates (NO icd10 for anamnesis_vitae)
@@ -62,7 +63,7 @@ export function AnamnesisVitaeSection({
 
     return (
         <EMRSection
-            title="Анамнез жизни и параметры"
+            title={t('emr_workspace.anamnesis_vitae')}
             icon="👤"
             disabled={disabled}
             defaultOpen={defaultOpen}
@@ -90,7 +91,7 @@ export function AnamnesisVitaeSection({
             <EMRTextField
                 value={value}
                 onValueChange={onChange}
-                placeholder="Хронические заболевания, аллергии, наследственность..."
+                placeholder={t('emr_workspace.anamnesis_vitae_hint')}
                 multiline
                 rows={3}
                 disabled={disabled}
@@ -110,4 +111,3 @@ export function AnamnesisVitaeSection({
 }
 
 export default AnamnesisVitaeSection;
-

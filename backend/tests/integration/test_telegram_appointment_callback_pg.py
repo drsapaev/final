@@ -82,6 +82,20 @@ def seed(engine, *, status="pending"):
         return appointment.id
 
 
+def seed_admin_user(engine):
+    from app.models.user import User
+
+    with Session(engine) as db:
+        user = User(
+            username=f"SYNTHETIC-admin-{uuid4().hex[:8]}",
+            hashed_password="synthetic-not-used",
+            role="Admin",
+        )
+        db.add(user)
+        db.commit()
+        return user.id
+
+
 def signed(engine, action, appointment_id, revision=0):
     with Session(engine) as db:
         link = db.query(TelegramUser).filter_by(chat_id=413371).one()
@@ -316,6 +330,7 @@ def test_doctor_completion_rechecks_cancelled_state_under_lock(pg_engine):
     from app.api.v1.endpoints.doctor_integration._queue_ops import complete_patient_visit
 
     appointment_id = seed(pg_engine, status="paid")
+    admin_id = seed_admin_user(pg_engine)
     started = threading.Event()
     pids = []
 
@@ -327,7 +342,7 @@ def test_doctor_completion_rechecks_cancelled_state_under_lock(pg_engine):
             started.set()
             try:
                 complete_patient_visit(entry_id=appointment_id, visit_data=None, db=db,
-                                       current_user=SimpleNamespace(id=1, role="Admin"))
+                                       current_user=SimpleNamespace(id=admin_id, role="Admin"))
             except HTTPException as exc:
                 return exc.status_code
             return 200
@@ -354,6 +369,7 @@ def test_queue_completion_rolls_back_when_callback_wins(pg_engine):
     from app.models.visit import Visit
 
     appointment_id = seed(pg_engine, status="paid")
+    admin_id = seed_admin_user(pg_engine)
     with Session(pg_engine, expire_on_commit=False) as db:
         appointment = db.get(Appointment, appointment_id)
         doctor = Doctor(specialty="general", active=True)
@@ -383,7 +399,7 @@ def test_queue_completion_rolls_back_when_callback_wins(pg_engine):
             started.set()
             try:
                 complete_patient_visit(entry_id=entry_id, visit_data=None, db=db,
-                                       current_user=SimpleNamespace(id=1, role="Admin"))
+                                       current_user=SimpleNamespace(id=admin_id, role="Admin"))
             except HTTPException as exc:
                 return exc.status_code
             return 200

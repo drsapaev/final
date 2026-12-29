@@ -28,6 +28,7 @@ from app.synthetic_seed import (
     _random_birth_date,
     _random_passport,
     _random_phone,
+    seed_staging_booking_fixture,
 )
 
 
@@ -94,8 +95,9 @@ class TestGeneratePatient:
     def test_has_synthetic_prefix_in_last_name(self):
         for _ in range(20):  # test multiple random generations
             patient = _generate_patient()
-            assert patient["last_name"].startswith(SYNTHETIC_PREFIX), \
-                f"last_name {patient['last_name']!r} missing SYNTHETIC- prefix"
+            assert patient["last_name"].startswith(
+                SYNTHETIC_PREFIX
+            ), f"last_name {patient['last_name']!r} missing SYNTHETIC- prefix"
 
     def test_first_name_has_no_synthetic_prefix(self):
         # first_name should be a real name, not SYNTHETIC-prefixed
@@ -109,22 +111,29 @@ class TestGeneratePatient:
 
     def test_birth_date_is_in_past(self):
         from datetime import date
+
         patient = _generate_patient()
         assert patient["birth_date"] < date.today()
 
     def test_birth_date_is_adult(self):
         from datetime import date
+
         for _ in range(20):
             patient = _generate_patient()
             age_days = (date.today() - patient["birth_date"]).days
-            assert age_days >= 365 * 18, f"Patient is {age_days / 365:.1f} years old, expected >=18"
+            assert (
+                age_days >= 365 * 18
+            ), f"Patient is {age_days / 365:.1f} years old, expected >=18"
 
     def test_birth_date_is_not_extremely_old(self):
         from datetime import date
+
         for _ in range(20):
             patient = _generate_patient()
             age_days = (date.today() - patient["birth_date"]).days
-            assert age_days <= 365 * 85, f"Patient is {age_days / 365:.1f} years old, expected <=85"
+            assert (
+                age_days <= 365 * 85
+            ), f"Patient is {age_days / 365:.1f} years old, expected <=85"
 
     def test_phone_is_uz_format(self):
         for _ in range(20):
@@ -135,8 +144,9 @@ class TestGeneratePatient:
     def test_passport_has_two_letter_prefix(self):
         for _ in range(20):
             passport = _generate_patient()["doc_number"]
-            assert re.match(r"^[A-Z]{2}\d{7}$", passport), \
-                f"Passport {passport!r} doesn't match AB1234567 pattern"
+            assert re.match(
+                r"^[A-Z]{2}\d{7}$", passport
+            ), f"Passport {passport!r} doesn't match AB1234567 pattern"
 
     def test_doc_type_is_uzbek_passport(self):
         patient = _generate_patient()
@@ -153,6 +163,7 @@ class TestGeneratePatient:
 
     def test_created_at_is_in_past_year(self):
         from datetime import datetime, timedelta
+
         patient = _generate_patient()
         assert patient["created_at"] < datetime.utcnow()
         assert patient["created_at"] > datetime.utcnow() - timedelta(days=366)
@@ -164,13 +175,22 @@ class TestGeneratePatient:
     def test_returns_all_required_fields(self):
         patient = _generate_patient()
         required = {
-            "last_name", "first_name", "middle_name",
-            "birth_date", "sex", "phone", "email",
-            "doc_type", "doc_number", "address",
-            "is_deleted", "created_at",
+            "last_name",
+            "first_name",
+            "middle_name",
+            "birth_date",
+            "sex",
+            "phone",
+            "email",
+            "doc_type",
+            "doc_number",
+            "address",
+            "is_deleted",
+            "created_at",
         }
-        assert required.issubset(patient.keys()), \
-            f"Missing fields: {required - patient.keys()}"
+        assert required.issubset(
+            patient.keys()
+        ), f"Missing fields: {required - patient.keys()}"
 
 
 # ---------------------------------------------------------------------------
@@ -193,6 +213,7 @@ class TestGenerateVisit:
 
     def test_visit_date_is_in_last_90_days(self):
         from datetime import datetime, timedelta
+
         for _ in range(20):
             visit = _generate_visit(patient_id=1, specialty="cardiology")
             assert visit["visit_date"] < datetime.utcnow()
@@ -206,6 +227,7 @@ class TestGenerateVisit:
     def test_completed_is_most_common_status(self):
         # Run many times — completed should be most common
         from collections import Counter
+
         statuses = Counter()
         for _ in range(100):
             visit = _generate_visit(patient_id=1, specialty="cardiology")
@@ -223,15 +245,17 @@ class TestGenerateVisit:
 class TestDataPools:
     def test_all_specialties_have_complaints(self):
         for specialty, complaints in COMPLAINTS_BY_SPECIALTY.items():
-            assert len(complaints) >= 3, \
-                f"Specialty {specialty!r} has only {len(complaints)} complaints, need >=3"
+            assert (
+                len(complaints) >= 3
+            ), f"Specialty {specialty!r} has only {len(complaints)} complaints, need >=3"
             for c in complaints:
                 assert isinstance(c, str) and len(c) > 5
 
     def test_all_specialties_have_icd10_codes(self):
         for specialty, codes in ICD10_BY_SPECIALTY.items():
-            assert len(codes) >= 3, \
-                f"Specialty {specialty!r} has only {len(codes)} ICD-10 codes, need >=3"
+            assert (
+                len(codes) >= 3
+            ), f"Specialty {specialty!r} has only {len(codes)} ICD-10 codes, need >=3"
 
     def test_specialties_match_between_complaints_and_icd10(self):
         assert set(COMPLAINTS_BY_SPECIALTY.keys()) == set(ICD10_BY_SPECIALTY.keys())
@@ -240,8 +264,24 @@ class TestDataPools:
         # ICD-10 codes start with a letter + 2 digits, optional .X
         for specialty, codes in ICD10_BY_SPECIALTY.items():
             for code in codes:
-                assert re.match(r"^[A-Z]\d{2}(\.\d+)?$", code), \
-                    f"ICD-10 code {code!r} in {specialty!r} doesn't look valid"
+                assert re.match(
+                    r"^[A-Z]\d{2}(\.\d+)?$", code
+                ), f"ICD-10 code {code!r} in {specialty!r} doesn't look valid"
+
+
+class TestStagingBookingFixtureInput:
+    @pytest.mark.parametrize("chat_id", [0, -1, 2**52, True, "123456"])
+    def test_rejects_non_private_or_invalid_chat_ids_before_database_access(
+        self, chat_id
+    ):
+        class NoDatabaseAccess:
+            def query(self, *_args, **_kwargs):
+                raise AssertionError(
+                    "invalid chat id must be rejected before DB access"
+                )
+
+        with pytest.raises(SyntheticSeedSafetyError, match="private-chat id"):
+            seed_staging_booking_fixture(NoDatabaseAccess(), chat_id)
 
 
 # ---------------------------------------------------------------------------
@@ -252,6 +292,7 @@ class TestDataPools:
 class TestCliEntryPoint:
     def test_returns_2_when_no_confirm_flag(self, capsys):
         from app.synthetic_seed import main
+
         result = main(["--count-patients", "10"])
         assert result == 2
         captured = capsys.readouterr()
@@ -260,14 +301,19 @@ class TestCliEntryPoint:
     def test_returns_2_when_no_database_url(self, capsys, monkeypatch):
         monkeypatch.delenv("DATABASE_URL", raising=False)
         from app.synthetic_seed import main
+
         result = main(["--count-patients", "10", "--confirm-synthetic-seed"])
         assert result == 2
 
     def test_cleanup_only_does_not_require_confirm_flag(self, monkeypatch):
         # --cleanup-only skips the confirm check
         monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://u:p@h:5432/test_db")
-        monkeypatch.setattr("app.synthetic_seed.cleanup_synthetic", lambda db: {"patients": 0, "visits": 0})
+        monkeypatch.setattr(
+            "app.synthetic_seed.cleanup_synthetic",
+            lambda db: {"patients": 0, "visits": 0},
+        )
         from app.synthetic_seed import main
+
         # Should NOT return 2 (no confirm flag needed)
         result = main(["--cleanup-only"])
         assert result == 0

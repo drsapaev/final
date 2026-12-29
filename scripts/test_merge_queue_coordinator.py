@@ -1,8 +1,14 @@
 """Pure request-sequence tests plus wiring assertions for the GitHub merge slot."""
 
+import json
+import os
+import runpy
+import subprocess
 import unittest
 from copy import deepcopy
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 import yaml
 from merge_queue_coordinator import APP_LOGIN, REPOSITORY, Blocked, Coordinator
@@ -74,6 +80,9 @@ class CoordinatorTests(unittest.TestCase):
         self.gh = GitHub()
         self.queue = Coordinator(self.gh.request, "10", sleep=self.gh.sleep, clock=self.gh.now)
 
+    def validate(self, timeout=30, reviewed_head=HEAD, summary="Reviewed diff and required evidence"):
+        return self.queue.validate(BASE, HEAD, reviewed_head, summary, timeout=timeout)
+
     def test_current_head_needs_no_update(self):
         self.assertEqual(self.queue.prepare(HEAD), (BASE, HEAD))
         self.assertFalse(any(args.get("method") == "PUT" for _, args in self.gh.calls))
@@ -116,60 +125,132 @@ class CoordinatorTests(unittest.TestCase):
             self.queue.prepare(HEAD)
         self.gh.review(HEAD)
         with self.assertRaisesRegex(Blocked, "Competing native"):
-            self.queue.validate(BASE, HEAD, timeout=30)
+            self.validate(timeout=30)
 
-    def test_only_exact_app_approval_plus_clean_required_checks_passes(self):
-        self.gh.status = "blocked"
-        self.gh.review(OTHER)
-        self.gh.review(HEAD, login="someone-else")
-        with self.assertRaisesRegex(Blocked, "Timed out"):
-            self.queue.validate(BASE, HEAD, timeout=30)
-        self.gh.status = "clean"
-        with self.assertRaisesRegex(Blocked, "Timed out"):
-            self.queue.validate(BASE, HEAD, timeout=30)
-        self.gh.review(HEAD)
-        self.queue.validate(BASE, HEAD, timeout=30)
+    def test_clean_reviewed_head_passes_without_formal_approval(self):
+        self.validate()
+        self.gh.review(OTHER, "CHANGES_REQUESTED")
+        self.validate()
 
-    def test_approval_does_not_override_blocked_checks(self):
+    def test_missing_or_stale_technical_review_is_rejected(self):
+        with self.assertRaisesRegex(Blocked, "Technical review evidence"):
+            self.validate(summary="  ")
+        with self.assertRaisesRegex(Blocked, "exact current head"):
+            self.validate(reviewed_head=OTHER)
+
+    def test_technical_review_does_not_override_blocked_checks(self):
         self.gh.review(HEAD)
         self.gh.status = "blocked"
         with self.assertRaisesRegex(Blocked, "Timed out"):
-            self.queue.validate(BASE, HEAD, timeout=30)
+            self.validate()
 
     def test_later_dismissal_and_requested_changes_do_not_merge(self):
         self.gh.review(HEAD)
         self.gh.review(HEAD, "DISMISSED")
-        with self.assertRaisesRegex(Blocked, "Timed out"):
-            self.queue.validate(BASE, HEAD, timeout=30)
+        with self.assertRaisesRegex(Blocked, "withdrawn"):
+            self.validate()
         self.gh.review(HEAD, "CHANGES_REQUESTED")
         with self.assertRaisesRegex(Blocked, "requested changes"):
-            self.queue.validate(BASE, HEAD, timeout=30)
+            self.validate()
 
     def test_main_advance_from_uncoordinated_writer_invalidates_wait(self):
         self.gh.status = "blocked"
         self.gh.on_sleep = lambda: setattr(self.gh, "base", OTHER)
         with self.assertRaisesRegex(Blocked, "main moved"):
-            self.queue.validate(BASE, HEAD, timeout=30)
+            self.validate(timeout=30)
 
     def test_pending_slot_detects_head_drift(self):
+        self.gh.status = "blocked"
         self.gh.on_sleep = lambda: setattr(self.gh, "head", OTHER)
         with self.assertRaisesRegex(Blocked, "PR changed"):
-            self.queue.validate(BASE, HEAD, timeout=30)
+            self.validate(timeout=30)
 
     def test_sequential_slots_each_pin_current_main(self):
         self.gh.status = "blocked"
 
         def finish_checks():
             self.gh.status = "clean"
-            self.gh.review(HEAD)
 
         self.gh.on_sleep = finish_checks
-        self.queue.validate(BASE, HEAD, timeout=60)
+        self.validate(timeout=60)
         self.gh.base, self.gh.head, self.gh.comparison = OTHER, SYNC, "ahead"
         self.assertEqual(self.queue.prepare(SYNC), (OTHER, SYNC))
 
 
 class WorkflowTests(unittest.TestCase):
+    def dispatch(self, *, summary="Reviewed the exact diff and CI", reviewed=HEAD,
+                 state="clean", review=None):
+        workflow = yaml.safe_load((ROOT / ".github/workflows/codex-pr-app.yml").read_text(encoding="utf-8"))
+        job = next(iter(workflow["jobs"].values()))
+        step = next(step for step in job["steps"] if step["name"] == "Apply the Codex review decision")
+        python_script = step["run"].splitlines()[1:-1]
+        env = {
+            "APP_SLUG": "drsapaev-final-codex-pr",
+            "GH_TOKEN": "synthetic-never-sent",
+            "OPERATION": "merge", "PR_NUMBER": "10", "HEAD_SHA": HEAD,
+            "GITHUB_REPOSITORY": REPOSITORY, "REVIEW_SUMMARY": summary,
+            "REVIEWED_HEAD": reviewed, "QUEUE_ENABLED": "false",
+        }
+        calls = []
+
+        def fake_gh(command, **kwargs):
+            method, endpoint = command[3:5]
+            body = json.loads(kwargs["input"]) if kwargs["input"] else None
+            calls.append((method, endpoint, body))
+            if endpoint == PR:
+                response = {
+                    "state": "open", "draft": False, "base": {"ref": "main"},
+                    "head": {"sha": HEAD}, "user": {"login": "contributor"},
+                    "mergeable": True, "mergeable_state": state,
+                }
+            elif endpoint == f"{PR}/reviews":
+                response = [[review]] if review else [[]]
+            elif endpoint == f"{PR}/merge":
+                response = {"merged": True}
+            else:
+                raise AssertionError(endpoint)
+            return subprocess.CompletedProcess(command, 0, stdout=json.dumps(response))
+
+        with TemporaryDirectory() as tmp:
+            payload = Path(tmp) / "workflow_inline.py"
+            payload.write_text("\n".join(python_script), encoding="utf-8")
+            with patch.dict(os.environ, env, clear=True), patch("subprocess.run", side_effect=fake_gh):
+                try:
+                    runpy.run_path(str(payload), run_name="__main__")
+                except SystemExit as exc:
+                    return str(exc), calls
+        return None, calls
+
+    def test_dispatch_merges_exact_clean_head_without_separate_approval(self):
+        failure, calls = self.dispatch()
+        self.assertIsNone(failure)
+        self.assertIn(("PUT", f"{PR}/merge", {"sha": HEAD, "merge_method": "squash"}), calls)
+        self.assertFalse(any(method == "POST" for method, _, _ in calls))
+
+    def test_dispatch_rejects_missing_or_stale_review_and_unsatisfied_checks(self):
+        for inputs in ({"summary": " "}, {"reviewed": OTHER}, {"state": "blocked"}):
+            with self.subTest(inputs=inputs):
+                failure, calls = self.dispatch(**inputs)
+                self.assertIsNotNone(failure)
+                self.assertFalse(any(method == "PUT" for method, _, _ in calls))
+
+    def test_dispatch_preserves_owner_only_private_environment_and_requires_input(self):
+        workflow = yaml.load((ROOT / ".github/workflows/codex-pr-app.yml").read_text(encoding="utf-8"),
+                             Loader=yaml.BaseLoader)
+        self.assertEqual(workflow["on"]["workflow_dispatch"]["inputs"]["review_summary"]["required"], "true")
+        job = next(iter(workflow["jobs"].values()))
+        self.assertIn("github.actor == github.repository_owner", job["if"])
+        self.assertIn("github.triggering_actor == github.repository_owner", job["if"])
+        self.assertIn("refs/heads/main", job["if"])
+        self.assertEqual(job["environment"], "codex-pr-app")
+
+    def test_dispatch_does_not_merge_over_blocking_app_review(self):
+        failure, calls = self.dispatch(review={
+            "user": {"login": APP_LOGIN}, "commit_id": HEAD, "state": "CHANGES_REQUESTED",
+        })
+        self.assertIn("blocking", failure)
+        self.assertFalse(any(method == "PUT" for method, _, _ in calls))
+
     def test_shared_group_is_opt_in_and_does_not_lock_approval(self):
         workflow = yaml.safe_load((ROOT / ".github/workflows/codex-pr-app.yml").read_text())
         group = workflow["concurrency"]

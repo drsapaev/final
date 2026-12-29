@@ -1,7 +1,7 @@
-{% comment %}
+{#
 Шаблон медицинской справки для печати на A4
 Основа: passport.md стр. 1925-2063
-{% endcomment %}
+#}
 <!DOCTYPE html>
 <html lang="ru">
 <head>
@@ -24,7 +24,7 @@
         
         .header {
             text-align: center;
-            margin-bottom: 30px;
+            margin-bottom: 14px;
             border-bottom: 2px solid #000;
             padding-bottom: 15px;
         }
@@ -53,19 +53,19 @@
         }
         
         .content {
-            margin: 40px 0;
+            margin: 16px 0;
             text-align: justify;
         }
         
         .patient-info {
-            margin: 30px 0;
+            margin: 14px 0;
             padding: 15px;
             border: 1px solid #000;
         }
         
         .info-row {
             display: flex;
-            margin-bottom: 10px;
+            margin-bottom: 6px;
             align-items: baseline;
         }
         
@@ -82,7 +82,7 @@
         }
         
         .diagnosis-section {
-            margin: 30px 0;
+            margin: 14px 0;
         }
         
         .diagnosis-title {
@@ -94,15 +94,17 @@
         .diagnosis-text {
             padding: 15px;
             border: 1px solid #000;
-            min-height: 60px;
+            min-height: 36px;
         }
         
         .recommendations {
-            margin: 30px 0;
+            margin: 14px 0;
         }
         
         .footer {
-            margin-top: 50px;
+            margin-top: 22px;
+            break-inside: avoid;
+            break-after: avoid;
             display: flex;
             justify-content: space-between;
             align-items: flex-end;
@@ -130,11 +132,13 @@
         }
         
         .validity {
-            margin-top: 30px;
+            margin-top: 16px;
+            break-before: avoid;
+            break-inside: avoid;
             text-align: center;
             font-size: 12pt;
             border-top: 1px solid #000;
-            padding-top: 15px;
+            padding-top: 8px;
         }
         
         @media print {

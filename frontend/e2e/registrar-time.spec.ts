@@ -264,10 +264,11 @@ test.describe('Registrar queue time rendering', () => {
   });
 
   test('renders every backend queue_time in clinic timezone for an aggregated registrar row', async ({ page }) => {
-    await page.goto('/registrar');
+    await page.goto('/registrar?date=2026-04-16');
 
     const row = page.locator('tr', { hasText: 'Time Check Patient' }).first();
     await expect(row).toBeVisible({ timeout: 30_000 });
+    await row.locator('.eat-worklist-disclosure summary').click();
     await expect(row).toContainText('09:30:00');
     await expect(row).toContainText('10:45:00');
     await expect(row).not.toContainText('04:30:00');

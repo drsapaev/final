@@ -1,5 +1,10 @@
 import { parseRegistrarTimestamp } from './dateUtils';
 
+export const PAYMENT_RECONCILIATION_REQUIRED = 'reconciliation_required';
+
+export const isAllFreeApprovalPending = (discountMode: unknown, approvalStatus: unknown) =>
+  discountMode === 'all_free' && approvalStatus !== 'approved' && approvalStatus !== 'rejected';
+
 export const normalizeRegistrationMode = (value: unknown) => {
   const normalized = String(value || 'none').toLowerCase();
   return ['none', 'repeat', 'benefit', 'all_free'].includes(normalized) ? normalized : 'none';
@@ -7,6 +12,7 @@ export const normalizeRegistrationMode = (value: unknown) => {
 
 export const normalizePaymentStatus = (value: unknown) => {
   const status = String(value || 'pending').toLowerCase();
+  if (status === PAYMENT_RECONCILIATION_REQUIRED) return status;
   return status === 'paid' || status === 'partial' ? status : 'pending';
 };
 
@@ -222,8 +228,9 @@ const buildRecordRef = (appointment: Record<string, unknown>) => {
 
 const buildPatientGroupKey = (appointment: Record<string, unknown>, index: number = 0): string => {
   const patientId = appointment?.patient_id;
-  if (patientId !== null && patientId !== undefined && String(patientId).trim() !== '') {
-    return `patient:${patientId}`;
+  if (isLinkedPatientId(patientId)) {
+    const day = appointment.record_date ?? appointment.date ?? appointment.appointment_date;
+    return day ? `patient:${patientId}:${day}` : `patient:${patientId}`;
   }
 
   const fio = String(appointment?.patient_fio || '').trim().toLowerCase();
@@ -511,14 +518,19 @@ export const aggregatePatientsForAllDepartments = (appointments: Record<string, 
     }
     patientGroups[patientKey].grouped_records.push({
       record_ref: recordRef,
+      source_kind: appointment.source_kind ?? appointment.source,
       // REG-FE-069 (audit ledger 3803): канонический id визита этой записи.
       // record_ref.record_id — НЕ он: у online_queue это id записи очереди,
       // у appointment — appointment_id. Потребители, матчащие запись против
       // visit_ids строки (выбор целевого визита при переносе), обязаны
       // использовать это поле, а не record_id.
       visit_id: pickCanonicalVisitId(appointment),
+      queue_entry_id: appointment.queue_entry_id ?? null,
+      daily_queue_id: appointment.daily_queue_id ?? null,
+      queue_doctor_name: appointment.queue_doctor_name ?? appointment.doctor_name ?? null,
       available_actions: Array.isArray(appointment.available_actions) ? [...appointment.available_actions] : undefined,
       can_mark_paid: Boolean(appointment.can_mark_paid),
+      blocks_group_payment: appointment.blocks_group_payment === true,
       can_start_visit: Boolean(appointment.can_start_visit),
       can_cancel: appointment.can_cancel,
       can_reschedule: appointment.can_reschedule,
@@ -530,11 +542,26 @@ export const aggregatePatientsForAllDepartments = (appointments: Record<string, 
       // REGAGG-FE-002: per-record статус для honest breakdown карточки.
       status: appointment.status ?? null,
       payment_type: appointment.payment_type || null,
+      balance_visit_id: appointment.balance_visit_id,
+      currency: appointment.currency,
+      total_amount: appointment.total_amount,
+      paid_amount: appointment.paid_amount,
+      remaining_amount: appointment.remaining_amount,
       cost: appointmentCost,
+      // Per-record queue facts support the registrar's expandable
+      // all-departments row without guessing which ticket belongs to which
+      // service, owner, cabinet, or visit status.
+      queue_number: appointment.queue_number ?? null,
+      queue_name: appointment.queue_name ?? null,
+      queue_tag: appointment.queue_tag ?? appointment.specialty ?? null,
+      queue_cabinet: appointment.queue_cabinet ?? null,
+      queue_owner_kind: appointment.queue_owner_kind ?? null,
+      queue_owner_id: appointment.queue_owner_id ?? null,
+      queue_time: appointment.queue_time ?? null,
       // REG-FE-064 (audit ledger 3803): per-record факты для честного
       // выбора визита при переносе групповой записи — врач, услуги и
       // исходные дата/время конкретного визита, а не только его числовой id.
-      doctor_name: appointment.doctor_name || appointment.specialist_name || null,
+      doctor_name: appointment.queue_doctor_name || appointment.doctor_name || appointment.specialist_name || null,
       services: Array.isArray(appointment.services) ? [...appointment.services] : [],
       record_date: appointment.record_date ?? appointment.date ?? null,
       appointment_time: appointment.appointment_time ?? appointment.time ?? null,
@@ -631,6 +658,7 @@ export const aggregatePatientsForAllDepartments = (appointments: Record<string, 
     const uniqueRegistrationModes = [...new Set(groupedDiscountModes.filter(Boolean))];
     const groupedPaymentStatuses: unknown[] = Array.isArray(group.grouped_payment_statuses) ? group.grouped_payment_statuses as unknown[] : [];
     const uniquePaymentStatuses = [...new Set(groupedPaymentStatuses.filter(Boolean))];
+    const needsPaymentReconciliation = uniquePaymentStatuses.includes(PAYMENT_RECONCILIATION_REQUIRED);
     const groupedPaymentTypes: unknown[] = Array.isArray(group.grouped_payment_types) ? group.grouped_payment_types as unknown[] : [];
     const uniquePaymentTypes = [...new Set(groupedPaymentTypes.filter(Boolean))];
     // REGAGG-FE-002 (owner group100, 2026-11-16): агрегатный статус больше
@@ -653,13 +681,13 @@ export const aggregatePatientsForAllDepartments = (appointments: Record<string, 
     ));
 
     const allPendingAllFree = records.length > 0 && (records as Record<string, unknown>[]).every(
-      (record: Record<string, unknown>) => record.discount_mode === 'all_free' && record.approval_status !== 'approved',
+      (record: Record<string, unknown>) => isAllFreeApprovalPending(record.discount_mode, record.approval_status),
     );
     const allPaid = records.length > 0 && (records as Record<string, unknown>[]).every((record: Record<string, unknown>) => record.payment_status === 'paid');
     const allUnpaidMonetary = records.length > 0 && (records as Record<string, unknown>[]).every((record: Record<string, unknown>) => (
       Number(record.cost) > 0 &&
       record.payment_status !== 'paid' &&
-      record.discount_mode !== 'all_free'
+      (record.discount_mode !== 'all_free' || record.approval_status === 'rejected')
     ));
     const hasMixedPaymentState = uniquePaymentStatuses.length > 1;
     const hasMixedPaymentMethod = uniquePaymentTypes.length > 1;
@@ -681,12 +709,49 @@ export const aggregatePatientsForAllDepartments = (appointments: Record<string, 
       aggregatePaymentType = 'mixed_payment';
     }
 
+    const single = records.length === 1 ? group.grouped_records[0] : null;
+
+    // One visit can issue several tickets. Sum its receipt only once.
+    const balances = new Map<number, Record<string, unknown>>();
+    const money = ['total_amount', 'paid_amount', 'remaining_amount'] as const;
+    const sameCurrency = new Set((records as Record<string, unknown>[]).map(row => row.currency)).size === 1;
+    const verified = sameCurrency && !needsPaymentReconciliation && (records as Record<string, unknown>[]).every(row => {
+      const id = Number(row.balance_visit_id);
+      if (!Number.isSafeInteger(id) || id <= 0 || !row.currency || money.some(key =>
+        row[key] == null || String(row[key]).trim() === '' || !Number.isFinite(Number(row[key])))) return false;
+      const previous = balances.get(id);
+      if (previous && money.some(key => previous[key] !== row[key])) return false;
+      balances.set(id, row);
+      return true;
+    });
+    const sum = (key: typeof money[number]) => verified
+      ? Array.from(balances.values()).reduce((n, row) => n + Math.round(Number(row[key]) * 100), 0) / 100
+      : null;
     return {
       ...groupPublic,
+      // Only a single-record summary can carry an actionable record identity.
+      ...(single?.record_ref ? {
+        record_kind: single.record_ref.record_kind,
+        canonical_record_id: single.record_ref.record_id,
+        source_kind: single.source_kind,
+        record_date: single.record_date,
+        queue_doctor_name: single.queue_doctor_name,
+        queue_cabinet: single.queue_cabinet,
+        queue_name: single.queue_name,
+        queue_owner_kind: single.queue_owner_kind,
+        queue_owner_id: single.queue_owner_id,
+        daily_queue_id: single.daily_queue_id,
+      } : {}),
+      total_amount: sum('total_amount'),
+      paid_amount: sum('paid_amount'),
+      remaining_amount: sum('remaining_amount'),
+      currency: verified ? balances.values().next().value?.currency : null,
       visit_type: uniqueRegistrationModes.length === 1 ? group.visit_type : 'mixed',
       discount_mode: uniqueRegistrationModes.length === 1 ? uniqueRegistrationModes[0] : 'mixed',
-      payment_type: aggregatePaymentType,
-      payment_status: uniquePaymentStatuses.length === 1 ? uniquePaymentStatuses[0] : 'mixed',
+      payment_type: needsPaymentReconciliation ? null : aggregatePaymentType,
+      payment_status: needsPaymentReconciliation
+        ? PAYMENT_RECONCILIATION_REQUIRED
+        : (uniquePaymentStatuses.length === 1 ? uniquePaymentStatuses[0] : 'mixed'),
       // REGAGG-FE-002: единственный per-record статус — канонический; разные
       // — 'mixed' (не клиническое состояние, а честная агрегатная пометка,
       // как payment_status='mixed'); пустой список — legacy first-status.
@@ -694,8 +759,8 @@ export const aggregatePatientsForAllDepartments = (appointments: Record<string, 
         ? uniqueRecordStatuses[0]
         : (uniqueRecordStatuses.length === 0 ? group.status : 'mixed'),
       grouped_record_statuses: groupedRecordStatuses,
-      cost: Number(group.cost as number | string | undefined || 0),
-      cost_display: Number(group.cost as number | string | undefined || 0) <= 0 ? 'free' : null,
+      cost: sum('total_amount') ?? Number(group.cost as number | string | undefined || 0),
+      cost_display: Number(group.cost as number | string | undefined || 0) <= 0 && !allPendingAllFree ? 'free' : null,
     };
   });
 };

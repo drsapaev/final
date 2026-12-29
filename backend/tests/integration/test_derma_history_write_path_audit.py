@@ -98,12 +98,42 @@ AUDITED_SITES: dict[str, dict[str, tuple[int, str]]] = {
             "в той же транзакции (P1 fix, owner fact-check 5625c8f1b)",
         ),
     },
+    "backend/app/crud/visit.py": {
+        "model_dml": (
+            1,
+            "Plain INSERT(Visit) for fresh ordinary PostgreSQL cart only; "
+            "database generates id, no source EMR exists for new visit (FK); "
+            "listener ignores ORM-new Visit too. Exact insert shape and later "
+            "ORM projection tested, no update or conflict clause.",
+        ),
+    },
     "backend/app/repositories/visit_payment_integration_repository.py": {
         "reflected_table": (
             1,
             "Core-UPDATE только payment_*/lifecycle-колонок — "
             "не-проекционных (owner fact-check 5625c8f1b)",
         ),
+    },
+    "backend/app/services/all_free_guard.py": {
+        "raw_dml": (1, "SQLite резервирует запись перед проверкой All Free. WHERE 0 не выбирает строк."),
+    },
+    "backend/app/services/billing_service_pkg/_invoices.py": {
+        "raw_dml": (1, "SQLite резервирует запись перед созданием счёта. WHERE 0 не выбирает строк."),
+    },
+    "backend/app/services/cashier_stats_snapshot.py": {
+        "raw_dml": (1, "SQLite резервирует запись до чтения снимка отчёта. WHERE 0 не выбирает строк."),
+    },
+    "backend/app/services/encounter_benefit_net.py": {
+        "raw_dml": (1, "SQLite резервирует запись до чтения снимка льготы. WHERE 0 не выбирает строк."),
+    },
+    "backend/app/services/encounter_financial_fence.py": {
+        "raw_dml": (4, "SQLite резервирует запись перед финансовыми проверками. WHERE 0 не выбирает строк."),
+    },
+    "backend/app/services/force_majeure_service.py": {
+        "raw_dml": (1, "SQLite резервирует запись перед проверкой депозита. WHERE 0 не выбирает строк."),
+    },
+    "backend/app/services/provider_attempt_service.py": {
+        "raw_dml": (1, "SQLite резервирует запись перед проверкой попытки оплаты. WHERE 0 не выбирает строк."),
     },
     "backend/app/services/telegram_staff_action_adapter_service.py": {
         "query_dml": (
@@ -124,6 +154,9 @@ AUDITED_SITES: dict[str, dict[str, tuple[int, str]]] = {
             "колонки; вскрыты семейством query_dml в раунде 3 "
             "(owner review 9e6c0f6c1), аудированы задним числом",
         ),
+    },
+    "backend/app/services/visit_completion_evidence.py": {
+        "raw_dml": (1, "SQLite резервирует запись для выбранного визита с присвоением id его прежнего значения."),
     },
     "backend/app/services/visits_api_service.py": {
         "reflected_table": (
@@ -158,6 +191,18 @@ AUDITED_SITES: dict[str, dict[str, tuple[int, str]]] = {
             "confirmation/reminder-поля, не id/visit_date/doctor_id; "
             "VisitService и телефон пациента не являются источниками проекции",
         ),
+    },
+    "backend/alembic/versions/0103_visit_consultation_completion.py": {
+        "raw_dml": (7, "Заполнение и триггеры обновляют только repeat_* поля признаков завершения."),
+    },
+    "backend/alembic/versions/0104_encounters.py": {
+        "raw_dml": (1, "Заполнение записывает только encounter_id, которого нет в проекции."),
+    },
+    "backend/alembic/versions/0115_confirmation_trigger_path.py": {
+        "raw_dml": (4, "Триггеры SQLite записывают только confirmation_* и reminder_* поля."),
+    },
+    "backend/alembic/versions/0116_patient_owner_confirmation.py": {
+        "raw_dml": (1, "Триггер SQLite сбрасывает только confirmation_* и reminder_* поля."),
     },
     "scripts/legacy_scripts/backend/verify_fk_enforcement.py": {
         "raw_dml": (
@@ -312,6 +357,55 @@ class TestDermaHistoryWritePathAudit:
             "rebuild_derma_history_entries "
             "(backend/scripts/resync_derma_history.py), либо расширить "
             "AUDITED_SITES с обоснованием аудита и перепином счётчика."
+        )
+
+    def test_cart_visit_dml_is_new_insert_only(self) -> None:
+        """The audited site must never become UPDATE, upsert or caller-id INSERT."""
+        path = REPO_ROOT / "backend/app/crud/visit.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        calls = [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id in {"insert", "update", "delete"}
+            and node.args
+            and isinstance(node.args[0], ast.Name)
+            and node.args[0].id == "Visit"
+        ]
+        assert len(calls) == 1 and calls[0].func.id == "insert"
+        chain = next(
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "values"
+            and node.func.value is calls[0]
+        )
+        assert not chain.args
+        assert all(kw.arg != "id" for kw in chain.keywords)
+        # The only expansion is the literal optional approval_status mapping.
+        for kw in chain.keywords:
+            if kw.arg is None:
+                assert isinstance(kw.value, ast.IfExp)
+                assert isinstance(kw.value.body, ast.Dict)
+                assert [key.value for key in kw.value.body.keys] == ["approval_status"]
+                assert (
+                    isinstance(kw.value.orelse, ast.Dict) and not kw.value.orelse.keys
+                )
+        returned = next(
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "returning"
+            and node.func.value is chain
+        )
+        assert len(returned.args) == 1 and isinstance(returned.args[0], ast.Name)
+        assert returned.args[0].id == "Visit"
+        assert not any(
+            isinstance(node, ast.Attribute) and node.value is returned
+            for node in ast.walk(tree)
         )
 
     def test_scanner_detects_all_four_dml_gateways(self) -> None:
@@ -756,6 +850,10 @@ class TestDermaHistoryWritePathAudit:
             "created_at",
             "updated_at",
             "is_active",
+            # DERMAHIST-BE-002: provenance columns are part of the frozen
+            # source read; history distinguishes draft from signed rows.
+            "status",
+            "signed_at",
         ]
         assert [column.name for column in _VISIT_SOURCE_COLUMNS] == [
             "id",

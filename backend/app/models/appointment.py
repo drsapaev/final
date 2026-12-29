@@ -6,14 +6,18 @@ from typing import TYPE_CHECKING
 from sqlalchemy import (
     JSON,
     BigInteger,
+    Boolean,
     CheckConstraint,
     Date,
     DateTime,
     Float,
     ForeignKey,
+    ForeignKeyConstraint,
+    Index,
     Integer,
     String,
     Text,
+    false,
     text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -29,9 +33,23 @@ if TYPE_CHECKING:
 class Appointment(Base):
     __tablename__ = "appointments"
     __table_args__ = (
+        Index("ux_appointments_id_patient", "id", "patient_id", unique=True),
         CheckConstraint(
             "duration_minutes_snapshot IS NULL OR duration_minutes_snapshot > 0",
             name="ck_appointments_duration_snapshot_positive",
+        ),
+        ForeignKeyConstraint(
+            ["encounter_id", "patient_id"], ["encounters.id", "encounters.patient_id"],
+            name="fk_appointments_encounter_patient", deferrable=True, initially="DEFERRED",
+        ),
+        ForeignKeyConstraint(
+            ["source_visit_id", "patient_id"], ["visits.id", "visits.patient_id"],
+            name="fk_appointments_source_patient", deferrable=True, initially="DEFERRED",
+        ),
+        ForeignKeyConstraint(
+            ["source_visit_id", "patient_id", "encounter_id"],
+            ["visits.id", "visits.patient_id", "visits.encounter_id"],
+            name="fk_appointments_source_encounter", deferrable=True, initially="DEFERRED",
         ),
     )
 
@@ -42,6 +60,12 @@ class Appointment(Base):
         nullable=False,
         index=True,
     )  # ✅ FIX: Appointments must always reference a patient (medical domain requirement)
+    encounter_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("encounters.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    source_visit_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("visits.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     doctor_id: Mapped[int | None] = mapped_column(
         Integer,
         ForeignKey("doctors.id", ondelete="SET NULL"),
@@ -107,6 +131,24 @@ class Appointment(Base):
     )
     updated_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
+    )
+
+    # DOCWORKFLOW-BE-001: actual completion performer (nullable; historical
+    # rows stay unknown) and whether they covered for the routing owner.
+    completed_by_user_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey(
+            "users.id",
+            ondelete="SET NULL",
+            name="fk_appointments_completed_by_user",
+        ),
+        nullable=True,
+    )
+    completed_as_covering: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default=false(),
     )
 
     # Relationships

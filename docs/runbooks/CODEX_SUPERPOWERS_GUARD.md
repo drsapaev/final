@@ -64,40 +64,13 @@ validation target:
 stop condition to watch first:
 ```
 
-Then follow the execution mode rules in `AGENTS.md`.
+Apply the [risk table](../../AGENTS.md#task-execution) to every model. Strict triggers take priority. Use `direct_execute` only for routine changes with established boundaries. Keep `advisory_gate` within the low-risk UI or API conditions in that table.
 
-For `direct_execute`, the local gate is not required, but the boundaries still are.
-
-For mandatory `gate` or `gate_known_root_cause` modes, run:
-
-```powershell
-cd C:\final\ai\langgraph
-.\scripts\run_agent_gate.ps1 "<task>"
-```
-
-or:
-
-```powershell
-cd C:\final\ai\langgraph
-.\scripts\run_agent_gate.ps1 "<task>" --known-root-cause "<relative/path.py>"
-```
-
-Use the launcher instead of bare `python` or `py`; it validates Python 3.11+ and skips broken local launcher state. For other local Python commands in this Windows checkout, prefer `C:\final\scripts\run_python.ps1`. If a mandatory gate cannot run, stop and report instead of improvising.
-
-For GPT-6 UI/API work that does not change DB schema/migrations, authentication/RBAC/security, production configuration/deployment, queue ownership/fairness, or clinical lifecycle/signature rules, use `advisory_gate` from `AGENTS.md`. Running the gate is optional; its first-touch list and stop conditions are context only. Ground the scope in canonical source, tests, user intent, and the pre-work boundaries. A misroute alone does not block the task.
+Use the [canonical launcher recipes](AGENT_POLICIES.md#gate-recipes) from `ai/langgraph`. Include every reviewed path for ordinary ownership. Omit file scope in migration mode. Inspect the actual mode, first-touch paths, required handoff and stop conditions before editing. Stop the affected action on a failed mandatory gate. The remote-only Draft exception and merge evidence rules in [AGENTS.md](../../AGENTS.md) still apply.
 
 ## Skill Routing
 
-Use `.agents/skills` as the repo-owned skill directory.
-
-Project-specific skills take precedence over generic skills:
-
-- Clinic UI work: `clinic-frontend-design` first.
-- GitHub Actions work: `github-actions-docs` for syntax/security and `gh-fix-ci` for failing checks.
-- Security work: `code-security` first, then `semgrep` when a concrete scan or rule is needed.
-- Frontend validation: `javascript-testing-patterns`, `vitest`, `webapp-testing`, and `playwright-best-practices` as relevant.
-
-Do not use a generic frontend design workflow to override clinic readability, role clarity, accessibility, or the existing design system.
+Use the [shared skill routing rules](AGENT_POLICIES.md#skill-routing). Follow the clinic design system and accessibility requirements. A skill cannot change the approved scope, owner, execution mode or safety rules.
 
 ## Safe Patch Contract
 

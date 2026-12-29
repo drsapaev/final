@@ -2,7 +2,16 @@
 
 Split from cashier.py (1787 LOC god file → modular).
 """
+
 from __future__ import annotations
+
+import hashlib
+import json
+
+from sqlalchemy import false, or_
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.orm import Query as OrmQuery
+from sqlalchemy.orm import lazyload
 
 from app.api.v1.endpoints.cashier._helpers import *  # noqa: F401, F403
 from app.api.v1.endpoints.cashier._helpers import (  # noqa: F401
@@ -23,15 +32,25 @@ from app.api.v1.endpoints.cashier._helpers import (  # noqa: F401
     _cashier_paid_amounts_by_visit_id,
     _cashier_payment_action_contract,
     _cashier_payment_available_amount,
+    _cashier_payment_currency,
     _cashier_payment_status,
-    _cashier_visit_total_amount,
+    _cashier_refund_requires_reconciliation,
     _decimal_to_float,
     _emit_payment_notification,
     _preserve_cashier_visit_status,
     get_patient_name,
     router,
 )
-from app.models.payment import PaymentClientRequest
+from app.services.encounter_financial_fence import (
+    FinancialFenceError,
+    load_payment_visit,
+)
+from app.services.money_input import MoneyInputError, parse_money
+from app.services.payment_client_requests import (
+    commit_with_client_request,
+    replay_payment_client_request,
+)
+from app.services.payment_refund_guard import has_external_refund, lock_refund_evidence
 
 
 def _payment_intent_fingerprint(
@@ -78,234 +97,24 @@ def _payment_intent_fingerprint(
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
-def _find_payment_client_request(
-    db: Session, client_request_id: str
-) -> PaymentClientRequest | None:
-    """Look up the idempotency anchor row for a client key (issue 3859).
-
-    Module-level (not a closure) so the concurrent-race test can simulate
-    a lookup that missed the winner's row before either request committed.
-    """
-    return (
-        db.query(PaymentClientRequest)
-        .filter(PaymentClientRequest.client_request_id == client_request_id)
-        .first()
+def _filter_by_patient_id(query: OrmQuery[Any], search: str) -> OrmQuery[Any]:
+    """Resolve the documented patient:ID token against the visit's patient."""
+    raw = search.removeprefix("patient:")
+    # Never turn malformed IDs into wildcard/name searches or overflow PostgreSQL INTEGER.
+    if not (0 < len(raw) <= 10 and raw.isascii() and raw.isdecimal() and raw[0] != "0"):
+        return query.filter(false())
+    patient_id = int(raw)
+    if patient_id > 2_147_483_647:
+        return query.filter(false())
+    return query.join(Patient, Visit.patient_id == Patient.id).filter(
+        Patient.id == patient_id
     )
-
-
-def _replay_payment_client_request(
-    db: Session,
-    client_request_id: str,
-    endpoint: str,
-    *,
-    request_fingerprint: str | None = None,
-    current_user_id: int | None = None,
-) -> dict[str, Any] | None:
-    """Return the stored response payload for a duplicate client key.
-
-    A repeated ``client_request_id`` must get the ORIGINAL operation's
-    result (200 + stored snapshot), never a second payment row and never
-    a re-derivation from today's DB state — the visit debt may have moved
-    on since the first attempt, so re-running validation would 400 a
-    legitimate retry. A key minted by the OTHER endpoint is refused with
-    409 instead of being replayed through a mismatched response model.
-
-    RETRO-FIN-001 (intent binding): the anchor also stores the SHA-256
-    fingerprint of the original request's SEMANTIC intent (endpoint +
-    patient/visit allocation + amount + method). A repeated key carrying
-    a DIFFERENT intent is refused with 409
-    ``client_request_id_intent_mismatch`` — it must never replay the
-    original success as if the new intent had been charged. Historical
-    anchors (fingerprint NULL, minted before this guard) keep the
-    key+endpoint-only replay semantics. The replay is additionally bound
-    to the anchor owner: another authorized user replaying someone else's
-    key gets 409 instead of the stored payment metadata (``created_by``
-    NULL → unbound legacy anchor, replay allowed).
-    """
-    stored = _find_payment_client_request(db, client_request_id)
-    if stored is None:
-        return None
-    if stored.endpoint != endpoint:
-        logger.warning(
-            "payment.client_request_endpoint_mismatch client_request_id=%s "
-            "stored_endpoint=%s requested_endpoint=%s",
-            client_request_id,
-            stored.endpoint,
-            endpoint,
-        )
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail={
-                "reason": "client_request_id_endpoint_mismatch",
-                "message": (
-                    "Этот ключ идемпотентности был создан другим эндпоинтом "
-                    "оплаты. Сгенерируйте новый ключ для новой операции."
-                ),
-            },
-        )
-    if (
-        request_fingerprint is not None
-        and stored.request_fingerprint is not None
-        and stored.request_fingerprint != request_fingerprint
-    ):
-        logger.warning(
-            "payment.client_request_intent_mismatch client_request_id=%s "
-            "endpoint=%s stored_fingerprint=%s requested_fingerprint=%s",
-            client_request_id,
-            endpoint,
-            stored.request_fingerprint,
-            request_fingerprint,
-        )
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail={
-                "reason": "client_request_id_intent_mismatch",
-                "message": (
-                    "Ключ идемпотентности использован с другим платёжным "
-                    "назначением (пациент/визит/сумма/метод). Сгенерируйте "
-                    "новый ключ для новой операции."
-                ),
-            },
-        )
-    if (
-        current_user_id is not None
-        and stored.created_by is not None
-        and stored.created_by != current_user_id
-    ):
-        logger.warning(
-            "payment.client_request_owner_mismatch client_request_id=%s "
-            "endpoint=%s stored_owner=%s requesting_user=%s",
-            client_request_id,
-            endpoint,
-            stored.created_by,
-            current_user_id,
-        )
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail={
-                "reason": "client_request_id_owner_mismatch",
-                "message": (
-                    "Ключ идемпотентности принадлежит другой учётной записи. "
-                    "Сгенерируйте новый ключ для новой операции."
-                ),
-            },
-        )
-    logger.info(
-        "payment.client_request_replayed client_request_id=%s endpoint=%s "
-        "payment_id=%s",
-        client_request_id,
-        endpoint,
-        (stored.response_payload or {}).get("id"),
-    )
-    payload = stored.response_payload
-    if isinstance(payload, str):  # defensive: JSON column round-trip
-        import json
-
-        payload = json.loads(payload)
-    return payload
-
-
-def _commit_with_client_request(
-    db: Session,
-    *,
-    client_request_id: str,
-    endpoint: str,
-    response_payload: dict[str, Any],
-    created_by: int | None,
-    request_fingerprint: str | None = None,
-) -> dict[str, Any] | None:
-    """Commit the payment rows together with their idempotency anchor.
-
-    The anchor insert rides the CALLER-OWNED transaction (the payment
-    service must be invoked with ``commit=False``), so a crash can never
-    leave a payment without its anchor (duplicate charge window) or an
-    anchor without its payment (phantom replay). A concurrent duplicate
-    loses the unique-index race here: its whole transaction (payments +
-    anchor) rolls back and the caller replays the winner's snapshot.
-
-    RETRO-FIN-001: the anchor persists the request intent fingerprint.
-    In the concurrent-race recovery the WINNER's fingerprint must match
-    this request's fingerprint — a byte-equivalent duplicate recovers
-    into the winner's replay as before, while a same-key/different-intent
-    race (integration anomaly) is refused with 409 instead of replaying
-    an unrelated success.
-
-    Returns ``None`` on a clean commit, or the WINNER's stored payload
-    when this request lost the concurrent race (the caller must replay it
-    with 200 instead of surfacing an error to the cashier).
-    """
-    db.add(
-        PaymentClientRequest(
-            client_request_id=client_request_id,
-            endpoint=endpoint,
-            response_payload=response_payload,
-            request_fingerprint=request_fingerprint,
-            created_by=created_by,
-        )
-    )
-    try:
-        db.commit()
-        return None
-    except IntegrityError:
-        db.rollback()
-        stored = _find_payment_client_request(db, client_request_id)
-        if (
-            stored is not None
-            and stored.endpoint == endpoint
-            and (
-                request_fingerprint is None
-                or stored.request_fingerprint is None
-                or stored.request_fingerprint == request_fingerprint
-            )
-        ):
-            payload = stored.response_payload
-            if isinstance(payload, str):  # defensive: JSON round-trip
-                import json
-
-                payload = json.loads(payload)
-            logger.info(
-                "payment.client_request_race_recovered client_request_id=%s "
-                "endpoint=%s",
-                client_request_id,
-                endpoint,
-            )
-            return payload
-        if stored is not None and stored.request_fingerprint is not None:
-            logger.warning(
-                "payment.client_request_intent_mismatch client_request_id=%s "
-                "endpoint=%s stored_fingerprint=%s requested_fingerprint=%s",
-                client_request_id,
-                endpoint,
-                stored.request_fingerprint,
-                request_fingerprint,
-            )
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail={
-                    "reason": "client_request_id_intent_mismatch",
-                    "message": (
-                        "Ключ идемпотентности использован с другим платёжным "
-                        "назначением (пациент/визит/сумма/метод). Сгенерируйте "
-                        "новый ключ для новой операции."
-                    ),
-                },
-            )
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail={
-                "reason": "payment_already_in_progress",
-                "message": (
-                    "Платёж с этим ключом уже обрабатывается. "
-                    "Обновите список платежей."
-                ),
-            },
-        )
 
 
 @router.get("/pending-payments", response_model=dict[str, Any])
 async def get_pending_payments(
     db: Session = Depends(deps.get_db),
-    current_user = Depends(deps.require_roles("Admin", "Cashier")),
+    current_user=Depends(deps.require_roles("Admin", "Cashier")),
     date_from: date | None = Query(None, description="Дата начала"),
     date_to: date | None = Query(None, description="Дата окончания"),
     search: str | None = Query(None, description="Поиск по ФИО пациента"),
@@ -330,22 +139,30 @@ async def get_pending_payments(
 
         # ✅ ОПТИМИЗАЦИЯ: Используем joinedload для eager loading services
         # Примечание: Visit.patient relationship не существует, поэтому используем batch loading
-        query = db.query(Visit).options(
-            joinedload(Visit.services)
-        ).filter(
-            ~Visit.status.in_(excluded_statuses)
+        query = (
+            db.query(Visit)
+            .options(joinedload(Visit.services))
+            .filter(~Visit.status.in_(excluded_statuses))
         )
 
         # Фильтр по датам
         if date_from:
-            query = query.filter(Visit.created_at >= datetime.combine(date_from, datetime.min.time()))
+            query = query.filter(
+                Visit.created_at >= datetime.combine(date_from, datetime.min.time())
+            )
         if date_to:
-            query = query.filter(Visit.created_at <= datetime.combine(date_to, datetime.max.time()))
+            query = query.filter(
+                Visit.created_at <= datetime.combine(date_to, datetime.max.time())
+            )
 
         # Поиск по пациенту (Join с Patient)
-        if search:
+        if search and search.startswith("patient:"):
+            query = _filter_by_patient_id(query, search)
+        elif search:
             search_param = f"%{search}%"
-            query = query.join(Patient, Visit.patient_id == Patient.id, isouter=True).filter(
+            query = query.join(
+                Patient, Visit.patient_id == Patient.id, isouter=True
+            ).filter(
                 or_(
                     Patient.last_name.ilike(search_param),
                     Patient.first_name.ilike(search_param),
@@ -357,13 +174,7 @@ async def get_pending_payments(
         all_visits = query.order_by(Visit.created_at.desc()).all()
 
         if not all_visits:
-            return {
-                "items": [],
-                "total": 0,
-                "page": page,
-                "size": size,
-                "pages": 0
-            }
+            return {"items": [], "total": 0, "page": page, "size": size, "pages": 0}
 
         # Batch Loading: Пациенты (Visit.patient relationship не существует)
         patient_ids = list({v.patient_id for v in all_visits if v.patient_id})
@@ -377,25 +188,30 @@ async def get_pending_payments(
         # partial refunds.
         visit_ids = [v.id for v in all_visits]
         net_paid_by_visit = _cashier_paid_amounts_by_visit_id(db, visit_ids)
+        from app.services.payment_invariant_service import PaymentInvariantService
+
+        payment_service = PaymentInvariantService(db)
 
         # =====================================================
         # ГРУППИРОВКА ПО ПАЦИЕНТУ
         # =====================================================
         # Структура: patient_id -> {services: [], visits: [], total, paid, remaining, ...}
-        patient_groups = defaultdict(lambda: {
-            "patient_id": None,
-            "patient": None,
-            "patient_name": "",
-            "patient_iin": None,
-            "visit_ids": [],
-            "services": [],
-            "total_amount": Decimal("0"),
-            "paid_amount": Decimal("0"),
-            "remaining_amount": Decimal("0"),
-            "created_at": None,  # Самая ранняя дата
-            "department": None,
-            "queue_number": None,
-        })
+        patient_groups = defaultdict(
+            lambda: {
+                "patient_id": None,
+                "patient": None,
+                "patient_name": "",
+                "patient_iin": None,
+                "visit_ids": [],
+                "services": [],
+                "total_amount": Decimal("0"),
+                "paid_amount": Decimal("0"),
+                "remaining_amount": Decimal("0"),
+                "created_at": None,  # Самая ранняя дата
+                "department": None,
+                "queue_number": None,
+            }
+        )
 
         for visit in all_visits:
             if not visit.patient_id:
@@ -410,41 +226,55 @@ async def get_pending_payments(
                 group["patient_id"] = patient_id
                 group["patient"] = patient
                 group["patient_name"] = get_patient_name(patient, patient_id)
-                group["patient_iin"] = getattr(patient, 'doc_number', None) if patient else None
+                group["patient_iin"] = (
+                    getattr(patient, "doc_number", None) if patient else None
+                )
 
             # Добавляем visit_id
             group["visit_ids"].append(visit.id)
 
             # Самая ранняя дата создания
-            if group["created_at"] is None or (visit.created_at and visit.created_at < group["created_at"]):
+            if group["created_at"] is None or (
+                visit.created_at and visit.created_at < group["created_at"]
+            ):
                 group["created_at"] = visit.created_at
 
             # Департамент (берём первый непустой)
-            if not group["department"] and hasattr(visit, 'department') and visit.department:
+            if (
+                not group["department"]
+                and hasattr(visit, "department")
+                and visit.department
+            ):
                 group["department"] = visit.department
 
             # Обработка услуг визита
-            if hasattr(visit, 'services') and visit.services:
+            if hasattr(visit, "services") and visit.services:
+                # Validate and sum as Decimal before rendering prices as floats.
+                group["total_amount"] += payment_service.compute_total_cost(visit)
                 for vs in visit.services:
-                    service_name = vs.name if hasattr(vs, 'name') and vs.name else "Услуга"
-                    service_price = float(vs.price) if hasattr(vs, 'price') and vs.price else 0
-                    service_qty = vs.qty if hasattr(vs, 'qty') and vs.qty else 1
+                    service_name = (
+                        vs.name if hasattr(vs, "name") and vs.name else "Услуга"
+                    )
+                    service_price = float(vs.price)
+                    service_qty = vs.qty
 
-                    group["services"].append({
-                        "id": vs.service_id if hasattr(vs, 'service_id') else vs.id,
-                        "visit_id": visit.id,
-                        "name": service_name,
-                        "price": service_price,
-                        "quantity": service_qty,
-                    })
-                    group["total_amount"] += Decimal(str(service_price)) * service_qty
+                    group["services"].append(
+                        {
+                            "id": vs.service_id if hasattr(vs, "service_id") else vs.id,
+                            "visit_id": visit.id,
+                            "name": service_name,
+                            "price": service_price,
+                            "quantity": service_qty,
+                        }
+                    )
 
             # Оплаченная сумма для этого визита — net of refunds (CSH-FE-028)
             group["paid_amount"] += net_paid_by_visit.get(visit.id, Decimal("0"))
 
         # Считаем remaining и фильтруем оплаченных
         pending_groups = []
-        for patient_id, group in patient_groups.items():  # noqa: B007  # manual-review: loop var unused but kept for API contract
+        # manual-review: loop var unused but kept for API contract
+        for patient_id, group in patient_groups.items():  # noqa: B007
             group["remaining_amount"] = group["total_amount"] - group["paid_amount"]
 
             # =====================================================
@@ -483,61 +313,72 @@ async def get_pending_payments(
 
         # Пагинация
         offset = (page - 1) * size
-        paginated_groups = pending_groups[offset:offset + size]
+        paginated_groups = pending_groups[offset : offset + size]
 
         # Формируем результат
         result = []
         for group in paginated_groups:
             group_visit_ids = group["visit_ids"]
             direct_payment_allowed = len(group_visit_ids) == 1
-            result.append(PendingPaymentItem(
-                id=group["visit_ids"][0] if group["visit_ids"] else 0,  # Первый visit_id для совместимости
-                patient_id=group["patient_id"],
-                patient_name=group["patient_name"],
-                patient_iin=group["patient_iin"],
-                visit_id=group["visit_ids"][0] if group["visit_ids"] else None,
-                visit_ids=group["visit_ids"],  # Все visit_id пациента
-                appointment_id=None,
-                services=group["services"],
-                total_amount=group["total_amount"],
-                paid_amount=group["paid_amount"],
-                remaining_amount=group["remaining_amount"],
-                status=group["status"],
-                created_at=group["created_at"],
-                queue_number=group["queue_number"],
-                department=group["department"],
-                payment_contract="single_visit" if direct_payment_allowed else "grouped_visits",
-                payment_visit_id=group_visit_ids[0] if direct_payment_allowed else None,
-                payment_visit_ids=group_visit_ids,
-                can_create_direct_payment=direct_payment_allowed,
-                can_create_grouped_payment=not direct_payment_allowed,
-            ))
+            result.append(
+                PendingPaymentItem(
+                    id=(
+                        group["visit_ids"][0] if group["visit_ids"] else 0
+                    ),  # Первый visit_id для совместимости
+                    patient_id=group["patient_id"],
+                    patient_name=group["patient_name"],
+                    patient_iin=group["patient_iin"],
+                    visit_id=group["visit_ids"][0] if group["visit_ids"] else None,
+                    visit_ids=group["visit_ids"],  # Все visit_id пациента
+                    appointment_id=None,
+                    services=group["services"],
+                    total_amount=group["total_amount"],
+                    paid_amount=group["paid_amount"],
+                    remaining_amount=group["remaining_amount"],
+                    status=group["status"],
+                    created_at=group["created_at"],
+                    queue_number=group["queue_number"],
+                    department=group["department"],
+                    payment_contract=(
+                        "single_visit" if direct_payment_allowed else "grouped_visits"
+                    ),
+                    payment_visit_id=(
+                        group_visit_ids[0] if direct_payment_allowed else None
+                    ),
+                    payment_visit_ids=group_visit_ids,
+                    can_create_direct_payment=direct_payment_allowed,
+                    can_create_grouped_payment=not direct_payment_allowed,
+                )
+            )
 
         return {
             "items": result,
             "total": total_count,
             "page": page,
             "size": size,
-            "pages": math.ceil(total_count / size) if size > 0 else 0
+            "pages": math.ceil(total_count / size) if size > 0 else 0,
         }
 
+    except HTTPException:
+        raise
     except Exception:
         logger.exception("Unhandled cashier endpoint error")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Internal server error"
+            detail="Internal server error",
         )
-
 
 
 @router.get("/payments", response_model=PaginatedResponse[PaymentHistoryItem])
 async def get_payments(
     db: Session = Depends(deps.get_db),
-    current_user = Depends(deps.require_roles("Admin", "Cashier")),
+    current_user=Depends(deps.require_roles("Admin", "Cashier")),
     date_from: date | None = Query(None, description="Дата начала"),
     date_to: date | None = Query(None, description="Дата окончания"),
     search: str | None = Query(None, description="Поиск по пациенту"),
-    status_filter: str | None = Query(None, alias="status", description="Фильтр по статусу (paid/pending/cancelled)"),
+    status_filter: str | None = Query(
+        None, alias="status", description="Фильтр по статусу (paid/pending/cancelled)"
+    ),
     method: str | None = Query(None, description="Фильтр по методу оплаты (cash/card)"),
     page: int = Query(1, ge=1, description="Номер страницы"),
     size: int = Query(20, ge=1, le=100, description="Размер страницы"),
@@ -557,10 +398,15 @@ async def get_payments(
             query = query.filter(Payment.method == method)
 
         # Join необходимы для поиска по имени пациента
-        if search:
+        if search and search.startswith("patient:"):
+            query = _filter_by_patient_id(
+                query.join(Visit, Payment.visit_id == Visit.id), search
+            )
+        elif search:
             # Payment -> Visit -> Patient
-            query = query.join(Visit, Payment.visit_id == Visit.id)\
-                         .join(Patient, Visit.patient_id == Patient.id)
+            query = query.join(Visit, Payment.visit_id == Visit.id).join(
+                Patient, Visit.patient_id == Patient.id
+            )
 
             search_param = f"%{search}%"
             query = query.filter(
@@ -574,9 +420,13 @@ async def get_payments(
         # Фильтр по датам
         if date_from:
             # При поиске может быть join, поэтому явно указываем Payment.created_at
-            query = query.filter(Payment.created_at >= datetime.combine(date_from, datetime.min.time()))
+            query = query.filter(
+                Payment.created_at >= datetime.combine(date_from, datetime.min.time())
+            )
         if date_to:
-            query = query.filter(Payment.created_at <= datetime.combine(date_to, datetime.max.time()))
+            query = query.filter(
+                Payment.created_at <= datetime.combine(date_to, datetime.max.time())
+            )
 
         # Получаем общее количество ДО пагинации
         total_count = query.count()
@@ -613,35 +463,39 @@ async def get_payments(
                     patient = patients_map.get(visit.patient_id)
                     patient_name = get_patient_name(patient, visit.patient_id)
 
-            items.append(PaymentHistoryItem(
-                id=payment.id,
-                patient_id=patient_id,
-                patient_name=patient_name,
-                visit_id=payment.visit_id,
-                amount=payment.amount,
-                method=payment.method if hasattr(payment, 'method') else 'cash',
-                status=payment.status,
-                created_at=payment.created_at,
-                paid_at=payment.paid_at if hasattr(payment, 'paid_at') else None,
-                note=payment.note if hasattr(payment, 'note') else None,
-                cashier_name=None,
-                **_cashier_payment_action_contract(payment),
-            ))
+            items.append(
+                PaymentHistoryItem(
+                    id=payment.id,
+                    patient_id=patient_id,
+                    patient_name=patient_name,
+                    visit_id=payment.visit_id,
+                    amount=payment.amount,
+                    currency=_cashier_payment_currency(payment.currency),
+                    method=payment.method if hasattr(payment, "method") else "cash",
+                    status=payment.status,
+                    created_at=payment.created_at,
+                    paid_at=payment.paid_at if hasattr(payment, "paid_at") else None,
+                    note=payment.note if hasattr(payment, "note") else None,
+                    cashier_name=None,
+                    **_cashier_payment_action_contract(payment),
+                )
+            )
 
         import math
+
         return PaginatedResponse(
             items=items,
             total=total_count,
             page=page,
             size=size,
-            pages=math.ceil(total_count / size) if size > 0 else 0
+            pages=math.ceil(total_count / size) if size > 0 else 0,
         )
 
     except Exception:
         logger.exception("Unhandled cashier endpoint error")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Internal server error"
+            detail="Internal server error",
         )
 
 
@@ -649,7 +503,7 @@ async def get_payments(
 async def create_grouped_payment(
     payment_data: CreateGroupedPaymentRequest,
     db: Session = Depends(deps.get_db),
-    current_user = Depends(deps.require_roles("Admin", "Cashier")),
+    current_user=Depends(deps.require_roles("Admin", "Cashier")),
 ):
     """
     Create cashier payments for a grouped pending-payment row.
@@ -678,7 +532,7 @@ async def create_grouped_payment(
         method=payment_data.method,
     )
     if payment_data.client_request_id is not None:
-        replayed = _replay_payment_client_request(
+        replayed = replay_payment_client_request(
             db,
             str(payment_data.client_request_id),
             "grouped",
@@ -695,11 +549,24 @@ async def create_grouped_payment(
             detail="visit_ids is required",
         )
 
-    visits = db.query(Visit).options(joinedload(Visit.services)).filter(
-        Visit.id.in_(normalized_visit_ids)
-    ).all()
+    # Lock the complete union of groups before balance reads or any payment
+    # leg. One request may span several encounters; do not extend this batch
+    # after acquiring its locks.
+    from app.services.payment_invariant_service import PaymentInvariantService
+
+    payment_service = PaymentInvariantService(db)
+    payment_service.preflight_payment_groups(normalized_visit_ids)
+
+    visits = (
+        db.query(Visit)
+        .options(joinedload(Visit.services))
+        .filter(Visit.id.in_(normalized_visit_ids))
+        .all()
+    )
     visits_by_id = {visit.id: visit for visit in visits}
-    missing_visit_ids = [visit_id for visit_id in normalized_visit_ids if visit_id not in visits_by_id]
+    missing_visit_ids = [
+        visit_id for visit_id in normalized_visit_ids if visit_id not in visits_by_id
+    ]
     if missing_visit_ids:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -720,17 +587,35 @@ async def create_grouped_payment(
             detail="Grouped cashier payment patient_id does not match visit ownership",
         )
 
-    paid_amounts = _cashier_paid_amounts_by_visit_id(db, normalized_visit_ids)
+    try:
+        quote_summary = payment_service.summarize_visits(visits)
+        payment_currency = quote_summary["currency"]
+        if payment_currency is None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Валюта визитов требует сверки",
+            )
+        if payment_currency != "UZS":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Эта валюта пока недоступна в интерфейсе кассы",
+            )
+    except HTTPException:
+        db.rollback()
+        raise
+    summary_by_visit = {row["visit_id"]: row for row in quote_summary["visits"]}
     allocation_candidates = []
     for visit in visits:
-        total_amount = _cashier_visit_total_amount(visit)
-        paid_amount = paid_amounts.get(visit.id, Decimal("0"))
+        total_amount = summary_by_visit[visit.id]["total_amount"]
+        paid_amount = summary_by_visit[visit.id]["paid_amount"]
         remaining_amount = total_amount - paid_amount
         if remaining_amount > 0:
-            allocation_candidates.append({
-                "visit": visit,
-                "remaining_amount": remaining_amount,
-            })
+            allocation_candidates.append(
+                {
+                    "visit": visit,
+                    "remaining_amount": remaining_amount,
+                }
+            )
 
     allocation_candidates.sort(
         key=lambda item: (
@@ -760,10 +645,6 @@ async def create_grouped_payment(
     allocation_rows: list[tuple[Payment, Visit, Decimal, Decimal, Decimal]] = []
 
     try:
-        from app.services.payment_invariant_service import PaymentInvariantService
-
-        payment_service = PaymentInvariantService(db)
-
         for candidate in allocation_candidates:
             if remaining_to_allocate <= 0:
                 break
@@ -783,6 +664,7 @@ async def create_grouped_payment(
             payment = payment_service.create_payment_for_visit(
                 visit_id=visit.id,
                 amount=allocation_amount,
+                currency=payment_currency,
                 method=payment_data.method,
                 note=payment_data.note,
                 current_user=current_user,
@@ -803,13 +685,15 @@ async def create_grouped_payment(
 
             remaining_after = remaining_before - allocation_amount
             created_payments.append(payment)
-            allocation_rows.append((
-                payment,
-                visit,
-                allocation_amount,
-                remaining_before,
-                remaining_after,
-            ))
+            allocation_rows.append(
+                (
+                    payment,
+                    visit,
+                    allocation_amount,
+                    remaining_before,
+                    remaining_after,
+                )
+            )
             remaining_to_allocate -= allocation_amount
 
         if remaining_to_allocate != Decimal("0"):
@@ -817,6 +701,11 @@ async def create_grouped_payment(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Grouped cashier payment could not allocate full amount",
             )
+
+        payment_service.synchronize_invoices_for_visits(
+            visit_ids=[payment.visit_id for payment in created_payments],
+            payment_method=payment_data.method,
+        )
 
         if payment_data.client_request_id is not None:
             # Issue 3859: the caller owns the transaction — stage the anchor
@@ -829,6 +718,7 @@ async def create_grouped_payment(
             staged_response = GroupedPaymentResponse(
                 patient_id=patient_id,
                 amount=payment_data.amount,
+                currency=payment_currency,
                 method=payment_data.method,
                 status="paid",
                 created_at=created_at,
@@ -838,6 +728,7 @@ async def create_grouped_payment(
                         visit_id=staged_payment.visit_id,
                         patient_id=patient_id,
                         amount=staged_payment.amount,
+                        currency=_cashier_payment_currency(staged_payment.currency),
                         method=staged_payment.method,
                         status=staged_payment.status,
                         created_at=staged_payment.created_at,
@@ -857,7 +748,7 @@ async def create_grouped_payment(
                     for payment, visit, allocation_amount, remaining_before, remaining_after in allocation_rows
                 ],
             )
-            race_replay = _commit_with_client_request(
+            race_replay = commit_with_client_request(
                 db,
                 client_request_id=client_request_key,
                 endpoint="grouped",
@@ -891,14 +782,19 @@ async def create_grouped_payment(
             from app.ws.cashier_ws import broadcast_cashier_update
 
             for payment in created_payments:
-                asyncio.create_task(broadcast_cashier_update("payment_created", {
-                    "payment_id": payment.id,
-                    "visit_id": payment.visit_id,
-                    "patient_id": patient_id,
-                    "amount": float(payment.amount),
-                    "method": payment.method,
-                    "status": payment.status,
-                }))
+                asyncio.create_task(
+                    broadcast_cashier_update(
+                        "payment_created",
+                        {
+                            "payment_id": payment.id,
+                            "visit_id": payment.visit_id,
+                            "patient_id": patient_id,
+                            "amount": float(payment.amount),
+                            "method": payment.method,
+                            "status": payment.status,
+                        },
+                    )
+                )
         except Exception as ws_error:
             logger.warning(f"WebSocket broadcast failed: {ws_error}")
 
@@ -908,6 +804,7 @@ async def create_grouped_payment(
         return GroupedPaymentResponse(
             patient_id=patient_id,
             amount=payment_data.amount,
+            currency=payment_currency,
             method=payment_data.method,
             status="paid",
             created_at=created_at,
@@ -917,6 +814,7 @@ async def create_grouped_payment(
                     visit_id=payment.visit_id,
                     patient_id=patient_id,
                     amount=payment.amount,
+                    currency=_cashier_payment_currency(payment.currency),
                     method=payment.method,
                     status=payment.status,
                     created_at=payment.created_at,
@@ -942,18 +840,21 @@ async def create_grouped_payment(
         raise
     except Exception as exc:
         db.rollback()
-        logger.exception("Grouped cashier payment allocation failed")
+        logger.error(
+            "Grouped cashier payment allocation failed error_type=%s",
+            type(exc).__name__,
+        )
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Grouped cashier payment allocation failed: {str(exc)}",
-        )
+            detail="Grouped cashier payment allocation failed",
+        ) from None
 
 
 @router.post("/payments", response_model=PaymentResponse)
 async def create_payment(
     payment_data: CreatePaymentRequest,
     db: Session = Depends(deps.get_db),
-    current_user = Depends(deps.require_roles("Admin", "Cashier")),
+    current_user=Depends(deps.require_roles("Admin", "Cashier")),
 ):
     """
     Создать новый платеж.
@@ -981,7 +882,7 @@ async def create_payment(
         method=payment_data.method,
     )
     if payment_data.client_request_id is not None:
-        replayed = _replay_payment_client_request(
+        replayed = replay_payment_client_request(
             db,
             str(payment_data.client_request_id),
             "single",
@@ -997,15 +898,24 @@ async def create_payment(
         visit = None
 
         if payment_data.visit_id:
+            from app.services.payment_invariant_service import PaymentInvariantService
+
+            payment_service = PaymentInvariantService(db)
+            payment_service.preflight_payment_groups([payment_data.visit_id])
+
             def _ensure_appointment_matches_visit() -> None:
                 if not payment_data.appointment_id:
                     return
                 if not visit:
                     return
                 try:
-                    resolved_visit_id = CanonicalVisitService(db).resolve_canonical_visit(
+                    resolved_visit_id = CanonicalVisitService(
+                        db
+                    ).resolve_canonical_visit(
                         payment_data.appointment_id,
                         create_if_missing=False,
+                        expected_visit_id=visit.id,
+                        require_payment_preflight=True,
                     )
                 except CanonicalVisitResolutionError as exc:
                     raise HTTPException(
@@ -1018,44 +928,12 @@ async def create_payment(
                         detail="appointment_id does not match visit_id",
                     )
 
-            # ✅ FIX: Use lazy load to ensure consistency with get_pending_payments
-            #
-            # H-4 (Launch Blockers Audit, REVISED): acquire a row-level
-            # lock on the visit row with ``with_for_update()``. This
-            # serializes concurrent ``create_payment`` attempts on the
-            # same visit so the application-level overpayment check
-            # (paid_amount vs remaining_debt, see below) runs atomically.
-            #
-            # Why a row lock instead of a UNIQUE INDEX on payments?
-            # The clinic supports partial payments — a patient can pay
-            # 5000 of 10000, then return later to pay the remaining
-            # 5000. A unique index on ``payments(visit_id) WHERE
-            # status IN ('paid','completed')`` would reject the second
-            # (legitimate) payment. See migration 0045 docstring for
-            # the full design rationale.
-            #
-            # Concurrent flow:
-            #   Request A: acquires lock, reads paid_amount=0, creates
-            #              payment, commits → lock released.
-            #   Request B: blocks on lock until A commits, then reads
-            #              paid_amount=10000 (now visible), the
-            #              application check fires, B gets HTTP 400
-            #              "Все услуги уже оплачены".
-            #
-            # This pattern is already used in:
-            #   - billing_service_pkg/_payments.py:412 (update_payment_status)
-            #   - repositories/provider_webhook_repository.py:61-117
-            visit = (
-                db.query(Visit)
-                .filter(Visit.id == payment_data.visit_id)
-                .with_for_update()
-                .first()
-            )
+            # The preflight locked the complete financial group in ID order.
+            visit = load_payment_visit(db, payment_data.visit_id)
             _ensure_appointment_matches_visit()
             if not visit:
                 raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail="Визит не найден"
+                    status_code=status.HTTP_404_NOT_FOUND, detail="Визит не найден"
                 )
             if (
                 payment_data.patient_id is not None
@@ -1067,57 +945,34 @@ async def create_payment(
                 )
             patient_id = visit.patient_id
 
-            # === ВАЛИДАЦИЯ ПЕРЕПЛАТЫ ===
-            # 1. Считаем общую стоимость услуг
-            total_cost = Decimal("0")
-            if hasattr(visit, 'services') and visit.services:
-                for vs in visit.services:
-                    price = Decimal(str(vs.price)) if hasattr(vs, 'price') and vs.price else Decimal("0")
-                    qty = vs.qty if hasattr(vs, 'qty') and vs.qty else 1
-                    total_cost += price * qty
-
-            # Fallback: если услуги не загружены, используем visit.total_price (если есть)
-            if total_cost == Decimal("0"):
-                if hasattr(visit, 'total_price') and visit.total_price:
-                    total_cost = Decimal(str(visit.total_price))
-                elif hasattr(visit, 'total_amount') and visit.total_amount:
-                    total_cost = Decimal(str(visit.total_amount))
+            # Use the same validated service sum as the locked invariant.
+            quote_summary = payment_service.summarize_visits([visit])
+            payment_currency = quote_summary["currency"]
+            if payment_currency is None:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Валюта визита требует сверки",
+                )
+            if payment_currency != "UZS":
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Эта валюта пока недоступна в интерфейсе кассы",
+                )
+            total_cost = quote_summary["total_amount"]
 
             # 2. Считаем уже оплаченное — net of refunds via the canonical
             # invariant service (CSH-FE-028): a partially refunded payment
             # re-opens debt that the cashier must be able to accept here,
             # matching what the service check below computes.
-            paid_amount = _cashier_paid_amounts_by_visit_id(db, [visit.id]).get(
-                visit.id, Decimal("0")
-            )
+            paid_amount = quote_summary["paid_amount"]
 
             # 3. Проверяем остаток
             remaining_debt = total_cost - paid_amount
 
-            # === ВАЛИДАЦИЯ ПЕРЕПЛАТЫ С AUDIT-TRAIL ===
-            # Кассир может принять сумму, превышающую остаток (аванс/депозит),
-            # но это должно быть явно залогировано для финансового аудита.
             try:
                 payment_amount_decimal = Decimal(str(payment_data.amount))
             except (ArithmeticError, ValueError):
                 payment_amount_decimal = Decimal("0")
-
-            overpayment_amount = payment_amount_decimal - remaining_debt
-            if overpayment_amount > Decimal("0"):
-                # Авансовый платёж/переплата: разрешаем, но записываем в audit log.
-                logger.warning(
-                    "Cashier overpayment accepted: visit_id=%s patient_id=%s "
-                    "total_cost=%s paid_amount=%s remaining_debt=%s "
-                    "payment_amount=%s overpayment=%s cashier_id=%s",
-                    visit.id,
-                    patient_id,
-                    str(total_cost),
-                    str(paid_amount),
-                    str(remaining_debt),
-                    str(payment_amount_decimal),
-                    str(overpayment_amount),
-                    getattr(current_user, "id", None),
-                )
 
             # Запрещаем приём платежа, когда услуги уже полностью оплачены
             # и кассир пытается принять ещё один (без явного намерения аванса).
@@ -1133,7 +988,7 @@ async def create_payment(
         else:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Для создания платежа необходимо указать visit_id"
+                detail="Для создания платежа необходимо указать visit_id",
             )
 
         # Issue #06 Phase 4b Fix #2: Replaced direct Payment() construction
@@ -1151,15 +1006,12 @@ async def create_payment(
         #   3. overpayment-as-deposit policy (logged at WARNING)
         #   4. IntegrityError defense-in-depth (409, not 500)
         #
-        # The application-level overpayment check ABOVE (lines 656-701)
-        # is preserved for UX clarity (nicer error messages) and runs
-        # BEFORE the service call. The service's own check is the
-        # authoritative runtime guard.
-        from app.services.payment_invariant_service import PaymentInvariantService
-
-        new_payment = PaymentInvariantService(db).create_payment_for_visit(
+        # The early settled-visit check supplies the cashier-facing error.
+        # The service rechecks the debt under lock before recording the payment.
+        new_payment = payment_service.create_payment_for_visit(
             visit_id=payment_data.visit_id,
             amount=payment_data.amount,
+            currency=payment_currency,
             method=payment_data.method,
             note=payment_data.note,
             current_user=current_user,
@@ -1175,11 +1027,11 @@ async def create_payment(
                 and payment_data.change_due is not None
                 else None
             ),
-            # Issue 3859: with a client key the endpoint owns the transaction
-            # so the payment row and its idempotency anchor commit atomically
-            # (commit=True would leave a window: payment persisted, anchor
-            # lost — a retry would then double-charge).
-            commit=payment_data.client_request_id is None,
+            # Commit the receipt, linked invoices and optional retry key together.
+            commit=False,
+        )
+        payment_service.synchronize_linked_invoices(
+            visit_id=new_payment.visit_id, payment_method=new_payment.method
         )
 
         staged_keyed_response: PaymentResponse | None = None
@@ -1194,13 +1046,14 @@ async def create_payment(
                 visit_id=new_payment.visit_id,
                 patient_id=patient_id,
                 amount=new_payment.amount,
+                currency=_cashier_payment_currency(new_payment.currency),
                 method=new_payment.method,
                 status=new_payment.status,
                 created_at=new_payment.created_at,
                 paid_at=new_payment.paid_at,
                 note=new_payment.note,
             )
-            race_replay = _commit_with_client_request(
+            race_replay = commit_with_client_request(
                 db,
                 client_request_id=client_request_key,
                 endpoint="single",
@@ -1212,6 +1065,9 @@ async def create_payment(
                 # This request lost the concurrent race: the winner's
                 # payment stands, replay its stored response.
                 return PaymentResponse.model_validate(race_replay)
+        else:
+            db.commit()
+            db.refresh(new_payment)
 
         await _emit_payment_notification(
             db=db,
@@ -1227,14 +1083,20 @@ async def create_payment(
             import asyncio
 
             from app.ws.cashier_ws import broadcast_cashier_update
-            asyncio.create_task(broadcast_cashier_update("payment_created", {
-                "payment_id": new_payment.id,
-                "visit_id": new_payment.visit_id,
-                "patient_id": patient_id,
-                "amount": float(new_payment.amount),
-                "method": new_payment.method,
-                "status": new_payment.status
-            }))
+
+            asyncio.create_task(
+                broadcast_cashier_update(
+                    "payment_created",
+                    {
+                        "payment_id": new_payment.id,
+                        "visit_id": new_payment.visit_id,
+                        "patient_id": patient_id,
+                        "amount": float(new_payment.amount),
+                        "method": new_payment.method,
+                        "status": new_payment.status,
+                    },
+                )
+            )
         except Exception as ws_error:
             logger.warning(f"WebSocket broadcast failed: {ws_error}")
 
@@ -1246,6 +1108,7 @@ async def create_payment(
             visit_id=new_payment.visit_id,
             patient_id=patient_id,
             amount=new_payment.amount,
+            currency=_cashier_payment_currency(new_payment.currency),
             method=new_payment.method,
             status=new_payment.status,
             created_at=new_payment.created_at,
@@ -1254,20 +1117,21 @@ async def create_payment(
         )
 
     except HTTPException:
+        db.rollback()
         raise
     except Exception:
         db.rollback()
         logger.exception("Unhandled cashier endpoint error")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Internal server error"
+            detail="Internal server error",
         )
 
 
 @router.get("/payments/export", response_model=dict[str, Any])
 async def export_payments(
     db: Session = Depends(deps.get_db),
-    current_user = Depends(deps.require_roles("Admin", "Cashier")),
+    current_user=Depends(deps.require_roles("Admin", "Cashier")),
     date_from: date | None = Query(None, description="Дата начала"),
     date_to: date | None = Query(None, description="Дата окончания"),
 ):
@@ -1287,9 +1151,13 @@ async def export_payments(
         query = db.query(Payment)
 
         if date_from:
-            query = query.filter(Payment.created_at >= datetime.combine(date_from, datetime.min.time()))
+            query = query.filter(
+                Payment.created_at >= datetime.combine(date_from, datetime.min.time())
+            )
         if date_to:
-            query = query.filter(Payment.created_at <= datetime.combine(date_to, datetime.max.time()))
+            query = query.filter(
+                Payment.created_at <= datetime.combine(date_to, datetime.max.time())
+            )
 
         query = query.order_by(Payment.created_at.desc()).limit(10000)
         payments = query.all()
@@ -1310,10 +1178,20 @@ async def export_payments(
 
         # Create CSV
         output = io.StringIO()
-        writer = csv.writer(output, delimiter=';')
+        writer = csv.writer(output, delimiter=";")
 
         # Header
-        writer.writerow(['Дата', 'Время', 'Пациент', 'Способ оплаты', 'Сумма', 'Статус', 'Примечание'])
+        writer.writerow(
+            [
+                "Дата",
+                "Время",
+                "Пациент",
+                "Способ оплаты",
+                "Сумма",
+                "Статус",
+                "Примечание",
+            ]
+        )
 
         for p in payments:
             patient_name = "Неизвестно"
@@ -1322,26 +1200,36 @@ async def export_payments(
                 patient = patients_map.get(visit.patient_id)
                 patient_name = get_patient_name(patient, visit.patient_id)
 
-            date_str = p.created_at.strftime('%d.%m.%Y') if p.created_at else ''
-            time_str = p.created_at.strftime('%H:%M') if p.created_at else ''
-            method_str = 'Наличные' if p.method == 'cash' else 'Карта' if p.method == 'card' else p.method
-            status_str = 'Оплачено' if p.status in ['paid', 'completed'] else 'Отменён' if p.status == 'cancelled' else 'Ожидает'
+            date_str = p.created_at.strftime("%d.%m.%Y") if p.created_at else ""
+            time_str = p.created_at.strftime("%H:%M") if p.created_at else ""
+            method_str = (
+                "Наличные"
+                if p.method == "cash"
+                else ("Карта" if p.method == "card" else p.method)
+            )
+            status_str = (
+                "Оплачено"
+                if p.status in ["paid", "completed"]
+                else ("Отменён" if p.status == "cancelled" else "Ожидает")
+            )
 
-            writer.writerow([
-                date_str,
-                time_str,
-                patient_name,
-                method_str,
-                str(p.amount),
-                status_str,
-                p.note or ''
-            ])
+            writer.writerow(
+                [
+                    date_str,
+                    time_str,
+                    patient_name,
+                    method_str,
+                    str(p.amount),
+                    status_str,
+                    p.note or "",
+                ]
+            )
 
         output.seek(0)
 
         # Return as streaming response with proper encoding for Cyrillic
         def generate():
-            yield '\ufeff'  # BOM for Excel
+            yield "\ufeff"  # BOM for Excel
             yield output.getvalue()
 
         filename = f"payments_{date_from or 'all'}_{date_to or 'all'}.csv"
@@ -1349,14 +1237,14 @@ async def export_payments(
         return StreamingResponse(
             generate(),
             media_type="text/csv; charset=utf-8",
-            headers={"Content-Disposition": f"attachment; filename={filename}"}
+            headers={"Content-Disposition": f"attachment; filename={filename}"},
         )
 
     except Exception:
         logger.exception("Unhandled cashier endpoint error")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Internal server error"
+            detail="Internal server error",
         )
 
 
@@ -1364,7 +1252,7 @@ async def export_payments(
 async def get_payment_by_id(
     payment_id: int,
     db: Session = Depends(deps.get_db),
-    current_user = Depends(deps.require_roles("Admin", "Cashier")),
+    current_user=Depends(deps.require_roles("Admin", "Cashier")),
 ):
     """
     Получить платеж по ID.
@@ -1373,8 +1261,7 @@ async def get_payment_by_id(
 
     if not payment:
         raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Платеж не найден"
+            status_code=status.HTTP_404_NOT_FOUND, detail="Платеж не найден"
         )
 
     # Определяем patient_id через visit
@@ -1389,11 +1276,12 @@ async def get_payment_by_id(
         visit_id=payment.visit_id,
         patient_id=patient_id,
         amount=payment.amount,
-        method=payment.method if hasattr(payment, 'method') else 'cash',
+        currency=_cashier_payment_currency(payment.currency),
+        method=payment.method if hasattr(payment, "method") else "cash",
         status=payment.status,
         created_at=payment.created_at,
-        paid_at=payment.paid_at if hasattr(payment, 'paid_at') else None,
-        note=payment.note if hasattr(payment, 'note') else None,
+        paid_at=payment.paid_at if hasattr(payment, "paid_at") else None,
+        note=payment.note if hasattr(payment, "note") else None,
     )
 
 
@@ -1402,7 +1290,7 @@ async def cancel_payment(
     payment_id: int,
     cancel_data: CancelPaymentRequest,
     db: Session = Depends(deps.get_db),
-    current_user = Depends(deps.require_roles("Admin", "Cashier")),
+    current_user=Depends(deps.require_roles("Admin", "Cashier")),
 ):
     """
     Отменить платеж.
@@ -1418,6 +1306,7 @@ async def cancel_payment(
             PaymentCancelService(db, get_payment_manager()).cancel_payment(
                 payment_id=payment_id,
                 reason=cancel_data.reason,
+                actor=current_user,
             )
         except PaymentCancelDomainError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
@@ -1447,7 +1336,7 @@ async def cancel_payment(
         return {
             "success": True,
             "message": "Платеж успешно отменен",
-            "payment_id": payment_id
+            "payment_id": payment_id,
         }
 
     except HTTPException:
@@ -1458,7 +1347,7 @@ async def cancel_payment(
         logger.exception("Unhandled cashier endpoint error")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Internal server error"
+            detail="Internal server error",
         )
 
 
@@ -1466,7 +1355,7 @@ async def cancel_payment(
 async def confirm_payment(
     payment_id: int,
     db: Session = Depends(deps.get_db),
-    current_user = Depends(deps.require_roles("Admin", "Cashier")),
+    current_user=Depends(deps.require_roles("Admin", "Cashier")),
 ):
     """
     Вручную подтвердить платеж.
@@ -1479,6 +1368,18 @@ async def confirm_payment(
         raise HTTPException(status_code=404, detail="Платеж не найден")
 
     expected_visit_id = payment_reference.visit_id
+    # This payment can contain additional Visit links in other encounters.
+    # Lock/recheck their complete union before the Payment row or any status
+    # change; provider callbacks follow their separate receipt-first path.
+    locked_record = invariant_service.preflight_payment_record(payment_id)
+    if (
+        locked_record.payment_id != payment_id
+        or locked_record.primary_visit_id != expected_visit_id
+    ):
+        db.rollback()
+        raise HTTPException(
+            status_code=409, detail="Связи платежа изменились; повторите операцию"
+        )
     visit = None
     if expected_visit_id is not None:
         visit = invariant_service.lock_visit_for_payment_change(expected_visit_id)
@@ -1530,7 +1431,9 @@ async def confirm_payment(
     if payment.visit_id:
         from app.services.visit_lifecycle_service import VisitLifecycleService
 
-        visit = VisitLifecycleService(db).restore_operational_status_after_payment_change(
+        visit = VisitLifecycleService(
+            db
+        ).restore_operational_status_after_payment_change(
             visit_id=payment.visit_id,
             commit=False,
         )
@@ -1560,40 +1463,99 @@ async def refund_payment(
     payment_id: int,
     refund_data: RefundRequest,
     db: Session = Depends(deps.get_db),
-    current_user = Depends(deps.require_roles("Admin", "Cashier")),
+    current_user=Depends(deps.require_roles("Admin", "Cashier")),
 ):
     """
-    Частичный или полный возврат средств по платежу.
+    Частичный или полный возврат кассового платежа с постоянным ключом операции.
     """
     try:
-        payment = db.query(Payment).filter(Payment.id == payment_id).first()
+        from sqlalchemy import DateTime, Numeric, bindparam
+        from sqlalchemy import text as sql_text
 
-        if not payment:
+        try:
+            refund_amount_decimal = parse_money(refund_data.amount)
+        except MoneyInputError as exc:
             raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Платеж не найден"
-            )
+                status_code=422, detail="Некорректная сумма возврата"
+            ) from exc
+        client_request_id = str(refund_data.client_request_id)
+        actor_id = current_user.id
+        intent = json.dumps(
+            [
+                payment_id,
+                format(refund_amount_decimal, "f"),
+                refund_data.reason,
+                actor_id,
+            ],
+            ensure_ascii=True,
+            separators=(",", ":"),
+        )
+        fingerprint = hashlib.sha256(intent.encode("utf-8")).hexdigest()
+        replay_options = {
+            "request_fingerprint": fingerprint,
+            "current_user_id": actor_id,
+        }
 
-        if payment.status not in ["paid", "completed"]:
+        lock_refund_evidence(db)
+        replay = replay_payment_client_request(
+            db, client_request_id, "refund", **replay_options
+        )
+        if replay is not None:
+            return RefundResponse(**replay, reason=refund_data.reason)
+
+        reference = db.query(Payment.visit_id).filter(Payment.id == payment_id).first()
+        if reference is None:
             raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Невозможно выполнить возврат для платежа со статусом '{payment.status}'"
+                status_code=status.HTTP_404_NOT_FOUND, detail="Платеж не найден"
             )
 
         from app.services.payment_invariant_service import PaymentInvariantService
 
         invariant_service = PaymentInvariantService(db)
-        if payment.visit_id:
-            invariant_service.lock_visit_for_payment_change(payment.visit_id)
+        visit_id = reference.visit_id
+        if visit_id:
+            invariant_service.lock_visit_for_payment_change(visit_id)
+        payment = (
+            db.query(Payment)
+            .options(lazyload(Payment.payment_visits))
+            .filter(Payment.id == payment_id)
+            .populate_existing()
+            .with_for_update(nowait=True, key_share=True)
+            .first()
+        )
+        if payment is None or payment.visit_id != visit_id:
+            raise HTTPException(
+                status_code=409, detail="Платёж изменился. Повторите операцию"
+            )
+        replay = replay_payment_client_request(
+            db, client_request_id, "refund", **replay_options
+        )
+        if replay is not None:
+            return RefundResponse(**replay, reason=refund_data.reason)
+        if payment.status not in {"paid", "completed"}:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Невозможно выполнить возврат для платежа со статусом '{payment.status}'",
+            )
+        if _cashier_refund_requires_reconciliation(payment):
+            raise HTTPException(
+                status_code=409, detail="Для возврата требуется сверка платежа"
+            )
+
+        # These writers hold the same Payment lock until their evidence commits.
+        # A live external request or credit requires reconciliation before a
+        # cashier may spend any of the same payment's balance.
+        if has_external_refund(db, payment_id):
+            raise HTTPException(
+                status_code=409,
+                detail="По платежу есть возврат другим способом. Требуется сверка",
+            )
 
         # Atomic refund: use SQL UPDATE with WHERE guard to prevent race condition.
         # Two concurrent requests could both read refunded_amount=0 and both pass
         # the available_for_refund check. This atomic UPDATE ensures only one wins.
-        from sqlalchemy import DateTime, Numeric, bindparam
-        from sqlalchemy import text as sql_text
-
-        refund_amount_decimal = Decimal(str(refund_data.amount))
-        atomic_update = sql_text("""
+        atomic_update = sql_text(
+            """
                 UPDATE payments
                 SET refunded_amount = COALESCE(refunded_amount, 0) + :refund_amount,
                     refund_reason = :reason,
@@ -1602,17 +1564,21 @@ async def refund_payment(
                 WHERE id = :payment_id
                   AND status IN ('paid', 'completed')
                   AND COALESCE(refunded_amount, 0) + :refund_amount <= amount
-            """).bindparams(
-                bindparam("refund_amount", type_=Numeric(12, 2)),
-                bindparam("now", type_=DateTime(timezone=True)),
-            )
-        result = db.execute(atomic_update, {
-            "refund_amount": refund_amount_decimal,
-            "reason": refund_data.reason,
-            "now": datetime.now(UTC),
-            "user_id": current_user.id if hasattr(current_user, 'id') else None,
-            "payment_id": payment_id,
-        })
+            """
+        ).bindparams(
+            bindparam("refund_amount", type_=Numeric(12, 2)),
+            bindparam("now", type_=DateTime(timezone=True)),
+        )
+        result = db.execute(
+            atomic_update,
+            {
+                "refund_amount": refund_amount_decimal,
+                "reason": refund_data.reason,
+                "now": datetime.now(UTC),
+                "user_id": actor_id,
+                "payment_id": payment_id,
+            },
+        )
 
         if result.rowcount == 0:
             # The payment status or refundable balance changed while waiting.
@@ -1627,56 +1593,13 @@ async def refund_payment(
             available = payment.amount - already_refunded
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Сумма возврата ({refund_data.amount}) превышает доступную ({available}). Возможно, возврат уже был выполнен."
+                detail=f"Сумма возврата ({refund_data.amount}) превышает доступную ({available}). Возможно, возврат уже был выполнен.",
             )
 
         db.flush()
         db.refresh(payment)
 
         new_refunded_amount = payment.refunded_amount or Decimal("0")
-
-        # PAY-REAUDIT-28 P0-4: вызываем API провайдера для фактического возврата
-        # средств. Раньше локальные проводки обновлялись, но деньги оставались
-        # у провайдера (Click/PayMe/Kaspi). Пациент не получал возврат.
-        if payment.provider and payment.provider_payment_id:
-            try:
-                from app.services.payment_provider_manager_factory import (
-                    get_payment_manager,
-                )
-                _manager = get_payment_manager()
-                _refund_result = _manager.refund_payment(
-                    payment.provider,
-                    payment.provider_payment_id,
-                    refund_amount_decimal,
-                )
-                if not _refund_result or not getattr(_refund_result, "success", False):
-                    # Откатываем локальный UPDATE — деньги у провайдера не вернулись.
-                    db.rollback()
-                    # Перезагружаем payment из БД (после rollback)
-                    db.refresh(payment)
-                    _err = getattr(_refund_result, "error_message", "Unknown provider error") if _refund_result else "Provider refund returned None"
-                    logger.error(
-                        "Provider refund failed for payment_id=%s provider=%s: %s",
-                        payment_id, payment.provider, _err,
-                    )
-                    raise HTTPException(
-                        status_code=status.HTTP_502_BAD_GATEWAY,
-                        detail=f"Провайдер отклонил возврат: {_err}. Локальные проводки откачены, статус платежа не изменён.",
-                    )
-            except HTTPException:
-                raise
-            except Exception as prov_err:
-                # Если провайдер недоступен/не реализует refund — откатываем локал.
-                db.rollback()
-                db.refresh(payment)
-                logger.exception(
-                    "Provider refund call raised for payment_id=%s provider=%s",
-                    payment_id, payment.provider,
-                )
-                raise HTTPException(
-                    status_code=status.HTTP_502_BAD_GATEWAY,
-                    detail=f"Не удалось выполнить возврат через провайдера: {type(prov_err).__name__}. Локальные проводки откачены.",
-                )
 
         # Если возвращена вся сумма — статус "refunded"
         if new_refunded_amount >= payment.amount:
@@ -1701,7 +1624,9 @@ async def refund_payment(
             if payment.visit_id:
                 from app.services.visit_lifecycle_service import VisitLifecycleService
 
-                VisitLifecycleService(db).restore_operational_status_after_payment_change(
+                VisitLifecycleService(
+                    db
+                ).restore_operational_status_after_payment_change(
                     visit_id=payment.visit_id,
                     commit=False,
                 )
@@ -1711,11 +1636,37 @@ async def refund_payment(
                 visit_id=payment.visit_id,
             )
 
-        db.commit()
-        db.refresh(payment)
+        receipt = RefundResponse(
+            id=payment.id,
+            original_amount=payment.amount,
+            currency=_cashier_payment_currency(payment.currency),
+            refunded_amount=new_refunded_amount,
+            remaining_amount=payment.amount - new_refunded_amount,
+            reason=refund_data.reason,
+            refunded_at=payment.refunded_at,
+            status=payment.status,
+        )
+        snapshot = receipt.model_dump(mode="json", exclude={"reason"})
+        snapshot["operation_amount"] = format(refund_amount_decimal, "f")
+        replay = commit_with_client_request(
+            db,
+            client_request_id=client_request_id,
+            endpoint="refund",
+            response_payload=snapshot,
+            created_by=actor_id,
+            request_fingerprint=fingerprint,
+        )
+        if replay is not None:
+            return RefundResponse(**replay, reason=refund_data.reason)
 
-        refund_change_type = "full_refund" if payment.status == "refunded" else "partial_refund"
-        refund_visit = db.query(Visit).filter(Visit.id == payment.visit_id).first() if payment.visit_id else None
+        refund_change_type = (
+            "full_refund" if payment.status == "refunded" else "partial_refund"
+        )
+        refund_visit = (
+            db.query(Visit).filter(Visit.id == payment.visit_id).first()
+            if payment.visit_id
+            else None
+        )
         await _emit_payment_notification(
             db=db,
             payment=payment,
@@ -1725,32 +1676,40 @@ async def refund_payment(
             visit=refund_visit,
             reason=refund_data.reason,
             extra_metadata={
-                "refund_amount": _decimal_to_float(refund_data.amount),
-                "remaining_amount": _decimal_to_float(payment.amount - new_refunded_amount),
+                "refund_amount": _decimal_to_float(refund_amount_decimal),
+                "remaining_amount": _decimal_to_float(receipt.remaining_amount),
             },
         )
 
-        return RefundResponse(
-            id=payment.id,
-            original_amount=payment.amount,
-            refunded_amount=new_refunded_amount,
-            remaining_amount=payment.amount - new_refunded_amount,
-            reason=refund_data.reason,
-            refunded_at=payment.refunded_at,
-            status=payment.status
-        )
+        return receipt
 
+    except FinancialFenceError:
+        db.rollback()
+        raise HTTPException(
+            status_code=503, detail="История возвратов временно недоступна"
+        ) from None
+    except DBAPIError as exc:
+        db.rollback()
+        code = getattr(exc.orig, "sqlstate", None) or getattr(exc.orig, "pgcode", None)
+        if code in {"55P03", "40001"}:
+            raise HTTPException(
+                status_code=409, detail="Платёж изменяется. Повторите операцию"
+            ) from None
+        if code == "42501":
+            raise HTTPException(
+                status_code=503, detail="История возвратов временно недоступна"
+            ) from None
+        raise
     except HTTPException:
+        db.rollback()
         raise
     except Exception:
         db.rollback()
         logger.exception("Unhandled cashier endpoint error")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Internal server error"
+            detail="Internal server error",
         )
 
 
 # ===================== ПЕЧАТЬ ЧЕКА =====================
-
-
