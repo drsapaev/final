@@ -207,10 +207,18 @@ def _configure(engine, web, subject, finance, decision, reconciliation):
                 if table == "patient_access_audit_logs"
                 else "id,created_at",
             )
-        for table in "appointments doctors clinic_settings services queue_resources nurse_workplace_assignments encounters visit_services refresh_tokens".split():
+        for table in "appointments doctors clinic_settings services queue_resources nurse_workplace_assignments encounters visit_services".split():
             permit(table, "UPDATE", "id", "false")
         sql(f"GRANT SELECT (created_at) ON public.payment_visits TO {web}")
         permit("user_sessions", "UPDATE", "revoked")
+        # A second login must revoke the previous refresh credential. The
+        # disposable web role may mark it revoked, never change its identity.
+        permit(
+            "refresh_tokens",
+            "UPDATE",
+            "revoked,revoked_at",
+            "revoked IS TRUE AND revoked_at IS NOT NULL",
+        )
         permit(
             "two_factor_auth",
             "UPDATE",
