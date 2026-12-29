@@ -171,8 +171,9 @@ REGISTRAR_11_TREE = "fee27f463a79d1123ba72738a987236043e50a69"
 LAB_RELEASE = "354175777cccda4563ee3e46965e720911e2290f"
 LAB_TREE = "07486aaa92bdf5e731677dd5da590471dda1b762"
 REGISTRY_BLOB = "093968f1364b9eb8004d6c5bf6bfa753e6f85045"
-LAB_CANDIDATE = "de42cd5325b8e33a022355c78ca5e55566984e91"
-LAB_CANDIDATE_TREE = "5ba60203dcaa46c61987417c37641e8ed2ad5a49"
+PREVIOUS_LAB_CANDIDATE = "de42cd5325b8e33a022355c78ca5e55566984e91"
+LAB_CANDIDATE = "892d40090aab5f0632204bb8537eebd07a28d8a9"
+LAB_CANDIDATE_TREE = "8f35397b3087a8238a3ac84d227ae98df4ac9f4e"
 
 
 def test_stage11_owner_and_exact_candidate_required_through_delivery():
@@ -310,7 +311,10 @@ def test_lab_history_window_with_real_git(tmp_path):
 
 
 def test_merged_lab_candidate_is_an_owner_only_separate_mode():
-    mode = "lab-de42cd53-arq"
+    mode = "lab-892d4009-arq"
+    assert "lab-de42cd53-arq" not in DISPATCH
+    assert PREVIOUS_LAB_CANDIDATE not in DISPATCH
+    assert PREVIOUS_LAB_CANDIDATE not in PROTECTED
     assert f"- {mode}" in DISPATCH
     assert f"inputs.source-sha == '{LAB_CANDIDATE}'" in DISPATCH
     assert f"native-lab-candidate: ${{{{ inputs.acceptance == '{mode}' }}}}" in DISPATCH
@@ -368,6 +372,8 @@ def test_merged_lab_candidate_is_an_owner_only_separate_mode():
         "tree",
         "registry",
         "candidate_worker",
+        "previous_worker",
+        "previous_tree",
         "worker",
         "helper",
         "trusted_diff",
@@ -441,7 +447,7 @@ def _check_candidate(tmp_path, kind, candidate, tree, bad_field):
                         "$CANDIDATE^{tree}") [[ "$BAD" == tree ]] && echo wrong || echo "$TREE" ;;
                         refs/remotes/origin/registrar) [[ "$BAD" == candidate ]] && echo wrong || echo "$CANDIDATE" ;;
                         "$CANDIDATE:docs/audit-registry/registry.json") [[ "$BAD" == registry ]] && echo wrong || echo "$REGISTRY" ;;
-                        "$CANDIDATE:ops/scripts/staging_lab_arq_worker.py") [[ "$BAD" == candidate_worker ]] && echo wrong || echo "$OLD_WORKER" ;;
+                        "$CANDIDATE:ops/scripts/staging_lab_arq_worker.py") [[ "$BAD" == candidate_worker ]] && echo wrong || echo "$CANDIDATE_WORKER" ;;
                         "$WORKFLOW:ops/scripts/staging_lab_arq_worker.py") [[ "$BAD" == worker ]] && echo wrong || echo "$WORKER" ;;
                         "$WORKFLOW:ops/scripts/staging_miniapp_arq_check.py") [[ "$BAD" == helper ]] && echo wrong || echo "$HELPER" ;;
                         HEAD) [[ "$BAD" == head ]] && echo wrong || echo "$CANDIDATE" ;;
@@ -458,7 +464,7 @@ def _check_candidate(tmp_path, kind, candidate, tree, bad_field):
         "WORKFLOW": workflow,
         "TREE": tree,
         "REGISTRY": REGISTRY_BLOB,
-        "OLD_WORKER": "56c7180509e4d4398ecd7cb69bd10ff4a88a941c",
+        "CANDIDATE_WORKER": "18ea5817a158cc43f544b78b17097bf04813b274",
         "WORKER": "18ea5817a158cc43f544b78b17097bf04813b274",
         "HELPER": HELPER,
         "GITHUB_REPOSITORY": "drsapaev/final",
@@ -481,6 +487,10 @@ def _check_candidate(tmp_path, kind, candidate, tree, bad_field):
         "event_sha": "GITHUB_SHA",
         "workflow_ref": "WORKFLOW_REF",
     }
+    if bad_field == "previous_worker":
+        env["CANDIDATE_WORKER"] = "56c7180509e4d4398ecd7cb69bd10ff4a88a941c"
+    if bad_field == "previous_tree":
+        env["TREE"] = "5ba60203dcaa46c61987417c37641e8ed2ad5a49"
     if bad_field in overrides:
         env[overrides[bad_field]] = "wrong"
     sha = "0" * 40 if bad_field == "sha" else candidate
@@ -780,6 +790,7 @@ CANDIDATE_FLAGS = {"lab": "true", "candidate": "true"}
         (RELEASE_FLAGS | {"release": "TRUE"}, LAB_RELEASE, False),
         ({"lab": "true"}, LAB_CANDIDATE, False),
         (CANDIDATE_FLAGS, LAB_CANDIDATE, True),
+        (CANDIDATE_FLAGS, PREVIOUS_LAB_CANDIDATE, False),
         (CANDIDATE_FLAGS, LAB_RELEASE, False),
         (CANDIDATE_FLAGS, "", False),
         ({"candidate": "true"}, LAB_CANDIDATE, False),

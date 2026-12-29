@@ -10,7 +10,7 @@ from app.api.v1.endpoints.registrar_integration._helpers import (
 )  # noqa: F401
 from app.crud import queue_resource_routing  # QD-2C (round-17 P1)
 from app.crud.clinic import clinic_today
-from app.models.online_queue import OnlineQueueEntry
+from app.models.online_queue import DailyQueue, OnlineQueueEntry
 from app.models.visit import Visit
 from app.schemas.registrar_queue_transfer import (
     QueueTransferRequest,
@@ -19,6 +19,10 @@ from app.schemas.registrar_queue_transfer import (
 )
 from app.services.all_free_approval import awaits_all_free_decision
 from app.services.payment_invariant_service import PAYMENT_RECONCILIATION_REQUIRED
+from app.services.queue_call_authorization import (
+    QueueCallAuthorizationError,
+    authorize_queue_call,
+)
 from app.services.queue_service import queue_service  # noqa: F401
 from app.services.registrar_queue_transfer import (
     QueueTransferError,
@@ -681,8 +685,24 @@ def reception_options(
     current_user: User = Depends(require_roles("Admin", "Registrar")),
 ):
     rows = crud_queue.reception_queues(db, day, specialist_id)
+    today = clinic_today(db)
+
+    def can_call(row: DailyQueue) -> bool:
+        if day != today or not row.active:
+            return False
+        try:
+            authorize_queue_call(
+                db,
+                actor=current_user,
+                queue=row,
+                resource_allowed_roles=("Admin", "Doctor", "Registrar"),
+            )
+        except QueueCallAuthorizationError:
+            return False
+        return True
+
     return {
-        "clinic_date": clinic_today(db),
+        "clinic_date": today,
         "queues": [
             {
                 "id": row.id,
@@ -690,6 +710,7 @@ def reception_options(
                 "cabinet": queue_resource_routing.effective_queue_cabinet(row),
                 "opened_at": row.opened_at,
                 "active": row.active,
+                "can_call_next": can_call(row),
             }
             for row in rows
         ],
