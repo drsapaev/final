@@ -479,24 +479,22 @@ class RestMixin(NotificationPlatformServiceMixinBase):
             expires_at=expires_at,
         )
 
-        # Acquire recipient locks in one order even when two fan-outs are
-        # submitted in opposite orders. Keep the caller's order for delivery.
-        by_recipient: dict[int, NotificationDelivery] = {}
-        for user in sorted(users, key=lambda recipient: recipient.id):
-            panel_role = self.resolve_panel_role_for_user(user)
-            delivery = self._create_or_get_delivery(
-                event=event,
-                recipient_type=recipient_type,
-                recipient_id=user.id,
-                role=panel_role,
-                department_key=self.normalize_department_key(
-                    getattr(user.profile, "department", None)
-                ),
-                channel=self.INBOX_CHANNEL,
-                payload_snapshot=snapshot,
-            )
-            by_recipient[user.id] = delivery
-
+        # Resolve profiles before acquiring the shared inbox locks. Rebuild
+        # the original order (including repeats) for the realtime callbacks.
+        recipients = {}
+        for user in users:
+            if user.id not in recipients:
+                recipients[user.id] = (
+                    self.resolve_panel_role_for_user(user),
+                    self.normalize_department_key(getattr(user.profile, "department", None)),
+                )
+        by_recipient = self._create_or_get_deliveries(
+            event=event,
+            recipient_type=recipient_type,
+            recipients=recipients,
+            channel=self.INBOX_CHANNEL,
+            payload_snapshot=snapshot,
+        )
         deliveries = [by_recipient[user.id] for user in users]
         self.repository.commit()
 

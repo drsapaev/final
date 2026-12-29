@@ -730,3 +730,57 @@ def test_legacy_tied_inbox_cursors_keep_every_item_at_page_boundary(
         synced = socket.receive_json()
         assert synced["type"] == "notification_sync_response"
         assert [item["delivery_id"] for item in synced["items"]] == seen[-1:]
+
+
+@pytest.mark.asyncio
+async def test_fanout_batches_cursor_reads_and_reuses_only_matching_recipients(
+    db_session, monkeypatch
+):
+    from sqlalchemy import event
+
+    service = NotificationPlatformService(db_session)
+    monkeypatch.setattr(service, "_broadcast_delivery_with_policy", AsyncMock())
+    people = [
+        SimpleNamespace(id=i, role="patient", is_superuser=False, profile=None)
+        for i in range(91011, 91016)
+    ]
+    counters = []
+
+    def count_cursor_reads(conn, cursor, statement, parameters, context, executemany):
+        if "max(notification_deliveries.sequence_id)" in statement.lower():
+            counters.append(1)
+
+    async def send(users, key):
+        return await service.record_delivery_for_users(
+            users=users,
+            title="SYNTHETIC-queue",
+            message="SYNTHETIC-update",
+            event_type="queue_update",
+            entity_type="visit",
+            entity_id=key,
+        )
+
+    first = await send(people[:2], "SYNTHETIC-first")
+    first_ids = [row.delivery_id for row in first]
+    engine = db_session.get_bind()
+    event.listen(engine, "before_cursor_execute", count_cursor_reads)
+    try:
+        recipients = [*reversed(people), people[-1]]
+        mixed = await send(recipients, "SYNTHETIC-first")
+        assert [row.recipient_id for row in mixed] == [user.id for user in recipients]
+        assert mixed[0] is mixed[-1]
+        assert [row.delivery_id for row in mixed[3:5]] == first_ids[::-1]
+        assert [row.sequence_id for row in mixed] == [1] * 6
+        assert len(counters) == 1
+
+        again = await send(people, "SYNTHETIC-first")
+        assert [row.delivery_id for row in again] == [
+            row.delivery_id for row in reversed(mixed[:-1])
+        ]
+        assert len(counters) == 1
+        second = await send(people, "SYNTHETIC-second")
+        assert [row.sequence_id for row in second] == [2] * 5
+        assert len(counters) == 2
+        assert db_session.query(NotificationDelivery).count() == 10
+    finally:
+        event.remove(engine, "before_cursor_execute", count_cursor_reads)
