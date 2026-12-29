@@ -65,6 +65,7 @@ jobs:
       frontend_e2e_required: ${{ steps.scope.outputs.frontend_e2e_required }}
       telegram_release_gate_required: ${{ steps.scope.outputs.telegram_release_gate_required }}
       workflow_changed: ${{ steps.scope.outputs.workflow_changed }}
+      unified_workflow_changed: ${{ steps.changes.outputs.unified_workflow }}
       skills_changed: ${{ steps.scope.outputs.skills_changed }}
       deps_changed: ${{ steps.scope.outputs.deps_changed }}
       root_deps_changed: ${{ steps.scope.outputs.root_deps_changed }}
@@ -83,6 +84,8 @@ jobs:
       uses: dorny/paths-filter@v3
       with:
         filters: |
+          unified_workflow:
+            - '.github/workflows/ci-cd-unified.yml'
           release:
             - '.github/workflows/ci-cd-unified.yml'
             - 'scripts/deploy_restart.ps1'
@@ -799,6 +802,7 @@ jobs:
         test -s "$reports/vitest-1.json"
         test -s "$reports/vitest-2.json"
         npm ci --legacy-peer-deps
+        node --test scripts/balancedVitestSequencer.test.mjs
         npm run test:run -- --coverage --merge-reports="$reports" \
           --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/merged.json"
         # Compare the merged results with Vitest's unfiltered file discovery.
@@ -1740,13 +1744,19 @@ jobs:
           BUILDKIT_INLINE_CACHE=1
 
   # --- Интеграционные тесты ---
-  integration:
-    name: 🔗 Интеграционные тесты
+  # This runner owns its database and server and consumes no upstream build
+  # artifacts. Also exercise it on same-repository PRs changing this workflow.
+  integration-tests:
+    name: API integration through local PostgreSQL
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    needs: [backend-tests, frontend-lint, frontend-unit-tests, frontend-build, frontend-e2e, architecture-boundary, frontend-backend-parity]
-    # Integration remains a heavier gate: manual runs and push-to-main only.
-    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
+    needs: [ci-scope]
+    if: |
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       needs.ci-scope.outputs.unified_workflow_changed == 'true')
     services:
       postgres:
         image: postgres:16
@@ -2047,6 +2057,20 @@ jobs:
         if [ -f backend/server.pid ]; then
           kill $(cat backend/server.pid) 2>/dev/null || true
         fi
+
+  # Preserve the original integration status and all prerequisites for its
+  # consumers. A successful standalone API test cannot clear this gate alone.
+  integration:
+    name: 🔗 Интеграционные тесты
+    needs: [integration-tests, backend-tests, frontend-lint, frontend-unit-tests, frontend-build, frontend-e2e, architecture-boundary, frontend-backend-parity]
+    if: always() && needs.integration-tests.result != 'skipped'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+    - name: Require API integration and all original checks
+      env:
+        RESULTS: ${{ toJSON(needs.*.result) }}
+      run: jq -e 'length > 0 and all(.[]; . == "success")' <<< "$RESULTS"
 
   # --- Load Tests (Nightly/Manual) ---
   load-tests-nightly:
