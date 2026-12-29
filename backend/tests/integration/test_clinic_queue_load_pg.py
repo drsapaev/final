@@ -211,12 +211,16 @@ def _rehearse(owner, runtime, stack, pool):
     doctor = doctors[SPECIALTY].id
     physician = people["doctor"]
 
-    # Each workstation owns its cookies and credentials. Run the app lifespan
-    # once, not once per concurrently active workstation.
+    # One ASGI lifespan and event loop. A bare TestClient would close its
+    # loop after each request, stranding the shared async Redis connections.
+    # Workstations still have separate cookie jars and signed-in actors.
+    host = stack.enter_context(TestClient(app))
+
     def station():
-        return _staff_client(
-            stack.enter_context(closing(TestClient(app))), passwords, factors
-        )
+        client = stack.enter_context(closing(TestClient(app)))
+        client.portal = host.portal
+        client.app_state.update(host.app_state)
+        return _staff_client(client, passwords, factors)
 
     desks = [(station(), user) for user in desks]
     initial, read, collect = station(), station(), station()
@@ -316,13 +320,20 @@ def _rehearse(owner, runtime, stack, pool):
 
 
 @pytest.mark.integration
-def test_clinic_queue_load_pg(monkeypatch):
+def test_clinic_queue_load_pg(monkeypatch, caplog):
     with launch_database(monkeypatch) as (owner, runtime):
         provision_payment(owner, "public", runtime)
         # Use the launch fixture's normal inbox and profile permissions for
         # the registration notifications running after the HTTP response.
         provision_lab(owner, "public", runtime)
         with ExitStack() as stack:
-            stack.enter_context(TestClient(app))
             with ThreadPoolExecutor(max_workers=DESKS + 2) as pool:
                 _rehearse(owner, runtime, stack, pool)
+    failures = sum(
+        record.getMessage().startswith(
+            ("Display call state write failed", "Display relay publish failed")
+        )
+        for record in caplog.records
+    )
+    assert failures == 0
+    print("VERIFIED display call store and relay failure logs", failures)
