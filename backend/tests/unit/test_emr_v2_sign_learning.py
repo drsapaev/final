@@ -244,3 +244,21 @@ def test_flat_only_legacy_payload_still_learns(client, db_session):
     assert treatment and any(
         "Лечение по старой форме" in t.template_text for t in treatment
     )
+
+
+def test_section_learning_db_error_does_not_log_chart_text(caplog):
+    from unittest.mock import Mock
+
+    from app.services.section_templates_service import DoctorSectionTemplatesService
+
+    db = Mock()
+    db.execute.return_value.scalar_one_or_none.return_value = None
+    marker = "SYNTHETIC-template-bind-parameter"
+    db.commit.side_effect = RuntimeError(f"failed statement with parameters {marker}")
+
+    assert DoctorSectionTemplatesService(db).learn_from_signed_emr(
+        1, "complaints", marker
+    ) is None
+    db.rollback.assert_called_once()
+    assert marker not in caplog.text
+    assert "RuntimeError" in caplog.text
