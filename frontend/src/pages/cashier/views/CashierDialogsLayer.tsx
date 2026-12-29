@@ -12,7 +12,8 @@
  * identifiers, e.g. the PaymentWidget block).
  */
 
-import { CashierRefundDialog, type CashierRefundDialogProps } from './CashierRefundDialog';
+import { useId } from 'react';
+import { CashierRefundForm, type CashierRefundFormProps } from './CashierRefundForm';
 import { CheckCircle, Loader2 } from 'lucide-react';
 import {
   Dialog,
@@ -57,7 +58,7 @@ interface ModalLike {
   closeModal: () => void;
 }
 
-interface CashierDialogsLayerProps extends CashierRefundDialogProps {
+interface CashierDialogsLayerProps extends CashierRefundFormProps {
   // cancel-payment dialog
   cancelDialogOpen: boolean;
   closeCancelDialog: () => void;
@@ -128,6 +129,7 @@ const CashierDialogsLayer = ({
   tI18n,
 }: CashierDialogsLayerProps) => {
   const format = formatUZS;
+  const refundTitleId = useId();
 
   return (
     <>
@@ -289,12 +291,19 @@ const CashierDialogsLayer = ({
       </Dialog>
 
       {refundDialogOpen && (
-        <CashierRefundDialog
-          key={refundPaymentId}
-          {...{ refundPaymentId, refundRequiresSelection, refundLimit, refundPaymentAmount,
-            refundAmount, setRefundAmount, refundReason, setRefundReason, closeRefundDialog,
-            handleRefund, processingAction, tI18n }}
-        />
+        <Dialog open onClose={closeRefundDialog} aria-labelledby={refundTitleId}>
+          <DialogTitle id={refundTitleId}>
+            <Box display="flex" alignItems="center">
+              {tI18n('cashier.refund_title')} · {tI18n('cashier.payment_id_label', { id: refundPaymentId })}
+            </Box>
+          </DialogTitle>
+          <CashierRefundForm
+            key={refundPaymentId}
+            {...{ refundPaymentId, refundRequiresSelection, refundLimit, refundPaymentAmount,
+              refundAmount, setRefundAmount, refundReason, setRefundReason, closeRefundDialog,
+              handleRefund, processingAction, tI18n }}
+          />
+        </Dialog>
       )}
 
       {/* ✅ v2.0: Диалог почасовой статистики */}

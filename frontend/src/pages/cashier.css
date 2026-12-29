@@ -428,7 +428,7 @@
   letter-spacing: 0.3px;
 }
 
-@media (max-width: 680px) {
+@media (max-width: 720px) {
   .cashier-root-inner { padding-inline: 4px; }
   .cashier-tabs .mac-tab-button { flex: 1 1 auto; flex-wrap: wrap; row-gap: 4px; }
   .cashier-tabs [role="tablist"] { align-items: stretch; }

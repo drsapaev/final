@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { api } from '../../../../api/client';
-import { CashierRefundDialog } from '../CashierRefundDialog';
+import CashierDialogsLayer from '../CashierDialogsLayer';
 
 vi.mock('../../../../api/client', () => ({ api: { get: vi.fn() } }));
 
@@ -17,20 +17,51 @@ const data = {
 
 function setup(multiple = true) {
   const handleRefund = vi.fn();
-  function TestDialog() {
+  const closeRefundDialog = vi.fn();
+  const closed = { isOpen: false, selectedItem: null, closeModal: vi.fn() };
+  const inactiveDialogs = {
+    cancelDialogOpen: false, closeCancelDialog: vi.fn(), cancelPaymentContext: null,
+    cancelReason: '', setCancelReason: vi.fn(), handleCancelPayment: vi.fn(),
+    paymentModal: closed, paymentWidget: closed, processPayment: vi.fn(),
+    handlePaymentSuccess: vi.fn(), handlePaymentError: vi.fn(), handlePaymentCancel: vi.fn(),
+    paymentError: null, paymentSuccess: null, setPaymentSuccess: vi.fn(),
+    showHourlyChart: false, closeHourlyChart: vi.fn(), hourlyStats: [], selectedDate: '',
+    sessionWarning: null, sessionSecondsLeft: null, dismissSessionWarning: vi.fn(), confirmDialog: null,
+  };
+  function TestDialog({ paymentId }: { paymentId: number }) {
     const [amount, setAmount] = useState(multiple ? '' : '19.50');
-    return <CashierRefundDialog refundPaymentId={24} refundLimit={19.5} refundPaymentAmount={30.5}
+    return <CashierDialogsLayer {...inactiveDialogs} refundDialogOpen
+      refundPaymentId={paymentId} refundLimit={19.5} refundPaymentAmount={30.5}
       refundRequiresSelection={multiple} tI18n={key => key} refundAmount={amount} setRefundAmount={setAmount}
-      refundReason="SYNTHETIC" setRefundReason={vi.fn()} closeRefundDialog={vi.fn()}
+      refundReason="SYNTHETIC" setRefundReason={vi.fn()} closeRefundDialog={closeRefundDialog}
       processingAction={null} handleRefund={handleRefund} />;
   }
-  render(<TestDialog />);
+  const { rerender } = render(<TestDialog paymentId={24} />);
   const submit = screen.getByRole('button', { name: 'cashier.refund_execute_btn' });
   const amount = screen.getByRole('spinbutton');
-  return { submit, amount, handleRefund };
+  return { submit, amount, handleRefund, closeRefundDialog,
+    switchPayment: (paymentId: number) => rerender(<TestDialog paymentId={paymentId} />) };
 }
 
 describe('cashier refund target', () => {
+  it('labels the kit dialog and clears the old target when switching payments', async () => {
+    get.mockResolvedValueOnce({ data }).mockResolvedValueOnce({ data: { ...data, payment_id: 25 } });
+    const { submit, switchPayment, handleRefund, closeRefundDialog } = setup();
+    expect(screen.getByRole('dialog', { name: /cashier.refund_title/ })).toBeVisible();
+    await screen.findByRole('option', { name: /ОАК · №8/ });
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: '8' } });
+    expect(submit).toBeEnabled();
+
+    switchPayment(25);
+    await waitFor(() => expect(screen.getByRole('combobox')).toBeEnabled());
+    expect(get).toHaveBeenCalledWith('/cashier/payments/25/refund-options');
+    expect(screen.getByRole('combobox')).toHaveValue('');
+    expect(screen.getByRole('button', { name: 'cashier.refund_execute_btn' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'cashier.cancel' }));
+    expect(closeRefundDialog).toHaveBeenCalledOnce();
+    expect(handleRefund).not.toHaveBeenCalled();
+  });
+
   it('requires an explicit paid line, caps the amount and distinguishes identical names', async () => {
     get.mockResolvedValueOnce({ data });
     const { submit, amount, handleRefund } = setup();

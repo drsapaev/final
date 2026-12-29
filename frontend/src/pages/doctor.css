@@ -215,7 +215,7 @@
   font-variant-numeric: tabular-nums;
   margin: 0;
 }
-@media (max-width: 680px) {
+@media (max-width: 720px) {
   .doctor-sections,
   .doctor-worklist-stats,
   .doctor-queue-counts {
@@ -474,7 +474,7 @@
   min-width: 0;
 }
 .doctor-ticket-actions { justify-content: flex-end; }
-@media (max-width: 680px) {
+@media (max-width: 720px) {
   .doctor-ticket-actions { flex: 1 1 100%; justify-content: space-between; }
   .doctor-ticket-actions button { min-height: 44px; }
 }

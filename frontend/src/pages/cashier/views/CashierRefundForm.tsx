@@ -1,14 +1,14 @@
 import { useEffect, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import {
-  Dialog, DialogTitle, DialogContent, DialogActions, Typography, Box, Button,
+  DialogContent, DialogActions, Typography, Box, Button,
 } from '../../../components/ui/macos';
 import { formatUZS } from '../../../utils/formatCurrency';
 import {
   loadRefundOptions, type CashierRefundOptions, type CashierTranslationFn, type RefundTarget,
 } from '../cashierPaymentContracts';
 
-export interface CashierRefundDialogProps {
+export interface CashierRefundFormProps {
   refundRequiresSelection: boolean;
   closeRefundDialog: () => void;
   refundPaymentId: string | number | null;
@@ -23,10 +23,10 @@ export interface CashierRefundDialogProps {
   tI18n: CashierTranslationFn;
 }
 
-export function CashierRefundDialog({
+export function CashierRefundForm({
   refundPaymentId, refundRequiresSelection, refundLimit, refundPaymentAmount, refundAmount,
   setRefundAmount, refundReason, setRefundReason, closeRefundDialog, handleRefund, processingAction, tI18n,
-}: CashierRefundDialogProps) {
+}: CashierRefundFormProps) {
   const [options, setOptions] = useState<CashierRefundOptions>();
   const [choice, setChoice] = useState('');
   const [attempt, setAttempt] = useState(0);
@@ -56,12 +56,7 @@ export function CashierRefundDialog({
   };
 
   return (
-      <Dialog open onClose={closeRefundDialog}>
-        <DialogTitle>
-          <Box display="flex" alignItems="center">
-            {tI18n('cashier.refund_title')} · {tI18n('cashier.payment_id_label', { id: refundPaymentId })}
-          </Box>
-        </DialogTitle>
+    <>
         <DialogContent>
           <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
             <Typography variant="body2" color="textSecondary">
@@ -143,6 +138,6 @@ export function CashierRefundDialog({
             {tI18n('cashier.refund_execute_btn')}
           </Button>
         </DialogActions>
-      </Dialog>
+    </>
   );
 }
