@@ -1,10 +1,48 @@
 """The four CI workers must partition the same pytest collection by whole file."""
 
 from collections import Counter
+from zlib import crc32
 
 import pytest
 
+from scripts.ci import pytest_shards
 from scripts.ci.pytest_shards import file_group, partition, verify, write_inventory
+
+
+def test_timed_modules_fill_lightest_groups_with_stable_ties():
+    times = {"b": 8, "a": 8, "slow": 15, "short": 2}
+    # Group 3 already has extra checks. Equal durations use the path, then
+    # equal group loads use the lowest group number.
+    loads = {1: 0, 2: 0, 3: 20, 4: 0}
+    expected = {"slow": 1, "a": 2, "b": 4, "short": 2}
+    assert pytest_shards.timed_groups(times, loads) == expected
+    assert pytest_shards.timed_groups(dict(reversed(times.items())), loads) == expected
+    assert loads == {1: 0, 2: 0, 3: 20, 4: 0}
+
+
+def test_measured_schedule_improves_peak_and_preserves_untimed_modules():
+    before = pytest_shards.BASELINE_SECONDS.copy()
+    after = before.copy()
+    for path, seconds in pytest_shards.MODULE_SECONDS.items():
+        before[1 + crc32(path.encode(), 4) % 4] += seconds
+        after[file_group(path)] += seconds
+    assert max(after.values()) < max(before.values())
+    assert sum(after.values()) == sum(before.values())
+    new = "tests/unit/test_new_unmeasured.py"
+    assert file_group(new) == 1 + crc32(new.encode(), 4) % 4
+
+
+def test_timed_and_new_files_keep_every_case_in_collection_order():
+    paths = [*pytest_shards.MODULE_SECONDS, "tests/test_new.py"]
+    nodes = [f"{path}::test_case[{i}]" for i in range(2) for path in paths]
+    results = [partition(nodes, group)[0] for group in range(1, 5)]
+    assert Counter(node for group in results for node in group) == Counter(nodes)
+    for path in paths:
+        group = results[file_group(path) - 1]
+        assert [node for node in group if node.startswith(path + "::")] == [
+            f"{path}::test_case[0]",
+            f"{path}::test_case[1]",
+        ]
 
 
 def test_partition_is_stable_and_keeps_whole_files():
