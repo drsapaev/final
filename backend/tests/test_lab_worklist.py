@@ -610,6 +610,7 @@ def test_worklist_api_audits_each_returned_patient_without_search_text(
 def test_lab_denials_are_audited_without_search_text(
     client, db_session, registrar_user, registrar_auth_headers
 ):
+    reads_before = set(db_session.scalars(select(PatientAccessAuditLog.id)))
     marker = "SYNTHETIC-DENIED-SEARCH"
     worklist = client.post(
         "/api/v1/lab/worklist/search",
@@ -631,7 +632,7 @@ def test_lab_denials_are_audited_without_search_text(
         "403 Forbidden: GET /api/v1/lab/templates",
     }
     assert all(row.request_id and marker not in str(row.new_values) for row in denials)
-    assert db_session.scalar(select(PatientAccessAuditLog.id)) is None
+    assert set(db_session.scalars(select(PatientAccessAuditLog.id))) == reads_before
 
 
 def test_lab_denial_still_forbids_when_audit_commit_fails(
@@ -664,6 +665,7 @@ def test_worklist_withholds_entire_page_on_incomplete_audit(
     patient, _, _ = _new_visit(db_session, "WITHHELD", lab)
     _new_visit(db_session, "SECOND", lab, patient=patient)
     db_session.commit()
+    reads_before = set(db_session.scalars(select(PatientAccessAuditLog.id)))
     marker = "SYNTHETIC-PRIVATE-DB-ERROR"
     built = []
     original_build = patient_access_audit._build_patient_access_entry
@@ -691,7 +693,7 @@ def test_worklist_withholds_entire_page_on_incomplete_audit(
     assert response.headers["cache-control"] == "no-store"
     assert response.json() == {"detail": "Laboratory worklist temporarily unavailable"}
     assert marker not in caplog.text
-    assert db_session.scalar(select(PatientAccessAuditLog.id)) is None
+    assert set(db_session.scalars(select(PatientAccessAuditLog.id))) == reads_before
     assert not any(isinstance(row, PatientAccessAuditLog) for row in db_session.new)
 
 

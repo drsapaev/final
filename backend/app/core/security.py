@@ -246,6 +246,9 @@ def require_roles(*roles: Any):
 
                     route = request.scope.get("route")
                     template = getattr(route, "path_format", None) or "/api/v1/lab"
+                    # Included routers can expose a router-relative path_format.
+                    if template.startswith("/lab/"):
+                        template = f"/api/v1{template}"
                     log_audit_event(
                         db=db,
                         user_id=current_user.id,
