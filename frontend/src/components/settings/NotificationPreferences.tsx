@@ -65,6 +65,7 @@ interface NotificationChannelCardProps {
 }
 
 interface PreferenceRowProps {
+  accessibleLabel?: string;
   checked?: boolean;
   description: string;
   disabled?: boolean;
@@ -582,7 +583,7 @@ function NotificationChannelCard({ accent, description, icon: Icon, title, note,
 }
 
 
-function PreferenceRow({ checked, description, disabled, label, onChange }: PreferenceRowProps) {
+function PreferenceRow({ accessibleLabel, checked, description, disabled, label, onChange }: PreferenceRowProps) {
   return (
     <div
       className="theme-soft-surface"
@@ -602,7 +603,7 @@ function PreferenceRow({ checked, description, disabled, label, onChange }: Pref
           {description}
         </div>
       </div>
-      <Switch checked={checked} disabled={disabled} onChange={onChange} />
+      <Switch aria-label={accessibleLabel ?? label} checked={checked} disabled={disabled} onChange={onChange} />
     </div>
   );
 }
@@ -892,6 +893,7 @@ export default function NotificationPreferences() {
           {section.fields.map((field) => (
             <PreferenceRow
               key={field.key}
+              accessibleLabel={`${t(section.titleKey)}: ${t(field.labelKey)}`}
               checked={Boolean(draft[field.key])}
               description={t(field.hintKey)}
               disabled={saving}
