@@ -63,6 +63,7 @@ from app.models.clinic import ClinicSettings
 from app.models.encounter import Encounter
 from app.models.online_queue import DailyQueue, OnlineQueueEntry
 from app.models.payment_invoice import PaymentInvoice
+from tests._fresh_pg_schema import create_fresh_pg_tables
 
 
 @pytest.fixture
@@ -97,7 +98,7 @@ def cart_gql_engine(bind_owner_cart_lock):
         },
     )
     try:
-        Base.metadata.create_all(engine)
+        create_fresh_pg_tables(engine, schema, Base.metadata)
         bind_owner_cart_lock(engine)
         yield engine
     finally:
