@@ -1,14 +1,15 @@
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import datetime
 from zoneinfo import ZoneInfo
 
 import pytest
 
-from app.models.clinic import Doctor
+from app.models.clinic import ClinicSettings, Doctor
 from app.models.online_queue import DailyQueue, OnlineQueueEntry
 from app.models.service import Service
 from app.models.user import User
+from app.services.queue_svc import _core
 
 
 def _create_specialist_user(
@@ -72,13 +73,42 @@ def _create_service(
     return service
 
 
+@pytest.fixture(
+    params=[
+        ("Asia/Tokyo", "2026-09-01T23:45:00+00:00"),
+        ("America/Los_Angeles", "2026-09-02T01:15:00+00:00"),
+    ]
+)
+def clinic_clock(db_session, monkeypatch, request):
+    """Seed and exercise the same configured clinic day across UTC midnight."""
+    timezone_name, utc_instant = request.param
+    instant = datetime.fromisoformat(utc_instant)
+    expected = instant.astimezone(ZoneInfo(timezone_name))
+    assert expected.date() != instant.date()
+
+    setting = db_session.query(ClinicSettings).filter_by(key="timezone").first()
+    if setting is None:
+        setting = ClinicSettings(key="timezone", category="queue")
+        db_session.add(setting)
+    setting.category = "queue"
+    setting.value = timezone_name
+    db_session.commit()
+
+    def frozen_now(tz):
+        return instant.astimezone(tz)
+
+    monkeypatch.setattr(_core, "_now", frozen_now)
+    return expected
+
+
 def _create_daily_queue(
     db_session,
     *,
     specialist_id: int,
+    clinic_time: datetime,
 ) -> DailyQueue:
     queue = DailyQueue(
-        day=date.today(),
+        day=clinic_time.date(),
         specialist_id=specialist_id,
         queue_tag="cardiology_common",
         active=True,
@@ -196,6 +226,7 @@ def test_registrar_batch_characterization_mixed_specialist_batch_reuses_one_and_
     test_patient,
     test_doctor,
     test_service,
+    clinic_clock,
 ):
     second_specialist = _create_specialist_user(
         db_session,
@@ -214,8 +245,10 @@ def test_registrar_batch_characterization_mixed_specialist_batch_reuses_one_and_
         name="Batch Second Service",
         queue_tag="laboratory_general",
     )
-    existing_queue = _create_daily_queue(db_session, specialist_id=test_doctor.id)
-    existing_queue_time = datetime.now(ZoneInfo("Asia/Tashkent")).replace(microsecond=0)
+    existing_queue = _create_daily_queue(
+        db_session, specialist_id=test_doctor.id, clinic_time=clinic_clock
+    )
+    existing_queue_time = clinic_clock
     existing_entry = OnlineQueueEntry(
         queue_id=existing_queue.id,
         number=7,
@@ -288,8 +321,11 @@ def test_registrar_batch_characterization_existing_diagnostics_entry_still_alloc
     test_patient,
     test_doctor,
     test_service,
+    clinic_clock,
 ):
-    existing_queue = _create_daily_queue(db_session, specialist_id=test_doctor.id)
+    existing_queue = _create_daily_queue(
+        db_session, specialist_id=test_doctor.id, clinic_time=clinic_clock
+    )
     diagnostics_entry = OnlineQueueEntry(
         queue_id=existing_queue.id,
         number=5,
@@ -298,7 +334,7 @@ def test_registrar_batch_characterization_existing_diagnostics_entry_still_alloc
         phone=test_patient.phone,
         source="online",
         status="diagnostics",
-        queue_time=datetime.now(ZoneInfo("Asia/Tashkent")).replace(microsecond=0),
+        queue_time=clinic_clock,
     )
     db_session.add(diagnostics_entry)
     db_session.commit()
