@@ -36,6 +36,45 @@ def python_block(step, path):
     return module
 
 
+def assert_drill_permissions(caller, jobs):
+    # GitHub validates even the nested jobs skipped by their conditions.
+    assert caller["uses"] == "./.github/workflows/staging-miniapp-pr.yml"
+    assert caller["permissions"] == {"pull-requests": "read"}
+    assert jobs["lab-menu-interruption"].get("permissions") == {}
+    for name, job in jobs.items():
+        expected = (
+            {"pull-requests": "read"} if name == "native-protected-rehearsal" else {}
+        )
+        assert job.get("permissions", {}) == expected
+
+
+def test_drill_permission_boundary():
+    assert_drill_permissions(CALLER["lab-menu-recovery-drill"], JOBS)
+
+
+@pytest.mark.parametrize(
+    "permissions",
+    [{}, {"pull-requests": "write"}, {"pull-requests": "read", "contents": "read"}],
+)
+def test_reject_incompatible_drill_caller(permissions):
+    caller = {**CALLER["lab-menu-recovery-drill"], "permissions": permissions}
+    with pytest.raises(AssertionError):
+        assert_drill_permissions(caller, JOBS)
+
+
+@pytest.mark.parametrize("permissions", [None, {"pull-requests": "read"}])
+def test_reject_inherited_or_granted_drill_token(permissions):
+    job = dict(DRILL)
+    if permissions is None:
+        del job["permissions"]
+    else:
+        job["permissions"] = permissions
+    with pytest.raises(AssertionError):
+        assert_drill_permissions(
+            CALLER["lab-menu-recovery-drill"], {**JOBS, "lab-menu-interruption": job}
+        )
+
+
 def test_separate_owner_only_drill():
     caller = CALLER["lab-menu-recovery-drill"]
     assert (
@@ -51,7 +90,6 @@ def test_separate_owner_only_drill():
         "STAGING_TELEGRAM_CHAT_ID",
     }
     for job in (caller, DRILL):
-        assert job["permissions"] == {}
         for required in (
             "github.repository == 'drsapaev/final'",
             "github.ref == 'refs/heads/main'",

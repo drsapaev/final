@@ -96,7 +96,10 @@ jobs:
       github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
       github.run_attempt == '1' && !inputs.clear-staging-menu-queue &&
       inputs.source-sha == github.sha
-    permissions: {}
+    # GitHub validates the skipped native-protected-rehearsal job too.
+    # The menu interruption job itself keeps permissions: {}.
+    permissions:
+      pull-requests: read
     uses: ./.github/workflows/staging-miniapp-pr.yml
     with:
       source-sha: ${{ inputs.source-sha }}
