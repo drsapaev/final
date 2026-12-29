@@ -1,7 +1,7 @@
 # CI-CD-AUDIT: Pipeline is well-configured.
 # Recommendations for future improvement:
 # 1. Add pip dependency caching (actions/setup-python cache: 'pip') for faster CI
-# 2. Add test coverage reporting (codecov/codecov-action)
+# 2. Backend coverage is published as a single GitHub Actions artifact.
 # 3. Add npm dependency caching (actions/setup-node cache: 'npm')
 # 4. WS_DEV_ALLOW=1 and CORS_DISABLE=1 are acceptable for CI environment
 # 5. Consider adding Trivy container security scanning for Docker images
@@ -36,6 +36,7 @@ concurrency:
 
 env:
   PYTHON_VERSION: '3.11.18'
+  BACKEND_COVERAGE_VERSION: '7.18.1'
   NODE_VERSION: '24'
   DATABASE_URL: 'postgresql+psycopg://clinic:clinic_ci_only_password@localhost:5432/clinicdb'
   CORS_DISABLE: '1'
@@ -1267,10 +1268,10 @@ jobs:
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U clinic -d clinicdb"
-          --health-interval 10s
+          --health-cmd "pg_isready -h 127.0.0.1 -U clinic -d clinicdb"
+          --health-interval 2s
           --health-timeout 5s
-          --health-retries 10
+          --health-retries 50
       # PR-1 reminder pipeline: the redis-marked end-to-end wiring test
       # (tests/integration/test_reminder_pipeline.py) needs a real Redis;
       # it skips gracefully when none is reachable.
@@ -1280,9 +1281,9 @@ jobs:
           - 6379:6379
         options: >-
           --health-cmd "redis-cli ping"
-          --health-interval 10s
+          --health-interval 2s
           --health-timeout 5s
-          --health-retries 10
+          --health-retries 50
     env:
       DATABASE_URL: postgresql+psycopg://clinic:clinic_ci_only_password@localhost:5432/clinicdb
       ARQ_REDIS_URL: redis://localhost:6379/0
@@ -1305,7 +1306,7 @@ jobs:
         cd backend
         pip install --upgrade pip
         pip install -r requirements.txt
-        pip install pytest pytest-cov pytest-asyncio pytest-deadfixtures httpx
+        pip install pytest pytest-cov pytest-asyncio pytest-deadfixtures httpx "coverage==$BACKEND_COVERAGE_VERSION"
 
     - name: 🗄️ Подготовка базы данных
       run: |
@@ -1353,14 +1354,9 @@ jobs:
         cd backend
         echo "🔍 Проверяем конфигурацию pytest:"
         cat pytest.ini
-        python -m scripts.ci.pytest_shards run "$SHARD" "$RUNNER_TEMP/manifest.json"
-        echo "📁 Проверяем созданные файлы:"
-        ls -la htmlcov/ || echo "Папка htmlcov не найдена"
-        if [ ! -d "htmlcov" ]; then
-          echo "📊 Создаем папку htmlcov для артефактов"
-          mkdir -p htmlcov
-          echo "Placeholder coverage report - tests completed successfully" > htmlcov/index.html
-        fi
+        mkdir "$RUNNER_TEMP/backend-coverage"
+        python -m coverage run --rcfile=scripts/ci/coverage.ini --data-file="$RUNNER_TEMP/backend-coverage/suite" \
+          -m scripts.ci.pytest_shards run "$SHARD" "$RUNNER_TEMP/manifest.json"
 
     - name: Record the selected and executed tests by file
       uses: actions/upload-artifact@v7
@@ -1400,28 +1396,29 @@ jobs:
         FM_GATE_D_ALLOW_ANY_TARGET: '1'
       run: |
         cd backend
-        pytest tests/integration/test_reminder_pipeline_pg.py tests/integration/test_qr_join_probe_concurrency_pg.py tests/integration/test_force_majeure_refund_serialization_pg.py tests/integration/test_force_majeure_deposit_balance_concurrency_pg.py -m gate_d --noconftest
+        python -m coverage run --rcfile=scripts/ci/coverage.ini --data-file="$RUNNER_TEMP/backend-coverage/gate-d" \
+          -m pytest tests/integration/test_reminder_pipeline_pg.py tests/integration/test_qr_join_probe_concurrency_pg.py tests/integration/test_force_majeure_refund_serialization_pg.py tests/integration/test_force_majeure_deposit_balance_concurrency_pg.py -m gate_d --noconftest
 
     - name: 🧪 Critical E2E Smoke
       if: matrix.shard == 3
       run: |
         cd backend
         echo "🔬 Запускаем критичные E2E сценарии (queue/payment/rbac/emr/print)..."
-        pytest -q \
+        python -m coverage run --rcfile=scripts/ci/coverage.ini --data-file="$RUNNER_TEMP/backend-coverage/smoke" \
+          -m pytest -q \
           tests/integration/test_queue_time_websocket_e2e.py \
           tests/integration/test_payment_init_e2e.py \
           tests/integration/test_rbac_matrix.py \
           tests/integration/test_e2e_doctor_visit.py::TestDoctorVisitFlow::test_doctor_can_fill_emr \
           tests/integration/test_e2e_doctor_visit.py::TestDoctorVisitFlow::test_doctor_can_generate_prescription_pdf
 
-    - name: 📊 Загрузка отчета покрытия
+    - name: Upload coverage measurements for this group
       uses: actions/upload-artifact@v7
-      if: always()
       with:
-        name: coverage-report-${{ matrix.shard }}
-        path: backend/htmlcov/
-        retention-days: 7
-        if-no-files-found: warn
+        name: backend-coverage-data-${{ matrix.shard }}
+        path: ${{ runner.temp }}/backend-coverage/
+        retention-days: 1
+        if-no-files-found: error
 
   # Keep the existing protected status and all downstream dependencies.
   backend-tests:
@@ -1437,7 +1434,9 @@ jobs:
       run: test "$GROUP_RESULT" = success
     - uses: actions/checkout@v7
       with:
-        sparse-checkout: backend/scripts/ci
+        sparse-checkout: |
+          backend/scripts/ci
+          backend/app
         persist-credentials: false
     - uses: actions/download-artifact@v8
       with:
@@ -1446,6 +1445,28 @@ jobs:
     - name: Verify complete, non-overlapping test groups
       run: |
         python3 backend/scripts/ci/pytest_shards.py verify "$RUNNER_TEMP/backend-inventories"
+    - uses: actions/setup-python@v7
+      with:
+        python-version: ${{ env.PYTHON_VERSION }}
+    - uses: actions/download-artifact@v8
+      with:
+        pattern: backend-coverage-data-*
+        path: ${{ runner.temp }}/coverage-inputs
+    - name: Verify and combine backend line coverage
+      working-directory: backend
+      run: |
+        python -m pip install "coverage==$BACKEND_COVERAGE_VERSION"
+        python -m unittest -v scripts.ci.test_coverage_report
+        python -m scripts.ci.coverage_report "$RUNNER_TEMP/coverage-inputs" "$RUNNER_TEMP/coverage-report"
+        test -s "$RUNNER_TEMP/coverage-report/htmlcov/index.html"
+        test -s "$RUNNER_TEMP/coverage-report/coverage.json"
+    - name: Upload combined backend coverage
+      uses: actions/upload-artifact@v7
+      with:
+        name: coverage-report
+        path: ${{ runner.temp }}/coverage-report/
+        retention-days: 7
+        if-no-files-found: error
 
   # --- Архитектурные boundary тесты ---
   architecture-boundary:
