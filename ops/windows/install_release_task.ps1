@@ -73,7 +73,10 @@ if (-not (Test-Path -LiteralPath $installed)) {
     [IO.File]::Copy($source, $installed, $false)
 }
 Assert-LockedPath $installed $false
-if ((Get-FileHash -LiteralPath $installed).Hash -ne (Get-FileHash -LiteralPath $source).Hash) {
+# Compare the exact installed bytes even in minimal Windows PowerShell
+# sessions where the utility module's Get-FileHash is not discoverable.
+$comparer = [System.Collections.StructuralComparisons]::StructuralEqualityComparer
+if (!$comparer.Equals([IO.File]::ReadAllBytes($installed), [IO.File]::ReadAllBytes($source))) {
     throw 'Installed runner differs. Stop for review.'
 }
 if (Test-Path -LiteralPath $current) {

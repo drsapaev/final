@@ -106,14 +106,15 @@ def test_installer(tmp_path, mode):
         timeout=30, capture_output=True,
     )
     assert b"private-detail" not in run.stdout + run.stderr
+    diagnostic = run.stderr.decode(errors="replace")[:900]
     if mode not in {"new", "resume"}:
         assert run.returncode != 0
         assert not (home / "task").exists() and not current.exists()
-        assert (home / "call").exists() == (mode == "failure")
+        assert (home / "call").exists() == (mode == "failure"), diagnostic
         if mode == "foreign":
             assert installed.read_bytes() == b"preserve"
         return
-    assert run.returncode == 0, run.stderr
+    assert run.returncode == 0, diagnostic
     options = "--check" if mode == "resume" else f"--bootstrap|{SHA}"
     assert (home / "call").read_text(encoding="utf-8") == f"-I|-B|{installed}|{options}"
     task = json.loads((home / "task").read_bytes())
