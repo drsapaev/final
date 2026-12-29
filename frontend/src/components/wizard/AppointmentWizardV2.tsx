@@ -237,7 +237,6 @@ const AppointmentWizardV2 = ({
   // ('loading'/'error' — блок instructions не показываем, нет ложной
   // конфиг-ошибки при сбое загрузки).
   const [doctorsRequestStatus, setDoctorsRequestStatus] = useState<DoctorsRequestStatus>('idle');
-  const [filteredServices, setFilteredServices] = useState<ServiceData[]>([]);
   const [showAllServices, setShowAllServices] = useState(false);
   const initialContentRef = useRef<string>('');
   const { formattedBirthDate, setFormattedBirthDate, birthDateEditedRef, handleBirthDateChange: updateBirthDate } =
@@ -856,7 +855,6 @@ const AppointmentWizardV2 = ({
         // Каталог мастера охватывает все отделения: вкладка очереди снаружи
         // не должна скрывать других врачей и их услуги на шаге выбора.
         setServicesData(allServices);
-        setFilteredServices(allServices);
         setServicesStatus('loaded');
         return true;
     } catch (error: unknown) {
@@ -1337,20 +1335,6 @@ const AppointmentWizardV2 = ({
     toast.warning(MIXED_REPEAT_WARNING);
   }, [repeatSuggestionSummary, isRepeatEligibilityLoading, t]);
 
-  // 🔧 УПРОЩЕННАЯ ФИЛЬТРАЦИЯ: Показываем все услуги без привязки к врачам
-  const filterServices = (allServices: ServiceData[]) => {
-
-    // Если нет услуг, показываем пустой массив
-    if (!Array.isArray(allServices) || allServices.length === 0) {
-      setFilteredServices([]);
-      return;
-    }
-
-    // 🎯 НОВАЯ ЛОГИКА: Всегда показываем ВСЕ услуги
-    // Пользователь может выбирать любые услуги независимо от врачей
-    setFilteredServices(allServices);
-  };
-
   // ===================== КОРЗИНА =====================
 
   const addToCart = (service: CartService, doctor: DoctorData | null = null) => {
@@ -1374,9 +1358,6 @@ const AppointmentWizardV2 = ({
         )
       }
     }));
-
-    // Обновляем фильтрацию
-    filterServices(servicesData);
   };
 
   const removeFromCart = (itemId: string | number | undefined) => {
@@ -1388,8 +1369,6 @@ const AppointmentWizardV2 = ({
         items: newItems
       }
     }));
-
-    filterServices(servicesData);
   };
 
   const updateCartItem = (itemId: string | number | undefined, field: string, value: unknown) => {
@@ -3293,7 +3272,7 @@ const AppointmentWizardV2 = ({
             {currentStep === STEP_CART &&
             <CartStepV2
               cart={wizardData.cart}
-              services={filteredServices}
+              services={servicesData}
               doctorsData={doctorsData}
               doctorsRequestStatus={doctorsRequestStatus}
               showAllServices={showAllServices}
