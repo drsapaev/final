@@ -52,6 +52,10 @@ def _approved_roles(
     runtime_oid: int, runtime_name: str, role_groups: tuple[tuple[str, ...], ...],
 ) -> dict[str, int]:
     names = set().union(*role_groups)
+    # No optional grantees to resolve. Owner, runtime, ACL and RLS checks
+    # still run in the callers on every transaction.
+    if not names:
+        return {}
     if owner_name in names or runtime_name in names:
         raise TrustedSchemaUnavailable("Trusted database schema unavailable")
     rows = db.execute(text("""
@@ -76,6 +80,8 @@ def _approved_roles(
     # Inherited access is reviewed separately for each privilege group: a
     # read-only role may not inherit an approved writer's authority.
     for group in role_groups:
+        if not group:
+            continue
         group_oids = [oids[name] for name in group]
         incoming = db.execute(text("""
           SELECT r.rolname FROM pg_catalog.pg_roles r

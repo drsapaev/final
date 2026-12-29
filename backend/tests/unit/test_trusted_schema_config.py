@@ -7,7 +7,39 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
-from app.db.trusted_schema import TrustedSchemaUnavailable, pin_application_schema
+from app.db.trusted_schema import (
+    TrustedSchemaUnavailable,
+    _approved_roles,
+    pin_application_schema,
+)
+
+
+def test_optional_role_queries_only_run_for_configured_groups():
+    from unittest.mock import Mock
+
+    db = Mock(spec=Session)
+    args = {
+        "owner_oid": 1, "owner_name": "owner", "owner_members": (),
+        "runtime_oid": 2, "runtime_name": "runtime",
+    }
+    assert _approved_roles(db, role_groups=((), ()), **args) == {}
+    db.execute.assert_not_called()
+
+    result = db.execute.return_value
+    result.mappings.return_value.all.return_value = [
+        {
+            "oid": 3, "rolname": "reader", "rolsuper": False, "rolbypassrls": False,
+            "rolcreaterole": False, "rolcreatedb": False, "rolreplication": False,
+        }
+    ]
+    result.scalar_one.return_value = False
+    result.scalars.return_value.all.return_value = []
+    groups = (("reader",), ())
+    assert _approved_roles(db, role_groups=groups, **args) == {"reader": 3}
+    assert db.execute.call_count == 3
+    result.scalars.return_value.all.return_value = ["unexpected"]
+    with pytest.raises(TrustedSchemaUnavailable):
+        _approved_roles(db, role_groups=groups, **args)
 
 
 def test_owner_members_environment_uses_explicit_json_array(monkeypatch):
