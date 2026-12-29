@@ -18,7 +18,7 @@ API = "r6_api"
 CAP = "r6_finance"
 OWNER = "r6_seed"
 DATABASE = "clinic_r6_staging"
-HEAD = "0180_free_visit_guard"
+HEAD = "0181_cart_rls_visibility"
 ACTOR = "synthetic-r6@example.com"
 FLAGS = "NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS"
 
