@@ -168,7 +168,7 @@
   color: var(--mac-text-primary);
 }
 .doctor-section[aria-current] {
-  background: var(--mac-accent);
+  background: var(--mac-accent-blue-strong);
   color: var(--mac-text-on-accent);
   font-weight: 600;
 }

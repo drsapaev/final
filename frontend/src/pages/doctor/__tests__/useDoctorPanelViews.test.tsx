@@ -116,9 +116,11 @@ describe('doctor views (PR-UI-15-2)', () => {
     const queue = screen.getByRole('button', { current: 'page' });
     expect(queue).toHaveTextContent('doctor.tab_queue');
     expect(queue).toHaveTextContent('3');
+    expect(queue).toHaveAccessibleName('doctor.tab_queue 3');
     expect(queue).toHaveAccessibleDescription(/misc.wta_in_queue.*3/);
     expect(screen.getByText('nav.ai_disclaimer_badge')).toBeVisible();
-    expect(screen.getByRole('button', { name: /doctor.tab_ai/ })).toHaveAccessibleDescription('nav.ai_disclaimer_aria');
+    const ai = screen.getByRole('button', { name: 'doctor.tab_ai nav.ai_disclaimer_badge' });
+    expect(ai).toHaveAccessibleDescription('nav.ai_disclaimer_aria');
     expect(screen.queryByText('doctor.tab_reports')).toBeNull();
     fireEvent.click(screen.getByText('doctor.tab_patients'));
     expect(navigate).toHaveBeenCalledExactlyOnceWith('patients');

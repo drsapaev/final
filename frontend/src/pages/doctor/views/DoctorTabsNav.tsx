@@ -33,14 +33,13 @@ export default function DoctorTabsNav({
         return (
           <button type="button" key={id} className="doctor-section"
             aria-current={activeTab === id ? 'page' : undefined}
-            aria-label={t('doctor.aria_open_tab', { name: t(label) })}
             aria-description={waiting ? t('misc.wta_in_queue', { count: queueStatsWaiting }) : disclaimer}
             title={disclaimer}
             onClick={() => setDoctorTab(id)}>
             <Icon size={17} aria-hidden="true" />
             <span>{t(label)}</span>
             {waiting && <Badge variant="warning">{queueStatsWaiting}</Badge>}
-            {disclaimer && <small>{t('nav.ai_disclaimer_badge')}</small>}
+            {disclaimer && <> <small>{t('nav.ai_disclaimer_badge')}</small></>}
           </button>
         );
       })}
