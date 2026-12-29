@@ -197,9 +197,10 @@ const Tabs = ({ activeTab, activeDoctorId = null, onTabChange, onDoctorChange, o
       {stats.todayCount > 0 && <div className="status-indicator count" title={`${countLabel(tab)}: ${stats.todayCount}`}>{stats.todayCount}</div>}
     </>;
   };
-  const onTabKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
-    const buttons = event.currentTarget.closest('[role="tablist"]')?.querySelectorAll<HTMLButtonElement>('[role="tab"]');
-    if (!buttons?.length) return;
+  const onTabKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+    const index = buttons.findIndex(button => button === event.target);
+    if (index < 0) return;
     let target = -1;
     switch (event.key) {
       case 'ArrowRight': target = (index + 1) % buttons.length; break;
@@ -215,24 +216,17 @@ const Tabs = ({ activeTab, activeDoctorId = null, onTabChange, onDoctorChange, o
     if (activeDoctorId != null) onDoctorChange?.(null); else onTabChange?.(null);
   };
 
-  return <div className="modern-tabs">
-    {loading && !hasLoaded && <p role="status">{t('registrarPanel.rt_loading')}</p>}
-    {loadError && <div className="registrar-stale-banner" role="alert">
-      <span>{t('registrarPanel.rt_load_error')}</span>
-      <button type="button" onClick={() => { void loadTabs(); }}>{t('registrarPanel.rt_retry')}</button>
-    </div>}
-    <div className="tabs-container">
-      <button type="button" className={`tab-button all-departments ${isOverview ? 'active' : ''}`}
-        onClick={() => onTabChange?.(null)} aria-label={t('queue.all_departments')}>
-        <div className="tab-icon"><TrendingUp size={16} /></div>
-        <span className="tab-label">{t('queue.all_departments')}</span>
-      </button>
-      {tabs.length > 0 && <div className="tabs-divider" aria-hidden="true" />}
-      <div className={`registrar-tab-groups ${layout === 'two_level' ? 'registrar-tab-groups--two-level' : ''}`} ref={tabsRef}>
-      <div className="department-tabs" role="tablist" aria-label={t('queue.all_departments')}>
-        <div className="tab-indicator" aria-hidden="true"
-          style={{ ...indicatorStyle, background: selected?.gradient || 'transparent' }} />
-        {primaryTabs.map((tab, index) => {
+  const selectedProfile = tabs.find(tab => tab.target_kind === 'profile' && tab.target_id === selectedProfileId);
+  const renderTabList = (level: 'primary' | 'secondary', items: TabItem[], label: string) => {
+    const primary = level === 'primary';
+    const needsEntry = primary ? hiddenFilter : !items.some(isSelected);
+    const className = primary ? 'department-tabs'
+      : searchable ? 'registrar-subtabs reg-doctor-list' : 'registrar-subtabs';
+    return (
+      <div className={className} role="tablist" aria-label={label} tabIndex={-1} onKeyDown={onTabKeyDown}>
+        {primary && <div className="tab-indicator" aria-hidden="true"
+          style={{ ...indicatorStyle, background: selected?.gradient || 'transparent' }} />}
+        {items.map((tab, index) => {
           const doctor = tab.target_kind === 'doctor';
           const Icon = tab.icon;
           const active = isSelected(tab);
@@ -241,8 +235,7 @@ const Tabs = ({ activeTab, activeDoctorId = null, onTabChange, onDoctorChange, o
             id={doctor ? doctorTabButtonIdFor(tab.target_id) : tabButtonIdFor(tab.key)}
             role="tab" aria-selected={active} aria-controls="main-content" aria-label={tab.label}
             aria-describedby={hasStatusFor(tab) ? statusIdFor(tab) : undefined} title={tab.label}
-            tabIndex={active || isOverview || (hiddenFilter && index === 0) ? 0 : -1}
-            onKeyDown={(event) => onTabKeyDown(event, index)}
+            tabIndex={active || (primary && isOverview) || (needsEntry && index === 0) ? 0 : -1}
             onClick={() => {
               if (doctor) return onDoctorChange?.(active ? null : tab.target_id);
               const nested = tabs.filter(item => item.target_kind === 'doctor' && item.parent_profile_id === tab.target_id);
@@ -261,44 +254,36 @@ const Tabs = ({ activeTab, activeDoctorId = null, onTabChange, onDoctorChange, o
           </button>;
         })}
       </div>
-      {selectedDoctor && children.length === 1 &&
-        <span className="sr-only" id={doctorTabButtonIdFor(selectedDoctor.target_id)}>{selectedDoctor.label}</span>}
-      {secondaryTabs.length > 0 && <div className="reg-toolbar">
-        <button type="button" onClick={() => onTabChange?.(tabs.find(tab =>
-          tab.target_kind === 'profile' && tab.target_id === selectedProfileId)?.key ?? null)}>
-          {t('registrarPanel.allDoctors')}
-        </button>
-        {searchable && <input type="search" aria-label={t('registrarPanel.findDoctor')}
-          placeholder={t('registrarPanel.findDoctor')} value={doctorSearch}
-          onChange={event => setDoctorSearch(event.target.value)} />}
-      </div>}
-      {secondaryTabs.length > 0 && (
-        <div className={searchable ? 'registrar-subtabs reg-doctor-list' : 'registrar-subtabs'} role="tablist" aria-label={tabs.find((tab) => tab.target_kind === 'profile' && tab.target_id === selectedProfileId)?.label}>
-          {visibleDoctors.map((tab, index) => {
-            const Icon = tab.icon;
-            const active = isSelected(tab);
-            const doctorTabs = visibleDoctors;
-            return <button key={`${tab.target_kind}:${tab.target_id}`} type="button"
-              data-doctor-id={tab.target_id}
-              id={doctorTabButtonIdFor(tab.target_id)}
-              role="tab" aria-selected={active} aria-controls="main-content" aria-label={tab.label}
-              aria-describedby={hasStatusFor(tab) ? statusIdFor(tab) : undefined} title={tab.label}
-              tabIndex={active || (!doctorTabs.some(isSelected) && index === 0) ? 0 : -1}
-              onKeyDown={(event) => onTabKeyDown(event, index)}
-              onClick={() => onDoctorChange?.(active ? null : tab.target_id)}
-              className={`tab-button department doctor ${active ? 'active' : ''}`}
-              style={{ '--tab-color': tab.color, '--tab-gradient': tab.gradient } as CSSProperties}>
-              <div className="tab-content">
-                <div className="tab-icon"><Icon size={16} /></div>
-                <span className="tab-label">{tab.label}</span>
-                <div className="status-indicators">{renderStatusIndicators(tab)}</div>
-                {hasStatusFor(tab) && <span id={statusIdFor(tab)} className="sr-only">{statusTextFor(tab)}</span>}
-              </div>
-              <div className="ripple-effect" />
-            </button>;
-          })}
-        </div>
-      )}
+    );
+  };
+
+  return <div className="modern-tabs">
+    {loading && !hasLoaded && <p role="status">{t('registrarPanel.rt_loading')}</p>}
+    {loadError && <div className="registrar-stale-banner" role="alert">
+      <span>{t('registrarPanel.rt_load_error')}</span>
+      <button type="button" onClick={() => { void loadTabs(); }}>{t('registrarPanel.rt_retry')}</button>
+    </div>}
+    <div className="tabs-container">
+      <button type="button" className={`tab-button all-departments ${isOverview ? 'active' : ''}`}
+        onClick={() => onTabChange?.(null)} aria-label={t('queue.all_departments')}>
+        <div className="tab-icon"><TrendingUp size={16} /></div>
+        <span className="tab-label">{t('queue.all_departments')}</span>
+      </button>
+      {tabs.length > 0 && <div className="tabs-divider" aria-hidden="true" />}
+      <div className={`registrar-tab-groups ${layout === 'two_level' ? 'registrar-tab-groups--two-level' : ''}`} ref={tabsRef}>
+        {renderTabList('primary', primaryTabs, t('queue.all_departments'))}
+        {selectedDoctor && children.length === 1 &&
+          <span className="sr-only" id={doctorTabButtonIdFor(selectedDoctor.target_id)}>{selectedDoctor.label}</span>}
+        {secondaryTabs.length > 0 && <div className="reg-toolbar">
+          <button type="button" onClick={() => onTabChange?.(selectedProfile?.key ?? null)}>
+            {t('registrarPanel.allDoctors')}
+          </button>
+          {searchable && <input type="search" aria-label={t('registrarPanel.findDoctor')}
+            placeholder={t('registrarPanel.findDoctor')} value={doctorSearch}
+            onChange={event => setDoctorSearch(event.target.value)} />}
+        </div>}
+        {secondaryTabs.length > 0 && selectedProfile &&
+          renderTabList('secondary', visibleDoctors, selectedProfile.label)}
       </div>
     </div>
     {hiddenFilter && <div className="registrar-stale-banner" role="status">

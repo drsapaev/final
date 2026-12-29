@@ -99,6 +99,29 @@ describe('unified configured registrar strip', () => {
     expect(screen.getByRole('tab', { name: 'SYNTHETIC Assigned doctor' })).toHaveAttribute('id', doctorTabButtonIdFor(7));
   });
 
+  it('keeps keyboard navigation inside each row without changing the worklist', async () => {
+    vi.mocked(getRegistrarTabs).mockResolvedValue(response([
+      standard[0], doctor(7, 'SYNTHETIC First', 1), doctor(9, 'SYNTHETIC Second', 1), standard[1],
+    ], 'two_level'));
+    const onDoctorChange = vi.fn();
+    const onTabChange = vi.fn();
+    render(<Tabs activeDoctorId={7} onDoctorChange={onDoctorChange} onTabChange={onTabChange} />);
+    await screen.findByRole('tab', { name: 'SYNTHETIC First' });
+    const groups = screen.getAllByRole('tablist');
+    expect(groups).toHaveLength(2);
+    for (const group of groups) {
+      const [first, last] = within(group).getAllByRole('tab');
+      first.focus();
+      fireEvent.keyDown(first, { key: 'ArrowLeft' });
+      expect(last).toHaveFocus();
+      fireEvent.keyDown(last, { key: 'ArrowRight' });
+      expect(first).toHaveFocus();
+      expect(first).toHaveAttribute('aria-selected', 'true');
+    }
+    expect(onTabChange).not.toHaveBeenCalled();
+    expect(onDoctorChange).not.toHaveBeenCalled();
+  });
+
   it('opens the only assigned doctor without a second row of tabs', async () => {
     vi.mocked(getRegistrarTabs).mockResolvedValue(response([
       standard[0], doctor(7, 'SYNTHETIC Assigned doctor', 1), standard[1],
