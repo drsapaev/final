@@ -230,6 +230,38 @@ class PatientAccessAuditError(Exception):
     """The required read trail could not be committed in full."""
 
 
+def stage_registrar_cart_access(
+    db: Session,
+    *,
+    actor_user: User,
+    patient_id: int,
+    invoice_id: int,
+    request: Request | None,
+    replay: bool = False,
+) -> None:
+    """Require a staff read trail. The caller must commit before disclosure."""
+    try:
+        entry = _build_patient_access_entry(
+            db,
+            actor_user=actor_user,
+            subject_patient_id=patient_id,
+            resource_type="registrar_cart",
+            resource_id=str(invoice_id),
+            action="view",
+            request=request,
+            extra_data={"replay": True} if replay else None,
+        )
+        if entry is None or entry.actor_staff_user_id is None:
+            raise PatientAccessAuditError()
+        db.add(entry)
+        # Flush only this entry. The cart and its deferred constraints still
+        # belong to the caller's transaction, including the final expiry check.
+        db.flush([entry])
+    except Exception as exc:
+        logger.warning("Required cart access audit failed (%s)", type(exc).__name__)
+        raise PatientAccessAuditError() from None
+
+
 def log_patient_access_many(
     db: Session,
     *,

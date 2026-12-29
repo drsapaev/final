@@ -1113,6 +1113,10 @@ class IdempotencyAuthorizationUnavailable(RuntimeError):
     """The middleware cannot prove that its authorization reads are complete."""
 
 
+class _CartAuditUnavailable(IdempotencyAuthorizationUnavailable):
+    """The receipt is valid but its new disclosure could not be audited."""
+
+
 def _resolve_request_db(request: Any):
     """Open the SAME session source the request's endpoint will use.
 
@@ -1278,7 +1282,9 @@ def _check_principal_authorized_sync(
                     return False, role, is_superuser
                 # Only a verified receipt binds this disclosure to its patient.
                 from app.models.payment_invoice import PaymentInvoice
-                from app.services.patient_access_audit import log_patient_access
+                from app.services.patient_access_audit import (
+                    stage_registrar_cart_access,
+                )
 
                 subject = (
                     db.query(PaymentInvoice.patient_id)
@@ -1288,16 +1294,19 @@ def _check_principal_authorized_sync(
                 staff = db.get(User, user_id)
                 if staff is None or subject is None:
                     return False, role, is_superuser
-                log_patient_access(
-                    db,
-                    actor_user=staff,
-                    subject_patient_id=subject,
-                    resource_type="registrar_cart",
-                    resource_id=str(registrar_cart_result.invoice_id),
-                    action="view",
-                    request=request,
-                    extra_data={"replay": True},
-                )
+                try:
+                    stage_registrar_cart_access(
+                        db,
+                        actor_user=staff,
+                        patient_id=subject,
+                        invoice_id=registrar_cart_result.invoice_id,
+                        request=request,
+                        replay=True,
+                    )
+                    db.commit()
+                except Exception:
+                    db.rollback()
+                    raise _CartAuditUnavailable() from None
             if result[0] and staff_creation_result is not None:
                 actor = db.get(User, user_id) if user_id is not None else None
                 verifier, record_id, response_body = staff_creation_result
@@ -5065,6 +5074,9 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                     principal_payload,
                     registrar_cart_result=receipt,
                 )
+            except _CartAuditUnavailable:
+                # Return the retryable no-store 503 without losing the receipt.
+                raise
             except IdempotencyAuthorizationUnavailable:
                 return None
             return True if authorized else None

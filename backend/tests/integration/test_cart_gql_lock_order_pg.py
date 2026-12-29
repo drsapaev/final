@@ -66,7 +66,7 @@ from app.models.payment_invoice import PaymentInvoice
 
 
 @pytest.fixture
-def cart_gql_engine():
+def cart_gql_engine(bind_owner_cart_lock):
     database_url = os.environ.get("DATABASE_URL", "sqlite:///:memory:")
     url = make_url(database_url)
     if url.get_backend_name() != "postgresql":
@@ -98,6 +98,7 @@ def cart_gql_engine():
     )
     try:
         Base.metadata.create_all(engine)
+        bind_owner_cart_lock(engine)
         yield engine
     finally:
         engine.dispose()
