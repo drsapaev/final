@@ -128,3 +128,42 @@ it('requires a reason to stop the exact attempt, then offers to free its ticket'
   fireEvent.click(screen.getByText('imaging.endIncomplete'));
   await waitFor(() => expect(post).toHaveBeenCalledWith('/diagnostics/rooms/9/entries/31/incomplete', { reason: 'SYNTHETIC end' }));
 });
+
+it.each([404, 409])('reloads shared queue after a colleague took the last ticket (%s)', async status => {
+  const empty = { queue_resource_id: 9, waiting: [], active: [] };
+  get.mockResolvedValueOnce({ data: [{ id: 9, name: 'SYNTHETIC-room' }] })
+    .mockResolvedValueOnce({ data: { ...empty, waiting: [{ id: 42, status: 'waiting' }] } })
+    .mockResolvedValueOnce({ data: [] })
+    .mockResolvedValueOnce({ data: { ...empty, active: [
+      { id: 42, status: 'called', patient_name: 'SYNTHETIC-claimed', is_my_claim: false, actionable_by_current_user: false },
+    ] } }).mockResolvedValueOnce({ data: [] });
+  post.mockRejectedValueOnce({ response: { status } });
+  render(<DiagnosticRoom />);
+  fireEvent.click(await screen.findByText('SYNTHETIC-room'));
+  fireEvent.click(await screen.findByText('imaging.call (1)'));
+  expect(await screen.findByText('nurse.notice_state_changed')).toBeVisible();
+  expect(screen.getByText('imaging.call (0)')).toBeDisabled();
+  expect(screen.queryByText('imaging.start')).toBeNull();
+  expect(screen.queryByText(/SYNTHETIC-claimed/)).toBeNull();
+  expect(post).toHaveBeenCalledExactlyOnceWith('/diagnostics/rooms/9/call', undefined);
+  expect(get).toHaveBeenCalledTimes(5);
+});
+
+it('keeps an unsaved conclusion when another doctor signs the same version', async () => {
+  get.mockResolvedValueOnce({ data: [{ id: 9, name: 'SYNTHETIC-room' }] })
+    .mockResolvedValueOnce({ data: { queue_resource_id: 9, waiting: [], active: [] } })
+    .mockResolvedValueOnce({ data: [{ execution_id: 57, patient_id: 1, patient_name: 'SYNTHETIC',
+      visit_id: 22, service_name: 'Study', version: 2, conclusion: 'prior' }] });
+  post.mockRejectedValueOnce({ response: { status: 409 } });
+  render(<DiagnosticRoom />);
+  fireEvent.click(await screen.findByText('SYNTHETIC-room'));
+  fireEvent.click(await screen.findByText(/imaging.amend/));
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'SYNTHETIC unsaved draft' } });
+  fireEvent.click(screen.getByText('imaging.review'));
+  fireEvent.click(screen.getByText('imaging.sign'));
+  expect(await screen.findByText('imaging.error')).toBeVisible();
+  expect(screen.getByRole('textbox')).toHaveValue('SYNTHETIC unsaved draft');
+  expect(screen.queryByText('nurse.notice_state_changed')).toBeNull();
+  expect(get).toHaveBeenCalledTimes(3);
+  expect(post).toHaveBeenCalledTimes(1);
+});

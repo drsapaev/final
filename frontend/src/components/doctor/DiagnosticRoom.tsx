@@ -75,6 +75,7 @@ function RoomPanel({ room, session, guard }: {
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState(false);
   const [queueError, setQueueError] = useState(false);
+  const [queueChanged, setQueueChanged] = useState(false);
   const [editing, setEditing] = useState<Study>();
   const [text, setText] = useState('');
   const [absent, setAbsent] = useState<number>();
@@ -131,6 +132,7 @@ function RoomPanel({ room, session, guard }: {
     pending.current = true;
     setBusy(true);
     setFailure(false);
+    setQueueChanged(false);
     try {
       await api.post(path, data);
       if (session !== getAuthSessionGeneration()) return;
@@ -140,7 +142,17 @@ function RoomPanel({ room, session, guard }: {
       setConfirm(false);
       setText('');
       refresh(n => n + 1);
-    } catch {
+    } catch (error) {
+      if (session !== getAuthSessionGeneration()) return;
+      const status = (error as { response?: { status?: number } })?.response?.status;
+      // Another operator may have claimed the final ticket or finished this
+      // service. Read the station again without replaying a clinical action.
+      // A version conflict in a form must leave the unsaved text in place.
+      if (!editing && !interruption && (status === 404 || status === 409)) {
+        setQueueChanged(true);
+        refresh(n => n + 1);
+        return;
+      }
       setFailure(true);
       setBusy(false);
       setConfirm(false);
@@ -151,6 +163,8 @@ function RoomPanel({ room, session, guard }: {
 
   return <>
     {failure && <p role="alert">{t('imaging.error')}</p>}
+    {queueChanged && !busy && !failure && !queueError && !editing && !interruption &&
+      <p role="status">{t('nurse.notice_state_changed')}</p>}
     {interruption ? <div className="diagnostic-room__form">
       <strong>№{interruption.entry.number} · {interruption.entry.patient_name} {interruption.line?.name}</strong>
       <label>{t('imaging.interruptReason')}
@@ -191,7 +205,10 @@ function RoomPanel({ room, session, guard }: {
       </div>
     </div> : <>
       <div className="diagnostic-room__row">
-        <Button disabled={busy} variant="outline" onClick={() => refresh(n => n + 1)}>{t('imaging.update')}</Button>
+        <Button disabled={busy} variant="outline" onClick={() => {
+          setQueueChanged(false);
+          refresh(n => n + 1);
+        }}>{t('imaging.update')}</Button>
         <Button disabled={busy || !station?.waiting.length || station.active.some(entry => entry.is_my_claim)}
           onClick={() => void action(url + '/call')}>{t('imaging.call')} ({station?.waiting.length ?? 0})</Button>
       </div>
