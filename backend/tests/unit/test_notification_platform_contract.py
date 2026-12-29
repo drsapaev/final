@@ -651,3 +651,49 @@ async def test_record_delivery_for_user_allows_critical_breakthrough_even_if_set
     assert db_session.query(NotificationDelivery).count() == 1
     assert db_session.query(NotificationEvent).count() == 1
     assert service.ws_manager.send_json.await_count == 1
+
+
+def test_legacy_tied_inbox_cursors_keep_every_item_at_page_boundary(
+    db_session, admin_user, registrar_user
+):
+    service = NotificationPlatformService(db_session)
+    # The oldest three deliveries historically raced for sequence 1.
+    for index in range(51):
+        item = NotificationDelivery(
+            event=NotificationEvent(
+                event_type="patient_registered",
+                source_module="patients",
+                title="SYNTHETIC-inbox",
+                message="SYNTHETIC-registration",
+                dedup_key=f"SYNTHETIC-event-{index}",
+            ),
+            recipient_type="user",
+            recipient_id=admin_user.id,
+            role="admin",
+            channel="in_app_inbox",
+            dedup_key=f"SYNTHETIC-delivery-{index}",
+            sequence_id=max(1, index - 1),
+        )
+        db_session.add(item)
+    db_session.commit()
+
+    def page(limit, cursor=None):
+        return service.get_inbox(current_user=admin_user, limit=limit, cursor=cursor)
+
+    first = page(50)
+    boundary = int(first["next_cursor"])
+    assert boundary < 0
+    last = page(50, boundary)
+    assert len(last["items"]) == 1 and last["next_cursor"] is None
+    seen = [item["delivery_id"] for item in first["items"] + last["items"]]
+    assert len(seen) == len(set(seen)) == 51
+    # A tie may also span three consecutive one-item pages.
+    cursor = 2
+    tied = []
+    for _ in range(3):
+        one = page(1, cursor)
+        tied.append(one["items"][0]["delivery_id"])
+        cursor = int(one["next_cursor"]) if one["next_cursor"] else None
+    assert cursor is None and tied == seen[-3:]
+    assert not service.get_inbox(current_user=registrar_user, cursor=boundary)["items"]
+    assert not page(1, -(2**63))["items"]

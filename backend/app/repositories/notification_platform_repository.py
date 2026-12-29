@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import and_, case, desc, func, or_
+from sqlalchemy import and_, case, desc, func, or_, text
 from sqlalchemy.orm import Session, joinedload
 
 from app.models.notification import NotificationDelivery, NotificationEvent
@@ -35,7 +35,17 @@ class NotificationPlatformRepository:
     # ---------------------------------------------------------------------
     # Events
     # ---------------------------------------------------------------------
-    def get_event_by_dedup_key(self, *, dedup_key: str) -> NotificationEvent | None:
+    def lock_and_get_event(self, *, dedup_key: str) -> NotificationEvent | None:
+        # Acquire before the lookup: there is no row to lock for a first
+        # delivery. Identical retries must see the committed event.
+        if self.db.get_bind().dialect.name == "postgresql":
+            self.db.execute(
+                text(
+                    "SELECT pg_catalog.pg_advisory_xact_lock("
+                    "pg_catalog.hashtext('notification_event'), pg_catalog.hashtext(:key))"
+                ),
+                {"key": dedup_key},
+            )
         return (
             self.db.query(NotificationEvent)
             .filter(NotificationEvent.dedup_key == dedup_key)
@@ -61,13 +71,23 @@ class NotificationPlatformRepository:
             .first()
         )
 
-    def get_delivery_by_dedup_key(
+    def lock_and_get_delivery(
         self,
         *,
         recipient_id: int,
         channel: str,
         dedup_key: str,
     ) -> NotificationDelivery | None:
+        # The dedup check, MAX(sequence_id)+1 and INSERT are a single
+        # per-recipient operation. Locking by channel would split the cursor.
+        if self.db.get_bind().dialect.name == "postgresql":
+            self.db.execute(
+                text(
+                    "SELECT pg_catalog.pg_advisory_xact_lock("
+                    "pg_catalog.hashtext('notification_recipient'), :recipient)"
+                ),
+                {"recipient": recipient_id},
+            )
         return (
             self.db.query(NotificationDelivery)
             .options(joinedload(NotificationDelivery.event))
@@ -157,7 +177,31 @@ class NotificationPlatformRepository:
                 )
             )
 
-        if cursor is not None:
+        if cursor is not None and cursor < 0:
+            # Old rows may share a sequence. A tied boundary points to the
+            # last delivery, scoped to this inbox even for a forged cursor.
+            if cursor < -2_147_483_647:
+                return []
+            anchor = (
+                self.db.query(NotificationDelivery.sequence_id)
+                .filter(
+                    NotificationDelivery.recipient_id == recipient_id,
+                    NotificationDelivery.id == -cursor,
+                )
+                .scalar()
+            )
+            if anchor is None:
+                return []
+            query = query.filter(
+                or_(
+                    NotificationDelivery.sequence_id < anchor,
+                    and_(
+                        NotificationDelivery.sequence_id == anchor,
+                        NotificationDelivery.id < -cursor,
+                    ),
+                )
+            )
+        elif cursor is not None:
             query = query.filter(NotificationDelivery.sequence_id < cursor)
 
         return (

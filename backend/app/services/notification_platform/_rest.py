@@ -213,7 +213,13 @@ class RestMixin(NotificationPlatformServiceMixinBase):
 
         has_more = len(deliveries) > limit
         items = [self.serialize_delivery(delivery) for delivery in deliveries[:limit]]
-        next_cursor = str(items[-1]["sequence_id"]) if has_more and items else None
+        next_cursor = None
+        if has_more and items:
+            boundary = deliveries[limit - 1]
+            # Ordinary cursors stay positive. Only a page splitting a legacy
+            # tie needs the second sort key, represented by a negative anchor.
+            tied = boundary.sequence_id == deliveries[limit].sequence_id
+            next_cursor = str(-boundary.id if tied else boundary.sequence_id)
 
         logger.info(
             "[Notifications] inbox fetched",
@@ -473,8 +479,10 @@ class RestMixin(NotificationPlatformServiceMixinBase):
             expires_at=expires_at,
         )
 
-        deliveries: list[NotificationDelivery] = []
-        for user in users:
+        # Acquire recipient locks in one order even when two fan-outs are
+        # submitted in opposite orders. Keep the caller's order for delivery.
+        by_recipient: dict[int, NotificationDelivery] = {}
+        for user in sorted(users, key=lambda recipient: recipient.id):
             panel_role = self.resolve_panel_role_for_user(user)
             delivery = self._create_or_get_delivery(
                 event=event,
@@ -487,11 +495,12 @@ class RestMixin(NotificationPlatformServiceMixinBase):
                 channel=self.INBOX_CHANNEL,
                 payload_snapshot=snapshot,
             )
-            deliveries.append(delivery)
+            by_recipient[user.id] = delivery
 
+        deliveries = [by_recipient[user.id] for user in users]
         self.repository.commit()
 
-        for user, delivery in zip(users, deliveries, strict=False):
+        for user, delivery in zip(users, deliveries, strict=True):
             await self._broadcast_delivery_with_policy(
                 user=user,
                 delivery=delivery,
