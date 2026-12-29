@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections import Counter
+from collections import Counter, defaultdict
 from decimal import ROUND_HALF_EVEN, Context, Decimal, localcontext
 from typing import Any
 
@@ -265,9 +265,6 @@ def create_cart_appointments(
                     status_code=exc.status_code, detail=exc.detail
                 ) from None
 
-        # Получаем настройки очереди
-        # manual-review: variable intentionally kept for debugging/future use
-        queue_settings = crud_clinic.get_queue_settings(db)  # noqa: F841
         # RQ-05.a (server-side doctor eligibility): requires_doctor=true
         # услуги не должны сохраняться без врача, с неактивным врачом или
         # врачом чужой специальности (E-023: на пути корзины проверки НЕ
@@ -602,7 +599,9 @@ def create_cart_appointments(
                         "service_id": service.id,
                         # ⭐ SSOT: используем canonical service_code helper
                         "code": service.service_code
-                        or get_service_code(service.id, db),
+                        or get_service_code(
+                            {"code": service.code, "category_code": service.category_code}
+                        ),
                         "name": service.name,
                         "qty": service_item.quantity,
                         "price": item_price,
@@ -819,6 +818,7 @@ def create_cart_appointments(
         )
         if all_free_bearer is not None:
             check_bearer_expiry(all_free_bearer)
+        issued_ids = [visit.id for visit in created_visits]
         db.commit()
         logger.info("REGISTRATION: Транзакция зафиксирована в базе данных")
 
@@ -851,37 +851,35 @@ def create_cart_appointments(
         # Формируем информацию о созданных визитах
         created_visits_info = []
         try:
-            for visit in created_visits:
-                # Получаем данные пациента
-                patient = (
-                    db.query(Patient).filter(Patient.id == visit.patient_id).first()
+            # Re-read only this cart after commit. Preserve cart order even if
+            # the database returns the rows in a different order.
+            details = {
+                visit.id: (visit, patient, full_name or username or "Без врача")
+                for visit, patient, full_name, username in (
+                    db.query(Visit, Patient, User.full_name, User.username)
+                    .select_from(Visit)
+                    .outerjoin(Patient, Patient.id == Visit.patient_id)
+                    .outerjoin(Doctor, Doctor.id == Visit.doctor_id)
+                    .outerjoin(User, User.id == Doctor.user_id)
+                    .filter(Visit.id.in_(issued_ids), Visit.patient_id == cart_data.patient_id)
+                    .all()
                 )
+            }
+            lines = defaultdict(list)
+            for line, tag in (
+                db.query(VisitService, Service.queue_tag)
+                .outerjoin(Service, Service.id == VisitService.service_id)
+                .filter(VisitService.visit_id.in_(list(details)))
+                .order_by(VisitService.id)
+                .all()
+            ):
+                lines[line.visit_id].append((line, tag))
+            for visit_id in issued_ids:
+                visit, patient, doctor_name = details[visit_id]
                 patient_name = (
                     patient.short_name() if patient else "Неизвестный пациент"
                 )
-
-                # Получаем данные врача
-                doctor = (
-                    db.query(Doctor).filter(Doctor.id == visit.doctor_id).first()
-                    if visit.doctor_id
-                    else None
-                )
-                # [OK] ИСПРАВЛЕНО: User имеет full_name, а не first_name/last_name
-                if doctor and doctor.user_id:
-                    user = db.query(User).filter(User.id == doctor.user_id).first()
-                    doctor_name = (
-                        (user.full_name or user.username) if user else "Без врача"
-                    )
-                else:
-                    doctor_name = "Без врача"
-
-                # Получаем услуги визита
-                service_rows = (
-                    db.query(VisitService, Service.queue_tag)
-                    .outerjoin(Service, Service.id == VisitService.service_id)
-                    .filter(VisitService.visit_id == visit.id)
-                    .all()
-                )
+                service_rows = lines[visit_id]
                 assignments = queue_numbers.get(visit.id, [])
                 if assignments:
                     ticket_prices = _issued_ticket_prices(
@@ -958,7 +956,7 @@ def create_cart_appointments(
         logger.info(
             "REGISTRATION: Корзина создана успешно. Создано визитов: %d, ID визитов: %s, Invoice ID: %d, Total amount: %s",
             len(created_visits),
-            [v.id for v in created_visits],
+            issued_ids,
             invoice_id,
             total_invoice_amount,
         )
@@ -967,7 +965,7 @@ def create_cart_appointments(
             success=True,
             message=message,
             invoice_id=invoice_id,
-            visit_ids=[v.id for v in created_visits],
+            visit_ids=issued_ids,
             total_amount=total_invoice_amount,
             queue_numbers=queue_numbers,
             print_tickets=print_tickets,
@@ -1384,21 +1382,12 @@ def _quote_core(
     # cycle. Behavior (prices, 404s, token) is unchanged — this only fixes HOW
     # the locks are taken.
     service_row_map: dict[int, Service] = {}
-    if lock_pricing_rows:
-        _lock_ids = sorted({int(item_req.service_id) for item_req in quote_req.items})
-        if _lock_ids:
-            # One FOR UPDATE scan in sorted id order = deterministic lock
-            # acquisition; the returned rows fill the identity map reused by
-            # the item loop (no second read, same transaction snapshot).
-            for _svc in (
-                db.query(Service)
-                .filter(Service.id.in_(_lock_ids))
-                .order_by(Service.id)
-                .with_for_update()
-                .populate_existing()
-                .all()
-            ):
-                service_row_map[int(_svc.id)] = _svc
+    service_ids = sorted({int(item.service_id) for item in quote_req.items})
+    if service_ids:
+        catalog = db.query(Service).filter(Service.id.in_(service_ids)).order_by(Service.id)
+        if lock_pricing_rows:
+            catalog = catalog.with_for_update().populate_existing()
+        service_row_map = {service.id: service for service in catalog.all()}
 
     # Edit saves already hold the patient/Visit locks. Complete their queue
     # snapshot only after catalog locks, before version checks or routing.
@@ -1478,16 +1467,7 @@ def _quote_core(
     _edit_delta_covered: dict[tuple[int, int | None], int] = {}
 
     for item_req in quote_req.items:
-        if int(item_req.service_id) in service_row_map:
-            service: Service | None = service_row_map[int(item_req.service_id)]
-        else:
-            # Codex R4 #3095 (P1): the save path holds the row locks to the end
-            # of its transaction, so a concurrent price change cannot slip in
-            # between token revalidation and invoice calculation. (Quote paths
-            # without lock_pricing_rows read without FOR UPDATE.)
-            service = (
-                db.query(Service).filter(Service.id == item_req.service_id).first()
-            )
+        service = service_row_map.get(int(item_req.service_id))
         if not service:
             raise HTTPException(
                 status_code=404,
