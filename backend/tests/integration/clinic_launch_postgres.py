@@ -106,40 +106,14 @@ def launch_database(monkeypatch):
         }.items():
             monkeypatch.setattr(settings, name, value)
 
-        def session_override():
-            with Session(runtime, autoflush=False) as db:
-                assert db.execute(
-                    text("SELECT current_user=session_user AND current_user=:login"),
-                    {"login": web},
-                ).scalar_one()
-                yield db
-
-        monkeypatch.setitem(SessionLocal.kw, "bind", runtime)
-        monkeypatch.setitem(app.dependency_overrides, get_db, session_override)
-        with runtime.connect() as db:
-            assert db.exec_driver_sql("""SELECT NOT (rolsuper OR rolbypassrls OR rolcreatedb OR rolcreaterole OR rolreplication)
-                AND NOT pg_has_role(current_user, (SELECT nspowner FROM pg_namespace WHERE nspname='public'), 'MEMBER')
-                AND NOT has_column_privilege(current_user,'public.encounters','legacy_visit_id','INSERT')
-                AND NOT has_column_privilege(current_user,'public.payment_invoices','paid_at','INSERT')
-                AND row_security_active('public.users') AND row_security_active('public.payment_invoices')
-                FROM pg_roles WHERE rolname=session_user""").scalar_one()
         with owner.connect() as db:
             head = db.exec_driver_sql(
                 "SELECT version_num FROM public.alembic_version"
             ).scalar_one()
             version = db.exec_driver_sql("SHOW server_version_num").scalar_one()
             print("DATABASE", version, head, "restricted login, RLS active")
-        failures = []
-
-        @event.listens_for(runtime, "handle_error")
-        def on_db_error(context):
-            # Some after-commit notifications swallow permission errors.
-            err = context.original_exception
-            failures.append((getattr(err, "sqlstate", None), type(err).__name__))
-
-        yield owner, runtime
-        assert not failures, failures
-        print("DATABASE runtime SQL errors", len(failures))
+        with runtime_sessions(monkeypatch, runtime):
+            yield owner, runtime
     finally:
         runtime.dispose()
         owner.dispose()
@@ -152,6 +126,43 @@ def launch_database(monkeypatch):
                 print("CLEANUP removed scratch database and", len(roles), "roles")
         finally:
             cluster.dispose()
+
+
+@contextmanager
+def runtime_sessions(monkeypatch, runtime):
+    """Bind both HTTP dependencies and background sessions to the physical login."""
+    with monkeypatch.context() as monkeypatch:
+
+        def session_override():
+            with Session(runtime, autoflush=False) as db:
+                assert db.execute(
+                    text(
+                        "SELECT current_user=session_user AND current_user=:login AND current_database()=:name"
+                    ),
+                    {"login": runtime.url.username, "name": runtime.url.database},
+                ).scalar_one()
+                yield db
+
+        monkeypatch.setitem(SessionLocal.kw, "bind", runtime)
+        monkeypatch.setitem(app.dependency_overrides, get_db, session_override)
+        with runtime.connect() as db:
+            assert db.exec_driver_sql("""SELECT NOT (rolsuper OR rolbypassrls OR rolcreatedb OR rolcreaterole OR rolreplication)
+                AND NOT pg_has_role(current_user, (SELECT nspowner FROM pg_namespace WHERE nspname='public'), 'MEMBER')
+                AND NOT has_column_privilege(current_user,'public.encounters','legacy_visit_id','INSERT')
+                AND NOT has_column_privilege(current_user,'public.payment_invoices','paid_at','INSERT')
+                AND row_security_active('public.users') AND row_security_active('public.payment_invoices')
+                FROM pg_roles WHERE rolname=session_user""").scalar_one()
+        failures = []
+
+        @event.listens_for(runtime, "handle_error")
+        def on_db_error(context):
+            # Some after-commit notifications swallow permission errors.
+            err = context.original_exception
+            failures.append((getattr(err, "sqlstate", None), type(err).__name__))
+
+        yield
+        assert not failures, failures
+        print("DATABASE runtime SQL errors", len(failures))
 
 
 def _configure(engine, web, subject, finance, decision, reconciliation):

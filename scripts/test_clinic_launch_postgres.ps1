@@ -1,10 +1,17 @@
 #requires -Version 7.0
 # One isolated synthetic clinic. No host volumes, external DB profiles or fixed ports.
 [CmdletBinding()]
-param([switch] $QueueLoad)
+param([switch] $QueueLoad, [switch] $Restore)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+if ($QueueLoad -and $Restore) { throw 'Choose one clinic rehearsal per run.' }
+# -Restore uses the official lifecycle CLI with PostgreSQL 16+ client tools.
+if ($Restore) {
+    foreach ($tool in @('pg_dump', 'pg_restore')) {
+        $null = Get-Command $tool -CommandType Application -ErrorAction Stop
+    }
+}
 $project = 'clinic-launch-' + [guid]::NewGuid().ToString('N')
 $endpoint = if ($env:DOCKER_HOST) {
     $env:DOCKER_HOST
@@ -71,7 +78,9 @@ try {
     # Only the fixture receives the administrative DSN. The test binds the HTTP
     # dependencies and SessionLocal to the new restricted login after migration.
     $env:DATABASE_URL = "postgresql+psycopg://unbound@127.0.0.1:$pgPort/clinic_test_build"
-    $scenario = if ($QueueLoad) {
+    $scenario = if ($Restore) {
+        "tests/integration/test_clinic_restore_pg.py"
+    } elseif ($QueueLoad) {
         "tests/integration/test_clinic_queue_load_pg.py"
     } else {
         "tests/integration/test_clinic_launch_postgres.py"

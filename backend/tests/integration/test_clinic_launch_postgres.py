@@ -1,6 +1,7 @@
 """One patient, four paid visits. Only staff and initial configuration are seeded."""
 
 import secrets
+from contextlib import contextmanager
 from uuid import uuid4
 
 import pytest
@@ -367,6 +368,12 @@ def _review(send, people, patient, visit, pending, reports, sign):
 
 @pytest.mark.integration
 def test_clinic_launch_postgres(monkeypatch):
+    with completed_clinic(monkeypatch):
+        pass
+
+
+@contextmanager
+def completed_clinic(monkeypatch):
     with launch_database(monkeypatch) as (owner, runtime):
         provision_payment(owner, "public", runtime)
         provision_lab(owner, "public", runtime)
@@ -440,6 +447,16 @@ def test_clinic_launch_postgres(monkeypatch):
             _review(send, people, patient, visit, pending, report, sign)
             with Session(owner) as db:
                 _verify_records(db, people, patient, visit, study_visits, report)
+            # Keep the app alive but require fresh logins for a recovery exercise.
+            yield (
+                owner,
+                runtime,
+                _staff_client(client, passwords, factors),
+                people,
+                doctors,
+                services,
+                visit,
+            )
 
 
 def _verify_records(db, people, patient, visit, study_visits, report):
