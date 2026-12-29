@@ -24,7 +24,7 @@
  * IS invoked.
  */
 import React from 'react';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -342,4 +342,25 @@ describe('DOCQ-FE-004 write-ACK: a resolved 2xx without an explicit success ack 
     });
     expect(screen.getByText(/Прием пациента завершен/)).toBeInTheDocument();
   });
+});
+
+it('does not let a background poll cancel the pre-completion read of the active visit', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  setupInProgressQueue();
+  apiPost.mockResolvedValue({ data: { success: true } });
+  await act(async () => { render(<DoctorQueuePanel specialty="cardiology" />); });
+  let release!: (value: typeof QUEUE_IN_PROGRESS) => void;
+  apiGet.mockImplementationOnce(() => new Promise<typeof QUEUE_IN_PROGRESS>(resolve => {
+    release = resolve;
+  }));
+  fireEvent.click(screen.getByRole('button', { name: /Завершить/ }));
+  expect(release).toBeTypeOf('function');
+  expect(apiPost).not.toHaveBeenCalled();
+  await act(async () => { vi.advanceTimersByTime(30000); });
+  await act(async () => { release(QUEUE_IN_PROGRESS); });
+
+  expect(apiPost).toHaveBeenCalledExactlyOnceWith('/doctor/queue/12/complete', { patient_id: 32 });
+  const reads = apiGet.mock.calls.length;
+  await act(async () => { vi.advanceTimersByTime(30000); });
+  expect(apiGet).toHaveBeenCalledTimes(reads + 1);
 });

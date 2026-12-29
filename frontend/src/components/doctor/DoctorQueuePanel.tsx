@@ -186,6 +186,7 @@ const DoctorQueuePanel = ({
   const [completing, setCompleting] = useState(false);
   const navigation = useRef(0);
   const latestRead = useRef(0);
+  const pendingRead = useRef<number | null>(null);
   const selectPatient = (row: QueueEntryDto) => {
     navigation.current += 1;
     const patient = queuePatient(row);
@@ -329,9 +330,10 @@ const DoctorQueuePanel = ({
       loadDoctorData();
       loadQueueDataRef.current();
 
-      // Обновляем каждые 30 секунд
+      // An interval must not supersede the identity check that opens or
+      // completes a visit. Explicit refreshes still supersede older reads.
       const interval = setInterval(() => {
-        loadQueueDataRef.current();
+        if (pendingRead.current === null) loadQueueDataRef.current();
       }, 30000);
 
       return () => {
@@ -381,6 +383,7 @@ const DoctorQueuePanel = ({
     // finally branches alike).
     const epoch = queueEpochRef.current;
     const read = ++latestRead.current;
+    pendingRead.current = read;
     const requestSpecialty = specialty;
 
     try {
@@ -427,6 +430,7 @@ const DoctorQueuePanel = ({
         setMessage({ type: 'error', text: detail || t('misc.dqp_oshibka_zagruzki_ocheredi') });
       }
     } finally {
+      if (pendingRead.current === read) pendingRead.current = null;
       if (read === latestRead.current && epoch === queueEpochRef.current) {
         setLoading(false);
       }
