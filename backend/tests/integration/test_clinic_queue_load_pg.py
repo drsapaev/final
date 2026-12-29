@@ -21,11 +21,13 @@ from sqlalchemy.orm import Session
 
 from app.core.security import get_password_hash
 from app.main import app
+from app.models.notification import NotificationDelivery, NotificationEvent
 from app.models.online_queue import DailyQueue, OnlineQueueEntry
 from app.models.payment import Payment
 from app.models.payment_invoice import PaymentInvoice
 from app.models.user import User
 from app.models.visit import Visit
+from tests.integration.clinic_launch_lab import provision_lab
 from tests.integration.clinic_launch_payment import pay_cart, provision_payment
 from tests.integration.clinic_launch_postgres import launch_database
 from tests.integration.test_clinic_launch_postgres import (
@@ -149,6 +151,33 @@ def _verify(owner, reservations, doctor, user):
         )
         assert sum(p.amount for p in payments) == count * 50000
         assert db.query(PaymentInvoice).filter_by(status="paid").count() == count
+        deliveries = (
+            db.query(
+                NotificationEvent.entity_id,
+                NotificationDelivery.recipient_id,
+                NotificationDelivery.sequence_id,
+            )
+            .join(
+                NotificationDelivery,
+                NotificationDelivery.event_id == NotificationEvent.id,
+            )
+            .filter(NotificationEvent.event_type == "patient_registered")
+            .all()
+        )
+        recipients = {
+            u.id for u in db.query(User).filter(User.role.in_(("Admin", "Registrar")))
+        }
+        assert len(deliveries) == count * len(recipients)
+        assert {(patient, user_id) for patient, user_id, _ in deliveries} == {
+            (str(patient), user_id)
+            for patient, _, _ in expected.values()
+            for user_id in recipients
+        }
+        cursors = {(user_id, seq) for _, user_id, seq in deliveries}
+        print(
+            "LOAD inbox", len(deliveries), "deliveries,", len(cursors), "unique cursors"
+        )
+        assert len(cursors) == len(deliveries)
     print(
         "VERIFIED",
         count,
@@ -290,6 +319,9 @@ def _rehearse(owner, runtime, stack, pool):
 def test_clinic_queue_load_pg(monkeypatch):
     with launch_database(monkeypatch) as (owner, runtime):
         provision_payment(owner, "public", runtime)
+        # Use the launch fixture's normal inbox and profile permissions for
+        # the registration notifications running after the HTTP response.
+        provision_lab(owner, "public", runtime)
         with ExitStack() as stack:
             stack.enter_context(TestClient(app))
             with ThreadPoolExecutor(max_workers=DESKS + 2) as pool:
