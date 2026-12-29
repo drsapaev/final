@@ -89,6 +89,41 @@ def reset_idempotency_process_state():
     yield
 
 
+@pytest.fixture
+def bind_owner_cart_lock(monkeypatch):
+    """Real row lock for owner-only PG fixtures without the private capability.
+
+    These fixtures exercise the doctor's lock order or historical schemas.
+    Never substitute this for the restricted application role.
+    """
+    from sqlalchemy import select, text
+
+    from app.api.v1.endpoints.registrar_wizard import _cart
+
+    def bind(engine):
+        assert engine.dialect.name == "postgresql"
+        with engine.connect() as conn:
+            assert conn.scalar(
+                text(
+                    "SELECT relowner = current_user::regrole FROM pg_class "
+                    "WHERE oid = 'patients'::regclass"
+                )
+            )
+
+        def lock(db, patient_id):
+            assert db.get_bind().engine is engine
+            row = db.execute(
+                select(Patient.is_deleted)
+                .where(Patient.id == patient_id)
+                .with_for_update()
+            ).one_or_none()
+            return row is not None and row.is_deleted is False
+
+        monkeypatch.setattr(_cart, "lock_patient_subject", lock)
+
+    return bind
+
+
 @pytest.fixture(scope="session")
 def test_db():
     """Создает тестовую базу данных"""

@@ -84,7 +84,7 @@ from app.models.payment_invoice import PaymentInvoice
 
 
 @pytest.fixture
-def cart_eligibility_engine():
+def cart_eligibility_engine(bind_owner_cart_lock):
     database_url = os.environ.get("DATABASE_URL", "sqlite:///:memory:")
     url = make_url(database_url)
     if url.get_backend_name() != "postgresql":
@@ -114,6 +114,7 @@ def cart_eligibility_engine():
     )
     try:
         Base.metadata.create_all(engine)
+        bind_owner_cart_lock(engine)
         yield engine
     finally:
         engine.dispose()
@@ -310,6 +311,23 @@ def _first_doctors_for_share_index(probe: _CartWorkerProbe) -> int | None:
         if "FROM doctors" in statement and "FOR SHARE" in statement:
             return index
     return None
+
+
+@pytest.mark.integration
+@pytest.mark.queue
+def test_ordinary_cart_rechecks_deleted_patient_before_writes(cart_eligibility_engine):
+    engine = cart_eligibility_engine
+    ids = _seed(engine)
+    with Session(engine) as other:
+        other.get(Patient, ids["patient"]).is_deleted = True
+        other.commit()
+
+    with pytest.raises(HTTPException) as refusal:
+        _run_cart(sessionmaker(bind=engine, autoflush=False), ids)
+    assert refusal.value.status_code == 404
+    with Session(engine) as check:
+        for model in (Visit, PaymentInvoice, OnlineQueueEntry):
+            assert check.query(model).filter_by(patient_id=ids["patient"]).count() == 0
 
 
 @pytest.mark.integration
