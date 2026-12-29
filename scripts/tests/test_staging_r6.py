@@ -102,7 +102,9 @@ def test_bootstrap_requires_current_single_head(bootstrap, monkeypatch):
         [],
         [("0178_visit_start_patient",)],
         [("0179_registrar_cart_total",)],
-        [("0180_free_visit_guard",), ("0179_registrar_cart_total",)],
+        [("0180_free_visit_guard",)],
+        [("0181_diagnostic_study",)],
+        [("0182_repeat_study",), ("0181_diagnostic_study",)],
     ],
 )
 def test_install_rejects_revision_drift_before_writes(bootstrap, monkeypatch, rows):
