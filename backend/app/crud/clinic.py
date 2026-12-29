@@ -1155,9 +1155,11 @@ def search_doctors(
     return query.limit(limit).all()
 
 
-def is_doctor_available_today(db: Session, doctor_id: int) -> bool:
-    """Return True if the doctor has an active Schedule row for today's weekday."""
-    today_weekday = _date.today().weekday()  # 0=Monday, 6=Sunday
+def is_doctor_available_today(
+    db: Session, doctor_id: int, *, clinic_date: _date | None = None
+) -> bool:
+    """Return True if the doctor has an active Schedule row for the clinic weekday."""
+    today_weekday = (clinic_date or clinic_today(db)).weekday()  # 0=Monday, 6=Sunday
     return (
         db.query(Schedule)
         .filter(
@@ -1170,9 +1172,11 @@ def is_doctor_available_today(db: Session, doctor_id: int) -> bool:
     )
 
 
-def get_next_available_slot(db: Session, doctor_id: int) -> str | None:
-    """Return ISO date of the next weekday with an active Schedule row, or None."""
-    today = _date.today()
+def get_next_available_slot(
+    db: Session, doctor_id: int, *, clinic_date: _date | None = None
+) -> str | None:
+    """Return ISO clinic date of the next active weekly Schedule row, or None."""
+    today = clinic_date or clinic_today(db)
     for offset in range(7):
         candidate = today + _timedelta(days=offset)
         if (
