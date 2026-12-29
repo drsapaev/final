@@ -20,7 +20,7 @@ import type {
   LoadQueueSnapshotArgs,
   GenerateDoctorQRCodeArgs,
   GenerateClinicQRCodeArgs,
-  ReceptionSlotArgs,
+  CallNextQueueArgs,
   OpenReceptionArgs,
   CloseReceptionArgs,
   ReceptionQueue,
@@ -59,7 +59,7 @@ export interface UseQueueManagerReturn {
   generateClinicQRCode: (args: GenerateClinicQRCodeArgs) => Promise<QrData>;
   openReceptionForDoctor: (args: OpenReceptionArgs) => Promise<QueueActionResponse>;
   closeReceptionForDoctor: (args: CloseReceptionArgs) => Promise<QueueActionResponse>;
-  callNextPatientInQueue: (args: ReceptionSlotArgs) => Promise<QueueActionResponse>;
+  callNextPatientInQueue: (args: CallNextQueueArgs) => Promise<QueueActionResponse>;
   setQrData: (data: QrData | null) => void;
 }
 
@@ -419,17 +419,14 @@ export const useQueueManager = (): UseQueueManagerReturn => {
   );
 
   const callNextPatientInQueue = useCallback(
-    async ({ specialistId, targetDate }: ReceptionSlotArgs): Promise<QueueActionResponse> => {
-      if (!specialistId) {
+    async (args: CallNextQueueArgs): Promise<QueueActionResponse> => {
+      if (!args.specialistId) {
         throw new Error('Выберите врача');
       }
 
       setLoading(true);
       try {
-        const result = (await callNextQueuePatient({
-          specialistId,
-          targetDate,
-        })) as QueueActionResponse;
+        const result = (await callNextQueuePatient(args)) as QueueActionResponse;
         return result;
       } catch (err: unknown) {
         throw toError(err, 'Ошибка вызова пациента');
