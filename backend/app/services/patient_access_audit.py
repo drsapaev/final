@@ -6,8 +6,8 @@ patient-facing endpoints. Called from every telegram mini-app endpoint
 that accesses patient PHI.
 
 Design decisions:
-- Non-blocking: audit-log failure must NOT break the request.
-  If db.add/commit fails, log warning but don't raise.
+- Best effort by default. A caller requiring a complete batch must withhold
+  its response if the audit transaction fails.
 - Context-rich: captures subject_patient_id, actor info, resource details,
   request metadata (IP, user-agent), and optional correlation_id.
 - A requested patient ID identifies the subject only. A verified patient
@@ -226,6 +226,10 @@ def log_patient_access(
         )
 
 
+class PatientAccessAuditError(Exception):
+    """The required read trail could not be committed in full."""
+
+
 def log_patient_access_many(
     db: Session,
     *,
@@ -235,8 +239,12 @@ def log_patient_access_many(
     resource_type: str,
     action: str,
     request: Request | None = None,
+    required: bool = False,
 ) -> None:
     """Batch PHI read-trail: one transaction for EVERY subject in the list.
+
+    With required=True a missing entry or failed commit aborts the entire
+    batch and raises PatientAccessAuditError without driver details.
 
     Codex round-7 P2: ``log_patient_access`` commits per call, so a permitted
     ``perPage: 1000`` admin query executed up to 1000 sequential transactions
@@ -265,13 +273,15 @@ def log_patient_access_many(
                 action=action,
                 request=request,
             )
-            if entry is not None:
-                db.add(entry)
-                added += 1
+            if entry is None:
+                if required:
+                    raise PatientAccessAuditError()
+                continue
+            db.add(entry)
+            added += 1
         if added:
             db.commit()
     except Exception as exc:
-        # Non-blocking: audit-log failure must NOT break the request.
         try:
             db.rollback()
         except Exception:
@@ -284,3 +294,5 @@ def log_patient_access_many(
             len(resource_entries or subject_patient_ids or []),
             type(exc).__name__,
         )
+        if required:
+            raise PatientAccessAuditError() from None

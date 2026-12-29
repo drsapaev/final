@@ -20,7 +20,10 @@ from app.schemas.lab_worklist import (
 )
 from app.services.lab_ordered_test_service import cancel_unreported_lab_test
 from app.services.lab_reporting_service import LabReportingDomainError
-from app.services.patient_access_audit import log_patient_access_many
+from app.services.patient_access_audit import (
+    PatientAccessAuditError,
+    log_patient_access_many,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -32,13 +35,14 @@ class _LabWorklistRoute(APIRoute):
         async def handle_lab_worklist(request: Request) -> Response:
             try:
                 return await handle_request(request)
-            except SQLAlchemyError as exc:
+            except (SQLAlchemyError, PatientAccessAuditError) as exc:
                 # Driver exceptions can contain the bound search text.
                 logger.error(
                     "Laboratory worklist database error: %s", type(exc).__name__
                 )
                 raise HTTPException(
                     status_code=503,
+                    headers={"Cache-Control": "no-store"},
                     detail="Laboratory worklist temporarily unavailable",
                 ) from None
 
@@ -75,6 +79,7 @@ def list_lab_worklist(
         resource_type="lab_worklist",
         action="read",
         request=request,
+        required=True,
     )
     response.headers["Cache-Control"] = "no-store"
     return page
