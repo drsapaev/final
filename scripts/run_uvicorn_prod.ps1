@@ -33,6 +33,10 @@ if ($PSBoundParameters.ContainsKey('FrontendLaunchId') -and $FrontendLaunchId -c
 }
 
 $Repo   = 'C:\final'
+$pending = 'C:\ProgramData\FinalClinicDelivery\pending.json'
+if ((Test-Path -LiteralPath $pending -ErrorAction Stop) -and !$FrontendLaunchId) {
+    throw 'Automatic delivery unresolved. No logon or watchdog launch.'
+}
 $Python = Join-Path $Repo 'backend\.venv\Scripts\python.exe'
 $Log    = Join-Path $Repo 'tools\uvicorn_backend.log'
 

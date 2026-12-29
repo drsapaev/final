@@ -90,6 +90,13 @@ jobs:
           release:
             - '.github/workflows/ci-cd-unified.yml'
             - 'scripts/deploy_restart.ps1'
+            - 'scripts/windows_release.py'
+            - 'ops/windows/install_release_task.ps1'
+            - 'ops/windows/release_site.ps1'
+            - 'ops/scripts/backup_local_to_r2.py'
+            - 'scripts/tests/test_windows_release.py'
+            - 'scripts/tests/test_install_release_task.py'
+            - 'scripts/tests/test_release_site.py'
             - 'scripts/run_uvicorn_prod.ps1'
             - 'scripts/*frontend*cutover*.py'
             - 'scripts/vercel_alias_bridge.mjs'
@@ -1225,6 +1232,9 @@ jobs:
         run: >-
           python -m pytest -q -rs
           scripts/tests/test_deploy_migration_order.py
+          scripts/tests/test_windows_release.py
+          scripts/tests/test_install_release_task.py
+          scripts/tests/test_release_site.py
           scripts/tests/test_verify_frontend_release.py
           scripts/tests/test_check_frontend_cutover.py
           scripts/tests/test_frontend_cutover_state.py
