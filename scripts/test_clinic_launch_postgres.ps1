@@ -1,7 +1,7 @@
 #requires -Version 7.0
 # One isolated synthetic clinic. No host volumes, external DB profiles or fixed ports.
 [CmdletBinding()]
-param()
+param([switch] $QueueLoad)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -71,7 +71,12 @@ try {
     # Only the fixture receives the administrative DSN. The test binds the HTTP
     # dependencies and SessionLocal to the new restricted login after migration.
     $env:DATABASE_URL = "postgresql+psycopg://unbound@127.0.0.1:$pgPort/clinic_test_build"
-    & (Join-Path $PSScriptRoot 'run_backend_pytest.ps1') -q tests/integration/test_clinic_launch_postgres.py -s --tb=short --color=no
+    $scenario = if ($QueueLoad) {
+        "tests/integration/test_clinic_queue_load_pg.py"
+    } else {
+        "tests/integration/test_clinic_launch_postgres.py"
+    }
+    & (Join-Path $PSScriptRoot "run_backend_pytest.ps1") -q $scenario -s --tb=short --color=no
     if ($LASTEXITCODE -ne 0) { throw 'Clinic rehearsal failed.' }
 } finally {
     try {
