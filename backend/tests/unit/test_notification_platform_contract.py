@@ -6,7 +6,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
+from sqlalchemy.orm import sessionmaker
 
+from app.api.v1.endpoints import notification_websocket
 from app.api.v1.endpoints.notifications import _validate_recipient_scope
 from app.models.notification import NotificationDelivery, NotificationEvent
 from app.services.notification_platform_service import NotificationPlatformService
@@ -654,7 +656,7 @@ async def test_record_delivery_for_user_allows_critical_breakthrough_even_if_set
 
 
 def test_legacy_tied_inbox_cursors_keep_every_item_at_page_boundary(
-    db_session, admin_user, registrar_user
+    db_session, client, admin_user, registrar_user, admin_auth_headers, monkeypatch
 ):
     service = NotificationPlatformService(db_session)
     # The oldest three deliveries historically raced for sequence 1.
@@ -697,3 +699,34 @@ def test_legacy_tied_inbox_cursors_keep_every_item_at_page_boundary(
     assert cursor is None and tied == seen[-3:]
     assert not service.get_inbox(current_user=registrar_user, cursor=boundary)["items"]
     assert not page(1, -(2**63))["items"]
+
+    # Both HTTP and WebSocket clients pass the opaque next_cursor back
+    # verbatim. Use signed test credentials and isolate only the WS transport.
+    path = "/api/v1/notifications/inbox"
+    http = client.get(path, params={"limit": 50}, headers=admin_auth_headers)
+    assert http.status_code == 200
+    anchor = http.json()["next_cursor"]
+    assert anchor == str(boundary)
+    response = client.get(path, params={"cursor": anchor}, headers=admin_auth_headers)
+    assert response.status_code == 200
+    assert [item["delivery_id"] for item in response.json()["items"]] == seen[-1:]
+
+    async def connect(socket, user_id):
+        await socket.accept()
+
+    manager = SimpleNamespace(connect=connect, disconnect=lambda *_: None)
+    sessions = sessionmaker(
+        bind=db_session.connection(), join_transaction_mode="create_savepoint"
+    )
+    monkeypatch.setattr(notification_websocket, "SessionLocal", sessions)
+    monkeypatch.setattr(notification_websocket, "get_notification_ws_manager", lambda: manager)
+    with client.websocket_connect(
+        "/api/v1/ws/notifications/connect", headers=admin_auth_headers
+    ) as socket:
+        assert socket.receive_json()["type"] == "connection_established"
+        socket.send_json({"type": "notification_sync", "limit": 50})
+        assert socket.receive_json()["next_cursor"] == anchor
+        socket.send_json({"type": "notification_sync", "cursor": anchor})
+        synced = socket.receive_json()
+        assert synced["type"] == "notification_sync_response"
+        assert [item["delivery_id"] for item in synced["items"]] == seen[-1:]
