@@ -531,10 +531,15 @@ async def create_grouped_payment(
         amount=payment_data.amount,
         method=payment_data.method,
     )
-    if payment_data.client_request_id is not None:
+    client_request_key = (
+        str(payment_data.client_request_id)
+        if payment_data.client_request_id is not None
+        else None
+    )
+    if client_request_key is not None:
         replayed = replay_payment_client_request(
             db,
-            str(payment_data.client_request_id),
+            client_request_key,
             "grouped",
             request_fingerprint=intent_fingerprint,
             current_user_id=current_user.id,
@@ -664,6 +669,7 @@ async def create_grouped_payment(
             payment = payment_service.create_payment_for_visit(
                 visit_id=visit.id,
                 amount=allocation_amount,
+                client_request_id=client_request_key,
                 currency=payment_currency,
                 method=payment_data.method,
                 note=payment_data.note,
@@ -707,14 +713,11 @@ async def create_grouped_payment(
             payment_method=payment_data.method,
         )
 
-        if payment_data.client_request_id is not None:
+        if client_request_key is not None:
             # Issue 3859: the caller owns the transaction — stage the anchor
             # and commit payments + anchor atomically. The snapshot is built
             # from the staged rows (ids assigned at flush; every other field
             # is Python-set), which is byte-identical to the response below.
-            client_request_key = str(payment_data.client_request_id)
-            for staged_payment in created_payments:
-                staged_payment.client_request_id = client_request_key
             staged_response = GroupedPaymentResponse(
                 patient_id=patient_id,
                 amount=payment_data.amount,
@@ -798,7 +801,7 @@ async def create_grouped_payment(
         except Exception as ws_error:
             logger.warning(f"WebSocket broadcast failed: {ws_error}")
 
-        if payment_data.client_request_id is not None:
+        if client_request_key is not None:
             return staged_response
 
         return GroupedPaymentResponse(
@@ -881,10 +884,15 @@ async def create_payment(
         amount=payment_data.amount,
         method=payment_data.method,
     )
-    if payment_data.client_request_id is not None:
+    client_request_key = (
+        str(payment_data.client_request_id)
+        if payment_data.client_request_id is not None
+        else None
+    )
+    if client_request_key is not None:
         replayed = replay_payment_client_request(
             db,
-            str(payment_data.client_request_id),
+            client_request_key,
             "single",
             request_fingerprint=intent_fingerprint,
             current_user_id=current_user.id,
@@ -1011,6 +1019,7 @@ async def create_payment(
         new_payment = payment_service.create_payment_for_visit(
             visit_id=payment_data.visit_id,
             amount=payment_data.amount,
+            client_request_id=client_request_key,
             currency=payment_currency,
             method=payment_data.method,
             note=payment_data.note,
@@ -1035,9 +1044,7 @@ async def create_payment(
         )
 
         staged_keyed_response: PaymentResponse | None = None
-        if payment_data.client_request_id is not None:
-            client_request_key = str(payment_data.client_request_id)
-            new_payment.client_request_id = client_request_key
+        if client_request_key is not None:
             # Snapshot built from the staged row (id assigned at flush;
             # every other field is Python-set) — identical to the response
             # returned below on the legacy path.
