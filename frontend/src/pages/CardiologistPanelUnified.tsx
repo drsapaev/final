@@ -1749,6 +1749,7 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
       patient_name: entry.patient_name || '',
       phone: entry.phone || '',
       number: entry.number ?? entry.id,
+      completion_policy: entry.completion_policy,
       doctor_queue_entry_id: entry.id,
       source: 'doctor_queue',
       status: 'in_progress',
@@ -1766,6 +1767,7 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
       patient_name: entry.patient_name || '',
       phone: entry.phone || '',
       number: entry.number ?? entry.id,
+      completion_policy: entry.completion_policy,
       doctor_queue_entry_id: entry.id,
       source: 'doctor_queue',
       status: completed ? 'completed' : entry.status,
@@ -1835,6 +1837,7 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
                   number?: string | number;
                   phone?: string;
                   visit_id?: number | string;
+                  completion_policy?: 'optional' | 'saved' | 'signed';
                   status?: string | null;
                 } | null}
                 loading={pendingVisitActions > 0}

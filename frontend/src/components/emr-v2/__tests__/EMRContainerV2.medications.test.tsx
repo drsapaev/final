@@ -162,13 +162,33 @@ describe('Cardiology diagnostics in a verified chart', () => {
   const results = 'Результаты исследований';
   const refer = 'Направить на исследование';
 
-  async function renderVisit(status = 'in_progress', nestedId = 22, busy = false) {
+  async function renderVisit(status = 'in_progress', nestedId = 22, busy = false, policy?: 'signed' | 'saved') {
     await act(async () => {
       renderWithProviders(<VisitTab selectedPatient={{
-        patient_id: 22, patient: { id: nestedId }, visit_id: 11, status,
+        patient_id: 22, patient: { id: nestedId }, visit_id: 11, status, completion_policy: policy,
       }} loading={busy} onComplete={vi.fn()} onCancel={vi.fn()} onGoToAppointments={vi.fn()} />);
     });
   }
+
+  it('keeps the cardiologist from finishing an unsigned chart under a signature rule', async () => {
+    await renderVisit('in_progress', 22, false, 'signed');
+    expect(screen.getByText('Чтобы завершить приём, подпишите ЭМК.')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Завершить прием' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Сохранить и подписать EMR' })).toBeEnabled();
+    expect(screen.getByText(refer)).toBeInTheDocument();
+  });
+
+  it.each(['signed', 'amended'])('allows completion of a %s cardiology document', async status => {
+    mocks.emr.status = status;
+    await renderVisit('in_progress', 22, false, 'signed');
+    expect(screen.getByRole('button', { name: 'Завершить прием' })).toBeEnabled();
+    expect(screen.queryByText('Чтобы завершить приём, подпишите ЭМК.')).toBeNull();
+  });
+
+  it('allows completion of an unsigned saved chart under a save rule', async () => {
+    await renderVisit('in_progress', 22, false, 'saved');
+    expect(screen.getByRole('button', { name: 'Завершить прием' })).toBeEnabled();
+  });
 
   it('offers a referral and results without requiring a queue ticket or reopening a signed document', async () => {
     mocks.emr.status = 'signed';

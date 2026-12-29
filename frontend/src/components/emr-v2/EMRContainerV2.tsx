@@ -126,6 +126,7 @@ interface EMRContainerV2Props {
     requireVisitStatus?: boolean;
     /** Opt-in for a doctor's own visits. Review surfaces cannot sign a draft. */
     readOnlyActions?: 'review' | 'completed';
+    requireSignatureForCompletion?: boolean;
     completionBusy?: boolean;
     onComplete?: (savedData: Record<string, unknown>) => Promise<void> | void;
     onCompletionBlocked?: () => void;
@@ -326,6 +327,7 @@ export function EMRContainerV2({
     isReadOnly: requestedReadOnly = false,
     readOnlyActions: requestedActions,
     requireVisitStatus = false,
+    requireSignatureForCompletion = false,
     completionBusy = false,
     onComplete,
     onCompletionBlocked,
@@ -440,6 +442,7 @@ export function EMRContainerV2({
         && !identityBlocked && !isPreparingCompletion && !completionBusy && !accessDenied;
     const savedEMRStatus = String(emr?.status ?? '').trim().toLowerCase();
     const saveActionId = useId();
+    const signaturePending = requireSignatureForCompletion && !isSigned && !isAmended;
     const requiresSave = isDirty || !emr?.id || savedEMRStatus === 'draft';
     const canSignReadOnly = isReadOnly
         && readOnlyActions !== 'review'
@@ -951,6 +954,7 @@ export function EMRContainerV2({
     const handleCompleteVisit = useCallback(async () => {
         if (
             !onComplete
+            || signaturePending
             || isReadOnly
             || isPreparingCompletion
             || completionBusy
@@ -985,6 +989,7 @@ export function EMRContainerV2({
         }
     }, [
         onComplete,
+        signaturePending,
         isReadOnly,
         isPreparingCompletion,
         completionBusy,
@@ -1343,8 +1348,12 @@ export function EMRContainerV2({
                     {onComplete && !isReadOnly && (
                       <section className="emr-workspace-visit-section" aria-label={t('emr_workspace.readiness')}>
                         <h3>{t('emr_workspace.readiness')}</h3>
-                        <p>{t(requiresSave ? 'emr_workspace.save_before_finish' : 'emr_workspace.ready_for_finish')}</p>
-                        {requiresSave && !editingDisabled && !isSaving && !conflict && !accessDenied && (
+                        {signaturePending ? (
+                          <p role="status">{t('doctor.queue_sign_required')}</p>
+                        ) : (
+                          <p>{t(requiresSave ? 'emr_workspace.save_before_finish' : 'emr_workspace.ready_for_finish')}</p>
+                        )}
+                        {!signaturePending && requiresSave && !editingDisabled && !isSaving && !conflict && !accessDenied && (
                           <a href={`#${saveActionId}`} onClick={event => {
                             event.preventDefault();
                             document.getElementById(saveActionId)?.focus();
@@ -1623,8 +1632,10 @@ export function EMRContainerV2({
                                 || accessDenied
                                 || Boolean(conflict)
                                 || !emr
+                                || signaturePending
                                 || (isSigned && isDirty)
                             }
+                            title={signaturePending ? t('doctor.queue_sign_required') : undefined}
                             aria-busy={isPreparingCompletion || completionBusy}
                         >
                             {isPreparingCompletion || completionBusy

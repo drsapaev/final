@@ -23,6 +23,7 @@ export function VisitTab({
     number?: string | number;
     phone?: string;
     visit_id?: number | string;
+    completion_policy?: 'optional' | 'saved' | 'signed';
     status?: string | null;
   } | null;
   loading?: boolean;
@@ -71,6 +72,7 @@ export function VisitTab({
         requireVisitStatus={!!selectedPatient.visit_id && !selectedPatient.status}
         isReadOnly={isCompleted}
         readOnlyActions={isCompleted ? 'completed' : undefined}
+        requireSignatureForCompletion={selectedPatient?.completion_policy === 'signed'}
         completionBusy={loading}
         onComplete={isCompleted ? undefined : onComplete}
         onCompletionBlocked={onCompletionBlocked}

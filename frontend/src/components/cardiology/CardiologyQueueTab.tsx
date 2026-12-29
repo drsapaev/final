@@ -18,6 +18,7 @@ export interface CardiologyQueueEntry {
   phone?: string | null;
   source?: string;
   status: string;
+  completion_policy?: 'optional' | 'saved' | 'signed';
   available_actions: QueueAction[];
 }
 
