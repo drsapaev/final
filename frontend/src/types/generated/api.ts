@@ -56471,6 +56471,7 @@ export interface operations {
             query?: {
                 /** @description Дата очереди (YYYY-MM-DD), по умолчанию сегодня */
                 target_date?: string | null;
+                expected_daily_queue_id?: number | null;
             };
             header?: never;
             path: {

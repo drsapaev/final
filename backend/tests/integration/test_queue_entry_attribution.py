@@ -203,6 +203,53 @@ def test_rest_call_next_persists_called_by_column(
 
 @pytest.mark.queue
 @pytest.mark.integration
+@pytest.mark.parametrize("stale_case", ["sibling", "day"])
+def test_rest_call_next_rejects_changed_expected_queue_without_transition(
+    client, db_session, test_doctor, cardio_auth_headers, monkeypatch, stale_case
+):
+    from unittest.mock import AsyncMock
+
+    from app.services import display_websocket, queue_position_notifications
+    from app.ws import queue_ws
+
+    first = _make_queue(db_session, test_doctor.id, "synthetic_call_a")
+    snapshot_id = first.id
+    earlier = datetime.now(UTC) - timedelta(hours=1)
+    entry_a = _make_entry(
+        db_session, first.id, 1, queue_time=earlier + timedelta(minutes=20)
+    )
+    second = _make_queue(db_session, test_doctor.id, "synthetic_call_b")
+    entry_b = _make_entry(db_session, second.id, 1, queue_time=earlier)
+    display = AsyncMock()
+    notify = AsyncMock()
+    broadcast = AsyncMock()
+    monkeypatch.setattr(display_websocket, "get_display_manager", display)
+    monkeypatch.setattr(
+        queue_position_notifications, "get_queue_position_service", notify
+    )
+    monkeypatch.setattr(queue_ws, "broadcast_queue_update", broadcast)
+
+    target_day = first.day if stale_case == "sibling" else first.day - timedelta(days=1)
+    response = client.post(
+        f"/api/v1/queue/{test_doctor.id}/call-next",
+        params={
+            "target_date": target_day.isoformat(),
+            "expected_daily_queue_id": snapshot_id,
+        },
+        headers=cardio_auth_headers,
+    )
+    assert response.status_code == 409, response.text
+    for entry in (entry_a, entry_b):
+        db_session.refresh(entry)
+        assert entry.status == "waiting"
+        assert _raw_attribution(db_session, entry.id)[0] is None
+    display.assert_not_called()
+    notify.assert_not_called()
+    broadcast.assert_not_called()
+
+
+@pytest.mark.queue
+@pytest.mark.integration
 def test_non_owner_cannot_call_second_entry_or_change_attribution(
     client, db_session, test_doctor, cardio_auth_headers
 ):

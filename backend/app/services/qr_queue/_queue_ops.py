@@ -42,6 +42,10 @@ def _before_start_wait_fields(
     }
 
 
+class QueueCallSelectionChanged(ValueError):
+    """The operator snapshot no longer matches the server-selected queue."""
+
+
 class QueueOpsMixin(QRQueueServiceMixinBase):
     """Queue_Ops methods for QRQueueService."""
 
@@ -147,6 +151,7 @@ class QueueOpsMixin(QRQueueServiceMixinBase):
         target_date: date | None = None,
         queue_tag: str | None = None,
         resource_allowed_roles: tuple[str, ...] | None = None,
+        expected_daily_queue_id: int | None = None,
     ) -> dict[str, Any]:
         """
         Вызывает следующего пациента в очереди
@@ -161,6 +166,8 @@ class QueueOpsMixin(QRQueueServiceMixinBase):
             resource_allowed_roles: Existing route roles permitted to call a
                 pure resource queue. Physician-owned queues always require
                 the exact active doctor owner.
+            expected_daily_queue_id: Optional current-day operator snapshot.
+                It constrains the canonical winner; it never changes ordering.
 
         Returns:
             Информация о вызванном пациенте
@@ -170,6 +177,8 @@ class QueueOpsMixin(QRQueueServiceMixinBase):
         # тот же ранний-вечернийUTC-хост искал вчерашнюю очередь и
         # «Очередь не активна» при живом ресурсном пациенте.
         queue_date = target_date if target_date else clinic_today(self.db)
+        if expected_daily_queue_id is not None and queue_date != clinic_today(self.db):
+            raise QueueCallSelectionChanged()
         queue_query = self.db.query(DailyQueue).filter(
             DailyQueue.day == queue_date,
             DailyQueue.specialist_id == specialist_id,
@@ -229,6 +238,8 @@ class QueueOpsMixin(QRQueueServiceMixinBase):
         # порядок вызова — как в queue_svc/_helpers.py staff_call_next_patient:
         # priority DESC, coalesce(queue_time, created_at) ASC, id ASC.
         if not candidate_queues:
+            if expected_daily_queue_id is not None:
+                raise QueueCallSelectionChanged()
             raise ValueError(f"Очередь не активна на дату {queue_date}")
         if len(candidate_queues) == 1:
             daily_queue = candidate_queues[0]
@@ -269,6 +280,11 @@ class QueueOpsMixin(QRQueueServiceMixinBase):
             queue=daily_queue,
             resource_allowed_roles=resource_allowed_roles,
         )
+        if (
+            expected_daily_queue_id is not None
+            and daily_queue.id != expected_daily_queue_id
+        ):
+            raise QueueCallSelectionChanged()
 
         # Находим следующего пациента в статусе "waiting" — тот же
         # канонический порядок (round-13), что и при выборе очереди выше:

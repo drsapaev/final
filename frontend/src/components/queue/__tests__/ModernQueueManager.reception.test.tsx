@@ -50,6 +50,42 @@ beforeEach(() => {
 });
 
 describe('registrar reception on the selected physical queue', () => {
+  it.each([undefined, false])('keeps call disabled without server capability (%s)', async capability => {
+    rows = [{ ...first, can_call_next: capability }];
+    render(view());
+    await waitFor(() => expect(open()).toBeEnabled());
+    expect(button('call')).toBeDisabled();
+    fireEvent.click(button('call'));
+    expect(mock.post).not.toHaveBeenCalled();
+  });
+
+  it('does not offer a specialist-wide call for an ambiguous selection', async () => {
+    rows = [{ ...first, can_call_next: true }, { ...second, can_call_next: true }];
+    render(view());
+    await choose(701);
+    await waitFor(() => expect(open()).toBeEnabled());
+    expect(button('call')).toBeDisabled();
+    fireEvent.click(button('call'));
+    expect(mock.post).not.toHaveBeenCalled();
+  });
+
+  it('sends the known allowed queue ID once and refreshes after a rejected call', async () => {
+    rows = [{ ...first, can_call_next: true }];
+    render(view());
+    await waitFor(() => expect(button('call')).toBeEnabled());
+    mock.post.mockImplementationOnce(async () => {
+      rows = [{ ...first, can_call_next: false }];
+      throw new Error('409');
+    });
+    fireEvent.click(button('call'));
+    await waitFor(() => expect(mock.get.mock.calls.filter(([url]) => url === '/registrar/reception')).toHaveLength(2));
+    expect(mock.post).toHaveBeenCalledTimes(1);
+    expect(mock.post).toHaveBeenCalledWith('/queue/7/call-next', null, {
+      params: { target_date: day, expected_daily_queue_id: 701 },
+    });
+    await waitFor(() => expect(button('call')).toBeDisabled());
+  });
+
   it('requires a choice, shows only A2 and closes with the exact server version even when A2 is empty', async () => {
     const user = userEvent.setup();
     render(view());
