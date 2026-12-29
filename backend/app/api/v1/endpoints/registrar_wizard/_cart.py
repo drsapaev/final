@@ -19,6 +19,7 @@ from app.api.v1.endpoints.registrar_wizard._helpers import (
     _resolve_effective_discount_mode,
     _revalidate_cart_doctor_eligibility_locked,
 )  # noqa: F401
+from app.core.i18n import t
 from app.core.roles import normalize_role_value
 from app.crud.clinic import clinic_today
 from app.crud.queue_owner_policy import QueueOwnerConfigurationError
