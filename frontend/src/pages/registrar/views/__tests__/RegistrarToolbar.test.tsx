@@ -144,3 +144,16 @@ it('recovers a legacy queue selection and clears both ids on all departments', (
   fireEvent.click(screen.getByText('All departments'));
   expect(screen.getByRole('status').textContent).toBe('/registrar/queue?q=test');
 });
+
+it.each([
+  ['?q=test', 'Select'],
+  ['?doctor_id=8&q=test', 'Select 8'],
+  ['?doctor=12&doctor_id=8&q=test', 'Select 12'],
+  ['?doctor=&doctor_id=8&q=test', 'Select'],
+])('respects explicit doctor selection and clearing in a queue link %s', (search, selection) => {
+  render(<MemoryRouter initialEntries={['/registrar/queue' + search]}><QueueNavigation /></MemoryRouter>);
+  expect(screen.getByRole('button', { name: selection })).toBeVisible();
+  fireEvent.click(screen.getByText('Clear'));
+  expect(screen.getByRole('status').textContent).toBe('/registrar/queue?q=test');
+  expect(screen.getByRole('button', { name: 'Select' })).toBeVisible();
+});
