@@ -10,6 +10,7 @@ from functools import partial
 
 from anyio import from_thread
 from fastapi import BackgroundTasks
+from sqlalchemy.orm import joinedload
 
 from app.api.v1.endpoints.doctor_integration._helpers import *  # noqa: F401, F403
 from app.api.v1.endpoints.doctor_integration._helpers import (  # noqa: F401
@@ -45,6 +46,7 @@ from app.models.enums import (
     can_transition_status,
     normalize_appointment_status,
 )
+from app.models.patient import Patient
 from app.models.visit import Visit
 from app.schemas.doctor_queue import (
     DoctorQueueStartVisitResponse,
@@ -309,6 +311,18 @@ def get_doctor_queue_today(
         callable_queue_ids = {queue.id for queue in daily_queues if queue.active}
         entries = (
             db.query(OnlineQueueEntry)
+            # Preserve unlinked walk-ins while reading only the patient summary
+            # in the same snapshot as the board, even for a long queue.
+            .options(
+                joinedload(OnlineQueueEntry.patient).load_only(
+                    Patient.id,
+                    Patient.first_name,
+                    Patient.last_name,
+                    Patient.middle_name,
+                    Patient.phone,
+                    Patient.birth_date,
+                )
+            )
             .filter(OnlineQueueEntry.queue_id.in_(queue_ids))
             .order_by(*waiting_call_order())
             .all()
