@@ -221,6 +221,7 @@ export function createRegistrarTabsQaPayload(
 ): RegistrarTabsResponse {
   return {
     mode: 'configured',
+    layout: 'one_level',
     version: 1,
     tabs,
     profile_filters: tabs

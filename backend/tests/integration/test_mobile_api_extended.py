@@ -9,7 +9,7 @@ Audit report: /home/z/my-project/download/AUDIT_PR1_MOBILE_EXTENDED.md
 """
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta, time
+from datetime import date, datetime, time, timedelta
 from uuid import uuid4
 
 import pytest
@@ -18,7 +18,6 @@ from app.core.security import get_password_hash
 from app.models.appointment import Appointment
 from app.models.clinic import Doctor, Schedule, ServiceCategory
 from app.models.patient import Patient
-from app.models.service import Service
 from app.models.user import User
 
 
@@ -106,6 +105,75 @@ def test_search_doctors_returns_200(client, db_session) -> None:
     payload = response.json()
     assert "doctors" in payload
     assert "total_found" in payload
+
+
+@pytest.mark.parametrize(
+    ("timezone_name", "utc_instant", "weekday", "next_slot"),
+    [
+        ("Asia/Tashkent", "2026-12-27T20:30:00+00:00", 6, "2027-01-03"),
+        ("America/Los_Angeles", "2026-12-28T01:30:00+00:00", 0, "2026-12-28"),
+    ],
+)
+def test_search_doctors_uses_one_clinic_day_for_weekly_hints(
+    client, db_session, monkeypatch, timezone_name, utc_instant, weekday, next_slot
+) -> None:
+    from zoneinfo import ZoneInfo
+
+    from app.crud import clinic
+    from app.models.clinic import ClinicSettings
+
+    instant = datetime.fromisoformat(utc_instant)
+    expected_day = instant.astimezone(ZoneInfo(timezone_name)).date()
+    assert instant.date().weekday() == weekday
+    assert expected_day.weekday() != weekday
+
+    class HostDate(date):
+        @classmethod
+        def today(cls):
+            return instant.date()
+
+    monkeypatch.setattr(clinic, "_date", HostDate)
+    # The route must use the settings-backed clinic-day service once. Its
+    # clock is fixed here to keep the request deterministic across host zones.
+    calls = []
+
+    def fixed_clinic_day(db):
+        calls.append(True)
+        zone = ZoneInfo(clinic.get_queue_settings(db)["timezone"])
+        return instant.astimezone(zone).date()
+
+    monkeypatch.setattr(clinic, "clinic_today", fixed_clinic_day)
+    setting = db_session.query(ClinicSettings).filter_by(key="timezone").first()
+    if setting is None:
+        setting = ClinicSettings(key="timezone", category="queue")
+        db_session.add(setting)
+    setting.category = "queue"
+    setting.value = timezone_name
+    label = f"weekly-{_suffix()}"
+    doctor = _make_doctor(db_session, label=label)
+    db_session.add(
+        Schedule(
+            doctor_id=doctor.id,
+            weekday=weekday,
+            active=True,
+            start_time=time(9),
+            end_time=time(17),
+        )
+    )
+    db_session.commit()
+    user, _patient = _make_patient_user(db_session, label="weekly")
+    headers = _patient_headers(client, user)
+    response = client.post(
+        "/api/v1/mobile/doctors/search",
+        json={"name": label, "limit": 5},
+        headers=headers,
+    )
+    assert response.status_code == 200, response.text
+    rows = response.json()["doctors"]
+    assert len(rows) == 1 and rows[0]["id"] == doctor.id
+    assert rows[0]["available_today"] is False
+    assert rows[0]["next_available_slot"] == next_slot
+    assert calls == [True]
 
 
 # ==================== 2. GET /doctors/{id}/schedule ====================
