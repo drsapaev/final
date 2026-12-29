@@ -3,6 +3,8 @@
 import argparse
 import json
 import os
+from concurrent.futures import ProcessPoolExecutor
+from multiprocessing import get_context
 from pathlib import Path
 
 from coverage import Coverage, CoverageData
@@ -10,6 +12,12 @@ from coverage import Coverage, CoverageData
 from scripts.ci.pytest_shards import GROUPS
 
 CONFIG = Path(__file__).resolve().with_name("coverage.ini")
+
+
+def _write_json(snapshot: bytes, sources: list[str], metrics: Path) -> float:
+    report = Coverage(config_file=str(CONFIG), data_file=None)
+    report.get_data().loads(snapshot)
+    return report.json_report(morfs=sources, outfile=str(metrics))
 
 
 def build_report(inputs: Path, output: Path) -> str:
@@ -31,11 +39,18 @@ def build_report(inputs: Path, output: Path) -> str:
     metrics = output / "coverage.json"
     # The denominator must not depend on which modules pytest imported.
     sources = sorted(str(path) for path in Path("app").rglob("*.py"))
-    report.json_report(morfs=sources, outfile=str(metrics))
+    # Isolate the CPU-bound renderers. Share only the validated line data,
+    # never a live coverage database connection or a previous run's output.
+    with ProcessPoolExecutor(max_workers=1, mp_context=get_context("spawn")) as pool:
+        result = pool.submit(_write_json, combined.dumps(), sources, metrics)
+        html_percent = report.html_report(
+            morfs=sources, directory=str(output / "htmlcov")
+        )
+        if result.result() != html_percent:
+            raise ValueError("Backend HTML and JSON coverage disagree")
     totals = json.loads(metrics.read_text(encoding="utf-8"))["totals"]
     if not totals["covered_lines"]:
         raise ValueError("No backend statements covered")
-    report.html_report(morfs=sources, directory=str(output / "htmlcov"))
     return (
         f"Backend app line coverage: {totals['percent_covered_display']}% "
         f"({totals['covered_lines']} of {totals['num_statements']} statements)"

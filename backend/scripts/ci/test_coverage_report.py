@@ -2,13 +2,15 @@
 
 import json
 import os
+import runpy
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from coverage import CoverageData
+from coverage import Coverage, CoverageData
 
-from scripts.ci.coverage_report import build_report
+from scripts.ci.coverage_report import CONFIG, build_report
 
 
 class ReportTests(unittest.TestCase):
@@ -34,12 +36,31 @@ class ReportTests(unittest.TestCase):
         data.add_lines({str(Path("app/example.py")): lines})
         data.write()
 
+    def test_worker_records_nested_app_files_without_scanning_unused_files(self):
+        nested = Path("app/services/feature.py")
+        nested.parent.mkdir()
+        nested.write_text("value = 1\n", encoding="utf-8")
+        outside = Path("other.py")
+        outside.write_text("value = 2\n", encoding="utf-8")
+        worker = Coverage(config_file=str(CONFIG), data_file=None)
+        with worker.collect():
+            for path in (nested, outside):
+                runpy.run_path(str(path.resolve()))
+        self.assertEqual(worker.get_data().measured_files(), {str(nested)})
+
     def test_union_counts_overlap_once_and_includes_unimported_code(self):
         build_report(Path("inputs"), Path("out"))
         report = json.loads(Path("out/coverage.json").read_text(encoding="utf-8"))
         self.assertEqual(report["totals"]["covered_lines"], 3)
         self.assertEqual(report["totals"]["num_statements"], 4)
         self.assertTrue(Path("out/htmlcov/index.html").is_file())
+        html = Path("out/htmlcov/index.html").read_text(encoding="utf-8")
+        self.assertIn("75.00%", html)
+
+    def test_inconsistent_renderers_cannot_publish(self):
+        with patch.object(Coverage, "html_report", return_value=100.0):
+            with self.assertRaisesRegex(ValueError, "coverage disagree"):
+                build_report(Path("inputs"), Path("out"))
 
     def test_missing_group_or_phase_cannot_publish(self):
         for path in (
