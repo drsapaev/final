@@ -4,6 +4,7 @@ ASGI application workload, not a network benchmark. Distinct staff logins, real
 transactions and a fresh, initially nonexistent doctor queue. No seeded tickets.
 """
 
+import asyncio
 import secrets
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing
@@ -27,6 +28,7 @@ from app.models.payment import Payment
 from app.models.payment_invoice import PaymentInvoice
 from app.models.user import User
 from app.models.visit import Visit
+from app.services.notification_platform_service import NotificationPlatformService
 from tests.integration.clinic_launch_lab import provision_lab
 from tests.integration.clinic_launch_payment import pay_cart, provision_payment
 from tests.integration.clinic_launch_postgres import launch_database
@@ -187,6 +189,37 @@ def _verify(owner, reservations, doctor, user):
     )
 
 
+def _race_inbox_delivery(runtime, pool, recipient_ids):
+    def deliver(key, recipients):
+        with Session(runtime) as db:
+            users = [db.get(User, user_id) for user_id in recipients]
+            rows = asyncio.run(
+                NotificationPlatformService(db).record_delivery_for_users(
+                    users=users,
+                    event_type="queue_update",
+                    source_module="queue",
+                    title="SYNTHETIC-queue",
+                    message="SYNTHETIC-delivery",
+                    entity_type="queue",
+                    entity_id=key,
+                )
+            )
+            assert [row.recipient_id for row in rows] == recipients
+            return [(row.id, row.sequence_id) for row in rows]
+
+    first, other, retry = _parallel(
+        pool,
+        [
+            partial(deliver, "SYNTHETIC-A", recipient_ids),
+            partial(deliver, "SYNTHETIC-B", recipient_ids[::-1]),
+            partial(deliver, "SYNTHETIC-A", recipient_ids[::-1]),
+        ],
+    )
+    assert first == retry[::-1]
+    assert all(a[1] != b[1] for a, b in zip(first, other[::-1], strict=True))
+    print("VERIFIED reversed recipient order and concurrent redelivery")
+
+
 def _rehearse(owner, runtime, stack, pool):
     with Session(owner, expire_on_commit=False) as db:
         passwords, factors, people, doctors, services, _, day = seed(db)
@@ -269,6 +302,7 @@ def _rehearse(owner, runtime, stack, pool):
             reads.append(elapsed)
         pay(batch)
         assert max(connections) >= 2
+        _race_inbox_delivery(runtime, pool, [user.id for _, user in desks])
         for i in range(len(all_rows)):
             board, elapsed = _snapshot(read, physician)
             reads.append(elapsed)

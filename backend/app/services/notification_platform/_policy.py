@@ -533,7 +533,7 @@ class PolicyMixin(NotificationPlatformServiceMixinBase):
             payload_snapshot=payload_snapshot,
         )
 
-        existing = self.repository.get_event_by_dedup_key(dedup_key=dedup_key)
+        existing = self.repository.lock_and_get_event(dedup_key=dedup_key)
         if existing:
             logger.info(
                 "[Notifications] reusing event",
@@ -591,7 +591,7 @@ class PolicyMixin(NotificationPlatformServiceMixinBase):
             channel=channel,
         )
 
-        existing = self.repository.get_delivery_by_dedup_key(
+        existing = self.repository.lock_and_get_delivery(
             recipient_id=recipient_id,
             channel=channel,
             dedup_key=delivery_dedup_key,
