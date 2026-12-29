@@ -50,6 +50,30 @@ beforeEach(() => {
 });
 
 describe('registrar reception on the selected physical queue', () => {
+  it('counts served and completed tickets only in the selected physical queue and displays both as completed', async () => {
+    rows = [first];
+    const get = mock.get.getMockImplementation()!;
+    mock.get.mockImplementation(async (url: string) => {
+      if (url === '/registrar/queues/today') return { data: { date: day, queues: [{
+        queue_id: 2, specialist_id: 7, entries: [
+          { id: 31, daily_queue_id: 701, queue_owner_kind: 'doctor', queue_owner_id: 7, patient_name: 'SYNTHETIC-A-SERVED', status: 'served' },
+          { id: 32, daily_queue_id: 701, queue_owner_kind: 'doctor', queue_owner_id: 7, patient_name: 'SYNTHETIC-A-COMPLETED', status: 'completed' },
+          { id: 33, daily_queue_id: 701, queue_owner_kind: 'doctor', queue_owner_id: 7, patient_name: 'SYNTHETIC-A-WAITING', status: 'waiting' },
+          { id: 34, daily_queue_id: 703, queue_owner_kind: 'doctor', queue_owner_id: 8, patient_name: 'SYNTHETIC-B-SERVED', status: 'served' },
+        ], stats: { total: 4, waiting: 1, served: 3 },
+      }] } };
+      return get(url);
+    });
+    render(view());
+    await screen.findByText('SYNTHETIC-A-SERVED');
+    expect(screen.queryByText('SYNTHETIC-B-SERVED')).toBeNull();
+    expect(screen.getByText('misc.mqm_total_entries').previousElementSibling).toHaveTextContent('3');
+    expect(screen.getByText('misc.mqm_completed').previousElementSibling).toHaveTextContent('2');
+    expect(screen.getByText('misc.mqm_waiting').previousElementSibling).toHaveTextContent('1');
+    expect(screen.getAllByText('Завершен')).toHaveLength(2);
+    expect(mock.post).not.toHaveBeenCalled();
+  });
+
   it.each([undefined, false])('keeps call disabled without server capability (%s)', async capability => {
     rows = [{ ...first, can_call_next: capability }];
     render(view());
