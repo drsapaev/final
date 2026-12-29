@@ -98,6 +98,7 @@ from app.repositories.visit_confirmation_repository import (
 from app.services.display_websocket import get_display_manager
 from app.services.queue_api_service import QueueApiService
 from app.services.queue_service import queue_service
+from tests._fresh_pg_schema import create_fresh_pg_tables
 
 # bounded waits keep a REGRESSION loud and fast instead of hanging the
 # suite (mirrors the cart eligibility lock PG proof; advisory waits
@@ -134,7 +135,7 @@ def lock_parity_engine():
         },
     )
     try:
-        Base.metadata.create_all(engine)
+        create_fresh_pg_tables(engine, schema, Base.metadata)
         yield engine
     finally:
         engine.dispose()
