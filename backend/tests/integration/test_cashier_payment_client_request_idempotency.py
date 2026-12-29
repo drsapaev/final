@@ -24,11 +24,13 @@ Contract under test (from the issue):
       payments, keyed or not).
 """
 
+import asyncio
 from decimal import Decimal
 from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
+from sqlalchemy import event
 from sqlalchemy.orm import Session
 
 from app.models.patient import Patient
@@ -220,6 +222,52 @@ def other_cashier_headers(db_session):
     db_session.add(cashier)
     db_session.commit()
     return {"Authorization": f"Bearer {mint_access_token(cashier)}"}
+
+
+@pytest.mark.parametrize("grouped", [False, True])
+def test_payment_writes_leave_event_loop_free_and_notify_once(
+    client, db_session, admin_auth_headers, monkeypatch, grouped
+):
+    from app.api.v1.endpoints.cashier import _payments
+
+    patient = _make_patient(db_session)
+    visits = [_make_visit(db_session, patient, 40000)]
+    if grouped:
+        visits.append(_make_visit(db_session, patient, 40000))
+    visit_ids = [visit.id for visit in visits]
+    url = GROUPED_URL if grouped else SINGLE_URL
+    body = {
+        **({"visit_ids": visit_ids} if grouped else {"visit_id": visit_ids[0]}),
+        "amount": 40000 * len(visits),
+        "method": "cash",
+        "client_request_id": str(uuid4()),
+    }
+    writes = []
+    notifications = []
+
+    def track_write(mapper, connection, target):
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            writes.append("worker")
+        else:
+            writes.append("event loop")
+
+    async def notified(**kwargs):
+        asyncio.get_running_loop()
+        notifications.append(kwargs["payment"].visit_id)
+
+    monkeypatch.setattr(_payments, "_emit_payment_notification", notified)
+    event.listen(Payment, "before_insert", track_write)
+    try:
+        first = client.post(url, headers=admin_auth_headers, json=body)
+        assert first.status_code == 200, first.text
+        replay = client.post(url, headers=admin_auth_headers, json=body)
+        assert replay.status_code == 200 and replay.json() == first.json()
+    finally:
+        event.remove(Payment, "before_insert", track_write)
+    assert writes == ["worker"] * len(visit_ids)
+    assert sorted(notifications) == sorted(visit_ids)
 
 
 def test_same_client_request_id_replays_single_payment_without_second_row(

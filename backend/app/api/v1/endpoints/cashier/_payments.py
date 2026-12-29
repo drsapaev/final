@@ -9,6 +9,7 @@ import hashlib
 import json
 import re
 
+from anyio import from_thread, to_thread
 from fastapi.responses import StreamingResponse
 from sqlalchemy import false, func, or_
 from sqlalchemy.exc import DBAPIError
@@ -529,6 +530,43 @@ async def get_payments(
         )
 
 
+async def _publish_created_payments(
+    db: Session, current_user: User, patient_id: int, pairs: list[tuple[Payment, Visit]]
+) -> None:
+    """Run notifications and websocket tasks on the request's event loop."""
+    import asyncio
+
+    for payment, visit in pairs:
+        await _emit_payment_notification(
+            db=db,
+            payment=payment,
+            current_user=current_user,
+            change_type="paid",
+            patient_id=patient_id,
+            visit=visit,
+        )
+
+    try:
+        from app.ws.cashier_ws import broadcast_cashier_update
+
+        for payment, _ in pairs:
+            asyncio.create_task(
+                broadcast_cashier_update(
+                    "payment_created",
+                    {
+                        "payment_id": payment.id,
+                        "visit_id": payment.visit_id,
+                        "patient_id": patient_id,
+                        "amount": float(payment.amount),
+                        "method": payment.method,
+                        "status": payment.status,
+                    },
+                )
+            )
+    except Exception as ws_error:
+        logger.warning("WebSocket broadcast failed: %s", type(ws_error).__name__)
+
+
 @router.post("/payments/grouped", response_model=GroupedPaymentResponse)
 async def create_grouped_payment(
     payment_data: CreateGroupedPaymentRequest,
@@ -548,6 +586,14 @@ async def create_grouped_payment(
     allocating a second time. Keys are optional, so key-less callers keep
     the legacy behavior.
     """
+    # Keep the transaction on one worker. Wait for it even on cancellation
+    # so the dependency cannot close the request's session during a write.
+    return await to_thread.run_sync(_create_grouped_payment, payment_data, db, current_user)
+
+
+def _create_grouped_payment(
+    payment_data: CreateGroupedPaymentRequest, db: Session, current_user: User
+):
     # Idempotency replay FIRST, before any validation: the original
     # operation already succeeded; re-running today's checks against a
     # since-settled debt would wrongly 400 a legitimate retry.
@@ -796,37 +842,14 @@ async def create_grouped_payment(
         for payment in created_payments:
             db.refresh(payment)
 
-        for payment, visit, *_ in allocation_rows:
-            await _emit_payment_notification(
-                db=db,
-                payment=payment,
-                current_user=current_user,
-                change_type="paid",
-                patient_id=patient_id,
-                visit=visit,
-            )
-
-        try:
-            import asyncio
-
-            from app.ws.cashier_ws import broadcast_cashier_update
-
-            for payment in created_payments:
-                asyncio.create_task(
-                    broadcast_cashier_update(
-                        "payment_created",
-                        {
-                            "payment_id": payment.id,
-                            "visit_id": payment.visit_id,
-                            "patient_id": patient_id,
-                            "amount": float(payment.amount),
-                            "method": payment.method,
-                            "status": payment.status,
-                        },
-                    )
-                )
-        except Exception as ws_error:
-            logger.warning(f"WebSocket broadcast failed: {ws_error}")
+        # from_thread.run waits for completion: only one caller uses db.
+        from_thread.run(
+            _publish_created_payments,
+            db,
+            current_user,
+            patient_id,
+            [(payment, visit) for payment, visit, *_ in allocation_rows],
+        )
 
         if payment_data.client_request_id is not None:
             return staged_response
@@ -895,6 +918,14 @@ async def create_payment(
     second payment row. Keys are optional, so key-less callers keep the
     legacy behavior.
     """
+    # Keep the transaction on one worker. Wait for it even on cancellation
+    # so the dependency cannot close the request's session during a write.
+    return await to_thread.run_sync(_create_payment, payment_data, db, current_user)
+
+
+def _create_payment(
+    payment_data: CreatePaymentRequest, db: Session, current_user: User
+):
     # Idempotency replay FIRST, before any validation: the original
     # operation already succeeded; re-running today's checks against a
     # since-settled visit would wrongly 400 a legitimate retry (e.g. after
@@ -1099,36 +1130,9 @@ async def create_payment(
             db.commit()
             db.refresh(new_payment)
 
-        await _emit_payment_notification(
-            db=db,
-            payment=new_payment,
-            current_user=current_user,
-            change_type="paid",
-            patient_id=patient_id,
-            visit=visit,
+        from_thread.run(
+            _publish_created_payments, db, current_user, patient_id, [(new_payment, visit)]
         )
-
-        # 🔔 WebSocket: Broadcast payment_created event
-        try:
-            import asyncio
-
-            from app.ws.cashier_ws import broadcast_cashier_update
-
-            asyncio.create_task(
-                broadcast_cashier_update(
-                    "payment_created",
-                    {
-                        "payment_id": new_payment.id,
-                        "visit_id": new_payment.visit_id,
-                        "patient_id": patient_id,
-                        "amount": float(new_payment.amount),
-                        "method": new_payment.method,
-                        "status": new_payment.status,
-                    },
-                )
-            )
-        except Exception as ws_error:
-            logger.warning(f"WebSocket broadcast failed: {ws_error}")
 
         if staged_keyed_response is not None:
             return staged_keyed_response
