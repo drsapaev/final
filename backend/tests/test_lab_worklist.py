@@ -4,7 +4,7 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
 
 from app.models.lab import (
     LabOrder,
@@ -17,6 +17,7 @@ from app.models.lab_specimen import LabSpecimen, LabSpecimenAssignment
 from app.models.patient import Patient
 from app.models.patient_access_audit import PatientAccessAuditLog
 from app.models.service import Service
+from app.models.user_profile import UserAuditLog
 from app.models.visit import Visit, VisitService
 from app.repositories.lab_worklist_repository import (
     InvalidWorklistCursor,
@@ -112,9 +113,7 @@ def test_same_name_patients_keep_distinct_worklist_rows_and_report_history(
 ):
     lab, _ = _catalog(db_session)
     first_patient, first_visit, _ = _new_visit(db_session, "HOMONYM", lab)
-    second_patient, second_visit, _ = _new_visit(
-        db_session, "HOMONYM", lab, day=TODAY
-    )
+    second_patient, second_visit, _ = _new_visit(db_session, "HOMONYM", lab, day=TODAY)
     display_name = first_patient.short_name()
     assert first_patient.id != second_patient.id
     assert display_name == second_patient.short_name()
@@ -606,6 +605,94 @@ def test_worklist_api_audits_each_returned_patient_without_search_text(
     assert rejected.status_code == 422
     assert "SYNTHETIC-UNLOGGED-SEARCH" not in rejected.text
     assert "SYNTHETIC-UNLOGGED-SEARCH" not in caplog.text
+
+
+def test_lab_denials_are_audited_without_search_text(
+    client, db_session, registrar_user, registrar_auth_headers
+):
+    marker = "SYNTHETIC-DENIED-SEARCH"
+    worklist = client.post(
+        "/api/v1/lab/worklist/search",
+        json={"q": marker},
+        headers=registrar_auth_headers,
+    )
+    templates = client.get("/api/v1/lab/templates", headers=registrar_auth_headers)
+    assert worklist.status_code == templates.status_code == 403
+    denials = db_session.scalars(
+        select(UserAuditLog).where(
+            UserAuditLog.user_id == registrar_user.id,
+            UserAuditLog.resource_type == "lab",
+            UserAuditLog.action == "ACCESS_DENIED",
+        )
+    ).all()
+    assert len(denials) == 2
+    assert {row.description for row in denials} == {
+        "403 Forbidden: POST /api/v1/lab/worklist/search",
+        "403 Forbidden: GET /api/v1/lab/templates",
+    }
+    assert all(row.request_id and marker not in str(row.new_values) for row in denials)
+    assert db_session.scalar(select(PatientAccessAuditLog.id)) is None
+
+
+def test_lab_denial_still_forbids_when_audit_commit_fails(
+    client, db_session, registrar_auth_headers, caplog
+):
+    attempted = []
+    marker = "SYNTHETIC-PRIVATE-DENIAL-ERROR"
+
+    def fail_denial(session):
+        for row in session.new:
+            if isinstance(row, UserAuditLog) and row.action == "ACCESS_DENIED":
+                attempted.append(row.resource_type)
+                raise RuntimeError(marker)
+
+    event.listen(db_session, "before_commit", fail_denial)
+    response = client.get("/api/v1/lab/templates", headers=registrar_auth_headers)
+    assert attempted == ["lab"]
+    assert response.status_code == 403
+    assert marker not in response.text and marker not in caplog.text
+    assert not any(isinstance(row, UserAuditLog) for row in db_session.new)
+
+
+@pytest.mark.parametrize("failure", ["commit", "missing_entry"])
+def test_worklist_withholds_entire_page_on_incomplete_audit(
+    client, db_session, auth_headers, caplog, monkeypatch, failure
+):
+    from app.services import patient_access_audit
+
+    lab, _ = _catalog(db_session)
+    patient, _, _ = _new_visit(db_session, "WITHHELD", lab)
+    _new_visit(db_session, "SECOND", lab, patient=patient)
+    db_session.commit()
+    marker = "SYNTHETIC-PRIVATE-DB-ERROR"
+    built = []
+    original_build = patient_access_audit._build_patient_access_entry
+
+    def build(*args, **kwargs):
+        built.append(kwargs["resource_id"])
+        if failure == "missing_entry" and len(built) == 2:
+            return None
+        return original_build(*args, **kwargs)
+
+    def fail_audit_commit(session):
+        if any(isinstance(row, PatientAccessAuditLog) for row in session.new):
+            raise RuntimeError(marker)
+
+    monkeypatch.setattr(patient_access_audit, "_build_patient_access_entry", build)
+    if failure == "commit":
+        event.listen(db_session, "before_commit", fail_audit_commit)
+    response = client.post(
+        "/api/v1/lab/worklist/search",
+        json={"q": "synthetic-worklist-withheld"},
+        headers=auth_headers,
+    )
+    assert len(set(built)) == 2
+    assert response.status_code == 503
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json() == {"detail": "Laboratory worklist temporarily unavailable"}
+    assert marker not in caplog.text
+    assert db_session.scalar(select(PatientAccessAuditLog.id)) is None
+    assert not any(isinstance(row, PatientAccessAuditLog) for row in db_session.new)
 
 
 def test_cancel_unreported_line_is_idempotent_and_remains_out_of_active_list(
