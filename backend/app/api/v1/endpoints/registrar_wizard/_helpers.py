@@ -408,7 +408,11 @@ class CartQuoteResponse(BaseModel):
 
 
 def _assert_cart_doctor_eligibility(
-    db: Session, visits: list[Any], *, doctor_map: dict[int, Doctor] | None = None
+    db: Session,
+    visits: list[Any],
+    *,
+    doctor_map: dict[int, Doctor] | None = None,
+    service_map: dict[int, Service] | None = None,
 ) -> None:
     """RQ-05.a: серверная валидация допустимости врача при записи в корзину.
 
@@ -431,13 +435,18 @@ def _assert_cart_doctor_eligibility(
     ревалидацией P1-2 ниже); отсутствие id в мапе трактуется как 404 —
     между первой проверкой и ревалидацией строка могла быть удалена.
     """
-    service_ids = sorted(
-        {item.service_id for visit in visits for item in visit.services}
-    )
-    if not service_ids:
+    if service_map is None:
+        # The intermediate recheck follows acquisition of the doctor locks.
+        # Refresh instead of consulting the earlier routing snapshot.
+        service_ids = sorted(
+            {item.service_id for visit in visits for item in visit.services}
+        )
+        services = (
+            db.query(Service).filter(Service.id.in_(service_ids)).populate_existing().all()
+        )
+        service_map = {service.id: service for service in services}
+    if not service_map:
         return
-    services = db.query(Service).filter(Service.id.in_(service_ids)).all()
-    service_map = {service.id: service for service in services}
 
     doctor_ids = sorted({visit.doctor_id for visit in visits if visit.doctor_id})
     resolved_map: dict[int, Doctor] = doctor_map or {}
