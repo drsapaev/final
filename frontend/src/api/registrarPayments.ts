@@ -1,5 +1,5 @@
 import { api } from './client';
-import { getRegistrarRecordRefs } from '../pages/registrar/registrarHelpers';
+import { getRegistrarPaymentRefs } from '../pages/registrar/registrarHelpers';
 
 export interface RegistrarPaymentSummary {
   total_amount: number | string;
@@ -34,7 +34,7 @@ export async function registrarPaymentHeaders(command: Record<string, unknown>) 
 
 export async function getRegistrarPaymentSummary(record: Record<string, unknown>) {
   const response = await api.post<RegistrarPaymentSummary>('/registrar/records/payment-summary', {
-    records: getRegistrarRecordRefs(record),
+    records: getRegistrarPaymentRefs(record),
   });
   return response.data;
 }
