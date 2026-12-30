@@ -234,3 +234,85 @@ def test_rejects_extra_update_policy_and_rolls_back_roles(restored_copy, monkeyp
         ).all()
         db.exec_driver_sql("SET LOCAL search_path=pg_catalog")
         profile._check_target(db, **options)
+
+
+@pytest.fixture
+def owner_case(restored_copy, tmp_path):
+    import hashlib
+
+    from scripts import apply_km17_profile as owner
+
+    profile, db, options = restored_copy
+    # Boundary tests only. Physical recovery is a separate operator check.
+    archive = tmp_path / "synthetic.bin"
+    archive.write_bytes(b"SYNTHETIC-archive-reference")
+    with db.begin():
+        digest = owner.restored_baseline(db, **options)
+    proof = owner.RestoreProof(
+        options["system_id"], hashlib.sha256(archive.read_bytes()).hexdigest(), digest
+    )
+    return (
+        owner,
+        db,
+        {"archive": archive, "proof": proof, "data_dir": options["data_dir"]},
+    )
+
+
+def test_permanent_entry_rejects_synthetic_target(owner_case):
+    owner, db, args = owner_case
+    with db.begin():
+        with pytest.raises(RuntimeError, match="Wrong recovery database"):
+            owner.apply_recovery(db, proof=args["proof"], archive=args["archive"])
+        assert (
+            db.exec_driver_sql(
+                "SELECT version_num FROM public.alembic_version"
+            ).scalar_one()
+            == owner.profile.BASE
+        )
+
+
+def test_owner_rejects_changed_archive(owner_case):
+    owner, db, args = owner_case
+    args["archive"].write_bytes(b"SYNTHETIC-changed")
+    with db.begin():
+        with pytest.raises(RuntimeError, match="Backup generation changed"):
+            owner.rehearse(db, **args)
+
+
+def test_owner_rejects_data_drift_with_unchanged_counts(owner_case):
+    owner, db, args = owner_case
+    with db.begin() as tx:
+        db.exec_driver_sql(
+            "UPDATE public.services SET price=price+1 WHERE id=(SELECT min(id) FROM public.services)"
+        )
+        with pytest.raises(RuntimeError, match="Restored generation mismatch"):
+            owner.rehearse(db, **args)
+        tx.rollback()
+
+
+def test_owner_rolls_back_postcondition_failure(owner_case, monkeypatch):
+    owner, db, args = owner_case
+    original = owner.cash._complete
+
+    def drift(connection, gaps, database):
+        original(connection, gaps, database)
+        connection.exec_driver_sql(
+            "ALTER TABLE public.payments NO FORCE ROW LEVEL SECURITY"
+        )
+
+    monkeypatch.setattr(owner.cash, "_complete", drift)
+    with db.begin():
+        with pytest.raises(RuntimeError, match="Incomplete forced RLS"):
+            owner.rehearse(db, **args)
+        assert (
+            db.exec_driver_sql("SELECT current_user").scalar_one() == "synthetic_admin"
+        )
+        assert not db.exec_driver_sql(
+            "SELECT FROM pg_roles WHERE rolname=ANY(%s)", (list(owner.cash.ROLES),)
+        ).all()
+        assert (
+            owner.restored_baseline(
+                db, system_id=args["proof"].system_id, data_dir=args["data_dir"]
+            )
+            == args["proof"].baseline_sha256
+        )
