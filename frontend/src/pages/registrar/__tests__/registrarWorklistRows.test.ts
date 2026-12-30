@@ -78,6 +78,18 @@ describe('per-doctor worklist scope', () => {
 });
 
 describe('computeDepartmentStats (PR-UI-13-2)', () => {
+  it('marks a profile exclusive to one doctor only when every row belongs to that doctor', () => {
+    const ticket = { date: TODAY, queue_tag: 'room', queue_owner_kind: 'doctor', queue_owner_id: 7 };
+    const owner = (...records: Record<string, unknown>[]) =>
+      computeDepartmentStats(asAppointments(records), TODAY, [{ key: 'room' }]).room.exclusiveDoctorId;
+    expect(owner()).toBeUndefined();
+    expect(owner(ticket, ticket)).toBe(7);
+    expect(owner({ ...ticket, queue_owner_kind: 'resource' })).toBeNull();
+    expect(owner({ queue_numbers: [{ queue_tag: 'room', number: 3 }], queue_owner_kind: 'resource' })).toBeNull();
+    expect(owner(ticket, { ...ticket, queue_owner_id: 8 })).toBeNull();
+    expect(owner(ticket, { ...ticket, queue_owner_kind: undefined })).toBeNull();
+  });
+
   it('falls back to the hardcoded profile key set when no profiles loaded', () => {
     const stats = computeDepartmentStats(asAppointments([
       appt({ queue_tag: 'cardiology', date: TODAY, status: 'waiting', queue_numbers: [{ number: 1 }] }),

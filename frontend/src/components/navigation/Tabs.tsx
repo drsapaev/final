@@ -156,7 +156,14 @@ const Tabs = ({ activeTab, activeDoctorId = null, onTabChange, onDoctorChange, o
   const children = layout === 'two_level' && selectedProfileId != null
     ? tabs.filter((tab) => tab.target_kind === 'doctor' && tab.parent_profile_id === selectedProfileId)
     : [];
-  const secondaryTabs = children.length === 1 ? [] : children;
+  const selectedProfile = tabs.find(tab => tab.target_kind === 'profile' && tab.target_id === selectedProfileId);
+  const canOpenDirectly = (profile: TabItem, doctor: TabItem) => {
+    // One visible doctor does not imply ownership of a shared room's tickets.
+    const stats = departmentStats[profile.key] as { exclusiveDoctorId?: number | null } | undefined;
+    return stats?.exclusiveDoctorId === undefined || stats.exclusiveDoctorId === doctor.target_id;
+  };
+  const directDoctor = children.length === 1 && selectedProfile && canOpenDirectly(selectedProfile, children[0]);
+  const secondaryTabs = directDoctor ? [] : children;
   const searchable = secondaryTabs.length > 5 || narrow;
   const visibleDoctors = searchable ? secondaryTabs.filter(tab =>
     tab.label.toLowerCase().includes(doctorSearch.trim().toLowerCase())) : secondaryTabs;
@@ -221,7 +228,6 @@ const Tabs = ({ activeTab, activeDoctorId = null, onTabChange, onDoctorChange, o
     if (activeDoctorId != null) onDoctorChange?.(null); else onTabChange?.(null);
   };
 
-  const selectedProfile = tabs.find(tab => tab.target_kind === 'profile' && tab.target_id === selectedProfileId);
   const renderTabList = (level: 'primary' | 'secondary', items: TabItem[], label: string) => {
     const primary = level === 'primary';
     const needsEntry = primary ? hiddenFilter : !items.some(isSelected);
@@ -244,7 +250,9 @@ const Tabs = ({ activeTab, activeDoctorId = null, onTabChange, onDoctorChange, o
             onClick={() => {
               if (doctor) return onDoctorChange?.(active ? null : tab.target_id);
               const nested = tabs.filter(item => item.target_kind === 'doctor' && item.parent_profile_id === tab.target_id);
-              if (!active && layout === 'two_level' && nested.length === 1) return onDoctorChange?.(nested[0].target_id);
+              if (!active && layout === 'two_level' && nested.length === 1 && canOpenDirectly(tab, nested[0])) {
+                return onDoctorChange?.(nested[0].target_id);
+              }
               onTabChange?.(active ? null : tab.key);
             }}
             className={`tab-button department ${doctor ? 'doctor' : ''} ${active ? 'active' : ''}`}
@@ -293,7 +301,7 @@ const Tabs = ({ activeTab, activeDoctorId = null, onTabChange, onDoctorChange, o
       {tabs.length > 0 && <div className="tabs-divider" aria-hidden="true" />}
       <div className={`registrar-tab-groups ${layout === 'two_level' ? 'registrar-tab-groups--two-level' : ''}`} ref={tabsRef}>
         {renderTabList('primary', primaryTabs, t('queue.all_departments'))}
-        {selectedDoctor && children.length === 1 &&
+        {selectedDoctor && directDoctor &&
           <span className="sr-only" id={doctorTabButtonIdFor(selectedDoctor.target_id)}>{selectedDoctor.label}</span>}
         {secondaryTabs.length > 0 && <div className="reg-toolbar">
           <button type="button" onClick={() => onTabChange?.(selectedProfile?.key ?? null)}>

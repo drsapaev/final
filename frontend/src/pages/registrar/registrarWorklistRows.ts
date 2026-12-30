@@ -41,6 +41,8 @@ export interface QueueProfileItem {
 export interface RegistrarDepartmentStats {
   [profileKey: string]: {
     todayCount: number;
+    /** Undefined for an empty profile, null for a room, mixed or unknown owners. */
+    exclusiveDoctorId?: number | null;
     hasActiveQueue: boolean;
     hasPendingPayments: boolean;
   };
@@ -99,22 +101,13 @@ export const computeDepartmentStats = (
   queueProfiles.map((p) => p.key) :
   ['cardiology', 'ecg', 'dermatology', 'stomatology', 'lab', 'procedures']; // Fallback
 
-  // Get queue_tags for each profile for accurate matching
-  const profileTagsMap: Record<string, string[]> = {};
-  queueProfiles.forEach((p) => {
-    const profileKey = p.key || '';
-    if (profileKey) {
-      profileTagsMap[profileKey] = p.queue_tags || [profileKey];
-    }
-  });
-
   profileKeys.forEach((profileKey) => {
     // ⭐ SSOT: Match entries by queue_tags from profile
     const safeProfileKey = String(profileKey || '');
-    const possibleTags = profileTagsMap[safeProfileKey] || [safeProfileKey];
+    const possibleTags = getQueueTagsForTabKey(safeProfileKey, queueProfiles);
 
     const profileAppointments = appointments.filter((a) => {
-      const entryTag = String(a.queue_tag || a.specialty || '').toLowerCase().trim();
+      const entryTag = appointmentQueueTagValue(a);
       return possibleTags.some((tag: string) => tag.toLowerCase() === entryTag);
     });
 
@@ -123,7 +116,11 @@ export const computeDepartmentStats = (
       return appointmentDate === todayStr;
     });
 
+    const ownerId = profileAppointments[0]?.queue_owner_id;
+    const exclusiveDoctorId = ownerId != null && profileAppointments.every(row => belongsToDoctor(row, ownerId))
+      ? ownerId : null;
     stats[safeProfileKey] = {
+      ...(profileAppointments.length ? { exclusiveDoctorId } : {}),
       todayCount: todayAppointments.length,
       hasActiveQueue: todayAppointments.some(hasActiveTicket),
       hasPendingPayments: todayAppointments.some(hasOutstandingPayment),

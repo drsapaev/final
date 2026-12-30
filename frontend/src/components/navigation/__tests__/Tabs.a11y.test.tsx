@@ -164,6 +164,28 @@ describe('unified configured registrar strip', () => {
     expect(onDoctorChange).not.toHaveBeenCalled();
   });
 
+  it.each([null, 8])('keeps profile and doctor accessible for other queue owners (%s)', async (exclusiveDoctorId) => {
+    vi.mocked(getRegistrarTabs).mockResolvedValue(response([
+      standard[0], doctor(7, 'SYNTHETIC Assigned doctor', 1),
+    ], 'two_level'));
+    const props = {
+      onTabChange: vi.fn(), onDoctorChange: vi.fn(),
+      departmentStats: { cardiology: { todayCount: 1, exclusiveDoctorId } },
+    };
+    const { rerender } = render(<Tabs {...props} />);
+    fireEvent.click(await screen.findByRole('tab', { name: 'SYNTHETIC Cardiology' }));
+    expect(props.onTabChange).toHaveBeenCalledWith('cardiology');
+    expect(props.onDoctorChange).not.toHaveBeenCalled();
+    rerender(<Tabs {...props} activeTab="cardiology" />);
+    fireEvent.click(screen.getByRole('tab', { name: 'SYNTHETIC Assigned doctor' }));
+    expect(props.onDoctorChange).toHaveBeenCalledWith(7);
+    rerender(<Tabs {...props} activeDoctorId={7} />);
+    expect(document.querySelectorAll(`[id="${doctorTabButtonIdFor(7)}"]`)).toHaveLength(1);
+    props.onTabChange.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: 'registrarPanel.allDoctors' }));
+    expect(props.onTabChange).toHaveBeenCalledWith('cardiology');
+  });
+
   it('opens the only assigned doctor without a second row of tabs', async () => {
     vi.mocked(getRegistrarTabs).mockResolvedValue(response([
       standard[0], doctor(7, 'SYNTHETIC Assigned doctor', 1), standard[1],
