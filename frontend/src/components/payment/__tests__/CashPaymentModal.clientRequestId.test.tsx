@@ -16,7 +16,7 @@
  *     gets a fresh key;
  *   - the key is a UUID so the backend request validation accepts it.
  */
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../../i18n/useTranslation', () => ({
@@ -62,6 +62,60 @@ const submitOnce = () => {
 };
 
 describe('CashPaymentModal — client_request_id lifecycle (issue 3859)', () => {
+  const busy = 'Обращение занято, повторите оплату';
+
+  it('keeps a refusal visible until the cashier retries with the same payment key', async () => {
+    const submit = vi.fn().mockResolvedValueOnce(busy).mockResolvedValueOnce(undefined);
+    render(<CashPaymentModal appointment={payableVisit} onProcessPayment={submit} />);
+
+    const button = screen.getByRole('button', { name: 'payment.pay_cash_submit' });
+    fireEvent.click(button);
+    expect(await screen.findByRole('alert')).toHaveTextContent(busy);
+    expect(submit).toHaveBeenCalledTimes(1);
+    const first = submit.mock.calls[0][1];
+    expect(first.client_request_id).toMatch(UUID_RE);
+    expect(button).toBeEnabled();
+
+    await act(async () => { fireEvent.click(button); });
+    expect(submit).toHaveBeenCalledTimes(2);
+    expect(submit.mock.calls[1][1]).toEqual(first);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('does not carry a refusal into another patient or a reopened payment', async () => {
+    const submit = vi.fn().mockResolvedValue(busy);
+    const { rerender, unmount } = render(
+      <CashPaymentModal appointment={payableVisit} onProcessPayment={submit} />,
+    );
+    submitOnce();
+    expect(await screen.findByRole('alert')).toHaveTextContent(busy);
+
+    const next = { ...payableVisit, id: 53, patient_id: 14, patient_name: 'SYNTHETIC-B' };
+    rerender(<CashPaymentModal appointment={next} onProcessPayment={submit} />);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    submitOnce();
+    expect(await screen.findByRole('alert')).toHaveTextContent(busy);
+    expect(submit.mock.calls[1][1].client_request_id).not.toBe(submit.mock.calls[0][1].client_request_id);
+
+    unmount();
+    render(<CashPaymentModal appointment={next} onProcessPayment={submit} />);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('ignores a late refusal for the previous patient', async () => {
+    let refuse!: (message: string) => void;
+    const submit = () => new Promise<string>((resolve) => { refuse = resolve; });
+    const { rerender } = render(
+      <CashPaymentModal appointment={payableVisit} onProcessPayment={submit} />,
+    );
+    submitOnce();
+    const next = { ...payableVisit, id: 53, patient_id: 14, patient_name: 'SYNTHETIC-B' };
+    rerender(<CashPaymentModal appointment={next} onProcessPayment={submit} />);
+    await act(async () => { refuse(busy); });
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'payment.pay_cash_submit' })).toBeEnabled();
+  });
+
   it('every submit payload carries a UUID client_request_id', () => {
     const onProcessPayment = vi.fn().mockResolvedValue(undefined);
     render(

@@ -7,7 +7,7 @@
  *  - openPaymentWidget: grouped/direct guard fails closed (error + notify,
  *    widget NOT opened); direct rows open the widget with cleared feedback
  *  - processPayment: single-visit → createPayment(visit_id); backend-grouped
- *    → grouped allocation call; failure → paymentError + notify.error
+ *    → grouped allocation call; failure → message for the submitting modal
  *  - confirmPayment: missing id → error; declined confirm → no API call;
  *    accepted → confirmPayment API + refresh
  *  - handleCancelPayment: short reason → warning; success → dialog reset +
@@ -167,16 +167,34 @@ describe('useCashierActions (PR-UI-14-4)', () => {
     expect(notify.success).toHaveBeenCalled();
   });
 
-  it('processPayment failure sets payment error and notifies', async () => {
+  it('returns a busy refusal only to the submitting form and never retries automatically', async () => {
     const deps = makeDeps();
-    deps.paymentsApi.createPayment.mockResolvedValue({ success: false, error: 'declined' });
+    const busy = 'Обращение занято, повторите оплату';
+    deps.paymentsApi.createPayment.mockResolvedValue({ success: false, error: busy });
     const { result } = renderActions(deps);
-    await result.current.processPayment(
+    const message = await result.current.processPayment(
       { visit_id: 77, can_create_direct_payment: true },
       { amount: 10, method: 'cash' },
     );
-    expect(deps.dialogs.setPaymentError).toHaveBeenCalled();
-    expect(notify.error).toHaveBeenCalled();
+    expect(message).toBe(busy);
+    expect(deps.paymentsApi.createPayment).toHaveBeenCalledTimes(1);
+    expect(deps.dialogs.setPaymentError).not.toHaveBeenCalled();
+    expect(notify.error).not.toHaveBeenCalled();
+    expect(deps.paymentModal.closeModal).not.toHaveBeenCalled();
+  });
+
+  it('returns a grouped refusal to the same form without retrying a different conflict', async () => {
+    const deps = makeDeps();
+    const detail = 'Состав счётов изменился';
+    vi.mocked(createGroupedCashierPayment).mockRejectedValueOnce({ response: { status: 409, data: { detail } } });
+    const { result } = renderActions(deps);
+    const message = await result.current.processPayment(
+      { can_create_grouped_payment: true, payment_visit_ids: [1, 2], patient_id: 5 },
+      { amount: 200, method: 'cash' },
+    );
+    expect(message).toBe(detail);
+    expect(createGroupedCashierPayment).toHaveBeenCalledTimes(1);
+    expect(notify.error).not.toHaveBeenCalled();
     expect(deps.paymentModal.closeModal).not.toHaveBeenCalled();
   });
 

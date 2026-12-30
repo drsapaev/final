@@ -194,8 +194,7 @@ export const useCashierActions = ({
       return;
     }
     processPaymentInFlightRef.current = true;
-    // CashPaymentModal declares `onProcessPayment?: (...args: unknown[]) => Promise<void>`
-    // so the args arrive as `unknown`. Narrow to domain types for the body.
+    // CashPaymentModal displays the returned message for this intent only.
     const appt = appointment as Appointment;
     const pData = paymentData as CashierPaymentData;
     try {
@@ -216,8 +215,8 @@ export const useCashierActions = ({
           buildCashierPaymentPayload(visitId, pData, tI18n('cashier.payment_note_default')) as Parameters<typeof paymentsApi.createPayment>[0],
         );
 
-        if (!(result as { success?: boolean }).success) {
-          throw new Error(tI18n('cashier.payment_visit_failed', { visitId, error: (result as { error?: string }).error }));
+        if (!result.success) {
+          return result.error || tI18n('cashier.payment_process_failed');
         }
       }
 
@@ -228,9 +227,7 @@ export const useCashierActions = ({
 
     } catch (error: unknown) {
       logger.error('Ошибка обработки платежа:', error);
-      const message = getErrorMessage(error, tI18n('cashier.payment_process_failed'));
-      setPaymentError(message);
-      notify.error(message);
+      return getErrorMessage(error, tI18n('cashier.payment_process_failed'));
     } finally {
       // CSH-FE-008: always release the guard — both on success (the modal is
       // closed anyway) and on failure (the modal stays open and the cashier

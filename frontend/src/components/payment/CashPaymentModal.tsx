@@ -3,6 +3,7 @@ import { useTranslation } from '../../i18n/useTranslation';
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { CheckCircle, XCircle, Info, AlertTriangle } from 'lucide-react';
 import {
+  Alert,
   Button,
   Input,
   Select,
@@ -49,9 +50,12 @@ const getPaymentMethodOptions = (t: (key: string) => string) => [
 // Cuts ~10s per cash transaction × 200 tx/shift = ~30 min saved per cashier shift.
 const QUICK_CASH_DENOMINATIONS = [50000, 100000, 200000, 500000];
 
+// A refusal belongs only to the form that submitted this payment.
+export type ProcessCashPayment = (appointment: unknown, paymentData: unknown) => Promise<void | string>;
+
 interface CashPaymentModalProps {
   appointment?: Record<string, unknown> | null;
-  onProcessPayment?: (...args: unknown[]) => Promise<void>;
+  onProcessPayment?: ProcessCashPayment;
   onClose?: () => void;
 }
 
@@ -80,6 +84,7 @@ const CashPaymentModal = ({ appointment, onProcessPayment, onClose }: CashPaymen
     // the re-render (and the resulting disabled button) only happens after
     // the current tick, while `onProcessPayment` is already firing again.
     const [submitting, setSubmitting] = useState(false);
+    const [paymentError, setPaymentError] = useState<string | null>(null);
     const submittingRef = useRef(false);
 
     // Issue 3859 (CSH-FE-008 remainder): server-side idempotency key.
@@ -117,6 +122,7 @@ const CashPaymentModal = ({ appointment, onProcessPayment, onClose }: CashPaymen
         if (nextAppointmentId !== lastAppointmentIdRef.current) {
             lastAppointmentIdRef.current = nextAppointmentId;
             clientRequestIdRef.current = generateCashierClientRequestId();
+            setPaymentError(null);
         }
         const newAmount = appointment?.remaining_amount ??
             appointment?.total_amount ??
@@ -167,24 +173,28 @@ const CashPaymentModal = ({ appointment, onProcessPayment, onClose }: CashPaymen
         if (submittingRef.current) return;
         submittingRef.current = true;
         setSubmitting(true);
+        setPaymentError(null);
+        const requestId = clientRequestIdRef.current;
         try {
             // Pass change due up to parent for receipt printing (HIGH #9 fix).
             // CSH-FE-008: await the parent handler so the modal stays locked
             // for the whole server round-trip and unlocks exactly once after
             // it settles (success closes the modal, failure keeps it open for
             // an in-place retry).
-            await onProcessPayment?.(appointment, {
+            const refusal = await onProcessPayment?.(appointment, {
                 ...paymentData,
                 amount: Number(paymentData.amount),
                 // The API accepts either both tender fields or neither.
                 ...(hasCashTender ? { received_amount: numericReceived, change_due: changeDue } : {}),
-                client_request_id: clientRequestIdRef.current,
+                client_request_id: requestId,
             });
+            if (refusal && requestId === clientRequestIdRef.current) {
+                setPaymentError(refusal);
+            }
         } catch {
-            // The parent owns error surfacing (notify + paymentError state);
-            // the modal owns only the submit lock, released in finally.
-            // Swallowing here keeps a rejecting handler from becoming an
-            // unhandled rejection out of the form event.
+            if (requestId === clientRequestIdRef.current) {
+                setPaymentError(t('cashier.payment_process_failed'));
+            }
         } finally {
             submittingRef.current = false;
             setSubmitting(false);
@@ -195,6 +205,7 @@ const CashPaymentModal = ({ appointment, onProcessPayment, onClose }: CashPaymen
         <Dialog
             open
             onClose={requestClose}
+            className="cpm-dialog"
             maxWidth="sm"
             fullWidth
             aria-label={t('payment.pay_cash_dialog_aria')}>
@@ -216,7 +227,7 @@ const CashPaymentModal = ({ appointment, onProcessPayment, onClose }: CashPaymen
                 </Box>
             </DialogTitle>
 
-            <DialogContent>
+            <DialogContent className="cpm-form-content">
                 <Box mb={2}>
                     <Typography variant="body2" color="textSecondary" className="cpm-patient-label-text">
                         {t('payment.pay_cash_patient')}
@@ -357,6 +368,7 @@ const CashPaymentModal = ({ appointment, onProcessPayment, onClose }: CashPaymen
                 </form>
             </DialogContent>
 
+            {paymentError && <Alert className="cpm-refusal" severity="error">{paymentError}</Alert>}
             <DialogActions>
                 <Button type="button" variant="outline" disabled={submitting} onClick={requestClose}>
                     {t('payment.pay_cash_cancel')}

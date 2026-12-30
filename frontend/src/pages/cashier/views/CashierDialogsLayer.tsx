@@ -26,7 +26,7 @@ import {
   Button,
 } from '../../../components/ui/macos';
 import PaymentWidget from '../../../components/payment/PaymentWidget';
-import CashPaymentModal from '../../../components/payment/CashPaymentModal';
+import CashPaymentModal, { type ProcessCashPayment } from '../../../components/payment/CashPaymentModal';
 import SessionWarningActions from '../../../components/common/SessionWarningActions';
 import { formatUZS } from '../../../utils/formatCurrency';
 import type { Appointment } from '../../../types/domain/clinic';
@@ -69,7 +69,7 @@ interface CashierDialogsLayerProps extends CashierRefundFormProps {
   processingAction: { type?: string; id?: string | number } | null;
   // cash payment modal + online payment widget
   paymentModal: ModalLike;
-  processPayment: (appointment: unknown, paymentData: unknown) => Promise<void>;
+  processPayment: ProcessCashPayment;
   paymentWidget: ModalLike;
   handlePaymentSuccess: (paymentData: unknown) => void;
   handlePaymentError: (error: unknown) => void;
