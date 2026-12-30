@@ -131,6 +131,14 @@ function renderInbox({
   );
 }
 
+// A click awaits the read mutation before guarded navigation. Flush both
+// in React's act scope before inspecting the route or chat overlay.
+async function openNotification() {
+  await act(async () => {
+    fireEvent.click(screen.getByLabelText(/Открыть уведомление:/i));
+  });
+}
+
 describe('NotificationInbox routing', () => {
   beforeEach(async () => {
     vi.clearAllMocks();
@@ -289,13 +297,11 @@ describe('NotificationInbox routing', () => {
       ];
 
       renderInbox({ userRole: role });
-      fireEvent.click(screen.getByLabelText(/Открыть уведомление:/i));
+      await openNotification();
 
-      await waitFor(() => {
-        expect(screen.getByTestId('location').textContent).toBe(expectedTarget);
-        expect(hasRouteAccess({ role }, expectedTarget.split('?')[0])).toBe(true);
-        expect(screen.queryByText('fallback')).toBeNull();
-      });
+      expect(screen.getByTestId('location').textContent).toBe(expectedTarget);
+      expect(hasRouteAccess({ role }, expectedTarget.split('?')[0])).toBe(true);
+      expect(screen.queryByText('fallback')).toBeNull();
 
       expect(markAsSeen).not.toHaveBeenCalled();
       expect(markAsRead).toHaveBeenCalledTimes(1);
@@ -368,9 +374,9 @@ describe('NotificationInbox routing', () => {
       await user.click(screen.getByRole('button', { name: 'Фильтр по статусу' }));
       await user.click(screen.getByRole('option', { name: 'Архив' }));
     }
-    fireEvent.click(screen.getByLabelText(/Открыть уведомление:/i));
+    await openNotification();
 
-    await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent('/registrar/queue'));
+    expect(screen.getByTestId('location')).toHaveTextContent('/registrar/queue');
     expect(markAsRead).toHaveBeenCalledTimes(state.expectedRead);
     expect(markAsSeen).not.toHaveBeenCalled();
   });
@@ -380,9 +386,7 @@ describe('NotificationInbox routing', () => {
     markAsRead.mockRejectedValueOnce(new Error('SYNTHETIC read failure'));
     renderInbox({ initialEntries: ['/start-page'] });
 
-    await act(async () => {
-      fireEvent.click(screen.getByLabelText(/Открыть уведомление:/i));
-    });
+    await openNotification();
     expect(markAsRead).toHaveBeenCalledTimes(1);
     expect(markAsSeen).not.toHaveBeenCalled();
     expect(screen.getByTestId('location')).toHaveTextContent('/start-page');
@@ -399,11 +403,9 @@ describe('NotificationInbox routing', () => {
     ];
 
     renderInbox();
-    fireEvent.click(screen.getByLabelText(/Открыть уведомление:/i));
+    await openNotification();
 
-    await waitFor(() => {
-      expect(screen.getByTestId('location')).toHaveTextContent('/admin/users');
-    });
+    expect(screen.getByTestId('location')).toHaveTextContent('/admin/users');
   });
 
   it('does not navigate when notification type is unknown and no deep link exists', async () => {
@@ -417,12 +419,10 @@ describe('NotificationInbox routing', () => {
     ];
 
     renderInbox({ initialEntries: ['/start-page'] });
-    fireEvent.click(screen.getByLabelText(/Открыть уведомление:/i));
+    await openNotification();
 
-    await waitFor(() => {
-      expect(markAsSeen).not.toHaveBeenCalled();
-      expect(markAsRead).toHaveBeenCalledTimes(1);
-    });
+    expect(markAsSeen).not.toHaveBeenCalled();
+    expect(markAsRead).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId('location')).toHaveTextContent('/start-page');
   });
 
@@ -439,11 +439,9 @@ describe('NotificationInbox routing', () => {
     ];
 
     renderInbox({ initialEntries: ['/start-page'] });
-    fireEvent.click(screen.getByLabelText(/Открыть уведомление:/i));
+    await openNotification();
 
-    await waitFor(() => {
-      expect(onOpenChat).toHaveBeenCalledTimes(1);
-    });
+    expect(onOpenChat).toHaveBeenCalledTimes(1);
     expect((onOpenChat.mock.calls[0][0] as CustomEvent).detail).toEqual({ userId: 42 });
     expect(screen.getByTestId('location')).toHaveTextContent('/start-page');
     expect(markAsRead).toHaveBeenCalledTimes(1);
@@ -481,8 +479,7 @@ describe('NotificationInbox routing', () => {
     });
 
     const openGuard = async () => {
-      // Complete the asynchronous read before waiting for the leave dialog.
-      await act(async () => { fireEvent.click(screen.getByLabelText(/Открыть уведомление:/i)); });
+      await openNotification();
       return screen.findByRole('button', { name: 'Выйти без сохранения' }, { timeout: 5_000 });
     };
 
