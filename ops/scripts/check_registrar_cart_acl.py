@@ -216,7 +216,7 @@ def validate_contract(data: dict[str, Any]) -> None:
         data.get("application_schema") != "public"
         or data.get("private_schema")
         != "clinic_internal_5fb2309029087ddd402703a4392c9faa"
-        or data.get("intended_alembic_head") != "0183_clinic_merge"
+        or data.get("intended_alembic_head") != "0184_diagnostic_visit_idx"
     ):
         raise ValueError("unsupported schema or revision")
     ops = data["operations"]

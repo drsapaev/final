@@ -18,7 +18,7 @@ API = "r6_api"
 CAP = "r6_finance"
 OWNER = "r6_seed"
 DATABASE = "clinic_r6_staging"
-HEAD = "0183_clinic_merge"
+HEAD = "0184_diagnostic_visit_idx"
 ACTOR = "synthetic-r6@example.com"
 FLAGS = "NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS"
 

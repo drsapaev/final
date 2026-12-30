@@ -87,7 +87,7 @@ def _target(db: Connection) -> None:
     )
     _require(
         db.execute("SELECT version_num FROM public.alembic_version").fetchall()
-        == [("0183_clinic_merge",)],
+        == [("0184_diagnostic_visit_idx",)],
         "Unexpected migration head",
     )
 
