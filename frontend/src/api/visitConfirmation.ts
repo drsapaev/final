@@ -84,11 +84,33 @@ export async function getVisitInfoByToken(
  */
 export async function confirmVisitByPwa(
     token: string,
+    receiptId?: string,
 ): Promise<VisitConfirmationResponse> {
     const res = await api.post(
         '/patient/visits/confirm',
-        { token },
+        { token, receipt_id: receiptId },
         WITH_CREDENTIALS,
     );
     return (res as { data: VisitConfirmationResponse }).data;
+}
+
+
+export type ReceiptSelector = { token: string } | { receipt_id: string };
+
+interface ConfirmationResult {
+    receipt_id: string;
+    queue_numbers: number[];
+}
+
+/** Read-only recovery. A locator without the server's HttpOnly cookie is useless. */
+export async function readConfirmationResult(selector: ReceiptSelector): Promise<ConfirmationResult> {
+    const res = await api.post('/patient/visits/confirmation-result', selector, WITH_CREDENTIALS);
+    const data = (res as { data: ConfirmationResult }).data;
+    if (!/^[0-9a-f]{32}$/.test(data.receipt_id) ||
+        ('receipt_id' in selector && selector.receipt_id !== data.receipt_id) ||
+        !Array.isArray(data.queue_numbers) || data.queue_numbers.length === 0 ||
+        !data.queue_numbers.every((number) => Number.isSafeInteger(number) && number > 0)) {
+        throw new Error('Invalid confirmation result');
+    }
+    return data;
 }
