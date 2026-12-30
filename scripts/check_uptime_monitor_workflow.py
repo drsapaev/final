@@ -148,6 +148,10 @@ case "$url" in
     */health)
         printf '%s' "$MOCK_HEALTH_BODY" > "$out"
         printf '%s' "$MOCK_HEALTH_STATUS"
+        if [ "${MOCK_HEALTH_EXIT:-0}" != "0" ]; then
+            printf '%s\n' 'SYNTHETIC_TRANSPORT_STDERR_MUST_NOT_APPEAR' >&2
+            exit "$MOCK_HEALTH_EXIT"
+        fi
         ;;
     *) exit 99 ;;
 esac
@@ -198,7 +202,25 @@ def health_probe_checks(probe_run: str) -> None:
          (detail_status, "?"))
         for detail_status in ("none", "incomplete", "archive_missing", "hash_mismatch")
     ]
-    for name, code, body, healthy, detail_code, detail_body, expected_backup in cases:
+    cases = [(*case, 0, "none") for case in cases] + [
+        (f"transport {category} exit {exit_code}", code, "", False,
+         "200", ok_detail, (None, None), exit_code, category)
+        for code, exit_code, category in (
+            ("000", 5, "dns"), ("000", 6, "dns"),
+            ("000", 7, "connectivity"), ("", 28, "timeout"),
+            ("000", 35, "tls"), ("000", 60, "tls"),
+            ("000", 99, "other"),
+        )
+    ] + [
+        ("HTTP 530 with successful transport", "530", "error code: 1033", False,
+         "200", ok_detail, (None, None), 0, "none"),
+        # Diagnostic-only change: preserve existing HTTP and DB gate even if
+        # curl returned nonzero after receiving a complete synthetic response.
+        ("HTTP 200 with nonzero transport preserves health verdict", "200",
+         '{"ok":true,"db":"ok"}', True, "200", ok_detail, ("ok", "2"), 28, "timeout"),
+    ]
+    for (name, code, body, healthy, detail_code, detail_body,
+         expected_backup, curl_exit, category) in cases:
         with tempfile.TemporaryDirectory(prefix="uptime-guard-") as tmp:
             root = Path(tmp)
             curl = root / "curl"
@@ -213,6 +235,7 @@ def health_probe_checks(probe_run: str) -> None:
                 "GITHUB_OUTPUT": str(output),
                 "MOCK_HEALTH_BODY": body,
                 "MOCK_HEALTH_STATUS": code,
+                "MOCK_HEALTH_EXIT": str(curl_exit),
                 "MOCK_DETAIL_BODY": detail_body,
                 "MOCK_DETAIL_STATUS": detail_code,
             }
@@ -231,10 +254,17 @@ def health_probe_checks(probe_run: str) -> None:
             backup = (outputs.get("backup_status"), outputs.get("backup_age"))
             check(
                 f"health probe: {name}",
-                outputs.get("status") == code and outputs.get("result") == expected
+                outputs.get("status") == (code or "000") and outputs.get("result") == expected
                 and (proc.returncode == (0 if healthy else 1))
                 and backup == expected_backup,
                 f"exit={proc.returncode}, outputs={outputs!r}, stderr={proc.stderr!r}",
+            )
+            check(
+                f"transport diagnostic: {name}",
+                outputs.get("curl_exit_code") == str(curl_exit)
+                and outputs.get("transport_category") == category
+                and "SYNTHETIC_TRANSPORT_STDERR_MUST_NOT_APPEAR" not in proc.stdout + proc.stderr,
+                f"exit={outputs.get('curl_exit_code')!r}, category={outputs.get('transport_category')!r}",
             )
 
 
