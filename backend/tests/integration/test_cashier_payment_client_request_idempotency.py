@@ -241,6 +241,67 @@ def test_grouped_payment_uses_remaining_balance_across_invoice_visits(
     assert invoice.payment_method == "cash"
 
 
+def test_grouped_summary_rejects_context_refreshed_during_batch(db_session):
+    from sqlalchemy.orm.attributes import set_committed_value
+
+    _, visits = _linked_invoice(db_session, 60000, 40000)
+    stale = visits[-1]
+    # Simulate a caller holding an old context when the snapshot reader
+    # refreshes its identity map from SQLite.
+    set_committed_value(
+        stale, "confirmation_context_epoch", stale.confirmation_context_epoch + 1
+    )
+    with pytest.raises(HTTPException) as denied:
+        PaymentInvariantService(db_session).summarize_visits(visits)
+    assert denied.value.status_code == 409
+
+
+@pytest.mark.parametrize("missing_at", [None, 1, 2])
+def test_grouped_quote_batch_is_fresh_for_invoice_and_complete_before_commit(
+    client, db_session, admin_auth_headers, monkeypatch, missing_at
+):
+    from app.services import encounter_benefit_net
+
+    invoice, visits = _linked_invoice(db_session, 60000, 40000)
+    ids = [visit.id for visit in visits]
+    key = str(uuid4())
+    body = {
+        "visit_ids": ids[::-1],
+        "amount": 100000,
+        "method": "cash",
+        "client_request_id": key,
+    }
+    batch = encounter_benefit_net.registrar_financial_snapshots
+    calls = []
+
+    def record_batch(session, visit_ids):
+        calls.append(list(visit_ids))
+        snapshots = batch(session, visit_ids)
+        if len(calls) == missing_at:
+            del snapshots[ids[-1]]
+        return snapshots
+
+    monkeypatch.setattr(
+        encounter_benefit_net, "registrar_financial_snapshots", record_batch
+    )
+    result = client.post(GROUPED_URL, headers=admin_auth_headers, json=body)
+    db_session.refresh(invoice)
+    if missing_at:
+        assert result.status_code == 409
+        assert calls == [ids] * missing_at
+        assert invoice.status == "pending"
+        assert not any(_paid_rows(db_session, visit) for visit in visits)
+        assert not db_session.query(PaymentClientRequest).filter_by(
+            client_request_id=key
+        ).count()
+        return
+    assert result.status_code == 200, result.text
+    assert invoice.status == "paid"
+    replay = client.post(GROUPED_URL, headers=admin_auth_headers, json=body)
+    assert replay.status_code == 200 and replay.json() == result.json()
+    assert calls == [ids, ids]
+
+
 @pytest.mark.parametrize("url", [SINGLE_URL, GROUPED_URL], ids=["single", "grouped"])
 def test_keyed_payment_writes_key_at_insert(
     client, db_session, admin_auth_headers, url

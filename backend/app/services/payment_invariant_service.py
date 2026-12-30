@@ -383,6 +383,14 @@ class PaymentInvariantService:
     def compute_visit_quote(self, visit: Visit):
         return self._visit_quote(visit)
 
+    @staticmethod
+    def _quote_context(visit: Visit):
+        return (
+            getattr(visit, "patient_id", None),
+            getattr(visit, "encounter_id", None),
+            getattr(visit, "confirmation_context_epoch", None),
+        )
+
     def _visit_quote(self, visit: Visit, *, snapshots=None):
         """Read one complete benefit-aware snapshot with exact line totals.
 
@@ -406,11 +414,7 @@ class PaymentInvariantService:
             )
         # SQLite refreshes objects in the identity map while building its
         # snapshot. Preserve the caller's context before that refresh.
-        original_identity = (
-            getattr(visit, "patient_id", None),
-            getattr(visit, "encounter_id", None),
-            getattr(visit, "confirmation_context_epoch", None),
-        )
+        original_identity = self._quote_context(visit)
         try:
             if snapshots is None:
                 quote = visit_financial_quote(self.db, visit_id)
@@ -461,13 +465,15 @@ class PaymentInvariantService:
         """Return the exact total from the benefit-aware Visit quote."""
         return self.compute_visit_quote(visit).total
 
-    def compute_visit_totals(self, visits: list[Visit]) -> dict[int, Decimal]:
-        """Quote a worklist with the same validation as one authorized visit."""
+    def _batch_quote_snapshots(self, visits: list[Visit]) -> dict[int, dict]:
         from app.services.encounter_benefit_net import (
             BenefitQuoteError,
             registrar_financial_snapshots,
         )
 
+        # SQLite can refresh the entire encounter while reading the first
+        # snapshot. Verify every original context before using refreshed rows.
+        contexts = [self._quote_context(visit) for visit in visits]
         try:
             snapshots = registrar_financial_snapshots(self.db, [v.id for v in visits])
         except BenefitQuoteError as exc:
@@ -475,6 +481,15 @@ class PaymentInvariantService:
                 status_code=status.HTTP_409_CONFLICT,
                 detail="Стоимость визита требует проверки",
             ) from exc
+        if contexts != [self._quote_context(visit) for visit in visits]:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT, detail="Контекст визита изменился"
+            )
+        return snapshots
+
+    def compute_visit_totals(self, visits: list[Visit]) -> dict[int, Decimal]:
+        """Quote a worklist with the same validation as one authorized visit."""
+        snapshots = self._batch_quote_snapshots(visits)
         return {v.id: self._visit_quote(v, snapshots=snapshots).total for v in visits}
 
     def _require_payment_currency(self, visit: Visit, currency: str):
@@ -824,7 +839,12 @@ class PaymentInvariantService:
         """
         ordered_visits = sorted(visits, key=lambda visit: visit.id)
         payments, _ = self._read_payment_ledger([visit.id for visit in ordered_visits])
-        return self._summarize_visits(ordered_visits, payments)
+        # Verify the quote capability once per group, never once per transaction.
+        # A later invoice reconciliation must read fresh evidence after staging.
+        snapshots = (
+            self._batch_quote_snapshots(ordered_visits) if len(ordered_visits) > 1 else None
+        )
+        return self._summarize_visits(ordered_visits, payments, snapshots=snapshots)
 
     def _summarize_visits(
         self, visits: list[Visit], payments: Sequence[Row], *, snapshots=None
