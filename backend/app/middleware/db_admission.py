@@ -1,9 +1,19 @@
 """Bound concurrent REST work before sync SQL can block the event loop."""
 
+from contextlib import ExitStack
+
 from anyio import CapacityLimiter, WouldBlock, fail_after
 from anyio.lowlevel import RunVar
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
+
+
+def _local_limit(slot: RunVar[CapacityLimiter], capacity: int) -> CapacityLimiter:
+    limit = slot.get(None)
+    if limit is None:
+        limit = CapacityLimiter(capacity)
+        slot.set(limit)
+    return limit
 
 
 class DatabaseAdmissionMiddleware:
@@ -24,6 +34,11 @@ class DatabaseAdmissionMiddleware:
         self._capacity = capacity
         self._wait_seconds = wait_seconds
         self._limit: RunVar[CapacityLimiter] = RunVar("rest_database_admission")
+        payments = self._prefix + "cashier/payments"
+        self._payment_paths = (payments, payments + "/grouped")
+        self._payment_limit: RunVar[CapacityLimiter] = RunVar(
+            "cashier_payment_admission"
+        )
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if (
@@ -35,26 +50,32 @@ class DatabaseAdmissionMiddleware:
             await self.app(scope, receive, send)
             return
 
-        limit = self._limit.get(None)
-        if limit is None:
-            limit = CapacityLimiter(self._capacity)
-            self._limit.set(limit)
-        try:
-            if self._wait_seconds == 0:
-                limit.acquire_nowait()
-            else:
-                with fail_after(self._wait_seconds):
-                    await limit.acquire()
-        except (TimeoutError, WouldBlock):
-            response = JSONResponse(
-                {"detail": "Service temporarily busy"},
-                status_code=503,
-                headers={"Retry-After": "1"},
-            )
-            await response(scope, receive, send)
-            return
+        limits = [_local_limit(self._limit, self._capacity)]
+        if scope["method"] == "POST" and scope["path"] in self._payment_paths:
+            # Both routes contend for the same reconciliation row. Queue locally
+            # before taking REST capacity or checking out a connection for auth.
+            # PostgreSQL remains authoritative across workers and other writers.
+            limits.insert(0, _local_limit(self._payment_limit, 1))
 
-        try:
-            await self.app(scope, receive, send)
-        finally:
-            limit.release()
+        with ExitStack() as held:
+            try:
+                # Share one admission deadline. Never time out the transaction.
+                with fail_after(self._wait_seconds or None):
+                    for limit in limits:
+                        if self._wait_seconds == 0:
+                            limit.acquire_nowait()
+                        else:
+                            await limit.acquire()
+                        held.callback(limit.release)
+            except (TimeoutError, WouldBlock):
+                pass
+            else:
+                await self.app(scope, receive, send)
+                return
+
+        response = JSONResponse(
+            {"detail": "Service temporarily busy"},
+            status_code=503,
+            headers={"Retry-After": "1"},
+        )
+        await response(scope, receive, send)
