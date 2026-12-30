@@ -54,9 +54,8 @@ def browser_proof(value: str | None) -> str | None:
     return nonce if hmac.compare_digest(_mac("browser", nonce), signature) else None
 
 
-def issue_cookie(existing: str | None) -> str:
-    # Reuse a single browser secret. Parallel tabs have independent locators.
-    nonce = browser_proof(existing) or secrets.token_hex(16)
+def issue_cookie() -> str:
+    nonce = secrets.token_hex(16)
     return nonce + _mac("browser", nonce)
 
 

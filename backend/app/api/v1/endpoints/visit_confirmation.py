@@ -330,11 +330,13 @@ def post_visit_info_by_token(
 
     try:
         info = service.get_visit_info(request_body.token)
-        response.set_cookie(
-            cookie_name(), issue_cookie(request.cookies.get(cookie_name())),
-            max_age=MAX_AGE, httponly=True, secure=settings.is_production,
-            samesite="strict", path="/",
-        )
+        # Parallel cards share a browser proof. Leave its original expiry intact.
+        if browser_proof(request.cookies.get(cookie_name())) is None:
+            response.set_cookie(
+                cookie_name(), issue_cookie(),
+                max_age=MAX_AGE, httponly=True, secure=settings.is_production,
+                samesite="strict", path="/",
+            )
         return info
     except VisitConfirmationDomainError as exc:
         # The service includes raw exception text in its 5xx detail; both

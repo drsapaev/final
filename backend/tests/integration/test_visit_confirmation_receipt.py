@@ -85,7 +85,7 @@ def test_only_winning_browser_can_recover_after_commit(client, db_session, confi
     client.cookies.clear()
     _denied(client, {"receipt_id": request["receipt_id"]})
     _denied(client, {"token": request["token"]})
-    client.cookies.set(receipts.cookie_name(), receipts.issue_cookie(None))
+    client.cookies.set(receipts.cookie_name(), receipts.issue_cookie())
     _denied(client, {"receipt_id": request["receipt_id"]})
     _denied(client, {"token": request["token"]})
 
@@ -233,6 +233,17 @@ def test_no_store_no_echo_on_malformed_proofs(client):
         assert bogus not in response.text
 
 
+def test_invalid_browser_cookie_is_replaced_with_fresh_proof(client, prepared):
+    request, _ = prepared
+    client.cookies.clear()
+    client.cookies.set(receipts.cookie_name(), "0" * 96)
+    response = client.post(INFO, json={"token": request["token"]})
+    assert response.status_code == 200
+    fresh = response.cookies.get(receipts.cookie_name())
+    assert fresh and receipts.browser_proof(fresh)
+    assert fresh[:32] != "0" * 32
+
+
 def test_preloaded_invitation_reuses_cookie_and_terminal_read_cannot_replace_it(
     client, prepared
 ):
@@ -240,7 +251,9 @@ def test_preloaded_invitation_reuses_cookie_and_terminal_read_cannot_replace_it(
     first = client.cookies.get(receipts.cookie_name())
     assert first and receipts.browser_proof(first)
     invite = {"token": request["token"]}
-    assert client.post(INFO, json=invite).status_code == 200
+    again = client.post(INFO, json=invite)
+    assert again.status_code == 200
+    assert receipts.cookie_name() not in again.headers.get("set-cookie", "")
     assert client.cookies.get(receipts.cookie_name()) == first
     assert client.post(CONFIRM, json=request).status_code == 200
     replay = client.post(INFO, json=invite)
