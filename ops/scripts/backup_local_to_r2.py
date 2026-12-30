@@ -40,6 +40,12 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
 
 ROOT = Path(r"C:\final")
+# The on-demand release backup runs under its own identity. Its reviewed
+# helpers must come from the same protected installation, never from the
+# mutable application checkout. Keep the daily job's original defaults.
+RELEASE_ROOT = Path(r"C:\ProgramData\FinalClinicBackup")
+if Path(__file__).resolve() == RELEASE_ROOT / "ops/scripts/backup_local_to_r2.py":
+    ROOT = RELEASE_ROOT
 PG_DUMP = r"C:\Program Files\PostgreSQL\17\bin\pg_dump.exe"
 PG_RESTORE = r"C:\Program Files\PostgreSQL\17\bin\pg_restore.exe"
 KEEP = 14
