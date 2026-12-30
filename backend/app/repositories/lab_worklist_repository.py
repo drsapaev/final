@@ -80,11 +80,12 @@ class InvalidWorklistCursor(ValueError):
 
 
 def _lab_queue():
+    tags = ("lab", "laboratory")
     return or_(
-        QueueResource.queue_tag == "lab",
+        QueueResource.queue_tag.in_(tags),
         and_(
             DailyQueue.queue_resource_id.is_(None),
-            DailyQueue.queue_tag.in_(("lab", "laboratory")),
+            DailyQueue.queue_tag.in_(tags),
         ),
     )
 

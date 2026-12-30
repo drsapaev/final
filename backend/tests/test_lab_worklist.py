@@ -14,6 +14,7 @@ from app.models.lab import (
     LabReportTemplateVersion,
 )
 from app.models.lab_specimen import LabSpecimen, LabSpecimenAssignment
+from app.models.online_queue import DailyQueue, OnlineQueueEntry, QueueResource
 from app.models.patient import Patient
 from app.models.patient_access_audit import PatientAccessAuditLog
 from app.models.service import Service
@@ -59,6 +60,34 @@ def _catalog(db):
 
 def _search(db, **options):
     return search_lab_worklist(db, LabWorklistSearch(**options), CLINIC_TZ, now=NOW)
+
+
+@pytest.mark.parametrize("room_tag", ["lab", "laboratory", "xray"])
+def test_worklist_links_ticket_by_resource_before_legacy_tag(db_session, room_tag):
+    lab, _ = _catalog(db_session)
+    patient, visit, _ = _new_visit(db_session, "ROOM", lab, day=TODAY)
+    resource = QueueResource(
+        code="SYNTHETIC-room", queue_tag=room_tag, display_name="SYNTHETIC-room"
+    )
+    db_session.add(resource)
+    db_session.flush()
+    queue = DailyQueue(day=TODAY, queue_resource_id=resource.id, queue_tag="lab")
+    db_session.add(queue)
+    db_session.flush()
+    ticket = OnlineQueueEntry(
+        queue_id=queue.id,
+        patient_id=patient.id,
+        visit_id=visit.id,
+        number=17,
+        status="served",
+    )
+    db_session.add(ticket)
+    db_session.flush()
+
+    (row,) = _search(db_session, view="today").entries
+    assert (row.patient_id, row.visit_id) == (patient.id, visit.id)
+    expected = (None, None, None) if room_tag == "xray" else (ticket.id, 17, "served")
+    assert (row.queue_entry_id, row.queue_number, row.queue_status) == expected
 
 
 def test_worklist_searches_before_cursor_and_counts_the_entire_scope(db_session):
