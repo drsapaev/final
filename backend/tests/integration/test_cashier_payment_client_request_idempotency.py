@@ -113,6 +113,80 @@ def _linked_invoice(db_session, *amounts):
     return invoice, visits
 
 
+@pytest.mark.parametrize("url", [SINGLE_URL, GROUPED_URL], ids=["single", "grouped"])
+@pytest.mark.parametrize("same_owner", [True, False], ids=["same-owner", "other-owner"])
+def test_full_payment_replays_when_other_worker_committed_during_lock_wait(
+    client,
+    db_session,
+    admin_auth_headers,
+    other_cashier_headers,
+    monkeypatch,
+    caplog,
+    url,
+    same_owner,
+):
+    """A pre-lock miss must not turn the winner's full receipt into a 400."""
+    _, [visit] = _linked_invoice(db_session, 60000)
+    body = {"amount": 60000, "method": "cash", "client_request_id": str(uuid4())}
+    if url == GROUPED_URL:
+        body["visit_ids"] = [visit.id]
+    else:
+        body["visit_id"] = visit.id
+    first = client.post(url, headers=admin_auth_headers, json=body)
+    assert first.status_code == 200
+
+    lookup = payment_client_requests.find_payment_client_request
+    missed = False
+
+    def miss_once(session, key):
+        nonlocal missed
+        if not missed:
+            missed = True
+            return None
+        return lookup(session, key)
+
+    monkeypatch.setattr(
+        payment_client_requests, "find_payment_client_request", miss_once
+    )
+    headers = admin_auth_headers if same_owner else other_cashier_headers
+    retry = client.post(url, headers=headers, json=body)
+    if same_owner:
+        assert retry.status_code == 200
+        assert retry.json() == first.json()
+    else:
+        assert retry.status_code == 409
+        assert retry.json()["detail"]["reason"] == "client_request_id_owner_mismatch"
+    assert len(_paid_rows(db_session, visit)) == 1
+    assert "payment.overpayment_accepted" not in caplog.text
+
+
+def test_single_payment_preflights_once_and_checks_patient_before_insert(
+    client, db_session, admin_auth_headers, monkeypatch
+):
+    _, [visit] = _linked_invoice(db_session, 60000)
+    body = {"visit_id": visit.id, "amount": 60000, "method": "cash"}
+    checked = []
+    preflight = PaymentInvariantService.preflight_payment_groups
+
+    def count_preflights(self, visit_ids):
+        checked.append(visit_ids)
+        return preflight(self, visit_ids)
+
+    monkeypatch.setattr(
+        PaymentInvariantService, "preflight_payment_groups", count_preflights
+    )
+    wrong = {**body, "patient_id": visit.patient_id + 1}
+    denied = client.post(SINGLE_URL, headers=admin_auth_headers, json=wrong)
+    assert denied.status_code == 409
+    assert not _paid_rows(db_session, visit)
+    checked.clear()
+    body["patient_id"] = visit.patient_id
+    result = client.post(SINGLE_URL, headers=admin_auth_headers, json=body)
+    assert result.status_code == 200
+    assert result.json()["patient_id"] == visit.patient_id
+    assert checked == [[visit.id]]
+
+
 @pytest.mark.parametrize("keyed", [True, False])
 def test_invoice_settles_only_after_last_cashier_payment(
     client, db_session, admin_auth_headers, keyed

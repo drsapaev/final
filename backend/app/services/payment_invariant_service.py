@@ -140,6 +140,10 @@ class PaymentInvariantError(Exception):
     """Base exception for PaymentInvariantService domain errors."""
 
 
+class PaymentCurrencyMismatch(HTTPException):
+    """A proven visit currency differs from the requested currency."""
+
+
 class PaymentInvariantService:
     """Single source of truth for cashier-initiated payment creation.
 
@@ -457,6 +461,22 @@ class PaymentInvariantService:
         """Return the exact total from the benefit-aware Visit quote."""
         return self.compute_visit_quote(visit).total
 
+    def compute_visit_totals(self, visits: list[Visit]) -> dict[int, Decimal]:
+        """Quote a worklist with the same validation as one authorized visit."""
+        from app.services.encounter_benefit_net import (
+            BenefitQuoteError,
+            registrar_financial_snapshots,
+        )
+
+        try:
+            snapshots = registrar_financial_snapshots(self.db, [v.id for v in visits])
+        except BenefitQuoteError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Стоимость визита требует проверки",
+            ) from exc
+        return {v.id: self._visit_quote(v, snapshots=snapshots).total for v in visits}
+
     def _require_payment_currency(self, visit: Visit, currency: str):
         """Bind a payment to the proven quote and all linked ledger currencies.
 
@@ -465,12 +485,13 @@ class PaymentInvariantService:
         is inferred from today's catalog or silently converted.
         """
         quote = self.compute_visit_quote(visit)
-        if (
-            type(currency) is not str
-            or quote.currency is None
-            or currency != quote.currency
-        ):
+        if type(currency) is not str or quote.currency is None:
             raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Валюта визита требует сверки",
+            )
+        if currency != quote.currency:
+            raise PaymentCurrencyMismatch(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="Валюта визита требует сверки",
             )
@@ -1089,6 +1110,7 @@ class PaymentInvariantService:
         commit: bool = True,
         cash_tender: dict[str, str] | None = None,
         client_request_id: str | None = None,
+        expected_patient_id: int | None = None,
     ) -> Payment:
         """Create a payment for a visit with race-condition protection.
 
@@ -1127,6 +1149,8 @@ class PaymentInvariantService:
                 в выгрузку/чек. Не влияет на ``amount``: «внесено» — НЕ
                 отдельная выручка, чистая сумма платежа остаётся ``amount``.
             client_request_id: Durable payment request key, when available.
+            expected_patient_id: Optional cashier selection to compare against
+                the locked visit before staging any payment.
 
         Returns:
             The created Payment object (after refresh if committed, or
@@ -1156,6 +1180,11 @@ class PaymentInvariantService:
         # that calls create_payment_for_visit on the same visit will
         # block here until this transaction commits.
         visit = self._load_visit_for_update(visit_id)
+        if expected_patient_id is not None and visit.patient_id != expected_patient_id:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Cashier payment patient_id does not match visit ownership",
+            )
         if settling_invoice_id is None:
             self.assert_all_free_decided((visit,))
         self.assert_no_processing_invoice_reservation(
@@ -1174,18 +1203,30 @@ class PaymentInvariantService:
 
         # Overpayment check: allow as advance/deposit, but log it.
         overpayment = amount - remaining_debt
-        if overpayment > Decimal("0"):
-            if not allow_overpayment:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail={
-                        "reason": "overpayment_not_allowed",
-                        "message": (
-                            f"Сумма платежа ({amount}) превышает остаток долга "
-                            f"({remaining_debt}). Авансы не разрешены."
-                        ),
-                    },
-                )
+        if overpayment > 0 and not allow_overpayment:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail={
+                    "reason": "overpayment_not_allowed",
+                    "message": (
+                        f"Сумма платежа ({amount}) превышает остаток долга "
+                        f"({remaining_debt}). Авансы не разрешены."
+                    ),
+                },
+            )
+
+        # Reject if visit is already fully paid and this is not an
+        # advance/deposit.
+        if remaining_debt <= Decimal("0") and amount > Decimal("0"):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    "Все услуги уже оплачены. Приём дополнительного платежа "
+                    "невозможен без авансового договора."
+                ),
+            )
+
+        if overpayment > 0:
             # BUG 8 fix (CodeQL): redact patient_id from logs to prevent
             # clear-text logging of sensitive patient identifiers.
             logger.warning(
@@ -1199,17 +1240,6 @@ class PaymentInvariantService:
                 str(amount),
                 str(overpayment),
                 getattr(current_user, "id", None),
-            )
-
-        # Reject if visit is already fully paid and this is not an
-        # advance/deposit.
-        if remaining_debt <= Decimal("0") and amount > Decimal("0"):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=(
-                    "Все услуги уже оплачены. Приём дополнительного платежа "
-                    "невозможен без авансового договора."
-                ),
             )
 
         # Create the payment.

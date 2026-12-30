@@ -111,6 +111,69 @@ def grouped_world(db_session):
     }
 
 
+def test_pending_groups_batch_quotes_and_refuse_missing_evidence(
+    client, admin_auth_headers, grouped_world, monkeypatch
+):
+    from app.services import encounter_benefit_net
+
+    visit_ids = {grouped_world[key].id for key in ("visit_a", "visit_b")}
+    batch = encounter_benefit_net.registrar_financial_snapshots
+    calls = []
+
+    def record_batch(db, ids):
+        calls.append(set(ids))
+        result = batch(db, ids)
+        if len(calls) == 2:
+            del result[grouped_world["visit_b"].id]
+        return result
+
+    monkeypatch.setattr(
+        encounter_benefit_net, "registrar_financial_snapshots", record_batch
+    )
+    groups = _pending_groups(client, admin_auth_headers)
+    item = _group_for(groups, grouped_world["patient"].id)
+    assert Decimal(str(item["remaining_amount"])) == Decimal("50000")
+    assert calls == [visit_ids]
+    incomplete = client.get(
+        "/api/v1/cashier/pending-payments", headers=admin_auth_headers
+    )
+    assert incomplete.status_code == 409
+    assert calls == [visit_ids, visit_ids]
+
+
+@pytest.mark.parametrize("paid", [120000, 160000])
+def test_advance_on_one_visit_cannot_reduce_or_hide_another_visit_debt(
+    client, db_session, admin_auth_headers, test_patient, paid
+):
+    first = _make_visit(db_session, test_patient, 100000)
+    second = _make_visit(db_session, test_patient, 50000)
+    response = client.post(
+        "/api/v1/cashier/payments",
+        headers=admin_auth_headers,
+        json={"visit_id": first.id, "amount": paid, "method": "cash"},
+    )
+    assert response.status_code == 200
+    group = _group_for(_pending_groups(client, admin_auth_headers), test_patient.id)
+    summary = PaymentInvariantService(db_session).summarize_visits([first, second])
+    assert Decimal(group["paid_amount"]) == summary["paid_amount"] == paid
+    assert Decimal(group["remaining_amount"]) == summary["remaining_amount"] == 50000
+    assert Decimal(str(_stats(client, admin_auth_headers)["pending_amount"])) == 50000
+    collected = client.post(
+        "/api/v1/cashier/payments/grouped",
+        headers=admin_auth_headers,
+        json={
+            "visit_ids": group["payment_visit_ids"],
+            "amount": group["remaining_amount"],
+            "method": "cash",
+        },
+    )
+    assert collected.status_code == 200
+    [allocation] = collected.json()["allocations"]
+    assert allocation["visit_id"] == second.id
+    assert Decimal(allocation["amount"]) == 50000
+    assert not _pending_groups(client, admin_auth_headers)
+
+
 def test_pending_list_reports_net_debt_after_partial_refund(
     client, db_session, admin_auth_headers, single_visit_world
 ):

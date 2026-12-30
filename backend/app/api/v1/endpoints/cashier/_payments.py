@@ -146,7 +146,7 @@ def _filter_patient(query: OrmQuery[Any], search: str) -> OrmQuery[Any]:
 
 
 @router.get("/pending-payments", response_model=dict[str, Any])
-async def get_pending_payments(
+def get_pending_payments(
     db: Session = Depends(deps.get_db),
     current_user=Depends(deps.require_roles("Admin", "Cashier")),
     date_from: date | None = Query(None, description="Дата начала"),
@@ -209,7 +209,9 @@ async def get_pending_payments(
         net_paid_by_visit = _cashier_paid_amounts_by_visit_id(db, visit_ids)
         from app.services.payment_invariant_service import PaymentInvariantService
 
-        payment_service = PaymentInvariantService(db)
+        totals = PaymentInvariantService(db).compute_visit_totals(
+            [v for v in all_visits if v.patient_id and v.services]
+        )
 
         # =====================================================
         # ГРУППИРОВКА ПО ПАЦИЕНТУ
@@ -269,7 +271,7 @@ async def get_pending_payments(
             # Обработка услуг визита
             if hasattr(visit, "services") and visit.services:
                 # Validate and sum as Decimal before rendering prices as floats.
-                group["total_amount"] += payment_service.compute_total_cost(visit)
+                group["total_amount"] += totals[visit.id]
                 for vs in visit.services:
                     service_name = (
                         vs.name if hasattr(vs, "name") and vs.name else "Услуга"
@@ -288,33 +290,17 @@ async def get_pending_payments(
                         }
                     )
 
-            # Оплаченная сумма для этого визита — net of refunds (CSH-FE-028)
-            group["paid_amount"] += net_paid_by_visit.get(visit.id, Decimal("0"))
+            # An advance belongs to its own visit. Match the grouped writer
+            # and cashier stats by summing *per-visit* nonnegative debts.
+            paid = net_paid_by_visit.get(visit.id, Decimal("0"))
+            group["paid_amount"] += paid
+            group["remaining_amount"] += max(
+                totals.get(visit.id, Decimal("0")) - paid, Decimal("0")
+            )
 
-        # Считаем remaining и фильтруем оплаченных
         pending_groups = []
-        # manual-review: loop var unused but kept for API contract
-        for patient_id, group in patient_groups.items():  # noqa: B007
-            group["remaining_amount"] = group["total_amount"] - group["paid_amount"]
-
-            # =====================================================
-            # ФИЛЬТРАЦИЯ: Исключаем полностью оплаченных
-            # =====================================================
-
-            # 1. Если нет услуг - пропускаем
-            if not group["services"]:
-                continue
-
-            # 2. Если total_amount = 0 (нет цены у услуг) - считаем бесплатным, пропускаем
-            if group["total_amount"] <= 0:
-                continue
-
-            # 3. Если remaining_amount <= 0 - полностью оплачено, пропускаем
-            if group["remaining_amount"] <= 0:
-                continue
-
-            # 4. Если paid >= total - полностью оплачено, пропускаем
-            if group["paid_amount"] >= group["total_amount"]:
+        for group in patient_groups.values():
+            if not group["services"] or group["remaining_amount"] <= 0:
                 continue
 
             # Определяем статус для неоплаченных
@@ -637,6 +623,19 @@ def _create_grouped_payment(
 
     payment_service = PaymentInvariantService(db)
     payment_service.preflight_payment_groups(normalized_visit_ids)
+    # A different API process may have committed this receipt while we
+    # waited for the visit locks. Check again before allocating today's debt.
+    if client_request_key is not None:
+        winner = replay_payment_client_request(
+            db,
+            client_request_key,
+            "grouped",
+            request_fingerprint=intent_fingerprint,
+            current_user_id=current_user.id,
+        )
+        if winner is not None:
+            db.rollback()  # Release the group's locks before sending the replay.
+            return GroupedPaymentResponse.model_validate(winner)
 
     visits = (
         db.query(Visit)
@@ -950,138 +949,62 @@ def _create_payment(
         if payment_data.client_request_id is not None
         else None
     )
+    actor_id = current_user.id
     if client_request_key is not None:
         replayed = replay_payment_client_request(
             db,
             client_request_key,
             "single",
             request_fingerprint=intent_fingerprint,
-            current_user_id=current_user.id,
+            current_user_id=actor_id,
         )
         if replayed is not None:
             return PaymentResponse.model_validate(replayed)
 
+    from app.services.payment_invariant_service import (
+        PaymentCurrencyMismatch,
+        PaymentInvariantService,
+    )
+
     try:
-        # Определяем patient_id
-        patient_id = payment_data.patient_id
-        visit = None
-
-        if payment_data.visit_id:
-            from app.services.payment_invariant_service import PaymentInvariantService
-
-            payment_service = PaymentInvariantService(db)
-            payment_service.preflight_payment_groups([payment_data.visit_id])
-
-            def _ensure_appointment_matches_visit() -> None:
-                if not payment_data.appointment_id:
-                    return
-                if not visit:
-                    return
-                try:
-                    resolved_visit_id = CanonicalVisitService(
-                        db
-                    ).resolve_canonical_visit(
-                        payment_data.appointment_id,
-                        create_if_missing=False,
-                        expected_visit_id=visit.id,
-                        require_payment_preflight=True,
-                    )
-                except CanonicalVisitResolutionError as exc:
-                    raise HTTPException(
-                        status_code=status.HTTP_409_CONFLICT,
-                        detail="appointment_id does not match visit_id",
-                    ) from exc
-                if resolved_visit_id != visit.id:
-                    raise HTTPException(
-                        status_code=status.HTTP_409_CONFLICT,
-                        detail="appointment_id does not match visit_id",
-                    )
-
-            # The preflight locked the complete financial group in ID order.
-            visit = load_payment_visit(db, payment_data.visit_id)
-            _ensure_appointment_matches_visit()
-            if not visit:
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND, detail="Визит не найден"
-                )
-            if (
-                payment_data.patient_id is not None
-                and visit.patient_id != payment_data.patient_id
-            ):
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail="Cashier payment patient_id does not match visit ownership",
-                )
-            patient_id = visit.patient_id
-
-            # Use the same validated service sum as the locked invariant.
-            quote_summary = payment_service.summarize_visits([visit])
-            payment_currency = quote_summary["currency"]
-            if payment_currency is None:
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail="Валюта визита требует сверки",
-                )
-            if payment_currency != "UZS":
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail="Эта валюта пока недоступна в интерфейсе кассы",
-                )
-            total_cost = quote_summary["total_amount"]
-
-            # 2. Считаем уже оплаченное — net of refunds via the canonical
-            # invariant service (CSH-FE-028): a partially refunded payment
-            # re-opens debt that the cashier must be able to accept here,
-            # matching what the service check below computes.
-            paid_amount = quote_summary["paid_amount"]
-
-            # 3. Проверяем остаток
-            remaining_debt = total_cost - paid_amount
-
-            try:
-                payment_amount_decimal = Decimal(str(payment_data.amount))
-            except (ArithmeticError, ValueError):
-                payment_amount_decimal = Decimal("0")
-
-            # Запрещаем приём платежа, когда услуги уже полностью оплачены
-            # и кассир пытается принять ещё один (без явного намерения аванса).
-            if remaining_debt <= Decimal("0") and payment_amount_decimal > Decimal("0"):
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=(
-                        "Все услуги уже оплачены. "
-                        "Приём дополнительного платежа невозможен без авансового договора."
-                    ),
-                )
-
-        else:
+        if not payment_data.visit_id:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Для создания платежа необходимо указать visit_id",
             )
 
-        # Issue #06 Phase 4b Fix #2: Replaced direct Payment() construction
-        # + inline with_for_update()/IntegrityError handler with a call to
-        # PaymentInvariantService.create_payment_for_visit().
-        #
-        # Previously (H-4 fix), the lock and handler were added inline in
-        # the endpoint, but the Payment() construction was NOT delegated
-        # to the service. This made PaymentInvariantService declarative
-        # but not the actual source of truth.
-        #
-        # Now the endpoint delegates to the service, which provides:
-        #   1. with_for_update() row lock on the visit
-        #   2. paid_amount vs total_cost check
-        #   3. overpayment-as-deposit policy (logged at WARNING)
-        #   4. IntegrityError defense-in-depth (409, not 500)
-        #
-        # The early settled-visit check supplies the cashier-facing error.
-        # The service rechecks the debt under lock before recording the payment.
+        payment_service = PaymentInvariantService(db)
+        if payment_data.appointment_id:
+            # Appointment resolution requires the financial locks first. The
+            # actual collection revalidates them after this separate operation.
+            payment_service.preflight_payment_groups([payment_data.visit_id])
+            try:
+                resolved = CanonicalVisitService(db).resolve_canonical_visit(
+                    payment_data.appointment_id,
+                    create_if_missing=False,
+                    expected_visit_id=payment_data.visit_id,
+                    require_payment_preflight=True,
+                )
+            except CanonicalVisitResolutionError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="appointment_id does not match visit_id",
+                ) from exc
+            if resolved != payment_data.visit_id:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="appointment_id does not match visit_id",
+                )
+
+        # Ordinary payments need only the service's locked preflight, quote
+        # and net debt check. Require UZS against that quote; never infer a
+        # currency from the request or treat an unknown currency as UZS.
         new_payment = payment_service.create_payment_for_visit(
             visit_id=payment_data.visit_id,
             amount=payment_data.amount,
             client_request_id=client_request_key,
-            currency=payment_currency,
+            expected_patient_id=payment_data.patient_id,
+            currency="UZS",
             method=payment_data.method,
             note=payment_data.note,
             current_user=current_user,
@@ -1100,6 +1023,10 @@ def _create_payment(
             # Commit the receipt, linked invoices and optional retry key together.
             commit=False,
         )
+        visit = load_payment_visit(db, new_payment.visit_id)
+        if visit is None:
+            raise HTTPException(status_code=404, detail="Визит не найден")
+        patient_id = visit.patient_id
         payment_service.synchronize_linked_invoices(
             visit_id=new_payment.visit_id, payment_method=new_payment.method
         )
@@ -1126,7 +1053,7 @@ def _create_payment(
                 client_request_id=client_request_key,
                 endpoint="single",
                 response_payload=staged_keyed_response.model_dump(mode="json"),
-                created_by=getattr(current_user, "id", None),
+                created_by=actor_id,
                 request_fingerprint=intent_fingerprint,
             )
             if race_replay is not None:
@@ -1157,8 +1084,27 @@ def _create_payment(
             note=new_payment.note,
         )
 
-    except HTTPException:
+    except PaymentCurrencyMismatch as exc:
         db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Эта валюта пока недоступна в интерфейсе кассы",
+        ) from exc
+    except HTTPException as exc:
+        db.rollback()
+        # A full settlement by another worker can leave no debt by the time
+        # our service gets the lock. The unique-insert recovery cannot run
+        # in that case. Return only the same actor's matching receipt.
+        if exc.status_code == 400 and client_request_key is not None:
+            winner = replay_payment_client_request(
+                db,
+                client_request_key,
+                "single",
+                request_fingerprint=intent_fingerprint,
+                current_user_id=actor_id,
+            )
+            if winner is not None:
+                return PaymentResponse.model_validate(winner)
         raise
     except Exception:
         db.rollback()
