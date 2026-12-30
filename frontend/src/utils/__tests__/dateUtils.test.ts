@@ -71,3 +71,28 @@ describe('parseRegistrarTimestamp', () => {
     expect(display.changedTime).toBe('');
   });
 });
+
+
+describe('clinic clock on staff worklists', () => {
+  it('shows the queue and change on their clinic days across local midnight', () => {
+    const stamp = getRegistrarTimestampDisplay({
+      timezone: 'Pacific/Honolulu',
+      queue_time: '2026-12-30T09:55:48+05:00',
+      last_changed_at: '2026-12-30T10:05:01Z',
+    }, 'ru-RU');
+    expect(stamp).toMatchObject({
+      primaryDate: '29.12.2026', primaryTime: '18:55:48',
+      changedDate: '30.12.2026', changedTime: '00:05:01',
+      timeZone: 'Pacific/Honolulu',
+    });
+  });
+
+  it('preserves legacy local times when the zone is missing or invalid', () => {
+    const stamp = getRegistrarTimestampDisplay({
+      timezone: 'Unknown/Zone', created_at: '2026-12-30T09:55:48',
+    }, 'ru-RU');
+    expect(stamp).toMatchObject({
+      primaryDate: '30.12.2026', primaryTime: '09:55:48', timeZone: REGISTRAR_TIME_ZONE,
+    });
+  });
+});
