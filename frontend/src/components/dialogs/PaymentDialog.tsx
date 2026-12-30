@@ -11,7 +11,7 @@ import { Input } from '../ui/macos';
 import { useTranslation } from '../../i18n/useTranslation';
 import type { Appointment } from '../../types/domain/clinic';
 import { getRegistrarPaymentSummary } from '../../api/registrarPayments';
-import { formatPreviewList, getRegistrarSelectionKey } from '../../pages/registrar/registrarHelpers';
+import { formatPreviewList, getRegistrarPaymentRefs } from '../../pages/registrar/registrarHelpers';
 import type { RegistrarPaymentInput, RegistrarPaymentSummary } from '../../api/registrarPayments';
 
 interface PaymentDialogProps {
@@ -28,8 +28,8 @@ const PaymentDialog = (props: PaymentDialogProps) => {
   if (!isOpen || !appointment) return null;
 
   // Scope the entire form to one opening and selection, before any effects run.
-  const selection = getRegistrarSelectionKey(appointment as Record<string, unknown>);
-  const sessionKey = JSON.stringify([selection, appointment.patient_id ?? null]);
+  const refs = getRegistrarPaymentRefs(appointment as Record<string, unknown>);
+  const sessionKey = JSON.stringify([refs.length ? refs : appointment.id, appointment.patient_id ?? null]);
   return <PaymentSession key={sessionKey} {...props} appointment={appointment} paymentMethods={paymentMethods} />;
 };
 
