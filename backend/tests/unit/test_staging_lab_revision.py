@@ -16,7 +16,7 @@ WORKFLOW = (ROOT / ".github/workflows/staging-miniapp-pr.yml").read_text(
 STEP = (
     "- name: Verify Lab candidate against its running backend and disposable database"
 )
-CANDIDATE = "892d40090aab5f0632204bb8537eebd07a28d8a9"
+CANDIDATE = "82a2808ad6a08226c1c65aafae2c95a15072e215"
 HEAD = "0180_free_visit_guard"
 CHECKER = Path("scripts/check_acceptance_revision.py")
 

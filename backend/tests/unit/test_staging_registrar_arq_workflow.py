@@ -171,9 +171,10 @@ REGISTRAR_11_TREE = "fee27f463a79d1123ba72738a987236043e50a69"
 LAB_RELEASE = "354175777cccda4563ee3e46965e720911e2290f"
 LAB_TREE = "07486aaa92bdf5e731677dd5da590471dda1b762"
 REGISTRY_BLOB = "093968f1364b9eb8004d6c5bf6bfa753e6f85045"
-PREVIOUS_LAB_CANDIDATE = "de42cd5325b8e33a022355c78ca5e55566984e91"
-LAB_CANDIDATE = "892d40090aab5f0632204bb8537eebd07a28d8a9"
-LAB_CANDIDATE_TREE = "8f35397b3087a8238a3ac84d227ae98df4ac9f4e"
+PREVIOUS_LAB_CANDIDATE = "892d40090aab5f0632204bb8537eebd07a28d8a9"
+OLDER_LAB_CANDIDATE = "de42cd5325b8e33a022355c78ca5e55566984e91"
+LAB_CANDIDATE = "82a2808ad6a08226c1c65aafae2c95a15072e215"
+LAB_CANDIDATE_TREE = "691951ad8a6c0e4c57766ef11a354afced01c726"
 
 
 def test_stage11_owner_and_exact_candidate_required_through_delivery():
@@ -311,7 +312,10 @@ def test_lab_history_window_with_real_git(tmp_path):
 
 
 def test_merged_lab_candidate_is_an_owner_only_separate_mode():
-    mode = "lab-892d4009-arq"
+    mode = "lab-82a2808a-arq"
+    assert "lab-892d4009-arq" not in DISPATCH
+    assert OLDER_LAB_CANDIDATE not in DISPATCH
+    assert OLDER_LAB_CANDIDATE not in PROTECTED
     assert "lab-de42cd53-arq" not in DISPATCH
     assert PREVIOUS_LAB_CANDIDATE not in DISPATCH
     assert PREVIOUS_LAB_CANDIDATE not in PROTECTED
@@ -791,6 +795,7 @@ CANDIDATE_FLAGS = {"lab": "true", "candidate": "true"}
         ({"lab": "true"}, LAB_CANDIDATE, False),
         (CANDIDATE_FLAGS, LAB_CANDIDATE, True),
         (CANDIDATE_FLAGS, PREVIOUS_LAB_CANDIDATE, False),
+        (CANDIDATE_FLAGS, OLDER_LAB_CANDIDATE, False),
         (CANDIDATE_FLAGS, LAB_RELEASE, False),
         (CANDIDATE_FLAGS, "", False),
         ({"candidate": "true"}, LAB_CANDIDATE, False),
