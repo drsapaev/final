@@ -64,6 +64,99 @@ def test_real_missing_table_task_remains_strict_migration() -> None:
     assert "execution_prompt" in payload
 
 
+def run_gate_expect_stop(task: str, *args: str) -> dict[str, object]:
+    completed = subprocess.run(
+        [sys.executable, str(GATE_PATH), task, "--repo-root", str(REPO_ROOT), *args],
+        check=False,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    assert completed.returncode == 2
+    payload = json.loads(completed.stdout)
+    assert payload["result"] == "stop"
+    return payload
+
+
+def test_alembic_env_context_configuration_keeps_strict_exact_scope() -> None:
+    env = "backend/alembic/env.py"
+    unit_test = "backend/tests/unit/test_alembic_env_context.py"
+    payload = run_gate(
+        f"Fix Alembic context configuration wiring in {env}; add a focused unit test",
+        "--known-root-cause", env,
+        "--scope", env,
+        "--scope", unit_test,
+    )
+    assert payload["result"] == "gate_ok"
+    assert payload["mode"] == "execute"
+    assert payload["first_touch_files"] == [env, unit_test]
+    assert payload["handoff_required"] is True
+    assert payload["gate_misroute"] is False
+    assert payload["override_used"] is False
+    assert "execution_prompt" in payload
+    assert any("alembic heads" in target for target in payload["validation_targets"])
+    assert any("alembic history" in target for target in payload["validation_targets"])
+    assert any("disposable/test Postgres" in target for target in payload["validation_targets"])
+    assert all("backend/alembic/versions/" not in path for path in payload["first_touch_files"])
+    assert any("backend/alembic/versions/" in path for path in payload["read_only_reference_files"])
+    assert "multi-head ambiguity in Alembic revision chain" in payload["stop_conditions"]
+
+
+def test_alembic_env_scope_cannot_add_a_revision_or_unrelated_file() -> None:
+    env = "backend/alembic/env.py"
+    task = f"Fix Alembic context configuration wiring in {env}"
+    for other in (
+        "backend/alembic/versions/9999_new_revision.py",
+        "backend/app/models/telegram_config.py",
+    ):
+        run_gate_expect_stop(task, "--known-root-cause", env, "--scope", env, "--scope", other)
+
+
+def test_alembic_env_does_not_replace_real_or_ambiguous_migration_routing() -> None:
+    env = "backend/alembic/env.py"
+    for task in (
+        f"Fix Alembic context configuration in {env} and add a migration",
+        f"Fix Alembic revision in {env}",
+        f"Fix Alembic context configuration in {env} and update backend/alembic/versions/9999_unknown.py",
+        f"Fix Alembic context configuration in {env} and backend/app/unknown_owner.py",
+        f"Fix Alembic context configuration in {env}; добавь миграцию",
+    ):
+        run_gate_expect_stop(task, "--known-root-cause", env, "--scope", env)
+    run_gate_expect_stop(
+        f"Inspect context config in {env}", "--known-root-cause", env,
+    )
+
+
+def test_unscoped_env_reference_cannot_become_an_ordinary_first_touch() -> None:
+    env = "backend/alembic/env.py"
+    owner = "ai/langgraph/scripts/agent_gate.py"
+    run_gate_expect_stop(f"Inspect context config in {env}")
+    run_gate_expect_stop(
+        f"Update agent gate while reviewing {env}", "--known-root-cause", owner,
+    )
+    payload = run_gate(
+        f"Update agent gate with {env} as a read-only reference",
+        "--known-root-cause", owner, "--scope", owner,
+    )
+    assert payload["first_touch_files"] == [owner]
+    assert env in payload["read_only_reference_files"]
+
+
+def test_revision_path_still_routes_to_migration_even_without_intent_words() -> None:
+    gate = load_gate_module()
+    revision = gate.latest_numeric_migration(gate.git_files(REPO_ROOT))
+    assert revision
+    payload = run_gate(f"Review {revision}", "--known-root-cause", revision)
+    assert payload["mode"] == "migration"
+    assert payload["handoff_required"] is True
+    assert payload["first_touch_files"][0].startswith("backend/alembic/versions/")
+    run_gate_expect_stop(
+        f"Update agent gate and {revision}",
+        "--known-root-cause", "ai/langgraph/scripts/agent_gate.py",
+        "--scope", "ai/langgraph/scripts/agent_gate.py", "--scope", revision,
+    )
+
+
 def test_backend_api_route_mention_does_not_select_frontend_route_registry() -> None:
     endpoint = "backend/app/api/v1/endpoints/payment_webhooks.py"
     regression_test = "backend/tests/integration/test_payment_webhook_body_limits.py"
