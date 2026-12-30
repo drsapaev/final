@@ -110,7 +110,7 @@ class DiagnosticReferral(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
-    visit_id: Mapped[int | None]
+    visit_id: Mapped[int | None] = mapped_column(index=True)
     visit_service_id: Mapped[int | None] = mapped_column(unique=True)
     price: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
     currency: Mapped[str | None] = mapped_column(String(8))
