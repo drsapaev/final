@@ -77,6 +77,7 @@ def replay_payment_client_request(
     *,
     request_fingerprint: str | None = None,
     current_user_id: int | None = None,
+    require_fingerprint: bool = False,
 ) -> dict[str, Any] | None:
     """Return the stored response payload for a duplicate client key.
 
@@ -133,7 +134,8 @@ def replay_payment_client_request(
             },
         )
     if (
-        (endpoint in {"refund", "billing"} and not stored.request_fingerprint)
+        (require_fingerprint and not (request_fingerprint and stored.request_fingerprint))
+        or (endpoint in {"refund", "billing"} and not stored.request_fingerprint)
         or (request_fingerprint is not None and stored.request_fingerprint is not None
             and stored.request_fingerprint != request_fingerprint)
     ):

@@ -6,7 +6,7 @@ API endpoints для кассира
 import logging  # noqa: F401
 from datetime import UTC, date, datetime  # noqa: F401
 from decimal import Decimal  # noqa: F401
-from typing import Any, Generic, TypeVar  # noqa: F401
+from typing import Any, Generic, Literal, TypeVar  # noqa: F401
 from uuid import UUID  # noqa: F401
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status  # noqa: F401
@@ -385,6 +385,32 @@ class GroupedPaymentResponse(BaseModel):
     created_at: datetime
     payments: list[PaymentResponse]
     allocations: list[GroupedPaymentAllocationItem]
+
+
+class CashierReceiptCheck(BaseModel):
+    """The exact original payment intent, with no receipt or patient details."""
+
+    model_config = ConfigDict(extra="forbid")
+    client_request_id: UUID
+    endpoint: Literal["single", "grouped"]
+    patient_id: int = Field(gt=0)
+    visit_ids: list[int] = Field(min_length=1)
+    amount: Decimal = Field(gt=0)
+    method: Literal["cash", "card"]
+
+    @model_validator(mode="after")
+    def _check_visits(self) -> "CashierReceiptCheck":
+        if any(key <= 0 for key in self.visit_ids) or (
+            self.endpoint == "single" and len(self.visit_ids) != 1
+        ):
+            raise ValueError("Invalid cashier visit allocation")
+        return self
+
+
+class CashierReceiptStatus(BaseModel):
+    """False means no matching committed receipt is visible yet."""
+
+    confirmed: bool
 
 
 class CancelPaymentRequest(BaseModel):

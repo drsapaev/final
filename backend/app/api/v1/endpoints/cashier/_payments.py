@@ -19,6 +19,8 @@ from sqlalchemy.orm import lazyload
 from app.api.v1.endpoints.cashier._helpers import *  # noqa: F401, F403
 from app.api.v1.endpoints.cashier._helpers import (  # noqa: F401
     CancelPaymentRequest,
+    CashierReceiptCheck,
+    CashierReceiptStatus,
     CashierStatsResponse,
     CreateGroupedPaymentRequest,
     CreatePaymentRequest,
@@ -109,6 +111,32 @@ def _payment_intent_fingerprint(
         canonical, sort_keys=True, separators=(",", ":"), ensure_ascii=True
     )
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+@router.post("/payment-receipts/check", response_model=CashierReceiptStatus)
+def check_payment_receipt(
+    intent: CashierReceiptCheck,
+    db: Session = Depends(deps.get_db),
+    current_user=Depends(deps.require_roles("Admin", "Cashier")),
+):
+    """Read a matching committed receipt without initiating or retrying payment.
+
+    A miss can still be in flight. The caller may only retry the unchanged
+    original operation with its original key. Never return receipt details.
+    """
+    fingerprint = _payment_intent_fingerprint(
+        endpoint=intent.endpoint, patient_id=intent.patient_id, visit_ids=tuple(intent.visit_ids),
+        amount=intent.amount, method=intent.method,
+    )
+    receipt = replay_payment_client_request(
+        db, str(intent.client_request_id), intent.endpoint, request_fingerprint=fingerprint,
+        current_user_id=current_user.id, require_fingerprint=True,
+    )
+    if receipt is None:
+        return CashierReceiptStatus(confirmed=False)
+    if receipt.get("status") != "paid" or receipt.get("patient_id") != intent.patient_id:
+        raise HTTPException(status_code=409, detail="Запись платежа требует сверки")
+    return CashierReceiptStatus(confirmed=True)
 
 
 def _filter_by_patient_id(query: OrmQuery[Any], search: str) -> OrmQuery[Any]:

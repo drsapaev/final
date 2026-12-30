@@ -1407,3 +1407,77 @@ def test_postgres_cashier_mark_paid_closes_invoice_atomically(pg_cashier, monkey
         check_ledger(["4.00", "6.00"], "paid")
         check_totals(http, "10.00", "0.00")
         sender.assert_awaited_once()
+
+
+@pytest.mark.parametrize("endpoint", ["single", "grouped"])
+def test_cashier_receipt_check_is_read_only_and_bound_to_full_intent(
+    client, db_session, admin_auth_headers, registrar_auth_headers, other_cashier_headers, endpoint,
+):
+    url = "/api/v1/cashier/payment-receipts/check"
+    _, visits = _linked_invoice(db_session, *([60000, 30000] if endpoint == "grouped" else [60000]))
+    ids = [visit.id for visit in visits]
+    original = {
+        "client_request_id": str(uuid4()), "amount": "10000.00", "method": "cash",
+        "patient_id": visits[0].patient_id,
+    }
+    status = {**original, "visit_ids": ids[::-1], "endpoint": endpoint}
+
+    def check(headers=admin_auth_headers, **override):
+        return client.post(url, headers=headers, json={**status, **override})
+
+    assert check(registrar_auth_headers).status_code == 403
+    assert check().json() == {"confirmed": False}
+    assert db_session.query(PaymentClientRequest).count() == 0
+    assert all(not _paid_rows(db_session, visit) for visit in visits)
+    command = {**original, **({"visit_ids": ids} if endpoint == "grouped" else {"visit_id": ids[0]})}
+    path = GROUPED_URL if endpoint == "grouped" else SINGLE_URL
+    first = client.post(path, headers=admin_auth_headers, json=command)
+    assert first.status_code == 200, first.text
+    assert check(amount=10000).json() == {"confirmed": True}
+    assert check(other_cashier_headers).status_code == 409
+    assert check(patient_id=status["patient_id"] + 1).status_code == 409
+    assert check(visit_ids=[ids[0] + 100]).status_code == 409
+    assert check(amount=10001).status_code == 409
+    assert check(method="card").status_code == 409
+    assert check(method="click").status_code == 422
+    assert check(visit_ids=[]).status_code == 422
+    assert client.post(path, headers=admin_auth_headers, json=command).json() == first.json()
+    assert sum(row.amount for visit in visits for row in _paid_rows(db_session, visit)) == 10000
+    anchor = db_session.query(PaymentClientRequest).one()
+    anchor.request_fingerprint = None
+    db_session.commit()
+    assert check().status_code == 409
+
+
+def test_postgres_cashier_receipt_check_never_writes_during_an_uncommitted_payment(guarded_pg):
+    from app.api.v1.endpoints.cashier._payments import (
+        CashierReceiptCheck,
+        _payment_intent_fingerprint,
+        check_payment_receipt,
+    )
+
+    owner, runtime, ids = guarded_pg
+    with owner.begin() as conn:
+        _install_cashier_receipt_policy(conn, owner.dialect.default_schema_name, runtime.url.username)
+    check = CashierReceiptCheck(
+        client_request_id=uuid4(), patient_id=ids["patient"], visit_ids=[ids["visit"]],
+        amount=Decimal("1.25"), method="cash", endpoint="single",
+    )
+    fingerprint = _payment_intent_fingerprint(
+        endpoint="single", patient_id=check.patient_id, visit_ids=tuple(check.visit_ids),
+        amount=check.amount, method=check.method,
+    )
+    actor = User(id=ids["stage"])
+    with Session(runtime) as writer, Session(runtime) as reader:
+        assert payment_client_requests.reserve_cashier_writer(writer, deadline=0)
+        writer.add(PaymentClientRequest(
+            client_request_id=str(check.client_request_id), created_by=actor.id,
+            endpoint="single", request_fingerprint=fingerprint,
+            response_payload={"status": "paid", "patient_id": ids["patient"]},
+        ))
+        writer.flush()
+        assert not check_payment_receipt(check, reader, actor).confirmed
+        writer.commit()
+        assert check_payment_receipt(check, reader, actor).confirmed
+        assert reader.query(PaymentClientRequest).count() == 1
+        assert reader.query(Payment.id).count() == 0
