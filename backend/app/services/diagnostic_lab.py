@@ -1,9 +1,7 @@
 """Read a referred laboratory line through its managed release and review records."""
 
-from collections import Counter
-
 from fastapi import HTTPException
-from sqlalchemy import or_, select
+from sqlalchemy import String, cast, func, or_, select, tuple_
 from sqlalchemy.orm import aliased, selectinload
 
 from app.core.config import settings
@@ -185,7 +183,16 @@ def referral_lineage(*, source_filter, visit_id=None, referral_id=None):
     )
 
 
-def released(db, doctor, *, visit_id=None, referral_id=None):
+def signed_key(db, column):
+    # SQLite server_default CURRENT_TIMESTAMP omits fractions. Normalize it
+    # to the same precision as bound datetimes for comparisons at a tie.
+    if db.get_bind().dialect.name == "sqlite":
+        raw = cast(column, String)
+        return func.substr(raw + ".000000", 1, 26)
+    return column
+
+
+def released(db, doctor, *, visit_id=None, referral_id=None, before=None, limit=None):
     """Only a current finalized/printed report signed under its pinned configuration."""
     chain = referral_lineage(
         source_filter=DiagnosticReferral.source_doctor_id == doctor.id,
@@ -197,26 +204,17 @@ def released(db, doctor, *, visit_id=None, referral_id=None):
     event = LabReportWorkflowEvent
     config = LabClinicalConfigurationVersion
     review = LabResultReview
-    statement = (
+    # Reject ambiguous lineages or duplicate signing evidence BEFORE
+    # applying any cursor/limit. A page boundary must never disambiguate a report.
+    eligible = (
         select(
-            DiagnosticReferral,
-            VisitService,
-            Patient,
-            report,
-            event,
-            review.instance_id.isnot(None),
+            chain.c.referral_id,
+            func.min(event.id).label("event_id"),
         )
         .select_from(chain)
-        .join(DiagnosticReferral, DiagnosticReferral.id == chain.c.referral_id)
-        .join(VisitService, VisitService.id == DiagnosticReferral.visit_service_id)
-        .join(Patient, Patient.id == chain.c.patient_id)
         .join(report, report.id == chain.c.report_id)
         .join(event, event.instance_id == report.id)
         .join(config, config.id == report.clinical_configuration_version_id)
-        .outerjoin(
-            review,
-            (review.instance_id == report.id) & (review.reviewer_id == doctor.user_id),
-        )
         .where(
             report.managed_release.is_(True),
             report.finalized_at.isnot(None),
@@ -234,7 +232,38 @@ def released(db, doctor, *, visit_id=None, referral_id=None):
             )
             .exists(),
         )
+        .group_by(chain.c.referral_id)
+        .having(func.count() == 1)
+        .subquery()
     )
+    statement = (
+        select(
+            DiagnosticReferral,
+            VisitService,
+            Patient,
+            report,
+            event,
+            review.instance_id.isnot(None),
+        )
+        .select_from(eligible)
+        .join(DiagnosticReferral, DiagnosticReferral.id == eligible.c.referral_id)
+        .join(VisitService, VisitService.id == DiagnosticReferral.visit_service_id)
+        .join(Patient, Patient.id == DiagnosticReferral.patient_id)
+        .join(event, event.id == eligible.c.event_id)
+        .join(report, report.id == event.instance_id)
+        .outerjoin(
+            review,
+            (review.instance_id == report.id) & (review.reviewer_id == doctor.user_id),
+        )
+    )
+    if before is not None:
+        statement = statement.where(
+            tuple_(signed_key(db, report.finalized_at), DiagnosticReferral.id) < before
+        )
+    if limit is not None:
+        statement = statement.order_by(
+            report.finalized_at.desc(), DiagnosticReferral.id.desc()
+        ).limit(limit)
     if referral_id is None:
         statement = statement.options(
             selectinload(report.values),
@@ -242,10 +271,7 @@ def released(db, doctor, *, visit_id=None, referral_id=None):
             .selectinload(LabReportTemplateVersion.sections)
             .selectinload(LabReportSection.fields),
         )
-    rows = db.execute(statement).all()
-    counts = Counter(row[0].id for row in rows)
-    # An ambiguous branch or duplicate signing evidence cannot be acknowledged.
-    return [row for row in rows if counts[row[0].id] == 1]
+    return db.execute(statement).all()
 
 
 def conclusion(db, report):

@@ -1,5 +1,6 @@
 """No mock orders, tickets, execution attempts or reports."""
 
+from urllib.parse import urlencode
 from uuid import uuid4
 
 import pytest
@@ -428,6 +429,17 @@ def test_imaging_workflow(
             },
         )
         send(signer, "POST", BASE + f"/executions/{run['id']}/complete")
+        # Unsigned reports remain visible before every signed report.
+        room_page = room + "/studies?limit=1"
+        (unsigned,) = send(signer, "GET", room_page)
+        assert unsigned["execution_id"] == run["id"] and not unsigned["version"]
+        (signed,) = send(
+            signer,
+            "GET",
+            room_page + "&" + urlencode({"cursor": unsigned["next_cursor"]}),
+        )
+        assert signed["execution_id"] == eid and signed["next_cursor"] is None
+        send(signer, "GET", room_page + "&cursor=bad", expected=(422,))
         send(
             signer,
             "POST",
@@ -439,8 +451,23 @@ def test_imaging_workflow(
         )
         db.expire_all()
         assert db.get(Visit, child.visit_id).status == "completed"
+        # Ties must paginate by referral, including SQLite timestamps without fractions.
+        timestamp = db.query(DiagnosticResult.signed_at).first()[0]
+        db.query(DiagnosticResult).update({"signed_at": timestamp})
+        db.commit()
         reports = send(source, "GET", BASE + f"/visits/{visit.id}/results")
         assert len(reports) == 2
+        for route in (BASE + "/inbox", BASE + f"/visits/{visit.id}/results"):
+            page = route + "?limit=1"
+            (first,) = send(source, "GET", page)
+            assert first["id"] == child.id and first["next_cursor"]
+            (second,) = send(
+                source, "GET", page + "&" + urlencode({"cursor": first["next_cursor"]})
+            )
+            assert second["id"] == order.id and second["next_cursor"] is None
+            assert second["next_referral_id"] == child.id
+            send(source, "GET", page + "&cursor=bad", expected=(422,))
+            send(source, "GET", route + "?limit=101", expected=(422,))
         by_id = {row["id"]: row for row in reports}
         assert by_id[order.id]["next_referral_id"] == child.id
         assert by_id[order.id]["can_repeat"] is False

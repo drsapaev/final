@@ -100,6 +100,8 @@ class Version(Request):
 
 
 class StudyContext(BaseModel):
+    # Only the last record of a non-terminal page carries a continuation.
+    next_cursor: str | None = None
     visit_id: int
     patient_id: int
     patient_name: str

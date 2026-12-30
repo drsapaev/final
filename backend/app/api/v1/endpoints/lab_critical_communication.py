@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, PositiveInt
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -24,7 +24,10 @@ from app.services.lab_critical_communication import (
     escalate,
 )
 from app.services.lab_reporting import LabReportingDomainError
-from app.services.patient_access_audit import log_patient_access_many
+from app.services.patient_access_audit import (
+    PatientAccessAuditError,
+    log_patient_access_many,
+)
 
 router = APIRouter(
     prefix="/lab/critical-communications", tags=["lab-critical-communications"]
@@ -101,24 +104,28 @@ def list_communications(
     request: Request,
     response: Response,
     visit_id: Annotated[int | None, Query(gt=0)] = None,
+    visit_ids: Annotated[list[PositiveInt] | None, Query(min_length=1, max_length=50)] = None,
     before_id: Annotated[int | None, Query(gt=0)] = None,
     open_only: bool = True,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
 ):
+    if visit_ids is not None and visit_id is not None:
+        raise HTTPException(422, "Choose one visit filter")
+    visits = visit_ids if visit_id is None else [visit_id]
     query = select(LabCriticalCommunication, LabReportInstance.patient_id).join(
         LabReportInstance,
         LabReportInstance.id == LabCriticalCommunication.report_instance_id,
     )
     if not user.is_superuser and normalize_role_value(user.role) not in {"admin", "lab"}:
-        if visit_id is None:
+        if not visits:
             raise HTTPException(422, "Visit is required")
-        _doctor_allowed_visit_ids(db, user, requested_visit_ids=[visit_id])
+        _doctor_allowed_visit_ids(db, user, requested_visit_ids=visits)
         query = query.where(
             LabCriticalCommunication.recipient_user_id == user.id,
-            clinical_visit_id() == visit_id,
+            clinical_visit_id().in_(visits),
         )
-    elif visit_id is not None:
-        query = query.where(LabReportInstance.visit_id == visit_id)
+    elif visits:
+        query = query.where(LabReportInstance.visit_id.in_(visits))
     if before_id is not None:
         query = query.where(LabCriticalCommunication.id < before_id)
     if open_only:
@@ -128,14 +135,20 @@ def list_communications(
     rows = db.execute(query.order_by(LabCriticalCommunication.id.desc()).limit(limit)).all()
     items = _out_many(db, [task for task, _ in rows], user)
     if rows:
-        log_patient_access_many(
-            db,
-            actor_user=user,
-            resource_entries=[(patient_id, str(task.id)) for task, patient_id in rows],
-            resource_type="lab_critical_communication",
-            action="read",
-            request=request,
-        )
+        try:
+            log_patient_access_many(
+                db,
+                actor_user=user,
+                resource_entries=[(patient_id, str(task.id)) for task, patient_id in rows],
+                resource_type="lab_critical_communication",
+                action="read",
+                request=request,
+                required=True,
+            )
+        except PatientAccessAuditError:
+            raise HTTPException(
+                503, "Unable to record access", headers={"Cache-Control": "no-store"}
+            ) from None
     response.headers["Cache-Control"] = "private, no-store"
     return items
 

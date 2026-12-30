@@ -4,7 +4,7 @@ from collections import defaultdict
 from datetime import UTC, datetime
 
 from fastapi import HTTPException
-from sqlalchemy import func
+from sqlalchemy import func, tuple_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -626,7 +626,27 @@ def _completed(db, room_id):
     )
 
 
-def studies(db, actor, room_id):
+def _decode_cursor(cursor, *, room=False):
+    if cursor is None:
+        return None
+    try:
+        marker, raw_id = cursor.split("|")
+        identity = int(raw_id)
+        if not 0 < identity <= 2147483647:
+            raise ValueError
+        if room:
+            if marker not in {"0", "1"}:
+                raise ValueError
+            return marker == "1", identity
+        stamp = datetime.fromisoformat(marker)
+        if stamp.isoformat(timespec="microseconds") != marker:
+            raise ValueError
+        return stamp, identity
+    except ValueError:
+        raise HTTPException(422, "invalid_diagnostic_cursor") from None
+
+
+def studies(db, actor, room_id, *, limit=25, cursor=None):
     _assigned(db, actor, room_id)
     latest = _latest(db)
     query = (
@@ -640,7 +660,18 @@ def studies(db, actor, room_id):
         .add_columns(DiagnosticResult)
         .order_by(DiagnosticResult.version.isnot(None), ServiceExecution.id.desc())
     )
-    return [
+    before = _decode_cursor(cursor, room=True)
+    if before is not None:
+        signed, identity = before
+        older = ServiceExecution.id < identity
+        # Unsigned rows come first, then each group is newest execution first.
+        query = query.filter(
+            (DiagnosticResult.version.isnot(None) & older)
+            if signed
+            else (DiagnosticResult.version.isnot(None) | older)
+        )
+    rows = query.limit(limit + 1).all()
+    results = [
         dto.Study(
             execution_id=e.id,
             visit_id=v.id,
@@ -650,8 +681,12 @@ def studies(db, actor, room_id):
             version=result.version if result else 0,
             conclusion=result.conclusion if result else None,
         )
-        for e, line, v, p, result in query
+        for e, line, v, p, result in rows[:limit]
     ]
+    if len(rows) > limit:
+        last = results[-1]
+        last.next_cursor = f"{int(last.version > 0)}|{last.execution_id}"
+    return results
 
 
 def sign(db, actor, room_id, execution_id, data):
@@ -727,36 +762,58 @@ def _reports(db, doctor):
     )
 
 
-def inbox(db, actor, visit_id=None):
+def inbox(db, actor, visit_id=None, *, limit=25, cursor=None):
     doctor = _doctor(db, actor)
     query = _reports(db, doctor)
     if visit_id is not None:
         query = query.filter(DiagnosticReferral.source_visit_id == visit_id)
-    results = [
-        dto.Result(
-            id=row.id,
-            repeat_of_id=row.repeat_of_id,
-            repeat_version=row.repeat_version,
-            repeat_reason=row.repeat_reason,
-            source_visit_id=row.source_visit_id,
-            visit_id=result.visit_id,
-            patient_id=patient.id,
-            patient_name=_patient_name(patient),
-            service_name=line.name,
-            execution_id=result.execution_id,
-            version=result.version,
-            conclusion=result.conclusion,
-            signed_at=result.signed_at,
-            signed_by=result.signed_by,
-            acknowledged=ack is not None,
+    before = _decode_cursor(cursor)
+    if before is not None:
+        query = query.filter(
+            tuple_(
+                diagnostic_lab.signed_key(db, DiagnosticResult.signed_at),
+                DiagnosticReferral.id,
+            )
+            < before
         )
-        for row, result, line, patient, ack in query.order_by(
-            DiagnosticResult.id.desc()
-        )
-    ]
-    for row, line, patient, report, event, reviewed in diagnostic_lab.released(
-        db, doctor, visit_id=visit_id
-    ):
+    # Fetch a bounded prefix from each source and merge BEFORE formatting,
+    # enrichment or audit. A referral identifies one current release.
+    imaging = (
+        query.order_by(DiagnosticResult.signed_at.desc(), DiagnosticReferral.id.desc())
+        .limit(limit + 1)
+        .all()
+    )
+    labs = diagnostic_lab.released(
+        db, doctor, visit_id=visit_id, before=before, limit=limit + 1
+    )
+    ordered = [(row[1].signed_at, row[0].id, row) for row in imaging]
+    ordered.extend((row[3].finalized_at, row[0].id, row) for row in labs)
+    ordered.sort(key=lambda item: item[:2], reverse=True)
+    results = []
+    for signed_at, _, entry in ordered[:limit]:
+        if isinstance(entry[1], DiagnosticResult):
+            row, result, line, patient, ack = entry
+            results.append(
+                dto.Result(
+                    id=row.id,
+                    repeat_of_id=row.repeat_of_id,
+                    repeat_version=row.repeat_version,
+                    repeat_reason=row.repeat_reason,
+                    source_visit_id=row.source_visit_id,
+                    visit_id=result.visit_id,
+                    patient_id=patient.id,
+                    patient_name=_patient_name(patient),
+                    service_name=line.name,
+                    execution_id=result.execution_id,
+                    version=result.version,
+                    conclusion=result.conclusion,
+                    signed_at=signed_at,
+                    signed_by=result.signed_by,
+                    acknowledged=ack is not None,
+                )
+            )
+            continue
+        row, line, patient, report, event, reviewed = entry
         results.append(
             dto.Result(
                 id=row.id,
@@ -808,9 +865,12 @@ def inbox(db, actor, visit_id=None):
             )
     if any(result.lab_report_id is not None for result in results):
         _finish(db)
-    return sorted(
-        results, key=lambda result: result.signed_at.timestamp(), reverse=True
-    )
+    if len(ordered) > limit:
+        last = results[-1]
+        last.next_cursor = (
+            f"{last.signed_at.isoformat(timespec='microseconds')}|{last.id}"
+        )
+    return results
 
 
 def acknowledge(db, actor, referral_id, data):

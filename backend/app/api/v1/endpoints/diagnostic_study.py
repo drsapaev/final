@@ -7,6 +7,7 @@ from fastapi import (
     BackgroundTasks,
     Depends,
     HTTPException,
+    Query,
     Request,
     Response,
 )
@@ -36,6 +37,8 @@ from app.services.patient_access_audit import (
 
 router = APIRouter()
 DB = Annotated[Session, Depends(get_db)]
+PageLimit = Annotated[int, Query(ge=1, le=100)]
+Cursor = Annotated[str | None, Query(min_length=1, max_length=80)]
 Admin = Annotated[User, Depends(require_active_roles("Admin"))]
 Physician = Annotated[User, Depends(require_active_roles("Doctor"))]
 Registrar = Annotated[User, Depends(require_active_roles("Registrar", "Admin"))]
@@ -99,9 +102,15 @@ def _audit_reads(
 
 
 def _results(
-    db: Session, actor: User, request: Request, response: Response, visit_id: int | None
+    db: Session,
+    actor: User,
+    request: Request,
+    response: Response,
+    visit_id: int | None,
+    limit: int,
+    cursor: str | None,
 ) -> list[dto.Result]:
-    rows = service.inbox(db, actor, visit_id)
+    rows = service.inbox(db, actor, visit_id, limit=limit, cursor=cursor)
     # A referral can have several signed versions, including amendments.
     _audit_reads(
         db,
@@ -129,15 +138,28 @@ def pending(db: DB, actor: Registrar, request: Request, response: Response):
 
 
 @router.get("/inbox", response_model=list[dto.Result])
-def inbox(db: DB, actor: Physician, request: Request, response: Response):
-    return _results(db, actor, request, response, None)
+def inbox(
+    db: DB,
+    actor: Physician,
+    request: Request,
+    response: Response,
+    limit: PageLimit = 25,
+    cursor: Cursor = None,
+):
+    return _results(db, actor, request, response, None, limit, cursor)
 
 
 @router.get("/visits/{visit_id}/results", response_model=list[dto.Result])
 def visit_results(
-    visit_id: int, db: DB, actor: Physician, request: Request, response: Response
+    visit_id: int,
+    db: DB,
+    actor: Physician,
+    request: Request,
+    response: Response,
+    limit: PageLimit = 25,
+    cursor: Cursor = None,
 ):
-    return _results(db, actor, request, response, visit_id)
+    return _results(db, actor, request, response, visit_id, limit, cursor)
 
 
 @router.post("/referrals/{referral_id}/acknowledge", response_model=dto.Version)
@@ -295,9 +317,15 @@ def interrupt_entry(
 
 @router.get("/rooms/{room_id}/studies", response_model=list[dto.Study])
 def studies(
-    room_id: int, db: DB, actor: Physician, request: Request, response: Response
+    room_id: int,
+    db: DB,
+    actor: Physician,
+    request: Request,
+    response: Response,
+    limit: PageLimit = 25,
+    cursor: Cursor = None,
 ):
-    rows = service.studies(db, actor, room_id)
+    rows = service.studies(db, actor, room_id, limit=limit, cursor=cursor)
     _audit_reads(
         db,
         actor,

@@ -1,5 +1,6 @@
 """Referred lab results are released and corrected by the laboratory only."""
 
+from urllib.parse import urlencode
 from uuid import uuid4
 
 import pytest
@@ -44,7 +45,7 @@ from tests.unit.test_lab_managed_release import (
     "scenario", ["grouped", "direct", "single", "ambiguous", "repeat"]
 )
 def test_referred_lab_release_and_correction(
-    client, db_session, registrar_user, scenario, admin_user
+    client, db_session, registrar_user, scenario, admin_user, monkeypatch
 ):
     other_order = scenario == "ambiguous"
     db = db_session
@@ -292,7 +293,10 @@ def test_referred_lab_release_and_correction(
         refund_path = f"/api/v1/cashier/payments/{payment['id']}/refund"
         receipt = send(cashier, "POST", refund_path, body)
         assert send(cashier, "POST", refund_path, body) == receipt
-        for selected in ([sibling.visit_service_id], [line_id, sibling.visit_service_id]):
+        for selected in (
+            [sibling.visit_service_id],
+            [line_id, sibling.visit_service_id],
+        ):
             send(
                 entrant,
                 "POST",
@@ -302,10 +306,14 @@ def test_referred_lab_release_and_correction(
                 str(uuid4()),
             )
             send(
-                entrant, "POST", f"/api/v1/lab/visits/{row.visit_id}/specimens",
+                entrant,
+                "POST",
+                f"/api/v1/lab/visits/{row.visit_id}/specimens",
                 {
-                    "request_id": str(uuid4()), "material_code": "synthetic-blood",
-                    "container_code": "synthetic-tube", "visit_service_ids": selected,
+                    "request_id": str(uuid4()),
+                    "material_code": "synthetic-blood",
+                    "container_code": "synthetic-tube",
+                    "visit_service_ids": selected,
                 },
                 (409,),
             )
@@ -370,7 +378,9 @@ def test_referred_lab_release_and_correction(
         )
         assert all(item["lab_report_id"] != instance.id for item in results())
         if instance.supersedes_instance_id is None:
-            active_ticket = db.query(OnlineQueueEntry).filter_by(visit_id=instance.visit_id).one()
+            active_ticket = (
+                db.query(OnlineQueueEntry).filter_by(visit_id=instance.visit_id).one()
+            )
             assert active_ticket.status == "waiting" and active_ticket.served_at is None
         return lab.finalize(
             instance.id,
@@ -444,6 +454,16 @@ def test_referred_lab_release_and_correction(
             (followup.id, approved.id),
         }
         assert sum("142" in r["conclusion"] for r in results()) == 1
+        page = base + "/inbox?limit=1"
+        (first,) = send(source, "GET", page)
+        (second,) = send(
+            source, "GET", page + "&" + urlencode({"cursor": first["next_cursor"]})
+        )
+        assert [first["lab_report_id"], second["lab_report_id"]] == [
+            approved.id,
+            released.id,
+        ]
+        assert second["next_cursor"] is None
         return
     if additional:
         assert (ticket.status, study_visit.status, report.order.status) == (
@@ -545,6 +565,18 @@ def test_referred_lab_release_and_correction(
     assert task.recipient_user_id == source.id and task.state == "pending"
     task_url = f"{tasks}/{task.id}"
     listed = send(source, "GET", inbox)
+    batch = tasks + f"?visit_ids={visit.id}&visit_ids={visit.id}"
+    assert listed == send(source, "GET", batch)
+    send(other, "GET", batch, expected=(403,))
+    send(source, "GET", batch + "&visit_ids=2147483647", expected=(403,))
+    send(source, "GET", batch + f"&visit_id={visit.id}", expected=(422,))
+    send(source, "GET", batch + "&visit_ids=0", expected=(422,))
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            "app.services.patient_access_audit._build_patient_access_entry",
+            lambda *args, **kwargs: None,
+        )
+        send(source, "GET", batch, expected=(503,))
     assert [item["id"] for item in listed] == [task.id]
     assert listed[0]["available_actions"] == ["acknowledge"]
     send(source, "GET", tasks + f"?visit_id={row.visit_id}", expected=(403,))

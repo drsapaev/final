@@ -2,6 +2,7 @@
 
 import secrets
 from contextlib import contextmanager
+from urllib.parse import urlencode
 from uuid import uuid4
 
 import pytest
@@ -318,6 +319,19 @@ def _review(send, people, patient, visit, pending, reports, sign):
     path = BASE + f"/visits/{visit}/results"
     results = send(source, "GET", path)
     assert len(results) == 3 and results == send(source, "GET", BASE + "/inbox")
+    # Exercise the true PostgreSQL timestamp precision and the mixed
+    # imaging/laboratory cursor through the restricted web login.
+    cursor = None
+    for expected in results:
+        params = {"limit": 1}
+        if cursor:
+            params["cursor"] = cursor
+        (row,) = send(source, "GET", BASE + "/inbox?" + urlencode(params))
+        cursor = row.pop("next_cursor")
+        assert row == {
+            key: value for key, value in expected.items() if key != "next_cursor"
+        }
+    assert cursor is None
     assert not send(people["xray"], "GET", BASE + "/inbox")
     by_id = {row["id"]: row for row in results}
     for tag in STUDIES:
@@ -344,6 +358,7 @@ def _review(send, people, patient, visit, pending, reports, sign):
     tasks = "/api/v1/lab/critical-communications"
     inbox = tasks + f"?visit_id={visit}"
     (task,) = send(source, "GET", inbox)
+    assert [task] == send(source, "GET", tasks + f"?visit_ids={visit}")
     assert task["report_instance_id"] == reports["id"]
     assert task["available_actions"] == ["acknowledge"]
     receipt = f"{tasks}/{task['id']}/acknowledge"
