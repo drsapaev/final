@@ -2530,6 +2530,38 @@ def test_instance_update_advances_token_monotonically(
 
 
 @pytest.mark.integration
+def test_lab_queue_today_preserves_distinct_sources_and_only_issued_tickets(
+    client, auth_headers, monkeypatch
+):
+    from app.api.v1.endpoints import registrar_integration as ri
+
+    entries = [
+        {"id": 42, "record_kind": "online_queue", "patient_id": 1, "visit_id": 80,
+         "number": 17, "queue_entry_id": 42, "payment_status": "partial"},
+        {"id": 42, "record_kind": "visit", "patient_id": 2, "visit_id": 42,
+         "number": None, "queue_entry_id": None, "payment_status": "pending"},
+        {"id": 42, "record_kind": "appointment", "patient_id": 3,
+         "appointment_id": 42, "payment_status": "reconciliation_required"},
+    ]
+    monkeypatch.setattr(ri, "get_today_queues_page", lambda **kwargs: {
+        "queues": [{"specialty": "lab", "entries": entries}],
+        "total_entries": len(entries),
+    })
+    response = client.get("/api/v1/lab/queue/today", headers=auth_headers)
+    assert response.status_code == 200
+    rows = response.json()["entries"]
+    assert [
+        (r["record_kind"], r["id"], r["patient_id"], r["visit_id"], r["appointment_id"],
+         r["queue_entry_id"], r["queue_number"], r["payment_status"])
+        for r in rows
+    ] == [
+        ("online_queue", 42, 1, 80, None, 42, 17, "partial"),
+        ("visit", 42, 2, 42, None, None, None, "pending"),
+        ("appointment", 42, 3, None, 42, None, None, "reconciliation_required"),
+    ]
+
+
+@pytest.mark.integration
 def test_lab_queue_today_paginates_honestly(client, auth_headers, monkeypatch):
     """PR7: total — весь день (до слайса), entries — только запрошенный
     slice; порядок registrar не меняется. Фасад принимает limit/offset

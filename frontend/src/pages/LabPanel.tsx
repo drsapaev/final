@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { useLocation, useNavigate } from 'react-router-dom';
 import { Alert, Button, Card } from '../components/ui/macos';
 import LabQueueWorkbench from '../components/laboratory/LabQueueWorkbench';
+import { labQueueKey, sameLabQueueRow } from '../components/laboratory/labQueueIdentity';
 import LabSpecimenWorkbench from '../components/laboratory/LabSpecimenWorkbench';
 import LabOrderIdentity from '../components/laboratory/LabOrderIdentity';
 import LabOperationsWorkbench from '../components/laboratory/LabOperationsWorkbench';
@@ -105,16 +106,6 @@ function getInstancePatientId(instance: Record<string, unknown> | null) {
 function getPositiveId(value: unknown): number | null {
   const id = typeof value === 'string' || typeof value === 'number' ? Number(value) : 0;
   return Number.isSafeInteger(id) && id > 0 ? id : null;
-}
-
-function getAppointmentSelectionKey(appointment: Record<string, unknown> | null) {
-  if (!appointment) return null;
-  if (appointment.order_id != null) return `order:${String(appointment.order_id)}`;
-  if (appointment.appointment_id != null) return `appointment:${String(appointment.appointment_id)}`;
-  if (appointment.id != null) return `row:${String(appointment.id)}`;
-  if (appointment.visit_id != null) return `visit:${String(appointment.visit_id)}`;
-  if (appointment.patient_id != null) return `patient:${String(appointment.patient_id)}`;
-  return null;
 }
 
 function appointmentMatchesInstance(
@@ -322,7 +313,7 @@ export default function LabPanel() {
       epoch: labOperationEpochRef.current,
       selectionKey: instanceId != null
         ? `instance:${String(instanceId)}`
-        : getAppointmentSelectionKey(appointment),
+        : labQueueKey(appointment),
       patientId: (
         appointment?.patient_id
         ?? activeInstancePatientIdRef.current
@@ -423,13 +414,13 @@ export default function LabPanel() {
   const reportHistoryRequestRef = useRef(0);
   const recentReportsRequestRef = useRef(0);
 
-  const mergeResolvedVisitIntoState = useCallback((appointmentId: string | number, visitId: string | number) => {
-    if (!appointmentId || !visitId) {
+  const mergeResolvedVisitIntoState = useCallback((appointment: Record<string, unknown>, visitId: string | number) => {
+    if (!appointment.appointment_id || !visitId) {
       return;
     }
     setAppointments((current) => {
       const next = current.map((item) =>
-        item.appointment_id === appointmentId && !item.visit_id
+        sameLabQueueRow(appointment, item) && !item.visit_id
           ? { ...item, visit_id: visitId }
           : item
       );
@@ -437,7 +428,7 @@ export default function LabPanel() {
       return next;
     });
     setSelectedAppointment((current) => {
-      if (!current || current.appointment_id !== appointmentId || current.visit_id) {
+      if (!current || !sameLabQueueRow(appointment, current) || current.visit_id) {
         return current;
       }
       const next = { ...current, visit_id: visitId };
@@ -586,15 +577,7 @@ export default function LabPanel() {
   const refreshSelectedAppointmentFromEntries = useCallback((entries: Record<string, unknown>[]) => {
     const current = selectedAppointmentRef.current;
     if (!current) return false;
-    const refreshed = entries.find(
-      (item) => {
-        if (item.order_id != null || current.order_id != null) {
-          return item.order_id != null && current.order_id != null && String(item.order_id) === String(current.order_id);
-        }
-        return (current.id != null && item.id === current.id)
-          || (current.appointment_id != null && item.appointment_id === current.appointment_id);
-      }
-    );
+    const refreshed = entries.find((item) => sameLabQueueRow(current, item));
     if (!refreshed) return false;
     selectedAppointmentRef.current = refreshed;
     selectedAppointmentPatientIdRef.current = (
@@ -767,8 +750,14 @@ export default function LabPanel() {
         return;
       }
       const newEntries = normalizeListPayload(payload?.entries ?? []);
-      const seen = new Set(appointmentsRef.current.map((entry) => entry.id));
-      const merged = [...appointmentsRef.current, ...newEntries.filter((entry) => !seen.has(entry.id))];
+      const seen = new Set(appointmentsRef.current.map(labQueueKey));
+      const merged = [...appointmentsRef.current, ...newEntries.filter((entry) => {
+        const key = labQueueKey(entry);
+        if (key == null) return true;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      })];
       appointmentsRef.current = merged;
       setAppointments(merged);
       if (!refreshSelectedAppointmentFromEntries(newEntries)) {
@@ -1105,8 +1094,8 @@ export default function LabPanel() {
       setTemplateResolution(resolution);
       const apptId = appointment?.appointment_id as string | number | undefined;
       const visitId = resolution?.visit_id as string | number | undefined;
-      if (apptId && visitId && !appointment.visit_id) {
-        mergeResolvedVisitIntoState(apptId, visitId);
+      if (apptId && visitId && appointment && !appointment.visit_id) {
+        mergeResolvedVisitIntoState(appointment, visitId);
       }
     } catch (error) {
       if (requestId !== templateResolutionRequestRef.current) return;

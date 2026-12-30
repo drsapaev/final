@@ -71,15 +71,18 @@ vi.mock('../../services/print', () => ({
 // Test double: plain cards (the real virtualizer measures through rAF) with
 // an explicit load-more trigger; ownership assertions do not depend on it.
 vi.mock('../../components/laboratory/VirtualizedQueueList', () => ({
-  default: ({ appointments, onOpenAppointment, onLoadMore }: {
+  default: ({ appointments, selectedAppointment, onOpenAppointment, onLoadMore }: {
     appointments: Array<Record<string, unknown>>;
+    selectedAppointment?: Record<string, unknown> | null;
     onOpenAppointment: (appointment: Record<string, unknown>) => void;
     onLoadMore?: () => void;
   }) => (
-    <div className="lqw-virtualized-list" data-testid="vql">
+    <div className="lqw-virtualized-list" data-testid="vql"
+      data-selected-patient={String(selectedAppointment?.patient_id ?? '')}
+      data-selected-visit={String(selectedAppointment?.visit_id ?? '')}>
       {appointments.map((appointment) => (
         <div
-          key={String(appointment.id)}
+          key={JSON.stringify([appointment.id, appointment.patient_id, appointment.visit_id, appointment.appointment_id])}
           data-testid={`vql-row-${appointment.id}`}
           role="button"
           tabIndex={0}
@@ -194,6 +197,53 @@ it('refreshes the loaded worklist depth with fresh cursors before replacing queu
 // The jsdom test renders two 50-row pages and a second 100-row snapshot.
 // Keep the complete cursor and atomic replacement assertions; allow slower CI.
 }, 15_000);
+
+describe('lab queue fallback row identity', () => {
+  const ticket = {
+    id: 42, patient_id: 11, visit_id: 81, record_kind: 'online_queue',
+    queue_entry_id: 42, queue_number: 17, patient_fio: 'SYNTHETIC-TICKET', status: 'waiting',
+  };
+
+  async function openFallback(status: number) {
+    listWorklistMock.mockRejectedValueOnce(Object.assign(new Error('Legacy server'), { status }));
+    render(<MemoryRouter initialEntries={['/lab?tab=queue']}>
+      <ThemeProvider><LabDirtyGuardProvider><LabPanel /></LabDirtyGuardProvider></ThemeProvider>
+    </MemoryRouter>);
+    await settle();
+  }
+
+  it.each([404, 405])('keeps colliding ticket, visit and appointment IDs on fallback %s', async (status) => {
+    const first = status === 404 ? ticket : {
+      id: 42, patient_id: 11, visit_id: 81, patient_fio: 'SYNTHETIC-TICKET',
+    };
+    const visit = { id: 42, patient_id: 12, visit_id: 42, patient_fio: 'SYNTHETIC-VISIT' };
+    const appointment = { id: 42, patient_id: 12, appointment_id: 42, patient_fio: 'SYNTHETIC-APPOINTMENT' };
+    listQueueTodayMock.mockReset()
+      .mockResolvedValueOnce({ entries: [first], total: 3 })
+      .mockResolvedValueOnce({ entries: [first, visit, appointment], total: 3 });
+    await openFallback(status);
+    fireEvent.click(screen.getByTestId('vql-load-more'));
+    await settle();
+    expect(screen.getByText('SYNTHETIC-VISIT')).toBeInTheDocument();
+    expect(screen.getByText('SYNTHETIC-APPOINTMENT')).toBeInTheDocument();
+    expect(screen.getAllByText('SYNTHETIC-TICKET')).toHaveLength(1);
+  });
+
+  it.each([{ patient_id: 12 }, { visit_id: 82 }])('does not switch a selected ticket on refresh: %j', async (change) => {
+    listQueueTodayMock.mockReset()
+      .mockResolvedValueOnce({ entries: [ticket], total: 1 })
+      .mockResolvedValue({ entries: [{ ...ticket, ...change, patient_fio: 'SYNTHETIC-OTHER' }], total: 1 });
+    await openFallback(404);
+    const refresh = screen.getByRole('button', { name: /Yangilash|Обновить|Refresh/i });
+    fireEvent.click(screen.getByTestId('vql-row-42'));
+    await settle();
+    fireEvent.click(refresh);
+    await settle();
+    expect(screen.getByTestId('vql-row-42')).toHaveTextContent('SYNTHETIC-OTHER');
+    expect(screen.getByTestId('vql')).toHaveAttribute('data-selected-patient', '11');
+    expect(screen.getByTestId('vql')).toHaveAttribute('data-selected-visit', '81');
+  });
+});
 
 describe('LABQ-FE-001 — a load-more page is owned by the queue generation it was launched in', () => {
   beforeEach(() => {

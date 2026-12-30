@@ -42,6 +42,18 @@ function renderCard(onOpenAppointment: ReturnType<typeof vi.fn>) {
   );
 }
 
+it.each([false, true])('shows only an issued ticket number with a queue entry (worklist %s)', (worklist) => {
+  const row = { ...APPOINTMENT, ...(worklist ? { work_date: '2099-01-02', status: 'pending' } : {}) };
+  const card = (entry: number | null, number: number | null) =>
+    <QueueCard appointment={{ ...row, queue_entry_id: entry, queue_number: number }} onOpenAppointment={vi.fn()} />;
+  const { container, rerender } = render(card(42, 917));
+  expect(container).toHaveTextContent('917');
+  rerender(card(null, 917));
+  expect(container).not.toHaveTextContent('917');
+  rerender(card(917, null));
+  expect(container).not.toHaveTextContent('917');
+});
+
 describe('LABQ-FE-003 — patient-ID disclosure is a peer interactive region', () => {
   it('clicking the disclosure summary does NOT open the appointment (pre-fix: bubbled into the parent)', () => {
     const onOpenAppointment = vi.fn();

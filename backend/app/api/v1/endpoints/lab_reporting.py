@@ -404,8 +404,13 @@ def list_lab_queue_today(
 
             flat_entries.append(
                 {
-                    # Идентификаторы
+                    # Numeric IDs overlap across the three registrar sources.
+                    # Keep the original ID for older clients and carry the
+                    # source and the issued ticket separately.
                     "id": entry.get("id"),
+                    "record_kind": entry.get("record_kind"),
+                    "queue_entry_id": entry.get("queue_entry_id"),
+                    "queue_number": entry.get("number"),
                     "appointment_id": entry.get("appointment_id"),
                     "visit_id": entry.get("visit_id"),
                     "patient_id": entry.get("patient_id"),

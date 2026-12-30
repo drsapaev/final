@@ -55,6 +55,10 @@ interface MaskedPhoneProps {
  */
 function QueueCard({ appointment, isSelected = false, onOpenAppointment }: QueueCardProps) {
   const { t, language } = useTranslation();
+  const ticket = typeof appointment.queue_entry_id === 'number' && Number.isSafeInteger(appointment.queue_entry_id)
+    && appointment.queue_entry_id > 0 && typeof appointment.queue_number === 'number'
+    && Number.isSafeInteger(appointment.queue_number) && appointment.queue_number > 0
+    ? `${t('final.tgs_queue_number')} ${appointment.queue_number}` : null;
   const worklist = typeof appointment.work_date === 'string';
   const worklistStatus = appointment.status as keyof typeof worklistStatuses;
   const progress = appointment.progress as {
@@ -90,8 +94,8 @@ function QueueCard({ appointment, isSelected = false, onOpenAppointment }: Queue
           className="lqw-worklist-row"
           aria-label={[
             t('labWorkspace.openOrder') + ': ' + (appointment.patient_fio || t('queue.patient_no_name')),
-            identifier, studies,
-          ].join(' · ')}
+            identifier, ticket, studies,
+          ].filter(Boolean).join(' · ')}
           aria-current={isSelected || undefined}
           onClick={() => onOpenAppointment(appointment)}
         >
@@ -99,6 +103,7 @@ function QueueCard({ appointment, isSelected = false, onOpenAppointment }: Queue
             <strong>{appointment.patient_fio || t('queue.patient_no_name')}</strong>
             <span>
               {identifier}
+              {ticket && ` · ${ticket}`}
               {appointment.patient_birth_year != null && ` · ${String(appointment.patient_birth_year)}`}
             </span>
           </span>
@@ -154,6 +159,7 @@ function QueueCard({ appointment, isSelected = false, onOpenAppointment }: Queue
           </div>
           <div className="lqw-card-meta">
             {t('queue.visit')}: {appointment.visit_id || t('queue.visit_not_linked')}
+            {ticket && ` · ${ticket}`}
             {worklist && appointment.order_id != null && <> · {t('labWorkspace.orderId')} #{String(appointment.order_id)}</>}
             {worklist && appointment.patient_birth_year != null && <> · {String(appointment.patient_birth_year)}</>}
             {!worklist && <> | {t('queue.phone')}: <MaskedPhone phone={appointment.patient_phone} /></>}
