@@ -24,7 +24,7 @@ import './ConfirmVisitPage.css';
  * пациента на /not-found, при этом напоминание отмечалось доставленным.
  */
 
-type Phase = 'checking' | 'ready' | 'load-error' | 'invalid' | 'done';
+type Phase = 'checking' | 'ready' | 'load-error' | 'invalid' | 'uncertain' | 'done';
 
 const isAxiosLikeError = (
     err: unknown,
@@ -78,6 +78,7 @@ const ConfirmVisitPage = () => {
     const aliveRef = useRef(true);
     const activeTokenRef = useRef(token);
     const loadSequenceRef = useRef(0);
+    const uncertainAttemptTokenRef = useRef<string | null>(null);
 
     useEffect(() => {
         aliveRef.current = true;
@@ -89,6 +90,7 @@ const ConfirmVisitPage = () => {
     /** Загрузка карточки; только 400/404 делают ссылку недействительной. */
     const loadInfo = useCallback(async (requestedToken: string) => {
         const sequence = ++loadSequenceRef.current;
+        uncertainAttemptTokenRef.current = null;
         setStateToken(requestedToken);
         setPhase('checking');
         setInfo(null);
@@ -120,6 +122,7 @@ const ConfirmVisitPage = () => {
 
     useEffect(() => {
         activeTokenRef.current = token;
+        uncertainAttemptTokenRef.current = null;
         if (!token) {
             ++loadSequenceRef.current;
             setStateToken(token);
@@ -145,6 +148,7 @@ const ConfirmVisitPage = () => {
         try {
             const data = await confirmVisitByPwa(token);
             if (!aliveRef.current || activeTokenRef.current !== token) return;
+            uncertainAttemptTokenRef.current = null;
             setDoneMessage(data.message || t('final.cv_confirmed'));
             // ConfirmationResponse.queue_numbers is {[key: string]: unknown}[]
             // in the generated contract; the backend pins {queue_tag, number,
@@ -155,17 +159,27 @@ const ConfirmVisitPage = () => {
             setPhase('done');
         } catch (err) {
             if (!aliveRef.current || activeTokenRef.current !== token) return;
-            if (isAxiosLikeError(err)) {
-                const status = err.response?.status ?? 0;
-                if (status === 404 || status === 400) {
-                    // Токен больше не подтверждаем (неизвестен/уже подтверждён/
-                    // истек/канал) — терминальный экран с причиной сервера.
+            const status = isAxiosLikeError(err) ? err.response?.status : undefined;
+            if (status === 404 || status === 400) {
+                // A rejected retry cannot disambiguate a previous request
+                // whose response was lost. Do not claim success or invalidity.
+                if (uncertainAttemptTokenRef.current === token) {
+                    setInfo(null);
+                    setPhase('uncertain');
+                } else {
                     setInvalidReason(errorDetail(err) || t('final.cv_invalid_link'));
                     setPhase('invalid');
-                    return;
                 }
+                return;
             }
-            setActionError(errorDetail(err) || t('final.cv_error'));
+            if (!status || status === 408 || status >= 500) {
+                uncertainAttemptTokenRef.current = token;
+            }
+            setActionError(
+                uncertainAttemptTokenRef.current === token
+                    ? t('final.cv_result_unknown')
+                    : errorDetail(err) || t('final.cv_error'),
+            );
         } finally {
             if (aliveRef.current && activeTokenRef.current === token) setConfirming(false);
         }
@@ -220,6 +234,13 @@ const ConfirmVisitPage = () => {
                             {(stateToken === token && invalidReason) || t('final.cv_invalid_link')}
                         </p>
                         <p className="cv-status-hint">{t('final.cv_invalid_hint')}</p>
+                    </div>
+                )}
+
+                {visiblePhase === 'uncertain' && (
+                    <div className="cv-status" role="alert">
+                        <p className="cv-status-text">{t('final.cv_result_unknown')}</p>
+                        <p className="cv-status-hint">{t('final.cv_result_unknown_hint')}</p>
                     </div>
                 )}
 
