@@ -30,7 +30,7 @@ from app.models.online_queue import DailyQueue, OnlineQueueEntry
 from app.models.patient import Patient
 from app.models.patient_access_audit import PatientAccessAuditLog
 from app.models.visit import Visit
-from app.services.patient_subject_lock import lock_patient_subject
+from app.services.context_facades.patient_facade import lock_patient_subject
 
 logger = logging.getLogger(__name__)
 MAX_AGE = 900
