@@ -164,3 +164,27 @@ def test_real_sha256_roundtrip(tmp_path: Path):
     _write_archive(tmp_path, "local_prod_schema_public_x.dump.enc", payload)
     check = read_backup_check(tmp_path, now=time.time())
     assert check["status"] == "ok"
+
+
+@pytest.mark.parametrize("seconds_in_future", [1, 24 * 3600])
+def test_future_completed_at_is_unknown_not_ok(tmp_path: Path, seconds_in_future: int):
+    completed_at = datetime(2026, 9, 20, 12, 0, 0, tzinfo=UTC)
+    manifest = _write_manifest(tmp_path, completed_at_utc=completed_at.isoformat())
+    _write_archive(tmp_path, manifest["archive"])
+    check = read_backup_check(tmp_path, now=completed_at.timestamp() - seconds_in_future)
+    assert check["status"] == "unknown"
+    assert "future" in check["error"]
+
+
+@pytest.mark.parametrize(
+    ("age_seconds", "expected"),
+    [(0, "ok"), (26 * 3600, "ok"), (26 * 3600 + 1, "stale")],
+)
+def test_freshness_uses_exact_age_not_rounded_display(
+    tmp_path: Path, age_seconds: int, expected: str
+):
+    completed_at = datetime(2026, 9, 20, 12, 0, 0, tzinfo=UTC)
+    manifest = _write_manifest(tmp_path, completed_at_utc=completed_at.isoformat())
+    _write_archive(tmp_path, manifest["archive"])
+    check = read_backup_check(tmp_path, now=completed_at.timestamp() + age_seconds)
+    assert check["status"] == expected
