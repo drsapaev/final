@@ -350,7 +350,11 @@ export const useCashierActions = ({
     }
     if (refundInFlightRef.current) return;
 
-    const paymentKey = JSON.stringify([refundPaymentId, target, refundAmount, refundReason]);
+    // Match the server's two-decimal refund fingerprint without rounding
+    // or changing the submitted amount after a lost response.
+    const [units, fraction = ''] = refundAmount.split('.');
+    const amountKey = units.replace(/^0+(?=\d)/, '') + '.' + fraction.padEnd(2, '0');
+    const paymentKey = JSON.stringify([String(refundPaymentId), target, amountKey, refundReason]);
     const requestId = refundRequestIdsRef.current.get(paymentKey) ?? generateCashierClientRequestId();
     refundRequestIdsRef.current.set(paymentKey, requestId);
     refundInFlightRef.current = true;

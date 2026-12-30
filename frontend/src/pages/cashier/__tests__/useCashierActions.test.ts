@@ -309,6 +309,25 @@ describe('useCashierActions (PR-UI-14-4)', () => {
     expect(request.mock.calls[2][1].client_request_id).not.toBe(request.mock.calls[0][1].client_request_id);
   });
 
+  it('keeps an uncertain partial refund key across equivalent amount spellings until success', async () => {
+    const deps = makeDeps();
+    const request = vi.mocked(deps.paymentsApi.refundPayment);
+    request.mockResolvedValueOnce({ success: false, error: 'interrupted' })
+      .mockResolvedValueOnce({ success: false, error: 'interrupted' });
+    const dialog = { refundPaymentId: 4, refundAmount: '10.00', refundReason: 'SYNTHETIC' };
+    const { result, rerender } = renderActions(deps, dialog);
+    for (const amount of ['10.00', '10.01', '0010', '10.0']) {
+      dialog.refundAmount = amount;
+      rerender();
+      await act(async () => { await result.current.handleRefund({ visit_service_id: 7 }); });
+    }
+    const [original, changed, retry, next] = request.mock.calls.map(([, payload]) => payload.client_request_id);
+    expect(original).toBeTruthy();
+    expect(retry).toBe(original);
+    expect(changed).not.toBe(original);
+    expect(next).not.toBe(original);
+  });
+
   it('handleRefund keeps the operation key on retry and prevents overlapping submissions', async () => {
     const deps = makeDeps();
     const request = vi.mocked(deps.paymentsApi.refundPayment);

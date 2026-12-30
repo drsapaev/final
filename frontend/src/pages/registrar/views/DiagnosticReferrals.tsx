@@ -179,6 +179,12 @@ export default function DiagnosticReferrals({ disabled, onRegistered, t }: Props
     if (error !== 'uncertain') setConfirmation(null);
   };
 
+  // A closed dialog discards the worklist. An uncertain retry still owns
+  // the exact submitted lines and must show their original quoted prices.
+  const additionalLines = !confirmation ? [] : error === 'uncertain'
+    ? confirmation.additional
+    : pending.filter(row => compatible(confirmation.referral, row));
+
   return <>
     <Button variant="secondary" disabled={disabled}
       onClick={() => confirmation && error === 'uncertain' ? setOpen(true) : void refresh()}>
@@ -200,10 +206,10 @@ export default function DiagnosticReferrals({ disabled, onRegistered, t }: Props
             {confirmation.additional.length > 0 && ` · ${confirmation.prices[confirmation.referral.id]} ${confirmation.referral.currency}`}
           </span>
           <span>{t('registrarPanel.referrals_source')} № {confirmation.referral.source_visit_id}{repeatLabel(confirmation.referral)}</span>
-          {pending.some(row => compatible(confirmation.referral, row)) && (
+          {additionalLines.length > 0 && (
             <fieldset className="flex flex-col gap-2" disabled={busy || disabled || error === 'uncertain'}>
               <legend>{t('registrarPanel.referrals_together')}</legend>
-              {pending.filter(row => compatible(confirmation.referral, row)).map(row => {
+              {additionalLines.map(row => {
                 const selected = confirmation.additional.some(item => item.id === row.id);
                 const label = `${row.service_name} · ${confirmation.prices[row.id] ?? row.price} ${row.currency}${repeatLabel(row)}`;
                 return <label key={row.id} className="flex items-center gap-2">

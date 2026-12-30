@@ -163,6 +163,39 @@ describe('Compatible laboratory referrals', () => {
     expect(api.post).not.toHaveBeenCalled();
   });
 
+  it('shows the exact submitted lines and prices when reopening an uncertain grouped cart', async () => {
+    vi.mocked(api.get).mockResolvedValueOnce({ data: [
+      first, second, { ...second, id: 14, service_id: 34, service_name: 'SYNTHETIC-C' },
+    ] } as never).mockResolvedValue({ data: [] } as never);
+    vi.mocked(api.post).mockResolvedValueOnce({
+      data: { ...quote, total_amount: '181000.00', items: [
+        line(first), { ...line(second), final_price: '91000.00' },
+      ], quote_token: 'combined' },
+    } as never);
+    vi.mocked(createRegistrarCart).mockRejectedValueOnce(new Error('offline')).mockResolvedValue({
+      ...receipt, queue_numbers: { '71': [{ queue_tag: 'laboratory', number: 5 }] },
+    });
+    render(<ThemeProvider><DiagnosticReferrals t={(k) => k} disabled={false} /></ThemeProvider>);
+    const trigger = screen.getByText('registrarPanel.referrals_title');
+    fireEvent.click(trigger);
+    fireEvent.click(await screen.findByText(/SYNTHETIC-A/));
+    fireEvent.click(await screen.findByRole('checkbox', { name: /SYNTHETIC-B/ }));
+    expect(await screen.findByText('181000.00 UZS')).toBeVisible();
+    fireEvent.click(screen.getByText('registrarPanel.referrals_confirm'));
+    expect(await screen.findByText('registrarPanel.ds_retry')).toBeVisible();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByText('registrarPanel.ds_retry')).toBeNull();
+    fireEvent.click(trigger);
+    expect(screen.getByText(/SYNTHETIC-A/)).toHaveTextContent('90000 UZS');
+    expect(screen.getByText(/SYNTHETIC-B · 91000.00 UZS/)).toBeVisible();
+    expect(screen.queryByText(/SYNTHETIC-C/)).toBeNull();
+    fireEvent.click(screen.getByText('registrarPanel.ds_retry'));
+    expect(await screen.findByText(/№ 5/)).toBeVisible();
+    const [original, retry] = vi.mocked(createRegistrarCart).mock.calls;
+    expect(retry).toEqual(original);
+    expect(api.post).toHaveBeenCalledTimes(2);
+  });
+
   it('requotes only a compatible group and binds both lines to one new ticket', async () => {
     vi.mocked(api.get).mockResolvedValueOnce({ data: [
       first, second, { ...second, id: 14, source_visit_id: 46 }, { ...second, id: 15, patient_id: 9 },
