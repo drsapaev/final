@@ -650,22 +650,38 @@ export default function NotificationPreferences() {
   );
   const hasChanges = hasSettingsChanges || hasPolicyChanges;
 
+  function clearIdentityDrafts() {
+    setUserId(null);
+    setSettings(null);
+    setDraft(null);
+    setPolicyError('');
+    setPolicyLoaded(false);
+    setPolicySettings(null);
+    setPolicyDraft(null);
+  }
+
   async function loadSettings({ force = false }: { force?: boolean } = {}) {
+    let resolvedUserId: string | number | null = null;
     try {
       setLoading(true);
       setError('');
       setSuccess('');
-      setPolicyError('');
-      setPolicyLoaded(false);
-      setPolicySettings(null);
-      setPolicyDraft(null);
 
-      let resolvedUserId = resolveCurrentUserId();
+      resolvedUserId = resolveCurrentUserId();
       if (!resolvedUserId) {
         const user = await me();
         resolvedUserId = user.id;
       }
 
+      // Channel refresh is independent of the loaded policy. Preserve its
+      // draft only after confirming the same identity; never carry edits
+      // across an account change or an unresolved identity lookup.
+      if (resolvedUserId !== userId) {
+        clearIdentityDrafts();
+      }
+      if (!resolvedUserId) {
+        throw new Error(t('misc.np_load_error'));
+      }
       setUserId(resolvedUserId);
       const nextSettings = await fetchNotificationSettings(resolvedUserId, { force });
       setSettings(nextSettings);
@@ -673,6 +689,9 @@ export default function NotificationPreferences() {
       setLastSavedAt(new Date());
       logger.info('[FIX:PROFILE] Loaded notification preferences', { userId: resolvedUserId });
     } catch (err: unknown) {
+      if (!resolvedUserId || resolvedUserId !== userId) {
+        clearIdentityDrafts();
+      }
       logger.error('Failed to load notification settings:', err);
       setError(getErrorMessage(err) || t('misc.np_load_error'));
     } finally {
@@ -845,7 +864,7 @@ export default function NotificationPreferences() {
               <Button
                 variant="outline"
                 onClick={() => loadSettings({ force: true })}
-                disabled={saving}
+                disabled={saving || policyLoading}
                 startIcon={<RefreshCw size={16} />}
               >
                 {t('misc.np_refresh')}

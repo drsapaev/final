@@ -160,6 +160,95 @@ describe('NotificationPreferences', () => {
     expect(push).toBeChecked();
   });
 
+  it.each(['success', 'failure'])('keeps an unsaved policy draft after same-user channel refresh %s', async (outcome) => {
+    renderPreferences(<NotificationPreferences />);
+    await screen.findByText('Каналы уведомлений');
+    fireEvent.click(screen.getByRole('button', { name: 'Загрузить anti-noise policy' }));
+
+    const dnd = await screen.findByRole('switch', { name: 'Do Not Disturb' });
+    fireEvent.click(dnd);
+    expect(dnd).toBeChecked();
+
+    if (outcome === 'failure') {
+      notificationGetSettings.mockRejectedValueOnce({ response: { status: 503 } });
+    } else {
+      notificationGetSettings.mockResolvedValueOnce({ ...baseSettings, sms_emergency: false });
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить', exact: true }));
+
+    expect(await screen.findByRole('switch', { name: 'Do Not Disturb' })).toBeChecked();
+    expect(notificationGetPolicy).toHaveBeenCalledTimes(1);
+    const save = screen.getByRole('button', { name: /сохранить настройки/i });
+    expect(save).not.toBeDisabled();
+    fireEvent.click(save);
+
+    await waitFor(() => expect(notificationUpdatePolicy).toHaveBeenCalledWith(
+      20, expect.objectContaining({ dnd: expect.objectContaining({ enabled: true }) })
+    ));
+    expect(notificationUpdateSettings).not.toHaveBeenCalled();
+  });
+
+  it('does not carry a policy draft to a different user on channel refresh', async () => {
+    renderPreferences(<NotificationPreferences />);
+    await screen.findByText('Каналы уведомлений');
+    fireEvent.click(screen.getByRole('button', { name: 'Загрузить anti-noise policy' }));
+    fireEvent.click(await screen.findByRole('switch', { name: 'Do Not Disturb' }));
+    getAuthState.mockReturnValue({ profile: { id: 21 } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить', exact: true }));
+    await screen.findByRole('button', { name: 'Загрузить anti-noise policy' });
+    expect(screen.queryByRole('switch', { name: 'Do Not Disturb' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /сохранить настройки/i })).toBeDisabled();
+    expect(notificationUpdatePolicy).not.toHaveBeenCalled();
+    expect(notificationGetSettings).toHaveBeenLastCalledWith(21);
+  });
+
+  it('does not expose previous settings if a new account channel load fails', async () => {
+    renderPreferences(<NotificationPreferences />);
+    await screen.findByText('Каналы уведомлений');
+    fireEvent.click(screen.getByRole('button', { name: 'Загрузить anti-noise policy' }));
+    fireEvent.click(await screen.findByRole('switch', { name: 'Do Not Disturb' }));
+    getAuthState.mockReturnValue({ profile: { id: 21 } });
+    notificationGetSettings.mockRejectedValueOnce({ response: { status: 503 } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить', exact: true }));
+    await waitFor(() => expect(notificationGetSettings).toHaveBeenLastCalledWith(21));
+    await screen.findByRole('button', { name: 'Повторить загрузку' });
+    expect(screen.queryAllByRole('switch')).toHaveLength(0);
+    expect(screen.queryByRole('button', { name: /сохранить настройки/i })).not.toBeInTheDocument();
+    expect(notificationUpdatePolicy).not.toHaveBeenCalled();
+  });
+
+  it('clears policy draft when refreshed identity cannot be established', async () => {
+    renderPreferences(<NotificationPreferences />);
+    await screen.findByText('Каналы уведомлений');
+    fireEvent.click(screen.getByRole('button', { name: 'Загрузить anti-noise policy' }));
+    fireEvent.click(await screen.findByRole('switch', { name: 'Do Not Disturb' }));
+    getAuthState.mockReturnValue({ profile: null });
+    me.mockRejectedValueOnce(new Error('SYNTHETIC identity unavailable'));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить', exact: true }));
+    await screen.findByText('SYNTHETIC identity unavailable');
+    expect(screen.queryByRole('switch', { name: 'Do Not Disturb' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /сохранить настройки/i })).not.toBeInTheDocument();
+    expect(notificationUpdatePolicy).not.toHaveBeenCalled();
+  });
+
+  it('blocks channel refresh while a policy request is still loading', async () => {
+    let resolvePolicy: (value: { policy: Record<string, unknown> }) => void = () => {};
+    notificationGetPolicy.mockReturnValueOnce(new Promise((resolve) => { resolvePolicy = resolve; }));
+    renderPreferences(<NotificationPreferences />);
+    await screen.findByText('Каналы уведомлений');
+    fireEvent.click(screen.getByRole('button', { name: 'Загрузить anti-noise policy' }));
+
+    const refresh = screen.getByRole('button', { name: 'Обновить', exact: true });
+    expect(refresh).toBeDisabled();
+
+    resolvePolicy({ policy: {} });
+    await screen.findByRole('switch', { name: 'Do Not Disturb' });
+    expect(refresh).not.toBeDisabled();
+  });
+
   it('saves edited notification settings as a batch', async () => {
     notificationUpdateSettings.mockResolvedValue({
       ...baseSettings,
