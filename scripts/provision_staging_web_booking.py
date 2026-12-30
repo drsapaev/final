@@ -10,7 +10,7 @@ from datetime import UTC, datetime, time, timedelta
 
 from provision_confirmation_subject_role import provision as provision_subject
 from sqlalchemy import create_engine, text
-from sqlalchemy.engine import Engine, make_url
+from sqlalchemy.engine import Connection, Engine, make_url
 from sqlalchemy.orm import Session
 
 OWNER = "clinic_web_seed"
@@ -215,6 +215,39 @@ def seed(db: Session) -> None:
     )
 
 
+def grant_browser_lab_denials(db: Connection) -> None:
+    # SQLAlchemy includes the nullable audit fields in INSERT and fetches
+    # only the generated primary key and timestamp via RETURNING.
+    sequence = db.scalar(text(
+        "SELECT pg_get_serial_sequence('public.user_audit_logs', 'id')"
+    ))
+    if sequence != "public.user_audit_logs_id_seq":
+        raise ValueError("Unexpected browser audit sequence")
+    sql = db.exec_driver_sql
+    predicate = (
+        "action = 'ACCESS_DENIED' AND resource_type = 'lab' "
+        "AND user_id IS NOT NULL AND resource_id IS NULL "
+        "AND request_id <> '' AND session_id = request_id"
+    )
+    sql(
+        "GRANT INSERT (user_id, action, resource_type, resource_id, description, "
+        "old_values, new_values, diff_hash, ip_address, user_agent, session_id, request_id) "
+        f"ON public.user_audit_logs TO {RUNTIME}"
+    )
+    sql(f"GRANT SELECT (id, created_at) ON public.user_audit_logs TO {RUNTIME}")
+    sql(f"GRANT USAGE ON SEQUENCE public.user_audit_logs_id_seq TO {RUNTIME}")
+    sql(
+        "CREATE POLICY web_lab_denial ON public.user_audit_logs "
+        f"FOR INSERT TO {RUNTIME} WITH CHECK ({predicate})"
+    )
+    # The server default uses the transaction timestamp. RETURNING needs
+    # the new row, not the metadata of denials from earlier transactions.
+    sql(
+        "CREATE POLICY web_lab_returning ON public.user_audit_logs "
+        f"FOR SELECT TO {RUNTIME} USING ({predicate} AND created_at = now())"
+    )
+
+
 def provision(engine: Engine, password: str, *, browser: bool = False) -> None:
     read = READ + BROWSER_READ + BROWSER_APPEND + BROWSER_EMPTY + BROWSER_DEFAULTS if browser else READ
     append = APPEND + BROWSER_APPEND if browser else APPEND
@@ -242,9 +275,10 @@ def provision(engine: Engine, password: str, *, browser: bool = False) -> None:
             {"runtime": RUNTIME, "cap": CAPABILITY},
         ):
             raise ValueError("Not a fresh database")
-        for table in sorted(
-            set(read + append + LOCK + ("patients", "visits")) | READ_COLUMNS.keys()
-        ):
+        checked = set(read + append + LOCK + ("patients", "visits")) | READ_COLUMNS.keys()
+        if browser:
+            checked.add("user_audit_logs")
+        for table in sorted(checked):
             if not db.scalar(
                 text("""
                 SELECT relrowsecurity AND relowner=current_user::regrole
@@ -311,6 +345,7 @@ def provision(engine: Engine, password: str, *, browser: bool = False) -> None:
                     raise ValueError("Unexpected sequence")
                 sql(f"GRANT USAGE ON SEQUENCE {sequence} TO {RUNTIME}")
         if browser:
+            grant_browser_lab_denials(db)
             for table, columns in BROWSER_UPDATE.items():
                 sql(f"GRANT UPDATE ({columns}) ON public.{table} TO {RUNTIME}")
                 sql(
@@ -335,6 +370,17 @@ def provision(engine: Engine, password: str, *, browser: bool = False) -> None:
                 text("""
                     SELECT NOT rolsuper AND NOT rolbypassrls
                       AND NOT has_any_column_privilege(oid, 'public.patients', 'UPDATE')
+                      AND NOT has_any_column_privilege(oid, 'public.user_audit_logs', 'UPDATE')
+                      AND NOT has_table_privilege(oid, 'public.user_audit_logs', 'DELETE, TRUNCATE')
+                      AND NOT EXISTS (
+                          SELECT FROM pg_attribute a
+                          WHERE a.attrelid = 'public.user_audit_logs'::regclass
+                            AND a.attnum > 0 AND NOT a.attisdropped
+                            AND (has_column_privilege(r.oid, a.attrelid, a.attnum, 'SELECT')
+                                   <> (a.attname IN ('id', 'created_at'))
+                              OR has_column_privilege(r.oid, a.attrelid, a.attnum, 'INSERT')
+                                   <> (a.attname NOT IN ('id', 'created_at')))
+                      )
                       AND NOT has_any_column_privilege(oid, 'public.users', 'INSERT')
                       AND NOT has_column_privilege(oid, 'public.users', 'role', 'UPDATE')
                       AND NOT has_column_privilege(oid, 'public.users', 'id', 'UPDATE')
@@ -356,7 +402,7 @@ def provision(engine: Engine, password: str, *, browser: bool = False) -> None:
                       AND NOT has_column_privilege(oid, 'public.public_booking_requests', 'patient_id', 'UPDATE')
                       AND has_table_privilege(oid, 'public.notification_deliveries', 'SELECT')
                       AND has_table_privilege(oid, 'public.login_attempts', 'INSERT')
-                    FROM pg_roles WHERE rolname=:runtime
+                    FROM pg_roles r WHERE rolname=:runtime
                 """),
                 {"runtime": RUNTIME},
             )
