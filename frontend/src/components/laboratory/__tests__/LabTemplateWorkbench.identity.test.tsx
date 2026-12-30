@@ -24,7 +24,7 @@
  * delete, the stale sort_order payload and the duplicate section key all
  * reproduce for the documented reasons.
  */
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ThemeProvider } from '@/contexts/ThemeContext';
 
@@ -140,15 +140,38 @@ function workbench(template: unknown) {
 
 // Section 0 is expanded by default (useState(new Set([0]))); expanding it
 // again would COLLAPSE it. Only non-first sections need an explicit click.
+function labeledHeader(name: string) {
+  const header = screen.getByLabelText(name, { selector: 'button' });
+  expect(header).toHaveRole('button');
+  expect(header).toBeVisible();
+  expect(header).toHaveAccessibleName(name);
+  return header;
+}
+
+function sectionHeader(title: string) {
+  return labeledHeader('Секция: ' + title);
+}
+
 function expandSection(title: string) {
-  const header = screen.getByRole('button', { name: new RegExp(`Секция: ${title}`) });
+  const header = sectionHeader(title);
   if (!header.getAttribute('aria-expanded')?.match(/true/i)) {
     fireEvent.click(header);
   }
 }
 
-function expandField(label: string) {
-  fireEvent.click(screen.getByRole('button', { name: new RegExp(`Поле: ${label}`) }));
+function loadFieldRanges(label: string) {
+  const header = labeledHeader('Поле: ' + label);
+  fireEvent.click(header);
+  const card = header.closest('.ltw-field-card');
+  expect(card).not.toBeNull();
+  fireEvent.click(within(card as HTMLElement).getByRole('button', { name: /Загрузить из каталога/ }));
+}
+
+function saveDraft() {
+  const save = screen.getByText('Сохранить черновик').closest('button');
+  expect(save).toHaveAccessibleName('Сохранить черновик');
+  expect(save).toBeVisible();
+  fireEvent.click(save!);
 }
 
 function referenceTextInput(label: string): HTMLInputElement {
@@ -159,39 +182,11 @@ function referenceTextInput(label: string): HTMLInputElement {
 }
 
 function sectionActionButton(title: string, action: string): HTMLElement {
-  // Action buttons carry plain aria-labels («Удалить секцию», «Переместить
-  // секцию вверх», ...); disambiguate by the owning section header's DOM
-  // position — each section card follows its header in document order.
-  const header = screen.getByRole('button', { name: new RegExp(`Секция: ${title}`) }) as HTMLButtonElement;
-  const card = header.closest('div');
-  const buttons = (card ? [card, ...Array.from(card.querySelectorAll('button'))] : []) as HTMLElement[];
-  const all = screen.getAllByRole('button', { name: action });
-  const headerOrder = Array.from(document.querySelectorAll('button'))
-    .filter((b) => /Секция:/.test(b.getAttribute('aria-label') || ''));
-  const sectionIndex = headerOrder.indexOf(header);
-  void buttons;
-  // Sections are numbered by document order; each section owns exactly one
-  // button with this action label.
-  return all[sectionIndex];
-}
-
-function fieldActionButton(sectionTitle: string, fieldLabel: string, action: string): HTMLElement {
-  const header = screen.getByRole('button', { name: new RegExp(`Поле: ${fieldLabel}`) });
-  void header; void sectionTitle;
-  // Field action buttons are plain-labeled too; within the expanded section
-  // the fields are in document order — use the Nth match of the action.
-  return screen.getAllByRole('button', { name: action })[
-    Array.from(document.querySelectorAll('button'))
-      .filter((b) => /Поле:/.test(b.getAttribute('aria-label') || ''))
-      .findIndex((b) => b === header)
-  ];
+  return within(sectionHeader(title)).getByRole('button', { name: action });
 }
 
 async function confirmDialogButton(name: string): Promise<HTMLElement> {
-  // The ConfirmDialog is portal-rendered AFTER the main content, so its
-  // button is the LAST match for the label.
-  const all = await screen.findAllByRole('button', { name });
-  return all[all.length - 1];
+  return within(await screen.findByRole('dialog')).getByRole('button', { name });
 }
 
 beforeEach(() => {
@@ -212,18 +207,18 @@ describe('TEMPL-FE-001 — a deferred catalog range applies only to its initiati
 
     render(workbench(TEMPLATE_A));
     expandSection('Секция 1');
-    expandField('Гемоглобин');
 
     // The catalog load for analyte HGB starts and hangs.
-    fireEvent.click(screen.getByRole('button', { name: /Загрузить из каталога/ }));
+    loadFieldRanges('Гемоглобин');
     await waitFor(() => expect(mockedApi.listCatalogReferenceRanges).toHaveBeenCalled());
 
     // The operator changes the analyte to LBC while the read is pending.
     fireEvent.change(screen.getByLabelText('Код анализируемого показателя'), { target: { value: 'LBC' } });
 
     // HGB's ranges resolve late.
-    releaseRanges([{ text: 'HGB 130-170', low: 130, high: 170 }]);
-    await new Promise((resolve) => { setTimeout(resolve, 100); });
+    await act(async () => {
+      releaseRanges([{ text: 'HGB 130-170', low: 130, high: 170 }]);
+    });
 
     // The stale HGB range must NOT be written into the LBC field.
     expect(referenceTextInput('Гемоглобин').value).toBe('');
@@ -234,9 +229,8 @@ describe('TEMPL-FE-001 — a deferred catalog range applies only to its initiati
 
     render(workbench(TEMPLATE_A));
     expandSection('Секция 1');
-    expandField('Гемоглобин');
 
-    fireEvent.click(screen.getByRole('button', { name: /Загрузить из каталога/ }));
+    loadFieldRanges('Гемоглобин');
 
     await waitFor(() => {
       expect(referenceTextInput('Гемоглобин').value).toBe('HGB 130-170');
@@ -251,18 +245,19 @@ describe('TEMPL-FE-001 — a deferred catalog range applies only to its initiati
 
     render(workbench(TEMPLATE_A));
     expandSection('Секция 1');
-    expandField('Гемоглобин');
 
     // The catalog load for the HGB field starts and hangs.
-    fireEvent.click(screen.getByRole('button', { name: /Загрузить из каталога/ }));
+    loadFieldRanges('Гемоглобин');
     await waitFor(() => expect(mockedApi.listCatalogReferenceRanges).toHaveBeenCalled());
 
     // The operator moves Лейкоциты up: it now occupies index 0.
-    fireEvent.click(fieldActionButton('Секция 1', 'Лейкоциты', 'Переместить поле вверх'));
+    const field = labeledHeader('Поле: Лейкоциты');
+    fireEvent.click(within(field).getByRole('button', { name: 'Переместить поле вверх' }));
 
     // HGB's ranges resolve late — they must not land in Лейкоциты.
-    releaseRanges([{ text: 'HGB 130-170', low: 130, high: 170 }]);
-    await new Promise((resolve) => { setTimeout(resolve, 100); });
+    await act(async () => {
+      releaseRanges([{ text: 'HGB 130-170', low: 130, high: 170 }]);
+    });
 
     // Лейкоциты (the displaced occupant of the old index) keeps its state.
     // Лейкоциты (the displaced occupant of the old index) keeps its state:
@@ -287,17 +282,17 @@ describe('TEMPL-FE-002 — a confirmed delete targets the captured identity, nev
     // dialog is pending (the modal does not block programmatic transitions).
     rerender(workbench(TEMPLATE_B));
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: /Секция: Другая секция 2/ })).toBeInTheDocument();
+      expect(sectionHeader('Другая секция 2')).toBeInTheDocument();
     });
 
     // The operator confirms the OLD dialog.
-    fireEvent.click(confirmButton);
-    await new Promise((resolve) => { setTimeout(resolve, 100); });
+    await act(async () => { fireEvent.click(confirmButton); });
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 
     // The new draft keeps BOTH its sections: the stale confirmation must
     // not remove «Другая секция 2» (the displaced index occupant).
-    expect(screen.getByRole('button', { name: /Секция: Другая секция 1/ })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Секция: Другая секция 2/ })).toBeInTheDocument();
+    expect(sectionHeader('Другая секция 1')).toBeInTheDocument();
+    expect(sectionHeader('Другая секция 2')).toBeInTheDocument();
   });
 });
 
@@ -342,7 +337,7 @@ describe('TEMPL-FE-003 — persisted sort_order matches the visual order', () =>
     fireEvent.click(sectionActionButton('Секция 2', 'Переместить секцию вверх'));
 
     // Save the draft.
-    fireEvent.click(screen.getByRole('button', { name: /Сохранить черновик/ }));
+    saveDraft();
 
     await waitFor(() => expect(mockedApi.updateTemplateVersion).toHaveBeenCalled());
     const payload = mockedApi.updateTemplateVersion.mock.calls[0][1];
@@ -420,7 +415,7 @@ describe('TEMPL-FE-004 — section keys never collide', () => {
     const keyInputs = screen.getAllByLabelText('Ключ секции') as HTMLInputElement[];
     fireEvent.change(keyInputs[keyInputs.length - 1], { target: { value: 's1' } });
 
-    fireEvent.click(screen.getByRole('button', { name: /Сохранить черновик/ }));
+    saveDraft();
 
     await waitFor(() => expect(notify).toHaveBeenCalledWith('error', expect.stringContaining('s1')));
     expect(mockedApi.updateTemplateVersion).not.toHaveBeenCalled();
