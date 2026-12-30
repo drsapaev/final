@@ -306,7 +306,10 @@ class LabReportingApiRepository:
             select(LabReportInstance)
             .options(
                 joinedload(LabReportInstance.template),
-                joinedload(LabReportInstance.template_version)
+                # Values and instance state stay in one snapshot. Load the
+                # shared template tree once instead of multiplying every
+                # instance's values by every field in its version.
+                selectinload(LabReportInstance.template_version)
                 .joinedload(LabReportTemplateVersion.sections)
                 .joinedload(LabReportSection.fields),
                 joinedload(LabReportInstance.values),

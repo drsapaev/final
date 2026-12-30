@@ -370,6 +370,15 @@ def _process_visits_for_queues(
         # Это предотвращает перезапись doctor_id, установленного online_queue записями (которые обрабатываются позже)
 
 
+def _entry_visit_id(entry: dict) -> int | None:
+    data = entry.get("data")
+    return (
+        entry.get("visit_id")
+        or getattr(data, "visit_id", None)
+        or (getattr(data, "id", None) if entry.get("type") == "visit" else None)
+    )
+
+
 def _collect_lab_report_summaries(
     db: Session,
     queues_by_specialty: dict,
@@ -390,17 +399,9 @@ def _collect_lab_report_summaries(
                 continue
             visible_entry_wrappers.extend(data["entries"])
 
-    visible_visit_ids: set[int] = set()
-    for entry_wrapper in visible_entry_wrappers:
-        entry_type = entry_wrapper.get("type")
-        entry_data = entry_wrapper.get("data")
-        entry_visit_id = (
-            entry_wrapper.get("visit_id")
-            or getattr(entry_data, "visit_id", None)
-            or (getattr(entry_data, "id", None) if entry_type == "visit" else None)
-        )
-        if entry_visit_id:
-            visible_visit_ids.add(entry_visit_id)
+    visible_visit_ids = {
+        vid for entry in visible_entry_wrappers if (vid := _entry_visit_id(entry))
+    }
 
     latest_lab_reports_by_visit = _latest_lab_report_summaries_by_visit(
         db,
@@ -902,6 +903,28 @@ def _build_queue_result_page(
             }
         )
 
+    cache = db.info.get(_REGISTRAR_QUEUE_CACHE_KEY)
+    if cache and cache.get("defer_payment_states") and selected_candidates:
+        from app.services.payment_invariant_service import PaymentInvariantService
+
+        # Only rows left after global dedup and pagination need ledger reads.
+        visits = cache["visits_by_id"]
+        checked = {
+            vid
+            for *_, entry in selected_candidates
+            if (vid := _entry_visit_id(entry)) in visits
+        }
+        if checked:
+            role = str(getattr(current_user, "role", "")).strip().lower()
+            cache["payment_truth_by_visit"] = PaymentInvariantService(
+                db
+            ).recorded_payment_states(
+                [visits[vid] for vid in sorted(checked)],
+                balances=cache["balances"] if role in _BALANCE_ROLES else None,
+                batch_receipts=True,
+            )
+            cache["payment_checked_visit_ids"] = checked
+
     result = _build_queue_result(
         db=db,
         current_user=current_user,
@@ -928,7 +951,10 @@ def _get_today_queues_payload(
         today = _parse_queue_target_date(target_date, db)
         department_filter = _normalize_department_filter(department)
 
-        visits, appointments, online_entries = _load_queue_data_for_date(db, today)
+        lab_page = limit is not None and department_filter == {"lab", "laboratory"}
+        visits, appointments, online_entries = _load_queue_data_for_date(
+            db, today, lab_page=lab_page
+        )
         role = str(getattr(current_user, "role", "")).strip().lower()
         db.info[_REGISTRAR_QUEUE_CACHE_KEY] = _prime_registrar_queue_read_cache(
             db,
@@ -937,6 +963,7 @@ def _get_today_queues_payload(
             appointments,
             online_entries,
             include_balances=role in _BALANCE_ROLES,
+            defer_payment_states=lab_page,
         )
 
         queues_by_specialty = {}

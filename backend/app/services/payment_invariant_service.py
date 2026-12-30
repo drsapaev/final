@@ -721,7 +721,11 @@ class PaymentInvariantService:
         return direct_payments, unresolved
 
     def recorded_payment_states(
-        self, visits: list[Visit], *, balances: dict | None = None
+        self,
+        visits: list[Visit],
+        *,
+        balances: dict | None = None,
+        batch_receipts: bool = False,
     ) -> dict[int, tuple[str, str | None]]:
         """Project receipt states and optionally fill a fresh map of verified balances."""
         if balances is not None:
@@ -748,13 +752,19 @@ class PaymentInvariantService:
 
         states = dict.fromkeys(unresolved, reconciliation)
         snapshots = None
-        if balances is not None:
+        if balances is not None or batch_receipts:
+            # A receipt-only page needs the same protected quote for paid
+            # rows, but should neither fetch nor return unneeded balances.
+            quote_ids = [
+                visit.id
+                for visit in visits
+                if balances is not None
+                or (visit.id in payments_by_visit and visit.id not in unresolved)
+            ]
             try:
-                snapshots = registrar_financial_snapshots(
-                    self.db, [visit.id for visit in visits]
-                )
+                snapshots = registrar_financial_snapshots(self.db, quote_ids)
             except BenefitQuoteError:
-                return dict.fromkeys((visit.id for visit in visits), reconciliation)
+                return dict.fromkeys(set(quote_ids).union(unresolved), reconciliation)
         for visit in visits:
             visit_payments = payments_by_visit.get(visit.id)
             if visit.id in unresolved or (not visit_payments and balances is None):

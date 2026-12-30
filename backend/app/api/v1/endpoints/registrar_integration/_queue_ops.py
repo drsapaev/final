@@ -95,6 +95,7 @@ def _prime_registrar_queue_read_cache(
     online_entries: list,
     *,
     include_balances: bool = False,
+    defer_payment_states: bool = False,
 ) -> dict[str, Any]:
     """Batch reference reads used while building the registrar queue response.
 
@@ -319,13 +320,16 @@ def _prime_registrar_queue_read_cache(
             if len(candidates) == 1 and appointments_per_key.get(key, 0) == 1:
                 appointment_queue_metadata[key] = candidates[0]
 
-    payment_checked_visit_ids = set(all_visits)
+    payment_checked_visit_ids = set() if defer_payment_states else set(all_visits)
     balances = {} if include_balances else None
-    payment_truth_by_visit = PaymentInvariantService(db).recorded_payment_states(
-        list(all_visits.values()), balances=balances
-    )
+    payment_truth_by_visit = {}
+    if not defer_payment_states:
+        payment_truth_by_visit = PaymentInvariantService(db).recorded_payment_states(
+            list(all_visits.values()), balances=balances
+        )
 
     return {
+        "defer_payment_states": defer_payment_states,
         "patients": patients_by_id,
         "patient_ids_checked": patient_ids,
         "services": services,
@@ -981,7 +985,9 @@ def _normalize_department_filter(department: str | None) -> set[str] | None:
     return aliases.get(normalized, {normalized})
 
 
-def _load_queue_data_for_date(db: Session, target_day: date) -> tuple:
+def _load_queue_data_for_date(
+    db: Session, target_day: date, *, lab_page: bool = False
+) -> tuple:
     """R-22: Загрузка visits, appointments и online entries для даты.
 
     Returns:
@@ -994,7 +1000,7 @@ def _load_queue_data_for_date(db: Session, target_day: date) -> tuple:
     from app.models.online_queue import DailyQueue, OnlineQueueEntry
     from app.models.visit import Visit
 
-    visits = (
+    visit_query = (
         db.query(Visit)
         .options(
             selectinload(Visit.services),
@@ -1007,10 +1013,8 @@ def _load_queue_data_for_date(db: Session, target_day: date) -> tuple:
                 REGISTRAR_HIDDEN_QUEUE_STATUSES
             ),
         )
-        .all()
     )
-
-    appointments = (
+    appointment_query = (
         db.query(Appointment)
         .options(
             joinedload(Appointment.patient),
@@ -1023,14 +1027,13 @@ def _load_queue_data_for_date(db: Session, target_day: date) -> tuple:
                 REGISTRAR_HIDDEN_QUEUE_STATUSES
             ),
         )
-        .all()
     )
 
     # A linked Visit is deliberately suppressed in _process_visits_for_queues.
     # Keep its canonical ticket through service and completion, otherwise the
     # registrar loses the row from both the active and completed views.
     service_states = ("in_progress", "served")
-    online_entries = (
+    ticket_query = (
         db.query(OnlineQueueEntry)
         .join(DailyQueue, OnlineQueueEntry.queue_id == DailyQueue.id)
         .filter(
@@ -1038,8 +1041,55 @@ def _load_queue_data_for_date(db: Session, target_day: date) -> tuple:
             OnlineQueueEntry.status.in_(("waiting", "called", "paid", *service_states)),
         )
         .order_by(OnlineQueueEntry.queue_time.asc(), OnlineQueueEntry.id.asc())
-        .all()
     )
+    if lab_page:
+        from sqlalchemy import or_, select
+
+        from app.models.service import Service
+        from app.models.visit import VisitService
+
+        # Keep a superset; canonical grouping still decides exact department
+        # matches (including whitespace, aliases and doctor fallback).
+        online_entries = ticket_query.filter(
+            or_(
+                DailyQueue.queue_tag.is_(None),
+                DailyQueue.queue_tag == "",
+                func.lower(DailyQueue.queue_tag).contains("lab"),
+            )
+        ).all()
+        # Ticketed visits need not carry the room's department. A desk ticket
+        # with no visit can also be suppressed by a visit in another specialty.
+        linked_ids = {row.visit_id for row in online_entries if row.visit_id}
+        desk_patients = {
+            row.patient_id
+            for row in online_entries
+            if not row.visit_id
+            and row.patient_id
+            and row.source not in ("online", "confirmation")
+        }
+        has_lab_service = (
+            select(VisitService.visit_id)
+            .join(Service, Service.id == VisitService.service_id)
+            .where(
+                VisitService.visit_id == Visit.id,
+                func.lower(Service.department_key).contains("lab"),
+            )
+            .exists()
+        )
+        visits = visit_query.filter(
+            or_(
+                Visit.id.in_(linked_ids),
+                Visit.patient_id.in_(desk_patients),
+                func.lower(Visit.department).contains("lab"),
+                has_lab_service,
+            )
+        ).all()
+        # Legacy appointments may route via service names in JSON.
+        appointments = appointment_query.all()
+    else:
+        visits = visit_query.all()
+        appointments = appointment_query.all()
+        online_entries = ticket_query.all()
     # For these later states, never reintroduce a hidden, out-of-day or
     # different patient's visit via a stale link. QR tickets may be unlinked.
     visible_visits = {(visit.id, visit.patient_id) for visit in visits}
