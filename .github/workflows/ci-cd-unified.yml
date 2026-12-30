@@ -75,10 +75,8 @@ jobs:
       ops_changed: ${{ steps.scope.outputs.ops_changed }}
 
     steps:
-    - uses: actions/checkout@v7
-      with:
-        fetch-depth: 0
-
+    # PR files come from the GitHub API and the filters are inline. Other
+    # events resolve scope from the event name alone. Neither needs Git.
     - name: 🔎 Detect PR-relevant changes
       if: github.event_name == 'pull_request'
       id: changes
@@ -1549,19 +1547,16 @@ jobs:
     name: 🔄 Frontend-Backend Parity
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    needs: [ci-scope, frontend-lint, frontend-unit-tests, frontend-build, backend-tests, architecture-boundary]
-    # Required for PRs into `main` after the core test jobs pass.
-    # This job is the contract/UX/RBAC guardrail for frontend↔backend drift.
+    # Parity reads the checkout and builds its own reports. Both integration
+    # and the PR gate still require parity and the applicable test results.
+    needs: [ci-scope]
     if: |
-      always() &&
       (
         github.event_name == 'workflow_dispatch' ||
         (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
         (github.event_name == 'pull_request' && github.base_ref == 'main')
       ) &&
-      needs.ci-scope.outputs.parity_required == 'true' &&
-      !contains(needs.*.result, 'failure') &&
-      !contains(needs.*.result, 'cancelled')
+      needs.ci-scope.outputs.parity_required == 'true'
 
     steps:
     - uses: actions/checkout@v7
