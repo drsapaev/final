@@ -12045,6 +12045,8 @@ const en = {
     cv_confirmed: 'Visit confirmed!',
     cv_queue_numbers: 'Your queue number',
     cv_error: 'Confirmation error. Please try again.',
+    cv_result_unknown: 'We could not determine whether the visit was confirmed. It may already be confirmed.',
+    cv_result_unknown_hint: 'Contact the clinic to check your appointment status before making another booking.',
     cv_btn_retry: 'Retry',
     // ─── ForgotPassword.jsx — password strength labels ────────────────────
     fp_strength_very_weak: 'Очень слабый',

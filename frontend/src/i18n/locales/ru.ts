@@ -12175,6 +12175,8 @@ const ru = {
     cv_confirmed: 'Визит подтверждён!',
     cv_queue_numbers: 'Ваш номер в очереди',
     cv_error: 'Ошибка подтверждения. Попробуйте ещё раз.',
+    cv_result_unknown: 'Результат подтверждения неизвестен. Возможно, визит уже подтверждён.',
+    cv_result_unknown_hint: 'Прежде чем записываться повторно, уточните статус записи в клинике.',
     cv_btn_retry: 'Повторить',
     // ─── ForgotPassword.jsx — password strength labels ────────────────────
     fp_strength_very_weak: 'Очень слабый',

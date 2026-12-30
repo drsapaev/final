@@ -12052,6 +12052,8 @@ const uzCyrl = {
     cv_confirmed: 'Ташриф тасдиқланди!',
     cv_queue_numbers: 'Навбатдаги рақамингиз',
     cv_error: 'Тасдиқлаш хатоси. Яна уриниб кўринг.',
+    cv_result_unknown: 'Тасдиқлаш натижаси номаълум. Ташриф аллақачон тасдиқланган бўлиши мумкин.',
+    cv_result_unknown_hint: 'Қайта ёзилишдан олдин ташриф ҳолатини клиникадан аниқлаштиринг.',
     cv_btn_retry: 'Қайта уриниш',
     // ─── ForgotPassword.jsx — password strength labels ────────────────────
     fp_strength_very_weak: 'Очень слабый',

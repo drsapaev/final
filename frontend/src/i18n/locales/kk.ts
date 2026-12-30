@@ -12041,6 +12041,8 @@ const kk = {
     cv_confirmed: 'Келу расталды!',
     cv_queue_numbers: 'Кезектегі нөміріңіз',
     cv_error: 'Растау қатесі. Қайталап көріңіз.',
+    cv_result_unknown: 'Растау нәтижесі белгісіз. Қабылдау расталған болуы мүмкін.',
+    cv_result_unknown_hint: 'Қайта жазылмас бұрын қабылдау күйін клиникадан нақтылаңыз.',
     cv_btn_retry: 'Қайталау',
     // ─── ForgotPassword.jsx — password strength labels ────────────────────
     fp_strength_very_weak: 'Очень слабый',

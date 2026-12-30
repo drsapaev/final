@@ -249,6 +249,69 @@ describe('NotificationPreferences', () => {
     expect(refresh).not.toBeDisabled();
   });
 
+  it('preserves undisplayed server event and family controls through edits and repeated policy saves', async () => {
+    const familyControls = {
+      appointment: false,
+      payment: { enabled: false, channels: { desktop: true, push: false } },
+    };
+    const eventControls = {
+      appointment_reminder: { realtime_enabled: false, channels: { email: true, sms: false } },
+      payment_notification: false,
+    };
+    notificationGetPolicy.mockResolvedValue({
+      policy: { family_controls: familyControls, event_controls: eventControls },
+    });
+    notificationUpdatePolicy.mockImplementation(async (_userId, payload) => ({ policy: payload }));
+
+    renderPreferences(<NotificationPreferences />);
+    await screen.findByText('Каналы уведомлений');
+    fireEvent.click(screen.getByRole('button', { name: 'Загрузить anti-noise policy' }));
+    const dnd = await screen.findByRole('switch', { name: 'Do Not Disturb' });
+    fireEvent.click(dnd);
+    fireEvent.click(screen.getByRole('switch', { name: 'Realtime: Очередь' }));
+    const save = screen.getByRole('button', { name: /сохранить настройки/i });
+    fireEvent.click(save);
+    await waitFor(() => expect(notificationUpdatePolicy).toHaveBeenCalledTimes(1));
+    expect(notificationUpdatePolicy).toHaveBeenLastCalledWith(20, expect.objectContaining({
+      dnd: expect.objectContaining({ enabled: true }),
+      family_controls: expect.objectContaining({ ...familyControls, queue: { desktop: false } }),
+      event_controls: expect.objectContaining(eventControls),
+    }));
+    await waitFor(() => expect(save).toBeDisabled());
+
+    fireEvent.click(screen.getByRole('switch', { name: 'Do Not Disturb' }));
+    fireEvent.click(save);
+    await waitFor(() => expect(notificationUpdatePolicy).toHaveBeenCalledTimes(2));
+    expect(notificationUpdatePolicy).toHaveBeenLastCalledWith(20, expect.objectContaining({
+      dnd: expect.objectContaining({ enabled: false }),
+      family_controls: expect.objectContaining({ ...familyControls, queue: { desktop: false } }),
+      event_controls: expect.objectContaining(eventControls),
+    }));
+  });
+
+  it('does not invent controls or forward malformed unlisted setting values', async () => {
+    notificationGetPolicy.mockResolvedValue({
+      policy: {
+        family_controls: { appointment: 'invalid', payment: { desktop: false } },
+        event_controls: { appointment_reminder: { unsupported: true } },
+        unlisted_event_controls: { new_appointment: false },
+        unlistedEventControls: { visit_confirmation: false },
+      },
+    });
+    renderPreferences(<NotificationPreferences />);
+    await screen.findByText('Каналы уведомлений');
+    fireEvent.click(screen.getByRole('button', { name: 'Загрузить anti-noise policy' }));
+    fireEvent.click(await screen.findByRole('switch', { name: 'Do Not Disturb' }));
+    fireEvent.click(screen.getByRole('button', { name: /сохранить настройки/i }));
+    await waitFor(() => expect(notificationUpdatePolicy).toHaveBeenCalledTimes(1));
+    const payload = notificationUpdatePolicy.mock.calls[0][1];
+    expect(payload.family_controls).not.toHaveProperty('appointment');
+    expect(payload.family_controls.payment).toEqual({ desktop: false });
+    expect(payload.event_controls).not.toHaveProperty('appointment_reminder');
+    expect(payload.event_controls).not.toHaveProperty('new_appointment');
+    expect(payload.event_controls).not.toHaveProperty('visit_confirmation');
+  });
+
   it('saves edited notification settings as a batch', async () => {
     notificationUpdateSettings.mockResolvedValue({
       ...baseSettings,
