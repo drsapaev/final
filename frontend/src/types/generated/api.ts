@@ -2039,6 +2039,26 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/patient/visits/confirmation-result": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Read Confirmation Result
+         * @description Read the same browser's live ticket numbers. Never confirm or allocate.
+         */
+        post: operations["read_confirmation_result_api_v1_patient_visits_confirmation_result_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/visits/info/{token}": {
         parameters: {
             query?: never;
@@ -23899,6 +23919,29 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/cashier/payment-receipts/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check Payment Receipt
+         * @description Read a matching committed receipt without initiating or retrying payment.
+         *
+         *     A miss can still be in flight. The caller may only retry the unchanged
+         *     original operation with its original key. Never return receipt details.
+         */
+        post: operations["check_payment_receipt_api_v1_cashier_payment_receipts_check_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/cashier/pending-payments": {
         parameters: {
             query?: never;
@@ -29024,6 +29067,41 @@ export type components = {
             }[] | null;
         };
         /**
+         * CashierReceiptCheck
+         * @description The exact original payment intent, with no receipt or patient details.
+         */
+        CashierReceiptCheck: {
+            /**
+             * Client Request Id
+             * Format: uuid
+             */
+            client_request_id: string;
+            /**
+             * Endpoint
+             * @enum {string}
+             */
+            endpoint: "single" | "grouped";
+            /** Patient Id */
+            patient_id: number;
+            /** Visit Ids */
+            visit_ids: number[];
+            /** Amount */
+            amount: number | string;
+            /**
+             * Method
+             * @enum {string}
+             */
+            method: "cash" | "card";
+        };
+        /**
+         * CashierReceiptStatus
+         * @description False means no matching committed receipt is visible yet.
+         */
+        CashierReceiptStatus: {
+            /** Confirmed */
+            confirmed: boolean;
+        };
+        /**
          * CashierStatsResponse
          * @description Агрегированная статистика для кассира.
          *
@@ -29595,6 +29673,23 @@ export type components = {
             print_tickets?: {
                 [key: string]: unknown;
             }[] | null;
+        };
+        /**
+         * ConfirmationResultRequest
+         * @description Use the random page locator OR the original invitation, never both.
+         */
+        ConfirmationResultRequest: {
+            /** Receipt Id */
+            receipt_id?: string | null;
+            /** Token */
+            token?: string | null;
+        };
+        /** ConfirmationResultResponse */
+        ConfirmationResultResponse: {
+            /** Receipt Id */
+            receipt_id: string;
+            /** Queue Numbers */
+            queue_numbers: number[];
         };
         /**
          * ConversationListResponse
@@ -37594,6 +37689,19 @@ export type components = {
                 [key: string]: number;
             };
         };
+        /** NurseInactiveQueueDetail */
+        NurseInactiveQueueDetail: {
+            /** Detail */
+            detail: string;
+            /**
+             * Code
+             * @default station_queue_inactive
+             * @constant
+             */
+            code: "station_queue_inactive";
+            /** Queue Resource Id */
+            queue_resource_id: number;
+        };
         /**
          * NurseServingCallNextResponse
          * @description The atomic claim result.
@@ -38251,6 +38359,8 @@ export type components = {
         PWAConfirmRequest: {
             /** Token */
             token: string;
+            /** Receipt Id */
+            receipt_id?: string | null;
             /** Patient Phone */
             patient_phone?: string | null;
             /** User Agent */
@@ -43767,6 +43877,8 @@ export type components = {
         };
         /** Result */
         Result: {
+            /** Next Cursor */
+            next_cursor?: string | null;
             /** Visit Id */
             visit_id: number;
             /** Patient Id */
@@ -45330,6 +45442,8 @@ export type components = {
         };
         /** Study */
         Study: {
+            /** Next Cursor */
+            next_cursor?: string | null;
             /** Visit Id */
             visit_id: number;
             /** Patient Id */
@@ -53844,6 +53958,39 @@ export interface operations {
             };
         };
     };
+    read_confirmation_result_api_v1_patient_visits_confirmation_result_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConfirmationResultRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfirmationResultResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_visit_info_by_token_api_v1_visits_info__token__get: {
         parameters: {
             query?: never;
@@ -56112,7 +56259,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["NurseServingErrorDetail"];
+                    "application/json": components["schemas"]["NurseInactiveQueueDetail"] | components["schemas"]["NurseServingErrorDetail"];
                 };
             };
             /** @description Validation Error */
@@ -70160,7 +70307,10 @@ export interface operations {
     };
     inbox_api_v1_diagnostics_inbox_get: {
         parameters: {
-            query?: never;
+            query?: {
+                limit?: number;
+                cursor?: string | null;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -70176,11 +70326,23 @@ export interface operations {
                     "application/json": components["schemas"]["Result"][];
                 };
             };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
         };
     };
     visit_results_api_v1_diagnostics_visits__visit_id__results_get: {
         parameters: {
-            query?: never;
+            query?: {
+                limit?: number;
+                cursor?: string | null;
+            };
             header?: never;
             path: {
                 visit_id: number;
@@ -70529,7 +70691,10 @@ export interface operations {
     };
     studies_api_v1_diagnostics_rooms__room_id__studies_get: {
         parameters: {
-            query?: never;
+            query?: {
+                limit?: number;
+                cursor?: string | null;
+            };
             header?: never;
             path: {
                 room_id: number;
@@ -87801,6 +87966,7 @@ export interface operations {
         parameters: {
             query?: {
                 visit_id?: number | null;
+                visit_ids?: number[] | null;
                 before_id?: number | null;
                 open_only?: boolean;
                 limit?: number;
@@ -95860,6 +96026,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HourlyCurrencyStatItem"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    check_payment_receipt_api_v1_cashier_payment_receipts_check_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CashierReceiptCheck"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CashierReceiptStatus"];
                 };
             };
             /** @description Validation Error */
