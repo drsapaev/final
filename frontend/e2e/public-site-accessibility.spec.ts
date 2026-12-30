@@ -456,63 +456,65 @@ async function assertCatalogFallback(page: Page, browser: Browser, request: APIR
   });
 }
 
-async function assertLocalizedCatalog(page: Page, request: APIRequestContext, width: number) {
+async function assertLocalizedCatalog(
+  page: Page,
+  request: APIRequestContext,
+  width: number,
+  runtime: (typeof PUBLIC_SITE_ORIGINS)[number],
+  locale: Locale,
+) {
   await page.setViewportSize({ width, height: 900 });
   await installSyntheticApi(page, request);
 
-  for (const runtime of PUBLIC_SITE_ORIGINS) {
-    for (const locale of LOCALES) {
-      for (const { path, titles } of PAGES) {
-        const url = new URL(locale.prefix + path || '/', runtime.origin);
-        await test.step(`${runtime.name} ${locale.lang} ${url.pathname}`, async () => {
-          await page.goto(url.toString());
-          const main = page.getByRole('main');
-          await expect(main.getByRole('heading', { level: 1 })).toHaveText(titles[locale.lang]);
-          await expect(page.locator('html')).toHaveAttribute('lang', locale.lang);
-          await expect(page.locator('.public-site__language')).toHaveAccessibleName(locale.languageSwitch);
-          const pageName = path === '/doctors/synthetic-profile' ? locale.doctorName : titles[locale.lang];
-          await expect(page).toHaveTitle(path === '' ? locale.homeTitle : `${pageName} — ${PUBLIC_SITE_BRAND}`);
+  for (const { path, titles } of PAGES) {
+    const url = new URL(locale.prefix + path || '/', runtime.origin);
+    await test.step(`${runtime.name} ${locale.lang} ${url.pathname}`, async () => {
+      await page.goto(url.toString());
+      const main = page.getByRole('main');
+      await expect(main.getByRole('heading', { level: 1 })).toHaveText(titles[locale.lang]);
+      await expect(page.locator('html')).toHaveAttribute('lang', locale.lang);
+      await expect(page.locator('.public-site__language')).toHaveAccessibleName(locale.languageSwitch);
+      const pageName = path === '/doctors/synthetic-profile' ? locale.doctorName : titles[locale.lang];
+      await expect(page).toHaveTitle(path === '' ? locale.homeTitle : `${pageName} — ${PUBLIC_SITE_BRAND}`);
 
-          if (path === '/services/synthetic-service') {
-            await expect(main.getByRole('link', { name: locale.doctorName, exact: true }))
-              .toHaveAttribute('href', locale.prefix + '/doctors/synthetic-profile');
-          }
-
-          const isCatalog = path === '/services' || path === '/prices' || path === '/doctors';
-          if (isCatalog) {
-            await expect(main.getByRole('search')).toBeVisible();
-          }
-
-          await expect.poll(() => page.evaluate(() => {
-            const { scrollWidth, clientWidth } = document.documentElement;
-            return scrollWidth - clientWidth;
-          }), { message: 'the public page should fit the viewport width' }).toBeLessThanOrEqual(1);
-
-          await assertSkipNavigation(page, locale, width === 320 && path === '/services');
-
-          if (runtime.origin === VITE_ORIGIN && path === '') {
-            const scroll = await page.evaluate(() => {
-              const originalY = window.scrollY;
-              window.scrollTo({ top: 0, behavior: 'instant' });
-              const startY = window.scrollY;
-              window.scrollTo({ top: 100, behavior: 'instant' });
-              const documentMovement = window.scrollY - startY;
-              const bodyOffset = document.body.scrollTop;
-              window.scrollTo({ top: originalY, behavior: 'instant' });
-              return { documentMovement, bodyOffset };
-            });
-            expect(scroll.documentMovement, 'the home page should scroll the document').toBeGreaterThan(0);
-            expect(scroll.bodyOffset, 'the body should not scroll independently').toBe(0);
-          }
-
-          if (width === 320 && isCatalog) {
-            await assertCatalogFilter(page, locale, path === '/doctors' ? 'doctor' : 'service');
-          }
-
-          await assertNoAxeViolations(page);
-        });
+      if (path === '/services/synthetic-service') {
+        await expect(main.getByRole('link', { name: locale.doctorName, exact: true }))
+          .toHaveAttribute('href', locale.prefix + '/doctors/synthetic-profile');
       }
-    }
+
+      const isCatalog = path === '/services' || path === '/prices' || path === '/doctors';
+      if (isCatalog) {
+        await expect(main.getByRole('search')).toBeVisible();
+      }
+
+      await expect.poll(() => page.evaluate(() => {
+        const { scrollWidth, clientWidth } = document.documentElement;
+        return scrollWidth - clientWidth;
+      }), { message: 'the public page should fit the viewport width' }).toBeLessThanOrEqual(1);
+
+      await assertSkipNavigation(page, locale, width === 320 && path === '/services');
+
+      if (runtime.origin === VITE_ORIGIN && path === '') {
+        const scroll = await page.evaluate(() => {
+          const originalY = window.scrollY;
+          window.scrollTo({ top: 0, behavior: 'instant' });
+          const startY = window.scrollY;
+          window.scrollTo({ top: 100, behavior: 'instant' });
+          const documentMovement = window.scrollY - startY;
+          const bodyOffset = document.body.scrollTop;
+          window.scrollTo({ top: originalY, behavior: 'instant' });
+          return { documentMovement, bodyOffset };
+        });
+        expect(scroll.documentMovement, 'the home page should scroll the document').toBeGreaterThan(0);
+        expect(scroll.bodyOffset, 'the body should not scroll independently').toBe(0);
+      }
+
+      if (width === 320 && isCatalog) {
+        await assertCatalogFilter(page, locale, path === '/doctors' ? 'doctor' : 'service');
+      }
+
+      await assertNoAxeViolations(page);
+    });
   }
 }
 
@@ -721,15 +723,21 @@ test.describe('public-site accessibility', () => {
     await expect(page.locator('html.public-site-document')).toHaveCount(0);
   });
 
-  test('the localized Vite and Nitro catalog passes keyboard and Axe checks at 320px', async ({ page, browser, request }) => {
-    test.setTimeout(120_000);
-    await assertLocalizedCatalog(page, request, 320);
-    await assertCatalogFallback(page, browser, request);
-  });
+  for (const width of [320, 1440]) {
+    for (const runtime of PUBLIC_SITE_ORIGINS) {
+      for (const locale of LOCALES) {
+        test(`the ${runtime.name} ${locale.lang} catalog passes keyboard and Axe checks at ${width}px`, async ({ page, request }) => {
+          test.setTimeout(120_000);
+          await assertLocalizedCatalog(page, request, width, runtime, locale);
+        });
+      }
+    }
+  }
 
-  test('the localized Vite and Nitro catalog passes keyboard and Axe checks at 1440px', async ({ page, request }) => {
-    test.setTimeout(120_000);
-    await assertLocalizedCatalog(page, request, 1440);
+  test('the 320px catalog stays usable without the filter asset or JavaScript', async ({ page, browser, request }) => {
+    await page.setViewportSize({ width: 320, height: 900 });
+    await installSyntheticApi(page, request);
+    await assertCatalogFallback(page, browser, request);
   });
 
   for (const locale of LOCALES) {
