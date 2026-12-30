@@ -174,7 +174,7 @@ describe('NotificationPreferences', () => {
     } else {
       notificationGetSettings.mockResolvedValueOnce({ ...baseSettings, sms_emergency: false });
     }
-    fireEvent.click(screen.getByRole('button', { name: 'Обновить', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: /^Обновить$/ }));
 
     expect(await screen.findByRole('switch', { name: 'Do Not Disturb' })).toBeChecked();
     expect(notificationGetPolicy).toHaveBeenCalledTimes(1);
@@ -195,7 +195,7 @@ describe('NotificationPreferences', () => {
     fireEvent.click(await screen.findByRole('switch', { name: 'Do Not Disturb' }));
     getAuthState.mockReturnValue({ profile: { id: 21 } });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Обновить', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: /^Обновить$/ }));
     await screen.findByRole('button', { name: 'Загрузить anti-noise policy' });
     expect(screen.queryByRole('switch', { name: 'Do Not Disturb' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: /сохранить настройки/i })).toBeDisabled();
@@ -211,7 +211,7 @@ describe('NotificationPreferences', () => {
     getAuthState.mockReturnValue({ profile: { id: 21 } });
     notificationGetSettings.mockRejectedValueOnce({ response: { status: 503 } });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Обновить', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: /^Обновить$/ }));
     await waitFor(() => expect(notificationGetSettings).toHaveBeenLastCalledWith(21));
     await screen.findByRole('button', { name: 'Повторить загрузку' });
     expect(screen.queryAllByRole('switch')).toHaveLength(0);
@@ -227,7 +227,7 @@ describe('NotificationPreferences', () => {
     getAuthState.mockReturnValue({ profile: null });
     me.mockRejectedValueOnce(new Error('SYNTHETIC identity unavailable'));
 
-    fireEvent.click(screen.getByRole('button', { name: 'Обновить', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: /^Обновить$/ }));
     await screen.findByText('SYNTHETIC identity unavailable');
     expect(screen.queryByRole('switch', { name: 'Do Not Disturb' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /сохранить настройки/i })).not.toBeInTheDocument();
@@ -241,7 +241,7 @@ describe('NotificationPreferences', () => {
     await screen.findByText('Каналы уведомлений');
     fireEvent.click(screen.getByRole('button', { name: 'Загрузить anti-noise policy' }));
 
-    const refresh = screen.getByRole('button', { name: 'Обновить', exact: true });
+    const refresh = screen.getByRole('button', { name: /^Обновить$/ });
     expect(refresh).toBeDisabled();
 
     resolvePolicy({ policy: {} });
