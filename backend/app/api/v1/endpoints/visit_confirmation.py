@@ -44,6 +44,13 @@ from app.services.profile_contact_security import (
     check_bearer_expiry,
     check_profile_bearer,
 )
+from app.services.visit_confirmation_receipt import (
+    MAX_AGE,
+    browser_proof,
+    cookie_name,
+    issue_cookie,
+    recover_result,
+)
 from app.services.visit_confirmation_service import (
     VisitConfirmationDomainError,
     VisitConfirmationService,
@@ -66,9 +73,21 @@ class TelegramConfirmRequest(BaseModel):
 
 class PWAConfirmRequest(BaseModel):
     token: str = Field(..., min_length=10)
+    receipt_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
     patient_phone: str | None = None
     user_agent: str | None = None
     ip_address: str | None = None
+
+
+class ConfirmationResultRequest(BaseModel):
+    """Use the random page locator OR the original invitation, never both."""
+    receipt_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
+    token: str | None = Field(default=None, min_length=10, max_length=128)
+
+
+class ConfirmationResultResponse(BaseModel):
+    receipt_id: str
+    queue_numbers: list[int]
 
 
 class VisitInfoRequest(BaseModel):
@@ -190,9 +209,11 @@ def cancel_visit_by_telegram(
 def confirm_visit_by_pwa(
     request_body: PWAConfirmRequest,
     request: Request,
+    response: Response,
     db: Session = Depends(get_db),
 ):
     """Подтверждение визита через PWA по токену."""
+    response.headers["Cache-Control"] = "private, no-store"
     service = VisitConfirmationService(db)
     source_ip = request.client.host if request.client else request_body.ip_address
     user_agent = request.headers.get("user-agent") or request_body.user_agent
@@ -203,6 +224,8 @@ def confirm_visit_by_pwa(
             patient_phone=request_body.patient_phone,
             source_ip=source_ip,
             user_agent=user_agent,
+            browser=browser_proof(request.cookies.get(cookie_name())),
+            receipt_id=request_body.receipt_id,
         )
         return ConfirmationResponse(**result)
     except VisitConfirmationDomainError as exc:
@@ -215,6 +238,25 @@ def confirm_visit_by_pwa(
                 headers=exc.headers,
             ) from None
         _raise_http_error(exc)
+
+
+@router.post("/patient/visits/confirmation-result", response_model=ConfirmationResultResponse)
+def read_confirmation_result(
+    payload: ConfirmationResultRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    """Read the same browser's live ticket numbers. Never confirm or allocate."""
+    headers = {"Cache-Control": "private, no-store"}
+    result = recover_result(
+        db, browser=browser_proof(request.cookies.get(cookie_name())),
+        token=payload.token, receipt_id=payload.receipt_id,
+    )
+    if not result:
+        raise HTTPException(status_code=404, detail="Результат недоступен", headers=headers)
+    response.headers.update(headers)
+    return ConfirmationResultResponse(**result)
 
 
 @router.get("/visits/info/{token}", response_model=VisitInfoResponse)
@@ -261,6 +303,7 @@ def get_visit_info_by_token(
 @router.post("/visits/info", response_model=VisitInfoResponse)
 def post_visit_info_by_token(
     request_body: VisitInfoRequest,
+    request: Request,
     response: Response,
     db: Session = Depends(get_db),
 ):
@@ -270,7 +313,13 @@ def post_visit_info_by_token(
     service = VisitConfirmationService(db)
 
     try:
-        return service.get_visit_info(request_body.token)
+        info = service.get_visit_info(request_body.token)
+        response.set_cookie(
+            cookie_name(), issue_cookie(request.cookies.get(cookie_name())),
+            max_age=MAX_AGE, httponly=True, secure=settings.is_production,
+            samesite="strict", path="/",
+        )
+        return info
     except VisitConfirmationDomainError as exc:
         # The service includes raw exception text in its 5xx detail; both
         # public routes now publish the same generic message (the legacy
