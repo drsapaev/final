@@ -25,13 +25,14 @@ Contract under test (from the issue):
 """
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
-from time import monotonic
+from time import monotonic, sleep
 from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import event
+from sqlalchemy import event, text
 from sqlalchemy.orm import Session
 
 from app.models.patient import Patient
@@ -764,7 +765,7 @@ def test_concurrent_duplicate_checks_receipt_owner(
 
 @pytest.mark.parametrize("endpoint", ["single", "grouped"])
 def test_postgres_matching_cashier_key_waits_before_reading_the_receipt(
-    guarded_pg, monkeypatch, endpoint
+    guarded_pg, endpoint
 ):
     owner, runtime, ids = guarded_pg
     with owner.begin() as connection:
@@ -776,13 +777,17 @@ def test_postgres_matching_cashier_key_waits_before_reading_the_receipt(
     actor = ids["stage"]
     with Session(runtime) as first, Session(runtime) as retry:
         payment_client_requests.reserve_cashier_writer(first, deadline=0)
-        waits = []
+        from app.api.v1.endpoints.cashier._payments import _admit_payment
 
-        def release_first(delay):
-            # Two real PostgreSQL transactions. Commit deterministically on
-            # the first failed attempt instead of depending on thread timing.
-            waits.append(delay)
-            assert len(waits) == 1
+        def race():
+            with Session(runtime) as waiting:
+                result = _admit_payment(waiting, key, endpoint, "a" * 64, actor)
+                assert not waiting.in_transaction()
+                return result
+
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            result = worker.submit(race)
+            _wait_for_blocked_writer(first)
             payment_client_requests.commit_with_client_request(
                 first,
                 client_request_id=key,
@@ -791,17 +796,47 @@ def test_postgres_matching_cashier_key_waits_before_reading_the_receipt(
                 request_fingerprint="a" * 64,
                 response_payload=payload,
             )
+            assert result.result(timeout=3) == payload
 
-        monkeypatch.setattr(payment_client_requests, "sleep", release_first)
-        from app.api.v1.endpoints.cashier._payments import _admit_payment
-
-        assert _admit_payment(retry, key, endpoint, "a" * 64, actor) == payload
-        assert len(waits) == 1
-        assert not retry.in_transaction()
         # Hits bypass the queue even if another payment now holds admission.
         assert payment_client_requests.reserve_cashier_writer(first, deadline=0)
         assert _admit_payment(retry, key, endpoint, "a" * 64, actor) == payload
-        assert len(waits) == 1
+
+
+def _wait_for_blocked_writer(holder):
+    # Observe a real waiter on the holder's advisory lock. No fixed delay
+    # before releasing the winner and no connection shared between threads.
+    deadline = monotonic() + 2
+    while monotonic() < deadline:
+        if holder.scalar(
+            text(
+                "SELECT EXISTS (SELECT FROM pg_catalog.pg_locks AS l "
+                "WHERE l.locktype = 'advisory' AND NOT l.granted "
+                "AND pg_backend_pid() = ANY(pg_blocking_pids(l.pid)))"
+            )
+        ):
+            return
+        sleep(0.005)
+    pytest.fail("cashier writer did not join the PostgreSQL wait queue")
+
+
+def test_postgres_queued_writer_restores_the_financial_lock_timeout(guarded_pg):
+    _, runtime, _ = guarded_pg
+
+    def wait():
+        with Session(runtime) as writer:
+            writer.execute(text("SET LOCAL lock_timeout = '2s'"))
+            assert payment_client_requests.reserve_cashier_writer(
+                writer, deadline=monotonic() + 4
+            )
+            assert writer.scalar(text("SHOW lock_timeout")) == "2s"
+
+    with Session(runtime) as first, ThreadPoolExecutor(max_workers=1) as worker:
+        assert payment_client_requests.reserve_cashier_writer(first, deadline=0)
+        result = worker.submit(wait)
+        _wait_for_blocked_writer(first)
+        first.rollback()
+        result.result(timeout=3)
 
 
 @pytest.mark.parametrize("keyed", [False, True])

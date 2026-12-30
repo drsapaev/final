@@ -3,12 +3,12 @@ from __future__ import annotations
 
 import json
 import logging
-from time import monotonic, sleep
+from time import monotonic
 from typing import Any
 
 from fastapi import HTTPException, status
 from sqlalchemy import text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
 from app.models.payment import PaymentClientRequest
@@ -29,24 +29,48 @@ def reserve_cashier_writer(db: Session, *, deadline: float | None) -> bool:
     if db.get_bind().dialect.name != "postgresql":
         return False
 
-    statement = text(
-        "SELECT pg_catalog.pg_try_advisory_xact_lock("
-        "pg_catalog.hashtextextended('clinic:cashier:reconciliation-writer', 0))"
-    )
     if deadline is None:  # Direct service calls without REST admission.
         deadline = monotonic() + 2.0
-    delay = 0.01
-    # The local limiter permits only one such waiter per API event loop.
-    # Allow one immediate probe for a zero-wait pool. Never retry a write.
-    immediate = deadline == 0
-    while immediate or monotonic() < deadline:
-        if db.scalar(statement):
+
+    # Fast path, including the single permitted probe for zero-wait pools.
+    # Queue at most one connection per event loop. PostgreSQL wakes waiters
+    # as the lock is released, without periodic probes or barging retries.
+    if deadline == 0 or monotonic() < deadline:
+        acquired, previous_timeout = db.execute(
+            text(
+                "SELECT pg_catalog.pg_try_advisory_xact_lock("
+                "pg_catalog.hashtextextended('clinic:cashier:reconciliation-writer', 0)),"
+                " pg_catalog.current_setting('lock_timeout')"
+            )
+        ).one()
+        if acquired and (deadline == 0 or monotonic() < deadline):
             return True
-        remaining = deadline - monotonic()
-        if remaining <= 0:
-            break
-        sleep(min(delay, remaining))
-        delay = min(delay * 2, 0.05)
+
+        remaining_ms = int((deadline - monotonic()) * 1000)
+        if not acquired and remaining_ms > 0:
+            # Zero milliseconds would disable the timeout entirely. The
+            # volatile FROM function runs before the lock in the target
+            # list. Restore the prior value before any financial statement.
+            try:
+                db.execute(
+                    text(
+                        "SELECT pg_catalog.pg_advisory_xact_lock("
+                        "pg_catalog.hashtextextended('clinic:cashier:reconciliation-writer', 0))"
+                        " FROM pg_catalog.set_config('lock_timeout', :budget, true)"
+                    ),
+                    {"budget": f"{remaining_ms}ms"},
+                )
+            except OperationalError as exc:
+                code = getattr(exc.orig, "sqlstate", None) or getattr(exc.orig, "pgcode", None)
+                if code != "55P03":
+                    raise
+            else:
+                db.execute(
+                    text("SELECT pg_catalog.set_config('lock_timeout', :previous, true)"),
+                    {"previous": previous_timeout},
+                )
+                if monotonic() < deadline:
+                    return True
     db.rollback()
     raise HTTPException(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
