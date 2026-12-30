@@ -512,3 +512,24 @@ def test_public_tables_and_data_not_read_before_pin(trusted_pg):
         assert any("set_config('search_path'" in statement for statement in observed[:first_public_read])
     finally:
         sa.event.remove(engine, "before_cursor_execute", record)
+
+
+def test_schema_pin_batches_live_checks_on_each_call(trusted_pg):
+    """Batch the two auth relations, never reuse an earlier authorization."""
+    engine, schema, owner, runtime, _, _ = trusted_pg
+    with Session(engine) as db:
+        _session_as(db, runtime)
+        observed = []
+
+        @sa.event.listens_for(db.connection(), "before_cursor_execute")
+        def record(_conn, _cursor, statement, _parameters, _context, _many):
+            observed.append(statement)
+
+        for _ in range(2):
+            observed.clear()
+            _pin(db, schema, owner, runtime)
+            assert len(observed) <= 7
+            locks = [stmt for stmt in observed if stmt.startswith("LOCK TABLE")]
+            assert len(locks) == 1
+            assert "token_blacklist" in locks[0] and "users" in locks[0]
+            assert any("pg_catalog.aclexplode(col.attacl)" in stmt for stmt in observed)
