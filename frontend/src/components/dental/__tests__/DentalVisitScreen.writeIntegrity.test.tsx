@@ -94,13 +94,50 @@ beforeEach(() => {
 });
 
 describe('DentalVisitScreen write integrity (review 3903)', () => {
-  it('P1 stale tooth save: a late ToothModal callback cannot write patient A\'s tooth into patient B\'s draft', async () => {
+  it('does not unlock a different final chart when the previous queue lookup returns late', async () => {
+    let resolveQueue!: (response: EmrResponse) => void;
+    const firstQueue = new Promise<EmrResponse>(resolve => { resolveQueue = resolve; });
+    let queueReads = 0;
+    vi.mocked(apiClient.get).mockImplementation((url: string) => {
+      if (url === '/doctor/dentistry/queue/today') {
+        queueReads += 1;
+        return (queueReads === 1
+          ? firstQueue
+          : Promise.resolve({ status: 200, data: { doctor: { id: 2 }, entries: [] } })) as never;
+      }
+      if (url !== '/v2/emr/41' && url !== '/v2/emr/42') return Promise.resolve({ status: 404, data: null }) as never;
+      const identity = url.endsWith('/41') ? patient(41, 7) : patient(42, 8);
+      const emr = loadedEMR({ anamnesis_morbi: `DEV-DEMO-${identity.visit_id}` }, 3, identity);
+      return Promise.resolve({ ...emr, data: { ...emr.data, status: 'signed' } }) as never;
+    });
+    const onCompleteVisit = vi.fn();
+    const view = render(<DentalVisitScreen patient={{ ...patient(41, 7), doctor_queue_entry_id: 91 }} onCompleteVisit={onCompleteVisit} />);
+    await waitFor(() => expect(queueReads).toBe(1));
+    // Even if the parent briefly retains the previous queue ID on navigation,
+    // the second chart must never receive the first authorization.
+    view.rerender(<DentalVisitScreen patient={{ ...patient(42, 8), doctor_queue_entry_id: 91 }} onCompleteVisit={onCompleteVisit} />);
+    await waitFor(() => expect(getTextarea()).toHaveValue('DEV-DEMO-42'));
+    await act(async () => {
+      resolveQueue({ status: 200, data: { doctor: { id: 2 }, entries: [
+        { id: 91, ...patient(41, 7), status: 'in_progress', can_complete: true, available_actions: ['complete'] },
+      ] } });
+      await firstQueue;
+    });
+    const complete = screen.getByRole('button', { name: COMPLETE_BUTTON_NAME });
+    expect(complete).toBeDisabled();
+    fireEvent.click(complete);
+    expect(onCompleteVisit).not.toHaveBeenCalled();
+    expect(apiClient.post).not.toHaveBeenCalled();
+  });
+
+  it.each([42, 41])('drops a late tooth save when the patient changes to the owner of visit %i', async nextVisit => {
+    let firstPatient = true;
     vi.mocked(apiClient.get).mockImplementation((url: string) => Promise.resolve(
       url.includes('/patient/')
         ? { status: 404, data: null }
-        : url.endsWith('/41')
+        : firstPatient
           ? loadedEMR({ anamnesis_morbi: 'patient A draft' }, 1, { patient_id: 7, visit_id: 41 })
-          : loadedEMR({ anamnesis_morbi: 'patient B draft' }, 5, { patient_id: 8, visit_id: 42 }),
+          : loadedEMR({ anamnesis_morbi: 'patient B draft' }, 5, { patient_id: 8, visit_id: nextVisit }),
     ) as never);
     const onCompleteVisit = vi.fn();
     const view = render(<DentalVisitScreen patient={patient(41, 7)} onCompleteVisit={onCompleteVisit} />);
@@ -112,7 +149,8 @@ describe('DentalVisitScreen write integrity (review 3903)', () => {
     fireEvent.click(screen.getByText('mock-tooth-save'));
     expect(toothModalCapture.onSave).toBeDefined();
 
-    view.rerender(<DentalVisitScreen patient={patient(42, 8)} onCompleteVisit={onCompleteVisit} />);
+    firstPatient = false;
+    view.rerender(<DentalVisitScreen patient={patient(nextVisit, 8)} onCompleteVisit={onCompleteVisit} />);
     await waitFor(() => expect(getTextarea()).toHaveProperty('value', 'patient B draft'));
 
     // The modal's POST for A resolves only now and fires its captured onSave.
@@ -122,9 +160,9 @@ describe('DentalVisitScreen write integrity (review 3903)', () => {
 
     // A's tooth was dropped: no success toast, and B's saved draft carries no
     // tooth contamination.
-    expect(notify.success).not.toHaveBeenCalledWith('dental.dental_dvs_tooth_saved', expect.anything());
+    expect(notify.success).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: COMPLETE_BUTTON_NAME }));
-    await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/v2/emr/42', expect.objectContaining({
+    await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith('/v2/emr/' + nextVisit, expect.objectContaining({
       row_version: 5,
       data: expect.objectContaining({
         anamnesis_morbi: 'patient B draft',

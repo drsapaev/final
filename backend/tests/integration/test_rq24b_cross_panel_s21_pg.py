@@ -406,11 +406,11 @@ def _deterministic_clinic_day(monkeypatch):
 
     The product resolves the queue day from clinic settings (default
     Asia/Tashkent, online cutoff 09:00): after the cutoff an anonymous
-    join targets TOMORROW, while the doctor panel reads host
-    ``date.today()`` — the S-21 participants would look at different
-    days depending on the wall clock of the CI run. The harness pins
-    the queue settings SSOT (timezone=UTC, cutoff=24 -> never shifts)
-    so every participant surface resolves the SAME day deterministically.
+    join targets TOMORROW, while the S-21 participants must inspect the
+    same clinic day. The harness pins the queue settings SSOT
+    (timezone=UTC, cutoff=24 -> never shifts);
+    the test assertions use the same UTC calendar rather than host-local
+    dates, even when the host and clinic are on opposite sides of midnight.
     This is harness configuration, not an application change.
     """
     from datetime import time as _time
@@ -958,13 +958,11 @@ def test_board_matching_numbers_distinguishable_and_phi_honest(
     state = _ws_state(pg_client, world["admin"])
 
     # REST contract: stats-only, no PHI keys (board-state pin).
-    from datetime import date as _date
-
     rest = pg_client.get(
         BOARD_STATE,
         params={
             "department": DOCTOR_SPECIALTY,
-            "date": _date.today().isoformat(),
+            "date": datetime.now(UTC).date().isoformat(),
         },
     )
     assert rest.status_code == 200, rest.text
@@ -1004,8 +1002,6 @@ def test_registrar_worklist_and_lab_panel_see_the_work(pg_client, pg_session, wo
     active work on BOTH axes: the doctor-tag queue and the resource
     queue with its registry owner (waiting tickets are the live work;
     served rows leave the worklist by design)."""
-    from datetime import date as _date
-
     from app.models.online_queue import DailyQueue
 
     registrar_h = world["registrar_h"]
@@ -1041,7 +1037,7 @@ def test_registrar_worklist_and_lab_panel_see_the_work(pg_client, pg_session, wo
     resource_queue = (
         pg_session.query(DailyQueue)
         .filter(
-            DailyQueue.day == _date.today(),
+            DailyQueue.day == datetime.now(UTC).date(),
             DailyQueue.queue_tag == LAB_TAG,
         )
         .order_by(DailyQueue.id.asc())
@@ -1062,13 +1058,11 @@ def test_serving_creates_visits_for_downstream_panels(pg_client, pg_session, wor
     created in the resource department. After serving, the visit-driven
     participants (registrar worklist, lab panel, cashier) have real
     rows to show."""
-    from datetime import date as _date
-
     from app.models.online_queue import DailyQueue, OnlineQueueEntry
 
     doctor_h = _auth_headers(world["doctor_user"])
     admin_h = world["admin_h"]
-    today = _date.today()
+    today = datetime.now(UTC).date()
 
     def _waiting_entry(tag: str, resource_owned: bool):
         q = (
@@ -1234,7 +1228,9 @@ def test_cashier_sees_and_collects_the_payment(pg_client, pg_session, world):
         pending = runtime_client.get(CASHIER_PENDING, headers=cashier_headers)
         assert pending.status_code == 200, pending.text
         rows = pending.json().get("items") or pending.json().get("payments") or []
-        target = next((row for row in rows if row.get("patient_id") == patient_id), None)
+        target = next(
+            (row for row in rows if row.get("patient_id") == patient_id), None
+        )
         assert target is not None, "cashier must see the walk-in bill"
         visit_ids = target["visit_ids"]
         assert visit_ids, "pending payment must reference payable visits"
@@ -1246,9 +1242,13 @@ def test_cashier_sees_and_collects_the_payment(pg_client, pg_session, world):
             "method": "cash",
             "client_request_id": str(uuid.uuid4()),
         }
-        resp = runtime_client.post(CASHIER_GROUPED, json=command, headers=cashier_headers)
+        resp = runtime_client.post(
+            CASHIER_GROUPED, json=command, headers=cashier_headers
+        )
         assert resp.status_code in (200, 201), resp.text
-        replay = runtime_client.post(CASHIER_GROUPED, json=command, headers=cashier_headers)
+        replay = runtime_client.post(
+            CASHIER_GROUPED, json=command, headers=cashier_headers
+        )
         assert replay.status_code == 200, replay.text
         assert replay.json() == resp.json()
     payment = resp.json()

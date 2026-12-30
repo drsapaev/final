@@ -137,6 +137,45 @@ describe('PaymentDialog', () => {
     await waitFor(() => expect(button).toBeEnabled());
   });
 
+  it('reconciles a lost receipt by reading, never pre-filling or posting the next payment', async () => {
+    vi.mocked(getRegistrarPaymentSummary).mockResolvedValueOnce(before)
+      .mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(after);
+    const onPaymentSuccess = vi.fn().mockRejectedValue(new Error('lost'));
+    render(<PaymentDialog isOpen onClose={vi.fn()} appointment={appointment} onPaymentSuccess={onPaymentSuccess} />);
+    const pay = screen.getByRole('button', { name: 'misc.pd_oplatit' });
+    await waitFor(() => expect(pay).toBeEnabled());
+    fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '30000' } });
+    fireEvent.click(pay);
+    await screen.findByText('misc.pd_payment_unconfirmed');
+    fireEvent.click(screen.getByText('common.refresh'));
+    await screen.findByText('admin2.bill_load_error');
+    expect(pay).toBeDisabled();
+    fireEvent.click(screen.getByText('common.refresh'));
+    await screen.findByText('misc.pd_balance_changed');
+    expect(screen.getByText(/70.000/)).toBeInTheDocument();
+    expect(screen.getByRole('spinbutton')).toHaveValue(null);
+    expect(pay).toBeDisabled();
+    fireEvent.click(pay);
+    expect(onPaymentSuccess).toHaveBeenCalledTimes(1);
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it('keeps the partial amount on unchanged balance and waits for an explicit retry', async () => {
+    const onPaymentSuccess = vi.fn().mockRejectedValueOnce(new Error('lost')).mockResolvedValueOnce(after);
+    render(<PaymentDialog isOpen onClose={vi.fn()} appointment={appointment} onPaymentSuccess={onPaymentSuccess} />);
+    const pay = screen.getByRole('button', { name: 'misc.pd_oplatit' });
+    await waitFor(() => expect(pay).toBeEnabled());
+    fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '30000' } });
+    fireEvent.click(pay);
+    fireEvent.click(await screen.findByText('common.refresh'));
+    await waitFor(() => expect(pay).toBeEnabled());
+    expect(screen.getByRole('spinbutton')).toHaveValue(30000);
+    expect(onPaymentSuccess).toHaveBeenCalledTimes(1);
+    fireEvent.click(pay);
+    await screen.findByText('admin2.bill_status_partially_paid');
+    expect(onPaymentSuccess.mock.calls[1]).toEqual(onPaymentSuccess.mock.calls[0]);
+  });
+
   it('sends one command on double click and disables closing while it is pending', async () => {
     let finish!: (value: RegistrarPaymentSummary) => void;
     const onPaymentSuccess = vi.fn(() => new Promise<RegistrarPaymentSummary>((resolve) => { finish = resolve; }));
@@ -177,16 +216,18 @@ describe('PaymentDialog', () => {
     expect(getRegistrarPaymentSummary).toHaveBeenCalledTimes(2);
   });
 
-  it('keeps the pending receipt locked when the same selected row is refreshed', async () => {
+  it.each([false, true])('keeps the pending receipt locked across refresh (reorder=%s)', async (reorder) => {
     let finish!: (value: RegistrarPaymentSummary) => void;
     const onPaymentSuccess = vi.fn(() => new Promise<RegistrarPaymentSummary>(resolve => { finish = resolve; }));
     const props = { isOpen: true, onPaymentSuccess, onClose: vi.fn() };
-    const row = { ...appointment, grouped_record_refs: [{ record_kind: 'visit', record_id: 501 }] };
+    const refs = [{ record_kind: 'visit', record_id: 501 }];
+    if (reorder) refs.push({ record_kind: 'visit', record_id: 502 });
+    const row = { ...appointment, grouped_record_refs: refs };
     const { rerender } = render(<PaymentDialog {...props} appointment={row} />);
     const pay = screen.getByRole('button', { name: 'misc.pd_oplatit' });
     await waitFor(() => expect(pay).toBeEnabled());
     fireEvent.click(pay);
-    rerender(<PaymentDialog {...props} appointment={{ ...row }} />);
+    rerender(<PaymentDialog {...props} appointment={{ ...row, grouped_record_refs: [...refs].reverse() }} />);
     expect(getRegistrarPaymentSummary).toHaveBeenCalledOnce();
     expect(pay).toBeDisabled();
     fireEvent.click(pay);

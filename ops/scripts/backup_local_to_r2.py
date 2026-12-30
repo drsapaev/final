@@ -40,6 +40,12 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
 
 ROOT = Path(r"C:\final")
+# The on-demand release backup runs under its own identity. Its reviewed
+# helpers must come from the same protected installation, never from the
+# mutable application checkout. Keep the daily job's original defaults.
+RELEASE_ROOT = Path(r"C:\ProgramData\FinalClinicBackup")
+if Path(__file__).resolve() == RELEASE_ROOT / "ops/scripts/backup_local_to_r2.py":
+    ROOT = RELEASE_ROOT
 PG_DUMP = r"C:\Program Files\PostgreSQL\17\bin\pg_dump.exe"
 PG_RESTORE = r"C:\Program Files\PostgreSQL\17\bin\pg_restore.exe"
 KEEP = 14
@@ -224,10 +230,10 @@ def _verified_snapshot(url, schemas):
             (url.username,),
         ).fetchone()[0]:
             raise _CoverageError
-        if url.username == "clinic_prod_backup":
+        if url.username in ("clinic_prod_backup", "km17_reader"):
             contract = _reader_contract()
             try:
-                contract["verify_connection"](db, contract["READER"])
+                contract["verify_connection"](db, url.username)
             except contract["RoleBoundaryError"]:
                 raise _CoverageError from None
         inventory = db.execute(_INVENTORY, (schemas,)).fetchall()
@@ -341,6 +347,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--include-capabilities", action="store_true")
     parser.add_argument("--dedicated-reader", action="store_true",
                         help="Require an isolated read-only PostgreSQL backup profile")
+    parser.add_argument("--pg1712", action="store_true",
+                        help="Use the isolated 17.12 logical reader and explicit tool pair")
     parser.add_argument("--pg-dump", type=Path, help="Explicit local PostgreSQL dump tool")
     parser.add_argument("--pg-restore", type=Path, help="Explicit local PostgreSQL restore tool")
     parser.add_argument(
@@ -380,6 +388,12 @@ def _run_backup(args: argparse.Namespace, attempt: _AttemptReport) -> int:
         print("BACKUP FAILED: offsite upload requires the local public schema")
         return 1
 
+    if args.pg1712 and not (
+        args.dedicated_reader and args.source == "local" and not args.offsite_r2
+        and args.preserve_existing and args.pg_dump and args.pg_restore
+    ):
+        print("BACKUP FAILED: isolated reader, preserve-existing and explicit tools required")
+        return 1
     tools = _backup_tools(args.pg_dump, args.pg_restore)
     if tools is None:
         print("BACKUP FAILED: invalid PostgreSQL tool pair")
@@ -393,7 +407,8 @@ def _run_backup(args: argparse.Namespace, attempt: _AttemptReport) -> int:
                 raise ValueError("mixed backup credentials")
             contract = _reader_contract()
             try:
-                url = contract["local_url"](env["BACKUP_DATABASE_URL"], contract["READER"])
+                reader = contract["RECOVERY_READER" if args.pg1712 else "READER"]
+                url = contract["local_url"](env["BACKUP_DATABASE_URL"], reader)
             except contract["RoleBoundaryError"]:
                 raise ValueError("unexpected backup identity") from None
         else:
@@ -517,7 +532,9 @@ def _run_backup(args: argparse.Namespace, attempt: _AttemptReport) -> int:
     encrypted = fernet.encrypt(archive)
     del archive
     ts = datetime.now(timezone.utc).astimezone().strftime("%Y%m%d_%H%M%S_%f")
-    if args.include_capabilities:
+    if args.pg1712:
+        backup_prefix = "pg1712_paired" if args.include_capabilities else "pg1712_schema_public"
+    elif args.include_capabilities:
         backup_prefix = "local_prod_paired"
     elif args.source == "local":
         backup_prefix = (

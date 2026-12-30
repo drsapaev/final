@@ -26,6 +26,7 @@ from app.models.patient import Patient
 from app.models.user import User
 from app.models.visit import Visit
 from app.services.registrar_edit_delta_service import RegistrarEditDeltaService
+from tests._fresh_pg_schema import create_fresh_pg_tables
 
 
 @pytest.fixture
@@ -46,7 +47,7 @@ def edit_engine():
         },
     )
     try:
-        Base.metadata.create_all(engine)
+        create_fresh_pg_tables(engine, schema, Base.metadata)
         # Model metadata includes the 0102 column. Remove it only from this
         # synthetic predecessor, then run the actual complete Alembic upgrade.
         from alembic.migration import MigrationContext

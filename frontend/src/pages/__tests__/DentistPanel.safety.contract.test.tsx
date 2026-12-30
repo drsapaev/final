@@ -45,6 +45,13 @@ const extractBlock = (source: string, startMarker: string, endMarker: string) =>
 };
 
 describe('DentistPanel safety guards contract (C-1, C-2, C-3)', () => {
+  it('keeps both visit routes mounted while the queue acknowledgement is pending', () => {
+    const source = readSource();
+    expect(source).toContain('const showingVisit = (activeTab === \'visit\' || activeTab === \'visits\') && selectedPatient');
+    expect(source).toContain('if (loading && !showingVisit)');
+    expect(source).toContain('loading={loading}');
+  });
+
   it('C-1: requires explicit confirm() before completing the visit', () => {
     const source = readSource();
     const completeBlock = extractBlock(

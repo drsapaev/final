@@ -36,6 +36,46 @@ beforeEach(async () => {
   await i18n.changeLanguage('en');
 });
 
+it('keeps a previous declaration accessible as history when a specific allergy is active', () => {
+  const declaration: ClinicalEntry = {
+    ...entry, entry_id: 'synthetic-check', source: 'patient_report',
+    clinical_details: { kind: 'allergy_check', status: 'none_reported' },
+  };
+  const allergy: ClinicalEntry = {
+    ...entry, entry_id: 'synthetic-allergy',
+    clinical_details: { kind: 'allergy', name: 'SYNTHETIC-allergen', status: 'active' },
+  };
+  const { rerender } = render(<ClinicalSummary workspace={{
+    ...workspace, allergy_state: 'none_reported', clinical_entries: [declaration],
+  }} readOnly reload={vi.fn()} />);
+  const prior = i18n.t('emr_workspace.none_reported');
+  expect(screen.getByText(prior)).toBeVisible();
+
+  rerender(<ClinicalSummary workspace={{
+    ...workspace, allergy_state: 'specific', clinical_entries: [declaration, allergy],
+  }} readOnly reload={vi.fn()} />);
+  expect(screen.getByText('SYNTHETIC-allergen')).toBeVisible();
+  expect(screen.getByText(prior)).not.toBeVisible();
+  fireEvent.click(screen.getByText(`${i18n.t('emr_workspace.historical_only')} · ${i18n.t('emr_workspace.allergy_check')}`));
+  expect(screen.getByText(prior)).toBeVisible();
+  expect(saveClinicalEntry).not.toHaveBeenCalled();
+});
+
+it('distinguishes missing facts and identifies a previous visit even on the same day', () => {
+  const previous = {
+    id: 30, visit_id: 500, visit_date: workspace.visit.date, version: 4, signed_at: '2026-06-15T11:00:00Z',
+    status: 'signed', treatment: 'SYNTHETIC-plan', complaints: '', recommendations: '', diagnosis: '',
+    vitals: {}, echo: {}, laboratory: [],
+  };
+  render(<ClinicalSummary workspace={{ ...workspace, clinical_entries: [], history: [previous] }} readOnly reload={vi.fn()} />);
+  expect(screen.getAllByText(i18n.t('emr_workspace.entry_absent'))).toHaveLength(2);
+  const source = screen.getByRole('region', { name: i18n.t('emr_workspace.previous_plan') });
+  expect(source).toHaveTextContent(i18n.t('emr_workspace.visit_number', { id: 500 }));
+  expect(source).toHaveTextContent(i18n.t('emr_workspace.version', { version: 4 }));
+  expect(source).toHaveTextContent('SYNTHETIC-plan');
+  expect(saveClinicalEntry).not.toHaveBeenCalled();
+});
+
 it('preserves a conflicting draft and submits it against the displayed revision only on explicit confirmation', async () => {
   const latest: ClinicalEntry = { ...entry, version: 2, clinical_details: {
     kind: 'medication', name: 'SYNTHETIC updated medication', status: 'taking', dose: '2',

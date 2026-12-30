@@ -12748,6 +12748,23 @@
               "title": "Target Date"
             },
             "description": "Дата очереди (YYYY-MM-DD), по умолчанию сегодня"
+          },
+          {
+            "name": "expected_daily_queue_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Expected Daily Queue Id"
+            }
           }
         ],
         "responses": {
@@ -31417,13 +31434,20 @@
           {
             "name": "date",
             "in": "query",
-            "required": true,
+            "required": false,
             "schema": {
-              "type": "string",
-              "description": "YYYY-MM-DD",
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "YYYY-MM-DD; defaults to the clinic queue day",
               "title": "Date"
             },
-            "description": "YYYY-MM-DD"
+            "description": "YYYY-MM-DD; defaults to the clinic queue day"
           },
           {
             "name": "board",
@@ -59149,6 +59173,23 @@
             }
           },
           {
+            "name": "order_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Order Id"
+            }
+          },
+          {
             "name": "visit_ids",
             "in": "query",
             "required": false,
@@ -66847,6 +66888,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Database unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthUnavailable"
+                }
+              }
+            }
           }
         }
       }
@@ -67556,6 +67607,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/LoginResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Login temporarily unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceUnavailableDetail"
                 }
               }
             }
@@ -75582,7 +75643,7 @@
           "cashier"
         ],
         "summary": "Mark Visit As Paid",
-        "description": "Отметить визит как оплаченный.\nСоздаёт платёж на полную сумму услуг визита.",
+        "description": "Отметить визит как оплаченный.\nСоздаёт платёж на остаток задолженности по визиту.",
         "operationId": "mark_visit_as_paid_api_v1_cashier_visits__visit_id__mark_paid_post",
         "security": [
           {
@@ -82114,6 +82175,14 @@
             ],
             "title": "Mode"
           },
+          "layout": {
+            "type": "string",
+            "enum": [
+              "one_level",
+              "two_level"
+            ],
+            "title": "Layout"
+          },
           "version": {
             "type": "integer",
             "title": "Version"
@@ -82143,6 +82212,7 @@
         "type": "object",
         "required": [
           "mode",
+          "layout",
           "version",
           "tabs",
           "profile_filters",
@@ -101403,6 +101473,37 @@
         "type": "object",
         "title": "HTTPValidationError"
       },
+      "HealthUnavailable": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": false,
+            "title": "Ok"
+          },
+          "db": {
+            "type": "string",
+            "const": "unavailable",
+            "title": "Db"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ok",
+          "db"
+        ],
+        "title": "HealthUnavailable"
+      },
       "HourlyCurrencyStatItem": {
         "properties": {
           "hour": {
@@ -105257,6 +105358,17 @@
           "id": {
             "type": "integer",
             "title": "Id"
+          },
+          "order_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Order Id"
           },
           "patient_id": {
             "type": "integer",
@@ -126903,6 +127015,18 @@
             "exclusiveMinimum": 0.0,
             "title": "Target Id"
           },
+          "parent_profile_id": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Profile Id"
+          },
           "title": {
             "anyOf": [
               {
@@ -126964,6 +127088,14 @@
             ],
             "title": "Mode"
           },
+          "layout": {
+            "type": "string",
+            "enum": [
+              "one_level",
+              "two_level"
+            ],
+            "title": "Layout"
+          },
           "version": {
             "type": "integer",
             "title": "Version"
@@ -126986,6 +127118,7 @@
         "type": "object",
         "required": [
           "mode",
+          "layout",
           "version",
           "tabs",
           "profile_filters"
@@ -126994,11 +127127,6 @@
       },
       "RegistrarTabsUpdate": {
         "properties": {
-          "expected_version": {
-            "type": "integer",
-            "minimum": 0.0,
-            "title": "Expected Version"
-          },
           "tabs": {
             "items": {
               "$ref": "#/components/schemas/RegistrarTabInput"
@@ -127006,6 +127134,19 @@
             "type": "array",
             "maxItems": 200,
             "title": "Tabs"
+          },
+          "expected_version": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Expected Version"
+          },
+          "layout": {
+            "type": "string",
+            "enum": [
+              "one_level",
+              "two_level"
+            ],
+            "title": "Layout"
           },
           "reason": {
             "type": "string",
@@ -127016,8 +127157,8 @@
         "additionalProperties": false,
         "type": "object",
         "required": [
-          "expected_version",
           "tabs",
+          "expected_version",
           "reason"
         ],
         "title": "RegistrarTabsUpdate"
@@ -127499,6 +127640,17 @@
           "target_id": {
             "type": "integer",
             "title": "Target Id"
+          },
+          "parent_profile_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Profile Id"
           },
           "custom_title": {
             "anyOf": [

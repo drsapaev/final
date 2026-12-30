@@ -23596,7 +23596,7 @@ export type paths = {
         /**
          * Mark Visit As Paid
          * @description Отметить визит как оплаченный.
-         *     Создаёт платёж на полную сумму услуг визита.
+         *     Создаёт платёж на остаток задолженности по визиту.
          */
         post: operations["mark_visit_as_paid_api_v1_cashier_visits__visit_id__mark_paid_post"];
         delete?: never;
@@ -26174,6 +26174,11 @@ export type components = {
              * @enum {string}
              */
             mode: "legacy" | "configured";
+            /**
+             * Layout
+             * @enum {string}
+             */
+            layout: "one_level" | "two_level";
             /** Version */
             version: number;
             /** Tabs */
@@ -33003,6 +33008,21 @@ export type components = {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
         };
+        /** HealthUnavailable */
+        HealthUnavailable: {
+            /**
+             * Ok
+             * @constant
+             */
+            ok: false;
+            /**
+             * Db
+             * @constant
+             */
+            db: "unavailable";
+            /** Revision */
+            revision?: string | null;
+        };
         /** HourlyCurrencyStatItem */
         HourlyCurrencyStatItem: {
             /** Hour */
@@ -34411,6 +34431,8 @@ export type components = {
         LabReportInstanceSummaryOut: {
             /** Id */
             id: number;
+            /** Order Id */
+            order_id?: number | null;
             /** Patient Id */
             patient_id: number;
             /** Visit Id */
@@ -42583,6 +42605,8 @@ export type components = {
             target_kind: "profile" | "doctor";
             /** Target Id */
             target_id: number;
+            /** Parent Profile Id */
+            parent_profile_id?: number | null;
             /** Title */
             title?: string | null;
             /**
@@ -42607,6 +42631,11 @@ export type components = {
              * @enum {string}
              */
             mode: "legacy" | "configured";
+            /**
+             * Layout
+             * @enum {string}
+             */
+            layout: "one_level" | "two_level";
             /** Version */
             version: number;
             /** Tabs */
@@ -42616,10 +42645,15 @@ export type components = {
         };
         /** RegistrarTabsUpdate */
         RegistrarTabsUpdate: {
-            /** Expected Version */
-            expected_version: number;
             /** Tabs */
             tabs: components["schemas"]["RegistrarTabInput"][];
+            /** Expected Version */
+            expected_version: number;
+            /**
+             * Layout
+             * @enum {string}
+             */
+            layout?: "one_level" | "two_level";
             /**
              * Reason
              * @constant
@@ -42796,6 +42830,8 @@ export type components = {
             target_kind: "profile" | "doctor";
             /** Target Id */
             target_id: number;
+            /** Parent Profile Id */
+            parent_profile_id?: number | null;
             /** Custom Title */
             custom_title: string | null;
             /** Title */
@@ -56454,6 +56490,7 @@ export interface operations {
             query?: {
                 /** @description Дата очереди (YYYY-MM-DD), по умолчанию сегодня */
                 target_date?: string | null;
+                expected_daily_queue_id?: number | null;
             };
             header?: never;
             path: {
@@ -67801,10 +67838,10 @@ export interface operations {
     };
     board_state_api_v1_board_state_get: {
         parameters: {
-            query: {
+            query?: {
                 department?: string | null;
-                /** @description YYYY-MM-DD */
-                date: string;
+                /** @description YYYY-MM-DD; defaults to the clinic queue day */
+                date?: string | null;
                 board?: string | null;
             };
             header?: never;
@@ -84745,6 +84782,7 @@ export interface operations {
         parameters: {
             query?: {
                 patient_id?: number | null;
+                order_id?: number | null;
                 visit_ids?: number[] | null;
                 status?: string | null;
                 limit?: number;
@@ -88907,6 +88945,15 @@ export interface operations {
                     };
                 };
             };
+            /** @description Database unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HealthUnavailable"];
+                };
+            };
         };
     };
     get_status_api_v1_status_get: {
@@ -89374,6 +89421,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Login temporarily unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceUnavailableDetail"];
                 };
             };
         };

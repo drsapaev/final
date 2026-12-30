@@ -1,0 +1,71 @@
+.panel-sidebar {
+  height: 100%;
+  min-height: 0;
+  margin-left: var(--mac-spacing-3, 12px);
+}
+
+.panel-sidebar-rail,
+.panel-sidebar-drawer {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.panel-sidebar-rail {
+  gap: 6px;
+}
+
+.panel-sidebar-toggle {
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  align-self: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border-radius: var(--mac-radius-md, 8px);
+  border: 1px solid var(--mac-border, currentColor);
+  color: var(--mac-text-primary, CanvasText);
+  background: var(--mac-bg-secondary, Canvas);
+  cursor: pointer;
+}
+
+.panel-sidebar-toggle:hover {
+  background: var(--mac-bg-tertiary, ButtonFace);
+}
+
+.panel-sidebar-dialog {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  overflow: hidden;
+  background: transparent;
+}
+
+.panel-sidebar-dimmer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  border: 0;
+  background: color-mix(in srgb, black 32%, transparent);
+}
+
+.panel-sidebar-drawer {
+  position: relative;
+  width: min(280px, calc(100vw - 44px));
+  padding-top: calc(env(safe-area-inset-top, 0px) + 0px);
+  padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 0px);
+  background: var(--mac-bg-primary, Canvas);
+}
+
+.panel-sidebar-drawer .panel-sidebar-toggle {
+  align-self: flex-end;
+  margin: 6px;
+}

@@ -2,10 +2,11 @@
 For any ChatGPT-authored change, add the following exact line OUTSIDE this comment.
 AI-authored by ChatGPT: yes
 Keep proposals without confirmed launcher evidence Draft with "gate not run; do not merge or deploy".
-Before requesting review:
-- Run the local gate when you can: `python scripts/run_pr_review_gate_checks.py --body-file <path-to-this-pr-body.md>`.
+Before publishing the PR body or requesting review:
+- Validate the completed body locally: `python scripts/run_pr_review_gate_checks.py --body-file <path-to-this-pr-body.md>`.
 - Use examples from `docs/runbooks/PR_REVIEW_SAMPLE_BODIES.md`.
-- Replace irrelevant sections with `not applicable - <short reason>`.
+- Complete Summary, Cyclic Execution Evidence, Scope Gate and Validation for every PR.
+- For Contract Impact, RBAC / Permissions, Notification / Realtime and Frontend Resilience, fill applicable evidence or replace the section body with one line: `not applicable - <specific reason>`. Keep the section heading for the explicit impact decision.
 - Keep proof narrow: targeted test, smoke, diff inspection, or explicit not-checked note.
 -->
 
@@ -81,6 +82,12 @@ If no user-facing panel or frontend data flow changed, replace this section with
 - [ ] regression matrix run
 
 ## Validation
+
+- Targeted tests or smoke run:
+- Result:
+- Not checked:
+
+<!-- UI changes: complete the Tier 1 / Tier 2 evidence below. Non-UI PRs can remove the UI-only checklist; keep the three universal fields above. -->
 
 Per `docs/AGENTS_UI.md` §13 (two-tier gate). Tier 1 is blocking for every UI PR; Tier 2 requires backend infrastructure and may be explicitly deferred.
 

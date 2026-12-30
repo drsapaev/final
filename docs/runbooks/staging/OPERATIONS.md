@@ -245,7 +245,9 @@ import string
 
 bot_id = str(1000000000 + secrets.randbelow(9000000000))
 alphabet = string.ascii_letters + string.digits + "_-"
-secret = "".join(secrets.choice(alphabet) for _ in range(35))
+# This positive control must end at the word boundary required by the repo rule.
+secret = "".join(secrets.choice(alphabet) for _ in range(34))
+secret += secrets.choice(string.ascii_letters + string.digits)
 print(f"TELEGRAM_BOT_TOKEN = '{bot_id}:{secret}'")
 PY
 git add test_leak.py

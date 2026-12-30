@@ -125,7 +125,7 @@ export function NotificationPrompt() {
           className="notification-prompt__btn notification-prompt__btn--primary"
           onClick={handleEnable}
           disabled={isLoading}>
-          
+
           {isLoading ? '...' : t('misc.np_vklyuchit')}
         </button>
         <button
@@ -133,7 +133,7 @@ export function NotificationPrompt() {
           onClick={handleDismiss}
           aria-label={t('misc.np_zakryt')}
           disabled={isLoading}>
-          
+
           <X size={16} />
         </button>
       </div>
@@ -155,7 +155,12 @@ export function NotificationPrompt() {
           z-index: 10000;
           animation: slideIn 0.3s ease-out;
         }
-        
+
+        /* Defer only the optional permission offer while visit actions are on screen. */
+        body:has(.emr-v2-container .emr-v2-actions) .notification-prompt {
+          display: none;
+        }
+
         @keyframes slideIn {
           from {
             transform: translateY(100px);
@@ -166,39 +171,39 @@ export function NotificationPrompt() {
             opacity: 1;
           }
         }
-        
+
         .notification-prompt__content {
           display: flex;
           align-items: center;
           gap: 12px;
           flex: 1;
         }
-        
+
         .notification-prompt__icon {
           flex-shrink: 0;
         }
-        
+
         .notification-prompt__text {
           display: flex;
           flex-direction: column;
           gap: 2px;
         }
-        
+
         .notification-prompt__text strong {
           font-size: 14px;
         }
-        
+
         .notification-prompt__text span {
           font-size: 12px;
           opacity: 0.9;
         }
-        
+
         .notification-prompt__actions {
           display: flex;
           align-items: center;
           gap: 8px;
         }
-        
+
         .notification-prompt__btn {
           border: none;
           cursor: pointer;
@@ -206,18 +211,18 @@ export function NotificationPrompt() {
           font-weight: 500;
           transition: all 0.2s;
         }
-        
+
         .notification-prompt__btn--primary {
           background: white;
           color: var(--mac-accent-purple);
           padding: 8px 16px;
           font-size: 13px;
         }
-        
+
         .notification-prompt__btn--primary:hover {
           transform: scale(1.05);
         }
-        
+
         .notification-prompt__btn--secondary {
           background: rgba(255, 255, 255, 0.2);
           color: white;
@@ -226,7 +231,7 @@ export function NotificationPrompt() {
           align-items: center;
           justify-content: center;
         }
-        
+
         .notification-prompt__btn--secondary:hover {
           background: rgba(255, 255, 255, 0.3);
         }

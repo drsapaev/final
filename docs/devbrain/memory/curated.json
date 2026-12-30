@@ -94,7 +94,7 @@
       "key": "session-worktree-production-staging-boundary",
       "kind": "fact",
       "topic": "agent worktrees and staging",
-      "summary": "Use a separate worktree per session. Production deploys require a clean main tree synced with origin/main. For release staging, use a fresh task at the tested SHA in the published Codex Cloud final environment. Clinic WSL fallback requires explicit approval. Use isolated synthetic data and verify cleanup. Record KEEP_STAGING=1 for authorized failure investigations that retain the stack.",
+      "summary": "Use separate worktrees for sessions and only a clean, synced main tree for production deployment. Full release staging uses a fresh published Codex Cloud final task; clinic-host WSL staging requires explicit approval and uses an isolated Compose project with synthetic fixtures. Verify teardown, including after interruption; retain a failed stack only with explicit KEEP_STAGING=1 recorded.",
       "tags": ["worktree", "production", "staging", "synthetic", "deploy", "validation"],
       "scope": "repo",
       "source_type": "documentation",

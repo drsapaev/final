@@ -38,7 +38,7 @@ jobs:
           ENTRYPOINT ["/opt/probe/bin/python", "-"]
           DOCKERFILE
 
-      - name: Require both isolated recovery scenarios without network or uploads
+      - name: Require isolated recovery and revision checks without network or uploads
         run: |
           docker run --rm -i --network none --cap-drop ALL --security-opt no-new-privileges \
             --mount "type=bind,source=$GITHUB_WORKSPACE,target=/repo,readonly" \
@@ -52,6 +52,7 @@ jobs:
           tests = {
               "test_public_export_on_disposable_copy",
               "test_verified_physical_copy_keeps_archive_access_off_source",
+              "test_recovery_migration_requires_visible_existing_revision",
           }
           module = "tests/integration/test_windows_backup_restore_scope_pg.py"
           with tempfile.TemporaryDirectory() as root:

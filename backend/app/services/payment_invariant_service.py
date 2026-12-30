@@ -99,7 +99,7 @@ from fastapi import HTTPException, status
 from sqlalchemy import or_, select
 from sqlalchemy.engine import Row
 from sqlalchemy.exc import DBAPIError, IntegrityError
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session
 
 from app.models.payment import Payment, PaymentVisit
 from app.models.payment_invoice import PaymentInvoice, PaymentInvoiceVisit
@@ -121,6 +121,8 @@ from app.services.encounter_financial_fence import (
     LockedPaymentRecord,
     _financial_schema,
     _verify_complete_backend_reads,
+    load_payment_group,
+    load_payment_visit,
     preflight_payment_groups,
     preflight_payment_record,
     require_preflighted_payment_visits,
@@ -217,7 +219,7 @@ class PaymentInvariantService:
     # ─── Visit loading + locking ──────────────────────────────────────
 
     def _load_visit_for_update(self, visit_id: int) -> Visit:
-        """Load a visit row with ``SELECT ... FOR UPDATE``.
+        """Load a visit under the group lock or acquire its row lock.
 
         This serializes concurrent payment creation attempts on the
         same visit. The lock is held until the current transaction
@@ -226,13 +228,7 @@ class PaymentInvariantService:
         Raises:
             HTTPException: 404 if the visit does not exist.
         """
-        visit = (
-            self.db.query(Visit)
-            .filter(Visit.id == visit_id)
-            .with_for_update()
-            .populate_existing()
-            .first()
-        )
+        visit = load_payment_visit(self.db, visit_id)
         if not visit:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -891,20 +887,46 @@ class PaymentInvariantService:
         payment_method: str | None = None,
     ) -> None:
         """Keep linked invoice status consistent with receipt-backed debt."""
-        links = (
-            self.db.query(PaymentInvoiceVisit)
-            .filter(PaymentInvoiceVisit.visit_id == visit_id)
+        self.synchronize_invoices_for_visits(
+            visit_ids=[visit_id], payment_method=payment_method
+        )
+
+    def synchronize_invoices_for_visits(
+        self,
+        *,
+        visit_ids: Sequence[int],
+        payment_method: str | None = None,
+    ) -> None:
+        """Lock each linked invoice once, in ID order, after staging all receipts."""
+        if not visit_ids:
+            return
+        # The financial preflight verifies link visibility. An UPDATE policy
+        # can still hide a readable invoice from the runtime role's row lock.
+        invoice_ids = [
+            invoice_id
+            for (invoice_id,) in self.db.query(PaymentInvoiceVisit.invoice_id)
+            .filter(PaymentInvoiceVisit.visit_id.in_(visit_ids))
+            .distinct()
+            .order_by(PaymentInvoiceVisit.invoice_id)
+            .all()
+        ]
+        if not invoice_ids:
+            return
+        invoices = (
+            self.db.query(PaymentInvoice)
+            .filter(PaymentInvoice.id.in_(invoice_ids))
+            .order_by(PaymentInvoice.id)
+            .with_for_update(of=PaymentInvoice)
+            .populate_existing()
             .all()
         )
-        for invoice_id in sorted({link.invoice_id for link in links}):
-            invoice = (
-                self.db.query(PaymentInvoice)
-                .filter(PaymentInvoice.id == invoice_id)
-                .with_for_update()
-                .populate_existing()
-                .first()
+        if [invoice.id for invoice in invoices] != invoice_ids:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Не удалось заблокировать все связанные счета",
             )
-            if not invoice or invoice.status not in {"pending", "processing", "paid"}:
+        for invoice in invoices:
+            if invoice.status not in {"pending", "processing", "paid"}:
                 continue
 
             visits = [item.visit for item in invoice.visits]
@@ -936,15 +958,7 @@ class PaymentInvariantService:
         allocation order is oldest visit first, matching cashier group payments.
         """
         self.preflight_payment_groups(visit_ids)
-        visits = (
-            self.db.query(Visit)
-            .options(selectinload(Visit.services))
-            .filter(Visit.id.in_(set(visit_ids)))
-            .order_by(Visit.id)
-            .with_for_update(of=Visit)
-            .populate_existing()
-            .all()
-        )
+        visits = load_payment_group(self.db, set(visit_ids))
         if not visits or len(visits) != len(set(visit_ids)):
             raise HTTPException(404, "Visits not found")
         if len({visit.patient_id for visit in visits}) != 1:

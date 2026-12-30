@@ -63,6 +63,14 @@ class Visit(Base):
             sqlite_where=text("started_appointment_id IS NOT NULL"),
         ),
         ForeignKeyConstraint(
+            ["started_appointment_id", "patient_id"],
+            ["appointments.id", "appointments.patient_id"],
+            name="fk_visits_started_appointment_patient",
+            deferrable=True,
+            initially="DEFERRED",
+            use_alter=True,
+        ),
+        ForeignKeyConstraint(
             ["encounter_id", "patient_id"],
             ["encounters.id", "encounters.patient_id"],
             name="fk_visits_encounter_patient",

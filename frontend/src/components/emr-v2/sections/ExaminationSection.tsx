@@ -1,7 +1,7 @@
 
 /**
  * ExaminationSection - Осмотр с "Мой опыт"
- * 
+ *
  * ⚠️ AI - только при наличии жалоб
  * ✅ "Мой опыт" - всегда доступен
  */
@@ -21,7 +21,7 @@ import { useTranslation } from '@/i18n/useTranslation';
 
 /**
  * ExaminationSection Component
- * 
+ *
  * @param {Object} props
  * @param {string} props.value - Current value
  * @param {Function} props.onChange - Change handler
@@ -67,6 +67,7 @@ export function ExaminationSection({
   experimentalGhostMode = false,
   onTelemetry
 }: ExaminationSectionProps) {
+  const { t } = useTranslation();
   const [showMyExperience, setShowMyExperience] = useState(false);
 
   // 🧠 Connect Doctor History (Personal Learning)
@@ -161,7 +162,8 @@ export function ExaminationSection({
 
   return (
     <EMRSection
-      title="Объективный осмотр"
+      sectionKey="examination"
+      title={t('emr_workspace.examination')}
       icon="🔍"
       disabled={disabled}
       defaultOpen={defaultOpen}
@@ -173,19 +175,19 @@ export function ExaminationSection({
         count={templates.length} />
 
       }>
-      
+
             <div style={{ marginBottom: 'var(--mac-spacing-3)' }}>
                 <ExaminationMatrix
           specialty={specialty}
           isEditable={!disabled}
           onGenerateText={handleMatrixText} />
-        
+
             </div>
 
             <EMRSmartFieldV2
         value={value}
         onChange={onChange}
-        placeholder="Общее состояние, кожные покровы, лимфоузлы, органы и системы..."
+        placeholder={t('emr_workspace.examination_hint')}
         multiline
         rows={4}
         disabled={disabled}
@@ -200,7 +202,7 @@ export function ExaminationSection({
         experimentalGhostMode={experimentalGhostMode}
         onTelemetry={onTelemetry}
         aiDisabledTooltip={!aiEnabled ? 'Для AI сначала заполните жалобы' : undefined} />
-      
+
 
             {/* My Experience Panel */}
             <DoctorTemplatesPanel
@@ -209,7 +211,7 @@ export function ExaminationSection({
         onApply={handleApplyTemplate}
         onClose={() => setShowMyExperience(false)}
         isOpen={showMyExperience} />
-      
+
         </EMRSection>);
 
 }

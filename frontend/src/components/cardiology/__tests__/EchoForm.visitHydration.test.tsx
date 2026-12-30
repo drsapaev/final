@@ -281,12 +281,22 @@ describe('Echo save checks the loaded revision of the Echo section', () => {
 });
 
 describe('Adult transthoracic echocardiography definition', () => {
+  async function renderHydratedEcho() {
+    // The form enables Save in the final step of the mocked EMR request.
+    await act(async () => {
+      renderWithProviders(<EchoForm visitId={11} patientId={7} />);
+    });
+    expect(getEmrArgs(11)).toBeDefined();
+    const save = screen.getByRole('button', { name: 'Сохранить' });
+    expect(save).toBeEnabled();
+    return save;
+  }
+
   it('captures explicitly entered decimal values, measurement units, date and method in a fresh cardiology draft', async () => {
     const empty = { row_version: 3, data: { specialty: 'cardiology', specialty_data: { echo: {} } } };
     apiMocks.get.mockResolvedValue({ data: empty });
     apiMocks.post.mockResolvedValueOnce({ status: 200 });
-    renderWithProviders(<EchoForm visitId={11} patientId={7} />);
-    const save = await screen.findByRole('button', { name: 'Сохранить' });
+    const save = await renderHydratedEcho();
     const ef = screen.getByRole('textbox', { name: 'Фракция выброса ЛЖ (%)' });
     expect(screen.queryByText('Ранее сохранённые измерения')).toBeNull();
     fireEvent.change(ef, { target: { value: '58,5' } });
@@ -325,8 +335,7 @@ describe('Adult transthoracic echocardiography definition', () => {
     stored.data.specialty_data.echo = legacyEcho;
     apiMocks.get.mockResolvedValue({ data: stored });
     apiMocks.post.mockResolvedValueOnce({ status: 200 });
-    renderWithProviders(<EchoForm visitId={11} patientId={7} />);
-    const save = await screen.findByRole('button', { name: 'Сохранить' });
+    const save = await renderHydratedEcho();
     expect(screen.getByRole('textbox', { name: 'ФВ' })).toHaveValue('58');
     const ef = screen.getByRole('textbox', { name: 'Фракция выброса ЛЖ (%)' });
     expect(ef).toHaveValue('');
@@ -379,8 +388,7 @@ describe('Adult transthoracic echocardiography definition', () => {
     const stored = { row_version: 3, data: { specialty_data: { echo: {} } } };
     apiMocks.get.mockResolvedValue({ data: stored });
     apiMocks.post.mockResolvedValueOnce({ status: 200 });
-    renderWithProviders(<EchoForm visitId={11} patientId={7} />);
-    const save = await screen.findByRole('button', { name: 'Сохранить' });
+    const save = await renderHydratedEcho();
     const ef = screen.getByRole('textbox', { name: 'Фракция выброса ЛЖ (%)' });
 
     fireEvent.change(ef, { target: { value: '130' } });

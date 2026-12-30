@@ -56,7 +56,7 @@ beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   mockedGet.mockImplementation(async (url: unknown) => {
     const path = String(url);
-    if (path === '/patients') return jsonResponse(PATIENTS);
+    if (path === '/patients/') return jsonResponse(PATIENTS);
     if (path === '/services') return jsonResponse(SERVICES);
     throw new Error(`unexpected GET ${path}`);
   });

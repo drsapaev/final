@@ -362,7 +362,7 @@ def _deterministic_clinic_day(monkeypatch):
 
 
 @pytest.fixture
-def pg_client(pg_session, monkeypatch):
+def pg_client(pg_session, monkeypatch, bind_owner_cart_lock):
     """TestClient wired to the disposable PostgreSQL session (rq24b)."""
     from app.api.deps import get_db
     from app.main import app
@@ -373,6 +373,7 @@ def pg_client(pg_session, monkeypatch):
         finally:
             pass
 
+    bind_owner_cart_lock(pg_session.get_bind())
     app.dependency_overrides[get_db] = override_get_db
     import app.api.v1.endpoints.display_websocket as display_ws_module
     import app.services.display_websocket as display_ws_service_module
@@ -1154,7 +1155,9 @@ def _step7_partial_payment_then_partial_service_cancel(
         pending = runtime_client.get(CASHIER_PENDING, headers=cashier_h)
         assert pending.status_code == 200, pending.text
         rows = pending.json().get("items") or pending.json().get("payments") or []
-        target = next((row for row in rows if row.get("patient_id") == patient_id), None)
+        target = next(
+            (row for row in rows if row.get("patient_id") == patient_id), None
+        )
         assert target is not None, "the cashier must see the cart patient's bill"
         visit_ids = target["visit_ids"]
         assert set(visit_ids) == set(step3["cart"]["visit_ids"])

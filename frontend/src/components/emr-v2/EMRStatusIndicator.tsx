@@ -16,6 +16,7 @@
 
 import { useState, useEffect } from 'react';
 import './EMRStatusIndicator.css';
+import { getLocale } from '../../utils/dateUtils';
 import { useTranslation } from '../../i18n/useTranslation';
 
 /**
@@ -38,7 +39,7 @@ function formatRelativeTime(date: string | number | Date | null | undefined, t: 
     if (diffMin < 60) return t('misc.esi_min_nazad', { count: diffMin });
     if (diffHour < 24) return t('misc.esi_ch_nazad', { count: diffHour });
 
-    return new Date(then).toLocaleDateString('ru-RU', {
+    return new Date(then).toLocaleDateString(getLocale(), {
         hour: '2-digit',
         minute: '2-digit',
     });
@@ -50,7 +51,7 @@ function formatRelativeTime(date: string | number | Date | null | undefined, t: 
 function formatAbsoluteTime(date: string | number | Date | null | undefined) {
     if (!date) return '';
     const d = date instanceof Date ? date : new Date(date);
-    return d.toLocaleString('ru-RU', {
+    return d.toLocaleString(getLocale(), {
         hour: '2-digit',
         minute: '2-digit',
         second: '2-digit',
@@ -73,6 +74,7 @@ function formatAbsoluteTime(date: string | number | Date | null | undefined) {
  * @param {Object} props.autosaveConfig - Autosave configuration
  */
 export function EMRStatusIndicator({
+    documentStatus,
     status = 'idle',
     isDirty = false,
     isSigned = false,
@@ -84,6 +86,7 @@ export function EMRStatusIndicator({
     version,
     autosaveConfig = { debounceMs: 3000, enabled: true },
 }: {
+    documentStatus?: string;
     status?: 'idle' | 'saving' | 'conflict' | 'error';
     isDirty?: boolean;
     isSigned?: boolean;
@@ -127,8 +130,11 @@ export function EMRStatusIndicator({
         } else if (is403) {
             content = t('misc.esi_net_dostupa');
             tooltip = t('misc.esi_u_vas_net_prav_na_redaktirov');
+        } else if (errorObj?.status === 409) {
+            content = t('emr_workspace.version_conflict_title');
+            tooltip = t('emr_workspace.version_conflict_description');
         } else {
-            content = `❌ ${errorMsg}`;
+            content = t('emr_workspace.save_failed');
             tooltip = t('misc.esi_proizoshla_oshibka_pri_sohra');
         }
         className += ' emr-status-indicator--error';
@@ -145,8 +151,8 @@ export function EMRStatusIndicator({
     else if (status === 'saving') {
         content = (
             <>
-                <span className="emr-status-spinner">💾</span>
-                Сохранение...
+                <span className="emr-status-spinner" aria-hidden="true" />
+                {t('emr_workspace.saving')}
             </>
         );
         tooltip = t('misc.esi_idyot_sohranenie');
@@ -187,7 +193,7 @@ export function EMRStatusIndicator({
         const relativeTime = formatRelativeTime(saveTime, t);
         const absoluteTime = formatAbsoluteTime(saveTime);
 
-        content = `✓ ${relativeTime}`;
+        content = t('emr_workspace.saved_at', { time: relativeTime });
         tooltip = t('misc.esi_sohraneno_v_absolutetime', { absoluteTime: absoluteTime });
 
         if (lastAutosave && autosaveConfig?.enabled) {
@@ -207,14 +213,16 @@ export function EMRStatusIndicator({
     // =========================================================================
 
     return (
-        <div className={className} title={tooltip}>
+        <div className={className} title={tooltip} role="status" aria-atomic="true">
+            {!isSigned && !isAmended && documentStatus === 'draft' && <strong>{t('status.draft')}</strong>}
+            {!isSigned && !isAmended && documentStatus === 'in_progress' && <strong>{t('emr_workspace.record_unsigned')}</strong>}
             <span className="emr-status-indicator__content">
                 {content}
             </span>
 
             {version != null && version > 0 && (
                 <span className="emr-status-indicator__version" title={t('misc.esi_versiya_version', { version: version })}>
-                    v{version}
+                    {t('emr_workspace.version', { version })}
                 </span>
             )}
         </div>

@@ -304,6 +304,63 @@ def test_qr_first_fill_consultation_sets_visit_doctor(
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize(
+    ("timezone", "host_day_delta"),
+    [("Pacific/Auckland", -1), ("America/Los_Angeles", 1)],
+)
+def test_qr_first_fill_uses_queue_day_not_host_day(
+    client,
+    db_session,
+    registrar_auth_headers,
+    test_patient,
+    admin_user,
+    monkeypatch,
+    timezone,
+    host_day_delta,
+):
+    from datetime import date, timedelta
+
+    from app.api.v1.endpoints.qr_queue import _online_entries
+    from app.crud.clinic import update_queue_settings
+    from app.models.visit import VisitService
+
+    update_queue_settings(db_session, {"timezone": timezone}, admin_user.id)
+    day = clinic_today(db_session)
+
+    class HostDate(date):
+        @classmethod
+        def today(cls):
+            return day + timedelta(days=host_day_delta)
+
+    monkeypatch.setattr(_online_entries, "date", HostDate)
+    doctor = _doctor(db_session)
+    queue = DailyQueue(
+        day=day, specialist_id=doctor.id, queue_tag="cardiology", active=True
+    )
+    db_session.add(queue)
+    db_session.commit()
+    entry = _qr_entry(db_session, queue=queue, patient=test_patient, services=[])
+    original_ticket = (entry.number, entry.queue_time)
+    consultation = _service(db_session, consultation=True, requires_doctor=False)
+
+    response = _full_update(client, registrar_auth_headers, entry, [consultation])
+
+    assert response.status_code == 200, response.text
+    db_session.refresh(entry)
+    assert (entry.number, entry.queue_time) == original_ticket
+    assert entry.total_amount == int(consultation.price)
+    visit = db_session.get(Visit, entry.visit_id)
+    assert visit is not None
+    assert visit.visit_date == day
+    assert visit.doctor_id == doctor.id
+    assert visit.patient_id == test_patient.id
+    assert visit.source == "online"
+    service = db_session.query(VisitService).filter_by(visit_id=visit.id).one()
+    assert service.service_id == consultation.id
+    assert service.price == consultation.price
+
+
+@pytest.mark.integration
 def test_qr_full_update_rejects_new_consultation_on_resource_queue_before_mutation(
     client, db_session, registrar_auth_headers, test_patient
 ):

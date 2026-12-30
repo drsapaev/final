@@ -12,7 +12,7 @@
     --emr-v2-surface-tertiary: color-mix(in srgb, Canvas, CanvasText 8%);
     --emr-v2-text-tertiary: var(--mac-text-secondary, GrayText);
     background-color: var(--emr-v2-surface-secondary);
-    padding: var(--mac-spacing-4);
+    padding: 0;
     box-sizing: border-box;
 }
 
@@ -44,7 +44,7 @@
     display: flex;
     justify-content: space-between;
     align-items: center;
-    padding: var(--mac-spacing-4) var(--mac-spacing-6);
+    padding: var(--mac-spacing-2) var(--mac-spacing-4);
     background: var(--emr-v2-surface-primary, var(--mac-bg-primary));
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
@@ -150,7 +150,7 @@
     display: flex;
     gap: var(--mac-spacing-3);
     align-items: center;
-    padding: var(--mac-spacing-5) var(--mac-spacing-6);
+    padding: var(--mac-spacing-3) var(--mac-spacing-4);
     background: var(--emr-v2-surface-primary, var(--mac-bg-primary));
     border-top: 1px solid var(--mac-separator);
     border-bottom-left-radius: var(--mac-radius-xl);
