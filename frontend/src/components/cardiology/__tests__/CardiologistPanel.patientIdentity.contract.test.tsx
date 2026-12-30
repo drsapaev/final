@@ -67,6 +67,16 @@ describe('CARDPAT-FE-002: hydrated FIO and birth date survive panel â†’ modal â†
     expect(fn).not.toContain('birthDate: apiPatient.birth_date');
   });
 
+  it('keeps the chosen row day after full and partial hydration in both panels', () => {
+    for (const source of [panel, readSource('pages/DermatologistPanelUnified.tsx')]) {
+      expect(source).toContain('record_date: resolveEditRecordDate(entry)');
+      expect(source).toContain('...partialPatient, record_date: resolveEditRecordDate(row)');
+      expect(source).toMatch(/\.\.\.(transformedPatient|patientForEdit), record_date: resolveEditRecordDate\(row\)/);
+    }
+    expect(editModal).toContain('record_date: resolveEditRecordDate(patient)');
+    expect(editModal).toContain("clinicDay={clock.ready ? clock.day : ''}");
+  });
+
   it('EditPatientModal passes the flat contract at the top level of initialData', () => {
     const block = editModal.slice(
       editModal.indexOf('const initialData'),

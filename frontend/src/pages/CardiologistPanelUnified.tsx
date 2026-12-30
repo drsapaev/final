@@ -16,6 +16,7 @@ import { useCardiologistHotkeys } from '../hooks/useCardiologistHotkeys';
 import { Card, Button } from '../components/ui/macos';
 import { useTheme } from '../contexts/ThemeContext';
 import { reportVisitCompletionCall } from '../utils/visitCompletionChoice';
+import { resolveEditRecordDate } from '../components/wizard/wizardUtils';
 import { adaptTimeFields } from '../utils/registrarAggregation';
 import './cardiology.css';
 import BloodTestsTab from '../components/cardiology/BloodTestsTab';
@@ -885,6 +886,7 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
         appointmentsData.push({
           id: entry.id,
           appointment_id: appointmentId,
+          record_date: resolveEditRecordDate(entry),
           visit_id: entry.visit_id || null,
           patient_id: entry.patient_id,
           patient_fio: entry.patient_name || `${patientEntry?.first_name || ''} ${patientEntry?.last_name || ''}`.trim(),
@@ -1075,7 +1077,7 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
     // Если нет patient_id (QR-пациент), используем частичные данные из row
     if (!row.patient_id) {
       const partialPatient = createPartialPatientFromRow(row);
-      setEditPatientModal({ open: true, patient: partialPatient, loading: false });
+      setEditPatientModal({ open: true, patient: { ...partialPatient, record_date: resolveEditRecordDate(row) }, loading: false });
       return;
     }
 
@@ -1090,19 +1092,19 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
       if (!apiPatient) {
         // Если не удалось загрузить, используем данные из row (частичные)
         const partialPatient = createPartialPatientFromRow(row);
-        setEditPatientModal({ open: true, patient: partialPatient, loading: false });
+        setEditPatientModal({ open: true, patient: { ...partialPatient, record_date: resolveEditRecordDate(row) }, loading: false });
         notify.warning(tI18nRef.current('cardio.patient_card_load_failed'));
         return;
       }
 
       // Преобразуем данные в формат PatientModal
       const transformedPatient = transformPatientData(apiPatient);
-      setEditPatientModal({ open: true, patient: transformedPatient, loading: false });
+      setEditPatientModal({ open: true, patient: { ...transformedPatient, record_date: resolveEditRecordDate(row) }, loading: false });
 
     } catch (error: unknown) {
       if (epoch !== editPatientEpochRef.current) return;
       const partialPatient = createPartialPatientFromRow(row);
-      setEditPatientModal({ open: true, patient: partialPatient, loading: false });
+      setEditPatientModal({ open: true, patient: { ...partialPatient, record_date: resolveEditRecordDate(row) }, loading: false });
       notify.error(getErrorMessage(error, tI18nRef.current('cardio.cardio_panel_patient_card_load_failed')));
     }
   }, [fetchPatientData, transformPatientData, createPartialPatientFromRow]);

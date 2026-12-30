@@ -18,6 +18,14 @@ import {
 } from '../wizardUtils';
 
 describe('W2-PR2: resolveEditRecordDate', () => {
+  it('keeps a future specialist visit on its clinic day across patient hydration', () => {
+    const row = { visit_date: '2027-01-04', queue_time: '2026-12-30T23:50:00-07:00' };
+    expect(resolveEditRecordDate(row)).toBe('2027-01-04');
+    expect(resolveEditRecordDate({ ...row, appointment_date: '2027-01-05' })).toBe('2027-01-05');
+    expect(resolveEditRecordDate({ ...row, record_date: '2027-01-06' })).toBe('2027-01-06');
+    expect(resolveEditRecordDate({ queue_time: row.queue_time, display_time_kind: 'created_at' })).toBeNull();
+  });
+
   it('берёт record_date из read-модели (канонический день записи)', () => {
     expect(
       resolveEditRecordDate({ record_date: '2026-09-15', queue_time: '2026-09-15T09:30:00' })

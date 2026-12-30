@@ -71,7 +71,7 @@ export const getLocalISODate = () => {
  * запроса (без 409-рефетча).
  *
  * Возвращает 'YYYY-MM-DD' или null, если день записи неизвестен
- * (вызывающий код откатывается к getLocalISODate()).
+ * (вызывающий код использует день клиники).
  */
 export const resolveEditRecordDate = (
   initialData: Record<string, unknown> | null | undefined
@@ -94,6 +94,13 @@ export const resolveEditRecordDate = (
     return appointmentDate.trim();
   }
 
+  const visitDate = initialData.visit_date;
+  if (typeof visitDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(visitDate.trim())) {
+    return visitDate.trim();
+  }
+
+  // adaptTimeFields can use the registration timestamp for display only.
+  if (initialData.display_time_kind === 'created_at') return null;
   // Fallback: date part of queue_time (ISO datetime of the queue day).
   const queueTime = initialData.queue_time;
   if (typeof queueTime === 'string') {
