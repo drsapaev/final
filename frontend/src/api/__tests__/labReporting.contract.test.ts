@@ -6,7 +6,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fileURLToPath } from 'node:url';
 import { labReportingApi } from '../labReporting';
 
-vi.mock('../client', () => ({ forceRefreshToken: vi.fn() }));
+vi.mock('../client', () => ({
+  forceRefreshToken: vi.fn(),
+  ensureCSRFToken: vi.fn(async () => 'synthetic-csrf'),
+  getAuthSessionGeneration: () => 1,
+}));
 vi.mock('../runtime', () => ({ getApiBaseUrl: () => 'http://synthetic.test/api/v1' }));
 vi.mock('../../utils/tokenManager', () => ({
   default: { getAccessToken: () => 'synthetic-access-token' },
@@ -128,7 +132,11 @@ describe('labReportingApi report creation reconciliation', () => {
     expect(fetchMock).toHaveBeenNthCalledWith(2, `${createUrl}/creation-result`, expect.objectContaining({
       method: 'POST',
       body: JSON.stringify({ idempotency_key: idempotencyKey, request }),
-      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer synthetic-access-token' },
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json', Authorization: 'Bearer synthetic-access-token',
+        'X-CSRF-Token': 'synthetic-csrf',
+      },
       signal: expect.any(AbortSignal),
     }));
   });

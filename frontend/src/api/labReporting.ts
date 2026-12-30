@@ -1,6 +1,6 @@
 import { getApiBaseUrl } from './runtime';
 import tokenManager from '../utils/tokenManager';
-import { forceRefreshToken } from './client';
+import { ensureCSRFToken, forceRefreshToken, getAuthSessionGeneration } from './client';
 import type { LabWorklistPage, LabWorklistQuery } from '../types/features/labWorkspace';
 
 const API_V1_BASE = getApiBaseUrl();
@@ -85,16 +85,32 @@ async function withAuthRetry<T>(perform: () => Promise<T>): Promise<T> {
 
 async function request(path: string, options: RequestOptions = {}): Promise<unknown> {
   const { responseType, ...requestOptions } = options;
+  // This fetch transport bypasses the shared Axios interceptor. Protect
+  // bodyless commands and POST searches just like other API mutations.
+  const mutation = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(options.method?.toUpperCase() ?? '');
+  const session = mutation ? getAuthSessionGeneration() : null;
   const run = async (): Promise<unknown> => {
+    options.signal?.throwIfAborted?.();
+    // Read the current cookie again after a 401, keeping the same operation key.
+    const csrf = mutation ? await ensureCSRFToken() : null;
+    options.signal?.throwIfAborted?.();
+    if (mutation && getAuthSessionGeneration() !== session) {
+      throw new Error('Request canceled because the authenticated session changed');
+    }
+    if (mutation && !csrf && import.meta.env.VITE_CSRF_STRICT === '1') {
+      throw new Error('CSRF token unavailable');
+    }
     const token = tokenManager.getAccessToken();
     const headers: Record<string, string> = {
       ...(options.body ? { 'Content-Type': 'application/json' } : {}),
       ...(options.headers || {}),
+      ...(csrf ? { 'X-CSRF-Token': csrf } : {}),
       ...(token ? { Authorization: `Bearer ${token}` } : {})
     };
 
     const fetchInit: RequestInit = {
       ...(requestOptions as Record<string, unknown>),
+      ...(mutation ? { credentials: 'include', redirect: 'error' } : {}),
       headers,
       // UX-AUDIT-FIX12: пробрасываем signal в fetch, если передан.
       // Если signal уже отменён — fetch выбросит AbortError сразу.
