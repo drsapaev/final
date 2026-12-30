@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { renderWithProviders } from '../../../test/renderWithProviders';
 import DoctorDiagnostics from '../DoctorDiagnostics';
@@ -30,6 +30,8 @@ const selectService = async () => {
 
 beforeEach(() => {
   get.mockReset();
+  listCritical.mockReset();
+  updateCritical.mockReset();
   post.mockReset();
   session.mockReturnValue(4);
 });
@@ -195,4 +197,63 @@ it('keeps the critical receipt separate from a routine review on the exact refer
   await waitFor(() => expect(receipt).not.toBeInTheDocument());
   expect(updateCritical).toHaveBeenCalledExactlyOnceWith(64, 'acknowledge');
   expect(post).not.toHaveBeenCalled();
+});
+
+it('batches interleaved visits once and places each receipt by its exact report, including the 51st task', async () => {
+  const reports = [
+    { ...result, lab_report_id: 2 },
+    { ...result, id: 13, patient_id: 56, source_visit_id: 61, visit_id: 62, version: 3, lab_report_id: 3 },
+    { ...result, id: 14, version: 4, lab_report_id: 4, next_cursor: 'older' },
+  ];
+  get.mockResolvedValueOnce({ data: reports })
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValueOnce({ data: [{ ...result, id: 15, version: 5, lab_report_id: 5 }] });
+  const task = (id: number, report: number) => ({
+    id, report_instance_id: report, state: 'pending', available_actions: ['acknowledge'],
+  });
+  const first = [task(51, 3), task(50, 2), task(49, 5),
+    ...Array.from({ length: 47 }, (_, i) => task(48 - i, 1000 + i))];
+  listCritical.mockResolvedValueOnce(first).mockResolvedValueOnce([task(1, 4)]);
+  updateCritical.mockResolvedValue({ ...task(1, 4), state: 'acknowledged', available_actions: [] });
+  renderWithProviders(<DoctorDiagnostics />);
+  openResults();
+  expect(await screen.findByText(/Отчёт #4/)).toBeVisible();
+  expect(listCritical).toHaveBeenNthCalledWith(1, [59, 61], expect.any(AbortSignal));
+  expect(listCritical).toHaveBeenNthCalledWith(2, [59, 61], expect.any(AbortSignal), 2);
+  const articles = screen.getAllByRole('article');
+  for (const [i, report] of [2, 3, 4].entries()) {
+    expect(within(articles[i]).getByText(new RegExp('Отчёт #' + report))).toBeVisible();
+    expect(within(articles[i]).getAllByRole('region')).toHaveLength(1);
+  }
+  fireEvent.click(within(articles[2]).getByRole('button', { name: 'Подтвердить получение' }));
+  await waitFor(() => expect(updateCritical).toHaveBeenCalledExactlyOnceWith(1, 'acknowledge'));
+  const more = screen.getByText(/doctor.diagnostic_more|Показать ещё/);
+  fireEvent.click(more);
+  expect(await screen.findByRole('alert')).toBeVisible();
+  expect(screen.getAllByRole('article')).toHaveLength(3);
+  fireEvent.click(more);
+  expect(await screen.findByText(/Отчёт #5/)).toBeVisible();
+  expect(get).toHaveBeenLastCalledWith('/diagnostics/inbox', expect.objectContaining({ params: { cursor: 'older' } }));
+  expect(listCritical).toHaveBeenCalledTimes(2);
+  expect(more).not.toBeInTheDocument();
+});
+
+it('aborts old pages and critical tasks on a patient change, even when the first visit has not refreshed', async () => {
+  let finish!: (value: unknown) => void;
+  let late!: (value: unknown) => void;
+  get.mockResolvedValueOnce({ data: [{ ...result, lab_report_id: 2, next_cursor: 'next' }] })
+    .mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  listCritical.mockReturnValueOnce(new Promise(resolve => { late = resolve; }));
+  const view = renderWithProviders(<DoctorDiagnostics target={target} />);
+  openResults();
+  fireEvent.click(await screen.findByText(/doctor.diagnostic_more|Показать ещё/));
+  view.rerender(<DoctorDiagnostics target={{ ...target, patientId: 72, visitId: 73 }} />);
+  expect(listCritical.mock.calls[0][1].aborted).toBe(true);
+  expect(get.mock.calls[1][1].signal.aborted).toBe(true);
+  await act(async () => {
+    finish({ data: [{ ...result, id: 20 }] });
+    late([{ id: 66, report_instance_id: 2, state: 'pending', available_actions: ['acknowledge'] }]);
+  });
+  expect(screen.queryByRole('article')).toBeNull();
+  expect(screen.queryByText(/Отчёт #2/)).toBeNull();
 });

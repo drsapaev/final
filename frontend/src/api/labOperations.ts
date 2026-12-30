@@ -63,8 +63,13 @@ export const labOperationsApi = {
       body: JSON.stringify({ source, rows }),
     }) as Promise<{ rows: LabImportOutcome[] }>;
   },
-  listCritical(visitId?: number, signal?: AbortSignal) {
-    const query = visitId ? `?visit_id=${visitId}` : '';
+  listCritical(visitId?: number | number[], signal?: AbortSignal, beforeId?: number) {
+    const params = new URLSearchParams();
+    if (Array.isArray(visitId)) {
+      for (const id of visitId) params.append('visit_ids', String(id));
+    } else if (visitId != null) params.set('visit_id', String(visitId));
+    if (beforeId != null) params.set('before_id', String(beforeId));
+    const query = params.size ? `?${params}` : '';
     return requestLab(`/lab/critical-communications${query}`, { signal }) as Promise<LabCriticalTask[]>;
   },
   async getCriticalTask(id: number, signal: AbortSignal) {

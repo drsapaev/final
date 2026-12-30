@@ -16,6 +16,7 @@ type Entry = {
 };
 type Station = { queue_resource_id: number; waiting: Entry[]; active: Entry[] };
 type Study = {
+  next_cursor?: string | null;
   execution_id: number; visit_id: number; patient_id: number; patient_name: string;
   service_name: string; version: number; conclusion: string | null;
 };
@@ -72,6 +73,8 @@ function RoomPanel({ room, session, guard }: {
   const [revision, refresh] = useState(0);
   const [station, setStation] = useState<Station>();
   const [studies, setStudies] = useState<Study[]>([]);
+  const [cursor, setCursor] = useState<string | null>(null);
+  const nextRequest = useRef<AbortController | null>(null);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState(false);
   const [queueError, setQueueError] = useState(false);
@@ -112,6 +115,7 @@ function RoomPanel({ room, session, guard }: {
     setFailure(false);
     setStation(undefined);
     setStudies([]);
+    setCursor(null);
     setBusy(true);
     void Promise.allSettled([
       api.get<Station>(url + '/queue', config), api.get<Study[]>(url + '/studies', config),
@@ -120,12 +124,47 @@ function RoomPanel({ room, session, guard }: {
       if (queue.status === 'fulfilled' && queue.value?.data?.queue_resource_id === room.id && Array.isArray(queue.value.data.active) && Array.isArray(queue.value.data.waiting)) {
         setStation(queue.value.data);
       } else setQueueError(true);
-      if (reports.status === 'fulfilled' && Array.isArray(reports.value?.data)) setStudies(reports.value.data);
-      else setFailure(true);
+      if (reports.status === 'fulfilled' && Array.isArray(reports.value?.data)) {
+        setStudies(reports.value.data);
+        setCursor(reports.value.data.at(-1)?.next_cursor ?? null);
+      } else setFailure(true);
       setBusy(false);
     });
-    return () => abort.abort();
+    return () => {
+      abort.abort();
+      nextRequest.current?.abort();
+      nextRequest.current = null;
+    };
   }, [url, room.id, session, revision]);
+
+  async function loadMore() {
+    if (!cursor || busy || nextRequest.current || session !== getAuthSessionGeneration()) return;
+    const request = new AbortController();
+    nextRequest.current = request;
+    setBusy(true);
+    setFailure(false);
+    try {
+      const { data } = await api.get<Study[]>(url + '/studies', { params: { cursor }, signal: request.signal });
+      if (request.signal.aborted || session !== getAuthSessionGeneration()) return;
+      if (!Array.isArray(data) || data.at(-1)?.next_cursor === cursor) throw new Error('invalid study page');
+      const combined = new Map(studies.map(study => [study.execution_id, study]));
+      for (const row of data) {
+        const prior = combined.get(row.execution_id);
+        if (prior && (prior.visit_id !== row.visit_id || prior.patient_id !== row.patient_id ||
+          prior.version > row.version)) throw new Error('changed identity');
+        combined.set(row.execution_id, row);
+      }
+      setStudies(Array.from(combined.values()));
+      setCursor(data.at(-1)?.next_cursor ?? null);
+    } catch {
+      if (!request.signal.aborted && session === getAuthSessionGeneration()) setFailure(true);
+    } finally {
+      if (nextRequest.current === request) {
+        nextRequest.current = null;
+        setBusy(false);
+      }
+    }
+  }
 
   async function action(path: string, data?: object) {
     if (busy || pending.current || session !== getAuthSessionGeneration()) return;
@@ -252,6 +291,9 @@ function RoomPanel({ room, session, guard }: {
           setEditing(study); setText(study.conclusion ?? ''); setConfirm(false);
         }}>{study.version ? t('imaging.amend') + ' · v' + study.version : t('imaging.conclusion')}</Button>
       </div>)}
+      {cursor && <Button disabled={busy} variant="outline" onClick={() => void loadMore()}>
+        {t('doctor.diagnostic_more')}
+      </Button>}
     </>}
   </>;
 }

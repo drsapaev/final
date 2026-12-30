@@ -167,3 +167,25 @@ it('keeps an unsaved conclusion when another doctor signs the same version', asy
   expect(get).toHaveBeenCalledTimes(3);
   expect(post).toHaveBeenCalledTimes(1);
 });
+
+it('retries the same cursor without repeating the queue or hiding an unsigned study', async () => {
+  const report = { execution_id: 15, patient_id: 1, patient_name: 'SYNTHETIC unsigned', visit_id: 7,
+    service_name: 'SYNTHETIC', version: 0, conclusion: null };
+  get.mockResolvedValueOnce({ data: [{ id: 9, name: 'SYNTHETIC Room' }] })
+    .mockResolvedValueOnce({ data: { queue_resource_id: 9, waiting: [], active: [] } })
+    .mockResolvedValueOnce({ data: [{ ...report, next_cursor: '0|15' }] })
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValueOnce({ data: [{ ...report, execution_id: 5, patient_name: 'SYNTHETIC prior',
+      version: 1, conclusion: 'SYNTHETIC' }] });
+  render(<DiagnosticRoom />);
+  fireEvent.click(await screen.findByText('SYNTHETIC Room'));
+  const more = await screen.findByText('doctor.diagnostic_more');
+  fireEvent.click(more);
+  expect(await screen.findByText('imaging.error')).toBeVisible();
+  expect(screen.getByText(/SYNTHETIC unsigned/)).toBeVisible();
+  fireEvent.click(more);
+  expect(await screen.findByText(/SYNTHETIC prior/)).toBeVisible();
+  expect(get).toHaveBeenLastCalledWith('/diagnostics/rooms/9/studies', expect.objectContaining({ params: { cursor: '0|15' } }));
+  expect(get.mock.calls.filter(([path]) => path.endsWith('/queue'))).toHaveLength(1);
+  expect(more).not.toBeInTheDocument();
+});

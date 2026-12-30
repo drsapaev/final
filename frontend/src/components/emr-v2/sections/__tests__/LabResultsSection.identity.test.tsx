@@ -564,6 +564,21 @@ describe('critical communications in the physician workspace', () => {
     expect(updateCriticalMock).toHaveBeenCalledTimes(1);
   });
 
+  it('finds an older critical receipt beyond a full first page of other reports', async () => {
+    const selected = report(15, 'SYNTHETIC result');
+    getWorkspaceLabsMock.mockResolvedValue(workspaceLabs([selected]));
+    listInstancesMock.mockResolvedValue([
+      { ...finalized(15, selected.template_name), patient_id: 1, visit_id: 5, managed_release: true },
+    ]);
+    listCriticalMock.mockResolvedValueOnce(Array.from({ length: 50 }, (_, index) => task(51 - index, 99 + index)))
+      .mockResolvedValueOnce([task(1, 15)]);
+    render(<ThemeProvider><LabResultsSection patientId={1} visitId={5} reviewerId={19} /></ThemeProvider>);
+    fireEvent.click(screen.getByRole('button', { name: /Результаты анализов/ }));
+    expect(await screen.findByText(/Отчёт #15/)).toBeVisible();
+    expect(listCriticalMock).toHaveBeenNthCalledWith(2, 5, expect.any(AbortSignal), 2);
+    expect(screen.queryByText(/Отчёт #99/)).toBeNull();
+  });
+
   it.each(['inbox first', 'acknowledgement first', 'acknowledgement retry'])('preserves same-chart ACK through review (%s)', async (order) => {
     const selected = report(7702, 'SYNTHETIC managed report');
     const summary = {

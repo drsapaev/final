@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { api, getAuthSessionGeneration } from '../../api/client';
 import { useTranslation } from '../../i18n/useTranslation';
 import { formatRegistrarDateTime } from '../../utils/dateUtils';
-import LabCriticalAcknowledgement from '../laboratory/LabCriticalAcknowledgement';
+import { LabCriticalBatch } from '../laboratory/LabCriticalAcknowledgement';
 import { getLabOperationsLabels } from '../laboratory/labOperationsLabels';
 import { Button, Modal, Textarea } from '../ui/macos';
 import type { QueueVisitTarget } from './queueVisitIdentity';
@@ -12,6 +12,7 @@ type StudyServiceDto = { id: number; name: string; price?: string | number | nul
 // An appointment or a direct link can open a verified chart without a queue ticket.
 type VisitTarget = Omit<QueueVisitTarget, 'entryId'> & { entryId?: number };
 type Result = {
+  next_cursor?: string | null;
   id: number; lab_report_id?: number | null; source_visit_id: number; patient_id: number; patient_name: string;
   service_name: string; conclusion: string; signed_at: string; version: number; acknowledged: boolean;
   visit_id: number; repeat_of_id?: number | null; repeat_version?: number | null;
@@ -44,6 +45,26 @@ function isResult(item: Result, target?: VisitTarget): boolean {
     && (!target || (item.patient_id === target.patientId && item.source_visit_id === target.visitId));
 }
 
+function mergeResults(previous: Result[], rows: Result[], target?: VisitTarget): Result[] {
+  if (!Array.isArray(rows) || !rows.every(item => isResult(item, target))) throw new Error('unexpected result');
+  const results = new Map<number, Result>();
+  const patients = new Map<number, number>();
+  const reports = new Map<number, Result>();
+  for (const item of [...previous, ...rows]) {
+    const seen = results.get(item.id);
+    const patient = patients.get(item.source_visit_id);
+    const report = item.lab_report_id != null ? reports.get(item.lab_report_id) : null;
+    if ((patient != null && patient !== item.patient_id) || (report != null && (report.source_visit_id !== item.source_visit_id || report.visit_id !== item.visit_id)) ||
+        (seen && (seen.version !== item.version || seen.source_visit_id !== item.source_visit_id))) {
+      throw new Error('inconsistent report identity');
+    }
+    patients.set(item.source_visit_id, item.patient_id);
+    if (item.lab_report_id != null) reports.set(item.lab_report_id, item);
+    results.set(item.id, item);
+  }
+  return Array.from(results.values());
+}
+
 type Props = { target?: VisitTarget; canRefer?: boolean };
 
 /** Mount a fresh request scope for every chart, session and inbox. */
@@ -57,6 +78,11 @@ function DiagnosticControls({ session, target, canRefer }: Props & { session: nu
   const { t, language } = useTranslation();
   const [tab, setTab] = useState<'results' | 'services' | null>(null);
   const [results, setResults] = useState<Result[]>([]);
+  const [cursor, setCursor] = useState<string | null>(null);
+  const [moreError, setMoreError] = useState(false);
+  const [moreBusy, setMoreBusy] = useState(false);
+  const nextRequest = useRef<AbortController | null>(null);
+  const resultPath = target ? `/diagnostics/visits/${target.visitId}/results` : '/diagnostics/inbox';
   const [services, setServices] = useState<StudyServiceDto[]>([]);
   const [serviceId, setServiceId] = useState('');
   const [loading, setLoading] = useState(false);
@@ -70,6 +96,15 @@ function DiagnosticControls({ session, target, canRefer }: Props & { session: nu
   const allowReferral = Boolean(target && !target.completed && canRefer);
   const selected = services.find(item => String(item.id) === serviceId);
   const current = () => mounted.current && getAuthSessionGeneration() === session;
+
+  // Multiple lines can point at the same signed report. Keep a single
+  // clinical receipt beside that report, never beside a different visit.
+  const firstLine = new Map<number, number>();
+  for (const item of results) {
+    if (item.lab_report_id != null && !firstLine.has(item.lab_report_id)) {
+      firstLine.set(item.lab_report_id, item.id);
+    }
+  }
 
   const closeRepeat = () => {
     if (submitted.current) return;
@@ -129,14 +164,16 @@ function DiagnosticControls({ session, target, canRefer }: Props & { session: nu
     }
     const controller = new AbortController();
     const { signal } = controller;
-    const path = tab === 'services' ? '/diagnostics/services'
-      : target ? `/diagnostics/visits/${target.visitId}/results` : '/diagnostics/inbox';
+    const path = tab === 'services' ? '/diagnostics/services' : resultPath;
     const active = () => !signal.aborted && getAuthSessionGeneration() === session;
     setLoading(true);
     setFailed(false);
     setServiceId('');
     setServices([]);
     setResults([]);
+    setCursor(null);
+    setMoreBusy(false);
+    setMoreError(false);
     void api.get(path, { signal }).then(({ data }) => {
       if (!active()) return;
       if (!Array.isArray(data)) throw new Error('invalid list');
@@ -144,16 +181,44 @@ function DiagnosticControls({ session, target, canRefer }: Props & { session: nu
         if (!data.every(item => item && validId(item.id) && hasText(item.name))) throw new Error('invalid service');
         setServices(data);
       } else {
-        if (!data.every(item => isResult(item, target))) throw new Error('unexpected result');
-        setResults(data);
+        setResults(mergeResults([], data, target));
+        setCursor(data.at(-1)?.next_cursor ?? null);
       }
     }).catch(() => {
       if (active()) setFailed(true);
     }).finally(() => {
       if (active()) setLoading(false);
     });
-    return () => controller.abort();
-  }, [tab, refresh, session, target, allowReferral]);
+    return () => {
+      controller.abort();
+      nextRequest.current?.abort();
+      nextRequest.current = null;
+    };
+  }, [tab, refresh, session, target, allowReferral, resultPath]);
+
+  const loadMore = async () => {
+    if (!current() || !cursor || nextRequest.current) return;
+    const request = new AbortController();
+    nextRequest.current = request;
+    setMoreBusy(true);
+    setMoreError(false);
+    try {
+      const { data } = await api.get<Result[]>(resultPath, { params: { cursor }, signal: request.signal });
+      if (request.signal.aborted || !current()) return;
+      const merged = mergeResults(results, data, target);
+      const next = data.at(-1)?.next_cursor ?? null;
+      if (next === cursor) throw new Error('repeated cursor');
+      setResults(merged);
+      setCursor(next);
+    } catch {
+      if (!request.signal.aborted && current()) setMoreError(true);
+    } finally {
+      if (nextRequest.current === request) {
+        nextRequest.current = null;
+        if (current()) setMoreBusy(false);
+      }
+    }
+  };
 
   const refer = async () => {
     if (!target || !allowReferral || !selected || submitted.current || !current()) return;
@@ -240,39 +305,41 @@ function DiagnosticControls({ session, target, canRefer }: Props & { session: nu
               </Button>
             </div> : <p>{t('doctor.diagnostic_no_services')}</p>
           ) : tab === 'results' && (
-            results.length ? results.map(item => (
-              <article key={`${item.id}:${item.version}`} className="doctor-diagnostics__result">
-                <h3 className="font-semibold">{item.service_name} · {item.patient_name} (#{item.patient_id})</h3>
-                <p>{t('doctor.diagnostic_visit')} №{item.source_visit_id} · {t('emr_workspace.version', { version: item.version })}
-                  {' · '}<time dateTime={item.signed_at}>{formatRegistrarDateTime(item.signed_at)}</time></p>
-                <p>{t('doctor.repeat_referral')} №{item.id}
-                  {item.repeat_of_id != null && <> · {t('doctor.repeat_of')} №{item.repeat_of_id}
-                    {' · '}{t('emr_workspace.version', { version: item.repeat_version })}</>}
-                </p>
-                {item.repeat_of_id != null && <p className="break-words">{t('doctor.repeat_reason')}: {item.repeat_reason}</p>}
-                <p className="my-2 whitespace-pre-wrap break-words">{item.conclusion}</p>
-                {item.lab_report_id != null && (
-                  <LabCriticalAcknowledgement
-                    visitId={item.source_visit_id}
-                    reportIds={[item.lab_report_id]}
-                    reportsReady
-                    refresh={refresh}
-                    labels={getLabOperationsLabels(language)}
-                  />
-                )}
-                {item.acknowledged ? <span>{t('doctor.diagnostic_reviewed')}</span>
-                  : <Button type="button" variant="outline" disabled={pending}
-                    onClick={() => void acknowledge(item)}>{t('doctor.diagnostic_review')}</Button>}
-                {item.next_referral_id != null && <p>{t('doctor.repeat_ordered')} №{item.next_referral_id}</p>}
-                {allowReferral && item.can_repeat === true && item.next_referral_id == null &&
-                  validId(item.visit_id) && item.visit_id !== item.source_visit_id && (
-                  <Button type="button" variant="outline" disabled={pending} onClick={() => {
-                    setNotice(null);
-                    setRepeat({ item, reason: '', key: repeatKey(), uncertain: false });
-                  }}>{t('doctor.repeat_action')}</Button>
-                )}
-              </article>
-            )) : <p>{t('doctor.diagnostic_empty')}</p>
+            results.length ? <>
+              <LabCriticalBatch refresh={refresh} labels={getLabOperationsLabels(language)}
+                visitIds={results.filter(item => item.lab_report_id != null).map(item => item.source_visit_id)}>
+                {receipts => results.map(item => (
+                  <article key={`${item.id}:${item.version}`} className="doctor-diagnostics__result">
+                    <h3 className="font-semibold">{item.service_name} · {item.patient_name} (#{item.patient_id})</h3>
+                    <p>{t('doctor.diagnostic_visit')} №{item.source_visit_id} · {t('emr_workspace.version', { version: item.version })}
+                      {' · '}<time dateTime={item.signed_at}>{formatRegistrarDateTime(item.signed_at)}</time></p>
+                    <p>{t('doctor.repeat_referral')} №{item.id}
+                      {item.repeat_of_id != null && <> · {t('doctor.repeat_of')} №{item.repeat_of_id}
+                        {' · '}{t('emr_workspace.version', { version: item.repeat_version })}</>}
+                    </p>
+                    {item.repeat_of_id != null && <p className="break-words">{t('doctor.repeat_reason')}: {item.repeat_reason}</p>}
+                    <p className="my-2 whitespace-pre-wrap break-words">{item.conclusion}</p>
+                    {item.lab_report_id != null && firstLine.get(item.lab_report_id) === item.id &&
+                      receipts([item.lab_report_id])}
+                    {item.acknowledged ? <span>{t('doctor.diagnostic_reviewed')}</span>
+                      : <Button type="button" variant="outline" disabled={pending}
+                        onClick={() => void acknowledge(item)}>{t('doctor.diagnostic_review')}</Button>}
+                    {item.next_referral_id != null && <p>{t('doctor.repeat_ordered')} №{item.next_referral_id}</p>}
+                    {allowReferral && item.can_repeat === true && item.next_referral_id == null &&
+                      validId(item.visit_id) && item.visit_id !== item.source_visit_id && (
+                      <Button type="button" variant="outline" disabled={pending} onClick={() => {
+                        setNotice(null);
+                        setRepeat({ item, reason: '', key: repeatKey(), uncertain: false });
+                      }}>{t('doctor.repeat_action')}</Button>
+                    )}
+                  </article>
+                ))}
+              </LabCriticalBatch>
+              {moreError && <p role="alert">{t('doctor.diagnostic_unavailable')}</p>}
+              {cursor && <Button type="button" disabled={pending || moreBusy} onClick={() => void loadMore()}>
+                {t(moreBusy ? 'common.loading' : 'doctor.diagnostic_more')}
+              </Button>}
+            </> : <p>{t('doctor.diagnostic_empty')}</p>
           ))}
       {repeat && allowReferral && <Modal isOpen title={t('doctor.repeat_action')}
         closeOnBackdrop={false} closeOnEscape={!pending}

@@ -857,6 +857,9 @@ export default function LabPanel() {
     (state: LabOperationPendingState | null) => setOperationSourcePending('report', state),
     [setOperationSourcePending],
   );
+  const handleClinicalConfigPending = useCallback((pending: boolean) => {
+    setOperationSourcePending('clinical-config', pending ? LAB_OPERATION_PENDING_ALL : null);
+  }, [setOperationSourcePending]);
   const handleTemplateOperationPendingChange = useCallback(
     (state: LabOperationPendingState | null) => setOperationSourcePending('template', state),
     [setOperationSourcePending],
@@ -1834,7 +1837,9 @@ export default function LabPanel() {
                 title={t('labClinicalConfig.open')}
                 aria-expanded={clinicalConfigOpen}
                 aria-controls="lab-clinical-config-panel"
-                onClick={() => setClinicalConfigOpen((open) => !open)}
+                onClick={() => clinicalConfigOpen
+                  ? guardTransition(() => setClinicalConfigOpen(false), { sourceIds: ['clinical-config'] })
+                  : setClinicalConfigOpen(true)}
               >
                 <Settings2 size={16} aria-hidden="true" />
                 <span className="lab-config-label">{t('labClinicalConfig.open')}</span>
@@ -1888,7 +1893,9 @@ export default function LabPanel() {
 
       {clinicalConfigOpen && (
         <section id="lab-clinical-config-panel" aria-label={t('labClinicalConfig.title')}>
-          <LabClinicalConfigurationPanel onClose={() => setClinicalConfigOpen(false)} />
+          <LabClinicalConfigurationPanel onClose={() => setClinicalConfigOpen(false)}
+            registerDirtySource={registerDirtySource} guardTransition={guardTransition}
+            onPendingChange={handleClinicalConfigPending} />
         </section>
       )}
 

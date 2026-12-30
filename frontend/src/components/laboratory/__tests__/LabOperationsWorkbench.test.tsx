@@ -4,7 +4,7 @@ import type { LabImportEntry, LabImportOutcome } from '../../../api/labOperation
 import LabOperationsWorkbench from '../LabOperationsWorkbench';
 import { LAB_IMPORT_CSV_HEADER } from '../utils/labImportCsv';
 
-const api = vi.hoisted(() => ({ importRows: vi.fn(), metrics: vi.fn() }));
+const api = vi.hoisted(() => ({ importRows: vi.fn(), metrics: vi.fn(), listCritical: vi.fn(), getCriticalTask: vi.fn() }));
 
 vi.mock('../../../api/labOperations', () => ({ labOperationsApi: api }));
 vi.mock('../../../utils/tokenManager', () => ({ default: { getUserData: () => ({ role: 'Admin' }) } }));
@@ -33,6 +33,26 @@ function importOutcomes(entries: LabImportEntry[], status: LabImportOutcome['sta
 
 describe('Laboratory operations', () => {
   beforeEach(() => vi.resetAllMocks());
+
+  it('loads the 51st open task after an error without duplicating the focused receipt', async () => {
+    const row = (id: number) => ({
+      id, report_instance_id: id, state: 'pending', attempts: 1, available_actions: [],
+    });
+    api.listCritical.mockResolvedValueOnce(Array.from({ length: 50 }, (_, index) => row(52 - index)))
+      .mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce([row(2), row(1)]);
+    api.getCriticalTask.mockResolvedValue(row(1));
+    render(<LabOperationsWorkbench orderId={null} reportId={null} communicationId={1}
+      onQueueChanged={vi.fn().mockResolvedValue(undefined)} />);
+    const more = await screen.findByText(/doctor.diagnostic_more|Показать ещё/);
+    fireEvent.click(more);
+    expect(await screen.findByRole('alert')).toBeVisible();
+    expect(screen.getByText('Отчёт #52')).toBeVisible();
+    fireEvent.click(more);
+    expect(await screen.findByText('Отчёт #2')).toBeVisible();
+    expect(screen.getAllByText('Отчёт #1')).toHaveLength(1);
+    expect(api.listCritical).toHaveBeenLastCalledWith(undefined, expect.any(AbortSignal), 3);
+    expect(more).not.toBeInTheDocument();
+  });
 
   it('previews a malformed CSV message and saves the flagged sibling in place', async () => {
     const invalid = { row_index: 0, message_id: null, report_instance_id: null, status: 'error',

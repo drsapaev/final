@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import type { AxiosResponse } from 'axios';
 import { Check, FileText, RefreshCw, Save, Send, SquarePen } from 'lucide-react';
 
+import type { DirtyTransitionGuard } from './hooks/useDirtyTransitionGuard';
 import { api } from '../../api/client';
 import { z } from 'zod';
 import LabClinicalDraftFields, { draftStatus } from './LabClinicalDraftFields';
@@ -116,10 +117,13 @@ function assigneeValue(value: string): number | null {
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : Number.NaN;
 }
 
-type PanelProps = { onClose: () => void };
+type PanelProps = Pick<DirtyTransitionGuard, 'guardTransition' | 'registerDirtySource'> & {
+  onClose: () => void;
+  onPendingChange: (pending: boolean) => void;
+};
 type Actor = UserProfile & { is_active?: boolean };
 
-const LabClinicalConfigurationPanel = ({ onClose }: PanelProps) => {
+const LabClinicalConfigurationPanel = (props: PanelProps) => {
   // Same authenticated snapshot as the route and header. Reset all draft and
   // assignment state on a change of principal, including a completed 2FA login.
   const [currentUser, setCurrentUser] = useState<Actor | null>(() => auth.getState().profile);
@@ -129,10 +133,12 @@ const LabClinicalConfigurationPanel = ({ onClose }: PanelProps) => {
     return null;
   }
   return <ClinicalSetup key={currentUser.id + ':' + role} currentUser={currentUser}
-    isAdmin={role === 'admin'} onClose={onClose} />;
+    isAdmin={role === 'admin'} {...props} />;
 };
 
-function ClinicalSetup({ currentUser, isAdmin, onClose }: PanelProps & {
+function ClinicalSetup({
+  currentUser, isAdmin, onClose, registerDirtySource, guardTransition, onPendingChange,
+}: PanelProps & {
   currentUser: Actor; isAdmin: boolean;
 }) {
   const { t } = useTranslation();
@@ -185,6 +191,22 @@ function ClinicalSetup({ currentUser, isAdmin, onClose }: PanelProps & {
     () => [...(versions ?? [])].sort((left, right) => right.version_no - left.version_no),
     [versions],
   );
+
+  // Share the route-level guard with the workbenches. A configuration is
+  // saved only by the explicit draft command, never by navigating away.
+  useLayoutEffect(() => {
+    if (!changed) return;
+    return registerDirtySource({ id: 'clinical-config', isDirty: () => true, save: null });
+  }, [changed, registerDirtySource]);
+  useLayoutEffect(() => {
+    if (!busy) return;
+    onPendingChange(true);
+    return () => onPendingChange(false);
+  }, [busy, onPendingChange]);
+
+  const replaceDraft = (action: () => void) => {
+    if (!busy) guardTransition(action, { sourceIds: ['clinical-config'] });
+  };
 
   const resetEditor = () => {
     setChanged(false);
@@ -327,7 +349,7 @@ function ClinicalSetup({ currentUser, isAdmin, onClose }: PanelProps & {
             <RefreshCw size={14} aria-hidden="true" />
             {t('labClinicalConfig.refresh')}
           </Button>
-          <Button type="button" variant="ghost" size="small" onClick={onClose}>
+          <Button type="button" variant="ghost" size="small" disabled={busy} onClick={() => replaceDraft(onClose)}>
             {t('labClinicalConfig.close')}
           </Button>
         </div>
@@ -347,7 +369,7 @@ function ClinicalSetup({ currentUser, isAdmin, onClose }: PanelProps & {
           <div className="lab-flex-between-wrap">
             <h3 id="lab-clinical-config-versions">{t('labClinicalConfig.versions')}</h3>
             {isAdmin && (
-              <Button type="button" size="small" variant="outline" onClick={resetEditor} disabled={busy}>
+              <Button type="button" size="small" variant="outline" onClick={() => replaceDraft(resetEditor)} disabled={busy}>
                 <SquarePen size={14} aria-hidden="true" />
                 {t('labClinicalConfig.newDraft')}
               </Button>
@@ -382,7 +404,7 @@ function ClinicalSetup({ currentUser, isAdmin, onClose }: PanelProps & {
                         : 0,
                     })}</p>
                     {isAdmin && version.status === 'DRAFT' && (
-                      <Button type="button" size="small" variant="outline" onClick={() => editVersion(version)} disabled={busy}>
+                      <Button type="button" size="small" variant="outline" onClick={() => replaceDraft(() => editVersion(version))} disabled={busy}>
                         <SquarePen size={14} aria-hidden="true" />
                         {t('labClinicalConfig.editDraft')}
                       </Button>

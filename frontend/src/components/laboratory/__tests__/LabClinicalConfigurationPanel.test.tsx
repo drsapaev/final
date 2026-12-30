@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ThemeProvider } from '../../../contexts/ThemeContext';
+import { useDirtyTransitionGuard } from '../hooks/useDirtyTransitionGuard';
 import LabClinicalConfigurationPanel from '../LabClinicalConfigurationPanel';
 
 const mocks = vi.hoisted(() => ({
@@ -69,12 +70,16 @@ function directory(path: string) {
   return [];
 }
 
-function renderPanel() {
-  return render(
-    <ThemeProvider>
-      <LabClinicalConfigurationPanel onClose={vi.fn()} />
-    </ThemeProvider>,
-  );
+function renderPanel(onClose = vi.fn(), onPendingChange = vi.fn()) {
+  function Panel() {
+    const guard = useDirtyTransitionGuard();
+    return <>
+      <LabClinicalConfigurationPanel onClose={onClose} onPendingChange={onPendingChange}
+        registerDirtySource={guard.registerDirtySource} guardTransition={guard.guardTransition} />
+      {guard.guardDialog}
+    </>;
+  }
+  return render(<ThemeProvider><Panel /></ThemeProvider>);
 }
 
 describe('LabClinicalConfigurationPanel', () => {
@@ -215,6 +220,47 @@ describe('LabClinicalConfigurationPanel', () => {
         }),
       );
     });
+  });
+
+  it('asks before abandoning edited settings and preserves them on cancel', async () => {
+    mocks.user = { id: 2, role: 'Admin' };
+    const close = vi.fn();
+    renderPanel(close);
+    fireEvent.click(await screen.findByText('labClinicalConfig.addMethod'));
+    const input = screen.getByLabelText('labClinicalConfig.method_code');
+    fireEvent.change(input, { target: { value: 'SYNTHETIC' } });
+    for (const action of ['newDraft', 'close']) {
+      fireEvent.click(screen.getByText('labClinicalConfig.' + action));
+      fireEvent.click(await screen.findByText('confirm.unsaved_stay'));
+      expect(close).not.toHaveBeenCalled();
+      expect(input).toHaveValue('SYNTHETIC');
+    }
+    fireEvent.click(screen.getByText('labClinicalConfig.close'));
+    fireEvent.click(await screen.findByText('confirm.unsaved_discard_and_continue'));
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(mocks.api.post).not.toHaveBeenCalled();
+  });
+
+  it('keeps the panel and document guarded until the submitted draft is saved', async () => {
+    mocks.user = { id: 2, role: 'Admin' };
+    let resolve!: () => void;
+    mocks.api.post.mockImplementation(() => new Promise(done => {
+      resolve = () => done({ data: pendingVersion });
+    }));
+    const close = vi.fn();
+    const pending = vi.fn();
+    renderPanel(close, pending);
+    fireEvent.click(await screen.findByText('labClinicalConfig.addMethod'));
+    for (const key of ['method_code', 'method_version', 'instruction_text', 'source_ref']) {
+      fireEvent.change(screen.getByLabelText('labClinicalConfig.' + key), { target: { value: 'SYNTHETIC' } });
+    }
+    fireEvent.click(screen.getByText('labClinicalConfig.saveDraft'));
+    expect(pending).toHaveBeenLastCalledWith(true);
+    expect(screen.getByText('labClinicalConfig.close').closest('button')).toBeDisabled();
+    await act(async () => resolve());
+    expect(pending).toHaveBeenLastCalledWith(false);
+    fireEvent.click(screen.getByText('labClinicalConfig.close'));
+    expect(close).toHaveBeenCalledTimes(1);
   });
 
   it('builds an instruction with no JSON editing or automatic section exclusions', async () => {
