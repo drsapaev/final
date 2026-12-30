@@ -1002,10 +1002,11 @@ jobs:
         # reality: if the count drops below the expected number, something
         # was skipped).
         #
-        # Expected: 134 passed, 0 skipped, 0 failed
-        # (12 cashier + 9 registrar + 40 visual [7 state baselines + EAT +
-        #  pr16-landing + 22 pr18 twelve-screen baselines] + 12 route-smoke
-        # + 12 visual-a11y + 12 a11y-axe-audit + 34 a11y-axe-authenticated + 3 public-site-accessibility).
+        # Expected: 153 passed, 0 skipped, 0 failed
+        # (12 cashier + 11 registrar + 44 visual + 12 route-smoke + 12 visual-a11y
+        # + 12 a11y-axe-audit + 34 a11y-axe-authenticated + 16 public-site-accessibility).
+        # 134 → 146 reconciles the existing Chromium --list counts for all eight files.
+        # 146 → 153 divides two catalog cases into eight matrix cases and one fallback.
         # Metric integrity (§17, original → revised → methodology → reason):
         # 93 → 127 → 131 → 134. Methodology unchanged (same CI step, count-invariant
         # on passed tests). Reason: AXE-EXP-1 adds a11y-axe-authenticated.spec.ts
@@ -1024,7 +1025,7 @@ jobs:
         # verified locally with `playwright --list` per file on the PR-3390
         # review-fix head. If a test is intentionally added/removed, update
         # EXPECTED_COUNT below.
-        EXPECTED_COUNT=134
+        EXPECTED_COUNT=153
         if [ ! -f ux-audit-output.txt ]; then
           echo "ERROR: ux-audit-output.txt not found. The UX Audit step may not have run."
           exit 1
