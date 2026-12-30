@@ -24,8 +24,9 @@
  * (the truncation is invisible) and patient 120 is unreachable — both
  * RED; the short-result control stays green on main.
  */
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import '@testing-library/jest-dom';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ReactNode } from 'react';
 
 const apiMock = vi.hoisted(() => ({ get: vi.fn() }));
@@ -68,6 +69,10 @@ beforeEach(() => {
   responder = async () => ({ data: [] });
 });
 
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 function renderTab() {
   return render(
     <DermaPatientsTab
@@ -92,9 +97,25 @@ function renderTab() {
 }
 
 async function search(query = 'ab') {
+  // Flush the debounce and the resolved first page before searching the large result list.
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   fireEvent.change(screen.getByLabelText('derma.derma_panel_patients_search_label'), {
     target: { value: query },
   });
+  await act(async () => { await vi.runOnlyPendingTimersAsync(); });
+  vi.useRealTimers();
+  expect(screen.getByText('Фамилия Пациент 0')).toBeInTheDocument();
+}
+
+const loadMoreLabel = 'derma.derma_gallery_load_more';
+
+function loadMoreButton() {
+  const button = screen.getByText(loadMoreLabel, { selector: 'button' });
+  expect(button).toHaveRole('button');
+  expect(button).toHaveAccessibleName(loadMoreLabel);
+  expect(button).toBeVisible();
+  expect(button).toBeEnabled();
+  return button;
 }
 
 describe('DERMAPAT-FE-002 — search reaches matches beyond the first result page', () => {
@@ -105,10 +126,9 @@ describe('DERMAPAT-FE-002 — search reaches matches beyond the first result pag
 
     renderTab();
     await search();
-    await waitFor(() => expect(screen.getByText('Фамилия Пациент 0')).toBeTruthy());
 
     // The truncation is visible: a Load more affordance exists.
-    expect(screen.getByRole('button', { name: 'derma.derma_gallery_load_more' })).toBeTruthy();
+    loadMoreButton();
     // Patient 120 is not on the first page — it must be reachable, not dropped.
     expect(screen.queryByText('Фамилия Пациент 119')).toBeNull();
   });
@@ -124,18 +144,17 @@ describe('DERMAPAT-FE-002 — search reaches matches beyond the first result pag
 
     renderTab();
     await search();
-    await waitFor(() => expect(screen.getByText('Фамилия Пациент 0')).toBeTruthy());
 
-    const loadMore = screen.getByRole('button', { name: 'derma.derma_gallery_load_more' });
+    const loadMore = loadMoreButton();
     responder = (q, skip, limit) => {
       requests.push({ skip, limit });
       return Promise.resolve({
         data: Array.from({ length: 20 }, (_, i) => patientDto((skip ?? 0) + i)),
       });
     };
-    fireEvent.click(loadMore);
+    await act(async () => { fireEvent.click(loadMore); });
 
-    await waitFor(() => expect(screen.getByText('Фамилия Пациент 119')).toBeTruthy());
+    expect(screen.getByText('Фамилия Пациент 119')).toBeInTheDocument();
     // The next-page request paginates explicitly.
     expect(requests[1]).toEqual({ skip: PAGE_SIZE, limit: PAGE_SIZE });
     // 120 total rendered; the last page (20 < 100) proves exhaustion.
@@ -150,17 +169,14 @@ describe('DERMAPAT-FE-002 — search reaches matches beyond the first result pag
 
     renderTab();
     await search();
-    await waitFor(() => expect(screen.getByText('Фамилия Пациент 0')).toBeTruthy());
 
     responder = () => Promise.reject(new Error('page-2 unavailable'));
-    fireEvent.click(screen.getByRole('button', { name: 'derma.derma_gallery_load_more' }));
+    await act(async () => { fireEvent.click(loadMoreButton()); });
 
-    await waitFor(() => {
-      expect(screen.getByRole('alert').textContent)
-        .toContain('derma.derma_panel_patients_search_load_more_failed');
-    });
+    expect(screen.getByRole('alert'))
+      .toHaveTextContent('derma.derma_panel_patients_search_load_more_failed');
     // The retry affordance stays available.
-    expect(screen.getByRole('button', { name: 'derma.derma_gallery_load_more' })).toBeTruthy();
+    loadMoreButton();
   });
 
   it('control: a result set shorter than the page size shows no Load more', async () => {
@@ -170,7 +186,6 @@ describe('DERMAPAT-FE-002 — search reaches matches beyond the first result pag
 
     renderTab();
     await search();
-    await waitFor(() => expect(screen.getByText('Фамилия Пациент 0')).toBeTruthy());
 
     expect(screen.queryByRole('button', { name: 'derma.derma_gallery_load_more' })).toBeNull();
   });

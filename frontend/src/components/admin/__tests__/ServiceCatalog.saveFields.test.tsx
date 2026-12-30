@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -74,16 +74,29 @@ afterEach(() => {
 });
 
 const renderCatalog = async () => {
-  render(
-    <ThemeProvider>
-      <ServiceCatalog />
-    </ThemeProvider>
-  );
-
-  await waitFor(() => {
-    expect(api.get).toHaveBeenCalledTimes(5);
+  await act(async () => {
+    render(
+      <ThemeProvider>
+        <ServiceCatalog />
+      </ThemeProvider>
+    );
   });
+  expect(api.get).toHaveBeenCalledTimes(5);
 };
+
+function catalogAction(name: string | RegExp) {
+  const button = screen.getByLabelText(name, { selector: 'button' });
+  expect(button).toHaveRole('button');
+  expect(button).toBeVisible();
+  expect(button).toHaveAccessibleName(name);
+  return button;
+}
+
+function serviceForm(title: string) {
+  const modal = screen.getByText(title).closest('.admin-modal-overlay');
+  expect(modal).not.toBeNull();
+  return within(modal as HTMLElement);
+}
 
 const fillName = async (user: ReturnType<typeof userEvent.setup>, name: string) => {
   const label = screen.getByText('Название услуги *');
@@ -114,22 +127,17 @@ describe('ServiceCatalog save payload fields (RQ-06.a)', () => {
     const user = userEvent.setup();
     await renderCatalog();
 
-    await user.click(screen.getByRole('button', { name: 'Edit service Синтетическая консультация' }));
-    await waitFor(() => {
-      expect(screen.getByText('Редактирование услуги')).toBeInTheDocument();
-    });
+    await user.click(catalogAction('Edit service Синтетическая консультация'));
+    const form = serviceForm('Редактирование услуги');
 
     // A deliberate user change (price) so the changes preview has a diff to confirm.
     fillNumberField('Цена', '65000');
 
-    await user.click(screen.getByRole('button', { name: 'Сохранить' }));
+    await user.click(form.getByRole('button', { name: 'Сохранить' }));
 
     // Edit mode shows the changes preview before saving. The confirm button's
     // accessible name comes from its aria-label («Подтвердить N изменений услуги»).
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: /Подтвердить \d+ изменений/ })).toBeInTheDocument();
-    });
-    await user.click(screen.getByRole('button', { name: /Подтвердить \d+ изменений/ }));
+    await user.click(catalogAction(/Подтвердить \d+ изменений/));
 
     await waitFor(() => {
       expect(api.put).toHaveBeenCalledWith(
@@ -151,16 +159,14 @@ describe('ServiceCatalog save payload fields (RQ-06.a)', () => {
     const addButtons = screen.getAllByRole('button', { name: 'Добавить услугу' });
     await user.click(addButtons[0]);
 
-    await waitFor(() => {
-      expect(screen.getByText('Добавление услуги')).toBeInTheDocument();
-    });
+    const form = serviceForm('Добавление услуги');
 
     await fillName(user, 'Синтетическая услуга');
     fillNumberField('Цена', '50000');
     fillNumberField('Длительность (мин)', '45');
 
     // New services save directly without the preview step.
-    await user.click(screen.getByRole('button', { name: 'Сохранить' }));
+    await user.click(form.getByRole('button', { name: 'Сохранить' }));
 
     await waitFor(() => {
       expect(api.post).toHaveBeenCalledWith(
@@ -182,13 +188,11 @@ describe('ServiceCatalog save payload fields (RQ-06.a)', () => {
     const addButtons = screen.getAllByRole('button', { name: 'Добавить услугу' });
     await user.click(addButtons[0]);
 
-    await waitFor(() => {
-      expect(screen.getByText('Добавление услуги')).toBeInTheDocument();
-    });
+    const form = serviceForm('Добавление услуги');
 
     await fillName(user, 'Синтетическая услуга без цены');
 
-    await user.click(screen.getByRole('button', { name: 'Сохранить' }));
+    await user.click(form.getByRole('button', { name: 'Сохранить' }));
 
     await waitFor(() => {
       expect(api.post).toHaveBeenCalledWith(
