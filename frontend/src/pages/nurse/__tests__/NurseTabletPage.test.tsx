@@ -694,6 +694,27 @@ describe('NURSE-V2 N2-5 tablet — board-read 403/404 (owner review P1)', () => 
     expect(message).not.toBeInTheDocument();
   });
 
+  it.each([
+    ['station_queue_inactive', 10, true],
+    ['station_queue_inactive', 20, false],
+    ['station_queue_inactive', null, false],
+    ['resource_missing', 10, false],
+  ] as const)('matches code %s and station %s independently of the message', async (code, id, inactive) => {
+    const user = userEvent.setup();
+    setup({ board: WAITING_BOARD });
+    await screen.findByText('Анна Тестова');
+    boardMock.mockRejectedValueOnce({
+      response: { status: 404, data: {
+        code, queue_resource_id: id,
+        detail: inactive ? 'No active queue' :
+          "Очередь рабочего места не активна на дату 2026-09-21 (queue_tag='tag_proc')",
+      } },
+    });
+    await user.click(screen.getByRole('button', { name: 'Обновить' }));
+    await screen.findByText(inactive ? /Очередь на сегодня не открыта/ : /Рабочее место недоступно/);
+    expect(screen.queryByText('Анна Тестова')).not.toBeInTheDocument();
+  });
+
   it('does not treat a different station’s 404 as an inactive daily queue', async () => {
     const user = userEvent.setup();
     setup({ board: WAITING_BOARD });

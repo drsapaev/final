@@ -302,6 +302,28 @@ def test_deactivated_nurse_token_gets_403_and_writes_nothing(
     )
 
 
+def test_station_inactive_code_requires_assignment_and_matches_resource(
+    client: TestClient, db_session: Session
+) -> None:
+    nurse = _user(db_session, "station_inactive", "Nurse")
+    resource = _resource(db_session)
+    headers = _headers(db_session, nurse)
+    url = f"{_BASE}/queue-resources/{resource.id}/entries"
+    assert client.get(url, headers=headers).status_code == 403
+    _assignment(db_session, nurse, resource)
+    response = client.get(url, headers=headers)
+    assert response.status_code == 404
+    data = response.json()
+    assert data["code"] == "station_queue_inactive"
+    assert data["queue_resource_id"] == resource.id
+    assert resource.queue_tag in data["detail"]
+    missing = client.get(f"{_BASE}/queue-resources/{resource.id + 1}/entries", headers=headers)
+    assert missing.status_code == 404
+    assert missing.json().get("code") != "station_queue_inactive"
+    _queue(db_session, resource)
+    assert client.get(url, headers=headers).status_code == 200
+
+
 def test_no_assignment_is_403_even_for_superuser(
     client: TestClient, db_session: Session
 ) -> None:

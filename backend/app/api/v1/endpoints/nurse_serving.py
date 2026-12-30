@@ -33,12 +33,14 @@ import logging
 from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response, status
+from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_db, require_active_roles
 from app.core.audit import audit_log_dependency
 from app.models.user import User
 from app.schemas.nurse_serving import (
+    NurseInactiveQueueDetail,
     NurseServingCallNextResponse,
     NurseServingDrainingExecutionListResponse,
     NurseServingEntryActionResponse,
@@ -53,6 +55,7 @@ from app.schemas.nurse_serving import (
 )
 from app.services.display_websocket import schedule_display_queue_refresh
 from app.services.nurse_serving_api_service import (
+    InactiveStationQueue,
     NurseServingApiDomainError,
     NurseServingApiService,
 )
@@ -121,7 +124,7 @@ def list_my_workplaces(
     response_model=NurseServingStationResponse,
     responses={
         404: {
-            "model": NurseServingErrorDetail,
+            "model": NurseInactiveQueueDetail | NurseServingErrorDetail,
             "description": "QueueResource не найден или очередь станции сегодня не активна",
         },
         **_AUTH_ERROR_RESPONSES,
@@ -146,9 +149,17 @@ def get_station_entries(
     existing rejoin flow (a new ticket for the same visit); the board
     makes the state visible so nothing prescribed is silently stranded.
     """
-    return _run(
-        lambda: _service(db).get_station_state(current_user.id, queue_resource_id)
-    )
+    try:
+        return _service(db).get_station_state(current_user.id, queue_resource_id)
+    except InactiveStationQueue as exc:
+        # Keep the original detail for older tablets and the existing mutation
+        # contract. Only this read has a distinct inactive state.
+        body = NurseInactiveQueueDetail(
+            detail=exc.detail, queue_resource_id=queue_resource_id
+        )
+        return JSONResponse(status_code=exc.status_code, content=body.model_dump())
+    except NurseServingApiDomainError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
 
 @router.get(

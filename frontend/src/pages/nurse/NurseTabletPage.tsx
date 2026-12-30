@@ -112,15 +112,11 @@ export default function NurseTabletPage() {
     selectedWorkplace?.resource_code ||
     t('nurse.title');
   const cabinet = selectedWorkplace?.effective_cabinet ?? null;
-  // The entries endpoint also returns 404 for missing resources. Only the
-  // precise _station_queue_or_error response for this station is a day
-  // without an active queue. Unknown responses remain an unavailable board.
-  const inactiveQueue =
-    board.boardError?.status === 404 &&
-    !!selectedWorkplace?.resource_queue_tag &&
-    /^Очередь рабочего места не активна на дату \d{4}-\d{2}-\d{2} \(queue_tag='([^']+)'\)$/.exec(
-      board.boardError.message,
-    )?.[1] === selectedWorkplace.resource_queue_tag;
+  const inactive = board.boardError?.inactive;
+  const inactiveQueue = !!selectedWorkplace && !!inactive && (
+    inactive.id === selectedWorkplace.queue_resource_id ||
+    (!!inactive.tag && inactive.tag === selectedWorkplace.resource_queue_tag)
+  );
 
   const dialogBusy =
     dialog != null &&

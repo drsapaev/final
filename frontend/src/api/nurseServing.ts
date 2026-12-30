@@ -161,6 +161,23 @@ export function nurseServingErrorStatus(err: unknown): number | null {
   return typeof status === 'number' ? status : null;
 }
 
+/** Never infer an inactive station from a generic or mismatched 404. */
+export function inactiveStation(err: unknown): { id?: number; tag?: string } | null {
+  if (nurseServingErrorStatus(err) !== 404) return null;
+  const data = (err as { response?: { data?: unknown } }).response?.data;
+  if (!data || typeof data !== 'object') return null;
+  if ('code' in data || 'queue_resource_id' in data) {
+    return 'code' in data && data.code === 'station_queue_inactive' &&
+      'queue_resource_id' in data && typeof data.queue_resource_id === 'number'
+      ? { id: data.queue_resource_id }
+      : null;
+  }
+  // Compatibility with older APIs which sent only a string detail.
+  if (!('detail' in data) || typeof data.detail !== 'string') return null;
+  const tag = /^Очередь рабочего места не активна на дату \d{4}-\d{2}-\d{2} \(queue_tag='([^']+)'\)$/.exec(data.detail)?.[1];
+  return tag ? { tag } : null;
+}
+
 export function nurseServingErrorText(err: unknown, fallback: string): string {
   const detail = (err as { response?: { data?: { detail?: unknown } } })?.response
     ?.data?.detail;

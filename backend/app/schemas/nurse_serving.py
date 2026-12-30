@@ -15,6 +15,7 @@ online_queue_entries).
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -23,6 +24,11 @@ class NurseServingErrorDetail(BaseModel):
     """The typed {"detail": ...} body every domain/auth error returns."""
 
     detail: str
+
+
+class NurseInactiveQueueDetail(NurseServingErrorDetail):
+    code: Literal["station_queue_inactive"] = "station_queue_inactive"
+    queue_resource_id: int
 
 
 class NurseServingWorkplaceResponse(BaseModel):

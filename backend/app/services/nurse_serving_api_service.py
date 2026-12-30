@@ -167,6 +167,10 @@ class NurseServingApiDomainError(Exception):
         self.detail = detail
 
 
+class InactiveStationQueue(NurseServingApiDomainError):
+    """The caller has a station, but no queue is active for this day."""
+
+
 class NurseServingApiService:
     """Assignment-scoped serving operations (the N2-3 contract)."""
 
@@ -245,7 +249,7 @@ class NurseServingApiService:
         day = target_date or clinic_today(self.db)
         queue = find_active_tag_queue(self.db, day, resource.queue_tag)
         if queue is None:
-            raise NurseServingApiDomainError(
+            raise InactiveStationQueue(
                 404,
                 "Очередь рабочего места не активна на дату "
                 f"{day.isoformat()} (queue_tag={resource.queue_tag!r})",
