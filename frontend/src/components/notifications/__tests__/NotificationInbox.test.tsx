@@ -16,6 +16,7 @@ import i18n from '@/i18n';
 const {
   store,
   getNotificationsByRole,
+  getUnreadCount,
   markAsRead,
   markAsSeen,
   archiveNotification,
@@ -25,6 +26,7 @@ const {
   return {
     store,
     getNotificationsByRole: vi.fn(() => store.notifications),
+    getUnreadCount: vi.fn((_role?: string | null) => store.notifications.filter(item => !item.isRead && !item.isArchived).length),
     markAsRead: vi.fn(async () => {}),
     markAsSeen: vi.fn(async () => {}),
     archiveNotification: vi.fn(async () => {}),
@@ -35,6 +37,7 @@ const {
 vi.mock('../../../contexts/NotificationCenterContext', () => ({
   useNotificationCenter: () => ({
     getNotificationsByRole,
+    getUnreadCount,
     markAsRead,
     markAsSeen,
     archiveNotification,
@@ -133,6 +136,7 @@ describe('NotificationInbox routing', () => {
   beforeEach(async () => {
     vi.clearAllMocks();
     store.notifications = [];
+    getUnreadCount.mockImplementation(() => store.notifications.filter(item => !item.isRead && !item.isArchived).length);
     await act(async () => {
       await i18n.changeLanguage('ru');
     });
@@ -159,6 +163,36 @@ describe('NotificationInbox routing', () => {
     } finally {
       trigger.remove();
     }
+  });
+
+  it('keeps the scoped unread total independent of search, status and the cached page', async () => {
+    const user = userEvent.setup();
+    store.notifications = [
+      createNotification({ title: 'SYNTHETIC-NEW' }),
+      createNotification({ id: 'archived', title: 'SYNTHETIC-ARCHIVE', isArchived: true }),
+    ];
+    getUnreadCount.mockReturnValue(7);
+    renderInbox({ userRole: 'doctor' });
+
+    expect(getUnreadCount).toHaveBeenCalledWith('doctor');
+    expect(screen.getByText('Непрочитанных 7')).toBeInTheDocument();
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'missing' } });
+    expect(screen.queryByText('SYNTHETIC-NEW')).not.toBeInTheDocument();
+    expect(screen.getByText('Непрочитанных 7')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: '' } });
+    await user.click(screen.getByRole('button', { name: 'Фильтр по статусу' }));
+    await user.click(screen.getByRole('option', { name: 'Архив' }));
+    expect(screen.getByText('SYNTHETIC-ARCHIVE')).toBeInTheDocument();
+    expect(screen.queryByText('SYNTHETIC-NEW')).not.toBeInTheDocument();
+    expect(screen.getByText('Непрочитанных 7')).toBeInTheDocument();
+  });
+
+  it('preserves a zero scoped unread count even if cached rows are stale', () => {
+    store.notifications = [createNotification()];
+    getUnreadCount.mockReturnValue(0);
+    renderInbox();
+    expect(screen.getByText('Непрочитанных 0')).toBeInTheDocument();
   });
 
   it('treats only the owned status popup as inside and applies its scalar value', async () => {
