@@ -62,7 +62,28 @@ from app.services.visit_invitation_delivery import (
     stage_visit_invitation,
 )
 
-router = APIRouter()
+_NO_STORE = {"Cache-Control": "private, no-store"}
+
+
+class _ConfirmationRoute(APIRoute):
+    def get_route_handler(self):
+        original = super().get_route_handler()
+
+        async def handler(request: Request):
+            try:
+                response = await original(request)
+            except RequestValidationError:
+                return JSONResponse(status_code=422, content={"detail": "Некорректный запрос"}, headers=_NO_STORE)
+            except HTTPException as exc:
+                exc.headers = {**(exc.headers or {}), **_NO_STORE}
+                raise
+            response.headers.update(_NO_STORE)
+            return response
+
+        return handler
+
+
+router = APIRouter(route_class=_ConfirmationRoute)
 
 
 class TelegramConfirmRequest(BaseModel):
@@ -209,11 +230,9 @@ def cancel_visit_by_telegram(
 def confirm_visit_by_pwa(
     request_body: PWAConfirmRequest,
     request: Request,
-    response: Response,
     db: Session = Depends(get_db),
 ):
     """Подтверждение визита через PWA по токену."""
-    response.headers["Cache-Control"] = "private, no-store"
     service = VisitConfirmationService(db)
     source_ip = request.client.host if request.client else request_body.ip_address
     user_agent = request.headers.get("user-agent") or request_body.user_agent
@@ -244,18 +263,15 @@ def confirm_visit_by_pwa(
 def read_confirmation_result(
     payload: ConfirmationResultRequest,
     request: Request,
-    response: Response,
     db: Session = Depends(get_db),
 ):
     """Read the same browser's live ticket numbers. Never confirm or allocate."""
-    headers = {"Cache-Control": "private, no-store"}
     result = recover_result(
         db, browser=browser_proof(request.cookies.get(cookie_name())),
         token=payload.token, receipt_id=payload.receipt_id,
     )
     if not result:
-        raise HTTPException(status_code=404, detail="Результат недоступен", headers=headers)
-    response.headers.update(headers)
+        raise HTTPException(status_code=404, detail="Результат недоступен")
     return ConfirmationResultResponse(**result)
 
 
@@ -336,30 +352,6 @@ def post_visit_info_by_token(
         raise HTTPException(
             status_code=500, detail="Не удалось получить информацию о визите"
         ) from None
-
-
-_REISSUE_NO_STORE = {"Cache-Control": "private, no-store"}
-
-
-class _ReissueRoute(APIRoute):
-    def get_route_handler(self):
-        original = super().get_route_handler()
-
-        async def handler(request: Request):
-            try:
-                response = await original(request)
-            except RequestValidationError:
-                return JSONResponse(status_code=422, content={"detail": "Некорректный запрос"}, headers=_REISSUE_NO_STORE)
-            except HTTPException as exc:
-                exc.headers = {**(exc.headers or {}), **_REISSUE_NO_STORE}
-                raise
-            response.headers.update(_REISSUE_NO_STORE)
-            return response
-
-        return handler
-
-
-_reissue_router = APIRouter(route_class=_ReissueRoute)
 
 
 class InvitationReissueServiceItem(BaseModel):
@@ -499,7 +491,7 @@ def _reissue_review_token(actor: User, bearer, snapshot: dict[str, Any], expiry:
     return f"{expiry}.{signature}"
 
 
-@_reissue_router.post("/visits/{visit_id}/confirmation-reissue/review", response_model=InvitationReissueReview)
+@router.post("/visits/{visit_id}/confirmation-reissue/review", response_model=InvitationReissueReview)
 def review_invitation_reissue(
     visit_id: int, request: Request, db: Session = Depends(get_db),
     current_user: User = Depends(require_active_roles("Admin")),
@@ -540,7 +532,7 @@ def review_invitation_reissue(
         raise HTTPException(status_code=500, detail="Не удалось проверить визит") from None
 
 
-@_reissue_router.post("/visits/{visit_id}/confirmation-reissue", response_model=InvitationReissueResponse)
+@router.post("/visits/{visit_id}/confirmation-reissue", response_model=InvitationReissueResponse)
 def reissue_invitation(
     visit_id: int, payload: InvitationReissueRequest, request: Request,
     idempotency_key: str = Header(alias="Idempotency-Key"), db: Session = Depends(get_db),
@@ -636,6 +628,3 @@ def reissue_invitation(
     except Exception:
         db.rollback()
         raise HTTPException(status_code=500, detail="Не удалось подготовить приглашение") from None
-
-
-router.include_router(_reissue_router)

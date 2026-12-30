@@ -17,9 +17,9 @@ RESULT = "/api/v1/patient/visits/confirmation-result"
 
 
 class _Store(dict):
-    def set(self, key, value, *, ex, nx):
-        assert nx and 0 < ex <= receipts.MAX_AGE
-        if key in self:
+    def set(self, key, value, *, ex, nx=False):
+        assert 0 < ex <= receipts.MAX_AGE
+        if nx and key in self:
             return False
         self[key] = value
         return True
@@ -222,3 +222,38 @@ def test_restricted_postgres_confirmation_without_telegram_access(monkeypatch):
             assert db.query(PatientAccessAuditLog).filter_by(
                 resource_type="visit_confirmation_receipt", outcome="success"
             ).count() == 1
+
+
+def test_no_store_no_echo_on_malformed_proofs(client):
+    bogus = token_hex(66)
+    for path in (INFO, CONFIRM, RESULT):
+        response = client.post(path, json={"token": {"invalid": bogus}})
+        assert response.status_code == 422
+        assert response.headers["cache-control"] == "private, no-store"
+        assert bogus not in response.text
+
+
+def test_preloaded_invitation_reuses_cookie_and_terminal_read_cannot_replace_it(
+    client, prepared
+):
+    request, _ = prepared
+    first = client.cookies.get(receipts.cookie_name())
+    assert first and receipts.browser_proof(first)
+    invite = {"token": request["token"]}
+    assert client.post(INFO, json=invite).status_code == 200
+    assert client.cookies.get(receipts.cookie_name()) == first
+    assert client.post(CONFIRM, json=request).status_code == 200
+    replay = client.post(INFO, json=invite)
+    assert replay.status_code in (400, 404)
+    assert receipts.cookie_name() not in replay.headers.get("set-cookie", "")
+    assert client.cookies.get(receipts.cookie_name()) == first
+    assert client.post(RESULT, json=invite).status_code == 200
+
+
+def test_reused_receipt_id_can_never_recover_the_previous_ticket(client, confirmed):
+    request, _, _ = confirmed
+    proof = receipts.browser_proof(client.cookies.get(receipts.cookie_name()))
+    key = receipts._key(proof, "ref:" + request["receipt_id"])
+    ttl = int(datetime.now(UTC).timestamp()) + 60
+    receipts.publish_receipt((key, token_hex(32), b"another receipt", ttl))
+    _denied(client, {"receipt_id": request["receipt_id"]})

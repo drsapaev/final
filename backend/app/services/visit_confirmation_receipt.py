@@ -20,6 +20,8 @@ from functools import lru_cache
 
 import redis
 from cryptography.fernet import Fernet, InvalidToken
+from redis.backoff import NoBackoff
+from redis.retry import Retry
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -61,7 +63,7 @@ def issue_cookie(existing: str | None) -> str:
 @lru_cache(maxsize=1)
 def _client(url: str) -> redis.Redis:
     return redis.Redis.from_url(
-        url, socket_connect_timeout=0.25, socket_timeout=0.25, retry_on_timeout=False
+        url, socket_connect_timeout=0.25, socket_timeout=0.25, retry=Retry(NoBackoff(), 0)
     )
 
 
@@ -160,8 +162,13 @@ def publish_receipt(prepared: tuple[str, str, bytes, int] | None) -> None:
         by_id, by_link, sealed, expiry = prepared
         store = _store()
         ttl = expiry - int(datetime.now(UTC).timestamp())
-        if store is not None and ttl > 0 and store.set(by_id, sealed, ex=ttl, nx=True):
-            store.set(by_link, sealed, ex=ttl, nx=True)
+        if store is None or ttl <= 0:
+            return
+        # On a reused locator, never let a reload show a different ticket.
+        # Quarantine that locator until all corresponding evidence expires.
+        for key in (by_id, by_link):
+            if not store.set(key, sealed, ex=ttl, nx=True):
+                store.set(key, b"ambiguous", ex=MAX_AGE)
     except Exception:
         # The visit and ticket are already committed. Do not signal failure
         # of the clinical operation when the optional recovery store is down.
@@ -178,7 +185,7 @@ def recover_result(
     try:
         store = _store()
         sealed = store.get(lookup) if store is not None else None
-        if not sealed:
+        if not sealed or sealed == b"ambiguous":
             return None
         evidence = json.loads(_cipher(browser).decrypt(sealed, ttl=MAX_AGE))
         if (
