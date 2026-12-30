@@ -48,7 +48,13 @@ def _require(value: object, message: str) -> None:
 
 
 def provision(engine: Engine, *, schema: str, backend_role: str, capability_role: str, expected_owner: str,
-              trusted_owner_members: tuple[str, ...] = ()) -> None:
+              trusted_owner_members: tuple[str, ...] = (),
+              grant_backend_adjustments: bool = True) -> None:
+    """Opt out of adjustment grants for a fresh, independently scoped cashier profile.
+
+    This option never removes existing grants. Callers must check effective ACLs.
+    """
+    _require(type(grant_backend_adjustments) is bool, "Explicit adjustment mode required")
     _require(engine.dialect.name == "postgresql", "PostgreSQL required")
     _require(all(isinstance(x, str) and x and "\x00" not in x for x in (schema, backend_role, capability_role, expected_owner)), "Explicit schema, owner and roles required")
     _require(backend_role != capability_role and schema not in {"pg_catalog", "information_schema"}, "Distinct trusted roles and application schema required")
@@ -153,9 +159,10 @@ def provision(engine: Engine, *, schema: str, backend_role: str, capability_role
               AND a.attnum>0 AND NOT a.attisdropped AND a.atttypid='pg_catalog.uuid'::pg_catalog.regtype)
         """), {"table": f"{qs}.deposit_transactions"}).scalar_one():
             db.exec_driver_sql(f"GRANT SELECT (client_request_id) ON {qs}.deposit_transactions TO {qb}")
-        db.exec_driver_sql(f"GRANT UPDATE (status) ON {qs}.payments TO {qb}")
-        if tables["payments"]["relrowsecurity"]:
-            _ensure_policy(db, f"{qs}.payments", "financial_backend_update", "UPDATE", qb, "true", "true", backend["oid"])
+        if grant_backend_adjustments:
+            db.exec_driver_sql(f"GRANT UPDATE (status) ON {qs}.payments TO {qb}")
+            if tables["payments"]["relrowsecurity"]:
+                _ensure_policy(db, f"{qs}.payments", "financial_backend_update", "UPDATE", qb, "true", "true", backend["oid"])
         # The existing 0114 role provisioning owns the all-free SELECT policy.
         _require(db.execute(text("""
           SELECT pg_catalog.has_table_privilege(:role,:table,'SELECT') AND EXISTS (
@@ -164,13 +171,14 @@ def provision(engine: Engine, *, schema: str, backend_role: str, capability_role
               AND pg_catalog.pg_get_expr(p.polqual,p.polrelid)='true')
         """), {"role": backend_role, "table": f"{qs}.all_free_requests", "oid": backend["oid"]}).scalar_one(),
                  "Provision the existing all-free backend SELECT policy first")
-        for table, column in (("payment_invoices", "total_amount"), ("payment_invoice_visits", "visit_amount")):
-            qt = f"{qs}.{quote(table)}"
-            db.exec_driver_sql(f"GRANT UPDATE ({quote(column)}) ON {qt} TO {qb}")
-            if tables[table]["relrowsecurity"]:
-                _ensure_policy(db, qt, "financial_backend_update", "UPDATE", qb, "true", "true", backend["oid"])
-        # SQLAlchemy's onupdate hook writes this timestamp with total_amount.
-        db.exec_driver_sql(f"GRANT UPDATE (updated_at) ON {qs}.payment_invoices TO {qb}")
+        if grant_backend_adjustments:
+            for table, column in (("payment_invoices", "total_amount"), ("payment_invoice_visits", "visit_amount")):
+                qt = f"{qs}.{quote(table)}"
+                db.exec_driver_sql(f"GRANT UPDATE ({quote(column)}) ON {qt} TO {qb}")
+                if tables[table]["relrowsecurity"]:
+                    _ensure_policy(db, qt, "financial_backend_update", "UPDATE", qb, "true", "true", backend["oid"])
+            # SQLAlchemy's onupdate hook writes this timestamp with total_amount.
+            db.exec_driver_sql(f"GRANT UPDATE (updated_at) ON {qs}.payment_invoices TO {qb}")
         db.exec_driver_sql(f"GRANT USAGE ON SEQUENCE {qs}.encounter_financial_generation_seq TO {qc}")
         # New function owner must temporarily possess schema CREATE. Revoke it
         # in the same transaction, so the backend never observes that grant.
