@@ -160,8 +160,8 @@ def _payments(q):
 
 
 def _registrar(q):
-    # Keep non-financial additions explicit. No permission to update visits,
-    # doctors, audit events, or any other application table is added here.
+    # Keep the application's existing column UPDATE privileges unchanged.
+    # The visit policy below allows row locks and rejects writes to open rows.
     for table, columns, check in (
         (
             "patient_access_audit_logs",
