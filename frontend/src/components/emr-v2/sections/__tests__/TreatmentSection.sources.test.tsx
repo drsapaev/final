@@ -41,6 +41,16 @@ function setup(defaultOpen = true) {
 }
 
 function click(name: string | RegExp) {
+  // Match literal controls by their visible label before computing the
+  // accessible name. Pattern queries can include text from several nodes.
+  if (typeof name === 'string') {
+    const button = screen.getByText(name).closest('button');
+    expect(button).toHaveRole('button');
+    expect(button).toHaveAccessibleName(name);
+    expect(button).toBeVisible();
+    fireEvent.click(button!);
+    return;
+  }
   fireEvent.click(screen.getByRole('button', { name }));
 }
 
