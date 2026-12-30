@@ -395,6 +395,31 @@ jobs:
           -shellcheck= \
           -pyflakes=
 
+    - name: Check PR cancellation policy
+      if: needs.ci-scope.outputs.workflow_changed == 'true'
+      shell: bash
+      run: |
+        ruby - <<'RUBY'
+        require "yaml"
+        jobs = YAML.load_file(".github/workflows/ci-cd-unified.yml").fetch("jobs")
+        guard = "github.event_name != 'pull_request' || !cancelled()"
+        %w[backend-test-shards telegram-miniapp-release-gate backend-tests
+           frontend-unit-tests frontend-e2e integration notifications].each do |name|
+          condition = jobs.fetch(name).fetch("if")
+          unless condition == guard || condition.start_with?("(#{guard}) &&")
+            abort "#{name} must release cancelled PRs"
+          end
+        end
+        gate = jobs.fetch("pr-required-gate")
+        unless gate.fetch("if") == "always() && github.event_name == 'pull_request'"
+          abort "The required PR gate must still report incomplete runs"
+        end
+        reject = gate.fetch("steps").first
+        unless reject.fetch("if") == "cancelled() || needs.ci-scope.result != 'success'" && reject.fetch("run").include?("exit 1")
+          abort "Cancelled runs and unsuccessful scope checks must fail the PR gate"
+        end
+        RUBY
+
     - name: Skip GitHub Actions workflow lint
       if: needs.ci-scope.outputs.workflow_changed != 'true'
       shell: bash
