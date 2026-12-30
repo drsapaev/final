@@ -138,10 +138,6 @@ const PaymentCancel = () => {
                 <Typography variant="body2" color="textSecondary">{t('misc.pc_nomer_platezha')}</Typography>
                 <Typography variant="h6">#{paymentId}</Typography>
               </div>
-              <div style={detailItemStyle}>
-                <Typography variant="body2" color="textSecondary">{t('misc.pc_vremya_otmeny')}</Typography>
-                <Typography variant="body1">{new Date().toLocaleString('ru-RU')}</Typography>
-              </div>
             </div>
           </CardContent>
         </Card>
