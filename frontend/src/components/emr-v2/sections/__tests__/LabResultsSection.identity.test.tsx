@@ -92,6 +92,9 @@ function report(id: number, name: string, supersedes: number | null = null): Wor
 
 beforeEach(async () => {
   vi.clearAllMocks();
+  // Per-test deferred responses must never leak into the next chart.
+  listInstancesMock.mockReset().mockResolvedValue([]);
+  reviewLabVersionMock.mockReset();
   getWorkspaceLabsMock.mockReset().mockResolvedValue(noWorkspaceLabs);
   downloadPdfMock.mockReset();
   listCriticalMock.mockReset().mockResolvedValue([]);
@@ -597,7 +600,9 @@ describe('critical communications in the physician workspace', () => {
     reviewLabVersionMock.mockResolvedValueOnce(undefined);
 
     render(<ThemeProvider><LabResultsSection patientId={1} visitId={5} reviewerId={19} /></ThemeProvider>);
-    fireEvent.click(screen.getByRole('button', { name: /Результаты анализов/ }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Результаты анализов/ }));
+    });
     fireEvent.click(await screen.findByRole('button', { name: 'Подтвердить получение' }));
     fireEvent.click(screen.getByRole('button', { name: i18n.t('emr_workspace.lab_review') }));
     await waitFor(() => expect(listInstancesMock).toHaveBeenCalledTimes(3));

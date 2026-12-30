@@ -15,7 +15,9 @@ function fillManualRow(index: number, report: string, analyte = 'LAB-X') {
   for (const [label, value] of [
     ['Отчёт', report], ['Штрихкод пробы', 'SP-SYNTHETIC'], ['Код показателя', analyte], ['Результат', '0'],
   ]) {
-    fireEvent.change(screen.getByRole('textbox', { name: `${label} ${index}` }), { target: { value } });
+    const field = screen.getByLabelText(`${label} ${index}`, { selector: 'input' });
+    expect(field).toHaveRole('textbox');
+    fireEvent.change(field, { target: { value } });
   }
 }
 
