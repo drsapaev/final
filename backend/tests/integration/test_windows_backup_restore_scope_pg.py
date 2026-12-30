@@ -117,7 +117,7 @@ def _running_cluster(run, tools, user, data):
     with socket.socket() as reserved:
         reserved.bind(("127.0.0.1", 0))
         port = reserved.getsockname()[1]
-    assert port != 5432
+    assert port not in (5432, 25432)
     connect = ("-h", "127.0.0.1", "-p", port, "-U", user)
 
     def sql(db, statement, *, success=True):
@@ -157,6 +157,7 @@ def _running_cluster(run, tools, user, data):
     invoke.pg_restore = tools["pg_restore"]
     try:
         options = f"-h 127.0.0.1 -p {port} -c shared_buffers=16MB -c max_connections=20"
+        options += " -c cluster_name=kosmed_recovery_1712"
         if os.name != "nt":
             options += " -c unix_socket_directories="
         run(
@@ -636,7 +637,7 @@ def _archive_runner(invoke, url, tmp_path, monkeypatch):
     # database and port differ, both belonging to the new test cluster.
     contract = runpy.run_path(str(backend / "app/db/windows_roles.py"))
     contract["local_url"].__globals__.update(
-        DATABASE="synthetic_source", PORT=invoke.port
+        DATABASE="synthetic_source", PORT=invoke.port, RECOVERY_PORT=invoke.port
     )
     monkeypatch.setitem(env, "_reader_contract", lambda: contract)
     monkeypatch.setitem(
@@ -1093,3 +1094,148 @@ def test_verified_physical_copy_keeps_archive_access_off_source(
         == b"42|AFTER"
     )
     _assert_original_boundary(sql)
+
+
+def test_pg1712_guarded_sessions_and_logical_backup(scratch_pg, monkeypatch, tmp_path):
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.engine import URL
+    from sqlalchemy.pool import NullPool
+
+    from app.db import windows_roles as roles
+
+    sql, invoke, _ = scratch_pg
+    if sql("postgres", "SHOW server_version_num").stdout.strip() != b"170012":
+        pytest.skip("profile requires PostgreSQL 17.12")
+    monkeypatch.setattr(roles, "RECOVERY_PORT", invoke.port)
+    target = "kosmed_recovery"
+    # PostgreSQL considers a superuser an implicit member of every role.
+    sql("postgres", "CREATE ROLE km17_admin NOLOGIN SUPERUSER")
+    sql("postgres", "CREATE ROLE km17_owner NOLOGIN")
+    sql("postgres", "CREATE DATABASE kosmed_recovery OWNER km17_owner")
+    urls = {}
+    for name in ("km17_app", "km17_reader", "km17_migrator"):
+        secret = secrets.token_hex(24)
+        invoke(
+            "psql",
+            target,
+            "-X",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-f",
+            "-",
+            archive=f"CREATE ROLE {name} LOGIN NOINHERIT PASSWORD '{secret}';".encode(),
+        )
+        urls[name] = URL.create(
+            "postgresql+psycopg", name, secret, "127.0.0.1", invoke.port, target
+        )
+
+    def probe(name):
+        engine = create_engine(urls[name], poolclass=NullPool)
+        roles.guard_engine(engine, name, owner="km17_owner")
+        with engine.connect() as conn:
+            assert conn.scalar(text("SELECT current_user")) == name
+
+    # The implicit owner is not the reviewed NOLOGIN schema owner.
+    for role in urls:
+        with pytest.raises(roles.RoleBoundaryError):
+            probe(role)
+    sql(target, "ALTER SCHEMA public OWNER TO km17_owner")
+    sql(target, "GRANT CREATE ON SCHEMA public TO km17_migrator")
+    for role in urls:
+        probe(role)
+    monkeypatch.setattr(roles, "RECOVERY_PORT", 1)
+    with pytest.raises(roles.RoleBoundaryError):
+        probe("km17_app")
+    monkeypatch.setattr(roles, "RECOVERY_PORT", invoke.port)
+    sql(target, "CREATE TABLE public.synthetic_probe(id int PRIMARY KEY)")
+    sql(target, "INSERT INTO public.synthetic_probe VALUES (42)")
+    sql(target, "GRANT SELECT ON public.synthetic_probe TO km17_reader")
+    main, args, _ = _archive_runner(invoke, urls["km17_reader"], tmp_path, monkeypatch)
+    assert main(args) == 1
+    assert main([*args, "--pg1712"]) == 1
+    if os.name == "nt":
+        explicit = [
+            *args,
+            "--pg1712",
+            "--pg-dump",
+            str(invoke.tools["pg_dump"]),
+            "--pg-restore",
+            str(invoke.pg_restore),
+        ]
+        assert main(explicit) == 0
+        assert len(list(tmp_path.glob("pg1712_schema_public_*.dump.enc"))) == 1
+        assert not list(tmp_path.glob("local_prod*.dump.enc"))
+        sql(target, "GRANT INSERT ON public.synthetic_probe TO km17_reader")
+        assert main(explicit) == 1
+
+
+def test_recovery_migration_requires_visible_existing_revision(scratch_pg):
+    """RLS-hidden or missing version rows must not authorize baseline DDL."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.engine import URL
+    from sqlalchemy.pool import NullPool
+
+    # Load the role contract without importing application DB settings: this
+    # regression also runs in the standalone recovery CI image.
+    roles = runpy.run_path(
+        str(Path(__file__).resolve().parents[2] / "app/db/windows_roles.py")
+    )
+
+    sql, invoke, _ = scratch_pg
+    target = "synthetic_source"
+    password = secrets.token_hex(24)
+    invoke(
+        "psql",
+        target,
+        "-X",
+        "-v",
+        "ON_ERROR_STOP=1",
+        "-f",
+        "-",
+        archive=(
+            "CREATE ROLE km17_migrator LOGIN NOINHERIT " f"PASSWORD '{password}';"
+        ).encode(),
+    )
+    engine = create_engine(
+        URL.create(
+            "postgresql+psycopg",
+            "km17_migrator",
+            password,
+            "127.0.0.1",
+            invoke.port,
+            target,
+        ),
+        poolclass=NullPool,
+        hide_parameters=True,
+    )
+
+    def require_revision():
+        with engine.connect() as connection:
+            roles["verify_recovery_migration_revision"](connection)
+
+    def expect_rejected():
+        with pytest.raises(roles["RoleBoundaryError"], match="migration revision"):
+            require_revision()
+
+    try:
+        expect_rejected()  # Missing version table.
+        sql(
+            target,
+            "CREATE TABLE public.alembic_version(version_num text PRIMARY KEY); "
+            "INSERT INTO public.alembic_version VALUES ('0176_synthetic'); "
+            "ALTER TABLE public.alembic_version ENABLE ROW LEVEL SECURITY; "
+            "GRANT SELECT ON public.alembic_version TO km17_migrator",
+        )
+        expect_rejected()  # SQL SELECT permitted, but RLS hides the version.
+        sql(
+            target,
+            "CREATE POLICY revision_read ON public.alembic_version FOR SELECT "
+            "TO km17_migrator USING (true)",
+        )
+        require_revision()
+        sql(target, "INSERT INTO public.alembic_version VALUES ('0177_synthetic')")
+        expect_rejected()  # Recovery profile expects exactly one head.
+        sql(target, "DELETE FROM public.alembic_version")
+        expect_rejected()  # Empty visible table must not authorize bootstrap.
+    finally:
+        engine.dispose()

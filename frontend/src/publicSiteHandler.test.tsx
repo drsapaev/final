@@ -48,6 +48,42 @@ function jsonResponse(body: unknown, status = 200) {
   });
 }
 
+describe('transient public reads', () => {
+  const config = { apiOrigin: 'https://api.kosmed.test', deploymentEnvironment: 'production' };
+  const prices = () => new Request('https://kosmed.test/prices');
+
+  it.each([502, 503, 504, 'reset'])('recovers prices after %s within one deadline', async failure => {
+    const signals: (AbortSignal | null | undefined)[] = [];
+    const fetchImpl = createFetch((url, init) => {
+      if (url.pathname.endsWith('/clinic')) return jsonResponse({});
+      signals.push(init?.signal);
+      if (signals.length === 1) {
+        if (failure === 'reset') throw new TypeError('fetch failed');
+        return jsonResponse({}, Number(failure));
+      }
+      return jsonResponse([]);
+    });
+    const result = await handlePublicSiteRequest(prices(), config, assets, fetchImpl);
+    expect(result.status).toBe(200);
+    expect(signals).toHaveLength(2);
+    expect(signals[0]).toBeDefined();
+    expect(signals[1]).toBe(signals[0]);
+  });
+
+  it.each([[502, 2], [429, 1], [403, 1], [500, 1], [503, 1]])(
+    'limits retries for %i and respects Retry-After', async (status, count) => {
+      let calls = 0;
+      const fetchImpl = createFetch(url => {
+        if (url.pathname.endsWith('/clinic')) return jsonResponse({});
+        calls++;
+        return new Response(null, { status, headers: status === 503 ? { 'Retry-After': '10' } : {} });
+      });
+      expectUnavailablePage(await handlePublicSiteRequest(prices(), config, assets, fetchImpl), 'uz-Latn');
+      expect(calls).toBe(count);
+    },
+  );
+});
+
 const DETAIL_ENTITY_TYPE = /"@type"\s*:\s*"(?:ProfilePage|Service)"/;
 const MEDIA_FALLBACK_SCRIPT = 'script[src="/public-site-media-fallback.js"]';
 

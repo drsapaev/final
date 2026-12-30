@@ -70,7 +70,7 @@ beforeEach(() => {
   }) as unknown as typeof fetch;
   mockedGet.mockImplementation(async (url: unknown) => {
     const path = String(url);
-    if (path === '/patients') return jsonResponse(PATIENTS);
+    if (path === '/patients/') return jsonResponse(PATIENTS);
     if (path === '/services') return jsonResponse(SERVICES);
     throw new Error(`unexpected GET ${path}`);
   });
@@ -83,7 +83,7 @@ describe('DERMSCHED-FE-001 — schedule-next uses the shared API client and the 
     // DERMSCHED-FE-003: the canonical surface now carries an explicit
     // default page (limit=100) — the pin moved with the request shape.
     await waitFor(() => expect(mockedGet).toHaveBeenCalledWith(
-      '/patients',
+      '/patients/',
       expect.objectContaining({ params: expect.objectContaining({ limit: 100 }) }),
     ));
     await waitFor(() => expect(mockedGet).toHaveBeenCalledWith('/services'));
@@ -118,7 +118,7 @@ describe('DERMSCHED-FE-002 — schedule-next preselects the canonical patient_id
     render(<ScheduleNextModal isOpen patient={QUEUE_ROW_PATIENT} />);
 
     await waitFor(() => expect(mockedGet).toHaveBeenCalledWith(
-      '/patients',
+      '/patients/',
       expect.objectContaining({ params: expect.objectContaining({ limit: 100 }) }),
     ));
     expect((screen.getByLabelText('Schedule next visit patient') as HTMLSelectElement).value).toBe('9');

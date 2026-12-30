@@ -65,7 +65,7 @@ authors = [{ name = "Clinic Team" }]
 readme = "README.md"
 dependencies = [
   # Web framework & ASGI
-  "fastapi>=0.121,<0.163",
+  "fastapi>=0.121,<0.164",
   "opentelemetry-api>=1.44,<1.46",  # FastAPI 0.162 uses the pre-1.46 logger API.
   "uvicorn[standard]>=0.29,<0.55",
   "starlette>=0.40,<1.4",
@@ -88,7 +88,7 @@ dependencies = [
   # Auth & security
   "PyJWT>=2.8,<3.0",
   "webauthn==2.8.0",
-  "passlib[argon2]>=1.7,<1.8",
+  "passlib[argon2]>=1.7,<1.10",
   "argon2-cffi>=21.3,<26.0",
   "cryptography>=50.0,<51.0",
 

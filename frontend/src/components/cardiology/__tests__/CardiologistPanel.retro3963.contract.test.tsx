@@ -9,18 +9,10 @@
  *  - handlePatientSearchPick, handleDoctorQueueStartVisit, completion
  *    deselect, the explicit cancel and unmount are authoritative selection
  *    changes: each invalidates outstanding navigation tickets.
- *  - handleDoctorQueueOpenVisit and the URL hydration capture a ticket and
- *    recheck after every await; the hydration additionally bails when the
- *    live committed selection is a DIFFERENT patient than the deep link
- *    (independent re-review: a shared ticket let the URL merge produce a
- *    hybrid record over a newer human selection).
- *  - loadEMR rechecks its ticket after each await (including the catch
- *    block), so a late EMR payload cannot be displayed under a newer
- *    patient selection.
- *  - The three appointment paths recheck after `await loadEMR` before
- *    switching the tab.
- *  - The synchronous URL-appointment sync never touches the epoch: a
- *    background status refresh must not cancel an in-flight human click.
+ *  - The panel never awaits a second, competing document request. The
+ *    keyed editor owns the document load. Opening a queue entry is
+ *    synchronous and invalidates older lookups, while URL hydration and
+ *    the three appointment lookups still check their navigation tickets.
  *
  * Repo-precedent source-contract pattern (see
  * CardiologistPanel.patientIdentity.contract.test.tsx and
@@ -41,104 +33,58 @@ const readSource = (relPath: string) =>
 const panel = readSource('pages/CardiologistPanelUnified.tsx');
 
 describe('RETRO-3963-01: every authoritative selection invalidates or owns the navigation epoch', () => {
-  it('handlePatientSearchPick invalidates pending tickets before selecting', () => {
-    const fn = panel.slice(
-      panel.indexOf('const handlePatientSearchPick'),
-      panel.indexOf('const handleDoctorQueueStartVisit'),
-    );
-    const bumpIdx = fn.indexOf('navigationEpochRef.current += 1');
-    const selectIdx = fn.indexOf('setSelectedPatient({');
-    expect(bumpIdx).toBeGreaterThan(-1);
-    expect(selectIdx).toBeGreaterThan(bumpIdx);
+  it.each([
+    'handlePatientSearchPick', 'handleDoctorQueueStartVisit',
+    'handleDoctorQueueOpenVisit', 'handleAppointmentRowClick',
+  ])('%s defers the selection and EMR fetch to the leave guard', handler => {
+    const start = panel.indexOf(`const ${handler} =`);
+    const fn = panel.slice(start, panel.indexOf('\n  };', start));
+    expect(fn).toContain('requestPatientSelection({');
+    expect(fn).not.toContain('setSelectedPatient(');
+    expect(fn).not.toContain('loadEMR(');
+    expect(fn).not.toContain('setEmr(');
+    if (handler === 'handleDoctorQueueOpenVisit') expect(fn).not.toMatch(/\bawait\b/);
   });
 
-  it('handleDoctorQueueStartVisit invalidates pending tickets before selecting', () => {
-    const fn = panel.slice(
-      panel.indexOf('const handleDoctorQueueStartVisit'),
-      panel.indexOf('const handleDoctorQueueOpenVisit'),
-    );
-    const bumpIdx = fn.indexOf('navigationEpochRef.current += 1');
-    const selectIdx = fn.indexOf('setSelectedPatient({');
-    expect(bumpIdx).toBeGreaterThan(-1);
-    expect(selectIdx).toBeGreaterThan(bumpIdx);
+  it('guards delayed queue callbacks and defers state writes to the confirmed transition', () => {
+    const fn = panel.slice(panel.indexOf('const requestPatientSelection'), panel.indexOf('const handleAppointmentRowClick'));
+    const guard = fn.indexOf('if (currentLocation.current !== location) return;');
+    expect(guard).toBeGreaterThan(-1);
+    expect(fn.indexOf('goToTab(tab, () => commitManualSelection(patient), { clearPatientLink: true })')).toBeGreaterThan(guard);
   });
 
-  it('handleDoctorQueueOpenVisit takes a ticket and rechecks after the EMR await before goToTab', () => {
-    const fn = panel.slice(
-      panel.indexOf('const handleDoctorQueueOpenVisit'),
-      panel.indexOf('// Keep this dynamic JSX slot'),
-    );
-    expect(fn).toContain('const epoch = ++navigationEpochRef.current');
-    const awaitIdx = fn.indexOf('await loadEMR(entry.visit_id)');
-    const guardIdx = fn.indexOf('epoch !== navigationEpochRef.current');
-    const tabIdx = fn.indexOf("goToTab('visit')");
-    expect(awaitIdx).toBeGreaterThan(-1);
-    expect(guardIdx).toBeGreaterThan(awaitIdx);
-    expect(tabIdx).toBeGreaterThan(guardIdx);
+  it('invalidates pending appointment lookups and link verification before committing any manual selection', () => {
+    const fn = panel.slice(panel.indexOf('const commitManualSelection'), panel.indexOf('const requestPatientSelection'));
+    const selection = fn.indexOf('setSelectedPatient(patient)');
+    for (const line of ['previousTarget.current = null', 'lookupEpochRef.current += 1', 'navigationEpochRef.current += 1']) {
+      expect(fn.indexOf(line)).toBeGreaterThan(-1);
+      expect(selection).toBeGreaterThan(fn.indexOf(line));
+    }
   });
 
-  it('loadEMR rechecks its ticket after every await — including the catch block — so a late EMR cannot land on a newer selection', () => {
-    const fn = panel.slice(
-      panel.indexOf('const loadEMR = async'),
-      panel.indexOf('// Сохранение EMR'),
-    );
-    // the epoch is captured OUTSIDE the try so the catch block can recheck too
-    const epochDecl = fn.indexOf('const epoch = navigationEpochRef.current');
-    const tryIdx = fn.indexOf('try {');
-    expect(epochDecl).toBeGreaterThan(-1);
-    expect(tryIdx).toBeGreaterThan(epochDecl);
-    expect((fn.match(/epoch !== navigationEpochRef\.current/g) ?? []).length).toBe(4);
-    const fetchIdx = fn.indexOf('await fetch(');
-    const firstGuard = fn.indexOf('epoch !== navigationEpochRef.current');
-    expect(firstGuard).toBeGreaterThan(fetchIdx);
-    // the ok-branch json parse is also an async boundary
-    const jsonIdx = fn.indexOf('await response.json()');
-    const okGuard = fn.indexOf('epoch !== navigationEpochRef.current', jsonIdx);
-    const setEmrIdx = fn.indexOf('setEmr(emrData)');
-    expect(okGuard).toBeGreaterThan(jsonIdx);
-    expect(setEmrIdx).toBeGreaterThan(okGuard);
-    // the catch block rechecks before toasting (stale failure ≠ user-visible)
-    const catchIdx = fn.indexOf('} catch (error: unknown) {');
-    const catchGuard = fn.indexOf('epoch !== navigationEpochRef.current', catchIdx);
-    const catchNotify = fn.indexOf('notify.error(', catchIdx);
-    expect(catchGuard).toBeGreaterThan(catchIdx);
-    expect(catchNotify).toBeGreaterThan(catchGuard);
+  it('keeps one document owner keyed to the selected visit', () => {
+    const tab = readSource('components/cardiology/VisitTab.tsx');
+    // URL hydration still verifies the patient/visit pair before selecting.
+    // Only the editor may own a copy of the document or its draft.
+    expect(panel.match(/\/v2\/emr\//g)).toHaveLength(1);
+    expect(panel).toContain('String(visit?.data?.patient_id) !== String(patientIdFromUrl)');
+    expect(panel).not.toContain('const loadEMR =');
+    expect(panel).not.toContain('setEmr(');
+    expect(tab).not.toContain('cardio-emr-audit-badge');
+    expect(tab).toContain('key={selectedPatient?.visit_id ?? \'no-visit\'}');
+    expect(tab).toContain('visitId={selectedPatient?.visit_id ?? \'\'}');
   });
 
-  it('row-click branch rechecks after await loadEMR before goToTab', () => {
-    const fn = panel.slice(
-      panel.indexOf('const handleAppointmentRowClick'),
-      panel.indexOf('// C-3 fix'),
-    );
-    const awaitIdx = fn.indexOf('await loadEMR(visitId)');
-    const guardIdx = fn.indexOf('epoch !== navigationEpochRef.current', awaitIdx);
-    const tabIdx = fn.indexOf("goToTab('visit')");
-    expect(guardIdx).toBeGreaterThan(awaitIdx);
-    expect(tabIdx).toBeGreaterThan(guardIdx);
-  });
-
-  it('view_emr branch rechecks after await loadEMR before goToTab', () => {
-    const fn = panel.slice(
-      panel.indexOf("case 'view_emr':"),
-      panel.indexOf("case 'call':"),
-    );
-    const awaitIdx = fn.indexOf('await loadEMR(visitId)');
-    const guardIdx = fn.indexOf('epoch !== navigationEpochRef.current', awaitIdx);
-    const tabIdx = fn.indexOf("goToTab('visit')");
-    expect(guardIdx).toBeGreaterThan(awaitIdx);
-    expect(tabIdx).toBeGreaterThan(guardIdx);
-  });
-
-  it('complete branch rechecks after await loadEMR before goToTab', () => {
-    const fn = panel.slice(
-      panel.indexOf("case 'complete':"),
-      panel.indexOf("case 'edit':"),
-    );
-    const awaitIdx = fn.indexOf('await loadEMR(patient.visit_id)');
-    const guardIdx = fn.indexOf('epoch !== navigationEpochRef.current', awaitIdx);
-    const tabIdx = fn.indexOf("goToTab('visit')");
-    expect(guardIdx).toBeGreaterThan(awaitIdx);
-    expect(tabIdx).toBeGreaterThan(guardIdx);
+  it('commits the selection and tab together after the last checked appointment lookup', () => {
+    const start = panel.indexOf('const handleAppointmentRowClick');
+    const open = panel.indexOf('requestPatientSelection({', start);
+    const beforeOpen = panel.slice(start, open);
+    const lastAwait = beforeOpen.lastIndexOf('await ');
+    const guard = beforeOpen.lastIndexOf('epoch !== lookupEpochRef.current');
+    expect(open).toBeGreaterThan(start);
+    expect(lastAwait).toBeGreaterThan(0);
+    expect(guard).toBeGreaterThan(lastAwait);
+    expect(beforeOpen).not.toContain('setSelectedPatient(');
   });
 
   it('URL hydration bails when a newer human selection exists — live-selection guard plus epoch (independent re-review)', () => {
@@ -150,7 +96,7 @@ describe('RETRO-3963-01: every authoritative selection invalidates or owns the n
     expect(fn).toContain('const liveSelectionIsOtherPatient = (): boolean =>');
     expect(fn).toContain('selectedPatientRef.current');
     // RETRO-3969-02: the failure path owns the same guard — four call sites
-    // (entry / post-fetch / post-json + the catch before its toast).
+    // (entry / post-patient / post-visit + the catch before its toast).
     expect((fn.match(/liveSelectionIsOtherPatient\(\)/g) ?? []).length).toBe(4);
     // RETRO-3969-01: the guard was widened to the visit dimension — the
     // patient check is now combined with liveSelectionContradictsVisit()
@@ -158,32 +104,35 @@ describe('RETRO-3963-01: every authoritative selection invalidates or owns the n
     const entryGuard = fn.indexOf(
       'if (liveSelectionIsOtherPatient() || liveSelectionContradictsVisit()) return;',
     );
-    const fetchIdx = fn.indexOf('await fetch(');
+    const fetchIdx = fn.indexOf('await apiClient.get(');
     expect(entryGuard).toBeGreaterThan(-1);
     expect(fetchIdx).toBeGreaterThan(entryGuard);
     // epoch guards stay (newer intent took a ticket while fetching) — three
-    // now: post-fetch, post-json, and the RETRO-3969-02 catch
+    // now: post-patient, post-visit, and the RETRO-3969-02 catch
     expect(fn).toContain('const epoch = navigationEpochRef.current');
     expect((fn.match(/epoch !== navigationEpochRef\.current/g) ?? []).length).toBe(3);
     // both post-await guards precede the identity merge — the RETRO-3969-02
     // catch adds its own combined guard AFTER the merge (failure path), so
     // the ordering invariant is computed over the pre-catch (success-path)
     // scope only
-    const jsonIdx = fn.indexOf('await patientResponse.json()');
+    const visitIdx = fn.indexOf('await apiClient.get(`/v2/emr/');
+    expect(visitIdx).toBeGreaterThan(fetchIdx);
+    expect(fn.slice(fetchIdx, visitIdx)).toContain('if (epoch !== navigationEpochRef.current) return;');
+    expect(fn.slice(fetchIdx, visitIdx)).toContain('liveSelectionContradictsVisit()) return;');
     const catchStart = fn.indexOf('} catch (error: unknown) {');
     const preCatchScope = catchStart > -1 ? fn.slice(0, catchStart) : fn;
     const lastLiveGuard = preCatchScope.lastIndexOf(
       'if (liveSelectionIsOtherPatient() || liveSelectionContradictsVisit()) return;',
     );
     const selectIdx = fn.indexOf('setSelectedPatient((prev');
-    expect(lastLiveGuard).toBeGreaterThan(jsonIdx);
+    expect(lastLiveGuard).toBeGreaterThan(visitIdx);
     expect(selectIdx).toBeGreaterThan(lastLiveGuard);
   });
 
   it('URL-appointment sync stays pure and never bumps the epoch (independent re-review)', () => {
     const fn = panel.slice(
       panel.indexOf('const matchingAppointment'),
-      panel.indexOf('}, [appointments, patientIdFromUrl, visitIdFromUrl, setSelectedPatient]);'),
+      panel.indexOf('}, [appointments, linkTarget, patientIdFromUrl, visitIdFromUrl, setSelectedPatient]);'),
     );
     // the updater must be PURE: no render-phase side effects, and no epoch
     // bump — a background status refresh must not cancel an in-flight
@@ -195,30 +144,23 @@ describe('RETRO-3963-01: every authoritative selection invalidates or owns the n
 
   it('completion deselect and the explicit visit cancel invalidate in-flight tickets', () => {
     const completion = panel.slice(
-      panel.indexOf("notify.success(tI18n('cardio.visit_completed'))"),
+      panel.indexOf('notify.success(tI18n(\'cardio.visit_completed\'))'),
       panel.indexOf('Автоматически вызвать следующего пациента'),
     );
-    expect(completion).toContain('navigationEpochRef.current += 1');
-    expect(completion.indexOf('navigationEpochRef.current += 1')).toBeLessThan(
-      completion.indexOf('setSelectedPatient(null)'),
-    );
+    expect(completion).toContain('commitManualSelection(null)');
+    expect(completion).toContain('clearPatientLinkParams(completedTabParams)');
 
     const cancel = panel.slice(
       panel.indexOf('onCancel={() => {'),
       panel.indexOf('onComplete={handleCompleteVisitFromEMR}'),
     );
-    const transition = cancel.indexOf('goToTab(\'queue\', () => {');
-    const bump = cancel.indexOf('navigationEpochRef.current += 1');
-    const clear = cancel.indexOf('setSelectedPatient(null)');
-    expect(transition).toBeGreaterThan(-1);
-    expect(bump).toBeGreaterThan(transition);
-    expect(clear).toBeGreaterThan(bump);
-    expect(cancel).not.toContain('setActiveTab(\'queue\')');
+    expect(cancel).toContain('goToTab(\'queue\', () => commitManualSelection(null), { clearPatientLink: true })');
+    expect(cancel).not.toContain('setSelectedPatient(');
   });
 
   it('unmount invalidates every in-flight navigation ticket', () => {
     const refIdx = panel.indexOf('const navigationEpochRef = useRef(0)');
     const effect = panel.slice(refIdx, refIdx + 600);
-    expect(effect).toContain("useEffect(() => () => { navigationEpochRef.current += 1; }, []);");
+    expect(effect).toContain('useEffect(() => () => { navigationEpochRef.current += 1; }, []);');
   });
 });

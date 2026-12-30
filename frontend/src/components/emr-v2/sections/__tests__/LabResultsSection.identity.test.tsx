@@ -91,7 +91,8 @@ function report(id: number, name: string, supersedes: number | null = null): Wor
 }
 
 beforeEach(async () => {
-  vi.clearAllMocks();
+  listInstancesMock.mockReset();
+  reviewLabVersionMock.mockReset();
   getWorkspaceLabsMock.mockReset().mockResolvedValue(noWorkspaceLabs);
   downloadPdfMock.mockReset();
   listCriticalMock.mockReset().mockResolvedValue([]);
@@ -496,6 +497,21 @@ describe('Lab results refresh within the same encounter', () => {
 });
 
 describe('critical communications in the physician workspace', () => {
+  it('shows matched reports and critical warnings without mutations in view-only mode', async () => {
+    getWorkspaceLabsMock.mockResolvedValue(workspaceLabs([report(12, 'SYNTHETIC result')]));
+    listInstancesMock.mockResolvedValue([
+      { ...finalized(12, 'SYNTHETIC result'), patient_id: 1, visit_id: 5 },
+      finalized(13, 'SYNTHETIC missing identity'),
+    ]);
+    listCriticalMock.mockResolvedValue([task(51, 12)]);
+    render(<ThemeProvider><LabResultsSection patientId={1} visitId={5} viewOnly /></ThemeProvider>);
+    fireEvent.click(screen.getByRole('button', { name: /Результаты анализов/ }));
+    expect(await screen.findByRole('region', { name: 'Критические сообщения' })).toBeVisible();
+    expect(screen.getByText('SYNTHETIC result')).toBeVisible();
+    expect(screen.queryByText('SYNTHETIC missing identity')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Подтвердить получение|Заказать анализы/ })).toBeNull();
+  });
+
   function task(id: number, reportInstanceId: number): LabCriticalTask {
     return {
       id, report_instance_id: reportInstanceId, state: 'pending', available_actions: ['acknowledge'],
@@ -548,6 +564,18 @@ describe('critical communications in the physician workspace', () => {
     expect(updateCriticalMock).toHaveBeenCalledTimes(1);
   });
 
+  async function openResults() {
+    // Flush the initial resolved requests without settling the deferred responses under test.
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Результаты анализов/ }));
+    });
+  }
+
+  function acknowledgeReport() {
+    const critical = within(screen.getByRole('region', { name: 'Критические сообщения' }));
+    fireEvent.click(critical.getByRole('button', { name: 'Подтвердить получение' }));
+  }
+
   it.each(['inbox first', 'acknowledgement first', 'acknowledgement retry'])('preserves same-chart ACK through review (%s)', async (order) => {
     const selected = report(7702, 'SYNTHETIC managed report');
     const summary = {
@@ -566,10 +594,12 @@ describe('critical communications in the physician workspace', () => {
     reviewLabVersionMock.mockResolvedValueOnce(undefined);
 
     render(<ThemeProvider><LabResultsSection patientId={1} visitId={5} reviewerId={19} /></ThemeProvider>);
-    fireEvent.click(screen.getByRole('button', { name: /Результаты анализов/ }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Подтвердить получение' }));
-    fireEvent.click(screen.getByRole('button', { name: i18n.t('emr_workspace.lab_review') }));
-    await waitFor(() => expect(listInstancesMock).toHaveBeenCalledTimes(3));
+    await openResults();
+    acknowledgeReport();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: i18n.t('emr_workspace.lab_review') }));
+    });
+    expect(listInstancesMock).toHaveBeenCalledTimes(3);
     expect(screen.queryByRole('region', { name: 'Критические сообщения' })).not.toBeInTheDocument();
     expect(reviewLabVersionMock).toHaveBeenCalledExactlyOnceWith(5, 1, 7702, '');
     expect(updateCriticalMock).toHaveBeenCalledExactlyOnceWith(8811, 'acknowledge');
@@ -616,12 +646,12 @@ describe('critical communications in the physician workspace', () => {
     );
 
     const view = render(chart(1, 5));
-    fireEvent.click(screen.getByRole('button', { name: /Результаты анализов/ }));
+    await openResults();
     await waitFor(() => expect(listCriticalMock).toHaveBeenCalledExactlyOnceWith(5, expect.any(AbortSignal)));
     const earlierSignal: AbortSignal = listCriticalMock.mock.calls[0][1];
 
-    view.rerender(chart(2, 6));
-    expect(await screen.findByText(/Отчёт #22/)).toBeVisible();
+    await act(async () => view.rerender(chart(2, 6)));
+    expect(screen.getByText(/Отчёт #22/)).toBeVisible();
     expect(earlierSignal.aborted).toBe(true);
     await act(async () => resolvePrevious([task(61, 11)]));
     expect(screen.queryByText(/Отчёт #11/)).not.toBeInTheDocument();
@@ -644,11 +674,11 @@ describe('critical communications in the physician workspace', () => {
     );
 
     const view = render(chart(1, 5));
-    fireEvent.click(screen.getByRole('button', { name: /Результаты анализов/ }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Подтвердить получение' }));
+    await openResults();
+    acknowledgeReport();
     expect(updateCriticalMock).toHaveBeenCalledExactlyOnceWith(61, 'acknowledge');
-    view.rerender(chart(2, 6));
-    expect(await screen.findByText(/Отчёт #22/)).toBeVisible();
+    await act(async () => view.rerender(chart(2, 6)));
+    expect(screen.getByText(/Отчёт #22/)).toBeVisible();
 
     await act(async () => acknowledgement.resolve({ ...previous, state: 'acknowledged', available_actions: [] }));
     const critical = within(screen.getByRole('region', { name: 'Критические сообщения' }));

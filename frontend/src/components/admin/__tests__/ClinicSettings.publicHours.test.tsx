@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ThemeProvider } from '@/contexts/ThemeContext';
@@ -53,4 +53,30 @@ describe('ClinicSettings public hours', () => {
       }),
     ));
   });
+
+  it('announces the selected timezone and saves the selected IANA identifier', async () => {
+    settingsMocks.fetchClinicSettings.mockResolvedValue([{ key: 'clinic_timezone', value: 'Europe/Moscow' }]);
+    render(<ThemeProvider><ClinicSettings /></ThemeProvider>);
+    const selected = await screen.findByText('Москва (UTC+3)', { selector: '.mac-select-trigger span' });
+    const trigger = selected.closest('button')!;
+    expect(trigger).toHaveAccessibleName('Москва (UTC+3) — Часовой пояс клиники');
+    fireEvent.click(trigger);
+    fireEvent.click(within(screen.getByRole('listbox')).getByRole('option', { name: 'UTC (UTC+0)' }));
+    expect(await screen.findByRole('button', { name: 'UTC (UTC+0) — Часовой пояс клиники' })).toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole('button', { name: 'Сохранить' })[0]);
+    await waitFor(() => expect(settingsMocks.saveClinicSettings).toHaveBeenCalledWith(
+      expect.objectContaining({ settings: expect.objectContaining({ clinic_timezone: 'UTC' }) }),
+    ));
+  });
+
+  it('shows a configured IANA timezone outside the preset list without replacing it', async () => {
+    settingsMocks.fetchClinicSettings.mockResolvedValue([{ key: 'clinic_timezone', value: 'America/New_York' }]);
+    render(<ThemeProvider><ClinicSettings /></ThemeProvider>);
+    expect(await screen.findByRole('button', { name: 'America/New_York — Часовой пояс клиники' })).toHaveTextContent('America/New_York');
+    fireEvent.click(screen.getAllByRole('button', { name: 'Сохранить' })[0]);
+    await waitFor(() => expect(settingsMocks.saveClinicSettings).toHaveBeenCalledWith(
+      expect.objectContaining({ settings: expect.objectContaining({ clinic_timezone: 'America/New_York' }) }),
+    ));
+  });
+
 });

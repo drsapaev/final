@@ -3,8 +3,10 @@ import unittest
 from scripts.recommend_pr_lifecycle import (
     KNOWN_LIFECYCLE_LABELS,
     PullRequestContext,
+    _event_to_context,
     classify_source,
     recommend,
+    render_comment,
 )
 from test_check_pr_review_template import VALID_RUNTIME_BODY
 
@@ -65,6 +67,67 @@ class RecommendPRLifecycleTests(unittest.TestCase):
 
         self.assertIn("source:dependabot", rec.labels)
         self.assertIn("risk:deps", rec.labels)
+
+    def test_verified_dependabot_body_is_exempt_but_needs_review_and_tests(self):
+        for author in ("app/dependabot", "dependabot[bot]"):
+            with self.subTest(author=author):
+                pr = ctx(
+                    author_login=author,
+                    head_ref="dependabot/npm_and_yarn/root-npm-minor-patch",
+                    title="deps(deps): bump package group",
+                    body="Automatically generated release notes.",
+                    files=("package-lock.json",),
+                )
+                rec = recommend(pr)
+                comment = render_comment(pr, rec)
+                self.assertIsNone(rec.gate_passed)
+                self.assertEqual(rec.gate_errors, ())
+                self.assertNotIn("pr-gate:failed", rec.labels)
+                self.assertNotIn("pr-gate:passed", rec.labels)
+                self.assertIn("decision:needs-review", rec.labels)
+                self.assertIn("decision:needs-tests", rec.labels)
+                self.assertNotIn("decision:safe-to-merge-candidate", rec.labels)
+                self.assertIn("Body gate: `not applicable (Dependabot-generated body)`", comment)
+                self.assertNotIn("Body gate gaps", comment)
+                self.assertNotIn("Fill the required gate sections", comment)
+                self.assertIn("required CI", comment)
+
+    def test_dependabot_branch_hint_does_not_exempt_human_author(self):
+        pr = ctx(
+            author_login="drsapaev",
+            head_ref="dependabot/npm_and_yarn/root-npm-minor-patch",
+            title="deps(deps): dependency update",
+            body="Missing human review template.",
+            files=("package-lock.json",),
+        )
+        rec = recommend(pr)
+        comment = render_comment(pr, rec)
+        self.assertIn("source:dependabot", rec.labels)
+        self.assertIs(rec.gate_passed, False)
+        self.assertTrue(rec.gate_errors)
+        self.assertIn("pr-gate:failed", rec.labels)
+        self.assertIn("Body gate gaps", comment)
+        self.assertIn("Fill the required gate sections", comment)
+
+    def test_missing_author_login_does_not_use_display_name_for_exemption(self):
+        event = {"pull_request": {
+            "title": "Dependency update",
+            "body": "Missing human review template.",
+            "base": {"ref": "main"},
+            "head": {"ref": "dependabot/npm_and_yarn/root-npm-minor-patch"},
+            "user": {"name": "dependabot[bot]"},
+        }}
+        pr = _event_to_context(event, ("package-lock.json",))
+        self.assertEqual(pr.author_login, "")
+        self.assertIs(recommend(pr).gate_passed, False)
+
+    def test_valid_human_body_gate_remains_passed(self):
+        pr = ctx()
+        rec = recommend(pr)
+        self.assertIs(rec.gate_passed, True)
+        self.assertIn("pr-gate:passed", rec.labels)
+        self.assertIn("Body gate: `passed`", render_comment(pr, rec))
+        self.assertIn("decision:needs-review", rec.labels)
 
     def test_ai_runtime_without_validation_needs_review_and_tests(self):
         rec = recommend(

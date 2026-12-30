@@ -101,6 +101,23 @@ afterEach(() => {
   });
 });
 
+function websiteField(name: RegExp) {
+  const field = screen.getByLabelText(name);
+  expect(field).toHaveRole('textbox');
+  expect(field).toHaveAccessibleName(name);
+  expect(field).toBeVisible();
+  return field;
+}
+
+// Avoid recomputing names for every button in the full service table.
+function websiteButton(name: string) {
+  const button = screen.getByText(name).closest('button');
+  expect(button).toHaveRole('button');
+  expect(button).toHaveAccessibleName(name);
+  expect(button).toBeVisible();
+  return button!;
+}
+
 describe('ServiceCatalog website publication editor', () => {
   it('syncs the main service catalog after editing website content', async () => {
     const user = userEvent.setup();
@@ -114,25 +131,25 @@ describe('ServiceCatalog website publication editor', () => {
     await waitFor(() => expect(api.get).toHaveBeenCalledTimes(5));
     expect(api.get).not.toHaveBeenCalledWith('/services/admin/website-content');
 
-    await user.click(screen.getByRole('button', { name: 'Открыть редактор сайта' }));
-    await screen.findByRole('textbox', { name: /Название на узбекском/ });
-    fireEvent.change(screen.getByRole('textbox', { name: /Название на русском/ }), {
+    await user.click(websiteButton('Открыть редактор сайта'));
+    const uzName = await screen.findByRole('textbox', { name: /Название на узбекском/ });
+    fireEvent.change(websiteField(/Название на русском/), {
       target: { value: 'SYNTHETIC новое название' },
     });
-    fireEvent.change(screen.getByRole('textbox', { name: /Название на узбекском/ }), {
+    fireEvent.change(uzName, {
       target: { value: 'SYNTHETIC maslahat' },
     });
-    fireEvent.change(screen.getByRole('textbox', { name: /Описание на русском/ }), {
+    fireEvent.change(websiteField(/Описание на русском/), {
       target: { value: 'SYNTHETIC описание услуги.' },
     });
-    fireEvent.change(screen.getByRole('textbox', { name: /Описание на узбекском/ }), {
+    fireEvent.change(websiteField(/Описание на узбекском/), {
       target: { value: 'SYNTHETIC xizmat tavsifi.' },
     });
-    fireEvent.change(screen.getByRole('textbox', { name: /Адрес страницы/ }), {
+    fireEvent.change(websiteField(/Адрес страницы/), {
       target: { value: 'synthetic-consultation' },
     });
 
-    await user.click(screen.getByRole('button', { name: 'Сохранить черновик' }));
+    await user.click(websiteButton('Сохранить черновик'));
     await waitFor(() => expect(api.put).toHaveBeenCalledWith(
       '/services/admin/website-content/41',
       expect.objectContaining({
@@ -143,7 +160,7 @@ describe('ServiceCatalog website publication editor', () => {
     ));
     expect(await screen.findByRole('cell', { name: 'SYNTHETIC новое название' })).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: 'Опубликовать' }));
+    await user.click(websiteButton('Опубликовать'));
     await waitFor(() => expect(api.put).toHaveBeenCalledWith(
       '/services/admin/website-content/41',
       expect.objectContaining({ operation: 'publish', slug: 'synthetic-consultation' }),
@@ -161,11 +178,15 @@ describe('ServiceCatalog website publication editor', () => {
     );
 
     await screen.findByRole('heading', { name: 'Контент и публикация на сайте' });
-    await user.click(screen.getByRole('button', { name: 'Открыть редактор сайта' }));
+    await user.click(websiteButton('Открыть редактор сайта'));
     const websiteDescription = await screen.findByRole('textbox', { name: /Описание на русском/ });
     fireEvent.change(websiteDescription, { target: { value: 'SYNTHETIC edited website description.' } });
 
-    await user.click(screen.getByRole('button', { name: 'Edit service SYNTHETIC консультация' }));
+    const edit = screen.getByLabelText('Edit service SYNTHETIC консультация');
+    expect(edit).toHaveRole('button');
+    expect(edit).toBeVisible();
+    expect(edit).toHaveAccessibleName('Edit service SYNTHETIC консультация');
+    await user.click(edit);
     const editHeading = await screen.findByRole('heading', { name: 'Редактирование услуги' });
     const editModal = editHeading.closest('.admin-modal-overlay');
     expect(editModal).not.toBeNull();
@@ -174,17 +195,21 @@ describe('ServiceCatalog website publication editor', () => {
       { target: { value: 'SYNTHETIC новое название' } },
     );
     await user.click(within(editModal as HTMLElement).getByRole('button', { name: 'Сохранить' }));
-    await user.click(screen.getByRole('button', { name: /Подтвердить/ }));
+    const confirm = screen.getByLabelText(/Подтвердить/);
+    expect(confirm).toHaveRole('button');
+    expect(confirm).toBeVisible();
+    expect(confirm).toHaveAccessibleName(/Подтвердить/);
+    await user.click(confirm);
 
     expect(await screen.findByRole('cell', { name: 'SYNTHETIC новое название' })).toBeInTheDocument();
     await waitFor(() => {
-      expect(screen.getByRole('textbox', { name: /Название на русском/ }))
+      expect(websiteField(/Название на русском/))
         .toHaveValue('SYNTHETIC новое название');
-      expect(screen.getByRole('textbox', { name: /Описание на русском/ }))
+      expect(websiteField(/Описание на русском/))
         .toHaveValue('SYNTHETIC edited website description.');
     });
 
-    await user.click(screen.getByRole('button', { name: 'Сохранить черновик' }));
+    await user.click(websiteButton('Сохранить черновик'));
     await waitFor(() => expect(api.put).toHaveBeenCalledWith(
       '/services/admin/website-content/41',
       expect.objectContaining({

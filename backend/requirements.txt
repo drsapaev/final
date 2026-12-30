@@ -1,4 +1,4 @@
-fastapi>=0.121,<0.163
+fastapi>=0.121,<0.164
 opentelemetry-api>=1.44,<1.46  # FastAPI 0.162 uses the pre-1.46 logger API.
 uvicorn[standard]>=0.29,<0.55
 pydantic>=2.7,<2.15
@@ -9,7 +9,7 @@ redis>=5.0,<8.0
 alembic>=1.13,<1.21
 PyJWT>=2.8,<3.0  # migrated from python-jose (archived, CVE-2024-33664)
 webauthn==2.8.0
-passlib[argon2]>=1.7,<1.8
+passlib[argon2]>=1.7,<1.10
 argon2-cffi>=21.3,<26.0
 cryptography>=50.0,<51.0  # F-009: AES encryption for encryption_service.py
 email-validator>=2.0,<3.0  # email validation for schemas/user_management.py

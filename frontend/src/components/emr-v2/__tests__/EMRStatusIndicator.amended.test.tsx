@@ -30,6 +30,22 @@ vi.mock('@/i18n/useTranslation', () => ({
   }),
 }));
 
+describe('One acknowledged document version', () => {
+  it('updates a saved draft without presenting unsaved changes as persisted', () => {
+    const { rerender } = render(<EMRStatusIndicator documentStatus="draft" version={3} isDirty />);
+    expect(screen.getByRole('status')).toHaveTextContent('status.draft');
+    expect(screen.getByText('misc.esi_est_izmeneniya')).toBeVisible();
+    expect(screen.queryByText(/emr_workspace.saved_at/)).toBeNull();
+    rerender(<EMRStatusIndicator documentStatus="draft" version={4} lastSaved={new Date()} />);
+    expect(screen.getByText(/emr_workspace.saved_at/)).toBeVisible();
+    expect(screen.getByText(/emr_workspace.version/)).toHaveTextContent('"version":4');
+    expect(screen.queryByText(/"version":3/)).toBeNull();
+    rerender(<EMRStatusIndicator documentStatus="draft" version={4} status="conflict" />);
+    expect(screen.getByText('misc.esi_konflikt_versiy')).toBeVisible();
+    expect(screen.queryByText(/emr_workspace.saved_at/)).toBeNull();
+  });
+});
+
 describe('EMRSTATUS-FE-001 — amended records display signed-with-amendments provenance', () => {
   it('status "amended" (isAmended=true, isSigned=false) shows the signed-with-amendments label', () => {
     const { container } = render(

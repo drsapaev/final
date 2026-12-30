@@ -7,8 +7,16 @@ import uzLatn from '@/i18n/locales/uz-Latn';
 
 const locales = { ru, en, kk, uzLatn, uzCyrl };
 const workspaceKeys = [
-  'patient_age',
-  'history_details',
+  'treatment_sources', 'saved_templates', 'treatment_phrases', 'built_in_examples',
+  'treatment_insert', 'treatment_undo', 'treatment_inserted', 'treatment_example_help',
+  'treatment_reference', 'treatment_need_code', 'treatment_no_phrases', 'treatment_stale',
+  'replace_template', 'save_template_copy', 'treatment_orders', 'treatment_categories',
+  'section_navigation', 'field_missing', 'history_short', 'document_short', 'summary_history',
+  'entry_absent', 'active_conditions', 'current_medications',
+  'patient_age', 'show_contact', 'hide_contact', 'visit_open', 'visit_closed', 'visit_still_open',
+  'document_number', 'signed_by_id', 'saved_at', 'record_unsigned', 'save_failed',
+  'history_details', 'session_ended', 'session_ended_dirty',
+  'amend_hint', 'amend_conflict', 'amended_after_signing',
   'complaints',
   'specialty',
   'specialty_general',
@@ -22,7 +30,7 @@ const workspaceKeys = [
   'more_actions',
 ] as const;
 
-describe('EMR workspace M15 locale labels', () => {
+describe('EMR workspace locale labels', () => {
   it.each(Object.entries(locales))('has complete labels for %s', (_locale, messages) => {
     for (const key of workspaceKeys) {
       expect(messages.emr_workspace[key], `${_locale}.${key}`).toBeTruthy();

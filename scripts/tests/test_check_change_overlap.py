@@ -56,6 +56,49 @@ class OverlapTest(unittest.TestCase):
         self.assertIsNone(rows["PR#1", "PR#4"]["lines"])
         self.assertEqual(rows["PR#1", "PR#4"]["symbols"], ["start_patient_visit"])
 
+    def test_postimage_states_keep_all_pairs_even_across_bases(self):
+        left, same, different, absent = [pr(i, base=BASE if i == 1 else HEAD)
+                                         for i in range(1, 5)]
+        left["files"][0]["sha"] = same["files"][0]["sha"] = "a" * 40
+        different["files"][0]["sha"] = "b" * 40
+        report = self.cli([left, same, different, absent], "--no-worktrees")
+        rows = {(r["left"], r["right"]): r for r in report["overlaps"]}
+        self.assertEqual(rows["PR#1", "PR#2"]["postimage"], "identical")
+        self.assertIsNone(rows["PR#1", "PR#2"]["lines"])
+        self.assertTrue(rows["PR#1", "PR#2"]["symbols"])
+        self.assertEqual(rows["PR#1", "PR#3"]["postimage"], "divergent")
+        self.assertEqual(rows["PR#1", "PR#4"]["postimage"], "unknown")
+        self.assertEqual(report["postimage_counts"],
+                         {"identical": 1, "divergent": 2, "unknown": 3})
+
+    def test_postimage_missing_invalid_deleted_and_rename_are_unknown(self):
+        for status, sha in (("modified", None), ("modified", "invalid"),
+                            ("modified", "0" * 40), ("removed", "a" * 40),
+                            ("renamed", "a" * 40)):
+            left, right = pr(1), pr(2)
+            left["files"][0]["sha"] = "a" * 40
+            right["files"][0].update(status=status, sha=sha)
+            if status == "renamed":
+                right["files"][0]["previous_filename"] = "old.py"
+            rows = self.cli([left, right], "--no-worktrees")["overlaps"]
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["postimage"], "unknown")
+
+    def test_synthetic_55_shared_paths_distinguish_40_identical_15_divergent(self):
+        left, right = pr(1), pr(2)
+        left["files"] = []
+        right["files"] = []
+        for i in range(55):
+            entry = {"filename": f"synthetic_{i}.txt", "status": "modified",
+                     "patch": None, "sha": f"{i + 1:040x}"}
+            left["files"].append(entry)
+            right["files"].append({**entry, "sha": entry["sha"] if i < 40
+                                   else f"{i + 100:040x}"})
+        result = self.cli([left, right], "--no-worktrees")
+        self.assertEqual(len(result["overlaps"]), 55)
+        self.assertEqual(result["postimage_counts"],
+                         {"identical": 40, "divergent": 15, "unknown": 0})
+
     def test_rename_delete_and_unavailable_diff_remain_visible(self):
         move = pr(1, "new.py", None)
         move["files"][0].update(status="renamed", previous_filename="old.py")
@@ -175,6 +218,10 @@ class OverlapTest(unittest.TestCase):
         self.assertEqual({r["path"] for r in rows},
                          {"views.py", "staged.py", "committed.py", "new file.py"})
         self.assertEqual(len(rows), 6)
+        by_path = {row["path"]: row for row in rows if row["left"].startswith("WT:")}
+        self.assertEqual(by_path["committed.py"]["postimage"], "divergent")
+        self.assertTrue(all(by_path[path]["postimage"] == "unknown" for path in
+                            ("views.py", "staged.py", "new file.py")))
         self.assertTrue(all(r["symbols"] == ["process"] for r in rows if r["path"] != "new file.py"))
         self.assertFalse(self.cli([], "--base", "absent", cwd=repo, code=2)["complete"])
 

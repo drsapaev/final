@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { mergeCompletedDoctorQueueEntries } from '../doctorQueueAppointments';
+import { mergeDoctorQueueEntries } from '../doctorQueueAppointments';
 
 const completedEntry = (overrides: Record<string, unknown> = {}) => ({
   id: 15,
@@ -22,10 +22,10 @@ const doctorQueueSnapshot = (
   entries,
 });
 
-describe('mergeCompletedDoctorQueueEntries', () => {
+describe('mergeDoctorQueueEntries', () => {
   it('adds completed queue visits and keeps their actions read-only', () => {
     const existing = [{ visit_id: 701, queue_entry_id: 42 }];
-    const merged = mergeCompletedDoctorQueueEntries(
+    const merged = mergeDoctorQueueEntries(
       existing,
       doctorQueueSnapshot([
         completedEntry(),
@@ -78,10 +78,47 @@ describe('mergeCompletedDoctorQueueEntries', () => {
       completedEntry({ id: 17, visit_id: 905 }),
     ]);
 
-    expect(mergeCompletedDoctorQueueEntries(existing, snapshot, 'dentistry', 99)).toBe(existing);
+    expect(mergeDoctorQueueEntries(existing, snapshot, 'dentistry', 99)).toBe(existing);
 
-    const merged = mergeCompletedDoctorQueueEntries(existing, snapshot, 'dentistry', 12);
+    const merged = mergeDoctorQueueEntries(existing, snapshot, 'dentistry', 12);
     expect(merged).toHaveLength(3);
     expect(merged[2]).toMatchObject({ id: 17, visit_id: 905 });
+  });
+});
+
+describe('active doctor queue entries missing from the registrar worklist', () => {
+  it('restores in-progress visits with only the actions returned by the owner queue', () => {
+    const snapshot = doctorQueueSnapshot([
+      completedEntry({
+        id: 21, visit_id: 901, status: 'in_progress',
+        available_actions: ['complete'], can_complete: true, can_start_visit: false,
+      }),
+      completedEntry({ id: 22, visit_id: 902, status: 'diagnostics', available_actions: [] }),
+      completedEntry({ id: 23, visit_id: 903, status: 'cancelled' }),
+    ]);
+    const rows = mergeDoctorQueueEntries([], snapshot, 'cardiology', 12);
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toMatchObject({
+      visit_id: 901, patient_id: 503, doctor_queue_entry_id: 21,
+      status: 'in_progress', available_actions: ['complete'],
+      can_complete: true, can_start_visit: false, can_cancel: false,
+    });
+    expect(rows[1]).toMatchObject({
+      visit_id: 902, status: 'diagnostics', available_actions: [], can_complete: false,
+    });
+  });
+
+  it('rejects a different owner and preserves existing rows for the same visit or queue entry', () => {
+    const existing = [{ visit_id: 901, queue_entry_id: 21 }];
+    const snapshot = doctorQueueSnapshot([
+      completedEntry({ id: 21, visit_id: 902, status: 'in_progress' }),
+      completedEntry({ id: 22, visit_id: 901, status: 'in_progress' }),
+      completedEntry({ id: 23, visit_id: 903, status: 'in_progress' }),
+    ]);
+    expect(mergeDoctorQueueEntries(existing, snapshot, 'cardiology', 99)).toBe(existing);
+    const rows = mergeDoctorQueueEntries(existing, snapshot, 'cardiology', 12);
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toBe(existing[0]);
+    expect(rows[1]).toMatchObject({ id: 23, visit_id: 903 });
   });
 });

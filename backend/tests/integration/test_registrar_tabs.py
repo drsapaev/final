@@ -384,6 +384,7 @@ def test_audit_records_safe_ordered_projection_and_actor(world):
             "target_kind": "profile",
             "target_id": profile.id,
             "visible": False,
+            "parent_profile_id": None,
             "title_sha256": hashlib.sha256(custom_title.encode()).hexdigest(),
         }
     ]
@@ -458,20 +459,28 @@ def api_client(world, pg_engine, monkeypatch):
     quote = pg_engine.dialect.identifier_preparer.quote_identifier
     runtime_name = quote(role)
     with pg_engine.begin() as connection:
-        create_role = connection.execute(text(
-            "SELECT pg_catalog.format('CREATE ROLE %I LOGIN PASSWORD %L', CAST(:role AS text), CAST(:pw AS text))"
-        ), {"role": role, "pw": password}).scalar_one()
+        create_role = connection.execute(
+            text(
+                "SELECT pg_catalog.format('CREATE ROLE %I LOGIN PASSWORD %L', CAST(:role AS text), CAST(:pw AS text))"
+            ),
+            {"role": role, "pw": password},
+        ).scalar_one()
         connection.exec_driver_sql(create_role)
         schema_owner = connection.exec_driver_sql(
             "SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname='public'"
         ).scalar_one()
         auth_owners = {}
         for name in ("users", "token_blacklist"):
-            owner, rls = connection.execute(text(
-                "SELECT pg_get_userbyid(relowner), relrowsecurity FROM pg_class WHERE oid=to_regclass(:table)"
-            ), {"table": f"public.{name}"}).one()
+            owner, rls = connection.execute(
+                text(
+                    "SELECT pg_get_userbyid(relowner), relrowsecurity FROM pg_class WHERE oid=to_regclass(:table)"
+                ),
+                {"table": f"public.{name}"},
+            ).one()
             auth_owners[name] = owner
-            connection.exec_driver_sql(f"GRANT SELECT ON public.{name} TO {runtime_name}")
+            connection.exec_driver_sql(
+                f"GRANT SELECT ON public.{name} TO {runtime_name}"
+            )
             if rls:
                 connection.exec_driver_sql(
                     f"CREATE POLICY synthetic_tabs_read ON public.{name} FOR SELECT TO {runtime_name} USING (true)"
@@ -482,9 +491,13 @@ def api_client(world, pg_engine, monkeypatch):
                         "USING (true) WITH CHECK (false)"
                     )
         connection.exec_driver_sql(f"GRANT USAGE ON SCHEMA public TO {runtime_name}")
-        connection.exec_driver_sql(f"GRANT UPDATE (auth_epoch) ON public.users TO {runtime_name}")
+        connection.exec_driver_sql(
+            f"GRANT UPDATE (auth_epoch) ON public.users TO {runtime_name}"
+        )
 
-    runtime = create_engine(pg_engine.url.set(username=role, password=password), hide_parameters=True)
+    runtime = create_engine(
+        pg_engine.url.set(username=role, password=password), hide_parameters=True
+    )
     runtime_session = sessionmaker(bind=runtime, autoflush=False)
     for key, value in {
         "TRUSTED_DB_SCHEMA": "public",
@@ -502,7 +515,9 @@ def api_client(world, pg_engine, monkeypatch):
         monkeypatch.setattr(settings, key, value)
 
     def test_db(request: Request):
-        if request.method in {"POST", "PUT"} and request.url.path.startswith("/api/v1/admin/clinic/settings"):
+        if request.method in {"POST", "PUT"} and request.url.path.startswith(
+            "/api/v1/admin/clinic/settings"
+        ):
             with runtime_session() as db:
                 yield db
         else:
@@ -514,10 +529,90 @@ def api_client(world, pg_engine, monkeypatch):
         with TestClient(app, raise_server_exceptions=False) as client:
             yield client, actor
     finally:
+        # End the shared test transaction before removing policies on tables
+        # it read. The world fixture closes this session only after our teardown.
+        session.rollback()
         runtime.dispose()
         with pg_engine.begin() as connection:
+            connection.exec_driver_sql("SET LOCAL lock_timeout = '5s'")
             connection.exec_driver_sql(f"DROP OWNED BY {runtime_name}")
             connection.exec_driver_sql(f"DROP ROLE {runtime_name}")
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("layout", ["one_level", "two_level"])
+def test_rollback_reader_preserves_layout_and_links_on_old_form_save(
+    api_client, world, layout
+):
+    client, actor = api_client
+    session, _, profile, doctor = world
+    endpoint = "/api/v1/admin/registrar-tabs"
+    original = [_row("profile", profile.id), _row("doctor", doctor.id)]
+    first = _update(0, original).model_dump(mode="json", exclude_unset=True)
+    assert client.put(endpoint, json=first).status_code == 200
+    row = session.query(ClinicSettings).filter_by(key=SETTINGS_KEY).one()
+    session.refresh(row)
+    assert row.value == {"version": 1, "tabs": original}
+
+    # Simulate the first write by the upcoming release, then return to this
+    # version. The old UI does not know either of the extra fields.
+    row.value = {
+        "version": 2,
+        "layout": layout,
+        "tabs": [
+            {**original[0], "parent_profile_id": None},
+            {**original[1], "parent_profile_id": profile.id},
+        ],
+    }
+    session.commit()
+    for path in (endpoint, "/api/v1/registrar/tabs"):
+        response = client.get(path)
+        assert response.status_code == 200
+        view = response.json()
+        assert view["version"] == 2
+        assert [tab["target_kind"] for tab in view["tabs"]] == ["profile", "doctor"]
+        assert view["layout"] == layout
+        assert view["tabs"][1]["parent_profile_id"] == profile.id
+
+    renamed = {**original[1], "title": "SYNTHETIC renamed"}
+    command = _update(2, [renamed, original[0]]).model_dump(
+        mode="json", exclude_unset=True
+    )
+    assert client.put(endpoint, json=command).status_code == 200
+    session.refresh(row)
+    expected = {
+        "version": 3,
+        "layout": layout,
+        "tabs": [
+            {**renamed, "parent_profile_id": profile.id},
+            {**original[0], "parent_profile_id": None},
+        ],
+    }
+    assert row.value == expected
+
+    # A fresh version alone cannot authorize an implicit unlink.
+    for tabs in ([renamed], [original[0]], []):
+        removal = _update(3, tabs).model_dump(mode="json", exclude_unset=True)
+        response = client.put(endpoint, json=removal)
+        assert response.status_code == 409
+        assert response.json()["detail"]["code"] == "registrar_tabs_link_conflict"
+    stale = client.put(endpoint, json=command)
+    assert stale.status_code == 409
+    assert stale.json()["detail"]["code"] == "registrar_tabs_version_conflict"
+    for changes in (
+        {"layout": "unknown"},
+        {"tabs": [{**renamed, "parent_profile_id": False}, original[0]]},
+    ):
+        blocked = {**command, "expected_version": 3, **changes}
+        assert client.put(endpoint, json=blocked).status_code == 422
+    session.refresh(row)
+    assert row.value == expected
+    assert (
+        session.query(AuditLog)
+        .filter_by(actor_user_id=actor.id, action="registrar_tabs_updated")
+        .count()
+        == 2
+    )
 
 
 @pytest.mark.integration
@@ -567,3 +662,127 @@ def test_admin_write_rbac_and_generic_settings_guard(api_client, world):
     category = client.get("/api/v1/admin/clinic/settings?category=registrar_tabs")
     assert category.status_code == 200
     assert all(row["key"] != SETTINGS_KEY for row in category.json())
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "case,expected_status",
+    [
+        ("save-old", 200),
+        ("detach", 200),
+        ("new-parent", 200),
+        ("switch", 200),
+        ("remove-parent", 409),
+        ("remove-doctor", 409),
+        ("stale", 409),
+        ("dangling", 422),
+        ("profile-child", 422),
+        ("duplicate", 422),
+        ("inactive-parent", 422),
+    ],
+)
+def test_layout_http_independent_edits(api_client, world, case, expected_status):
+    client, actor = api_client
+    session, _, profile, doctor = world
+    key = f"synthetic_tabs_{uuid.uuid4().hex[:8]}"
+    other = QueueProfile(
+        key=key,
+        title="SYNTHETIC Other",
+        queue_tags=[key],
+        is_active=True,
+        display_order=2,
+        show_on_qr_page=False,
+    )
+    session.add(other)
+    session.flush()
+    first = {"target_kind": "profile", "target_id": profile.id}
+    second = {"target_kind": "profile", "target_id": other.id}
+    child = {"target_kind": "doctor", "target_id": doctor.id}
+    linked = {**child, "parent_profile_id": profile.id}
+    initial = {"version": 7, "layout": "two_level", "tabs": [first, linked]}
+    row = ClinicSettings(key=SETTINGS_KEY, category="registrar_tabs", value=initial)
+    session.add(row)
+    if case == "inactive-parent":
+        # The old target may be retained, but a new link to it is not allowed.
+        other.is_active = False
+        initial["tabs"].append(second)
+    session.commit()
+    cmd = {
+        "expected_version": 7,
+        "tabs": [first, child],
+        "reason": "configure_registrar_tabs",
+    }
+    if case == "save-old":
+        cmd["tabs"] = [child, first]
+    elif case in ("detach", "stale"):
+        cmd["tabs"] = [first, {**child, "parent_profile_id": None}]
+        if case == "stale":
+            cmd["expected_version"] = 6
+    elif case in ("new-parent", "inactive-parent"):
+        cmd["tabs"] = [first, second, {**child, "parent_profile_id": other.id}]
+    elif case == "switch":
+        cmd["layout"] = "one_level"
+    elif case == "remove-parent":
+        cmd["tabs"] = [child]
+    elif case == "remove-doctor":
+        cmd["tabs"] = [first]
+    elif case == "dangling":
+        cmd["tabs"] = [second, linked]
+    elif case == "profile-child":
+        cmd["tabs"] = [first, {**second, "parent_profile_id": profile.id}, linked]
+    elif case == "duplicate":
+        cmd["tabs"] = [first, child, child]
+
+    def queues():
+        return (
+            session.query(DailyQueue).count(),
+            session.query(OnlineQueueEntry).count(),
+        )
+
+    before = queues()
+    endpoint = "/api/v1/admin/registrar-tabs"
+    response = client.put(endpoint, json=cmd)
+    assert response.status_code == expected_status
+    session.refresh(row)
+    audits = (
+        session.query(AuditLog)
+        .filter_by(actor_user_id=actor.id, action="registrar_tabs_updated")
+        .all()
+    )
+    ok = expected_status == 200
+    assert len(audits) == int(ok)
+    assert queues() == before
+    if not ok:
+        assert row.value == initial
+    layout = "one_level" if case == "switch" else "two_level"
+    parent = {"detach": None, "new-parent": other.id}.get(case, profile.id)
+    assert row.value["version"] == (8 if ok else 7)
+    assert row.value["layout"] == layout
+    stored = next(t for t in row.value["tabs"] if t["target_kind"] == "doctor")
+    assert stored["parent_profile_id"] == parent
+    if ok:
+        assert audits[0].payload["new_layout"] == layout
+        assert (
+            next(t for t in audits[0].payload["new"] if t["target_kind"] == "doctor")[
+                "parent_profile_id"
+            ]
+            == parent
+        )
+    for path in (endpoint, "/api/v1/registrar/tabs"):
+        read = client.get(path)
+        assert read.status_code == 200
+        data = read.json()
+        assert (data["version"], data["layout"]) == (row.value["version"], layout)
+        assert (
+            next(t for t in data["tabs"] if t["target_kind"] == "doctor")[
+                "parent_profile_id"
+            ]
+            == parent
+        )
+
+    if case == "detach":
+        deletion = {**cmd, "expected_version": 8, "tabs": [child]}
+        assert client.put(endpoint, json=deletion).status_code == 200
+        session.refresh(row)
+        assert row.value["version"] == 9
+        assert row.value["tabs"][0]["parent_profile_id"] is None

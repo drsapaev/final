@@ -1,6 +1,6 @@
 import '@testing-library/jest-dom';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { api } from '../../../api/client';
 import { ThemeProvider } from '@/contexts/ThemeContext';
@@ -42,6 +42,7 @@ const draftProfile = {
 };
 
 describe('LabEquipmentIntegrationPanel', () => {
+  beforeEach(() => { vi.clearAllMocks(); });
   it('keeps synthetic and physical validation separate before activation', async () => {
     vi.mocked(api.get).mockResolvedValue({ data: draftProfile } as never);
 
@@ -104,4 +105,56 @@ describe('LabEquipmentIntegrationPanel', () => {
       );
     });
   });
+
+  const renderPanel = () => render(
+    <ThemeProvider>
+      <LabEquipmentIntegrationPanel equipmentId={31} equipmentName="Synthetic device"
+        t={(key) => key.replace('admin2.', '')} onClose={vi.fn()} />
+    </ThemeProvider>,
+  );
+
+  const selectValue = async (name: string, option: string) => {
+    fireEvent.click(await screen.findByRole('button', { name }));
+    fireEvent.click(within(screen.getByRole('listbox')).getByRole('option', { name: option }));
+  };
+
+  it('registers the selected role (mock only)', async () => {
+    vi.mocked(api.get).mockResolvedValue({ data: null } as never);
+    vi.mocked(api.post).mockResolvedValue({ data: { ...draftProfile, device_role: 'printer', versions: [] } } as never);
+    renderPanel();
+    await selectValue('lab_int_role', 'lab_int_role_printer');
+    fireEvent.click(screen.getByRole('button', { name: 'lab_int_register' }));
+    await waitFor(() => expect(api.post).toHaveBeenCalledWith('/clinic/equipment/31/lab-integration', { device_role: 'printer' }));
+  });
+
+  it('captures selected analyzer protocol and adapter in a mock draft request', async () => {
+    vi.mocked(api.get).mockResolvedValue({ data: { ...draftProfile, device_role: 'analyzer', versions: [] } } as never);
+    vi.mocked(api.post).mockResolvedValue({ data: {} } as never);
+    renderPanel();
+    await selectValue('lab_int_protocol', 'lab_int_protocol_astm_clsi');
+    fireEvent.click(screen.getByRole('button', { name: 'lab_int_create_version' }));
+    await waitFor(() => expect(api.post).toHaveBeenCalledWith('/clinic/lab-equipment-integrations/17/versions', expect.objectContaining({ adapter_key: 'astm_clsi', protocol_code: 'astm_clsi', transport_code: 'local_agent' })));
+  });
+
+  it('captures the selected transport code rather than a Select event object (mock only)', async () => {
+    vi.mocked(api.get).mockResolvedValue({ data: { ...draftProfile, versions: [] } } as never);
+    vi.mocked(api.post).mockResolvedValue({ data: {} } as never);
+    renderPanel();
+    await selectValue('lab_int_transport', 'lab_int_transport_tcp_ip');
+    fireEvent.click(screen.getByRole('button', { name: 'lab_int_create_version' }));
+    await waitFor(() => expect(api.post).toHaveBeenCalledWith('/clinic/lab-equipment-integrations/17/versions', expect.objectContaining({ transport_code: 'tcp_ip' })));
+  });
+
+  it('captures selected FAIL evidence in a mocked request without activating anything', async () => {
+    vi.mocked(api.get).mockResolvedValue({ data: draftProfile } as never);
+    vi.mocked(api.post).mockResolvedValue({ data: {} } as never);
+    renderPanel();
+    await selectValue('lab_int_physical_status', 'lab_int_fail');
+    fireEvent.change(screen.getByLabelText('lab_int_evidence_ref'), { target: { value: 'synthetic-test://fixture-only' } });
+    fireEvent.click(screen.getByRole('button', { name: 'lab_int_save_physical' }));
+    await waitFor(() => expect(api.post).toHaveBeenCalledWith('/clinic/lab-equipment-integration-versions/42/physical-validation', { status: 'FAIL', evidence_ref: 'synthetic-test://fixture-only' }));
+    expect(api.post).not.toHaveBeenCalledWith('/clinic/lab-equipment-integration-versions/42/activate');
+    expect(screen.getByRole('button', { name: 'lab_int_activate' })).toBeDisabled();
+  });
+
 });

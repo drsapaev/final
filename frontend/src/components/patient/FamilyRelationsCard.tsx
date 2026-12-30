@@ -480,11 +480,12 @@ function AddRelationDialog({ open, onClose, patientId, patientName, onSuccess }:
   const [error, setError] = useState<string | null>(null);
 
   const handleSearch = async () => {
-    if (!searchQuery.trim()) return;
+    const q = searchQuery.trim();
+    if (!q) return;
 
     try {
-      const response = await apiClient.get('/patients', {
-        params: { search: searchQuery, limit: 10 }
+      const response = await apiClient.get('/patients/', {
+        params: { q, limit: 10 }
       });
       setSearchResults(
         ((response.data as SearchedPatient[]) || []).filter((p) => p.id !== patientId)

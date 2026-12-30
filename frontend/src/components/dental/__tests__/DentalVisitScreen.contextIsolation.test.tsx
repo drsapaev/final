@@ -86,6 +86,12 @@ beforeEach(() => {
 });
 
 describe('DentalVisitScreen patient-context isolation (audit 3892 round 1)', () => {
+  it('renders the protocol section without unresolved title placeholders', async () => {
+    render(<DentalVisitScreen patient={patient(41, 7)} onCompleteVisit={vi.fn()} />);
+    expect(await screen.findByRole('heading', { name: 'dental.dental_panel_visits_title' })).toBeInTheDocument();
+    expect(screen.queryByText('dental.dental_vp_subtitle')).not.toBeInTheDocument();
+  });
+
   it('DENTMODAL-FE-002: closes the open tooth modal when the selected visit changes', async () => {
     const view = render(<DentalVisitScreen patient={patient(41, 7)} onCompleteVisit={vi.fn()} />);
     fireEvent.click(await screen.findByText('mock-teeth-chart'));

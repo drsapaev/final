@@ -7,7 +7,7 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import and_, desc
+from sqlalchemy import and_, desc, insert
 from sqlalchemy.orm import Session
 
 from app.models.service import Service
@@ -20,7 +20,8 @@ from app.services.service_mapping import normalize_service_code
 
 
 def _validated_currency_map(
-    services: list[dict[str, Any]] | None, trusted_currency_by_service: Mapping[int, str] | None,
+    services: list[dict[str, Any]] | None,
+    trusted_currency_by_service: Mapping[int, str] | None,
 ) -> dict[int, str] | None:
     """Validate a server-owned catalog snapshot before creating any rows.
 
@@ -42,8 +43,14 @@ def _validated_currency_map(
     currencies = dict(trusted_currency_by_service)
     if set(currencies) != expected or any(type(key) is not int for key in currencies):
         raise ValueError("Incomplete trusted service currencies")
-    if any(type(value) is not str or len(value) != 3 or not value.isascii() or not value.isalpha()
-           or not value.isupper() for value in currencies.values()):
+    if any(
+        type(value) is not str
+        or len(value) != 3
+        or not value.isascii()
+        or not value.isalpha()
+        or not value.isupper()
+        for value in currencies.values()
+    ):
         raise ValueError("Invalid trusted service currency")
     return currencies
 
@@ -140,6 +147,7 @@ def create_visit(
     commit: bool = True,
     encounter_id: int | None = None,
     trusted_currency_by_service: Mapping[int, str] | None = None,
+    ordinary_registrar_cart: bool = False,
 ) -> Visit:
     """
     Создать новый визит - единая функция для всего проекта.
@@ -165,6 +173,8 @@ def create_visit(
         encounter_id: новое server-owned оформление, созданное в этой же
             корневой транзакции для того же пациента; отсутствие оставляет
             неопределённую связь до её безопасного согласования.
+        ordinary_registrar_cart: internal opt-in for an ordinary cart's new
+            PostgreSQL visit; no lifecycle evidence is written on creation.
 
     Returns:
         Созданный Visit
@@ -208,7 +218,8 @@ def create_visit(
         resolve_new_encounter(
             db, patient_id=visit_data["patient_id"], encounter_id=encounter_id
         )
-        if encounter_id is not None else None
+        if encounter_id is not None
+        else None
     )
     visit = Visit(
         patient_id=visit_data["patient_id"],
@@ -229,8 +240,93 @@ def create_visit(
         source=source or "desk",
     )
 
-    db.add(visit)
-    db.flush()  # Получаем ID визита
+    private = None
+    if visit.discount_mode == "all_free" and visit.status == "pending_confirmation":
+        from app.services.all_free_guard import restricted_free_schema
+
+        private = restricted_free_schema(db)
+    if (
+        private is None
+        and ordinary_registrar_cart
+        and visit.discount_mode == "none"
+        and not commit
+        and encounter is not None
+        and db.get_bind().dialect.name == "postgresql"
+    ):
+        # A brand-new ordinary cart visit carries no completion, appointment,
+        # repeat-proof, confirmation-token or reminder evidence. Keep the same
+        # ORM defaults and generated fields, but leave unrelated nullable
+        # columns to their database defaults instead of explicitly writing NULL.
+        # Derma projection ignores ORM-new Visit rows too: this plain INSERT
+        # obtains a fresh id, creates no EMR, and cannot update an existing
+        # visit. Later EMR creation or Visit changes still use the ORM listener.
+        db.flush()
+        visit = db.scalars(
+            insert(Visit)
+            .values(
+                patient_id=visit.patient_id,
+                encounter_id=visit.encounter_id,
+                doctor_id=visit.doctor_id,
+                visit_date=visit.visit_date,
+                visit_time=visit.visit_time,
+                department=visit.department,
+                department_id=visit.department_id,
+                discount_mode=visit.discount_mode,
+                notes=visit.notes,
+                status=visit.status,
+                confirmed_at=visit.confirmed_at,
+                confirmed_by=visit.confirmed_by,
+                source=visit.source,
+                # ORM treats None on this non-null defaulted column as unset.
+                **(
+                    {"approval_status": visit.approval_status}
+                    if visit.approval_status is not None
+                    else {}
+                ),
+            )
+            .returning(Visit)
+        ).one()
+    elif private is None:
+        db.add(visit)
+        db.flush()
+    else:
+        from sqlalchemy import text
+
+        if (
+            visit.approval_status != "pending"
+            or visit.source != "desk"
+            or visit.confirmed_at is not None
+            or visit.confirmed_by is not None
+            or encounter is None
+            or not services
+            or commit
+        ):
+            raise ValueError("Pending registrar cart required")
+        visit_id = db.execute(
+            text(
+                f"""
+            SELECT {private}.begin_free_visit(
+                :patient_id,:encounter_id,:doctor_id,:visit_date,:visit_time,
+                :department,:department_id,:notes)
+        """
+            ),
+            {
+                key: getattr(visit, key)
+                for key in (
+                    "patient_id",
+                    "encounter_id",
+                    "doctor_id",
+                    "visit_date",
+                    "visit_time",
+                    "department",
+                    "department_id",
+                    "notes",
+                )
+            },
+        ).scalar_one()
+        visit = db.get(Visit, visit_id, populate_existing=True)
+        if visit is None:
+            raise RuntimeError("Pending visit is unavailable")
 
     # Добавляем услуги, если переданы
     if services:
@@ -245,8 +341,11 @@ def create_visit(
                 ),
                 qty=service_data.get("quantity", service_data.get("qty", 1)),
                 price=service_data.get("price", 0),
-                currency=(currencies[service_data.get("service_id") or service_data.get("id")]
-                          if currencies is not None else None),
+                currency=(
+                    currencies[service_data.get("service_id") or service_data.get("id")]
+                    if currencies is not None
+                    else None
+                ),
                 code=(
                     normalize_service_code(service_data.get("code"))
                     if service_data.get("code")

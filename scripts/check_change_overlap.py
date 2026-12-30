@@ -1,7 +1,7 @@
 """Advisory PR and linked-worktree overlap report. Never checkout PR code.
 
-Only path coverage determines completeness. Hunk coordinates and symbol names
-are optional hints, not evidence of a merge conflict or tests passing.
+Only path coverage determines completeness. Blob equality, hunk coordinates and
+symbol names are advisory hints, not proof of a merge conflict or tests passing.
 """
 
 import argparse
@@ -134,10 +134,18 @@ def pulls(records):
             path = entry["filename"]
             if path in files or not isinstance(entry.get("patch"), (str, type(None))):
                 raise ValueError("Duplicate filename or invalid patch")
-            files[path] = entry.get("patch")
+            # GitHub's file SHA is a postimage for ordinary added/modified files.
+            # Removed and renamed entries can describe preimages or path transitions;
+            # keep both paths visible, but do not claim postimage equality.
+            sha = entry.get("sha")
+            if (entry["status"] not in {"added", "modified"}
+                    or not isinstance(sha, str) or not SHA.fullmatch(sha)
+                    or sha == "0" * 40):
+                sha = None
+            files[path] = (entry.get("patch"), sha)
         for entry in item["files"]:
             if entry["status"] == "renamed":
-                files.setdefault(entry["previous_filename"], None)
+                files.setdefault(entry["previous_filename"], (None, None))
         yield f'PR#{int(item["number"])}', item["head"], item["base"], None, files
 
 
@@ -228,10 +236,23 @@ def scan(sources, warnings):
         details = []
         for key, root, base, head, delta in changes:
             dirty = delta is True
+            postimage = None
+            if not root:
+                delta, postimage = delta
             if root:
                 delta = None
                 try:
                     delta = git(root, *DIFF, "-U3", base, "--", path)
+                    # Only stable, committed regular-file blobs are comparable.
+                    # Dirty, missing, untracked and non-blob paths stay unknown.
+                    if not dirty:
+                        entry = git(root, "ls-tree", "-z", head, "--", path)
+                        meta, sep, actual = entry.partition("\t")
+                        fields = meta.split()
+                        if (sep and actual == path + "\0" and len(fields) == 3
+                                and fields[0] in {"100644", "100755"}
+                                and fields[1] == "blob" and SHA.fullmatch(fields[2])):
+                            postimage = fields[2]
                 except ERRORS:
                     warnings.append(f"{key} could not read local delta")
             lines, names = edits(delta)
@@ -240,21 +261,27 @@ def scan(sources, warnings):
                 if functions_here:
                     names = {name for start, end, name in functions_here
                              if any(a <= end and b >= start for a, b in lines)}
-            details.append((key, base, head, lines, names, dirty))
-        for (a, ba, ha, la, fa, da), (b, bb, hb, lb, fb, db) in itertools.combinations(details, 2):
+            details.append((key, base, head, lines, names, dirty, postimage))
+        for (a, ba, ha, la, fa, da, pa), (b, bb, hb, lb, fb, db, pb) in itertools.combinations(details, 2):
             own_pr = ha == hb and a.startswith("PR#") != b.startswith("PR#")
             if own_pr and not (da or db):
                 continue
             # The WT diff includes the PR itself. Do not count its identical lines twice.
             comparable = not own_pr and ba is not None and ba == bb and la and lb
             symbols = sorted(fa & fb) if not own_pr else []
+            state = "unknown" if pa is None or pb is None else (
+                "identical" if pa == pb else "divergent")
             results.append({
+                "postimage": state,
                 "left": a, "right": b, "path": path,
                 "lines": intersections(la, lb) if comparable else None,
                 "symbols": symbols, "file_only": not comparable and not symbols,
             })
+    counts = {state: sum(row["postimage"] == state for row in results)
+              for state in ("identical", "divergent", "unknown")}
     return {"complete": not warnings, "warnings": warnings,
-            "sources": list(inventory.values()), "overlaps": results}
+            "sources": list(inventory.values()), "overlaps": results,
+            "postimage_counts": counts}
 
 
 def run(args):
@@ -286,6 +313,7 @@ def run(args):
     else:
         state = "INCOMPLETE" if warnings else "ADVISORY"
         print(f"{state} {len(report['sources'])} sources, {len(report['overlaps'])} shared paths by pair")
+        print(json.dumps(report["postimage_counts"]))
         for warning in warnings:
             print(json.dumps(warning))
         for row in report["overlaps"]:
