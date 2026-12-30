@@ -16,35 +16,42 @@ from app.models.payment import PaymentClientRequest
 logger = logging.getLogger(__name__)
 
 
-def reserve_cashier_request(db: Session, client_request_id: str) -> None:
-    """Let a simultaneous retry see the first worker's committed receipt.
+def reserve_cashier_writer(db: Session, *, deadline: float | None) -> bool:
+    """Queue new cashier writes before taking any financial row locks.
 
-    Called only by the single/grouped cashier workers, before the first
-    receipt read and before any visit locks. Keep the key global across
-    actors and endpoints, like the receipt's unique constraint. The lock
-    is only for admission. A separate READ COMMITTED lookup must still
-    validate the actual UUID, owner, endpoint and payment intent.
+    Single and grouped payments already serialize on the same reconciliation
+    row, even for different patients. A delayed worker must not burn the
+    next worker's 2 s financial lock timeout. Use a transaction-scoped
+    reservation in the same database, never a second connection. Neither
+    refunds nor external reconciliation take this reservation, so all
+    existing row locks, evidence checks and timeouts remain mandatory.
     """
     if db.get_bind().dialect.name != "postgresql":
-        return
+        return False
 
     statement = text(
         "SELECT pg_catalog.pg_try_advisory_xact_lock("
-        "pg_catalog.hashtextextended(:scope, 0))"
+        "pg_catalog.hashtextextended('clinic:cashier:reconciliation-writer', 0))"
     )
-    params = {"scope": f"cashier-receipt:{client_request_id}"}
-    deadline = monotonic() + 2.0
-    # Wait in the sync worker only. Neither a second connection nor a
-    # payment retry is needed. Commit or rollback releases the reservation.
-    while monotonic() < deadline:
-        if db.scalar(statement, params):
-            return
-        sleep(min(0.025, max(0.0, deadline - monotonic())))
-
+    if deadline is None:  # Direct service calls without REST admission.
+        deadline = monotonic() + 2.0
+    delay = 0.01
+    # The local limiter permits only one such waiter per API event loop.
+    # Allow one immediate probe for a zero-wait pool. Never retry a write.
+    immediate = deadline == 0
+    while immediate or monotonic() < deadline:
+        if db.scalar(statement):
+            return True
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            break
+        sleep(min(delay, remaining))
+        delay = min(delay * 2, 0.05)
     db.rollback()
     raise HTTPException(
-        status_code=status.HTTP_409_CONFLICT,
-        detail="Обращение занято, повторите оплату",
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail="Service temporarily busy",
+        headers={"Retry-After": "1"},
     )
 
 

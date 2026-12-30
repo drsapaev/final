@@ -251,6 +251,9 @@ async def test_both_checkout_permits_share_one_deadline_and_release_in_reverse(
 
     async def app(scope, receive, send):
         assert current_effective_deadline() == outer_deadline
+        deadline = db_admission.cashier_admission_deadline.get()
+        assert deadline is not None and math.isfinite(deadline)
+        assert await asyncio.to_thread(db_admission.cashier_admission_deadline.get) == deadline
         raise TimeoutError("application timeout")
 
     monkeypatch.setattr(db_admission, "CapacityLimiter", Probe)
@@ -259,6 +262,7 @@ async def test_both_checkout_permits_share_one_deadline_and_release_in_reverse(
     )
     with pytest.raises(TimeoutError, match="application timeout"):
         await gate(dict(SINGLE, path="/custom/cashier/payments"), None, None)
+    assert db_admission.cashier_admission_deadline.get() is None
     deadline = actions[0][1]
     assert math.isfinite(deadline)
     assert actions == [(1, deadline), (8, deadline), -8, -1]

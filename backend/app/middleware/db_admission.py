@@ -1,11 +1,19 @@
 """Bound concurrent REST work before sync SQL can block the event loop."""
 
 from contextlib import ExitStack
+from contextvars import ContextVar
+from time import monotonic
 
 from anyio import CapacityLimiter, WouldBlock, fail_after
 from anyio.lowlevel import RunVar
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
+
+# AnyIO copies the request context to the sync cashier worker. The same
+# budget covers both local permits and admission across API processes.
+cashier_admission_deadline: ContextVar[float | None] = ContextVar(
+    "cashier_admission_deadline", default=None
+)
 
 
 def _local_limit(slot: RunVar[CapacityLimiter], capacity: int) -> CapacityLimiter:
@@ -51,13 +59,19 @@ class DatabaseAdmissionMiddleware:
             return
 
         limits = [_local_limit(self._limit, self._capacity)]
-        if scope["method"] == "POST" and scope["path"] in self._payment_paths:
+        checkout = scope["method"] == "POST" and scope["path"] in self._payment_paths
+        if checkout:
             # Both routes contend for the same reconciliation row. Queue locally
             # before taking REST capacity or checking out a connection for auth.
             # PostgreSQL remains authoritative across workers and other writers.
             limits.insert(0, _local_limit(self._payment_limit, 1))
 
         with ExitStack() as held:
+            if checkout:
+                token = cashier_admission_deadline.set(
+                    monotonic() + self._wait_seconds if self._wait_seconds else 0.0
+                )
+                held.callback(cashier_admission_deadline.reset, token)
             try:
                 # Share one admission deadline. Never time out the transaction.
                 with fail_after(self._wait_seconds or None):

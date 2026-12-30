@@ -26,6 +26,7 @@ Contract under test (from the issue):
 
 import asyncio
 from decimal import Decimal
+from time import monotonic
 from uuid import uuid4
 
 import pytest
@@ -141,25 +142,26 @@ def test_full_payment_replays_when_other_worker_committed_during_lock_wait(
     reservations = []
     missed = False
 
-    def reserve(session, key):
-        payment_client_requests.reserve_cashier_request(session, key)
-        reservations.append((session, key))
+    def reserve(session, *, deadline):
+        assert missed
+        reservations.append(session)
+        return payment_client_requests.reserve_cashier_writer(session, deadline=deadline)
 
     def miss_once(session, key):
         nonlocal missed
         if not missed:
-            assert reservations == [(session, key)]
+            assert not reservations
             missed = True
             return None
         return lookup(session, key)
 
-    monkeypatch.setattr(_payments, "reserve_cashier_request", reserve)
+    monkeypatch.setattr(_payments, "reserve_cashier_writer", reserve)
     monkeypatch.setattr(
         payment_client_requests, "find_payment_client_request", miss_once
     )
     headers = admin_auth_headers if same_owner else other_cashier_headers
     retry = client.post(url, headers=headers, json=body)
-    assert missed
+    assert missed and len(reservations) == 1
     if same_owner:
         assert retry.status_code == 200
         assert retry.json() == first.json()
@@ -773,10 +775,7 @@ def test_postgres_matching_cashier_key_waits_before_reading_the_receipt(
     payload = {"id": 1, "status": "paid"}
     actor = ids["stage"]
     with Session(runtime) as first, Session(runtime) as retry:
-        payment_client_requests.reserve_cashier_request(first, key)
-        # A different request must not wait, even with this key outstanding.
-        payment_client_requests.reserve_cashier_request(retry, str(uuid4()))
-        retry.rollback()
+        payment_client_requests.reserve_cashier_writer(first, deadline=0)
         waits = []
 
         def release_first(delay):
@@ -794,27 +793,41 @@ def test_postgres_matching_cashier_key_waits_before_reading_the_receipt(
             )
 
         monkeypatch.setattr(payment_client_requests, "sleep", release_first)
-        payment_client_requests.reserve_cashier_request(retry, key)
+        from app.api.v1.endpoints.cashier._payments import _admit_payment
+
+        assert _admit_payment(retry, key, endpoint, "a" * 64, actor) == payload
         assert len(waits) == 1
-        assert payment_client_requests.replay_payment_client_request(
-            retry, key, endpoint, request_fingerprint="a" * 64, current_user_id=actor
-        ) == payload
-        retry.rollback()
-        payment_client_requests.reserve_cashier_request(first, key)
+        assert not retry.in_transaction()
+        # Hits bypass the queue even if another payment now holds admission.
+        assert payment_client_requests.reserve_cashier_writer(first, deadline=0)
+        assert _admit_payment(retry, key, endpoint, "a" * 64, actor) == payload
+        assert len(waits) == 1
 
 
-def test_postgres_busy_receipt_has_bounded_wait_and_clean_rollback(guarded_pg):
-    _, runtime, _ = guarded_pg
-    key = str(uuid4())
+@pytest.mark.parametrize("keyed", [False, True])
+def test_postgres_busy_writer_has_bounded_wait_and_clean_rollback(guarded_pg, keyed):
+    from app.api.v1.endpoints.cashier._payments import _admit_payment
+    from app.middleware.db_admission import cashier_admission_deadline
+
+    owner, runtime, ids = guarded_pg
+    with owner.begin() as connection:
+        _install_cashier_receipt_policy(
+            connection, owner.dialect.default_schema_name, runtime.url.username
+        )
+    key = str(uuid4()) if keyed else None
     with Session(runtime) as first, Session(runtime) as retry:
-        payment_client_requests.reserve_cashier_request(first, key)
-        with pytest.raises(HTTPException) as busy:
-            payment_client_requests.reserve_cashier_request(retry, key)
-        assert busy.value.status_code == 409
-        assert busy.value.detail == "Обращение занято, повторите оплату"
+        assert payment_client_requests.reserve_cashier_writer(first, deadline=0)
+        token = cashier_admission_deadline.set(monotonic() + 0.1 if keyed else 0)
+        try:
+            with pytest.raises(HTTPException) as busy:
+                _admit_payment(retry, key, "single", "b" * 64, ids["confirm"])
+        finally:
+            cashier_admission_deadline.reset(token)
+        assert busy.value.status_code == 503
+        assert busy.value.headers == {"Retry-After": "1"}
         assert not retry.in_transaction()
         first.rollback()
-        payment_client_requests.reserve_cashier_request(retry, key)
+        assert payment_client_requests.reserve_cashier_writer(retry, deadline=0)
 
 
 @pytest.mark.parametrize("endpoint", ["single", "grouped"])

@@ -45,6 +45,7 @@ from app.api.v1.endpoints.cashier._helpers import (  # noqa: F401
     get_patient_name,
     router,
 )
+from app.middleware.db_admission import cashier_admission_deadline
 from app.models.visit import VisitService
 from app.services.cashier_clinic_day import as_utc, cashier_bounds, cashier_timezone
 from app.services.cashier_service_refunds import (
@@ -61,7 +62,7 @@ from app.services.money_input import MoneyInputError, parse_money
 from app.services.payment_client_requests import (
     commit_with_client_request,
     replay_payment_client_request,
-    reserve_cashier_request,
+    reserve_cashier_writer,
 )
 from app.services.payment_refund_guard import has_external_refund, lock_refund_evidence
 
@@ -578,6 +579,37 @@ async def create_grouped_payment(
     return await to_thread.run_sync(_create_grouped_payment, payment_data, db, current_user)
 
 
+def _admit_payment(
+    db: Session, key: str | None, endpoint: str, fingerprint: str, actor_id: int
+):
+    """Replay existing receipts without joining the writer queue."""
+    def lookup():
+        if key is None:
+            return None
+        return replay_payment_client_request(
+            db,
+            key,
+            endpoint,
+            request_fingerprint=fingerprint,
+            current_user_id=actor_id,
+        )
+
+    receipt = lookup()
+    if receipt is not None:
+        return receipt
+    if reserve_cashier_writer(db, deadline=cashier_admission_deadline.get()):
+        # A separate READ COMMITTED statement sees the winner even if our
+        # first lookup raced its commit. Release the permit on a replay.
+        try:
+            receipt = lookup()
+        except Exception:
+            db.rollback()
+            raise
+        if receipt is not None:
+            db.rollback()
+    return receipt
+
+
 def _create_grouped_payment(
     payment_data: CreateGroupedPaymentRequest, db: Session, current_user: User
 ):
@@ -599,17 +631,11 @@ def _create_grouped_payment(
         if payment_data.client_request_id is not None
         else None
     )
-    if client_request_key is not None:
-        reserve_cashier_request(db, client_request_key)
-        replayed = replay_payment_client_request(
-            db,
-            client_request_key,
-            "grouped",
-            request_fingerprint=intent_fingerprint,
-            current_user_id=current_user.id,
-        )
-        if replayed is not None:
-            return GroupedPaymentResponse.model_validate(replayed)
+    replayed = _admit_payment(
+        db, client_request_key, "grouped", intent_fingerprint, current_user.id
+    )
+    if replayed is not None:
+        return GroupedPaymentResponse.model_validate(replayed)
 
     normalized_visit_ids = list(dict.fromkeys(payment_data.visit_ids))
     if not normalized_visit_ids:
@@ -952,17 +978,11 @@ def _create_payment(
         else None
     )
     actor_id = current_user.id
-    if client_request_key is not None:
-        reserve_cashier_request(db, client_request_key)
-        replayed = replay_payment_client_request(
-            db,
-            client_request_key,
-            "single",
-            request_fingerprint=intent_fingerprint,
-            current_user_id=actor_id,
-        )
-        if replayed is not None:
-            return PaymentResponse.model_validate(replayed)
+    replayed = _admit_payment(
+        db, client_request_key, "single", intent_fingerprint, actor_id
+    )
+    if replayed is not None:
+        return PaymentResponse.model_validate(replayed)
 
     from app.services.payment_invariant_service import (
         PaymentCurrencyMismatch,
