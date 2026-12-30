@@ -2728,9 +2728,17 @@ jobs:
       - frontend-backend-parity
       - docs
       - telegram-miniapp-release-gate
+    # Keep the required check visible even when the other jobs release their
+    # runners. Missing scope outputs must never turn every check optional.
     if: always() && github.event_name == 'pull_request'
 
     steps:
+    - name: Reject cancelled runs and missing scope results
+      if: cancelled() || needs.ci-scope.result != 'success'
+      run: |
+        echo "::error::PR validation was cancelled or CI Scope did not succeed."
+        exit 1
+
     - name: Summarize path-aware PR gates
       shell: bash
       env:
