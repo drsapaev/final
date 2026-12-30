@@ -7,11 +7,14 @@ record_request.
 """
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import app.middleware.observability_middleware as mod
+from app.core.observability import ObservabilityState, SlaThresholds
 from app.middleware.observability_middleware import ObservabilityMiddleware
 
 
@@ -19,12 +22,10 @@ from app.middleware.observability_middleware import ObservabilityMiddleware
 def metrics_calls(monkeypatch):
     """Перехватываем глобальный observability_state модуля."""
     calls: list[str] = []
-    original = mod.observability_state
-    stub = object.__new__(type(original))
-    type(stub).record_request = staticmethod(  # type: ignore[attr-defined]
-        lambda **kwargs: calls.append(kwargs["path"])
+    stub = SimpleNamespace(
+        record_request=lambda **kwargs: calls.append(kwargs["path"]),
+        evaluate_sla_alerts=lambda: {},
     )
-    type(stub).evaluate_sla_alerts = staticmethod(lambda: {})  # type: ignore[attr-defined]
     monkeypatch.setattr(mod, "observability_state", stub)
     return calls
 
@@ -65,3 +66,16 @@ def test_bare_health_alias_also_excluded(metrics_calls):
     client.get("/health")
 
     assert "/health" not in metrics_calls
+
+
+def test_metrics_spy_does_not_mutate_independent_observability_state(metrics_calls):
+    state = ObservabilityState(
+        SlaThresholds(
+            latency_p95_ms=100, error_rate_pct=5, queue_lag_max=50, window_seconds=300
+        )
+    )
+    state.record_request(
+        method="GET", path="/synthetic", status_code=200, duration_ms=1
+    )
+    assert state.snapshot()["window"]["requests"] == 1
+    assert metrics_calls == []

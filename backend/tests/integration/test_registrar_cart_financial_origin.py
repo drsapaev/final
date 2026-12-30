@@ -328,3 +328,136 @@ def test_deferred_cart_total_checks_stored_allocations_on_creation(origin_db):
             ).scalar_one()
             == 30
         )
+
+
+@pytest.fixture
+def forced_cart(origin_db):
+    engine, schema, client = origin_db
+    owner = "owner_" + schema.removeprefix("cart_")
+    runtime = client.url.username
+    with engine.begin() as conn:
+        conn.exec_driver_sql(f"SET LOCAL ROLE {owner}")
+        conn.exec_driver_sql(
+            "ALTER TABLE payment_invoice_visits ADD visit_amount numeric(12,2) "
+            "NOT NULL DEFAULT 100"
+        )
+        _total_migration(conn, schema)
+        conn.exec_driver_sql(
+            "CREATE POLICY synthetic_link ON payment_invoice_visits "
+            f"FOR INSERT TO {runtime} WITH CHECK (true)"
+        )
+        for table in (
+            "payment_invoices",
+            "payment_invoice_visits",
+            "encounters",
+            "visits",
+        ):
+            conn.exec_driver_sql(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY")
+            conn.exec_driver_sql(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY")
+            conn.exec_driver_sql(
+                f"CREATE POLICY owner_read ON {table} FOR SELECT TO {owner} USING (true)"
+            )
+            assert conn.exec_driver_sql(
+                f"SELECT pg_catalog.row_security_active('{table}')"
+            ).scalar_one()
+    return engine, schema, client, owner
+
+
+def _visibility_migration(conn, schema, direction="upgrade"):
+    migration = _migration("0181_cart_rls_visibility.py")
+    migration.op = Operations(
+        MigrationContext.configure(conn, opts={"version_table_schema": schema})
+    )
+    getattr(migration, direction)()
+
+
+@pytest.mark.parametrize("kind", ["postgresql"])
+def test_forced_rls_preserves_cart_invariants_and_acl(forced_cart):
+    engine, schema, client, owner = forced_cart
+    with engine.begin() as conn:
+        conn.exec_driver_sql(f"SET LOCAL ROLE {owner}")
+
+        def bindings():
+            return conn.exec_driver_sql(
+                """
+                SELECT t.oid, t.tgname, t.tgdeferrable, t.tginitdeferred,
+                       p.oid, p.proowner, p.prosecdef, p.proacl::text
+                FROM pg_catalog.pg_trigger t
+                JOIN pg_catalog.pg_proc p ON p.oid=t.tgfoid
+                WHERE t.tgrelid='payment_invoices'::regclass
+                  AND p.proname IN ('protect_registrar_cart_origin','verify_registrar_cart_total')
+                ORDER BY t.tgname
+            """
+            ).all()
+
+        before = bindings()
+        assert len(before) == 3
+        for direction in ("upgrade", "downgrade", "upgrade"):
+            _visibility_migration(conn, schema, direction)
+            assert bindings() == before
+
+    with client.connect() as conn:
+        assert conn.exec_driver_sql(
+            """
+            SELECT NOT has_table_privilege('payment_invoice_visits','SELECT')
+               AND NOT has_table_privilege('encounters','SELECT')
+               AND NOT has_function_privilege('protect_registrar_cart_origin()','EXECUTE')
+               AND NOT has_function_privilege('verify_registrar_cart_total()','EXECUTE')
+        """
+        ).scalar_one()
+    with pytest.raises(DBAPIError, match=_MISMATCH), client.begin() as conn:
+        _insert_cart_invoice(conn, links=(101, 110))
+    with (
+        pytest.raises(DBAPIError, match="total does not match") as error,
+        client.begin() as conn,
+    ):
+        _insert_cart_invoice(conn)
+        conn.exec_driver_sql("UPDATE payment_invoices SET total_amount=201 WHERE id=2")
+    assert error.value.orig.sqlstate == "23514"
+    with client.begin() as conn:
+        _insert_cart_invoice(conn)
+    with pytest.raises(DBAPIError, match=_IMMUTABLE), client.begin() as conn:
+        conn.exec_driver_sql("UPDATE payment_invoices SET patient_id=2 WHERE id=2")
+
+
+@pytest.mark.parametrize("kind", ["postgresql"])
+@pytest.mark.parametrize(
+    ("guard", "table", "restrictive"),
+    [
+        ("origin", "visits", False),
+        ("origin", "encounters", True),
+        ("total", "payment_invoices", False),
+        ("total", "payment_invoice_visits", True),
+    ],
+)
+def test_deferred_cart_guards_reject_incomplete_owner_visibility(
+    forced_cart, guard, table, restrictive
+):
+    engine, schema, client, owner = forced_cart
+    with engine.begin() as conn:
+        conn.exec_driver_sql(f"SET LOCAL ROLE {owner}")
+        _visibility_migration(conn, schema)
+        if restrictive:
+            conn.exec_driver_sql(
+                f"CREATE POLICY hidden ON {table} AS RESTRICTIVE "
+                "FOR SELECT TO PUBLIC USING (false)"
+            )
+        else:
+            conn.exec_driver_sql(f"DROP POLICY owner_read ON {table}")
+
+    # Fire each constraint independently. A failure in the first deferred
+    # trigger must not mask a missing visibility check in the second one.
+    with (
+        pytest.raises(DBAPIError, match="requires complete visibility") as error,
+        client.begin() as conn,
+    ):
+        _insert_cart_invoice(conn)
+        conn.exec_driver_sql(
+            f"SET CONSTRAINTS trg_registrar_cart_{guard}_verify IMMEDIATE"
+        )
+        pytest.fail(f"{guard} accepted incomplete visibility")
+    assert error.value.orig.sqlstate == "42501"
+    with client.connect() as conn:
+        assert not conn.exec_driver_sql(
+            "SELECT 1 FROM payment_invoices WHERE id=2"
+        ).first()

@@ -39,6 +39,15 @@ interface PolicyControl {
   desktop: boolean;
 }
 
+// The server supports Boolean controls and the following normalized object
+// fields even for events/families that this editor does not display.
+type StoredPolicyControl = boolean | {
+  enabled?: boolean;
+  realtime_enabled?: boolean;
+  desktop?: boolean;
+  channels?: Partial<Record<'desktop' | 'push' | 'email' | 'sms', boolean>>;
+};
+
 interface PolicyDnd {
   enabled: boolean;
   always_on: boolean;
@@ -53,6 +62,8 @@ interface PolicyDraft {
   channel_controls: PolicyControl;
   family_controls: Record<string, PolicyControl>;
   event_controls: Record<string, PolicyControl>;
+  unlistedFamilyControls: Record<string, StoredPolicyControl>;
+  unlistedEventControls: Record<string, StoredPolicyControl>;
 }
 
 interface NotificationChannelCardProps {
@@ -65,6 +76,7 @@ interface NotificationChannelCardProps {
 }
 
 interface PreferenceRowProps {
+  accessibleLabel?: string;
   checked?: boolean;
   description: string;
   disabled?: boolean;
@@ -299,6 +311,38 @@ function normalizePolicyControl(control: unknown, fallback = true): PolicyContro
   return { desktop: fallback };
 }
 
+function preserveStoredPolicyControl(control: unknown): StoredPolicyControl | undefined {
+  if (typeof control === 'boolean') {
+    return control;
+  }
+  if (!control || typeof control !== 'object' || Array.isArray(control)) {
+    return undefined;
+  }
+
+  const source = control as Record<string, unknown>;
+  const normalized: Exclude<StoredPolicyControl, boolean> = {};
+  for (const key of ['enabled', 'realtime_enabled', 'desktop'] as const) {
+    if (typeof source[key] === 'boolean') {
+      normalized[key] = source[key];
+    }
+  }
+
+  if (source.channels && typeof source.channels === 'object' && !Array.isArray(source.channels)) {
+    const sourceChannels = source.channels as Record<string, unknown>;
+    const channels: NonNullable<Exclude<StoredPolicyControl, boolean>['channels']> = {};
+    for (const key of ['desktop', 'push', 'email', 'sms'] as const) {
+      if (typeof sourceChannels[key] === 'boolean') {
+        channels[key] = sourceChannels[key];
+      }
+    }
+    if (Object.keys(channels).length) {
+      normalized.channels = channels;
+    }
+  }
+
+  return Object.keys(normalized).length ? normalized : undefined;
+}
+
 function createDefaultPolicyDraft(): PolicyDraft {
   return {
     muted_until: null,
@@ -312,6 +356,8 @@ function createDefaultPolicyDraft(): PolicyDraft {
     channel_controls: { desktop: true },
     family_controls: cloneValue(defaultPolicyFamilies),
     event_controls: cloneValue(defaultPolicyEvents),
+    unlistedFamilyControls: {},
+    unlistedEventControls: {},
   };
 }
 
@@ -357,6 +403,10 @@ function normalizePolicyDraft(policy: unknown): PolicyDraft {
   if (policyFamilyControls && typeof policyFamilyControls === 'object') {
     for (const [familyKey, familyControl] of Object.entries(policyFamilyControls)) {
       if (!Object.prototype.hasOwnProperty.call(defaultPolicyFamilies, familyKey)) {
+        const retained = preserveStoredPolicyControl(familyControl);
+        if (retained !== undefined) {
+          next.unlistedFamilyControls = { ...next.unlistedFamilyControls, [familyKey]: retained };
+        }
         continue;
       }
       next.family_controls[familyKey] = normalizePolicyControl(
@@ -370,6 +420,10 @@ function normalizePolicyDraft(policy: unknown): PolicyDraft {
   if (policyEventControls && typeof policyEventControls === 'object') {
     for (const [eventKey, eventControl] of Object.entries(policyEventControls)) {
       if (!Object.prototype.hasOwnProperty.call(defaultPolicyEvents, eventKey)) {
+        const retained = preserveStoredPolicyControl(eventControl);
+        if (retained !== undefined) {
+          next.unlistedEventControls = { ...next.unlistedEventControls, [eventKey]: retained };
+        }
         continue;
       }
       next.event_controls[eventKey] = normalizePolicyControl(
@@ -382,8 +436,18 @@ function normalizePolicyDraft(policy: unknown): PolicyDraft {
   return next;
 }
 
+function normalizeExistingPolicyDraft(policyDraft: PolicyDraft): PolicyDraft {
+  // Only the internal, already split draft supplies these sidecars. API
+  // responses are always normalized from the real server control maps.
+  return normalizePolicyDraft({
+    ...policyDraft,
+    family_controls: { ...policyDraft.unlistedFamilyControls, ...policyDraft.family_controls },
+    event_controls: { ...policyDraft.unlistedEventControls, ...policyDraft.event_controls },
+  });
+}
+
 function buildPolicyPayload(policyDraft: PolicyDraft) {
-  const normalized = normalizePolicyDraft(policyDraft);
+  const normalized = normalizeExistingPolicyDraft(policyDraft);
   return {
     muted_until: normalized.muted_until,
     snooze_until: normalized.snooze_until,
@@ -396,18 +460,24 @@ function buildPolicyPayload(policyDraft: PolicyDraft) {
     channel_controls: {
       desktop: Boolean(normalized.channel_controls?.desktop ?? true),
     },
-    family_controls: Object.fromEntries(
-      Object.entries(normalized.family_controls || {}).map(([familyKey, familyControl]) => [
-        familyKey,
-        { desktop: Boolean((familyControl as PolicyControl)?.desktop ?? true) },
-      ])
-    ),
-    event_controls: Object.fromEntries(
-      Object.entries(normalized.event_controls || {}).map(([eventKey, eventControl]) => [
-        eventKey,
-        { desktop: Boolean((eventControl as PolicyControl)?.desktop ?? true) },
-      ])
-    ),
+    family_controls: {
+      ...normalized.unlistedFamilyControls,
+      ...Object.fromEntries(
+        Object.entries(normalized.family_controls || {}).map(([familyKey, familyControl]) => [
+          familyKey,
+          { desktop: Boolean((familyControl as PolicyControl)?.desktop ?? true) },
+        ])
+      ),
+    },
+    event_controls: {
+      ...normalized.unlistedEventControls,
+      ...Object.fromEntries(
+        Object.entries(normalized.event_controls || {}).map(([eventKey, eventControl]) => [
+          eventKey,
+          { desktop: Boolean((eventControl as PolicyControl)?.desktop ?? true) },
+        ])
+      ),
+    },
   };
 }
 
@@ -582,7 +652,7 @@ function NotificationChannelCard({ accent, description, icon: Icon, title, note,
 }
 
 
-function PreferenceRow({ checked, description, disabled, label, onChange }: PreferenceRowProps) {
+function PreferenceRow({ accessibleLabel, checked, description, disabled, label, onChange }: PreferenceRowProps) {
   return (
     <div
       className="theme-soft-surface"
@@ -602,7 +672,7 @@ function PreferenceRow({ checked, description, disabled, label, onChange }: Pref
           {description}
         </div>
       </div>
-      <Switch checked={checked} disabled={disabled} onChange={onChange} />
+      <Switch aria-label={accessibleLabel ?? label} checked={checked} disabled={disabled} onChange={onChange} />
     </div>
   );
 }
@@ -649,22 +719,38 @@ export default function NotificationPreferences() {
   );
   const hasChanges = hasSettingsChanges || hasPolicyChanges;
 
+  function clearIdentityDrafts() {
+    setUserId(null);
+    setSettings(null);
+    setDraft(null);
+    setPolicyError('');
+    setPolicyLoaded(false);
+    setPolicySettings(null);
+    setPolicyDraft(null);
+  }
+
   async function loadSettings({ force = false }: { force?: boolean } = {}) {
+    let resolvedUserId: string | number | null = null;
     try {
       setLoading(true);
       setError('');
       setSuccess('');
-      setPolicyError('');
-      setPolicyLoaded(false);
-      setPolicySettings(null);
-      setPolicyDraft(null);
 
-      let resolvedUserId = resolveCurrentUserId();
+      resolvedUserId = resolveCurrentUserId();
       if (!resolvedUserId) {
         const user = await me();
         resolvedUserId = user.id;
       }
 
+      // Channel refresh is independent of the loaded policy. Preserve its
+      // draft only after confirming the same identity; never carry edits
+      // across an account change or an unresolved identity lookup.
+      if (resolvedUserId !== userId) {
+        clearIdentityDrafts();
+      }
+      if (!resolvedUserId) {
+        throw new Error(t('misc.np_load_error'));
+      }
       setUserId(resolvedUserId);
       const nextSettings = await fetchNotificationSettings(resolvedUserId, { force });
       setSettings(nextSettings);
@@ -672,6 +758,9 @@ export default function NotificationPreferences() {
       setLastSavedAt(new Date());
       logger.info('[FIX:PROFILE] Loaded notification preferences', { userId: resolvedUserId });
     } catch (err: unknown) {
+      if (!resolvedUserId || resolvedUserId !== userId) {
+        clearIdentityDrafts();
+      }
       logger.error('Failed to load notification settings:', err);
       setError(getErrorMessage(err) || t('misc.np_load_error'));
     } finally {
@@ -689,7 +778,7 @@ export default function NotificationPreferences() {
 
   function updatePolicyDraft(updater: (prev: PolicyDraft) => PolicyDraft) {
     setPolicyDraft((prev) => {
-      const base = normalizePolicyDraft(prev || policySettings || createDefaultPolicyDraft());
+      const base = normalizeExistingPolicyDraft(prev || policySettings || createDefaultPolicyDraft());
       return updater(base);
     });
     setSuccess('');
@@ -844,7 +933,7 @@ export default function NotificationPreferences() {
               <Button
                 variant="outline"
                 onClick={() => loadSettings({ force: true })}
-                disabled={saving}
+                disabled={saving || policyLoading}
                 startIcon={<RefreshCw size={16} />}
               >
                 {t('misc.np_refresh')}
@@ -892,6 +981,7 @@ export default function NotificationPreferences() {
           {section.fields.map((field) => (
             <PreferenceRow
               key={field.key}
+              accessibleLabel={`${t(section.titleKey)}: ${t(field.labelKey)}`}
               checked={Boolean(draft[field.key])}
               description={t(field.hintKey)}
               disabled={saving}

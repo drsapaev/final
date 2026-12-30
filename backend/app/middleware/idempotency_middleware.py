@@ -1113,6 +1113,10 @@ class IdempotencyAuthorizationUnavailable(RuntimeError):
     """The middleware cannot prove that its authorization reads are complete."""
 
 
+class _CartAuditUnavailable(IdempotencyAuthorizationUnavailable):
+    """The receipt is valid but its new disclosure could not be audited."""
+
+
 def _resolve_request_db(request: Any):
     """Open the SAME session source the request's endpoint will use.
 
@@ -1278,7 +1282,9 @@ def _check_principal_authorized_sync(
                     return False, role, is_superuser
                 # Only a verified receipt binds this disclosure to its patient.
                 from app.models.payment_invoice import PaymentInvoice
-                from app.services.patient_access_audit import log_patient_access
+                from app.services.patient_access_audit import (
+                    stage_registrar_cart_access,
+                )
 
                 subject = (
                     db.query(PaymentInvoice.patient_id)
@@ -1288,16 +1294,19 @@ def _check_principal_authorized_sync(
                 staff = db.get(User, user_id)
                 if staff is None or subject is None:
                     return False, role, is_superuser
-                log_patient_access(
-                    db,
-                    actor_user=staff,
-                    subject_patient_id=subject,
-                    resource_type="registrar_cart",
-                    resource_id=str(registrar_cart_result.invoice_id),
-                    action="view",
-                    request=request,
-                    extra_data={"replay": True},
-                )
+                try:
+                    stage_registrar_cart_access(
+                        db,
+                        actor_user=staff,
+                        patient_id=subject,
+                        invoice_id=registrar_cart_result.invoice_id,
+                        request=request,
+                        replay=True,
+                    )
+                    db.commit()
+                except Exception:
+                    db.rollback()
+                    raise _CartAuditUnavailable() from None
             if result[0] and staff_creation_result is not None:
                 actor = db.get(User, user_id) if user_id is not None else None
                 verifier, record_id, response_body = staff_creation_result
@@ -2816,16 +2825,7 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                 key_fingerprint,
                 request.url.path,
             )
-            return Response(
-                status_code=503,
-                headers={"Retry-After": "2", "Cache-Control": "no-store"},
-                content=(
-                    '{"code": "idempotency_unavailable", "detail": "Идемпотентность '
-                    "временно недоступна: распределённая координация не отвечает. "
-                    'Повторите запрос с тем же Idempotency-Key."}'
-                ),
-                media_type="application/json",
-            )
+            return self._coordination_unavailable_response()
 
         # Round-4 (owner P1): bind the key to the patient card it FIRST ran
         # under — the binding lives in the ORIGIN namespace (user + operation,
@@ -3354,16 +3354,7 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                             key_fingerprint,
                             request.url.path,
                         )
-                        return Response(
-                            status_code=503,
-                            headers={"Retry-After": "2", "Cache-Control": "no-store"},
-                            content=(
-                                '{"code": "idempotency_unavailable", "detail": "Идемпотентность '
-                                "временно недоступна: распределённая координация не отвечает. "
-                                'Повторите запрос с тем же Idempotency-Key."}'
-                            ),
-                            media_type="application/json",
-                        )
+                        return self._coordination_unavailable_response()
                     # One re-read under contention: the old worker may have
                     # completed between our failed fence and this read.
                     (
@@ -3372,6 +3363,10 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                         _contended_claim,
                         _contended_op_scope,
                     ) = claim.probe_legacy_artifacts(legacy_ns, idempotency_key)
+                    # A failed probe cannot tell us whether the old worker
+                    # still holds the fence or has already committed.
+                    if legacy_resp is None and claim.required and not claim.available:
+                        return self._coordination_unavailable_response()
                     if getattr(legacy_resp, "_idempotency_unverified", False):
                         return self._unverified_replay_response()
                     # Round-8 (owner P2): another operation's stamped snapshot
@@ -3589,6 +3584,12 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                     if patient_scope:
                         _audit_patient_replay(request, patient_scope)
                     return replayed
+                # A failed GET or SET NX also returns no result. Without a
+                # healthy coordinator we have no evidence of a competing writer.
+                # Preserve the legacy fence until its lease expires, as below.
+                if claim.required and not claim.available:
+                    legacy_fence_keep_on_exit = True
+                    return self._coordination_unavailable_response()
                 logger.warning(
                     "Idempotency conflict: key_fingerprint=%s user=%s is in flight on another worker",
                     key_fingerprint,
@@ -3933,6 +3934,8 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                         replayed, stored_hash, stored_role = claim.load_response(
                             user_id, idempotency_key
                         )
+                        if replayed is None and claim.required and not claim.available:
+                            return self._coordination_unavailable_response()
                         if getattr(replayed, "_idempotency_unverified", False):
                             return self._unverified_replay_response()
                         if replayed is not None:
@@ -4025,16 +4028,7 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                     if claim.required:
                         # Redis умер между захватом и перепроверкой — fail-closed
                         # для required-координации (контракт R7/R15).
-                        return Response(
-                            status_code=503,
-                            headers={"Retry-After": "2", "Cache-Control": "no-store"},
-                            content=(
-                                '{"code": "idempotency_unavailable", "detail": "Идемпотентность '
-                                "временно недоступна: распределённая координация не отвечает. "
-                                'Повторите запрос с тем же Idempotency-Key."}'
-                            ),
-                            media_type="application/json",
-                        )
+                        return self._coordination_unavailable_response()
                     # Implicit ARQ-fallback без Redis: in-memory degrade —
                     # исполняем, как и прежде по контракту деградации.
 
@@ -4649,6 +4643,19 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                 _release_legacy_fence()
 
     @staticmethod
+    def _coordination_unavailable_response() -> Response:
+        return Response(
+            status_code=503,
+            headers={"Retry-After": "2", "Cache-Control": "no-store"},
+            content=(
+                '{"code": "idempotency_unavailable", "detail": "Идемпотентность '
+                "временно недоступна: распределённая координация не отвечает. "
+                'Повторите запрос с тем же Idempotency-Key."}'
+            ),
+            media_type="application/json",
+        )
+
+    @staticmethod
     def _unverified_replay_response() -> Response:
         return Response(
             status_code=409,
@@ -5067,6 +5074,9 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
                     principal_payload,
                     registrar_cart_result=receipt,
                 )
+            except _CartAuditUnavailable:
+                # Return the retryable no-store 503 without losing the receipt.
+                raise
             except IdempotencyAuthorizationUnavailable:
                 return None
             return True if authorized else None

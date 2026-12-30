@@ -16,6 +16,7 @@ import i18n from '@/i18n';
 const {
   store,
   getNotificationsByRole,
+  getUnreadCount,
   markAsRead,
   markAsSeen,
   archiveNotification,
@@ -25,6 +26,7 @@ const {
   return {
     store,
     getNotificationsByRole: vi.fn(() => store.notifications),
+    getUnreadCount: vi.fn((_role?: string | null) => store.notifications.filter(item => !item.isRead && !item.isArchived).length),
     markAsRead: vi.fn(async () => {}),
     markAsSeen: vi.fn(async () => {}),
     archiveNotification: vi.fn(async () => {}),
@@ -35,6 +37,7 @@ const {
 vi.mock('../../../contexts/NotificationCenterContext', () => ({
   useNotificationCenter: () => ({
     getNotificationsByRole,
+    getUnreadCount,
     markAsRead,
     markAsSeen,
     archiveNotification,
@@ -133,6 +136,7 @@ describe('NotificationInbox routing', () => {
   beforeEach(async () => {
     vi.clearAllMocks();
     store.notifications = [];
+    getUnreadCount.mockImplementation(() => store.notifications.filter(item => !item.isRead && !item.isArchived).length);
     await act(async () => {
       await i18n.changeLanguage('ru');
     });
@@ -159,6 +163,36 @@ describe('NotificationInbox routing', () => {
     } finally {
       trigger.remove();
     }
+  });
+
+  it('keeps the scoped unread total independent of search, status and the cached page', async () => {
+    const user = userEvent.setup();
+    store.notifications = [
+      createNotification({ title: 'SYNTHETIC-NEW' }),
+      createNotification({ id: 'archived', title: 'SYNTHETIC-ARCHIVE', isArchived: true }),
+    ];
+    getUnreadCount.mockReturnValue(7);
+    renderInbox({ userRole: 'doctor' });
+
+    expect(getUnreadCount).toHaveBeenCalledWith('doctor');
+    expect(screen.getByText('Непрочитанных 7')).toBeInTheDocument();
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'missing' } });
+    expect(screen.queryByText('SYNTHETIC-NEW')).not.toBeInTheDocument();
+    expect(screen.getByText('Непрочитанных 7')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: '' } });
+    await user.click(screen.getByRole('button', { name: 'Фильтр по статусу' }));
+    await user.click(screen.getByRole('option', { name: 'Архив' }));
+    expect(screen.getByText('SYNTHETIC-ARCHIVE')).toBeInTheDocument();
+    expect(screen.queryByText('SYNTHETIC-NEW')).not.toBeInTheDocument();
+    expect(screen.getByText('Непрочитанных 7')).toBeInTheDocument();
+  });
+
+  it('preserves a zero scoped unread count even if cached rows are stale', () => {
+    store.notifications = [createNotification()];
+    getUnreadCount.mockReturnValue(0);
+    renderInbox();
+    expect(screen.getByText('Непрочитанных 0')).toBeInTheDocument();
   });
 
   it('treats only the owned status popup as inside and applies its scalar value', async () => {
@@ -251,10 +285,96 @@ describe('NotificationInbox routing', () => {
         expect(screen.getByTestId('location')).toHaveTextContent(expectedTarget);
       });
 
-      expect(markAsSeen).toHaveBeenCalledTimes(1);
+      expect(markAsSeen).not.toHaveBeenCalled();
       expect(markAsRead).toHaveBeenCalledTimes(1);
     },
   );
+
+  it('marks an unread notification as read without opening its route', async () => {
+    store.notifications = [createNotification({ deepLink: '/queue' })];
+    renderInbox({ initialEntries: ['/start-page'] });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /^Прочитать$/ }));
+    });
+
+    expect(markAsRead).toHaveBeenCalledWith('notification-1');
+    expect(markAsRead).toHaveBeenCalledTimes(1);
+    expect(markAsSeen).not.toHaveBeenCalled();
+    expect(screen.getByTestId('location')).toHaveTextContent('/start-page');
+  });
+
+  it('marks as read without engaging the dirty lab leave guard', async () => {
+    const registration: { current?: ReturnType<typeof useLabDirtyGuard>['registerDirtySource'] } = {};
+    const discard = vi.fn();
+    store.notifications = [createNotification({ deepLink: '/queue' })];
+    renderInbox({ initialEntries: ['/lab'], registration });
+    await act(async () => {
+      registration.current?.({ id: 'report', isDirty: () => true, save: vi.fn(), discard });
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /^Прочитать$/ }));
+    });
+    expect(markAsRead).toHaveBeenCalledTimes(1);
+    expect(markAsSeen).not.toHaveBeenCalled();
+    expect(screen.getByTestId('location')).toHaveTextContent('/lab');
+    expect(screen.queryByRole('button', { name: 'Выйти без сохранения' })).toBeNull();
+    expect(discard).not.toHaveBeenCalled();
+  });
+
+  it('marks a message as read without opening chat or closing the inbox', async () => {
+    const onOpenChat = vi.fn();
+    const onClose = vi.fn();
+    window.addEventListener('openChat', onOpenChat);
+    try {
+      store.notifications = [createNotification({ type: 'message_received', eventType: 'message_received' })];
+      renderInbox({ initialEntries: ['/start-page'], onClose });
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: /^Прочитать$/ }));
+      });
+
+      expect(markAsRead).toHaveBeenCalledWith('notification-1');
+      expect(markAsRead).toHaveBeenCalledTimes(1);
+      expect(markAsSeen).not.toHaveBeenCalled();
+      expect(onOpenChat).not.toHaveBeenCalled();
+      expect(onClose).not.toHaveBeenCalled();
+      expect(screen.getByTestId('location')).toHaveTextContent('/start-page');
+    } finally {
+      window.removeEventListener('openChat', onOpenChat);
+    }
+  });
+
+  it.each([
+    { isSeen: true, isRead: false, isArchived: false, expectedRead: 1 },
+    { isSeen: true, isRead: true, isArchived: false, expectedRead: 0 },
+    { isSeen: true, isRead: true, isArchived: true, expectedRead: 0 },
+  ])('opens existing state ($isSeen/$isRead/$isArchived) with $expectedRead read requests', async (state) => {
+    store.notifications = [createNotification({ ...state, deepLink: '/queue' })];
+    renderInbox({ initialEntries: ['/start-page'] });
+    if (state.isArchived) {
+      const user = userEvent.setup();
+      await user.click(screen.getByRole('button', { name: 'Фильтр по статусу' }));
+      await user.click(screen.getByRole('option', { name: 'Архив' }));
+    }
+    fireEvent.click(screen.getByLabelText(/Открыть уведомление:/i));
+
+    await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent('/queue'));
+    expect(markAsRead).toHaveBeenCalledTimes(state.expectedRead);
+    expect(markAsSeen).not.toHaveBeenCalled();
+  });
+
+  it('does not navigate on a rejected read mutation', async () => {
+    store.notifications = [createNotification({ deepLink: '/queue' })];
+    markAsRead.mockRejectedValueOnce(new Error('SYNTHETIC read failure'));
+    renderInbox({ initialEntries: ['/start-page'] });
+
+    await act(async () => {
+      fireEvent.click(screen.getByLabelText(/Открыть уведомление:/i));
+    });
+    expect(markAsRead).toHaveBeenCalledTimes(1);
+    expect(markAsSeen).not.toHaveBeenCalled();
+    expect(screen.getByTestId('location')).toHaveTextContent('/start-page');
+  });
 
   it('uses explicit deep link over type-based routing', async () => {
     store.notifications = [
@@ -288,7 +408,7 @@ describe('NotificationInbox routing', () => {
     fireEvent.click(screen.getByLabelText(/Открыть уведомление:/i));
 
     await waitFor(() => {
-      expect(markAsSeen).toHaveBeenCalledTimes(1);
+      expect(markAsSeen).not.toHaveBeenCalled();
       expect(markAsRead).toHaveBeenCalledTimes(1);
     });
     expect(screen.getByTestId('location')).toHaveTextContent('/start-page');
@@ -315,6 +435,7 @@ describe('NotificationInbox routing', () => {
     expect((onOpenChat.mock.calls[0][0] as CustomEvent).detail).toEqual({ userId: 42 });
     expect(screen.getByTestId('location')).toHaveTextContent('/start-page');
     expect(markAsRead).toHaveBeenCalledTimes(1);
+    expect(markAsSeen).not.toHaveBeenCalled();
     window.removeEventListener('openChat', onOpenChat);
   });
 

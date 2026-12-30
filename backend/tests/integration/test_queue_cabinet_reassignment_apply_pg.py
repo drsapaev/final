@@ -32,6 +32,7 @@ from app.services.queue_cabinet_management_api_service import (
     QueueCabinetManagementApiService,
     QueueCabinetManagementDomainError,
 )
+from tests._fresh_pg_schema import create_fresh_pg_tables
 
 _PG_TIMEOUT_MS = 12_000
 _CLINIC_DAY = date(2026, 10, 6)
@@ -66,7 +67,7 @@ def cabinet_apply_engine(monkeypatch):
         },
     )
     try:
-        Base.metadata.create_all(engine)
+        create_fresh_pg_tables(engine, schema, Base.metadata)
         monkeypatch.setattr(
             "app.services.queue_cabinet_management_api_service.clinic_today",
             lambda _db: _CLINIC_DAY,

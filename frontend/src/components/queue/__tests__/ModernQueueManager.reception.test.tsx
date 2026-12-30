@@ -50,6 +50,66 @@ beforeEach(() => {
 });
 
 describe('registrar reception on the selected physical queue', () => {
+  it('counts served and completed tickets only in the selected physical queue and displays both as completed', async () => {
+    rows = [first];
+    const get = mock.get.getMockImplementation()!;
+    mock.get.mockImplementation(async (url: string) => {
+      if (url === '/registrar/queues/today') return { data: { date: day, queues: [{
+        queue_id: 2, specialist_id: 7, entries: [
+          { id: 31, daily_queue_id: 701, queue_owner_kind: 'doctor', queue_owner_id: 7, patient_name: 'SYNTHETIC-A-SERVED', status: 'served' },
+          { id: 32, daily_queue_id: 701, queue_owner_kind: 'doctor', queue_owner_id: 7, patient_name: 'SYNTHETIC-A-COMPLETED', status: 'completed' },
+          { id: 33, daily_queue_id: 701, queue_owner_kind: 'doctor', queue_owner_id: 7, patient_name: 'SYNTHETIC-A-WAITING', status: 'waiting' },
+          { id: 34, daily_queue_id: 703, queue_owner_kind: 'doctor', queue_owner_id: 8, patient_name: 'SYNTHETIC-B-SERVED', status: 'served' },
+        ], stats: { total: 4, waiting: 1, served: 3 },
+      }] } };
+      return get(url);
+    });
+    render(view());
+    await screen.findByText('SYNTHETIC-A-SERVED');
+    expect(screen.queryByText('SYNTHETIC-B-SERVED')).toBeNull();
+    expect(screen.getByText('misc.mqm_total_entries').previousElementSibling).toHaveTextContent('3');
+    expect(screen.getByText('misc.mqm_completed').previousElementSibling).toHaveTextContent('2');
+    expect(screen.getByText('misc.mqm_waiting').previousElementSibling).toHaveTextContent('1');
+    expect(screen.getAllByText('Завершен')).toHaveLength(2);
+    expect(mock.post).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, false])('keeps call disabled without server capability (%s)', async capability => {
+    rows = [{ ...first, can_call_next: capability }];
+    render(view());
+    await waitFor(() => expect(open()).toBeEnabled());
+    expect(button('call')).toBeDisabled();
+    fireEvent.click(button('call'));
+    expect(mock.post).not.toHaveBeenCalled();
+  });
+
+  it('does not offer a specialist-wide call for an ambiguous selection', async () => {
+    rows = [{ ...first, can_call_next: true }, { ...second, can_call_next: true }];
+    render(view());
+    await choose(701);
+    await waitFor(() => expect(open()).toBeEnabled());
+    expect(button('call')).toBeDisabled();
+    fireEvent.click(button('call'));
+    expect(mock.post).not.toHaveBeenCalled();
+  });
+
+  it('sends the known allowed queue ID once and refreshes after a rejected call', async () => {
+    rows = [{ ...first, can_call_next: true }];
+    render(view());
+    await waitFor(() => expect(button('call')).toBeEnabled());
+    mock.post.mockImplementationOnce(async () => {
+      rows = [{ ...first, can_call_next: false }];
+      throw new Error('409');
+    });
+    fireEvent.click(button('call'));
+    await waitFor(() => expect(mock.get.mock.calls.filter(([url]) => url === '/registrar/reception')).toHaveLength(2));
+    expect(mock.post).toHaveBeenCalledTimes(1);
+    expect(mock.post).toHaveBeenCalledWith('/queue/7/call-next', null, {
+      params: { target_date: day, expected_daily_queue_id: 701 },
+    });
+    await waitFor(() => expect(button('call')).toBeDisabled());
+  });
+
   it('requires a choice, shows only A2 and closes with the exact server version even when A2 is empty', async () => {
     const user = userEvent.setup();
     render(view());

@@ -108,6 +108,11 @@ function persistLanguage(language: string) {
   window.localStorage?.setItem('app_language', language);
 }
 
+function syncDocumentLanguage(language: string) {
+  if (typeof document === 'undefined') return;
+  document.documentElement.lang = SUPPORTED_LANGUAGES.includes(language) ? language : DEFAULT_LANGUAGE;
+}
+
 let startupLanguageResolved = false;
 
 // Keep direct changeLanguage() callers working, including after a chunk fails.
@@ -117,6 +122,7 @@ i18n.on('languageChanged', (lng) => {
     void i18n.changeLanguage(DEFAULT_LANGUAGE);
     return;
   }
+  syncDocumentLanguage(lng);
   persistLanguage(lng);
 });
 
@@ -134,6 +140,7 @@ export async function loadPersistedLanguage(): Promise<void> {
     await i18n.changeLanguage(DEFAULT_LANGUAGE);
   } finally {
     startupLanguageResolved = true;
+    syncDocumentLanguage(i18n.resolvedLanguage || i18n.language || DEFAULT_LANGUAGE);
     if (initialLanguage !== DEFAULT_LANGUAGE) persistLanguage(i18n.language);
   }
 }

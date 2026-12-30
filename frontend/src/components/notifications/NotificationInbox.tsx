@@ -146,8 +146,8 @@ export default function NotificationInbox({ userRole, onClose }: NotificationInb
   ];
   const {
     getNotificationsByRole,
+    getUnreadCount,
     markAsRead,
-    markAsSeen,
     archiveNotification,
     markAllAsRead
   } = useNotificationCenter();
@@ -208,20 +208,28 @@ export default function NotificationInbox({ userRole, onClose }: NotificationInb
       });
   }, [getNotificationsByRole, userRole, searchText, showUnreadOnly, statusFilter]);
 
-  const unreadCount = useMemo(
-    () => notifications.filter((item) => !item.isRead && !item.isArchived).length,
-    [notifications]
-  );
+  // Match the bell's recipient-scoped count, not the filtered cached page.
+  const unreadCount = getUnreadCount(userRole ?? null);
+
+  const markUnreadAsRead = async (item: NormalizedNotificationLike) => {
+    // The canonical read mutation also records seen_at. A separate seen
+    // request adds a round trip and a second state update for the same click.
+    if (!item.isRead && !item.isArchived) {
+      await markAsRead(item.id);
+    }
+  };
+
+  const handleMarkRead = async (item: NormalizedNotificationLike) => {
+    try {
+      await markUnreadAsRead(item);
+    } catch {
+      logger.warn('[NotificationInbox] failed to mark notification as read');
+    }
+  };
 
   const handleOpen = async (item: NormalizedNotificationLike) => {
     try {
-      if (!item.isSeen) {
-        await markAsSeen(item.id);
-      }
-
-      if (!item.isRead && !item.isArchived) {
-        await markAsRead(item.id);
-      }
+      await markUnreadAsRead(item);
 
       const notificationType = String(item.type || item.eventType || '').trim().toLowerCase();
       if (notificationType === 'message_received' && typeof window !== 'undefined') {
@@ -555,7 +563,7 @@ export default function NotificationInbox({ userRole, onClose }: NotificationInb
                       type="button"
                       onClick={(event: React.MouseEvent<HTMLElement>) => {
                         event.stopPropagation();
-                        void handleOpen(item);
+                        void handleMarkRead(item);
                       }}
                       style={{
                         border: 'none',

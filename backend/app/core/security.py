@@ -59,7 +59,7 @@ def create_access_token(
         to_encode = {**subject, "exp": expire}
         to_encode.setdefault(
             "sub", subject.get("username") or subject.get("id") or "user"
-    )
+        )
     return jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
 
 
@@ -70,7 +70,7 @@ def _coerce_role_label(role: Any) -> str:
 
     if isinstance(role, Enum):
         role = role.value
-    elif not isinstance(role, (str, bytes)) and hasattr(role, "value"):
+    elif not isinstance(role, str | bytes) and hasattr(role, "value"):
         value = getattr(role, "value", None)
         if isinstance(value, str):
             role = value
@@ -87,7 +87,7 @@ def _normalize_required_roles(*roles: Any) -> tuple[str, ...]:
     for role in roles:
         if role is None:
             continue
-        if isinstance(role, (list, tuple, set, frozenset)):
+        if isinstance(role, list | tuple | set | frozenset):
             nested_roles = tuple(role)
             nested_normalized = _normalize_required_roles(*nested_roles)
             if nested_normalized:
@@ -127,7 +127,7 @@ def require_roles(*roles: Any):
 
     def _dep(
         current_user: User = Depends(get_current_user),
-        db = Depends(get_db),
+        db=Depends(get_db),
     ) -> User:
         # Получаем Request из contextvar (установлен в AuditMiddleware)
         request = get_current_request()
@@ -190,11 +190,17 @@ def require_roles(*roles: Any):
             method_str = "UNKNOWN"
 
             if request:
-                path_parts = [p for p in request.url.path.split("/") if p]  # Убираем пустые части
+                path_parts = [
+                    p for p in request.url.path.split("/") if p
+                ]  # Убираем пустые части
                 path_str = request.url.path
                 method_str = request.method
                 # Ищем /api/v1/{resource_type} или /api/v1/{resource_type}/{id}
-                if len(path_parts) >= 3 and path_parts[0] == "api" and path_parts[1] == "v1":
+                if (
+                    len(path_parts) >= 3
+                    and path_parts[0] == "api"
+                    and path_parts[1] == "v1"
+                ):
                     resource_type = path_parts[2]  # /api/v1/{resource_type}
                 if len(path_parts) >= 4 and path_parts[3].isdigit():
                     resource_id = int(path_parts[3])
@@ -227,29 +233,58 @@ def require_roles(*roles: Any):
 
             # ✅ FIX: Всегда логируем 403, даже если request недоступен (для безопасности)
             try:
-                log_critical_change(
-                    db=db,
-                    user_id=current_user.id,
-                    action="ACCESS_DENIED",
-                    table_name=resource_type or "unknown",
-                    row_id=resource_id,
-                    old_data=None,
-                    new_data={
-                        "required_roles": list(normalized_roles),
-                        "user_role": role,
-                        "request_available": request is not None,
-                    },
-                    request=request,  # Может быть None
-                    description=f"403 Forbidden: {method_str} {path_str} - требуется роль: {', '.join(normalized_roles)}, текущая роль: {role_label}",
-                )
+                details = {
+                    "required_roles": list(normalized_roles),
+                    "user_role": role,
+                    "request_available": request is not None,
+                }
+                if resource_type == "lab" and request is not None:
+                    # The lab namespace is not a critical table. Record denials
+                    # directly, using the matched route without patient values.
+                    from app.core.audit import get_request_id, log_audit_event
+                    from app.core.rate_limiter import get_client_ip
+
+                    route = request.scope.get("route")
+                    template = getattr(route, "path_format", None) or "/api/v1/lab"
+                    # Included routers can expose a router-relative path_format.
+                    if template.startswith("/lab/"):
+                        template = f"/api/v1{template}"
+                    log_audit_event(
+                        db=db,
+                        user_id=current_user.id,
+                        action="ACCESS_DENIED",
+                        table_name=resource_type,
+                        new_values=details,
+                        request_id=get_request_id(request),
+                        ip_address=get_client_ip(request)[:45],
+                        description=f"403 Forbidden: {method_str} {template}",
+                    )
+                else:
+                    log_critical_change(
+                        db=db,
+                        user_id=current_user.id,
+                        action="ACCESS_DENIED",
+                        table_name=resource_type or "unknown",
+                        row_id=resource_id,
+                        old_data=None,
+                        new_data=details,
+                        request=request,
+                        description=(
+                            f"403 Forbidden: {method_str} {path_str} - требуется роль: "
+                            f"{', '.join(normalized_roles)}, текущая роль: {role_label}"
+                        ),
+                    )
                 db.commit()
             except Exception as e:
-                # ✅ FIX: Если логирование не удалось, все равно выбрасываем 403
-                audit_logger = logging.getLogger(__name__)
+                # A failed audit must not expose bound values or change the denial.
+                if resource_type == "lab":
+                    try:
+                        db.rollback()
+                    except Exception:
+                        audit_logger.error("Lab denial audit rollback failed")
                 audit_logger.error(
                     "Failed to log ACCESS_DENIED audit",
                     extra={"exception_type": type(e).__name__},
-                    exc_info=True,
                 )
 
             raise HTTPException(

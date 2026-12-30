@@ -63,10 +63,11 @@ from app.models.clinic import ClinicSettings
 from app.models.encounter import Encounter
 from app.models.online_queue import DailyQueue, OnlineQueueEntry
 from app.models.payment_invoice import PaymentInvoice
+from tests._fresh_pg_schema import create_fresh_pg_tables
 
 
 @pytest.fixture
-def cart_gql_engine():
+def cart_gql_engine(bind_owner_cart_lock):
     database_url = os.environ.get("DATABASE_URL", "sqlite:///:memory:")
     url = make_url(database_url)
     if url.get_backend_name() != "postgresql":
@@ -97,7 +98,8 @@ def cart_gql_engine():
         },
     )
     try:
-        Base.metadata.create_all(engine)
+        create_fresh_pg_tables(engine, schema, Base.metadata)
+        bind_owner_cart_lock(engine)
         yield engine
     finally:
         engine.dispose()

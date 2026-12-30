@@ -136,6 +136,8 @@ export interface ReceptionQueue {
   cabinet: string | null;
   active: boolean;
   opened_at: string | null;
+  /** Actor-specific server hint; absence is not authorization. */
+  can_call_next?: boolean;
 }
 
 export interface ReceptionState {
@@ -190,6 +192,10 @@ export interface GenerateClinicQRCodeArgs {
 export interface ReceptionSlotArgs {
   specialistId: string | number;
   targetDate: string;
+}
+
+export interface CallNextQueueArgs extends ReceptionSlotArgs {
+  expectedDailyQueueId?: number;
 }
 
 export interface OpenReceptionArgs extends ReceptionSlotArgs {
