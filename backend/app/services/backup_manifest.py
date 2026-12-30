@@ -7,7 +7,8 @@ retention -> R2 upload with size+SHA-256 HeadObject verification.
 
 ``read_backup_check()`` turns that manifest into the ``checks.backup``
 block: fresh + verified => ``ok``; manifest missing => ``none``;
-too old => ``stale``; manifest without a completed R2 verification =>
+too old => ``stale``; future completion timestamp => ``unknown``;
+manifest without a completed R2 verification =>
 ``incomplete``; archive size or hash no longer matching the manifest =>
 ``hash_mismatch``. A stale/incomplete backup is NOT an API availability
 failure and must never flip the endpoint's overall status.
@@ -60,20 +61,25 @@ def read_backup_check(
         completed_dt = datetime.fromisoformat(completed)
         if completed_dt.tzinfo is None:
             completed_dt = completed_dt.replace(tzinfo=UTC)
-        age_hours = round(
-            ((now if now is not None else time.time()) - completed_dt.timestamp())
-            / 3600.0,
-            1,
-        )
+        age_hours = (
+            (now if now is not None else time.time()) - completed_dt.timestamp()
+        ) / 3600.0
     except Exception:
         return {"status": "unknown", "error": "manifest has no valid completed_at_utc"}
+
+    if age_hours < 0:
+        # A clock anomaly cannot prove a successful backup in the past.
+        return {
+            "status": "unknown",
+            "error": "manifest completed_at_utc is in the future",
+        }
 
     base: dict[str, Any] = {
         "completed_at_utc": completed or None,
         "source": manifest.get("source"),
         "schema": manifest.get("schema"),
         "archive": manifest.get("archive"),
-        "age_hours": age_hours,
+        "age_hours": round(age_hours, 1),
     }
 
     if manifest.get("r2_verified") is not True:
