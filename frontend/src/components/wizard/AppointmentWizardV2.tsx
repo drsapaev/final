@@ -138,6 +138,8 @@ import {
 
 const AppointmentWizardV2 = ({
   isOpen,
+  clinicDay = getLocalDateString(),
+  retryClinicDay,
   onClose,
   onComplete,
   completionNoticeOwner = 'wizard',
@@ -820,18 +822,22 @@ const AppointmentWizardV2 = ({
   // Владелец очереди услуги (doctor_selection_required /
   // doctor_booking_available) вычисляется backend'ом date-aware: в edit-
   // режиме это день редактируемой записи (resolveEditRecordDate — тот же
-  // SSOT, что edit-квота/сабмит), в новой записи — сегодняшний локальный
-  // день, которым addToCart штампует visit_date. Без target_date каталог
+  // SSOT, что edit-квота/сабмит), в новой записи — день клиники,
+  // которым addToCart заполняет visit_date. Без target_date каталог
   // отвечал бы для серверного «сегодня» независимо от даты записи —
   // read/write drift: каталог обещает resource-owned без врача, а
   // save-гейт на другой день требует врача → 400 на сохранении.
   const catalogTargetDate = useMemo(
-    () => (editMode ? resolveEditRecordDate(initialData) : null) ?? getLocalDateString(),
-    [editMode, initialData]
+    () => (editMode ? resolveEditRecordDate(initialData) : null) ?? clinicDay,
+    [editMode, initialData, clinicDay]
   );
 
   const loadServices = useCallback(async (): Promise<boolean> => {
     const requestId = ++servicesRequestId.current;
+    if (!catalogTargetDate) {
+      setServicesStatus('error');
+      return false;
+    }
     setServicesStatus('loading');
     try {
       // Codex P2 PR 3309 / RQ-05.b: каталог идёт через типизированный
@@ -992,20 +998,13 @@ const AppointmentWizardV2 = ({
       return;
     }
 
-    if (!consultationCartItems.length) {
+    if (!consultationCartItems.length || !catalogTargetDate) {
       setRepeatEligibilityByItemId({});
       setIsRepeatEligibilityLoading(false);
       return;
     }
 
     const patientId = wizardData.patient.id;
-    const todayLocal = (() => {
-      const now = new Date();
-      const year = now.getFullYear();
-      const month = String(now.getMonth() + 1).padStart(2, '0');
-      const day = String(now.getDate()).padStart(2, '0');
-      return `${year}-${month}-${day}`;
-    })();
 
     const initialMap: Record<string, { eligible: boolean; reason?: string; repeat_discount_percent?: number; [k: string]: unknown }> = {};
     const previewCandidates: RepeatCandidate[] = [];
@@ -1036,7 +1035,7 @@ const AppointmentWizardV2 = ({
         candidate_key: String(item.id),
         doctor_id: (item as { doctor_id?: string | number }).doctor_id,
         service_id: (item as { service_id?: string | number }).service_id,
-        visit_date: item.visit_date || todayLocal
+        visit_date: item.visit_date || catalogTargetDate
       });
     });
 
@@ -1107,21 +1106,13 @@ const AppointmentWizardV2 = ({
     return () => {
       isCancelled = true;
     };
-  }, [isOpen, wizardData.patient.id, consultationCartItems]);
+  }, [isOpen, wizardData.patient.id, consultationCartItems, catalogTargetDate]);
 
   // Fix D (Codex R1 PR 3095): исходные услуги edit-записи — единый источник
   // для сабмита и edit-квоты (см. buildEditOriginalServiceIdentity).
   const editOriginalServiceIdentity = useMemo(
     () => buildEditOriginalServiceIdentity(Boolean(editMode), initialData, servicesData),
     [editMode, initialData, servicesData]
-  );
-
-  // W2-PR2: день редактируемой записи — edit-квота и edit-сабмит целились в
-  // НЕГО, а не в «сегодня» (getLocalISODate терял будущую дату записи).
-  // Backend дополнительно канонизирует день по preferred-записям.
-  const editRecordDate = useMemo(
-    () => (editMode ? resolveEditRecordDate(initialData) : null),
-    [editMode, initialData]
   );
 
   // Codex R2 PR 3095 (P1): маршрут команды edit-записи. QR-записи
@@ -1154,6 +1145,12 @@ const AppointmentWizardV2 = ({
   // (cartQuoteRequestIdRef) — устаревший ответ не затирает новый.
   useEffect(() => {
     if (!isOpen) {
+      return;
+    }
+    if (!catalogTargetDate) {
+      cartQuoteRequestIdRef.current += 1;
+      setCartQuote(null);
+      setCartQuoteStatus('idle');
       return;
     }
 
@@ -1206,7 +1203,7 @@ const AppointmentWizardV2 = ({
       ...(quotePricingMode === 'edit_delta'
         ? {
             patientId: wizardData.patient?.id ?? null,
-            targetDate: editRecordDate ?? getLocalDateString(),
+            targetDate: catalogTargetDate,
             preferredEntryIds: Array.from(editOriginalServiceIdentity.queueIds),
           }
         : {}),
@@ -1257,7 +1254,7 @@ const AppointmentWizardV2 = ({
     }, 250);
 
     return () => clearTimeout(timeout);
-  }, [isOpen, editMode, wizardData.cart, servicesData, editOriginalServiceIdentity, editRecordDate, fullUpdateQuoteRoute, quoteRefreshNonce, wizardData.patient?.id]);
+  }, [isOpen, editMode, wizardData.cart, servicesData, editOriginalServiceIdentity, catalogTargetDate, fullUpdateQuoteRoute, quoteRefreshNonce, wizardData.patient?.id]);
 
   const repeatSuggestionSummary = useMemo(() => {
     if (!consultationCartItems.length) {
@@ -1339,7 +1336,7 @@ const AppointmentWizardV2 = ({
 
   const addToCart = (service: CartService, doctor: DoctorData | null = null) => {
     // ✅ SSOT: Всегда используем данные из servicesData
-    if (service.id == null) return;
+    if (service.id == null || !catalogTargetDate) return;
     const serviceFromData = servicesData.find((s) => String(s.id) === String(service.id));
     if (!serviceFromData) return;
     if (qrLockedDoctorId !== undefined && doctor &&
@@ -1354,7 +1351,7 @@ const AppointmentWizardV2 = ({
           serviceFromData,
           doctor,
           createIdempotencyKey(),
-          addServiceToday ? catalogTargetDate : getLocalDateString(),
+          catalogTargetDate,
         )
       }
     }));
@@ -1624,12 +1621,16 @@ const AppointmentWizardV2 = ({
     if (completionNoticeOwner === 'wizard') toast.success(message);
   };
 
-  const quoteReady = cartQuoteStatus === 'ready' && cartQuote != null;
+  // A cart may stay open through midnight. Never silently move an already
+  // selected service into another day's queue.
+  const staleDay = !editMode && !!catalogTargetDate && wizardData.cart.items.some(item =>
+    item._new_for_wizard && item.visit_date && item.visit_date !== catalogTargetDate);
+  const quoteReady = !!catalogTargetDate && !staleDay && cartQuoteStatus === 'ready' && cartQuote != null;
   const selectedPatientId = Number(wizardData.patient.id);
   const canStartBenefitReview = hasRole(['Admin']) && !editMode && currentStep === totalSteps &&
     Number.isInteger(selectedPatientId) && selectedPatientId > 0 &&
     wizardData.cart.discount_mode === 'none' && !wizardData.cart.all_free &&
-    cartQuoteStatus === 'ready' && Number(cartQuote?.total_amount) > 0;
+    quoteReady && Number(cartQuote?.total_amount) > 0;
 
   const finishBenefitReview = useCallback((verifiedTotal: string | null) => {
     const saved = pendingBenefitReviewRef.current;
@@ -1657,6 +1658,7 @@ const AppointmentWizardV2 = ({
     }
   };
   const runHandleComplete = async (reviewBenefit: boolean) => {
+    if (!catalogTargetDate || staleDay) return;
     if (addServiceToday && (addServicePatientId === null || wizardData.patient.id !== addServicePatientId)) {
       toast.error(t('misc.aw_patient_not_determined'));
       return;
@@ -2372,7 +2374,7 @@ const AppointmentWizardV2 = ({
               // W2-PR2: день редактируемой записи (зеркало edit-квоты и
               // backend-канонизации по preferred-записям) — правка будущей
               // записи больше не переносится в «сегодня».
-              targetDate: editRecordDate ?? getLocalDateString(),
+              targetDate: catalogTargetDate,
               patientData: patientDataForEditDelta,
               paymentMethod: wizardData.payment.method,
               discountMode: wizardData.cart.discount_mode,
@@ -2536,7 +2538,7 @@ const AppointmentWizardV2 = ({
               // ✅ ИСПРАВЛЕНО: Сохраняем существующие визиты и добавляем только новые
               // По сценарию 5: новые услуги создают новые визиты, существующие не изменяются
               // Но для cart endpoint нужно отправить только новые визиты (существующие уже в БД)
-              const visitDate = getLocalDateString();
+              const visitDate = catalogTargetDate;
               const newVisitsOnly = groupCartItemsByVisit(
                 newServicesWithoutDoctor.map((item) => ({
                   ...item,
@@ -2854,6 +2856,10 @@ const AppointmentWizardV2 = ({
 
   // Обработчик обновления услуг (для хедера). REG-FE-070: успех = результат загрузки.
   const handleReloadServices = async () => {
+    if (!catalogTargetDate && retryClinicDay) {
+      retryClinicDay();
+      return;
+    }
     setIsReloadingServices(true);
     try {
       const ok = await loadServices();
@@ -3203,6 +3209,7 @@ const AppointmentWizardV2 = ({
 
           {/* Контент шагов */}
           <div className="wizard-content-v2">
+            {staleDay && <p role="alert">{t('registrarPanel.today')} · {catalogTargetDate}. {t('misc.aw_services_unprocessable_readd')}</p>}
             {addServiceToday && <TodayPatientIdentity name={wizardData.patient.fio} patientId={addServicePatientId} />}
             {!editMode && !addServiceToday && currentStep === STEP_CART && wizardData.patient.id != null && (
               <div

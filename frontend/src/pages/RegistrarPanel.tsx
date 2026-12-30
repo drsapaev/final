@@ -43,7 +43,7 @@ const RegistrarPanel = () => {
   const confirm = confirmRaw;
   const { isMobile, isTablet } = useBreakpoint();
 
-  const { day: todayStr } = useClinicDay();
+  const { day: todayStr, ready: clinicDayReady, retry: retryClinicDay } = useClinicDay();
   const {
     showCalendar,
     historyDate,
@@ -435,6 +435,8 @@ const RegistrarPanel = () => {
           ErrorBoundary-guarded wizard / reschedule slots / context menu /
           payment manager / force majeure). */}
       <RegistrarDialogsLayer
+        clinicDay={clinicDayReady ? todayStr : null}
+        retryClinicDay={retryClinicDay}
         recordPreviewDialog={recordPreviewDialog}
         cancelDialog={cancelDialog}
         paymentDialog={paymentDialog}

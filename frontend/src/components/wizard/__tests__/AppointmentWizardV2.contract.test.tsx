@@ -309,7 +309,8 @@ describe('registrar patient handoff from global search', () => {
 
   it('creates a visit using the clinic calendar day rather than the browser UTC date', () => {
     const source = readWizardSource();
-    expect(source).toContain('const visitDate = getLocalDateString();');
+    expect(source).toContain('const visitDate = catalogTargetDate;');
+    expect(source).toContain('visit_date: item.visit_date || catalogTargetDate');
     expect(source).not.toContain('new Date().toISOString().split(\'T\')[0]');
   });
 });

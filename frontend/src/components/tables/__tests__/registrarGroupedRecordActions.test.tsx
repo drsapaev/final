@@ -76,6 +76,8 @@ function Worklist({ rows }: { rows: Record<string, unknown>[] }) {
     <>
       <EnhancedAppointmentsTable data={appointments as AppointmentRow[]} onActionClick={rowActions.handleTableAction} />
       <RegistrarDialogsLayer
+        clinicDay="2030-01-02"
+        retryClinicDay={noop}
         {...dialogs}
         {...rowActions}
         {...actions}

@@ -8,6 +8,7 @@ import { useRegistrarRowActions } from '../../../pages/registrar/useRegistrarRow
 import AppointmentContextMenu from '../../tables/AppointmentContextMenu';
 
 const mocks = vi.hoisted(() => ({
+  catalog: vi.fn(),
   get: vi.fn(),
   post: vi.fn(),
   createCart: vi.fn(),
@@ -35,9 +36,7 @@ vi.mock('../../../services/notify', () => ({
 vi.mock('../../../api/client', () => ({ api: { get: mocks.get, post: mocks.post } }));
 vi.mock('../../../api/registrar', () => ({
   fetchRegistrarDoctors: async () => ({ doctors: [] }),
-  fetchRegistrarServices: async () => ({ services_by_group: {
-    lab: [{ id: 4, name: 'Synthetic laboratory test', price: 120, service_code: 'L04', queue_tag: 'lab' }],
-  } }),
+  fetchRegistrarServices: mocks.catalog,
 }));
 vi.mock('../../../hooks/usePatientsApi', () => ({
   usePatientsApi: () => ({
@@ -199,6 +198,9 @@ describe('registrar benefit review and payment handoff', () => {
     vi.resetAllMocks();
     mocks.role = 'Admin';
     mocks.confirm.mockResolvedValue(true);
+    mocks.catalog.mockResolvedValue({ services_by_group: {
+      lab: [{ id: 4, name: 'Synthetic laboratory test', price: 120, service_code: 'L04', queue_tag: 'lab' }],
+    } });
     mocks.getPatient.mockResolvedValue({ id: 18, sex: 'M' });
     mocks.createCart.mockResolvedValue(savedCart);
     mocks.get.mockResolvedValue({ data: { patient_benefits: [
@@ -228,12 +230,63 @@ describe('registrar benefit review and payment handoff', () => {
     expect(mocks.createCart).not.toHaveBeenCalled();
   });
 
+  it('waits for the clinic clock and submits new visits on the same date as the catalog', async () => {
+    mocks.role = 'Registrar';
+    const day = '2030-01-01';
+    const { rerender } = render(<AppointmentWizardV2 isOpen clinicDay={null} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Select test patient' }));
+    fireEvent.click(screen.getByRole('button', { name: 'misc.aw_next' }));
+    expect(mocks.catalog).not.toHaveBeenCalled();
+    const add = screen.getByRole('button', { name: 'Add service through catalog' });
+    expect(add).toBeDisabled();
+    rerender(<AppointmentWizardV2 isOpen clinicDay={day} />);
+    await waitFor(() => expect(add).toBeEnabled());
+    expect(mocks.catalog).toHaveBeenCalledWith(day);
+    fireEvent.click(add);
+    const finish = screen.getByRole('button', { name: 'misc.aw_finish' });
+    await waitFor(() => expect(finish).toBeEnabled());
+    await act(async () => { fireEvent.click(finish); });
+    expect(mocks.createCart).toHaveBeenCalledWith(expect.objectContaining({
+      patient_id: 18, visits: [expect.objectContaining({ visit_date: day })],
+    }), expect.anything());
+  });
+
+  it('refuses stale new lines after a clinic midnight without submitting a previous-day visit', async () => {
+    mocks.role = 'Registrar';
+    const { rerender } = render(<AppointmentWizardV2 isOpen clinicDay="2030-01-01" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Select test patient' }));
+    fireEvent.click(screen.getByRole('button', { name: 'misc.aw_next' }));
+    const add = screen.getByRole('button', { name: 'Add service through catalog' });
+    await waitFor(() => expect(add).toBeEnabled());
+    fireEvent.click(add);
+    const finish = screen.getByRole('button', { name: 'misc.aw_finish' });
+    await waitFor(() => expect(finish).toBeEnabled());
+    rerender(<AppointmentWizardV2 isOpen clinicDay="2030-01-02" />);
+    await waitFor(() => expect(mocks.catalog).toHaveBeenLastCalledWith('2030-01-02'));
+    expect(screen.getByText(/misc.aw_services_unprocessable_readd/)).toBeVisible();
+    expect(finish).toBeDisabled();
+    fireEvent.keyDown(document, { key: 'Enter', ctrlKey: true });
+    expect(mocks.confirm).not.toHaveBeenCalled();
+    expect(mocks.createCart).not.toHaveBeenCalled();
+  });
+
+  it('keeps a future edit on its own date even when the clinic clock changes', async () => {
+    const initialData = { ...historicalQr, record_date: '2030-02-02', patient_id: 18 };
+    const { rerender } = render(
+      <AppointmentWizardV2 isOpen editMode initialData={initialData} clinicDay="2030-01-01" />,
+    );
+    await waitFor(() => expect(mocks.catalog).toHaveBeenCalledWith('2030-02-02'));
+    rerender(<AppointmentWizardV2 isOpen editMode initialData={initialData} clinicDay="2030-01-02" />);
+    expect(mocks.catalog).toHaveBeenCalledTimes(1);
+  });
+
   it('retries the add-today cart for the linked QR patient with the same idempotency key', async () => {
     mocks.role = 'Registrar';
     mocks.createCart.mockRejectedValueOnce(new Error('Synthetic response loss'));
     render(
       <AppointmentWizardV2
         isOpen
+        clinicDay="2030-01-02"
         initialData={{ add_service_today: true, patient_id: 18, patient_fio: 'SYNTHETIC-4317' }}
       />,
     );
@@ -253,7 +306,7 @@ describe('registrar benefit review and payment handoff', () => {
     expect(body).toMatchObject({
       patient_id: 18,
       today_only: true,
-      visits: [{ visit_date: getLocalDateString(), services: [{ service_id: 4, quantity: 1 }] }],
+      visits: [{ visit_date: '2030-01-02', services: [{ service_id: 4, quantity: 1 }] }],
     });
     expect(options).toEqual({ idempotencyKey: expect.any(String) });
     expect(mocks.createCart.mock.calls[1]).toEqual([body, options]);

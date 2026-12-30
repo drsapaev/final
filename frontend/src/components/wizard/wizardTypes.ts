@@ -73,6 +73,9 @@ export interface RepeatCandidate {
 }
 
 export interface WizardProps {
+  /** Registrar passes null until the server confirms the clinic day. */
+  clinicDay?: string | null;
+  retryClinicDay?: () => void;
   isOpen?: boolean;
   onClose?: () => void;
   onComplete?: (result: unknown) => void;
