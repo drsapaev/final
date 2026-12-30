@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session
 
 from app.db.base_class import Base
@@ -19,6 +19,7 @@ from app.models.encounter import Encounter
 from app.models.patient import Patient
 from app.models.payment import Payment
 from app.models.payment_invoice import PaymentInvoice, PaymentInvoiceVisit
+from app.models.refund_deposit import DepositTransaction, PatientDeposit
 from app.models.service import Service
 from app.models.visit import Visit, VisitService
 from app.services.encounter_financial_fence import (
@@ -76,6 +77,79 @@ def test_preflight_union_supports_multiple_groups_and_partial_payments(case):
                                          SimpleNamespace(id=1), commit=False)
     assert db.query(Payment).count() == 4
     db.commit()
+
+
+def test_new_payment_locks_mutex_once_per_preflight_and_rechecks_each_call(case):
+    db, ids = case
+    service = PaymentInvariantService(db)
+    locks = []
+
+    def count_mutex(conn, cursor, statement, parameters, context, executemany):
+        if statement.lower().startswith("update provider_reconciliation_mutex"):
+            locks.append(statement)
+
+    engine = db.get_bind()
+    event.listen(engine, "before_cursor_execute", count_mutex)
+    try:
+        service.preflight_new_payment(ids[:2])
+        assert len(locks) == 1
+        service.preflight_new_payment([ids[0]])
+        assert len(locks) == 2
+    finally:
+        event.remove(engine, "before_cursor_execute", count_mutex)
+
+
+def test_new_payment_checks_historical_debits_across_the_original_locked_batch(case):
+    db, ids = case
+    # The first visit's encounter does not include the last visit. The
+    # original batch locked both groups before this single-leg collection.
+    deposit = PatientDeposit(patient_id=db.get(Visit, ids[0]).patient_id)
+    db.add(deposit)
+    db.flush()
+    db.add(DepositTransaction(
+        deposit_id=deposit.id, visit_id=ids[-1], transaction_type="debit",
+        amount=Decimal("1.00"), balance_after=Decimal("0.00"),
+    ))
+    db.commit()
+    service = PaymentInvariantService(db)
+    service.preflight_payment_groups(ids[:2])
+    with pytest.raises(HTTPException) as exc:
+        service.preflight_new_payment([ids[0]])
+    assert exc.value.status_code == 409 and "списание с депозита" in exc.value.detail
+    assert not db.in_transaction()
+    assert db.query(Payment).count() == 0
+
+
+@pytest.mark.parametrize("edge", ["new_invoice", "new_visit", "removed_link"])
+def test_new_payment_rechecks_both_ends_of_locked_invoice_links(case, edge):
+    db, ids = case
+    invoice = PaymentInvoice(
+        patient_id=db.get(Visit, ids[0]).patient_id, total_amount=Decimal("2.00"),
+        status="pending", currency="UZS",
+    )
+    db.add(invoice)
+    db.flush()
+    link = PaymentInvoiceVisit(
+        invoice_id=invoice.id, visit_id=ids[0], visit_amount=Decimal("2.00")
+    )
+    if edge != "new_invoice":
+        db.add(link)
+    db.commit()
+    service = PaymentInvariantService(db)
+    service.preflight_payment_groups([ids[0]])
+    if edge == "new_invoice":
+        db.add(link)
+    elif edge == "new_visit":
+        db.add(PaymentInvoiceVisit(
+            invoice_id=invoice.id, visit_id=ids[1], visit_amount=Decimal("0.00")
+        ))
+    else:
+        db.delete(link)
+    db.flush()
+    with pytest.raises(HTTPException) as exc:
+        service.preflight_new_payment([ids[0]])
+    assert exc.value.status_code == 409 and "Состав счётов" in exc.value.detail
+    assert not db.in_transaction()
 
 
 def test_preflight_checks_pending_on_sibling_visit_and_rolls_back(case):

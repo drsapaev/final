@@ -129,7 +129,7 @@ from app.services.encounter_financial_fence import (
 )
 from app.services.payment_refund_guard import (
     CASHIER_IMMEDIATE_PAID_METHODS,
-    require_clear_visit_debit_history,
+    _require_clear_debit_history,
 )
 
 logger = logging.getLogger(__name__)
@@ -152,10 +152,10 @@ class PaymentInvariantService:
     def __init__(self, db: Session) -> None:
         self.db = db
 
-    def preflight_payment_groups(self, visit_ids: list[int]) -> None:
+    def preflight_payment_groups(self, visit_ids: list[int]) -> tuple[int, ...]:
         """Check every affected group before payment writes or visit locks."""
         try:
-            preflight_payment_groups(self.db, visit_ids)
+            return preflight_payment_groups(self.db, visit_ids)
         except FinancialFenceError as exc:
             # A grouped caller may have already flushed earlier legs. Never
             # leave a partially guarded financial transaction commit-able.
@@ -177,9 +177,17 @@ class PaymentInvariantService:
 
     def preflight_new_payment(self, visit_ids: list[int]) -> None:
         """Check settlement evidence before any new collection."""
-        self.preflight_payment_groups(visit_ids)
+        # Use the entire just-verified closure, not just the requested leg.
+        # Re-entering preflight here would immediately repeat the same group
+        # and mutex checks while every other cashier is waiting on that row.
+        locked_ids = self.preflight_payment_groups(visit_ids)
         try:
-            require_clear_visit_debit_history(self.db, visit_ids[0])
+            schema = (
+                _financial_schema(self.db)
+                if self.db.get_bind().dialect.name == "postgresql"
+                else None
+            )
+            _require_clear_debit_history(self.db, locked_ids, schema)
         except FinancialFenceError as exc:
             self.db.rollback()
             raise HTTPException(status_code=409, detail=str(exc)) from exc

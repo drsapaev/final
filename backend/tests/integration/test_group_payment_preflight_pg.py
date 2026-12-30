@@ -37,6 +37,7 @@ from app.services.encounter_financial_fence import (
     FinancialFenceError,
     _financial_schema,
     _lock_full_financial_closure,
+    _verify_complete_backend_reads,
     acquire_reconciliation_mutex,
     lock_financial_group,
     preflight_payment_groups,
@@ -249,6 +250,23 @@ def test_active_reservation_serializes_with_payment_preflight_both_orders(pg_cas
         assert conn.execute(text("SHOW lock_timeout")).scalar_one() == "5s"
 
 
+def test_column_grants_keep_all_three_relations_locked_through_policy_checks(pg_case):
+    runtime, _, _ = pg_case
+    with Session(runtime) as db:
+        db.connection()
+        schema = _financial_schema(db)
+        _verify_complete_backend_reads(db, schema)
+        locked = db.scalars(text("""
+            SELECT c.relname FROM pg_catalog.pg_locks l
+            JOIN pg_catalog.pg_class c ON c.oid = l.relation
+            JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+            WHERE l.pid = pg_catalog.pg_backend_pid()
+              AND n.nspname = current_schema()
+              AND l.granted AND l.mode = 'AccessShareLock'
+        """))
+        assert {"payments", "payment_visits", "provider_active_visit_reservations"} <= set(locked)
+
+
 def test_hidden_reservations_cannot_be_treated_as_absent(pg_case):
     runtime, ids, admin_engine = pg_case
     with admin_engine.begin() as conn:
@@ -262,18 +280,31 @@ def test_hidden_reservations_cannot_be_treated_as_absent(pg_case):
 
 def test_hourly_report_nonowner_force_rls_rejects_hidden_payments(pg_case):
     import asyncio
-    from datetime import datetime
+    from datetime import UTC, datetime
 
     from app.api.v1.endpoints.cashier._stats import get_hourly_stats_by_currency
+    from app.models.clinic import ClinicSettings
     from app.models.payment import Payment
 
     runtime, ids, admin_engine = pg_case
     with Session(admin_engine) as db:
+        db.add(ClinicSettings(category="queue", key="timezone", value="Asia/Tashkent"))
         db.add(Payment(visit_id=ids[0], amount=Decimal("10.25"), currency="USD", method="cash",
-                       status="paid", created_at=datetime(2099, 1, 1, 10, 30)))
+                       status="paid", created_at=datetime(2099, 1, 1, 5, 30, tzinfo=UTC)))
         db.commit()
     with admin_engine.begin() as conn:
         schema = conn.dialect.default_schema_name
+        # Hourly buckets use the clinic clock. Isolate the payment policy
+        # under test by making only the synthetic timezone visible.
+        role = conn.dialect.identifier_preparer.quote_identifier(runtime.url.username)
+        settings = f'"{schema}".clinic_settings'
+        conn.exec_driver_sql(f"ALTER TABLE {settings} ENABLE ROW LEVEL SECURITY")
+        conn.exec_driver_sql(f"ALTER TABLE {settings} FORCE ROW LEVEL SECURITY")
+        conn.exec_driver_sql(f"GRANT SELECT ON {settings} TO {role}")
+        conn.exec_driver_sql(
+            f"CREATE POLICY read_timezone ON {settings} FOR SELECT TO {role} "
+            "USING (category = 'queue' AND key = 'timezone')"
+        )
     with Session(runtime) as db:
         db.connection()  # The pre-auth schema pin initializes the dialect first.
         data = asyncio.run(get_hourly_stats_by_currency(db=db, current_user=None, target_date=date(2099, 1, 1)))
