@@ -2,7 +2,14 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, BackgroundTasks, Depends
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    HTTPException,
+    Request,
+    Response,
+)
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
 
@@ -22,6 +29,10 @@ from app.schemas.nurse_serving import (
     NurseServingStationResponse,
 )
 from app.services import diagnostic_study as service
+from app.services.patient_access_audit import (
+    PatientAccessAuditError,
+    log_patient_access_many,
+)
 
 router = APIRouter()
 DB = Annotated[Session, Depends(get_db)]
@@ -58,19 +69,75 @@ def repeat_diagnostic_referral(
     return service.repeat_order(db, actor, referral_id, data)
 
 
+def _audit_reads(
+    db: Session,
+    actor: User,
+    request: Request,
+    response: Response,
+    kind: str,
+    entries: list[tuple[int, str | None]],
+) -> None:
+    response.headers["Cache-Control"] = "private, no-store"
+    if not entries:
+        return
+    try:
+        log_patient_access_many(
+            db,
+            actor_user=actor,
+            resource_entries=entries,
+            resource_type=kind,
+            action="read",
+            request=request,
+            required=True,
+        )
+    except PatientAccessAuditError:
+        raise HTTPException(
+            status_code=503,
+            detail="Не удалось зарегистрировать просмотр. Повторите позже.",
+            headers={"Cache-Control": "no-store"},
+        ) from None
+
+
+def _results(
+    db: Session, actor: User, request: Request, response: Response, visit_id: int | None
+) -> list[dto.Result]:
+    rows = service.inbox(db, actor, visit_id)
+    # A referral can have several signed versions, including amendments.
+    _audit_reads(
+        db,
+        actor,
+        request,
+        response,
+        "diagnostic_result",
+        [(row.patient_id, f"{row.id}:{row.version}") for row in rows],
+    )
+    return rows
+
+
 @router.get("/pending", response_model=list[dto.Pending])
-def pending(db: DB, actor: Registrar):
-    return service.pending(db)
+def pending(db: DB, actor: Registrar, request: Request, response: Response):
+    rows = service.pending(db)
+    _audit_reads(
+        db,
+        actor,
+        request,
+        response,
+        "diagnostic_referral",
+        [(row.patient_id, str(row.id)) for row in rows],
+    )
+    return rows
 
 
 @router.get("/inbox", response_model=list[dto.Result])
-def inbox(db: DB, actor: Physician):
-    return service.inbox(db, actor)
+def inbox(db: DB, actor: Physician, request: Request, response: Response):
+    return _results(db, actor, request, response, None)
 
 
 @router.get("/visits/{visit_id}/results", response_model=list[dto.Result])
-def visit_results(visit_id: int, db: DB, actor: Physician):
-    return service.inbox(db, actor, visit_id)
+def visit_results(
+    visit_id: int, db: DB, actor: Physician, request: Request, response: Response
+):
+    return _results(db, actor, request, response, visit_id)
 
 
 @router.post("/referrals/{referral_id}/acknowledge", response_model=dto.Version)
@@ -84,15 +151,34 @@ def rooms(db: DB, actor: Physician):
 
 
 @router.get("/rooms/{room_id}/queue", response_model=NurseServingStationResponse)
-def queue(room_id: int, db: DB, actor: Physician):
-    return _run(
+def queue(room_id: int, db: DB, actor: Physician, request: Request, response: Response):
+    state = _run(
         lambda: service.DiagnosticStation(db).get_station_state(actor.id, room_id)
     )
+    # my_entry is an alias of an active claim. Anonymous tickets have no subject.
+    _audit_reads(
+        db,
+        actor,
+        request,
+        response,
+        "diagnostic_queue_entry",
+        [
+            (entry["patient_id"], str(entry["id"]))
+            for group in ("waiting", "active", "late_pending")
+            for entry in state[group]
+            if entry["patient_id"] is not None
+        ],
+    )
+    return state
 
 
 @router.post("/rooms/{room_id}/call", response_model=NurseServingCallNextResponse)
 async def call(
-    room_id: int, db: DB, actor: Physician, audit: Audit, background_tasks: BackgroundTasks
+    room_id: int,
+    db: DB,
+    actor: Physician,
+    audit: Audit,
+    background_tasks: BackgroundTasks,
 ):
     result = await run_in_threadpool(
         lambda: _run(
@@ -208,8 +294,19 @@ def interrupt_entry(
 
 
 @router.get("/rooms/{room_id}/studies", response_model=list[dto.Study])
-def studies(room_id: int, db: DB, actor: Physician):
-    return service.studies(db, actor, room_id)
+def studies(
+    room_id: int, db: DB, actor: Physician, request: Request, response: Response
+):
+    rows = service.studies(db, actor, room_id)
+    _audit_reads(
+        db,
+        actor,
+        request,
+        response,
+        "diagnostic_study",
+        [(row.patient_id, str(row.execution_id)) for row in rows],
+    )
+    return rows
 
 
 @router.post("/rooms/{room_id}/studies/{execution_id}/sign", response_model=dto.Version)

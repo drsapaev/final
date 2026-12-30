@@ -12,6 +12,7 @@ from app.models.diagnostic_study import (
     DiagnosticResult,
 )
 from app.models.online_queue import OnlineQueueEntry
+from app.models.patient_access_audit import PatientAccessAuditLog
 from app.models.service import Service
 from app.models.service_execution import ServiceExecution
 from app.models.visit import Visit
@@ -45,7 +46,14 @@ BASE = "/api/v1/diagnostics"
     ],
 )
 def test_imaging_workflow(
-    client, db_session, admin_user, registrar_user, tag, via_nurse, scenario
+    client,
+    db_session,
+    admin_user,
+    registrar_user,
+    tag,
+    via_nurse,
+    scenario,
+    monkeypatch,
 ):
     db = db_session
     source = _user(db, "referring", "Doctor")
@@ -123,6 +131,30 @@ def test_imaging_workflow(
     db.commit()
     referral = send(registrar_user, "GET", BASE + "/pending")[0]
     assert referral["id"] == response["id"]
+
+    def reads(user, kind, key):
+        return (
+            db.query(PatientAccessAuditLog)
+            .filter_by(
+                actor_staff_user_id=user.id,
+                subject_patient_id=patient.id,
+                resource_type=kind,
+                resource_id=str(key),
+                action="read",
+            )
+            .count()
+        )
+
+    assert reads(registrar_user, "diagnostic_referral", referral["id"]) == 1
+    if scenario == "repeat":
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                "app.services.patient_access_audit._build_patient_access_entry",
+                lambda *args, **kwargs: None,
+            )
+            error = send(registrar_user, "GET", BASE + "/pending", expected=(503,))
+            assert set(error) == {"detail"}
+        assert reads(registrar_user, "diagnostic_referral", referral["id"]) == 1
     if scenario == "referral":
         service.active = False
         db.commit()
@@ -216,6 +248,8 @@ def test_imaging_workflow(
         registrar_user, "GET", BASE + "/pending"
     )
     assert not send(source, "GET", BASE + "/inbox")
+    send(signer, "GET", room + "/queue")
+    assert reads(signer, "diagnostic_queue_entry", entry.id) == 1
     actor = nurse if via_nurse else signer
     prefix = "/api/v1/nurse/serving" if via_nurse else BASE
     station = prefix + f"/queue-resources/{resource.id}" if via_nurse else room
@@ -292,6 +326,7 @@ def test_imaging_workflow(
         pay_rest()
     send(actor, "POST", complete)
     assert send(signer, "GET", room + "/studies")[0]["execution_id"] == eid
+    assert reads(signer, "diagnostic_study", eid) == 1
     send(nurse, "POST", sign, data, (403,))
     send(source, "POST", sign, data, (403,))
     assert db.get(Visit, order.visit_id).status == "in_progress"
@@ -306,6 +341,8 @@ def test_imaging_workflow(
     assert not result["acknowledged"] and result["version"] == 1
     assert send(source, "GET", BASE + f"/visits/{visit.id}/results") == [result]
     assert not send(signer, "GET", BASE + "/inbox")
+    assert reads(source, "diagnostic_result", f"{order.id}:1") == 2
+    assert reads(signer, "diagnostic_result", f"{order.id}:1") == 0
     ack = BASE + f"/referrals/{order.id}/acknowledge"
     send(source, "POST", ack, {"version": 1})
     assert send(source, "GET", BASE + "/inbox")[0]["acknowledged"]
