@@ -11765,6 +11765,8 @@ const uzLatn = {
     cv_confirmed: 'Tashrif tasdiqlandi!',
     cv_queue_numbers: 'Navbatdagi raqamingiz',
     cv_error: 'Tasdiqlash xatosi. Yana urinib ko\'ring.',
+    cv_result_unknown: 'Tasdiqlash natijasi noma’lum. Tashrif allaqachon tasdiqlangan bo‘lishi mumkin.',
+    cv_result_unknown_hint: 'Qayta yozilishdan oldin tashrif holatini klinikadan aniqlashtiring.',
     cv_btn_retry: 'Qayta urinish',
     // ─── ForgotPassword.jsx — password strength labels ────────────────────
     fp_strength_very_weak: 'Juda kuchsiz',
