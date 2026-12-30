@@ -855,6 +855,7 @@ export const useAppointmentsTableRenderers = ({ t, services, data, preferCanonic
 export interface AppointmentsTableColumnsDeps {
   t: AppointmentsTranslationFn;
   isDoctorView: boolean;
+  canEditRegistration?: boolean;
   compactRegistrarWorklist?: boolean;
   registrarWorklist?: boolean;
   viewOnly?: boolean;
@@ -876,6 +877,7 @@ export interface AppointmentsTableColumnsDeps {
 export const buildAppointmentsTableColumns = ({
   t,
   isDoctorView,
+  canEditRegistration = false,
   registrarWorklist = false,
   compactRegistrarWorklist = false,
   viewOnly = false,
@@ -1510,7 +1512,7 @@ export const buildAppointmentsTableColumns = ({
           actions.push(['add_today', t('registrarPanel.addToday')]);
         }
         if (row.patient_phone) actions.push(['phone', t('misc.eat_phone')]);
-        if (!multiple) actions.push(['edit', t('misc.eat_edit')]);
+        if (canEditRegistration && !multiple) actions.push(['edit', t('misc.eat_edit')]);
         if (canTransferQueue) actions.push(['transfer_queue', t('registrarPanel.rp_transfer_action')]);
         if (canReschedule) actions.push(['reschedule', t('misc.eat_reschedule_aria')]);
         if (canCancel) actions.push(['cancel', t('misc.eat_cancel_aria')]);
@@ -1676,22 +1678,25 @@ export const buildAppointmentsTableColumns = ({
           </button>
           </Tooltip>
 
-          <Tooltip content={t('misc.eat_edit')}>
-            <button
-            className="action-button"
-            onMouseDown={(e: React.MouseEvent<HTMLElement>) => {
-              e.preventDefault();
-              e?.stopPropagation();
-            }}
-            onClick={(e: React.MouseEvent<HTMLElement>) => {
-              e.preventDefault();
-              e?.stopPropagation();
-              onActionClick?.('edit', row as unknown as AppointmentRow, e);
-            }}
-            aria-label={t('misc.eat_edit')}>
-            <Edit size={14} />
-          </button>
-          </Tooltip>
+          {canEditRegistration && (
+            <Tooltip content={t('misc.eat_edit')}>
+              <button
+                type="button"
+                className="action-button"
+                onMouseDown={event => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                }}
+                onClick={event => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  onActionClick?.('edit', row, event);
+                }}
+                aria-label={t('misc.eat_edit')}>
+                <Edit size={14} />
+              </button>
+            </Tooltip>
+          )}
 
           {/* EMR (doctor view) */}
           {canViewEmr ? (

@@ -26,7 +26,7 @@ import ModernDialog from '../dialogs/ModernDialog';
 import {
   Input, Button, Tooltip,
 } from '../ui/macos';
-import { useRoleAccess } from '../common/RoleGuard';
+import { useAppointmentWizardAccess } from './useAppointmentWizardAccess';
 import { normalizeCategoryCode } from '../../utils/serviceCodeUtils';
 import { formatDateDisplay, getLocalDateString } from '../../utils/dateUtils';
 import {
@@ -150,10 +150,7 @@ const AppointmentWizardV2 = ({
   initialData = null // ✨ НОВОЕ: Данные для редактирования
 }: WizardProps) => {
   // Проверка прав доступа
-  const { hasRole } = useRoleAccess();
-  // REC-3: 'Receptionist' dropped from the wizard allow-list — the route
-  // alias is gone and the canonical spelling is 'Registrar'.
-  const hasRegistrarAccess = hasRole(['Admin', 'Registrar']);
+  const { hasRole, hasRegistrarAccess } = useAppointmentWizardAccess();
   const { addServiceToday, linkedTodayPatientId, canChooseTodayCard, addServicePatientId,
     awaitingTodayCard, setTodayCardChoice } = useTodayPatientCardChoice(initialData, editMode);
 
