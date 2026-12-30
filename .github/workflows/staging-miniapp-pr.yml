@@ -905,7 +905,7 @@ jobs:
         github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
         github.run_attempt == '1' && github.ref == 'refs/heads/main' && github.workflow_sha == github.sha &&
         github.workflow_ref == 'drsapaev/final/.github/workflows/staging-miniapp-native-live.yml@refs/heads/main' &&
-        inputs.source-sha == '892d40090aab5f0632204bb8537eebd07a28d8a9')) &&
+        inputs.source-sha == '42e75788d8e42c37a22102a432a52cf5d9c0aba2')) &&
       (!inputs.native-registrar-candidate ||
        (inputs.native-registrar-arq && inputs.native-arq && !inputs.native-lab-arq &&
         !inputs.native-lab-release && !inputs.native-lab-candidate && !inputs.native-protected &&
@@ -1312,7 +1312,7 @@ jobs:
             cat > "$d/verify-lab-candidate.sh" <<'SH'
           set -euo pipefail
           source=$1 sha=$2 workflow=$3 phase=$4
-          test "$sha" = 892d40090aab5f0632204bb8537eebd07a28d8a9
+          test "$sha" = 42e75788d8e42c37a22102a432a52cf5d9c0aba2
           [[ "$workflow" =~ ^[a-f0-9]{40}$ ]]
           test "$GITHUB_REPOSITORY" = drsapaev/final
           test "$GITHUB_EVENT_NAME" = workflow_dispatch
@@ -1326,7 +1326,7 @@ jobs:
             refs/heads/main:refs/remotes/origin/main
           test "$(git -C "$source" rev-parse refs/remotes/origin/main)" = "$workflow"
           git -C "$source" merge-base --is-ancestor "$sha" "$workflow"
-          test "$(git -C "$source" rev-parse "$sha^{tree}")" = 8f35397b3087a8238a3ac84d227ae98df4ac9f4e
+          test "$(git -C "$source" rev-parse "$sha^{tree}")" = fc8f6ad63354d92fd3664934f4cf6e48db9165da
           test "$(git -C "$source" rev-parse "$sha:docs/audit-registry/registry.json")" = 093968f1364b9eb8004d6c5bf6bfa753e6f85045
           # Require the reviewed worker blob in both the candidate and the trusted workflow.
           test "$(git -C "$source" rev-parse "$sha:ops/scripts/staging_lab_arq_worker.py")" = 18ea5817a158cc43f544b78b17097bf04813b274
@@ -2355,8 +2355,8 @@ jobs:
             observed+=("--observed-head=$head")
           done
           python3 -I -B "$checker" --repo "$d/source" --target-sha "$REVIEWED_SHA" \
-            --candidate-sha 892d40090aab5f0632204bb8537eebd07a28d8a9 --executed-sha "$executed_sha" \
-            --declared-head 0180_free_visit_guard "${observed[@]}" >> "$GITHUB_STEP_SUMMARY"
+            --candidate-sha 42e75788d8e42c37a22102a432a52cf5d9c0aba2 --executed-sha "$executed_sha" \
+            --declared-head 0181_cart_rls_visibility "${observed[@]}" >> "$GITHUB_STEP_SUMMARY"
       - name: Verify Mini App revision and reject out-of-scope requests
         shell: bash
         run: |
@@ -2413,7 +2413,7 @@ jobs:
           )
           candidate_lab = (
               lab_probe and candidate == "true" and release == registrar == "false"
-              and reviewed == "892d40090aab5f0632204bb8537eebd07a28d8a9"
+              and reviewed == "42e75788d8e42c37a22102a432a52cf5d9c0aba2"
           )
           if legacy_lab or candidate_lab:
               routes.append(f'    ~^POST:{prefix}sessions/list$ api;')
