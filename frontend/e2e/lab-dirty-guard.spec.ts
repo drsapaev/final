@@ -2390,7 +2390,8 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     ));
     await addButton.click();
     await createSent;
-    expect(reportInstanceCreatePostCount).toBe(1);
+    // Событие request может опередить обработчик route, который считает POST.
+    await expect.poll(() => reportInstanceCreatePostCount).toBe(1);
     await expect(addButton).toBeDisabled();
 
     // Refresh/close при чистых черновиках и висящем CREATE: beforeunload
