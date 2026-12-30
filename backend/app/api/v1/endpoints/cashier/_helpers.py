@@ -579,7 +579,13 @@ async def _emit_payment_notification(
         if not recipient:
             return
 
-        amount_value = _decimal_to_float(getattr(payment, "amount", None))
+        currency = _cashier_payment_currency(getattr(payment, "currency", None))
+        # A final refund may itself return just the balance after earlier
+        # partial refunds. Never describe the original charge as this refund.
+        refund = change_type in {"partial_refund", "full_refund"}
+        amount_value = _decimal_to_float(
+            (extra_metadata or {}).get("refund_amount") if refund else payment.amount
+        )
         metadata: dict[str, Any] = {
             "payment_id": payment.id,
             "visit_id": payment.visit_id,
@@ -588,6 +594,8 @@ async def _emit_payment_notification(
             "payment_method": getattr(payment, "method", None),
             "change_type": change_type,
         }
+        if currency is not None:
+            metadata["currency"] = currency
         if amount_value is not None:
             metadata["amount"] = amount_value
         if reason:
@@ -613,8 +621,8 @@ async def _emit_payment_notification(
         }
         title = title_map.get(change_type, "Обновление статуса платежа")
         message = message_map.get(change_type, "Статус платежа обновлен.")
-        if amount_value is not None:
-            message = f"{message} Сумма: {amount_value:,.2f} UZS."
+        if amount_value is not None and currency is not None:
+            message = f"{message} Сумма: {amount_value:,.2f} {currency}."
 
         await notification_sender_service.send_canonical_notification_to_user(
             db=db,

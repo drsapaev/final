@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import date
 from decimal import Decimal
+from uuid import uuid4
 
 from app.core.security import get_password_hash
 from app.models.appointment import Appointment
@@ -790,3 +791,35 @@ def test_cashier_confirm_completed_payment_does_not_downgrade_status(
     assert payment.status == "completed"
     assert invoice.status == "paid"
     assert invoice.paid_at is not None
+
+
+def test_refund_notices_use_the_operation_amount_and_payment_currency(
+    client, db_session, admin_auth_headers,
+):
+    from app.services.notification_platform._rest import RestMixin
+
+    patient, visit = _create_patient_visit(db_session, suffix="0188")
+    payment = Payment(
+        visit_id=visit.id, amount=Decimal("10.00"), method="cash", currency="USD", status="paid",
+    )
+    db_session.add(payment)
+    db_session.commit()
+    path = f"/api/v1/cashier/payments/{payment.id}/refund"
+    for amount in ("1.25", "8.75"):
+        body = {"amount": amount, "reason": "SYNTHETIC", "client_request_id": str(uuid4())}
+        for _ in range(2):
+            result = client.post(path, headers=admin_auth_headers, json=body)
+            assert result.status_code == 200, result.text
+    events = _payment_event_deliveries(db_session, recipient_id=patient.user_id)
+    assert len(events) == 2
+    for (delivery, event), kind, amount in zip(
+        events, ("partial_refund", "full_refund"), (1.25, 8.75), strict=True,
+    ):
+        metadata = event.payload_snapshot["metadata"]
+        assert metadata["change_type"] == kind
+        assert metadata["amount"] == metadata["refund_amount"] == amount
+        assert metadata["currency"] == "USD"
+        assert event.message.endswith(f"{amount:.2f} USD.")
+        visible = RestMixin().serialize_delivery(delivery)
+        assert visible["payload_snapshot"]["metadata"] == {}
+        assert "USD" not in visible["message"]
