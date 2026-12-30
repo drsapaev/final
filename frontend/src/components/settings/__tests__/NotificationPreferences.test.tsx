@@ -128,6 +128,38 @@ describe('NotificationPreferences', () => {
     expect(await screen.findByText('Каналы уведомлений')).toBeInTheDocument();
   });
 
+  it('gives every channel and runtime preference switch a distinct accessible name', async () => {
+    renderPreferences(<NotificationPreferences />);
+
+    await screen.findByText('Каналы уведомлений');
+
+    const email = screen.getByRole('switch', { name: 'Email уведомления: Напоминания о записи' });
+    const sms = screen.getByRole('switch', { name: 'SMS уведомления: Напоминания о записи' });
+    const push = screen.getByRole('switch', { name: 'Push уведомления: Напоминания о записи' });
+
+    expect(email).toBeChecked();
+    expect(sms).not.toBeChecked();
+    expect(push).toBeChecked();
+    expect(screen.getByRole('switch', { name: 'Уведомления в выходные' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Загрузить anti-noise policy' }));
+    await screen.findByRole('switch', { name: 'Realtime desktop канал' });
+    expect(screen.getByRole('switch', { name: 'Do Not Disturb' })).toBeInTheDocument();
+    expect(screen.getByRole('switch', { name: 'DND всегда включён' })).toBeDisabled();
+    expect(screen.getByRole('switch', { name: 'Realtime: Критический результат лаборатории' })).toBeInTheDocument();
+
+    const switches = screen.getAllByRole('switch');
+    const names = switches.map((control) => control.getAttribute('aria-label'));
+    expect(names).not.toContain('Toggle setting');
+    expect(names.every(Boolean)).toBe(true);
+    expect(new Set(names).size).toBe(switches.length);
+
+    fireEvent.click(sms);
+    expect(sms).toBeChecked();
+    expect(email).toBeChecked();
+    expect(push).toBeChecked();
+  });
+
   it('saves edited notification settings as a batch', async () => {
     notificationUpdateSettings.mockResolvedValue({
       ...baseSettings,
