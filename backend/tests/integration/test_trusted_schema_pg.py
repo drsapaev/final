@@ -514,9 +514,16 @@ def test_public_tables_and_data_not_read_before_pin(trusted_pg):
         sa.event.remove(engine, "before_cursor_execute", record)
 
 
-def test_schema_pin_batches_live_checks_on_each_call(trusted_pg):
+@pytest.mark.parametrize("rls", [False, True])
+def test_schema_pin_batches_live_checks_on_each_call(trusted_pg, rls):
     """Batch the two auth relations, never reuse an earlier authorization."""
     engine, schema, owner, runtime, _, _ = trusted_pg
+    if rls:
+        quote = engine.dialect.identifier_preparer.quote_identifier
+        table = f"{quote(schema)}.token_blacklist"
+        with engine.begin() as db:
+            db.exec_driver_sql(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY")
+            db.exec_driver_sql(f"CREATE POLICY synthetic_visible ON {table} FOR SELECT TO {quote(runtime)} USING (true)")
     with Session(engine) as db:
         _session_as(db, runtime)
         observed = []
@@ -528,8 +535,10 @@ def test_schema_pin_batches_live_checks_on_each_call(trusted_pg):
         for _ in range(2):
             observed.clear()
             _pin(db, schema, owner, runtime)
-            assert len(observed) <= 7
+            assert len(observed) <= 5
             locks = [stmt for stmt in observed if stmt.startswith("LOCK TABLE")]
             assert len(locks) == 1
             assert "token_blacklist" in locks[0] and "users" in locks[0]
-            assert any("pg_catalog.aclexplode(col.attacl)" in stmt for stmt in observed)
+            checks = [stmt for stmt in observed if "pg_catalog.aclexplode(col.attacl)" in stmt]
+            assert len(checks) == 1 and "pg_catalog.pg_policy" in checks[0]
+            assert observed.index(locks[0]) < observed.index(checks[0])

@@ -124,13 +124,36 @@ def _verify_auth_relations(
     # order and retain both locks until this transaction commits or rolls back.
     quoted = db.get_bind().dialect.identifier_preparer.quote_identifier(schema)
     db.execute(text(f"LOCK TABLE {quoted}.token_blacklist, {quoted}.users IN ACCESS SHARE MODE"))
+    # Check both ACL levels and the blacklist's active read policies in the
+    # same post-lock snapshot. A grant option becomes NULL, which cannot
+    # match an approved OID. Selective users reads are intentionally allowed.
     rows = db.execute(text(f"""
       SELECT c.relname,c.oid,c.relowner,c.relkind,c.relrowsecurity,o.rolname AS owner_name,
              pg_catalog.has_table_privilege(:runtime,c.oid,'SELECT') AS can_select,
              EXISTS(SELECT 1 FROM pg_catalog.pg_inherits i WHERE i.inhrelid=c.oid OR i.inhparent=c.oid) AS inherited,
+             acl.readers,acl.writers,
+             CASE WHEN c.relname='token_blacklist' AND c.relrowsecurity THEN (
+               SELECT pg_catalog.bool_and(p.polpermissive) AND
+                      pg_catalog.bool_or(p.polpermissive AND pg_catalog.pg_get_expr(p.polqual,p.polrelid)='true')
+               FROM pg_catalog.pg_policy p WHERE p.polrelid=c.oid AND p.polcmd IN ('r','*')
+                 AND (0=ANY(p.polroles) OR :runtime=ANY(p.polroles))
+             ) ELSE true END AS visible,
              {_OWNER_MEMBERS_SQL}
       FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
       JOIN pg_catalog.pg_roles o ON o.oid=c.relowner
+      CROSS JOIN LATERAL (
+        SELECT pg_catalog.array_agg(CASE WHEN NOT g.is_grantable THEN g.grantee END)
+                 FILTER (WHERE g.privilege_type='SELECT') AS readers,
+               pg_catalog.array_agg(CASE WHEN NOT g.is_grantable THEN g.grantee END)
+                 FILTER (WHERE g.privilege_type<>'SELECT') AS writers
+        FROM (
+          SELECT * FROM pg_catalog.aclexplode(COALESCE(c.relacl,pg_catalog.acldefault('r',c.relowner)))
+          UNION ALL
+          SELECT a.* FROM pg_catalog.pg_attribute col, LATERAL pg_catalog.aclexplode(col.attacl) a
+          WHERE col.attrelid=c.oid AND col.attnum>0 AND NOT col.attisdropped
+        ) g
+        WHERE g.grantee<>c.relowner
+      ) acl
       WHERE n.nspname=:schema AND c.relname IN ('token_blacklist','users')
     """), {"runtime": runtime_oid, "schema": schema}).mappings()
     relations = {row["relname"]: row for row in rows}
@@ -159,38 +182,12 @@ def _verify_auth_relations(
     )
     readers = {runtime_oid, *(approved[name] for name in read_roles)}
     writers = {runtime_oid, *(approved[name] for name in write_roles)}
-    grants = db.execute(text("""
-      SELECT c.oid AS relid,a.grantee,a.privilege_type,a.is_grantable FROM pg_catalog.pg_class c,
-        LATERAL pg_catalog.aclexplode(COALESCE(c.relacl,pg_catalog.acldefault('r',c.relowner))) a
-      WHERE c.oid IN (:blacklist,:users) AND a.grantee<>c.relowner
-      UNION ALL
-      SELECT col.attrelid,a.grantee,a.privilege_type,a.is_grantable FROM pg_catalog.pg_attribute col
-        JOIN pg_catalog.pg_class c ON c.oid=col.attrelid,
-        LATERAL pg_catalog.aclexplode(col.attacl) a
-      WHERE col.attrelid IN (:blacklist,:users) AND col.attnum>0 AND NOT col.attisdropped
-        AND a.grantee<>c.relowner
-    """), {"blacklist": blacklist["oid"], "users": users["oid"]})
     allowed_users = {runtime_oid, *user_writers.values()}
-    for grant in grants:
-        if grant.relid == users["oid"]:
-            # User reads may be selective. Only mutations must be fenced here.
-            if grant.privilege_type == "SELECT":
-                continue
-            allowed = allowed_users
-        else:
-            allowed = readers if grant.privilege_type == "SELECT" else writers
-        if grant.is_grantable or grant.grantee not in allowed:
-            raise TrustedSchemaUnavailable("Trusted database schema unavailable")
-
-    if blacklist["relrowsecurity"]:
-        policies = db.execute(text("""
-          SELECT p.polpermissive,pg_catalog.pg_get_expr(p.polqual,p.polrelid) AS predicate
-          FROM pg_catalog.pg_policy p WHERE p.polrelid=:oid AND p.polcmd IN ('r','*')
-            AND (0=ANY(p.polroles) OR :runtime=ANY(p.polroles))
-        """), {"oid": blacklist["oid"], "runtime": runtime_oid}).mappings().all()
-        if (any(not policy["polpermissive"] for policy in policies)
-            or not any(policy["polpermissive"] and policy["predicate"] == "true" for policy in policies)):
-            raise TrustedSchemaUnavailable("Trusted database schema unavailable")
+    if (not blacklist["visible"]
+        or not set(blacklist["readers"] or ()).issubset(readers)
+        or not set(blacklist["writers"] or ()).issubset(writers)
+        or not set(users["writers"] or ()).issubset(allowed_users)):
+        raise TrustedSchemaUnavailable("Trusted database schema unavailable")
 
 
 def pin_application_schema(
