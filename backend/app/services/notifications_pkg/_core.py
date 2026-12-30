@@ -8,9 +8,9 @@ from app.services.notifications_pkg._base import (
     Any,
     NotificationSenderMixinBase,
     Session,
-    crud_user_notification_settings,
     _jinja_env,
     _jinja_text_env,
+    crud_user_notification_settings,
     get_fcm_service,
     get_notification_platform_service,
     logger,
@@ -69,6 +69,10 @@ class CoreMixin(NotificationSenderMixinBase):
             "system_alert": "system_updates",
             "registrar_system_alert": "system_updates",
             "queue_update": "system_updates",
+            "queue_call": "system_updates",
+            "queue_position": "system_updates",
+            "queue_reminder": "system_updates",
+            "diagnostics_return_needed": "system_updates",
             "queue_status_changed": "system_updates",
             "patient_registered": "system_updates",
         }.get(normalized)
@@ -85,6 +89,7 @@ class CoreMixin(NotificationSenderMixinBase):
         if db is None or user_id is None:
             return True
 
+        from app.crud.user import notification_category_enabled
         from app.models.user_profile import UserPreferences
 
         preferences = (
@@ -107,11 +112,17 @@ class CoreMixin(NotificationSenderMixinBase):
         normalized_event_type = _normalize_notification_event_type(
             event_type, fallback="notification"
         )
+        if not notification_category_enabled(preferences, normalized_event_type):
+            return False
         suffix = self._notification_preference_suffix(normalized_event_type) or normalized_event_type
         settings = crud_user_notification_settings.get_by_user_id(
             db, user_id=user_id
         )
         preference_field = f"{channel}_{suffix}"
+        if channel == "sms" and preferences is None:
+            # Match the mobile and UserPreferences defaults. Retain an
+            # explicit legacy opt-in for this individual event.
+            return getattr(settings, preference_field, False) is True
         return not (
             settings is not None
             and hasattr(settings, preference_field)

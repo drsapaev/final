@@ -247,6 +247,15 @@ class NotificationStatusResponse(BaseModel):
 
 
 class NotificationStatsResponse(BaseModel):
+    """Legacy totals count inbox deliveries. External history is tracked separately."""
+
+    events_created: int
+    inbox_saved: int
+    inbox_seen: int
+    inbox_read: int
+    external_history: dict[str, dict[str, int]] = Field(
+        description="Recorded external attempts by channel and status, independent of inbox totals"
+    )
     total_sent: int
     successful: int
     failed: int

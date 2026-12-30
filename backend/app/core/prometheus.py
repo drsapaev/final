@@ -99,6 +99,12 @@ if os.getenv("ENABLE_PROMETHEUS", "1").lower() in ("1", "true", "yes", "on"):
             buckets=(0.1, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0),
         )
 
+        notification_outcomes = Counter(
+            "clinic_notification_outcomes_total",
+            "Notification transport attempts and outcomes, independent of inbox state",
+            ["channel", "outcome"],
+        )
+
         # WebSocket metrics
         active_websocket_connections = Gauge(
             "clinic_active_websocket_connections",
@@ -208,6 +214,12 @@ def _normalize_path(path: str) -> str:
 
 
 # Convenience functions for business code to record metrics
+def record_notification_outcome(channel: str, outcome: str) -> None:
+    """Only fixed transport/outcome labels. No recipient identifiers or text."""
+    if _PROMETHEUS_AVAILABLE:
+        notification_outcomes.labels(channel=channel, outcome=outcome).inc()
+
+
 def record_visit(status: str) -> None:
     """Record a visit creation/update."""
     if _PROMETHEUS_AVAILABLE:

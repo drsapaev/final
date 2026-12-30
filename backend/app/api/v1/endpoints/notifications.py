@@ -1171,9 +1171,14 @@ async def get_notification_stats(
 ):
     """Получение статистики уведомлений."""
     platform_service = get_notification_platform_service(db)
-    stats = platform_service.get_stats(days=days)
+    stats = platform_service.get_stats(days=days, include_external=True)
 
     return NotificationStatsResponse(
+        events_created=stats["events_created"],
+        inbox_saved=stats["inbox_saved"],
+        inbox_seen=stats["inbox_seen"],
+        inbox_read=stats["inbox_read"],
+        external_history=stats["external_history"],
         total_sent=stats["total_sent"],
         successful=stats["successful"],
         failed=stats["failed"],
@@ -1251,15 +1256,17 @@ async def update_user_notification_policy(
 
     preferences = get_or_create_user_preferences(db, user_id)
     security_settings = preferences.security_settings if isinstance(preferences.security_settings, dict) else {}
-    security_settings["notification_policy"] = normalized_policy
-    preferences.security_settings = security_settings
+    preferences.security_settings = {
+        **security_settings,
+        "notification_policy": normalized_policy,
+    }
     db.add(preferences)
     db.commit()
     db.refresh(preferences)
 
     return {
         "user_id": user_id,
-        "policy": normalized_policy,
+        "policy": preferences.security_settings["notification_policy"],
         "updated_at": preferences.updated_at.isoformat() if preferences.updated_at else None,
     }
 

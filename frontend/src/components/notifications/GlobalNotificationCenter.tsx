@@ -21,7 +21,7 @@ interface RecipientScope {
  * component works on ALL pages without per-page configuration.
  */
 export default function GlobalNotificationCenter() {
-  const { inboxOpen, setInboxOpen, loadNotifications, getUnreadCount } = useNotificationCenter();
+  const { inboxOpen, setInboxOpen, loadNotifications } = useNotificationCenter();
   const [recipientScope, setRecipientScope] = useState<RecipientScope | null>(null);
   const lastLoadKeyRef = useRef<string | null>(null);
   const lastLoadAtRef = useRef(0);
@@ -51,7 +51,7 @@ export default function GlobalNotificationCenter() {
     }
 
     return loadNotifications({
-      role: recipientScope.recipientType,
+      ...(recipientScope.recipientType === 'doctor' ? {} : { role: recipientScope.recipientType }),
       recipient_id: recipientScope.recipientId,
       recipient_type: recipientScope.recipientType,
       status: 'all',

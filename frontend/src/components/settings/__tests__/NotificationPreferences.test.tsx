@@ -78,6 +78,7 @@ const baseSettings = {
   sms_emergency: true,
   push_appointment_reminder: true,
   push_appointment_confirmation: true,
+  push_system_updates: false,
   push_payment_receipt: false,
   reminder_time_before: 30,
   quiet_hours_start: '22:00',
@@ -158,6 +159,30 @@ describe('NotificationPreferences', () => {
     expect(sms).toBeChecked();
     expect(email).toBeChecked();
     expect(push).toBeChecked();
+  });
+
+  it('keeps mandatory events enabled and saves queue pushes independently of appointment confirmations', async () => {
+    notificationGetPolicy.mockResolvedValueOnce({
+      policy: { event_controls: { lab_critical_result: false, billing_alert: { desktop: false } } },
+    });
+    renderPreferences(<NotificationPreferences />);
+    const queue = await screen.findByRole('switch', { name: 'Push уведомления: Очередь и системные обновления' });
+    const confirmations = screen.getByRole('switch', { name: 'Push уведомления: Подтверждения записи' });
+    expect(queue).not.toBeChecked();
+    expect(confirmations).toBeChecked();
+    fireEvent.click(queue);
+    fireEvent.click(screen.getByRole('button', { name: 'Загрузить anti-noise policy' }));
+    await screen.findByText(/Эти обязательные оповещения/);
+    for (const name of ['Критический результат лаборатории', 'Security alert', 'Billing alert']) {
+      const control = screen.getByRole('switch', { name: 'Realtime: ' + name });
+      expect(control).toBeChecked();
+      expect(control).toBeDisabled();
+    }
+    fireEvent.click(screen.getByRole('button', { name: /сохранить настройки/i }));
+    await waitFor(() => expect(notificationUpdateSettings).toHaveBeenCalledWith(
+      20, expect.objectContaining({ push_system_updates: true, push_appointment_confirmation: true })
+    ));
+    expect(notificationUpdatePolicy).not.toHaveBeenCalled();
   });
 
   it.each(['success', 'failure'])('keeps an unsaved policy draft after same-user channel refresh %s', async (outcome) => {
@@ -257,6 +282,7 @@ describe('NotificationPreferences', () => {
     const eventControls = {
       appointment_reminder: { realtime_enabled: false, channels: { email: true, sms: false } },
       payment_notification: false,
+      security_alert: { desktop: false, channels: { push: false } },
     };
     notificationGetPolicy.mockResolvedValue({
       policy: { family_controls: familyControls, event_controls: eventControls },

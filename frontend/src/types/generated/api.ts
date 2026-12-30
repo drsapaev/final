@@ -32135,6 +32135,11 @@ export type components = {
                 [key: string]: string;
             } | null;
         };
+        /** FCMUnregisterRequest */
+        FCMUnregisterRequest: {
+            /** Device Token */
+            device_token: string;
+        };
         /**
          * FeatureFlagCreateRequest
          * @description Запрос на создание фича-флага
@@ -36347,6 +36352,31 @@ export type components = {
             permissions?: string[];
         };
         /**
+         * MobilePushTestResponse
+         * @description FCM acceptance is independent of the persistent inbox entry.
+         */
+        MobilePushTestResponse: {
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "success" | "error";
+            /** Message */
+            message: string;
+            /** Inbox Saved */
+            inbox_saved: boolean;
+            /**
+             * Fcm Status
+             * @enum {string}
+             */
+            fcm_status: "accepted" | "failed" | "unknown" | "skipped";
+            /**
+             * Timestamp
+             * Format: date-time
+             */
+            timestamp: string;
+        };
+        /**
          * MobileQuickStats
          * @description Быстрая статистика для мобильного приложения
          */
@@ -36766,7 +36796,7 @@ export type components = {
             push_enabled: boolean;
             /**
              * Sms Enabled
-             * @default true
+             * @default false
              */
             sms_enabled: boolean;
             /**
@@ -48228,8 +48258,28 @@ export type components = {
             /** Description */
             description?: string | null;
         };
-        /** NotificationStatsResponse */
+        /**
+         * NotificationStatsResponse
+         * @description Legacy totals count inbox deliveries. External history is tracked separately.
+         */
         app__schemas__notification__NotificationStatsResponse: {
+            /** Events Created */
+            events_created: number;
+            /** Inbox Saved */
+            inbox_saved: number;
+            /** Inbox Seen */
+            inbox_seen: number;
+            /** Inbox Read */
+            inbox_read: number;
+            /**
+             * External History
+             * @description Recorded external attempts by channel and status, independent of inbox totals
+             */
+            external_history: {
+                [key: string]: {
+                    [key: string]: number;
+                };
+            };
             /** Total Sent */
             total_sent: number;
             /** Successful */
@@ -73603,6 +73653,7 @@ export interface operations {
             query?: {
                 limit?: number;
                 offset?: number;
+                delivery_id?: string | null;
             };
             header?: never;
             path?: never;
@@ -73702,9 +73753,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["MobilePushTestResponse"];
                 };
             };
         };
@@ -80051,7 +80100,11 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["FCMUnregisterRequest"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -80062,6 +80115,15 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
