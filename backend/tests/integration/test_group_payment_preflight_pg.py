@@ -12,7 +12,7 @@ import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from fastapi import HTTPException
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 from sqlalchemy.schema import CreateSchema, DropSchema
@@ -35,6 +35,7 @@ from app.models.service import Service
 from app.models.visit import Visit, VisitService
 from app.services.encounter_financial_fence import (
     FinancialFenceError,
+    _discover_payment_closure,
     _financial_schema,
     _lock_full_financial_closure,
     _verify_complete_backend_reads,
@@ -319,6 +320,42 @@ def test_hourly_report_nonowner_force_rls_rejects_hidden_payments(pg_case):
             asyncio.run(get_hourly_stats_by_currency(db=db, current_user=None, target_date=date(2099, 1, 1)))
         assert error.value.status_code == 503
         db.rollback()
+
+
+def test_discovery_reads_a_closed_encounter_in_one_statement(pg_case):
+    runtime, ids, admin = pg_case
+    with Session(admin) as db:
+        first = db.get(Visit, ids[0])
+        encounter_id = first.encounter_id
+        invoice = PaymentInvoice(
+            patient_id=first.patient_id, total_amount=Decimal("1.00"),
+            status="pending", currency="UZS",
+        )
+        db.add(invoice)
+        db.flush()
+        # Only the unrequested sibling is linked. The other visit has no invoice.
+        link = PaymentInvoiceVisit(
+            invoice_id=invoice.id, visit_id=ids[2], visit_amount=Decimal("1.00")
+        )
+        db.add(link)
+        db.flush()
+        expected = ([ids[0], ids[2]], [encounter_id], [invoice.id],
+                    [(link.id, invoice.id, ids[2])])
+        db.commit()
+
+    with Session(runtime) as db:
+        statements = []
+        conn = db.connection()
+        _verify_complete_backend_reads(db, _financial_schema(db))
+
+        @event.listens_for(conn, "before_cursor_execute")
+        def count_reads(*_):
+            statements.append(1)
+
+        assert _discover_payment_closure(db, {ids[0]}) == expected
+        assert len(statements) == 1
+        with pytest.raises(FinancialFenceError, match="Состав обращения"):
+            _discover_payment_closure(db, {ids[0], -1})
 
 
 def test_zero_link_transitive_closure_and_concurrent_insert(pg_case):

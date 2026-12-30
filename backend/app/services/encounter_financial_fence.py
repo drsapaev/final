@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from types import MappingProxyType
 
-from sqlalchemy import or_, text
+from sqlalchemy import or_, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Query, Session, selectinload
 
@@ -383,10 +383,59 @@ def _pending_reconciliation(db: Session, schema: str | None) -> None:
         raise FinancialFenceError("Платежи требуют операторской сверки")
 
 
+def _closed_payment_membership(
+    db: Session, requested: set[int]
+) -> tuple[list[int], list[int], list[int], list[tuple[int, int, int]]] | None:
+    """Read an already closed set of encounters and invoices in one snapshot.
+
+    Include siblings even when they have no invoice. Conversely a zero-value
+    invoice link can point outside these encounters. Keep such links visible
+    with a full join and defer to the bounded traversal if we see one.
+    """
+    seeds = select(Visit.id, Visit.encounter_id).where(Visit.id.in_(requested)).cte()
+    members = select(seeds).union(
+        select(Visit.id, Visit.encounter_id).where(
+            Visit.encounter_id.in_(select(seeds.c.encounter_id))
+        )
+    ).cte()
+    link = PaymentInvoiceVisit
+    touched = select(link.invoice_id).where(link.visit_id.in_(select(members.c.id)))
+    links = select(link.id, link.invoice_id, link.visit_id).where(
+        link.invoice_id.in_(touched)
+    ).subquery()
+    rows = db.execute(
+        select(members, links).select_from(
+            members.join(links, members.c.id == links.c.visit_id, full=True)
+        )
+    )
+    visits: set[int] = set()
+    encounters: set[int] = set()
+    invoices: set[int] = set()
+    edges: list[tuple[int, int, int]] = []
+    for member, encounter, link_id, invoice, visit in rows:
+        if member is None:
+            return None
+        visits.add(member)
+        if encounter is not None:
+            encounters.add(encounter)
+        if link_id is not None:
+            invoices.add(invoice)
+            edges.append((link_id, invoice, visit))
+    if not requested.issubset(visits):
+        raise FinancialFenceError("Состав обращения изменился")
+    if max(len(visits), len(encounters), len(invoices)) > 1000:
+        raise FinancialFenceError("Обращение слишком велико для безопасной оплаты")
+    return sorted(visits), sorted(encounters), sorted(invoices), sorted(edges)
+
+
 def _discover_payment_closure(
     db: Session, requested: set[int]
 ) -> tuple[list[int], list[int], list[int], list[tuple[int, int, int]]]:
     """Bounded transitive closure over encounter membership and invoice links."""
+    if db.get_bind().dialect.name == "postgresql":
+        closed = _closed_payment_membership(db, requested)
+        if closed is not None:
+            return closed
     visits = set(requested)
     encounters: set[int] = set()
     invoices: set[int] = set()
