@@ -14,7 +14,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import false, func, or_
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Query as OrmQuery
-from sqlalchemy.orm import lazyload
+from sqlalchemy.orm import lazyload, load_only
 
 from app.api.v1.endpoints.cashier._helpers import *  # noqa: F401, F403
 from app.api.v1.endpoints.cashier._helpers import (  # noqa: F401
@@ -201,11 +201,20 @@ def get_pending_payments(
         # Исключаем визиты со статусами: canceled, paid, completed, done, closed
         excluded_statuses = CASHIER_PENDING_EXCLUDED_VISIT_STATUSES
 
-        # ✅ ОПТИМИЗАЦИЯ: Используем joinedload для eager loading services
-        # Примечание: Visit.patient relationship не существует, поэтому используем batch loading
+        # Validate all candidate debts before pagination. Only the visit
+        # context and receipt lines are needed, never full clinical records.
         query = (
             db.query(Visit)
-            .options(joinedload(Visit.services))
+            .options(
+                load_only(
+                    Visit.id, Visit.patient_id, Visit.encounter_id,
+                    Visit.confirmation_context_epoch, Visit.created_at, Visit.department,
+                ),
+                joinedload(Visit.services).load_only(
+                    VisitService.id, VisitService.visit_id, VisitService.service_id,
+                    VisitService.name, VisitService.price, VisitService.qty,
+                ),
+            )
             .filter(~Visit.status.in_(excluded_statuses))
         )
 
@@ -220,17 +229,10 @@ def get_pending_payments(
             query = _filter_patient(query.join(Patient, Visit.patient_id == Patient.id), search)
 
         # ✅ ОПТИМИЗАЦИЯ: Загружаем все визиты с eager loading для services
-        all_visits = query.order_by(Visit.created_at.desc()).all()
+        all_visits = query.order_by(Visit.created_at.desc(), Visit.id.desc()).all()
 
         if not all_visits:
             return {"items": [], "total": 0, "page": page, "size": size, "pages": 0}
-
-        # Batch Loading: Пациенты (Visit.patient relationship не существует)
-        patient_ids = list({v.patient_id for v in all_visits if v.patient_id})
-        patients_map = {}
-        if patient_ids:
-            patients = db.query(Patient).filter(Patient.id.in_(patient_ids)).all()
-            patients_map = {p.id: p for p in patients}
 
         # CSH-FE-028: net settled (unrefunded) paid amounts via the canonical
         # invariant service — gross sums understate remaining debt after
@@ -250,9 +252,6 @@ def get_pending_payments(
         patient_groups = defaultdict(
             lambda: {
                 "patient_id": None,
-                "patient": None,
-                "patient_name": "",
-                "patient_iin": None,
                 "visit_ids": [],
                 "services": [],
                 "total_amount": Decimal("0"),
@@ -271,15 +270,7 @@ def get_pending_payments(
             patient_id = visit.patient_id
             group = patient_groups[patient_id]
 
-            # Устанавливаем данные пациента (один раз)
-            if group["patient_id"] is None:
-                patient = patients_map.get(patient_id)
-                group["patient_id"] = patient_id
-                group["patient"] = patient
-                group["patient_name"] = get_patient_name(patient, patient_id)
-                group["patient_iin"] = (
-                    getattr(patient, "doc_number", None) if patient else None
-                )
+            group["patient_id"] = patient_id
 
             # Добавляем visit_id
             group["visit_ids"].append(visit.id)
@@ -298,27 +289,9 @@ def get_pending_payments(
             ):
                 group["department"] = visit.department
 
-            # Обработка услуг визита
-            if hasattr(visit, "services") and visit.services:
-                # Validate and sum as Decimal before rendering prices as floats.
+            if visit.services:
                 group["total_amount"] += totals[visit.id]
-                for vs in visit.services:
-                    service_name = (
-                        vs.name if hasattr(vs, "name") and vs.name else "Услуга"
-                    )
-                    service_price = float(vs.price)
-                    service_qty = vs.qty
-
-                    group["services"].append(
-                        {
-                            "id": vs.service_id if hasattr(vs, "service_id") else vs.id,
-                            "visit_id": visit.id,
-                            "visit_service_id": vs.id,
-                            "name": service_name,
-                            "price": service_price,
-                            "quantity": service_qty,
-                        }
-                    )
+                group["services"].extend(visit.services)
 
             # An advance belongs to its own visit. Match the grouped writer
             # and cashier stats by summing *per-visit* nonnegative debts.
@@ -351,6 +324,22 @@ def get_pending_payments(
         offset = (page - 1) * size
         paginated_groups = pending_groups[offset : offset + size]
 
+        # Only fetch identifying data for the displayed patients. Neither
+        # settled accounts nor other pages should load their full records.
+        patient_ids = [group["patient_id"] for group in paginated_groups]
+        patients_map = {}
+        if patient_ids:
+            patients = (
+                db.query(Patient)
+                .options(load_only(
+                    Patient.id, Patient.last_name, Patient.first_name,
+                    Patient.middle_name, Patient.doc_number,
+                ))
+                .filter(Patient.id.in_(patient_ids))
+                .all()
+            )
+            patients_map = {patient.id: patient for patient in patients}
+
         page_visit_ids = {key for group in paginated_groups for key in group["visit_ids"]}
         line_debts = pending_refund_debts(
             db, [v for v in all_visits if v.id in page_visit_ids and len(v.services) > 1],
@@ -360,10 +349,21 @@ def get_pending_payments(
         # Формируем результат
         result = []
         for group in paginated_groups:
-            for service in group["services"]:
-                due = line_debts.get(service["visit_service_id"])
+            patient = patients_map.get(group["patient_id"])
+            services = []
+            for line in group["services"]:
+                service = {
+                    "id": line.service_id,
+                    "visit_id": line.visit_id,
+                    "visit_service_id": line.id,
+                    "name": line.name or "Услуга",
+                    "price": float(line.price),
+                    "quantity": line.qty,
+                }
+                due = line_debts.get(line.id)
                 if due is not None:
                     service["refund_due"] = format(due, "f")
+                services.append(service)
             group_visit_ids = group["visit_ids"]
             direct_payment_allowed = len(group_visit_ids) == 1
             result.append(
@@ -372,12 +372,12 @@ def get_pending_payments(
                         group["visit_ids"][0] if group["visit_ids"] else 0
                     ),  # Первый visit_id для совместимости
                     patient_id=group["patient_id"],
-                    patient_name=group["patient_name"],
-                    patient_iin=group["patient_iin"],
+                    patient_name=get_patient_name(patient, group["patient_id"]),
+                    patient_iin=patient.doc_number if patient else None,
                     visit_id=group["visit_ids"][0] if group["visit_ids"] else None,
                     visit_ids=group["visit_ids"],  # Все visit_id пациента
                     appointment_id=None,
-                    services=group["services"],
+                    services=services,
                     total_amount=group["total_amount"],
                     paid_amount=group["paid_amount"],
                     remaining_amount=group["remaining_amount"],

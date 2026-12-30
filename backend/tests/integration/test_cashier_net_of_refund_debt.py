@@ -13,6 +13,7 @@ from decimal import Decimal
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import event, inspect
 
 from app.models.patient import Patient
 from app.models.payment import Payment
@@ -109,6 +110,46 @@ def grouped_world(db_session):
         "visit_b": visit_b,
         "payment": payment,
     }
+
+
+def test_pending_page_loads_patient_details_only_for_the_displayed_group(
+    db_session, client, admin_auth_headers,
+):
+    for index in range(4):
+        patient = Patient(
+            first_name="SYNTHETIC",
+            last_name=f"Debt{index}",
+            doc_number=f"TEST-{index}",
+        )
+        db_session.add(patient)
+        db_session.flush()
+        visit = _make_visit(db_session, patient, 100 + index)
+        if index == 0:
+            _make_paid_payment(db_session, visit, 100)
+    db_session.expunge_all()
+    loaded = []
+
+    def record_patient(patient, context):
+        loaded.append((patient.id, inspect(patient).unloaded))
+
+    event.listen(Patient, "load", record_patient)
+    try:
+        response = client.get(
+            "/api/v1/cashier/pending-payments?page=2&size=1",
+            headers=admin_auth_headers,
+        )
+    finally:
+        event.remove(Patient, "load", record_patient)
+    assert response.status_code == 200, response.text
+    page = response.json()
+    assert page["total"] == 3
+    [row] = page["items"]
+    [(patient_id, deferred)] = loaded
+    assert patient_id == row["patient_id"]
+    assert {"address", "allergies", "chronic_conditions"} <= deferred
+    assert row["patient_iin"].startswith("TEST-")
+    assert "SYNTHETIC" in row["patient_name"]
+    assert row["services"][0]["visit_id"] == row["visit_id"]
 
 
 def test_pending_groups_batch_quotes_and_refuse_missing_evidence(
