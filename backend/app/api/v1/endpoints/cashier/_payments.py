@@ -61,6 +61,7 @@ from app.services.money_input import MoneyInputError, parse_money
 from app.services.payment_client_requests import (
     commit_with_client_request,
     replay_payment_client_request,
+    reserve_cashier_request,
 )
 from app.services.payment_refund_guard import has_external_refund, lock_refund_evidence
 
@@ -599,6 +600,7 @@ def _create_grouped_payment(
         else None
     )
     if client_request_key is not None:
+        reserve_cashier_request(db, client_request_key)
         replayed = replay_payment_client_request(
             db,
             client_request_key,
@@ -951,6 +953,7 @@ def _create_payment(
     )
     actor_id = current_user.id
     if client_request_key is not None:
+        reserve_cashier_request(db, client_request_key)
         replayed = replay_payment_client_request(
             db,
             client_request_key,

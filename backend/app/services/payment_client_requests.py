@@ -3,15 +3,49 @@ from __future__ import annotations
 
 import json
 import logging
+from time import monotonic, sleep
 from typing import Any
 
 from fastapi import HTTPException, status
+from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.models.payment import PaymentClientRequest
 
 logger = logging.getLogger(__name__)
+
+
+def reserve_cashier_request(db: Session, client_request_id: str) -> None:
+    """Let a simultaneous retry see the first worker's committed receipt.
+
+    Called only by the single/grouped cashier workers, before the first
+    receipt read and before any visit locks. Keep the key global across
+    actors and endpoints, like the receipt's unique constraint. The lock
+    is only for admission. A separate READ COMMITTED lookup must still
+    validate the actual UUID, owner, endpoint and payment intent.
+    """
+    if db.get_bind().dialect.name != "postgresql":
+        return
+
+    statement = text(
+        "SELECT pg_catalog.pg_try_advisory_xact_lock("
+        "pg_catalog.hashtextextended(:scope, 0))"
+    )
+    params = {"scope": f"cashier-receipt:{client_request_id}"}
+    deadline = monotonic() + 2.0
+    # Wait in the sync worker only. Neither a second connection nor a
+    # payment retry is needed. Commit or rollback releases the reservation.
+    while monotonic() < deadline:
+        if db.scalar(statement, params):
+            return
+        sleep(min(0.025, max(0.0, deadline - monotonic())))
+
+    db.rollback()
+    raise HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail="Обращение занято, повторите оплату",
+    )
 
 
 def find_payment_client_request(

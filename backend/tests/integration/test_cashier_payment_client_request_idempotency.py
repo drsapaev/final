@@ -126,6 +126,8 @@ def test_full_payment_replays_when_other_worker_committed_during_lock_wait(
     same_owner,
 ):
     """A pre-lock miss must not turn the winner's full receipt into a 400."""
+    from app.api.v1.endpoints.cashier import _payments
+
     _, [visit] = _linked_invoice(db_session, 60000)
     body = {"amount": 60000, "method": "cash", "client_request_id": str(uuid4())}
     if url == GROUPED_URL:
@@ -136,20 +138,28 @@ def test_full_payment_replays_when_other_worker_committed_during_lock_wait(
     assert first.status_code == 200
 
     lookup = payment_client_requests.find_payment_client_request
+    reservations = []
     missed = False
+
+    def reserve(session, key):
+        payment_client_requests.reserve_cashier_request(session, key)
+        reservations.append((session, key))
 
     def miss_once(session, key):
         nonlocal missed
         if not missed:
+            assert reservations == [(session, key)]
             missed = True
             return None
         return lookup(session, key)
 
+    monkeypatch.setattr(_payments, "reserve_cashier_request", reserve)
     monkeypatch.setattr(
         payment_client_requests, "find_payment_client_request", miss_once
     )
     headers = admin_auth_headers if same_owner else other_cashier_headers
     retry = client.post(url, headers=headers, json=body)
+    assert missed
     if same_owner:
         assert retry.status_code == 200
         assert retry.json() == first.json()
@@ -748,6 +758,63 @@ def test_concurrent_duplicate_checks_receipt_owner(
     rows = _paid_rows(db_session, visit)
     assert len(rows) == 1, "the losing racer's payment must be rolled back"
     assert rows[0].client_request_id == key
+
+
+@pytest.mark.parametrize("endpoint", ["single", "grouped"])
+def test_postgres_matching_cashier_key_waits_before_reading_the_receipt(
+    guarded_pg, monkeypatch, endpoint
+):
+    owner, runtime, ids = guarded_pg
+    with owner.begin() as connection:
+        _install_cashier_receipt_policy(
+            connection, owner.dialect.default_schema_name, runtime.url.username
+        )
+    key = str(uuid4())
+    payload = {"id": 1, "status": "paid"}
+    actor = ids["stage"]
+    with Session(runtime) as first, Session(runtime) as retry:
+        payment_client_requests.reserve_cashier_request(first, key)
+        # A different request must not wait, even with this key outstanding.
+        payment_client_requests.reserve_cashier_request(retry, str(uuid4()))
+        retry.rollback()
+        waits = []
+
+        def release_first(delay):
+            # Two real PostgreSQL transactions. Commit deterministically on
+            # the first failed attempt instead of depending on thread timing.
+            waits.append(delay)
+            assert len(waits) == 1
+            payment_client_requests.commit_with_client_request(
+                first,
+                client_request_id=key,
+                created_by=actor,
+                endpoint=endpoint,
+                request_fingerprint="a" * 64,
+                response_payload=payload,
+            )
+
+        monkeypatch.setattr(payment_client_requests, "sleep", release_first)
+        payment_client_requests.reserve_cashier_request(retry, key)
+        assert len(waits) == 1
+        assert payment_client_requests.replay_payment_client_request(
+            retry, key, endpoint, request_fingerprint="a" * 64, current_user_id=actor
+        ) == payload
+        retry.rollback()
+        payment_client_requests.reserve_cashier_request(first, key)
+
+
+def test_postgres_busy_receipt_has_bounded_wait_and_clean_rollback(guarded_pg):
+    _, runtime, _ = guarded_pg
+    key = str(uuid4())
+    with Session(runtime) as first, Session(runtime) as retry:
+        payment_client_requests.reserve_cashier_request(first, key)
+        with pytest.raises(HTTPException) as busy:
+            payment_client_requests.reserve_cashier_request(retry, key)
+        assert busy.value.status_code == 409
+        assert busy.value.detail == "Обращение занято, повторите оплату"
+        assert not retry.in_transaction()
+        first.rollback()
+        payment_client_requests.reserve_cashier_request(retry, key)
 
 
 @pytest.mark.parametrize("endpoint", ["single", "grouped"])
