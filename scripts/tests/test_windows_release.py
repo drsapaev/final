@@ -19,7 +19,7 @@ WINDOW = {"window_start": "21:00", "window_end": "06:00"}
 
 def options(**flags):
     return Namespace(**({"arm": None, "finish": None, "bootstrap": None,
-                         "check": False, "apply": False} | flags))
+                         "check": False, "apply": False, "diagnose": False} | flags))
 
 
 @pytest.fixture
@@ -79,9 +79,11 @@ def test_check_has_no_mutations(context):
     release.child.assert_not_called()
 
 
-def test_same_sha_never_refreshes_or_redeploys(context):
+def test_same_sha_never_refreshes_or_redeploys(context, monkeypatch):
     release.remote.return_value = OLD
+    monkeypatch.setattr(release, "observe", Mock(return_value="current"))
     assert invoke(apply=True) == "current"
+    assert release.observe.call_args.kwargs == {"local_only": True}
     release.ci.assert_not_called()
     release.child.assert_not_called()
     release.probe.assert_not_called()
@@ -109,7 +111,7 @@ def test_no_interlock_or_deploy_on_failed_admission(context, issue):
     release.child.assert_not_called()
 
 
-def test_only_pinned_deploy_success_consumes_one_attempt(context):
+def test_only_pinned_deploy_success_consumes_one_attempt(context, monkeypatch):
     def deploy(path, args):
         assert path == "scripts/deploy_restart.ps1"
         assert args == ["-Deploy", "-ExpectedRevision", NEW, "-AutomaticFrom", OLD]
@@ -123,6 +125,7 @@ def test_only_pinned_deploy_success_consumes_one_attempt(context):
     assert release.ci.call_count == 2
     assert release.probe.call_args.kwargs["fresh"] is True
     assert not (context / "pending.json").exists()
+    monkeypatch.setattr(release, "observe", Mock(return_value="current"))
     assert invoke(apply=True) == "current"
     release.child.assert_called_once()
 
@@ -204,6 +207,68 @@ def test_only_explicit_linear_migration_chain(monkeypatch, case):
     else:
         with pytest.raises((release.Hold, ValueError)):
             release.candidate(OLD, NEW, "previous", {"previous", "ancient"})
+
+
+@pytest.mark.parametrize("case,reason", [
+    ("ok", None), ("no_revision", "no_revision"), ("wrong", "revision_mismatch"),
+    ("watchdog", "no_proof"), ("expired", "no_receipt"), ("echo", "invalid_proof"),
+    ("future", "invalid_receipt"), ("stopped", "unavailable"), ("db", "unhealthy"),
+    ("public", "fresh no_revision fresh"), ("instance", "origin_mismatch"),
+    ("last", "origin_mismatch"),
+])
+def test_read_only_diagnosis_before_install_and_current_poll(context, monkeypatch, case, reason):
+    (context / "site.json").unlink()
+    (context / "current.txt").unlink()
+    release.git.return_value = b'{"paths":{}}'
+    monkeypatch.setattr(release.time, "time", lambda: 150000)
+    calls = []
+
+    def health(*, public, challenge):
+        calls.append((public, challenge))
+        if case == "stopped":
+            raise OSError("do not print this")
+        result = {"ok": True, "db": "bad" if case == "db" else "ok"}
+        if case == "no_revision" or (case == "public" and public):
+            return result
+        result["revision"] = NEW if case == "wrong" else OLD
+        if case != "watchdog":
+            other = (case == "instance" and public) or (case == "last" and len(calls) == 3)
+            result["frontend_release"] = {
+                "schema_sha256": verifier.schema_digest({"paths": {}}),
+                "instance": ("e" if other else "b") * 32, "launch_sha256": "c" * 64,
+                "database_sha256": "d" * 64, "ready": case != "expired",
+                "challenge": "invalid" if case == "echo" else challenge,
+            }
+            if case != "expired":
+                result["frontend_release"]["verified_at"] = 150001 if case == "future" else 149999
+        return result
+
+    monkeypatch.setattr(verifier, "read_health", health)
+    if reason:
+        with pytest.raises(release.Hold, match=reason) as exc:
+            release.run(options(diagnose=True), None, verifier)
+        assert "do not print" not in str(exc.value)
+    else:
+        assert release.run(options(diagnose=True), None, verifier) == "matching_api_receipt"
+    assert [x[0] for x in calls] == [False, True, False]
+    assert len({x[1] for x in calls}) == 3
+    assert not list(context.iterdir())
+    release.remote.assert_not_called()
+    calls.clear()
+    (context / "site.json").write_text(json.dumps(WINDOW))
+    (context / "current.txt").write_text(OLD)
+    release.remote.return_value = OLD
+    if case in ("ok", "instance", "last", "public", "watchdog", "expired"):
+        expected = "current_without_receipt" if case in ("watchdog", "expired") else "current"
+        assert release.run(options(apply=True), None, verifier) == expected
+    else:
+        with pytest.raises(release.Hold, match="local_" + reason):
+            release.run(options(apply=True), None, verifier)
+    assert [x[0] for x in calls] == [False]
+    for fn in (release.child, release.probe, release.database, release.site_check, release.ci):
+        fn.assert_not_called()
+    assert not (context / "pending.json").exists()
+    assert (context / "current.txt").read_text() == OLD
 
 
 @pytest.mark.parametrize("case", ["ok", "restart", "changed", "expired", "no_echo", "wrong_db"])

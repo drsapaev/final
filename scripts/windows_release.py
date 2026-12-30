@@ -175,6 +175,54 @@ def database(verifier):
     return digest, head, {rev.revision for rev in script.walk_revisions()}
 
 
+def observe(verifier, sha, *, local_only=False):
+    """Read the running version without authorizing a release or writing a receipt."""
+    schema = verifier.schema_digest(json.loads(git("show", sha + ":backend/openapi.json")))
+    results = []
+    proofs = []
+    for public in ((False,) if local_only else (False, True, False)):
+        challenge = secrets.token_hex(16)
+        try:
+            data = verifier.read_health(public=public, challenge=challenge)
+        except Exception:
+            results.append("unavailable")
+            continue
+        if not isinstance(data, dict) or data.get("ok") is not True or data.get("db") != "ok":
+            results.append("unhealthy")
+        elif "revision" not in data:
+            results.append("no_revision")
+        elif data["revision"] != sha:
+            results.append("revision_mismatch")
+        elif "frontend_release" not in data:
+            results.append("no_proof")
+        else:
+            try:
+                verifier.validate_probe(data, sha, schema, challenge)
+            except ValueError:
+                results.append("invalid_proof")
+                continue
+            proof = dict(data["frontend_release"])
+            del proof["challenge"]
+            proofs.append(proof)
+            stamp = proof.get("verified_at")
+            if proof.get("ready") is True and type(stamp) is int and 0 <= time.time() - stamp < 86400:
+                results.append("fresh")
+            elif proof.get("ready") is False and "verified_at" not in proof:
+                results.append("no_receipt")
+            else:
+                results.append("invalid_receipt")
+    if local_only:
+        # A watchdog restart or the normal 24h expiry must never cause a redeploy.
+        if results[0] in ("no_proof", "no_receipt"):
+            return "current_without_receipt"
+        require(results == ["fresh"], "local_" + results[0])
+        return "current"
+    require(results == ["fresh"] * 3, "local_public_local " + " ".join(results))
+    require(proofs[0] == proofs[1] == proofs[2], "origin_mismatch")
+    require(checkout() == sha, "changed")
+    return "matching_api_receipt"
+
+
 def probe(verifier, sha, database_digest, *, fresh):
     schema = verifier.schema_digest(json.loads(git("show", sha + ":backend/openapi.json")))
     prior = None
@@ -227,6 +275,8 @@ def run(args, gate, verifier):
     current = STATE / "current.txt"
     pending = STATE / "pending.json"
     old = checkout()
+    if args.diagnose:
+        return observe(verifier, old)
     if args.finish:
         previous, target = map(revision, args.finish)
         require(old == target and current.read_text() == previous and
@@ -257,6 +307,8 @@ def run(args, gate, verifier):
         require([old, new] == args.arm and old != new and
                 git("rev-parse", "--verify", "origin/main").decode().strip() == new, "stale")
     if old == new:
+        if args.apply:
+            return observe(verifier, old, local_only=True)
         if args.check:
             ci(gate, old)
             site_check(old, new)
@@ -287,6 +339,8 @@ def run(args, gate, verifier):
 def main():
     parser = argparse.ArgumentParser()
     mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--diagnose", action="store_true",
+                      help="compare API receipts with local HEAD without installation or deployment")
     mode.add_argument("--check", action="store_true")
     mode.add_argument("--apply", action="store_true")
     mode.add_argument("--bootstrap")
@@ -294,9 +348,11 @@ def main():
     mode.add_argument("--finish", nargs=2)
     args = parser.parse_args()
     try:
+        source = ROOT / "scripts/windows_release.py"
+        required_path = source if args.diagnose else STATE / "windows_release.py"
         require(os.name == "nt" and sys.flags.isolated and
-                Path(__file__).resolve() == STATE / "windows_release.py" and
-                Path(__file__).read_bytes() == (ROOT / "scripts/windows_release.py").read_bytes(),
+                Path(__file__).resolve() == required_path and
+                Path(__file__).read_bytes() == source.read_bytes(),
                 "installation")
         require(not any(k in os.environ for k in (
             "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_CONFIG_COUNT",
