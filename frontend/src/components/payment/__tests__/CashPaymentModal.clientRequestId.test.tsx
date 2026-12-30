@@ -36,6 +36,7 @@ vi.mock('../../../services/notify', () => ({
 }));
 
 import { api, getAuthSessionGeneration } from '../../../api/client';
+import useModal from '../../../hooks/useModal';
 import CashPaymentModal from '../CashPaymentModal';
 
 const payableVisit = {
@@ -293,6 +294,46 @@ describe('CashPaymentModal — uncertain partial tender', () => {
     }, { expectedAuthSessionGeneration: recovery.session });
     expect(submit).not.toHaveBeenCalled();
     post.mockRestore();
+  });
+
+  it('accepts a slow receipt check after an immediate close and reopen without charging again', async () => {
+    const recovery = attempt();
+    const confirmed = vi.fn();
+    const submit = vi.fn();
+    function Cashier() {
+      const modal = useModal();
+      return <>
+        <button onClick={() => modal.openModal(row as unknown as null)}>Open</button>
+        {modal.isOpen && modal.isAnimating && modal.selectedItem && (
+          <CashPaymentModal appointment={modal.selectedItem} recovery={recovery}
+            onClose={modal.closeModal} onProcessPayment={submit} onReceiptConfirmed={confirmed} />
+        )}
+      </>;
+    }
+    vi.useFakeTimers();
+    const post = vi.spyOn(api, 'post')
+      .mockRejectedValueOnce(new Error('connection unavailable'))
+      .mockImplementationOnce(async () => {
+        await new Promise(resolve => setTimeout(resolve, 500));
+        return { data: { confirmed: true } };
+      });
+    try {
+      const open = () => fireEvent.click(screen.getByText('Open'));
+      render(<Cashier />);
+      await act(async () => { open(); });
+      expect(screen.getByText('cashier.payment_check_failed')).toBeInTheDocument();
+      fireEvent.click(screen.getByText('payment.pay_cash_cancel'));
+      open();
+      // React commits the old close timer before a separate network event arrives.
+      act(() => { vi.advanceTimersByTime(300); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+      expect(confirmed).toHaveBeenCalledExactlyOnceWith(recovery);
+      expect(post).toHaveBeenCalledTimes(2);
+      expect(submit).not.toHaveBeenCalled();
+    } finally {
+      post.mockRestore();
+      vi.useRealTimers();
+    }
   });
 
   it('offers only an explicit replay of the original tender for the same visits', async () => {
