@@ -165,6 +165,36 @@ describe('NotificationInbox routing', () => {
     }
   });
 
+  it('retains the existing inbox severity palette for non-error badges', () => {
+    const severities = ['critical', 'danger', 'warning', 'info', 'success'];
+    store.notifications = severities.map((severity, index) => createNotification({
+      id: `synthetic-${index}`, title: `SYNTHETIC ${severity} message`, severity,
+    }));
+    renderInbox();
+    const color = (severity: string) => screen.getByText(severity, { exact: true }).style.getPropertyValue('color');
+    expect(color('critical')).toBe('var(--mac-error)');
+    expect(color('danger')).toBe(color('critical'));
+    expect(color('warning')).toContain('--mac-warning');
+    expect(color('info')).toBe('var(--mac-accent-blue-hover)');
+    expect(color('success')).toContain('--mac-success');
+  });
+
+  it('uses the existing danger palette for a canonical error severity badge without relabeling it', () => {
+    const severities = ['error', 'critical', 'info'];
+    store.notifications = severities.map((severity, index) => createNotification({
+      id: `synthetic-${index}`, title: `SYNTHETIC ${severity} message`, severity,
+    }));
+    renderInbox();
+    const error = screen.getByText('error', { exact: true });
+    const critical = screen.getByText('critical', { exact: true });
+    const info = screen.getByText('info', { exact: true });
+    expect(error).toHaveTextContent('error');
+    expect(critical.style.getPropertyValue('color')).toBe('var(--mac-error)');
+    expect(error.style.getPropertyValue('color')).toBe(critical.style.getPropertyValue('color'));
+    expect(error.style.getPropertyValue('background')).toBe(critical.style.getPropertyValue('background'));
+    expect(error.style.getPropertyValue('color')).not.toBe(info.style.getPropertyValue('color'));
+  });
+
   it('keeps the scoped unread total independent of search, status and the cached page', async () => {
     const user = userEvent.setup();
     store.notifications = [
