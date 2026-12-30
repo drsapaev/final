@@ -63,6 +63,23 @@ MIGRATION_INTENT_RE = re.compile(
     re.IGNORECASE,
 )
 
+# A reviewed Alembic context-configuration change is infrastructure, not a
+# schema/revision change. Keep this path exception narrow and fail closed for
+# mixed intent, revision paths, or requests outside the reviewed scope.
+ALEMBIC_ENV_PATH = "backend/alembic/env.py"
+ALEMBIC_ENV_TEST_PATH = "backend/tests/unit/test_alembic_env_context.py"
+ALEMBIC_CONTEXT_INTENT_RE = re.compile(
+    r"\bcontext(?:[.\s]+)(?:configuration|config|configure|options|kwargs|wiring)\b",
+    re.IGNORECASE,
+)
+ALEMBIC_SCHEMA_INTENT_RE = re.compile(
+    r"\b(?:migrations?|revisions?|schema|ddl|tables?|upgrade|downgrade|rls|privileges?|grants?|"
+    r"миграц\w*|ревизи\w*|схем\w*|таблиц\w*|привилеги\w*)\b",
+    re.IGNORECASE,
+)
+ALEMBIC_REVISION_PATH_RE = re.compile(r"backend/alembic/versions(?:/|\b)", re.IGNORECASE)
+
+
 SELF_TOOLING_RE = re.compile(
     r"\b(agent[_ -]?gate|repo[_ -]?gate|dev[_ -]?brain)\b", re.IGNORECASE
 )
@@ -373,6 +390,44 @@ def is_migration_task(task: str, known_root_cause: str | None = None) -> bool:
     return bool(MIGRATION_INTENT_RE.search(task))
 
 
+def has_alembic_revision_path(
+    task: str,
+    explicit: list[str],
+    known: str | None,
+    scope: list[str] | None,
+) -> bool:
+    # Inspect the raw task too: nonexistent/negated paths may be excluded by
+    # explicit_paths(), but are still ambiguous for infrastructure routing.
+    return any(
+        ALEMBIC_REVISION_PATH_RE.search(value.replace("\\", "/"))
+        for value in [task, *explicit, known or "", *(scope or [])]
+    )
+
+
+def is_alembic_context_infrastructure(
+    task: str,
+    explicit: list[str],
+    known: str | None,
+    scope: list[str] | None,
+) -> bool:
+    allowed = {ALEMBIC_ENV_PATH, ALEMBIC_ENV_TEST_PATH}
+    # Do not ignore an explicitly mentioned unknown or rooted file merely
+    # because it failed the normal explicit-path existence/safety filter.
+    raw_paths = [match.group("path") for match in EXPLICIT_PATH_RE.finditer(task)]
+    return bool(
+        known == ALEMBIC_ENV_PATH
+        and scope is not None
+        and ALEMBIC_ENV_PATH in scope
+        and set(scope) <= allowed
+        and ALEMBIC_ENV_PATH in explicit
+        and set(explicit) <= allowed
+        and all(path is not None and normalize_rel_path(path) in allowed for path in raw_paths)
+        and ALEMBIC_CONTEXT_INTENT_RE.search(task)
+        and not ALEMBIC_SCHEMA_INTENT_RE.search(task)
+        and not has_alembic_revision_path(task, explicit, known, scope)
+    )
+
+
 def requires_handoff(
     task: str,
     mode: str,
@@ -473,14 +528,20 @@ def python_launcher_command(repo_root: Path, python_args: list[str]) -> str:
     return f"& {powershell_quote(launcher)} -PythonArgs @({args})"
 
 
+def migration_chain_validation_targets(repo_root: Path) -> list[str]:
+    return [
+        f"Set-Location -LiteralPath {powershell_quote(repo_root / 'backend')}; alembic heads",
+        f"Set-Location -LiteralPath {powershell_quote(repo_root / 'backend')}; alembic history --verbose",
+        f"Set-Location -LiteralPath {powershell_quote(repo_root / 'backend')}; alembic upgrade head  # against a disposable/test Postgres database",
+    ]
+
+
 def migration_validation_targets(repo_root: Path, new_revision_pattern: str) -> list[str]:
     placeholder = new_revision_pattern.replace("*", "<slug>")
     return [
         f"{repo_location_command(repo_root)}; "
         f"{python_launcher_command(repo_root, ['-m', 'py_compile', placeholder])}",
-        f"Set-Location -LiteralPath {powershell_quote(repo_root / 'backend')}; alembic heads",
-        f"Set-Location -LiteralPath {powershell_quote(repo_root / 'backend')}; alembic history --verbose",
-        f"Set-Location -LiteralPath {powershell_quote(repo_root / 'backend')}; alembic upgrade head  # against a disposable/test Postgres database",
+        *migration_chain_validation_targets(repo_root),
     ]
 
 
@@ -733,7 +794,18 @@ def main(argv: list[str] | None = None) -> int:
         initial_first_touch = unique_paths([known, *explicit])
         reasons = ["dev-brain gate/tooling ownership"]
 
-    if is_migration_task(task, known):
+    # Explicit revision paths always retain the migration route, including
+    # mixed self-tooling requests. Only the exact reviewed env.py context
+    # configuration route is distinct; no migration file can enter its scope.
+    revision_path = has_alembic_revision_path(task, explicit, known, scope)
+    env_infrastructure = is_alembic_context_infrastructure(task, explicit, known, scope)
+    env_scope_requested = bool(
+        known == ALEMBIC_ENV_PATH
+        or ALEMBIC_ENV_PATH in (scope or [])
+        or (scope is None and ALEMBIC_ENV_PATH in initial_first_touch)
+    )
+
+    if revision_path or (is_migration_task(task, known) and not env_infrastructure):
         if scope is not None:
             emit_stop("reviewed file scope cannot replace migration ownership routing", args.format)
             return 2
@@ -775,6 +847,14 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
 
+    if env_scope_requested and not env_infrastructure:
+        emit_stop(
+            "Alembic context infrastructure requires an explicit exact reviewed "
+            "scope without schema or revision intent",
+            args.format,
+        )
+        return 2
+
     if known:
         if known not in initial_first_touch:
             gate_misroute = bool(initial_first_touch)
@@ -791,6 +871,9 @@ def main(argv: list[str] | None = None) -> int:
     else:
         first_touch = unique_paths(initial_first_touch)
     read_only_references: list[str] = []
+    if scope is not None and ALEMBIC_ENV_PATH in explicit and ALEMBIC_ENV_PATH not in first_touch:
+        # A separately reviewed tooling scope can read env.py, not edit it.
+        read_only_references.append(ALEMBIC_ENV_PATH)
     if not first_touch:
         emit_stop(
             "no first-touch files could be resolved; add an explicit path or rerun "
@@ -799,10 +882,25 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
 
-    references = unique_existing(repo_root, tracked, list(REFERENCE_FILES))
+    references = unique_existing(repo_root, tracked, list(REFERENCE_FILES) + read_only_references)
     validations = validation_targets(repo_root, first_touch)
     stops = stop_conditions(first_touch)
     handoff_required = requires_handoff(task, "execute", first_touch, known)
+    if env_infrastructure:
+        # The same chain validation and migration stop conditions are retained;
+        # infrastructure fixes do not authorize revisions or database changes.
+        reasons.append("existing Alembic context configuration infrastructure")
+        read_only_references = unique_existing(
+            repo_root, tracked, [latest_numeric_migration(tracked) or ""]
+        )
+        validations.extend(migration_chain_validation_targets(repo_root))
+        stops = unique_paths(
+            stops + list(MIGRATION_STOP_CONDITIONS) + [
+                "revision or schema/privilege change is needed",
+                "validation would require a non-disposable database or operational change",
+            ]
+        )
+        handoff_required = True
 
     emit_payload(
         gate_payload(
