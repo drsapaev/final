@@ -23,22 +23,23 @@ name: Dependabot auto-merge (controlled)
 #     scripts from this file (structure + behavior with a stubbed gh CLI)
 #     via .github/workflows/dependabot-guard-tests.yml.
 #
-# Why pull_request_target: Dependabot PRs get a read-only GITHUB_TOKEN under
-# plain pull_request, so enabling auto-merge needs the base-context token.
-# This workflow NEVER checks out PR code and never executes it - it only
-# reads the PR title and file list through the API and calls gh pr merge.
-# Workflow code always comes from the base branch (main), not the PR.
+# GitHub blocks pull_request_target by default in public repositories.
+# Route on the default branch as soon as the permissionless signal is
+# requested, including on synchronize. Never consume PR code, artifacts,
+# caches or job outputs. The signal alone does not authorize any action.
 
 on:
-  pull_request_target:
-    types: [opened, reopened, synchronize]
+  workflow_run:
+    workflows: [Dependabot PR event]
+    types: [requested]
+    branches: ['dependabot/**']
 
 permissions:
   contents: write
   pull-requests: write
 
 concurrency:
-  group: dependabot-automerge-${{ github.event.pull_request.number }}
+  group: dependabot-automerge-${{ github.event.workflow_run.pull_requests[0].number || github.run_id }}
   cancel-in-progress: false
 
 jobs:
@@ -46,15 +47,41 @@ jobs:
     runs-on: ubuntu-latest
     if: >-
       github.repository == 'drsapaev/final' &&
-      github.event.pull_request.user.login == 'dependabot[bot]' &&
-      github.event.pull_request.draft == false &&
-      github.event.pull_request.base.ref == 'main'
+      github.event.workflow.path == '.github/workflows/dependabot-event.yml' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.pull_requests[0].number > 0 &&
+      !github.event.workflow_run.pull_requests[1]
+    env:
+      PR: ${{ github.event.workflow_run.pull_requests[0].number }}
+      PR_URL: https://github.com/${{ github.repository }}/pull/${{ github.event.workflow_run.pull_requests[0].number }}
+      HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+      HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+      EVENT: ${{ github.event.workflow_run.display_title }}
     steps:
-      - name: Classify PR against the auto-merge allowlist
+      - name: Verify live PR identity and classify against the auto-merge allowlist
         id: classify
         env:
-          TITLE: ${{ github.event.pull_request.title }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          case "$EVENT" in
+            opened|reopened|synchronize) ;;
+            *) echo "::error::Unexpected Dependabot event"; exit 1 ;;
+          esac
+          # Discard stale requests, including a queued open after a newer push.
+          pr=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR}")
+          TITLE=$(jq -er --arg repo "$GITHUB_REPOSITORY" --arg branch "$HEAD_BRANCH" \
+            --arg sha "$HEAD_SHA" --argjson number "$PR" '
+            if .number == $number and .state == "open" and .draft == false and
+               .user.login == "dependabot[bot]" and .base.ref == "main" and
+               .base.repo.full_name == $repo and .head.repo.full_name == $repo and
+               .head.ref == $branch and .head.sha == $sha
+            then .title else "" end' <<< "$pr")
+          if [ -z "$TITLE" ]; then
+            echo "Skipping a stale or ineligible request."
+            exit 0
+          fi
+          jq -r '"previously_enabled=\(.auto_merge != null)"' <<< "$pr" >> "$GITHUB_OUTPUT"
           # Allowlist: grouped npm patch/minor PRs only. Groups are
           # patch/minor-only BY CONFIG (dependabot.yml update-types), and key
           # frameworks are excluded from groups, so a matching title implies
@@ -74,7 +101,6 @@ jobs:
         if: steps.classify.outputs.verdict == 'automerge'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PR: ${{ github.event.pull_request.number }}
         run: |
           # A grouped npm PR may only change package.json / package-lock.json
           # in frontend/ or the repo root. Any doubt (API error, empty list,
@@ -97,10 +123,11 @@ jobs:
 
       - name: Decide action
         id: decide
+        if: steps.classify.outputs.verdict != ''
         env:
           VERDICT: ${{ steps.classify.outputs.verdict }}
+          PREVIOUSLY_ENABLED: ${{ steps.classify.outputs.previously_enabled }}
           FILES_OK: ${{ steps.guard.outputs.files_ok }}
-          EVENT: ${{ github.event.action }}
           QUEUE_ENABLED: ${{ vars.FINAL_MERGE_QUEUE_ENABLED }}
         run: |
           # enable             - first classification passed: switch auto-merge ON
@@ -110,6 +137,8 @@ jobs:
           if [ "${QUEUE_ENABLED:-false}" = "true" ]; then
             # The protected Codex App is the only automated merge path in this
             # mode. Reuse the verified disable routine before manual admission.
+            echo "action=disable_and_triage" >> "$GITHUB_OUTPUT"
+          elif [ "$VERDICT" = "triage" ] && [ "$PREVIOUSLY_ENABLED" = "true" ]; then
             echo "action=disable_and_triage" >> "$GITHUB_OUTPUT"
           elif [ "$VERDICT" = "triage" ]; then
             echo "action=triage" >> "$GITHUB_OUTPUT"
@@ -125,12 +154,11 @@ jobs:
         if: steps.decide.outputs.action == 'enable'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PR_URL: ${{ github.event.pull_request.html_url }}
         run: |
           # The merge itself is performed by GitHub only after every required
           # status check passes on an up-to-date branch (branch protection on
           # main is strict). This step never merges directly.
-          gh pr merge --auto --squash "$PR_URL"
+          gh pr merge --auto --squash --match-head-commit "$HEAD_SHA" "$PR_URL"
           gh pr comment "$PR_URL" --body "Auto-merge enabled (grouped npm patch/minor flow). Will merge when all required checks pass on an up-to-date branch."
 
       - name: Keep auto-merge (synchronize, still eligible)
@@ -142,9 +170,7 @@ jobs:
         if: steps.decide.outputs.action == 'disable_and_triage'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PR: ${{ github.event.pull_request.number }}
-          PR_URL: ${{ github.event.pull_request.html_url }}
-          REASON: ${{ vars.FINAL_MERGE_QUEUE_ENABLED == 'true' && 'shared_slot_required' || steps.guard.outputs.reason }}
+          REASON: ${{ vars.FINAL_MERGE_QUEUE_ENABLED == 'true' && 'shared_slot_required' || steps.guard.outputs.reason || 'outside_allowlist' }}
         run: |
           # P1 hardening (#3500 review): disabling auto-merge IS the
           # fail-closed guarantee - its failure is never suppressed. The
@@ -189,8 +215,6 @@ jobs:
         if: steps.decide.outputs.action == 'triage'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PR_URL: ${{ github.event.pull_request.html_url }}
-          EVENT: ${{ github.event.action }}
           QUEUE_ENABLED: ${{ vars.FINAL_MERGE_QUEUE_ENABLED }}
         run: |
           gh pr edit "$PR_URL" --add-label deps-needs-triage || true

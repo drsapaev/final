@@ -10,12 +10,13 @@ Locks the managed-Dependabot protective logic (#3495/#3500 reviews):
      and execute them under bash with a stateful stub "gh" on PATH -
      so a future edit that reintroduces fail-open behavior fails here.
 
-Run: python scripts/check_dependabot_automerge_workflow.py
+Run: python scripts/check_dependabot_automerge_workflow.py (requires PyYAML, bash and jq)
 CI:  .github/workflows/dependabot-guard-tests.yml (paths-filtered).
 """
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -47,14 +48,13 @@ def check(name: str, cond: bool, detail: str = "") -> None:
         print(f" FAIL {name}" + (f" :: {detail}" if detail else ""))
 
 
-def load_steps() -> dict[str, str]:
+def load_steps() -> tuple[dict, dict[str, str]]:
     """Map step id/name -> run script body, straight from the YAML."""
     data = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
-    trigger = data[True] if True in data else data["on"]
     steps = data["jobs"]["classify-and-route"]["steps"]
     # Windows checkouts carry CRLF; GitHub runners execute LF. Normalize
     # exactly what a runner would see before any bash execution.
-    return trigger, {
+    return data, {
         s.get("id") or s.get("name"): (s.get("run") or "").replace("\r\n", "\n").replace("\r", "\n")
         for s in steps
     }
@@ -82,7 +82,12 @@ if [ "$1" = "api" ]; then
       if [ "${GHSTUB_STATE_API_FAILS:-0}" = "1" ]; then
         echo "stub: state api error" >&2; exit 1
       fi
-      cat "${GHSTUB_AM_STATE:?}"; exit 0 ;;
+      if [ -n "${GHSTUB_PR:-}" ]; then
+        printf '%s\n' "$GHSTUB_PR"
+      else
+        cat "${GHSTUB_AM_STATE:?}"
+      fi
+      exit 0 ;;
   esac
   exit 0
 fi
@@ -155,6 +160,11 @@ def run_step(script: str, stub_env: dict[str, str], outputs_env: dict[str, str])
             GITHUB_OUTPUT="github_output.txt",
             GITHUB_REPOSITORY="test/repo",
             PR="7",
+            HEAD_SHA="a" * 40,
+            HEAD_BRANCH="dependabot/npm_and_yarn/frontend/test",
+            EVENT="opened",
+            PREVIOUSLY_ENABLED="false",
+            QUEUE_ENABLED="false",
             PR_URL="https://example.test/pr/7",
             REASON="unexpected_files",
             GH_TOKEN="stub-token",
@@ -202,10 +212,37 @@ def run_step(script: str, stub_env: dict[str, str], outputs_env: dict[str, str])
 # --- tests -------------------------------------------------------------------
 
 
-def test_structure(trigger: dict, steps: dict[str, str]) -> None:
+def test_structure(data: dict, steps: dict[str, str]) -> None:
     print("structure:")
-    types = trigger["pull_request_target"]["types"]
-    check("triggers include synchronize", "synchronize" in types, str(types))
+    signal_path = WORKFLOW.with_name("dependabot-event.yml")
+    signal = yaml.safe_load(signal_path.read_text(encoding="utf-8"))
+    check("signal has no permissions", signal["permissions"] == {})
+    check("only main PR events", signal[True] == {
+        "pull_request": {"branches": ["main"], "types": ["opened", "reopened", "synchronize"]}
+    })
+    check("signal forwards only the event type", signal["run-name"] == "${{ github.event.action }}")
+    check("only default-branch workflow_run requests from Dependabot branches", data[True] == {
+        "workflow_run": {"workflows": [signal["name"]], "types": ["requested"], "branches": ["dependabot/**"]}
+    })
+    check("unchanged router permissions", data["permissions"] == {"contents": "write", "pull-requests": "write"})
+    job = data["jobs"]["classify-and-route"]
+    check("router ignores unrelated workflows, forks and missing or ambiguous PRs", all(
+        condition in job["if"] for condition in (
+            "github.repository == 'drsapaev/final'",
+            "github.event.workflow.path == '.github/workflows/dependabot-event.yml'",
+            "github.event.workflow_run.event == 'pull_request'",
+            "github.event.workflow_run.head_repository.full_name == github.repository",
+            "github.event.workflow_run.pull_requests[0].number > 0",
+            "!github.event.workflow_run.pull_requests[1]",
+        )
+    ))
+    check("no actions, checkout or interpolation in router scripts", all(
+        "uses" not in step and "${{" not in step["run"] for step in job["steps"]
+    ))
+    check("decide requires verified live PR", any(
+        step.get("id") == "decide" and step.get("if") == "steps.classify.outputs.verdict != ''"
+        for step in job["steps"]
+    ))
     for key in ("classify", "guard", "decide"):
         check(f"step '{key}' present with script", bool(steps.get(key, "").strip()))
     for name in ("Enable auto-merge", "Fail-closed - disable", "Keep auto-merge", "Route to the manual triage"):
@@ -230,6 +267,46 @@ def test_structure(trigger: dict, steps: dict[str, str]) -> None:
         check(f"{key}: bash -n clean", bash_n(steps[key]))
 
 
+def live_pr(title: str, **changes) -> dict[str, str]:
+    repo = {"full_name": "test/repo"}
+    pr = {
+        "number": 7, "state": "open", "draft": False, "title": title,
+        "user": {"login": "dependabot[bot]"},
+        "base": {"ref": "main", "repo": repo},
+        "head": {"ref": "dependabot/npm_and_yarn/frontend/test", "repo": repo, "sha": "a" * 40},
+        "auto_merge": None,
+    }
+    return {"GHSTUB_PR": json.dumps({**pr, **changes})}
+
+
+def test_request(steps: dict[str, str]) -> None:
+    print("request:")
+    title = "bump the root-npm-minor-patch group"
+    valid = live_pr(title)
+    head = json.loads(valid["GHSTUB_PR"])["head"]
+    for label, stub in (
+        ("another PR", live_pr(title, number=8)),
+        ("closed", live_pr(title, state="closed")),
+        ("draft", live_pr(title, draft=True)),
+        ("other author", live_pr(title, user={"login": "someone"})),
+        ("other base", live_pr(title, base={"ref": "develop", "repo": head["repo"]})),
+        ("fork", live_pr(title, head={**head, "repo": {"full_name": "other/repo"}})),
+        ("other branch", live_pr(title, head={**head, "ref": "dependabot/other"})),
+        ("stale commit", live_pr(title, head={**head, "sha": "b" * 40})),
+    ):
+        r = run_step(steps["classify"], stub, {})
+        check(f"skip {label}", r["rc"] == 0 and not r["outputs"] and r["calls"] == ["api repos/test/repo/pulls/7"])
+    for label, extra in (
+        ("missing data", {"GHSTUB_STATE_API_FAILS": "1"}),
+        ("unknown event", {"EVENT": "other"}),
+        ("malformed data", {"GHSTUB_PR": "not json"}),
+    ):
+        r = run_step(steps["classify"], valid, extra)
+        check(f"fail closed on {label}", r["rc"] != 0 and not r["outputs"])
+    r = run_step(steps["classify"], live_pr("manual", auto_merge={"enabled": True}), {"EVENT": "synchronize"})
+    check("previous eligibility is recorded", r["outputs"] == {"verdict": "triage", "previously_enabled": "true"})
+
+
 def test_classify(steps: dict[str, str]) -> None:
     print("classify:")
     cases = [
@@ -240,7 +317,7 @@ def test_classify(steps: dict[str, str]) -> None:
         ("actions major", "ci(deps): bump actions/setup-node from 4 to 7", "triage"),
     ]
     for label, title, expected in cases:
-        r = run_step(steps["classify"], {}, {"TITLE": title})
+        r = run_step(steps["classify"], live_pr(title), {})
         check(label, r["rc"] == 0 and r["outputs"].get("verdict") == expected, f"rc={r['rc']} err={r['stderr'][:200]}")
 
 
@@ -273,6 +350,7 @@ def test_decide(steps: dict[str, str]) -> None:
         ("shared queue supersedes native auto-merge on opened", {"VERDICT": "automerge", "FILES_OK": "true", "EVENT": "opened", "QUEUE_ENABLED": "true"}, "disable_and_triage"),
         ("shared queue disarms previously enabled auto-merge on synchronize", {"VERDICT": "automerge", "FILES_OK": "true", "EVENT": "synchronize", "QUEUE_ENABLED": "true"}, "disable_and_triage"),
         ("shared queue never enables non-allowlisted candidates", {"VERDICT": "triage", "FILES_OK": "", "EVENT": "opened", "QUEUE_ENABLED": "true"}, "disable_and_triage"),
+        ("previously enabled + now outside allowlist -> disable", {"VERDICT": "triage", "FILES_OK": "", "EVENT": "synchronize", "PREVIOUSLY_ENABLED": "true"}, "disable_and_triage"),
         ("outside allowlist -> triage", {"VERDICT": "triage", "FILES_OK": "", "EVENT": "opened"}, "triage"),
     ]
     for label, envs, expected in cases:
@@ -285,6 +363,7 @@ def test_enable(steps: dict[str, str]) -> None:
     enable_key = next(k for k in steps if k.startswith("Enable auto-merge"))
     r = run_step(steps[enable_key], {}, {})
     ok = r["rc"] == 0 and any("pr merge --auto" in c for c in r["calls"]) and any("pr comment" in c for c in r["calls"])
+    check("enable: head pinned to requested revision", any("--match-head-commit " + "a" * 40 in c for c in r["calls"]))
     check("enable: auto-merge requested + commented", ok, str(r["calls"]))
     r = run_step(steps[enable_key], {"GHSTUB_AUTO_FAILS": "1"}, {})
     check("enable: failure is not suppressed", r["rc"] != 0)
@@ -341,8 +420,11 @@ def test_disable(steps: dict[str, str]) -> None:
 def main() -> int:
     if shutil.which("bash") is None:
         sys.exit("bash is required")
-    trigger, steps = load_steps()
-    test_structure(trigger, steps)
+    if shutil.which("jq") is None:
+        sys.exit("jq is required")
+    data, steps = load_steps()
+    test_structure(data, steps)
+    test_request(steps)
     test_classify(steps)
     test_guard(steps)
     test_decide(steps)
