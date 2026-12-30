@@ -725,6 +725,8 @@
 
 /* The reset and the full list stay within reach even on the last doctor. */
 .registrar-tabs-wrapper .modern-tabs { margin: 4px 0 0; }
+.registrar-tabs-wrapper .registrar-tab-groups { flex: 1 1 auto; min-width: 0; }
+.registrar-tabs-wrapper .registrar-subtabs { overflow-x: auto; }
 .registrar-tabs-wrapper .department-tabs {
   flex: 1 1 auto;
   min-width: 0;
@@ -1047,7 +1049,7 @@ body:has(.registrar-page-root .registrar-welcome-actions) .registrar-header-crea
   .registrar-page-root .reg-filters input[type="search"] { flex-basis: 100%; }
   .registrar-tabs-wrapper .tabs-container { padding: 0; }
   .registrar-tabs-wrapper .registrar-tab-picker { flex: 1 1 auto; min-height: 44px; }
-  .registrar-tabs-wrapper .registrar-tab-picker ~ :is(.tabs-divider, .department-tabs) { display: none; }
+  .registrar-tabs-wrapper .registrar-tab-picker ~ :is(.tabs-divider, .registrar-tab-groups) { display: none; }
 }
 
 @media (max-width: 600px) {

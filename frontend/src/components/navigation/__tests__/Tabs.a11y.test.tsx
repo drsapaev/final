@@ -17,14 +17,16 @@ const profile = (id: number, key: string, title: string, tags = [key]): Resolved
   profile_key: key, queue_tags: tags, icon: 'Heart', color: 'var(--mac-accent)',
   visible: true, available: true, reason_code: null,
 });
-const doctor = (id: number, title: string): ResolvedRegistrarTab => ({
+const doctor = (id: number, title: string, parentProfileId: number | null = null): ResolvedRegistrarTab => ({
   target_kind: 'doctor', target_id: id, custom_title: null, title, title_ru: title,
+  parent_profile_id: parentProfileId,
   profile_key: null, queue_tags: [], icon: 'UserCheck', color: null,
   visible: true, available: true, reason_code: null,
 });
 const standard = [profile(1, 'cardiology', 'SYNTHETIC Cardiology'), profile(2, 'ecg', 'SYNTHETIC ECG')];
-const response = (tabs: ResolvedRegistrarTab[] = standard): RegistrarTabsResponse => ({
+const response = (tabs: ResolvedRegistrarTab[] = standard, layout: 'one_level' | 'two_level' = 'one_level'): RegistrarTabsResponse => ({
   mode: 'configured', version: 1, tabs,
+  layout,
   profile_filters: tabs.filter((tab) => tab.target_kind === 'profile').map((tab) => ({
     key: tab.profile_key!, queue_tags: tab.queue_tags, title: tab.title, title_ru: tab.title_ru,
   })),
@@ -62,6 +64,20 @@ describe('unified configured registrar strip', () => {
     expect(onDoctorChange).toHaveBeenLastCalledWith(null);
   });
 
+  it('keeps the specific doctor selected in the picker when its parent tab is active', async () => {
+    const doctors = Array.from({ length: 7 }, (_, i) => doctor(i + 1, 'SYNTHETIC Doctor', 1));
+    vi.mocked(getRegistrarTabs).mockResolvedValue(response([...standard, ...doctors], 'two_level'));
+    const onDoctorChange = vi.fn();
+    render(<Tabs quickSelect activeDoctorId={3} onDoctorChange={onDoctorChange} />);
+    const picker = await screen.findByRole('combobox', { name: 'registrarPanel.rt_add_target' });
+    expect(picker).toHaveValue('doctor:3');
+    expect(screen.getByRole('tab', { name: 'SYNTHETIC Cardiology' })).toHaveAttribute('aria-selected', 'true');
+    fireEvent.change(picker, { target: { value: 'doctor:5' } });
+    expect(onDoctorChange).toHaveBeenCalledWith(5);
+    fireEvent.click(screen.getByRole('button', { name: 'queue.all_departments' }));
+    expect(onDoctorChange).toHaveBeenLastCalledWith(null);
+  });
+
   it('keeps a saved empty list empty instead of appending doctors from the catalog', async () => {
     const onProfilesLoaded = vi.fn();
     vi.mocked(getRegistrarTabs).mockResolvedValue(response([]));
@@ -93,6 +109,137 @@ describe('unified configured registrar strip', () => {
     fireEvent.click(first);
     expect(onDoctorChange).toHaveBeenCalledWith(null);
   });
+
+  it('groups only explicitly assigned doctors below their direction and keeps unassigned doctors on the first level', async () => {
+    vi.mocked(getRegistrarTabs).mockResolvedValue(response([
+      standard[0], doctor(7, 'SYNTHETIC Assigned doctor', 1), doctor(9, 'SYNTHETIC Colleague', 1), doctor(8, 'SYNTHETIC Unassigned doctor'), standard[1],
+    ], 'two_level'));
+    const onDoctorChange = vi.fn();
+    render(<Tabs activeTab="cardiology" onDoctorChange={onDoctorChange} />);
+
+    const profileTab = await screen.findByRole('tab', { name: 'SYNTHETIC Cardiology' });
+    const tablists = screen.getAllByRole('tablist');
+    expect(tablists).toHaveLength(2);
+    expect(within(tablists[0]).getAllByRole('tab').map((tab) => tab.getAttribute('aria-label'))).toEqual([
+      'SYNTHETIC Cardiology', 'SYNTHETIC Unassigned doctor', 'SYNTHETIC ECG',
+    ]);
+    expect(within(tablists[1]).getAllByRole('tab').map((tab) => tab.getAttribute('aria-label'))).toEqual([
+      'SYNTHETIC Assigned doctor', 'SYNTHETIC Colleague',
+    ]);
+    expect(profileTab).toHaveAttribute('aria-selected', 'true');
+    fireEvent.click(within(tablists[1]).getByRole('tab', { name: 'SYNTHETIC Assigned doctor' }));
+    expect(onDoctorChange).toHaveBeenCalledWith(7);
+  });
+
+  it('keeps the parent direction selected when a nested doctor is the active worklist', async () => {
+    vi.mocked(getRegistrarTabs).mockResolvedValue(response([
+      standard[0], doctor(7, 'SYNTHETIC Assigned doctor', 1), doctor(9, 'SYNTHETIC Colleague', 1), standard[1],
+    ], 'two_level'));
+    render(<Tabs activeDoctorId={7} />);
+    expect(await screen.findByRole('tab', { name: 'SYNTHETIC Cardiology' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('tab', { name: 'SYNTHETIC Assigned doctor' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('tab', { name: 'SYNTHETIC Assigned doctor' })).toHaveAttribute('id', doctorTabButtonIdFor(7));
+  });
+
+  it('keeps keyboard navigation inside each row without changing the worklist', async () => {
+    vi.mocked(getRegistrarTabs).mockResolvedValue(response([
+      standard[0], doctor(7, 'SYNTHETIC First', 1), doctor(9, 'SYNTHETIC Second', 1), standard[1],
+    ], 'two_level'));
+    const onDoctorChange = vi.fn();
+    const onTabChange = vi.fn();
+    render(<Tabs activeDoctorId={7} onDoctorChange={onDoctorChange} onTabChange={onTabChange} />);
+    await screen.findByRole('tab', { name: 'SYNTHETIC First' });
+    const groups = screen.getAllByRole('tablist');
+    expect(groups).toHaveLength(2);
+    for (const group of groups) {
+      const [first, last] = within(group).getAllByRole('tab');
+      first.focus();
+      fireEvent.keyDown(first, { key: 'ArrowLeft' });
+      expect(last).toHaveFocus();
+      fireEvent.keyDown(last, { key: 'ArrowRight' });
+      expect(first).toHaveFocus();
+      expect(first).toHaveAttribute('aria-selected', 'true');
+    }
+    expect(onTabChange).not.toHaveBeenCalled();
+    expect(onDoctorChange).not.toHaveBeenCalled();
+  });
+
+  it('opens the only assigned doctor without a second row of tabs', async () => {
+    vi.mocked(getRegistrarTabs).mockResolvedValue(response([
+      standard[0], doctor(7, 'SYNTHETIC Assigned doctor', 1), standard[1],
+    ], 'two_level'));
+    const onDoctorChange = vi.fn();
+    const { rerender } = render(<Tabs onDoctorChange={onDoctorChange} />);
+    fireEvent.click(await screen.findByRole('tab', { name: 'SYNTHETIC Cardiology' }));
+    expect(onDoctorChange).toHaveBeenCalledWith(7);
+    rerender(<Tabs activeDoctorId={7} onDoctorChange={onDoctorChange} />);
+    expect(screen.getAllByRole('tablist')).toHaveLength(1);
+    expect(screen.getByRole('tab', { name: 'SYNTHETIC Cardiology' })).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it('filters a large doctor list and offers search on narrow screens', async () => {
+    const width = window.innerWidth;
+    const doctors = Array.from({ length: 7 }, (_, i) => doctor(i + 10, `SYNTHETIC Doctor ${i + 1}`, 1));
+    try {
+      window.innerWidth = 1280;
+      vi.mocked(getRegistrarTabs).mockResolvedValue(response([standard[0], ...doctors], 'two_level'));
+      const { unmount } = render(<Tabs activeTab="cardiology" />);
+      const search = await screen.findByRole('searchbox', { name: 'registrarPanel.findDoctor' });
+      fireEvent.change(search, { target: { value: 'Doctor 7' } });
+      expect(screen.getByRole('tab', { name: 'SYNTHETIC Doctor 7' })).toBeVisible();
+      expect(screen.queryByRole('tab', { name: 'SYNTHETIC Doctor 1' })).toBeNull();
+      unmount();
+      vi.mocked(getRegistrarTabs).mockResolvedValue(response([standard[0], ...doctors.slice(0, 3)], 'two_level'));
+      const wide = render(<Tabs activeTab="cardiology" />);
+      await screen.findByRole('tab', { name: 'SYNTHETIC Doctor 3' });
+      expect(screen.queryByRole('searchbox')).toBeNull();
+      wide.unmount();
+      window.innerWidth = 375;
+      render(<Tabs activeTab="cardiology" />);
+      expect(await screen.findByRole('searchbox', { name: 'registrarPanel.findDoctor' })).toBeVisible();
+    } finally {
+      window.innerWidth = width;
+    }
+  });
+
+  for (const layout of ['one_level', 'two_level'] as const) {
+    for (const width of [375, 768, 1280]) {
+      it.each([1, 3, 6])(`keeps ordered, unique doctor tabs and keyboard focus in ${layout} at ${width}px for %i doctors`, async count => {
+        const originalWidth = window.innerWidth;
+        try {
+          window.innerWidth = width;
+          const doctors = Array.from({ length: count }, (_, index) =>
+            doctor(10 + index, 'SYNTHETIC Doctor ' + index, 1));
+          vi.mocked(getRegistrarTabs).mockResolvedValue(response([standard[0], ...doctors, standard[1]], layout));
+          render(<Tabs activeDoctorId={10} />);
+          const parent = await screen.findByRole('tab', { name: 'SYNTHETIC Cardiology' });
+          expect(parent).toHaveAttribute('aria-selected', String(layout === 'two_level'));
+          const groups = screen.getAllByRole('tablist');
+          const grouped = layout === 'two_level' && count > 1;
+          expect(groups).toHaveLength(grouped ? 2 : 1);
+          const labels = screen.queryAllByRole('tab', { name: /^SYNTHETIC Doctor/ });
+          const expected = layout === 'two_level' && count === 1 ? [] : doctors.map(d => d.title);
+          expect(labels.map(item => item.getAttribute('aria-label'))).toEqual(expected);
+          const ids = screen.getAllByRole('tab').map(item => item.id);
+          expect(new Set(ids).size).toBe(ids.length);
+          for (const group of groups) {
+            const buttons = within(group).getAllByRole('tab');
+            fireEvent.keyDown(buttons[0], { key: 'End' });
+            expect(buttons.at(-1)).toHaveFocus();
+            fireEvent.keyDown(buttons.at(-1)!, { key: 'ArrowRight' });
+            expect(buttons[0]).toHaveFocus();
+          }
+          if (grouped && (count > 5 || width < 768)) {
+            fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'doctor 1' } });
+            expect(within(groups[1]).getAllByRole('tab')).toHaveLength(1);
+            expect(screen.getByRole('tab', { name: 'SYNTHETIC Doctor 1' })).toHaveAttribute('tabindex', '0');
+          }
+        } finally {
+          window.innerWidth = originalWidth;
+        }
+      });
+    }
+  }
 
   it('keeps a unique accessible name aligned with visible text', async () => {
     vi.mocked(getRegistrarTabs).mockResolvedValue(response([doctor(7, 'SYNTHETIC Same'), doctor(8, 'SYNTHETIC Same')]));
@@ -236,7 +383,8 @@ describe('unified configured registrar strip', () => {
     const path = require('node:path') as typeof import('node:path');
     for (const locale of ['ru', 'en', 'kk', 'uz-Cyrl', 'uz-Latn']) {
       const src = fs.readFileSync(path.resolve(__dirname, `../../../i18n/locales/${locale}.ts`), 'utf8');
-      for (const key of ['tgs_active_queue', 'pending_payments', 'today']) {
+      for (const key of ['tgs_active_queue', 'pending_payments', 'today', 'allDoctors', 'findDoctor', 'previewTabs',
+        'rt_layout', 'rt_layout_one_level', 'rt_layout_two_level', 'rt_no_parent', 'rt_parent_profile_label', 'rt_detach_first']) {
         expect(src).toMatch(new RegExp(`\\b${key}: ['"]`));
       }
     }

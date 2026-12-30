@@ -464,7 +464,7 @@ def test_case_19_incomplete_contract_has_no_green_verdict():
 
 
 def test_manifest_tracks_invoice_total_guard_without_approving_free_visit():
-    assert CONTRACT["intended_alembic_head"] == "0180_free_visit_guard"
+    assert CONTRACT["intended_alembic_head"] == "0183_clinic_merge"
     cart = next(row for row in CONTRACT["operations"] if row["id"] == "C04")
     spec = next(
         check

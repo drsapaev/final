@@ -4,7 +4,7 @@
 
 Предлагается согласовать узкую операцию. Регистратор оформляет один визит на текущий день по обычной цене без скидки, получает неоплаченный счёт с методом cash и талон. Если авторизация и финансовые связи остаются действительными, при повторе с тем же ключом и телом возвращается проверенная квитанция. Смена статуса оплаты, приём денег и работа с провайдерами исключены.
 
-Основание — [разделение ролей](WINDOWS_POSTGRES_ROLE_SEPARATION.md), [каталог проверок](../../ops/scripts/registrar_cart_acl.json), [корзина](../../backend/app/api/v1/endpoints/registrar_wizard/_cart.py), [проверка квитанции](../../backend/app/services/registrar_cart_replay.py), [финансовые ограничения](../../backend/app/services/encounter_financial_fence.py) и [обработчик повтора](../../backend/app/middleware/idempotency_middleware.py). Идентификаторы операций ниже совпадают с каталогом. Схема для проверки — PostgreSQL 17, Alembic `0180_free_visit_guard`. При изменении схемы перечень проверяется заново.
+Основание — [разделение ролей](WINDOWS_POSTGRES_ROLE_SEPARATION.md), [каталог проверок](../../ops/scripts/registrar_cart_acl.json), [корзина](../../backend/app/api/v1/endpoints/registrar_wizard/_cart.py), [проверка квитанции](../../backend/app/services/registrar_cart_replay.py), [финансовые ограничения](../../backend/app/services/encounter_financial_fence.py) и [обработчик повтора](../../backend/app/middleware/idempotency_middleware.py). Идентификаторы операций ниже совпадают с каталогом. Схема для проверки — PostgreSQL 17, Alembic `0183_clinic_merge`. При изменении схемы перечень проверяется заново.
 
 ## Решения для утверждения
 

@@ -154,6 +154,50 @@ def test_grouped_payment_uses_remaining_balance_across_invoice_visits(
     assert invoice.payment_method == "cash"
 
 
+@pytest.mark.parametrize("url", [SINGLE_URL, GROUPED_URL], ids=["single", "grouped"])
+def test_keyed_payment_writes_key_at_insert(
+    client, db_session, admin_auth_headers, url
+):
+    """The restricted cashier cannot UPDATE payments.client_request_id after flush."""
+    amounts = (60000, 40000) if url == GROUPED_URL else (60000,)
+    _, visits = _linked_invoice(db_session, *amounts)
+    visit_ids = [visit.id for visit in visits]
+    key = str(uuid4())
+    body = {"amount": sum(amounts), "method": "cash", "client_request_id": key}
+    if url == GROUPED_URL:
+        body["visit_ids"] = visit_ids
+    else:
+        body["visit_id"] = visit_ids[0]
+
+    writes = []
+    connection = db_session.get_bind()
+
+    def record_payment_writes(
+        conn, cursor, statement, parameters, context, executemany
+    ):
+        if not (context.isinsert or context.isupdate):
+            return
+        if context.compiled.statement.table.name == Payment.__tablename__:
+            writes.append("insert" if context.isinsert else "update")
+
+    event.listen(connection, "before_cursor_execute", record_payment_writes)
+    try:
+        first = client.post(url, headers=admin_auth_headers, json=body)
+        assert first.status_code == 200, first.text
+        assert writes == ["insert"] * len(visits)
+        writes.clear()
+        replay = client.post(url, headers=admin_auth_headers, json=body)
+        assert replay.status_code == 200 and replay.json() == first.json()
+        assert not writes
+    finally:
+        event.remove(connection, "before_cursor_execute", record_payment_writes)
+
+    db_session.expire_all()
+    for visit in visits:
+        [payment] = _paid_rows(db_session, visit)
+        assert payment.client_request_id == key
+
+
 def test_mark_paid_settles_linked_invoice(client, db_session, admin_auth_headers):
     invoice, [visit] = _linked_invoice(db_session, 60000)
     response = client.post(
@@ -1069,7 +1113,7 @@ def test_postgres_cashier_mark_paid_closes_invoice_atomically(pg_cashier, monkey
     from unittest.mock import AsyncMock
 
     from fastapi.testclient import TestClient
-    from sqlalchemy import event, text
+    from sqlalchemy import text
 
     from app.api.v1.endpoints.cashier import _payments, _visits
     from tests.integration.test_cashier_daily_currency import _daily_pg_app

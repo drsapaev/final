@@ -83657,6 +83657,14 @@
             ],
             "title": "Mode"
           },
+          "layout": {
+            "type": "string",
+            "enum": [
+              "one_level",
+              "two_level"
+            ],
+            "title": "Layout"
+          },
           "version": {
             "type": "integer",
             "title": "Version"
@@ -83686,6 +83694,7 @@
         "type": "object",
         "required": [
           "mode",
+          "layout",
           "version",
           "tabs",
           "profile_filters",
@@ -129384,6 +129393,18 @@
             "exclusiveMinimum": 0.0,
             "title": "Target Id"
           },
+          "parent_profile_id": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Profile Id"
+          },
           "title": {
             "anyOf": [
               {
@@ -129445,6 +129466,14 @@
             ],
             "title": "Mode"
           },
+          "layout": {
+            "type": "string",
+            "enum": [
+              "one_level",
+              "two_level"
+            ],
+            "title": "Layout"
+          },
           "version": {
             "type": "integer",
             "title": "Version"
@@ -129467,6 +129496,7 @@
         "type": "object",
         "required": [
           "mode",
+          "layout",
           "version",
           "tabs",
           "profile_filters"
@@ -129475,11 +129505,6 @@
       },
       "RegistrarTabsUpdate": {
         "properties": {
-          "expected_version": {
-            "type": "integer",
-            "minimum": 0.0,
-            "title": "Expected Version"
-          },
           "tabs": {
             "items": {
               "$ref": "#/components/schemas/RegistrarTabInput"
@@ -129487,6 +129512,19 @@
             "type": "array",
             "maxItems": 200,
             "title": "Tabs"
+          },
+          "expected_version": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Expected Version"
+          },
+          "layout": {
+            "type": "string",
+            "enum": [
+              "one_level",
+              "two_level"
+            ],
+            "title": "Layout"
           },
           "reason": {
             "type": "string",
@@ -129497,8 +129535,8 @@
         "additionalProperties": false,
         "type": "object",
         "required": [
-          "expected_version",
           "tabs",
+          "expected_version",
           "reason"
         ],
         "title": "RegistrarTabsUpdate"
@@ -130057,6 +130095,17 @@
           "target_id": {
             "type": "integer",
             "title": "Target Id"
+          },
+          "parent_profile_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Profile Id"
           },
           "custom_title": {
             "anyOf": [

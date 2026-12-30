@@ -185,6 +185,8 @@ async def search_doctors(
             exclude_internal_only=True,
         )
 
+        # Both weekly hints share the same clinic day even across midnight.
+        clinic_date = crud_doctor.clinic_today(db)
         result = []
         for doctor in doctors:
             # Получаем статистику врача
@@ -201,10 +203,10 @@ async def search_doctors(
                     "rating": avg_rating or 0.0,
                     "total_patients": total_patients,
                     "available_today": crud_doctor.is_doctor_available_today(
-                        db, doctor.id
+                        db, doctor.id, clinic_date=clinic_date
                     ),
                     "next_available_slot": crud_doctor.get_next_available_slot(
-                        db, doctor.id
+                        db, doctor.id, clinic_date=clinic_date
                     ),
                     "consultation_fee": (
                         float(doctor.price_default)

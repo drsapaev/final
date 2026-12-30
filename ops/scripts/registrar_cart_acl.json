@@ -1515,5 +1515,5 @@
       "note": "A PASS requires independent synthetic behavioral proof; catalogue alone never passes it."
     }
   ],
-  "intended_alembic_head": "0180_free_visit_guard"
+  "intended_alembic_head": "0183_clinic_merge"
 }

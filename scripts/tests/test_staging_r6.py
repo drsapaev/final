@@ -104,6 +104,9 @@ def test_bootstrap_requires_current_single_head(bootstrap, monkeypatch):
         [("0179_registrar_cart_total",)],
         [("0180_free_visit_guard",)],
         [("0181_diagnostic_study",)],
+        [("0181_cart_rls_visibility",)],
+        [("0182_repeat_study",)],
+        [("0182_repeat_study",), ("0181_cart_rls_visibility",)],
         [("0182_repeat_study",), ("0181_diagnostic_study",)],
     ],
 )

@@ -26694,6 +26694,11 @@ export type components = {
              * @enum {string}
              */
             mode: "legacy" | "configured";
+            /**
+             * Layout
+             * @enum {string}
+             */
+            layout: "one_level" | "two_level";
             /** Version */
             version: number;
             /** Tabs */
@@ -43434,6 +43439,8 @@ export type components = {
             target_kind: "profile" | "doctor";
             /** Target Id */
             target_id: number;
+            /** Parent Profile Id */
+            parent_profile_id?: number | null;
             /** Title */
             title?: string | null;
             /**
@@ -43458,6 +43465,11 @@ export type components = {
              * @enum {string}
              */
             mode: "legacy" | "configured";
+            /**
+             * Layout
+             * @enum {string}
+             */
+            layout: "one_level" | "two_level";
             /** Version */
             version: number;
             /** Tabs */
@@ -43467,10 +43479,15 @@ export type components = {
         };
         /** RegistrarTabsUpdate */
         RegistrarTabsUpdate: {
-            /** Expected Version */
-            expected_version: number;
             /** Tabs */
             tabs: components["schemas"]["RegistrarTabInput"][];
+            /** Expected Version */
+            expected_version: number;
+            /**
+             * Layout
+             * @enum {string}
+             */
+            layout?: "one_level" | "two_level";
             /**
              * Reason
              * @constant
@@ -43679,6 +43696,8 @@ export type components = {
             target_kind: "profile" | "doctor";
             /** Target Id */
             target_id: number;
+            /** Parent Profile Id */
+            parent_profile_id?: number | null;
             /** Custom Title */
             custom_title: string | null;
             /** Title */
