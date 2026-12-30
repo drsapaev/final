@@ -322,6 +322,27 @@ def test_hourly_report_nonowner_force_rls_rejects_hidden_payments(pg_case):
         db.rollback()
 
 
+def test_financial_checks_use_four_live_reads_and_detect_trigger_change(pg_case):
+    runtime, _, admin = pg_case
+    with Session(runtime) as db:
+        conn = db.connection()
+        reads = []
+
+        @event.listens_for(conn, "before_cursor_execute")
+        def count_reads(*_):
+            reads.append(1)
+
+        _financial_schema(db)
+        assert len(reads) == 4
+        # This catalog change must be seen even inside the same transaction.
+        with admin.begin() as owner:
+            owner.execute(text(
+                "ALTER TABLE visits DISABLE TRIGGER trg_financial_visit_membership"
+            ))
+        with pytest.raises(FinancialFenceError):
+            _financial_schema(db)
+
+
 def test_discovery_reads_a_closed_encounter_in_one_statement(pg_case):
     runtime, ids, admin = pg_case
     with Session(admin) as db:

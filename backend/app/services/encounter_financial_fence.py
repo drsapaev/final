@@ -147,9 +147,12 @@ def _financial_schema(db: Session) -> str:
     private = _financial_private_schema(db)
     from app.db.capability_namespace import capability_schema_name
 
+    # Keep the search-path check first. Inspect the runtime role and its
+    # two definer functions together in a fresh catalog snapshot on every call.
     role = db.execute(
         text(
             """
+      WITH runtime AS (
       SELECT a.oid AS backend_oid, NOT pg_catalog.has_schema_privilege(CURRENT_USER,n.oid,'CREATE')
         AND NOT EXISTS (SELECT 1 FROM pg_catalog.aclexplode(COALESCE(n.nspacl,pg_catalog.acldefault('n',n.nspowner))) a
           WHERE a.privilege_type='CREATE' AND a.grantee<>n.nspowner)
@@ -175,24 +178,7 @@ def _financial_schema(db: Session) -> str:
         JOIN pg_catalog.pg_roles schema_owner ON schema_owner.oid=n.nspowner
         JOIN pg_catalog.pg_namespace private_ns ON private_ns.nspname=:private
       WHERE n.nspname=:schema AND schema_owner.rolname=:expected_owner AND a.rolname=:expected_runtime
-    """
-        ),
-        {
-            "schema": schema,
-            "private": capability_schema_name(schema),
-            "expected_owner": owner,
-            "expected_runtime": runtime,
-        },
-    ).one_or_none()
-    if role is None or role.safe is not True:
-        raise FinancialFenceError("Финансовая проверка недоступна")
-    names = (
-        f"{private}.financial_lock_rows(text,integer[])",
-        f"{private}.financial_probe_group(integer)",
-    )
-    integrity = db.execute(
-        text(
-            """
+      ), capabilities AS (
       SELECT count(*)=2 AND count(DISTINCT p.proowner)=1 AND COALESCE(bool_and(p.prosecdef AND p.prokind='f'
         AND p.proowner=owner.oid AND NOT owner.rolcanlogin AND NOT owner.rolsuper
         AND NOT owner.rolbypassrls AND NOT owner.rolcreaterole AND NOT owner.rolcreatedb
@@ -207,14 +193,24 @@ def _financial_schema(db: Session) -> str:
           AND candidate.oid<>owner.oid AND pg_catalog.pg_has_role(candidate.oid,owner.oid,'MEMBER'))
         AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles inherited WHERE inherited.oid<>owner.oid
           AND pg_catalog.pg_has_role(owner.oid,inherited.oid,'MEMBER'))
-        AND NOT pg_catalog.pg_has_role(CURRENT_USER,owner.oid,'MEMBER')),false)
+        AND NOT pg_catalog.pg_has_role(CURRENT_USER,owner.oid,'MEMBER')),false) AS intact
       FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_roles owner ON owner.oid=p.proowner
       WHERE p.oid IN (pg_catalog.to_regprocedure(:lock_function),pg_catalog.to_regprocedure(:probe_function))
+      )
+      SELECT runtime.backend_oid, runtime.safe, capabilities.intact
+      FROM runtime CROSS JOIN capabilities
     """
         ),
-        {"lock_function": names[0], "probe_function": names[1]},
-    ).scalar_one()
-    if integrity is not True:
+        {
+            "schema": schema,
+            "private": capability_schema_name(schema),
+            "expected_owner": owner,
+            "expected_runtime": runtime,
+            "lock_function": f"{private}.financial_lock_rows(text,integer[])",
+            "probe_function": f"{private}.financial_probe_group(integer)",
+        },
+    ).one_or_none()
+    if role is None or role.safe is not True or role.intact is not True:
         raise FinancialFenceError("Финансовая проверка недоступна")
     try:
         if not financial_contract_is_valid(

@@ -255,7 +255,12 @@ def financial_contract_is_valid(db, *, schema: str, private: str, quoted_schema:
     """Check frozen bodies, signatures, owners, grants and trigger bindings."""
     expected = expected_financial_bodies(quoted_schema)
     rows = db.execute(text("""
-      SELECT p.oid,p.proname,p.pronargs,p.proowner,p.prosecdef,p.prokind,p.provolatile,p.proconfig,p.prosrc,
+      SELECT 'pg_catalog.trigger'::pg_catalog.regtype::oid AS trigger_type,
+        'pg_catalog.text'::pg_catalog.regtype::oid AS text_type,
+        'pg_catalog.int4'::pg_catalog.regtype::oid AS int_type,
+        'pg_catalog.int4[]'::pg_catalog.regtype::oid AS int_array_type,
+        'pg_catalog.jsonb'::pg_catalog.regtype::oid AS json_type,
+        p.oid,p.proname,p.pronargs,p.proowner,p.prosecdef,p.prokind,p.provolatile,p.proconfig,p.prosrc,
         p.prorettype,p.proargtypes[0] AS arg0,p.proargtypes[1] AS arg1,p.provariadic,p.pronargdefaults,l.lanname,
         NOT EXISTS (SELECT 1 FROM pg_catalog.aclexplode(COALESCE(p.proacl,
           pg_catalog.acldefault('f',p.proowner))) a WHERE a.grantee<>p.proowner AND NOT
@@ -270,13 +275,8 @@ def financial_contract_is_valid(db, *, schema: str, private: str, quoted_schema:
     owners = {row["proowner"] for row in rows}
     if len(owners) != 1 or (allowed_owner_oids is not None and not owners.issubset(set(allowed_owner_oids))):
         return False
-    types = db.execute(text("""
-      SELECT 'pg_catalog.trigger'::pg_catalog.regtype::oid AS trigger_type,
-        'pg_catalog.text'::pg_catalog.regtype::oid AS text_type,
-        'pg_catalog.int4'::pg_catalog.regtype::oid AS int_type,
-        'pg_catalog.int4[]'::pg_catalog.regtype::oid AS int_array_type,
-        'pg_catalog.jsonb'::pg_catalog.regtype::oid AS json_type
-    """)).mappings().one()
+    # PostgreSQL type OIDs are identical across all rows of this statement.
+    types = rows[0]
     for row in rows:
         name = row["proname"]
         if name == "financial_lock_rows":
