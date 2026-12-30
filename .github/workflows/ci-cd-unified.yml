@@ -782,7 +782,7 @@ jobs:
   frontend-unit-tests:
     name: Frontend unit tests
     needs: [frontend-unit-shards]
-    if: always() && needs.frontend-unit-shards.result != 'skipped'
+    if: (github.event_name != 'pull_request' || !cancelled()) && needs.frontend-unit-shards.result != 'skipped'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -1189,7 +1189,7 @@ jobs:
   frontend-e2e:
     name: Frontend e2e
     needs: [frontend-e2e-groups]
-    if: always() && needs.frontend-e2e-groups.result != 'skipped'
+    if: (github.event_name != 'pull_request' || !cancelled()) && needs.frontend-e2e-groups.result != 'skipped'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -1250,8 +1250,10 @@ jobs:
         shard: [1, 2, 3, 4]
     timeout-minutes: 55
     needs: [ci-scope]
+    # GitHub re-evaluates job conditions on cancellation. Let superseded PRs
+    # release their runners while preserving failure handling on live runs.
     if: |
-      always() &&
+      (github.event_name != 'pull_request' || !cancelled()) &&
       (
         github.event_name == 'workflow_dispatch' ||
         github.event_name == 'schedule' ||
@@ -1432,7 +1434,7 @@ jobs:
   backend-tests:
     name: 🐍 Backend тесты
     needs: [backend-test-shards]
-    if: always() && needs.backend-test-shards.result != 'skipped'
+    if: (github.event_name != 'pull_request' || !cancelled()) && needs.backend-test-shards.result != 'skipped'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -2089,7 +2091,7 @@ jobs:
   integration:
     name: 🔗 Интеграционные тесты
     needs: [integration-tests, backend-tests, frontend-lint, frontend-unit-tests, frontend-build, frontend-e2e, architecture-boundary, frontend-backend-parity]
-    if: always() && needs.integration-tests.result != 'skipped'
+    if: (github.event_name != 'pull_request' || !cancelled()) && needs.integration-tests.result != 'skipped'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -2603,7 +2605,7 @@ jobs:
     timeout-minutes: 35
     needs: [ci-scope]
     if: |
-      always() &&
+      (github.event_name != 'pull_request' || !cancelled()) &&
       (
         github.event_name == 'workflow_dispatch' ||
         github.event_name == 'schedule' ||
@@ -2860,7 +2862,7 @@ jobs:
     name: 📧 Уведомления
     runs-on: ubuntu-latest
     needs: [ci-scope, metadata-checks, code-quality, frontend-lint, frontend-unit-tests, frontend-build, frontend-e2e, backend-tests, architecture-boundary, frontend-backend-parity, security, docker, integration, load-tests-nightly, dast-zap-nightly, docs, telegram-miniapp-release-gate, pr-required-gate, deploy-staging, deploy-production]
-    if: always()
+    if: github.event_name != 'pull_request' || !cancelled()
 
     steps:
     - name: 📧 Отправка уведомлений
