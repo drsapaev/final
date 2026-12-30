@@ -171,10 +171,11 @@ REGISTRAR_11_TREE = "fee27f463a79d1123ba72738a987236043e50a69"
 LAB_RELEASE = "354175777cccda4563ee3e46965e720911e2290f"
 LAB_TREE = "07486aaa92bdf5e731677dd5da590471dda1b762"
 REGISTRY_BLOB = "093968f1364b9eb8004d6c5bf6bfa753e6f85045"
+SUPERSEDED_LAB_CANDIDATE = "82a2808ad6a08226c1c65aafae2c95a15072e215"
 PREVIOUS_LAB_CANDIDATE = "892d40090aab5f0632204bb8537eebd07a28d8a9"
 OLDER_LAB_CANDIDATE = "de42cd5325b8e33a022355c78ca5e55566984e91"
-LAB_CANDIDATE = "82a2808ad6a08226c1c65aafae2c95a15072e215"
-LAB_CANDIDATE_TREE = "691951ad8a6c0e4c57766ef11a354afced01c726"
+LAB_CANDIDATE = "42e75788d8e42c37a22102a432a52cf5d9c0aba2"
+LAB_CANDIDATE_TREE = "fc8f6ad63354d92fd3664934f4cf6e48db9165da"
 
 
 def test_stage11_owner_and_exact_candidate_required_through_delivery():
@@ -312,7 +313,10 @@ def test_lab_history_window_with_real_git(tmp_path):
 
 
 def test_merged_lab_candidate_is_an_owner_only_separate_mode():
-    mode = "lab-82a2808a-arq"
+    mode = "lab-42e75788-arq"
+    assert "lab-82a2808a-arq" not in DISPATCH
+    assert SUPERSEDED_LAB_CANDIDATE not in DISPATCH
+    assert SUPERSEDED_LAB_CANDIDATE not in PROTECTED
     assert "lab-892d4009-arq" not in DISPATCH
     assert OLDER_LAB_CANDIDATE not in DISPATCH
     assert OLDER_LAB_CANDIDATE not in PROTECTED
@@ -378,6 +382,13 @@ def test_merged_lab_candidate_is_an_owner_only_separate_mode():
         "candidate_worker",
         "previous_worker",
         "previous_tree",
+        "superseded_tree",
+        "ops/scripts/staging_miniapp_arq_check.py",
+        "scripts/provision_encounter_benefit_role.py",
+        "scripts/provision_all_free_backend_role.py",
+        "scripts/provision_encounter_financial_role.py",
+        "scripts/provision_capability_namespace.py",
+        "backend/app/db/financial_capability_contract.py",
         "worker",
         "helper",
         "trusted_diff",
@@ -444,6 +455,12 @@ def _check_candidate(tmp_path, kind, candidate, tree, bad_field):
                 merge-base) [[ "$BAD" != ancestor ]] ;;
                 diff)
                     if [[ "$*" == *"HEAD --"* ]]; then [[ "$BAD" != dirty ]]
+                    elif [[ "$BAD" == *.py ]]; then
+                        # A changed file only trips git diff if the guard includes it.
+                        for path in "$@"; do
+                            if [[ "$path" == "$BAD" ]]; then return 1; fi
+                        done
+                        return 0
                     else [[ "$BAD" != trusted_diff ]]; fi ;;
                 rev-parse)
                     case "$4" in
@@ -493,6 +510,8 @@ def _check_candidate(tmp_path, kind, candidate, tree, bad_field):
     }
     if bad_field == "previous_worker":
         env["CANDIDATE_WORKER"] = "56c7180509e4d4398ecd7cb69bd10ff4a88a941c"
+    if bad_field == "superseded_tree":
+        env["TREE"] = "691951ad8a6c0e4c57766ef11a354afced01c726"
     if bad_field == "previous_tree":
         env["TREE"] = "5ba60203dcaa46c61987417c37641e8ed2ad5a49"
     if bad_field in overrides:
@@ -794,6 +813,7 @@ CANDIDATE_FLAGS = {"lab": "true", "candidate": "true"}
         (RELEASE_FLAGS | {"release": "TRUE"}, LAB_RELEASE, False),
         ({"lab": "true"}, LAB_CANDIDATE, False),
         (CANDIDATE_FLAGS, LAB_CANDIDATE, True),
+        (CANDIDATE_FLAGS, SUPERSEDED_LAB_CANDIDATE, False),
         (CANDIDATE_FLAGS, PREVIOUS_LAB_CANDIDATE, False),
         (CANDIDATE_FLAGS, OLDER_LAB_CANDIDATE, False),
         (CANDIDATE_FLAGS, LAB_RELEASE, False),
