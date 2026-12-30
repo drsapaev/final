@@ -18,18 +18,121 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import pytest
 from sqlalchemy.exc import StatementError
 
 from app.services.patient_access_audit import (
+    PatientAccessAuditError,
     _get_client_ip,
     _get_user_agent,
     log_patient_access,
     log_patient_access_many,
+    stage_registrar_cart_access,
 )
+
+
+def test_cart_access_requires_identified_staff_and_caller_commit():
+    db = MagicMock()
+    fields = dict(patient_id=42, invoice_id=17, request=None)
+    with pytest.raises(PatientAccessAuditError):
+        stage_registrar_cart_access(db, actor_user=SimpleNamespace(id=None), **fields)
+    db.add.assert_not_called()
+
+    stage_registrar_cart_access(
+        db, actor_user=SimpleNamespace(id=9, role="Registrar"), **fields
+    )
+    entry = db.add.call_args.args[0]
+    assert (entry.actor_staff_user_id, entry.subject_patient_id) == (9, 42)
+    assert (entry.resource_type, entry.resource_id) == ("registrar_cart", "17")
+    db.flush.assert_called_once_with([entry])
+    db.commit.assert_not_called()
+    db.rollback.assert_not_called()
 
 
 class TestPatientAccessAuditService:
     """Tests for log_patient_access() wrapper function."""
+
+    @pytest.mark.parametrize(
+        ("scope", "actor_user"),
+        [
+            (None, None),
+            (
+                SimpleNamespace(
+                    scope_type="patient", patient_id=None, telegram_user_id=None
+                ),
+                None,
+            ),
+            (
+                SimpleNamespace(
+                    scope_type="staff", staff_user_id=None, telegram_user_id=None
+                ),
+                None,
+            ),
+            (None, SimpleNamespace(id=100, role="Patient", patient=None)),
+            (
+                None,
+                SimpleNamespace(id=100, role="Patient", patient=SimpleNamespace(id=0)),
+            ),
+            (None, SimpleNamespace(id=-1, role="Registrar")),
+            (None, SimpleNamespace(id=True, role="Registrar")),
+        ],
+    )
+    def test_denied_subject_does_not_identify_actor(self, scope, actor_user):
+        db = MagicMock()
+        log_patient_access(
+            db,
+            scope=scope,
+            actor_user=actor_user,
+            subject_patient_id=42,
+            resource_type="cabinet_summary",
+            action="view",
+            outcome="denied",
+        )
+        entry = db.add.call_args.args[0]
+        assert entry.subject_patient_id == 42
+        assert entry.outcome == "denied"
+        assert entry.actor_type == "unknown"
+        assert entry.actor_patient_id is None
+        assert entry.actor_staff_user_id is None
+        db.commit.assert_called_once()
+
+    def test_denied_miniapp_access_keeps_authenticated_patient(self):
+        db = MagicMock()
+        scope = SimpleNamespace(
+            scope_type="patient", patient_id=42, telegram_user_id=123
+        )
+        log_patient_access(
+            db,
+            scope=scope,
+            subject_patient_id=43,
+            resource_type="cabinet_summary",
+            action="view",
+            outcome="denied",
+        )
+        entry = db.add.call_args.args[0]
+        assert entry.actor_type == "patient"
+        assert entry.actor_patient_id == 42
+        assert entry.subject_patient_id == 43
+        assert entry.actor_telegram_user_id == 123
+
+    def test_authenticated_patient_is_self_only_for_own_record(self):
+        db = MagicMock()
+        actor = SimpleNamespace(id=100, role="Patient", patient=SimpleNamespace(id=42))
+        log_patient_access_many(
+            db,
+            actor_user=actor,
+            subject_patient_ids=[42, 43],
+            resource_type="cabinet_summary",
+            action="view",
+        )
+        entries = [call.args[0] for call in db.add.call_args_list]
+        assert [
+            (e.actor_type, e.actor_patient_id, e.subject_patient_id) for e in entries
+        ] == [
+            ("self", 42, 42),
+            ("patient", 42, 43),
+        ]
+        db.commit.assert_called_once()
 
     def test_log_patient_access_creates_entry_for_self_access(self):
         """Basic audit log creation for patient self-access."""
@@ -237,13 +340,19 @@ class TestPatientAccessAuditService:
         for batched in (False, True):
             db = MagicMock()
             db.commit.side_effect = StatementError(
-                "synthetic failure", "INSERT INTO audit VALUES (:patient, :jti)",
-                {"patient": patient, "jti": credential}, Exception("failure"),
+                "synthetic failure",
+                "INSERT INTO audit VALUES (:patient, :jti)",
+                {"patient": patient, "jti": credential},
+                Exception("failure"),
             )
             if batched:
-                log_patient_access_many(db, subject_patient_ids=[42], resource_type="patient", action="view")
+                log_patient_access_many(
+                    db, subject_patient_ids=[42], resource_type="patient", action="view"
+                )
             else:
-                log_patient_access(db, subject_patient_id=42, resource_type="patient", action="view")
+                log_patient_access(
+                    db, subject_patient_id=42, resource_type="patient", action="view"
+                )
             db.rollback.assert_called_once()
         assert patient not in caplog.text and credential not in caplog.text
         assert caplog.text.count("error_type=StatementError") == 2

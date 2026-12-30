@@ -239,14 +239,14 @@ const AdminPatients = () => {
           />
           <Select
             value={filterGender}
-            onChange={(v: unknown) => setFilterGender(String(v))}
+            onValueChange={(value) => setFilterGender(String(value))}
             options={genderOptions}
             size="large"
             aria-label={t('admin2.ap_filter_gender_aria')}
           />
           <Select
             value={filterAgeRange}
-            onChange={(v: unknown) => setFilterAgeRange(String(v))}
+            onValueChange={(value) => setFilterAgeRange(String(value))}
             options={ageOptions}
             size="large"
             aria-label={t('admin2.ap_filter_age_aria')}
@@ -260,7 +260,7 @@ const AdminPatients = () => {
             <div style={{ marginTop: '8px' }}>
               <Select
                 value={filterBloodType}
-                onChange={(v: unknown) => setFilterBloodType(String(v))}
+                onValueChange={(value) => setFilterBloodType(String(value))}
                 options={bloodTypeOptions}
                 size="large"
                 aria-label={t('admin2.ap_filter_blood_type_aria')}

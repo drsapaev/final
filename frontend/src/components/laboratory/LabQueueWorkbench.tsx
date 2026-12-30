@@ -21,6 +21,25 @@ import React from 'react';
 import { Eye, EyeOff, History, RotateCw, Search, TestTube2 } from 'lucide-react';
 const t18 = i18n.t as unknown as (key: string, options?: Record<string, unknown>) => string;
 
+const emptyMessageByView = {
+  actionable: 'labWorkspace.empty_actionable',
+  today: 'labWorkspace.empty_today',
+  overdue: 'labWorkspace.empty_overdue',
+  awaiting_specimen: 'labWorkspace.empty_awaitingSpecimen',
+  in_review: 'labWorkspace.empty_inReview',
+  ready: 'labWorkspace.empty_ready',
+} as const satisfies Record<LabWorklistQuery['view'], string>;
+
+function worklistEmptyKey(query: LabWorklistQuery | undefined, scanned: boolean) {
+  if (scanned) return 'labWorkspace.barcodeNotFound';
+  if (query?.q) return 'labWorkspace.searchNoMatches';
+  const view = query?.view ?? 'actionable';
+  if ((view === 'actionable' || view === 'today') && (query?.fromDate || query?.toDate)) {
+    return 'labWorkspace.empty_dateRange';
+  }
+  return emptyMessageByView[view];
+}
+
 // P-05 fix: маскирование PII (номера телефона) в карточках очереди.
 // Лабораторное помещение — публичное пространство, экран видят другие
 // пациенты и сотрудники. Раскрытие — по клику, с обратной маской.
@@ -386,21 +405,7 @@ export default function LabQueueWorkbench({
                 <div className="lab-worklist-empty-state">
                   <Alert severity="info">
                     {worklist
-                      ? scanned
-                        ? t('labWorkspace.barcodeNotFound')
-                        : worklistQuery?.q
-                          ? t('labWorkspace.searchNoMatches')
-                          : worklistQuery?.view === 'overdue'
-                            ? t('labWorkspace.empty_overdue')
-                            : worklistQuery?.view === 'awaiting_specimen'
-                              ? t('labWorkspace.empty_awaitingSpecimen')
-                              : worklistQuery?.view === 'in_review'
-                                ? t('labWorkspace.empty_inReview')
-                                : worklistQuery?.view === 'ready'
-                                  ? t('labWorkspace.empty_ready')
-                                  : worklistQuery?.fromDate || worklistQuery?.toDate
-                                    ? t('labWorkspace.empty_dateRange')
-                                    : t('labWorkspace.empty_actionable')
+                      ? t(worklistEmptyKey(worklistQuery, scanned))
                       : appointments.length === 0
                         ? t18('queue.no_entries')
                         : t18('queue.no_matches')}

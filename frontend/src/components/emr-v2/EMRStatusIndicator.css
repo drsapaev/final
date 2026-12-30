@@ -1,105 +1,59 @@
-/**
- * EMRStatusIndicator CSS
- */
-
 .emr-status-indicator {
     display: inline-flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 8px;
-    padding: 6px 12px;
-    border-radius: 6px;
-    font-size: 0.875rem;
-    font-weight: 500;
-    cursor: help;
-    transition: all 0.2s ease;
+    gap: var(--mac-spacing-1, 4px) var(--mac-spacing-2, 8px);
+    padding: var(--mac-spacing-1, 4px) var(--mac-spacing-2, 8px);
+    border: 1px solid var(--mac-separator, GrayText);
+    border-radius: var(--mac-radius-sm, 6px);
+    font-size: var(--mac-font-size-sm, 0.875rem);
+    color: var(--mac-text-primary, CanvasText);
+    background: var(--mac-bg-secondary, Canvas);
+    overflow-wrap: anywhere;
 }
 
 .emr-status-indicator__content {
-    display: flex;
+    display: inline-flex;
     align-items: center;
-    gap: 4px;
+    gap: var(--mac-spacing-1, 4px);
 }
 
 .emr-status-indicator__version {
-    background: color-mix(in srgb, black, transparent 90%);
-    padding: 2px 6px;
-    border-radius: 3px;
-    font-size: 0.75rem;
-    font-weight: 600;
-}
-
-/* States */
-
-.emr-status-indicator--new {
-    background: var(--emr-v2-surface-secondary, var(--mac-bg-secondary));
-    color: var(--mac-text-secondary);
-}
-
-.emr-status-indicator--saved {
-    background: #e8f5e9;
-    color: #2e7d32;
-}
-
-.emr-status-indicator--dirty {
-    background: #fff3e0;
-    color: #e65100;
-}
-
-.emr-status-indicator--saving {
-    background: #e3f2fd;
-    color: #1565c0;
+    border-inline-start: 1px solid var(--mac-separator, GrayText);
+    padding-inline-start: var(--mac-spacing-2, 8px);
+    font-variant-numeric: tabular-nums;
 }
 
 .emr-status-indicator--signed {
-    background: #e8f5e9;
-    color: #1b5e20;
-    border: 1px solid #a5d6a7;
+    border-color: var(--mac-success);
+    background: color-mix(in srgb, var(--mac-success) 12%, var(--mac-bg-primary, Canvas));
 }
 
+.emr-status-indicator--dirty,
 .emr-status-indicator--conflict {
-    background: #fff3e0;
-    color: #e65100;
-    border: 1px solid #ffb74d;
-    animation: pulse-conflict 1.5s infinite;
+    border-color: var(--mac-warning);
+    background: color-mix(in srgb, var(--mac-warning) 12%, var(--mac-bg-primary, Canvas));
 }
 
 .emr-status-indicator--error {
-    background: #ffebee;
-    color: #c62828;
-    border: 1px solid #ef9a9a;
+    border-color: var(--mac-error);
+    background: color-mix(in srgb, var(--mac-error) 12%, var(--mac-bg-primary, Canvas));
 }
 
-/* Spinner animation for saving */
 .emr-status-spinner {
-    display: inline-block;
-    animation: spin 1s linear infinite;
+    width: 1em;
+    height: 1em;
+    border-radius: 50%;
+    border: 2px solid currentColor;
+    border-inline-end-color: transparent;
 }
 
-@keyframes spin {
-    from {
-        transform: rotate(0deg);
-    }
-
-    to {
-        transform: rotate(360deg);
-    }
-}
-
-/* Pulse animation for conflict */
-@keyframes pulse-conflict {
-
-    0%,
-    100% {
-        opacity: 1;
-    }
-
-    50% {
-        opacity: 0.7;
+@media (prefers-reduced-motion: no-preference) {
+    .emr-status-spinner {
+        animation: emr-status-spin 1s linear infinite;
     }
 }
 
-/* Hover effect */
-.emr-status-indicator:hover {
-    transform: translateY(-1px);
-    box-shadow: 0 2px 8px color-mix(in srgb, black, transparent 90%);
+@keyframes emr-status-spin {
+    to { transform: rotate(360deg); }
 }

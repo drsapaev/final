@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from typing import Annotated
+
 from app.api.v1.endpoints.qr_queue._helpers import *  # noqa: F401, F403
 from app.api.v1.endpoints.qr_queue._helpers import (
     _ensure_doctor_can_mutate_specialist_queue,
     router,
 )
 from app.core.roles import DOCTOR_FAMILY_GATE_ROLES
+from app.services.qr_queue._queue_ops import QueueCallSelectionChanged
 from app.services.queue_call_authorization import QueueCallAuthorizationError
 
 
@@ -50,6 +53,7 @@ async def call_next_patient(
     current_user: User = Depends(
         require_roles("Admin", "Registrar", *DOCTOR_FAMILY_GATE_ROLES)
     ),
+    expected_daily_queue_id: Annotated[int | None, Query(ge=1)] = None,
 ):
     """
     Вызывает следующего пациента в очереди
@@ -77,6 +81,7 @@ async def call_next_patient(
             current_user.id,
             queue_date,
             resource_allowed_roles=("Admin", "Doctor", "Registrar"),
+            expected_daily_queue_id=expected_daily_queue_id,
         )
 
         # --- Notification Logic ---
@@ -278,6 +283,12 @@ async def call_next_patient(
 
     except HTTPException:
         raise
+    except QueueCallSelectionChanged as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Очередь изменилась. Обновите список",
+        ) from exc
     except QueueCallAuthorizationError as exc:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,

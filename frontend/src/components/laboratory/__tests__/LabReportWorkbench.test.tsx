@@ -1191,12 +1191,15 @@ describe('LabReportWorkbench draft save integrity (PR3)', () => {
 
     renderWithActiveInstance();
     fireEvent.change(screen.getByLabelText('ФИО лаборанта'), { target: { value: 'SYNTHETIC-SIGNER' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Сохранить черновик' }));
-    const retry = await screen.findByRole('button', { name: /повторить/i });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Сохранить черновик' }));
+    });
+    const retry = screen.getByRole('button', { name: /повторить/i });
+    expect(retry).toBeEnabled();
     expect(mockedApi.bulkSaveValues).not.toHaveBeenCalled();
-    fireEvent.click(retry);
+    await act(async () => { fireEvent.click(retry); });
 
-    await waitFor(() => expect(mockedApi.bulkSaveValues).toHaveBeenCalledTimes(1));
+    expect(mockedApi.bulkSaveValues).toHaveBeenCalledTimes(1);
     const [metadataWrite, metadataRetry] = mockedApi.updateInstance.mock.calls;
     const valuesWrite = mockedApi.bulkSaveValues.mock.calls[0];
     expect(metadataRetry).toEqual(metadataWrite);
@@ -1228,8 +1231,11 @@ describe('LabReportWorkbench draft save integrity (PR3)', () => {
     renderWithActiveInstance({ registerDirtySource, notify });
     const input = screen.getByLabelText('Результат: Лейкоциты');
     fireEvent.change(input, { target: { value: '6.1' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Сохранить черновик' }));
-    await screen.findByRole('button', { name: /повторить/i });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Сохранить черновик' }));
+    });
+    const retry = screen.getByRole('button', { name: /повторить/i });
+    expect(retry).toBeEnabled();
     fireEvent.change(input, { target: { value: '6.2' } });
 
     const source = registerDirtySource.mock.calls[0][0];

@@ -23,9 +23,8 @@ vi.mock('../../api/client', () => ({ api: {
     return mocks.appointments(path, options);
   },
 } }));
-vi.mock('../../stores/auth', () => ({ default: { getState: mocks.authState } }));
-vi.mock('../../api', () => ({ api: { get: mocks.visitList } }));
-vi.mock('../../api/visits', () => ({ getVisit: mocks.visit }));
+vi.mock('../../stores/auth', () => ({ default: { getState: mocks.authState, subscribe: () => () => undefined } }));
+vi.mock('../../api/visits', () => ({ getVisit: mocks.visit, listPatientVisits: mocks.visitList }));
 vi.mock('../../api/patients', () => ({ getPatient: mocks.patient, searchPatients: mocks.patients }));
 vi.mock('../../components/RoleGate', () => ({ default: ({ children }: { children: React.ReactNode }) => children }));
 vi.mock('../../components/AppointmentFlow', () => ({ default: () => null }));
@@ -42,12 +41,12 @@ describe('clinical calendar dates', () => {
   beforeEach(() => {
     vi.resetAllMocks();
     vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })));
-    localStorage.setItem('language', 'ru');
+    vi.stubGlobal('localStorage', { getItem: (key: string) => key === 'language' ? 'ru' : null });
     mocks.authState.mockReturnValue({ profile: { id: 1, role: 'Registrar' } });
     mocks.moved.mockResolvedValue({ data: [] });
     mocks.patients.mockResolvedValue([]);
     mocks.patient.mockResolvedValue({ id: 1, first_name: 'SYNTHETIC-PATIENT' });
-    mocks.visitList.mockResolvedValue({ data: [] });
+    mocks.visitList.mockResolvedValue([]);
   });
 
   afterEach(() => {
@@ -142,8 +141,9 @@ describe('clinical calendar dates', () => {
     ['2026-03-08', '📅 08.03.2026'],
     [null, '📅 Дата создания: 06.03.2026'],
   ])('distinguishes the scheduled day %s from the creation timestamp', async (plannedDate, expected) => {
+    mocks.patient.mockRejectedValue({ response: { status: 404 } });
     mocks.visit.mockResolvedValue({
-      visit: { id: 123, patient_id: 1, planned_date: plannedDate, created_at: '2026-03-05T20:00:00Z' },
+      visit: { id: 123, patient_id: 1, status: 'scheduled', planned_date: plannedDate, created_at: '2026-03-05T20:00:00Z' },
     });
     render(<MemoryRouter><Search /></MemoryRouter>);
     const search = screen.getByRole('textbox', { name: 'Поиск' });

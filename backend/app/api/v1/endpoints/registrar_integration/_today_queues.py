@@ -1183,7 +1183,6 @@ def create_queue_entries_batch(
     Требуемые роли: Admin, Registrar
     """
     import logging
-    from zoneinfo import ZoneInfo
 
     from app.models.online_queue import DailyQueue, OnlineQueueEntry
     from app.models.patient import Patient
@@ -1199,10 +1198,10 @@ def create_queue_entries_batch(
                 detail=f"Пациент с ID {request.patient_id} не найден",
             )
 
-        # Текущая дата и timezone
-        timezone = ZoneInfo("Asia/Tashkent")
-        today = date.today()
-        current_time = datetime.now(timezone)
+        # One clinic-local clock for the queue day and registration timestamp.
+        # The host date may differ from the clinic day around midnight.
+        current_time = queue_service.get_local_timestamp(db)
+        today = current_time.date()
 
         # Группируем услуги по specialist_id (один врач = одна запись в очереди)
         services_by_specialist: dict[int, list[BatchServiceItem]] = {}

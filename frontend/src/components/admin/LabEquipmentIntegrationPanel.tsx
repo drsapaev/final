@@ -265,7 +265,7 @@ const LabEquipmentIntegrationPanel = ({ equipmentId, equipmentName, t, onClose }
             <Select
               aria-label={t('admin2.lab_int_role')}
               value={deviceRole}
-              onChange={(value: unknown) => {
+              onValueChange={(value) => {
                 const nextRole = String(value) as DeviceRole;
                 setDeviceRole(nextRole);
                 setAdapterKey(defaultAdapterFor(nextRole));
@@ -324,7 +324,7 @@ const LabEquipmentIntegrationPanel = ({ equipmentId, equipmentName, t, onClose }
                 <Select
                   aria-label={t('admin2.lab_int_protocol')}
                   value={protocolCode}
-                  onChange={(value: unknown) => {
+                  onValueChange={(value) => {
                     const next = String(value);
                     setProtocolCode(next);
                     if (next === 'hl7_v2' || next === 'astm_clsi') setAdapterKey(next);
@@ -349,7 +349,7 @@ const LabEquipmentIntegrationPanel = ({ equipmentId, equipmentName, t, onClose }
                 <Select
                   aria-label={t('admin2.lab_int_transport')}
                   value={transportCode}
-                  onChange={(value: unknown) => setTransportCode(String(value))}
+                  onValueChange={(value) => setTransportCode(String(value))}
                   options={transportValues.map((value) => ({ value, label: t(`admin2.lab_int_transport_${value}`) }))}
                   size="large"
                 />
@@ -404,7 +404,7 @@ const LabEquipmentIntegrationPanel = ({ equipmentId, equipmentName, t, onClose }
                   <Select
                     aria-label={t('admin2.lab_int_physical_status')}
                     value={physicalStatus}
-                    onChange={(value: unknown) => setPhysicalStatus(String(value))}
+                    onValueChange={(value) => setPhysicalStatus(String(value))}
                     options={[
                       { value: '', label: t('admin2.lab_int_select_status') },
                       { value: 'PASS', label: t('admin2.lab_int_pass') },

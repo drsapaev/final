@@ -3,6 +3,7 @@ import {
   CircleDollarSign, Compass, CreditCard, FileText, Heart, KeyRound, List, ListOrdered,
   Image as ImageIcon, Lock, Monitor, Percent, Phone, Puzzle, Search, Send, Settings, Smile,
   SquareStack, Stethoscope, TestTube2, UserPlus, Users, Wand2,
+  BellRing, ClipboardList, Hospital, LayoutDashboard, ListChecks, Server, UserCog,
 } from 'lucide-react';
 import { matchPath } from 'react-router-dom';
 import { PUBLIC_SITE_ROUTE_ENTRIES } from './publicSiteRouteEntries';
@@ -68,7 +69,7 @@ export const SIDEBAR_PRESETS = {
     defaultItem: 'registrar-home',
     items: [
       { id: 'registrar-home', labelKey: 'nav.overview', icon: BarChart3, to: '/registrar/welcome' },
-      { id: 'registrar-queue', labelKey: 'nav.queue', icon: Users, to: '/registrar/queue' },
+      { id: 'registrar-queue', labelKey: 'nav.queue', icon: ListOrdered, to: '/registrar/queue' },
       { id: 'registrar-booking-requests', labelKey: 'nav.public_booking_requests', icon: CalendarClock, to: '/registrar/booking-requests' },
       { id: 'clinical-appointments', labelKey: 'nav.appointments', icon: Calendar, to: '/clinical/appointments' },
       { id: 'clinical-search', labelKey: 'nav.patients', icon: Users, to: '/clinical/search' },
@@ -97,7 +98,7 @@ export const SIDEBAR_PRESETS = {
       { id: 'dashboard', labelKey: 'nav.overview', icon: BarChart3 },
       { id: 'patients', labelKey: 'nav.patients', icon: Users },
       { id: 'appointments', labelKey: 'nav.appointments', icon: Calendar },
-      { id: 'queue', labelKey: 'nav.queue', icon: Users },
+      { id: 'queue', labelKey: 'nav.queue', icon: ListOrdered },
       { id: 'ai', labelKey: 'nav.ai_assistant', icon: Brain, ...AI_SIDEBAR_DISCLAIMER_META },
       { id: 'reports', labelKey: 'nav.reports', icon: FileText },
     ],
@@ -130,7 +131,7 @@ export const SIDEBAR_PRESETS = {
     //
     // Muscle memory: 4 flat items, well under Miller's 7±2.
     items: [
-      { id: 'queue',    labelKey: 'nav.queue',   icon: Users },
+      { id: 'queue',    labelKey: 'nav.queue',   icon: ListOrdered },
       { id: 'visit',    labelKey: 'nav.visit',     icon: Heart },
       { id: 'patients', labelKey: 'nav.patients',  icon: Users },
       { id: 'ai',       labelKey: 'nav.ai_assistant', icon: Brain, ...AI_SIDEBAR_DISCLAIMER_META },
@@ -151,7 +152,7 @@ export const SIDEBAR_PRESETS = {
     //   visit    — единый экран приёма: анамнез + фото + осмотр кожи + диагноз + AI inline
     //   patients — поиск/история пациентов (включая бывший 'history' tab)
     items: [
-      { id: 'queue',    labelKey: 'nav.queue',     icon: Users },
+      { id: 'queue',    labelKey: 'nav.queue',     icon: ListOrdered },
       { id: 'visit',    labelKey: 'nav.visit',       icon: Stethoscope },
       { id: 'patients', labelKey: 'nav.patients',    icon: Users },
     ],
@@ -534,7 +535,7 @@ export const ROUTE_REGISTRY = [
     roles: ['Admin'],
     homeForRoles: ['admin'],
     entry: 'menu',
-    nav: nav({ labelKey: 'nav.overview', icon: BarChart3, sectionKey: 'nav.overview', order: 10, menu: true, sidebar: true }),
+    nav: nav({ labelKey: 'nav.overview', icon: LayoutDashboard, sectionKey: 'nav.overview', order: 10, menu: true, sidebar: true }),
     title: 'Админ: обзор',
     owner: 'admin.operations',
     component: 'AdminDashboard',
@@ -573,7 +574,7 @@ export const ROUTE_REGISTRY = [
     owner: 'admin.integrations',
     component: 'WebhookManager',
     legacyRedirectFrom: [],
-    layout: layout({ sidebarPreset: 'admin', activeSidebarItem: 'admin-webhooks', pageTitle: 'Вебхуки' }),
+    layout: layout({ sidebarPreset: 'admin', activeSidebarItem: 'admin-integrations', pageTitle: 'Вебхуки' }),
   },
   {
     id: 'admin-reports',
@@ -602,7 +603,7 @@ export const ROUTE_REGISTRY = [
     auth: 'role-scoped',
     roles: ['Admin'],
     entry: 'direct',
-    nav: nav({ labelKey: 'nav.system', icon: Settings, sectionKey: 'nav.system', order: 50, sidebar: true }),
+    nav: nav({ labelKey: 'nav.system', icon: Server, sectionKey: 'nav.system', order: 50, sidebar: true }),
     title: 'Admin System',
     owner: 'admin.system',
     component: 'SystemManagement',
@@ -624,7 +625,7 @@ export const ROUTE_REGISTRY = [
     owner: 'admin.operations',
     component: 'CloudPrintingManager',
     legacyRedirectFrom: [],
-    layout: layout({ sidebarPreset: 'admin', activeSidebarItem: 'admin-cloud-printing', pageTitle: 'Admin Cloud Printing' }),
+    layout: layout({ sidebarPreset: 'admin', activeSidebarItem: 'admin-integrations', pageTitle: 'Admin Cloud Printing' }),
   },
   {
     id: 'admin-medical-equipment',
@@ -641,7 +642,7 @@ export const ROUTE_REGISTRY = [
     owner: 'admin.operations',
     component: 'MedicalEquipmentManager',
     legacyRedirectFrom: [],
-    layout: layout({ sidebarPreset: 'admin', activeSidebarItem: 'admin-medical-equipment', pageTitle: 'Admin Medical Equipment' }),
+    layout: layout({ sidebarPreset: 'admin', activeSidebarItem: 'admin-integrations', pageTitle: 'Admin Medical Equipment' }),
   },
   {
     id: 'admin-graphql-explorer',
@@ -658,7 +659,7 @@ export const ROUTE_REGISTRY = [
     owner: 'admin.integrations',
     component: 'GraphQLExplorer',
     legacyRedirectFrom: [],
-    layout: layout({ sidebarPreset: 'admin', activeSidebarItem: 'admin-graphql-explorer', pageTitle: 'Admin GraphQL Explorer' }),
+    layout: layout({ sidebarPreset: 'admin', activeSidebarItem: 'admin-integrations', pageTitle: 'Admin GraphQL Explorer' }),
   },
   {
     id: 'admin-users',
@@ -670,7 +671,7 @@ export const ROUTE_REGISTRY = [
     auth: 'role-scoped',
     roles: ['Admin'],
     entry: 'menu',
-    nav: nav({ labelKey: 'nav.users', icon: Users, sectionKey: 'nav.system', order: 10, sidebar: true }),
+    nav: nav({ labelKey: 'nav.users', icon: UserCog, sectionKey: 'nav.system', order: 10, sidebar: true }),
     title: 'Admin Users',
     owner: 'admin.users',
     component: 'UnifiedUserManagement',
@@ -721,7 +722,7 @@ export const ROUTE_REGISTRY = [
     auth: 'role-scoped',
     roles: ['Admin'],
     entry: 'direct',
-    nav: nav({ labelKey: 'nav.queue_today', icon: Building2, sectionKey: 'nav.section_clinic_queue', order: 20, sidebar: true }),
+    nav: nav({ labelKey: 'nav.queue_today', icon: ListOrdered, sectionKey: 'nav.section_clinic_queue', order: 20, sidebar: true }),
     title: 'Admin Queue Cabinets',
     owner: 'admin.queue',
     component: 'QueueCabinetManagement',
@@ -878,7 +879,7 @@ export const ROUTE_REGISTRY = [
     roles: ['Admin'],
     entry: 'menu',
     // P-003 fix: surfaced in sidebar (previously nav:false — orphan route).
-    nav: nav({ labelKey: 'nav.clinic_profile', icon: Building2, sectionKey: 'nav.section_clinic_queue', order: 55, sidebar: true }),
+    nav: nav({ labelKey: 'nav.clinic_profile', icon: Hospital, sectionKey: 'nav.section_clinic_queue', order: 55, sidebar: true }),
     title: 'Admin Clinic Settings',
     owner: 'admin.settings',
     component: 'UnifiedSettings',
@@ -896,7 +897,7 @@ export const ROUTE_REGISTRY = [
     roles: ['Admin'],
     entry: 'menu',
     // P-003 fix: surfaced in sidebar (previously nav:false — orphan route).
-    nav: nav({ labelKey: 'nav.queue_settings', icon: List, sectionKey: 'nav.section_clinic_queue', order: 30, sidebar: true }),
+    nav: nav({ labelKey: 'nav.queue_settings', icon: ListChecks, sectionKey: 'nav.section_clinic_queue', order: 30, sidebar: true }),
     title: 'Admin Queue Settings',
     owner: 'admin.queue',
     component: 'UnifiedSettings',
@@ -999,7 +1000,7 @@ export const ROUTE_REGISTRY = [
     owner: 'admin.telegram',
     component: 'TelegramManager',
     legacyRedirectFrom: ['/telegram-integration'],
-    layout: layout({ sidebarPreset: 'admin', activeSidebarItem: 'admin-telegram-integration', pageTitle: 'Admin Telegram Integration' }),
+    layout: layout({ sidebarPreset: 'admin', activeSidebarItem: 'admin-telegram-settings', pageTitle: 'Admin Telegram Integration' }),
   },
   {
     id: 'admin-notifications',
@@ -1028,7 +1029,7 @@ export const ROUTE_REGISTRY = [
     auth: 'role-scoped',
     roles: ['Admin'],
     entry: 'menu',
-    nav: nav({ labelKey: 'nav.push_notifications', icon: Bell, sectionKey: 'nav.section_communications', order: 20, sidebar: true }),
+    nav: nav({ labelKey: 'nav.push_notifications', icon: BellRing, sectionKey: 'nav.section_communications', order: 20, sidebar: true }),
     title: 'Admin Push Notifications',
     owner: 'admin.notifications',
     component: 'UnifiedNotifications',
@@ -1146,7 +1147,7 @@ export const ROUTE_REGISTRY = [
     auth: 'role-scoped',
     roles: ['Admin'],
     entry: 'menu',
-    nav: nav({ labelKey: 'nav.audit', icon: List, sectionKey: 'nav.system', order: 30, sidebar: true }),
+    nav: nav({ labelKey: 'nav.audit', icon: ClipboardList, sectionKey: 'nav.system', order: 30, sidebar: true }),
     title: 'Admin Audit',
     owner: 'admin.audit',
     component: 'Audit',
@@ -1168,7 +1169,7 @@ export const ROUTE_REGISTRY = [
     owner: 'admin.files',
     component: 'FileManager',
     legacyRedirectFrom: ['/file-management'],
-    layout: layout({ sidebarPreset: 'admin', activeSidebarItem: 'admin-file-management', pageTitle: 'File Management' }),
+    layout: layout({ sidebarPreset: 'admin', activeSidebarItem: 'admin-integrations', pageTitle: 'File Management' }),
   },
   {
     id: 'admin-integrations',
@@ -1201,7 +1202,7 @@ export const ROUTE_REGISTRY = [
     owner: 'admin.users',
     component: 'UserSelect',
     legacyRedirectFrom: ['/user-select'],
-    layout: layout({ sidebarPreset: 'admin', pageTitle: 'Admin User Switcher' }),
+    layout: layout({ sidebarPreset: 'admin', activeSidebarItem: 'admin-users', pageTitle: 'Admin User Switcher' }),
   },
   {
     id: 'registrar-home',

@@ -552,6 +552,21 @@ def _revalidate_cart_doctor_eligibility_locked(
                 ),
             )
 
+        # FORCE RLS can make a row visible to a plain SELECT but hide it
+        # from FOR SHARE. Never fall back to an unlocked relationship
+        # read when the required owner row is missing from the lock result.
+        if any(
+            doctor.user_id is not None and doctor.user_id not in owners
+            for doctor in doctors
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "Не удалось подтвердить блокировку учётной записи врача: "
+                    "повторите оформление"
+                ),
+            )
+
         # Pin the relationship to the locked instances so the
         # revalidation below reads exactly the locked snapshot, not a
         # lazy re-load.

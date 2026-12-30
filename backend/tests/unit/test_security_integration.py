@@ -25,12 +25,27 @@ import pytest
 class TestReplayProtection:
     """M4-P0-2: Same initData cannot be used twice."""
 
-    @pytest.mark.skip(
-        reason="Replay protection tested in test_telegram_mini_app_init_data.py — this integration test has initData signing issues"
-    )
-    def test_replay_protection_rejects_second_use(self):
-        """Same initData hash rejected on second validation."""
-        pass
+    def test_replay_protection_rejects_second_use(self, monkeypatch):
+        """The default validator must consume a valid synthetic payload once."""
+        from app.core import cache
+        from app.services.telegram_mini_app_init_data import (
+            TelegramMiniAppInitDataError,
+            validate_telegram_mini_app_init_data,
+        )
+        from tests.unit.test_telegram_mini_app_init_data import _signed_init_data
+
+        monkeypatch.setattr(cache, "cache_manager", cache.InMemoryCache())
+        now = datetime(2026, 1, 1, tzinfo=UTC)
+        token = "SYNTHETIC-local-only"
+        payload = _signed_init_data(
+            {"auth_date": str(int(now.timestamp())), "query_id": "SYNTHETIC-once"},
+            bot_token=token,
+        )
+        result = validate_telegram_mini_app_init_data(payload, bot_token=token, now=now)
+        assert result.fields["query_id"] == "SYNTHETIC-once"
+        with pytest.raises(TelegramMiniAppInitDataError) as error:
+            validate_telegram_mini_app_init_data(payload, bot_token=token, now=now)
+        assert error.value.reason == "init_data_replayed"
 
 
 class TestAuthorizationBypass:

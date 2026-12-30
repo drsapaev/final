@@ -88,6 +88,8 @@ export const useCashierWorklistData = ({
 
   const [payments, setPayments] = useState<Record<string, unknown>[]>([]);
   const [appointments, setAppointments] = useState<Appointment[]>([]);
+  const [pendingSearch, setPendingSearch] = useState('');
+  const [historySearch, setHistorySearch] = useState('');
 
   // ✅ УЛУЧШЕНИЕ: Пагинация для истории платежей (Server-side)
   const [currentPage, setCurrentPage] = useState(1);
@@ -201,8 +203,11 @@ export const useCashierWorklistData = ({
 
         if (!active) return; // superseded/unmounted
 
-        if (pendingResult.success) {
+        if (pendingResult.success && !matchesPatientScope(search, pendingResult.data)) {
+          setPendingError(''); // The table supplies the localized load error.
+        } else if (pendingResult.success) {
           const appointmentsData = Array.isArray(pendingResult.data) ? pendingResult.data : [];
+          setPendingSearch(search);
           setAppointments(appointmentsData as Appointment[]);
           setPendingError(null);
 
@@ -248,8 +253,11 @@ export const useCashierWorklistData = ({
 
         if (!active) return; // superseded/unmounted
 
-        if (paymentsResult.success) {
+        if (paymentsResult.success && !matchesPatientScope(search, paymentsResult.data)) {
+          setHistoryError('');
+        } else if (paymentsResult.success) {
           const paymentsData = Array.isArray(paymentsResult.data) ? paymentsResult.data : [];
+          setHistorySearch(search);
           setPayments(paymentsData as Record<string, unknown>[]);
           setHistoryError(null);
 
@@ -300,8 +308,9 @@ export const useCashierWorklistData = ({
 
   return {
     // server data
-    payments,
-    appointments,
+    // A failed refresh may keep data only within the same search.
+    payments: historySearch === search ? payments : [],
+    appointments: pendingSearch === search ? appointments : [],
     stats: activeStats?.snapshot ?? null,
     // CSH-FE-001: per-section read failures (null = last load succeeded;
     // a string — possibly empty — means the last load FAILED and the rows/
@@ -315,16 +324,23 @@ export const useCashierWorklistData = ({
     // history pagination
     currentPage,
     setCurrentPage,
-    totalPages,
-    totalItems,
+    totalPages: historySearch === search ? totalPages : 1,
+    totalItems: historySearch === search ? totalItems : 0,
     // pending pagination
     pendingPage,
     setPendingPage,
-    pendingTotalPages,
-    pendingTotalItems,
+    pendingTotalPages: pendingSearch === search ? pendingTotalPages : 1,
+    pendingTotalItems: pendingSearch === search ? pendingTotalItems : 0,
     // refresh lifecycle
     getDateParams,
     triggerDataReload,
     bumpRefreshKey,
   };
 };
+
+function matchesPatientScope(search: string, rows: unknown): boolean {
+  if (!search.startsWith('patient:')) return true;
+  const id = search.slice('patient:'.length);
+  return /^[1-9]\d*$/.test(id) && Array.isArray(rows) &&
+    rows.every(row => String(row?.patient_id) === id);
+}

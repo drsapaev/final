@@ -12748,6 +12748,23 @@
               "title": "Target Date"
             },
             "description": "Дата очереди (YYYY-MM-DD), по умолчанию сегодня"
+          },
+          {
+            "name": "expected_daily_queue_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Expected Daily Queue Id"
+            }
           }
         ],
         "responses": {
@@ -59156,6 +59173,23 @@
             }
           },
           {
+            "name": "order_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Order Id"
+            }
+          },
+          {
             "name": "visit_ids",
             "in": "query",
             "required": false,
@@ -75609,7 +75643,7 @@
           "cashier"
         ],
         "summary": "Mark Visit As Paid",
-        "description": "Отметить визит как оплаченный.\nСоздаёт платёж на полную сумму услуг визита.",
+        "description": "Отметить визит как оплаченный.\nСоздаёт платёж на остаток задолженности по визиту.",
         "operationId": "mark_visit_as_paid_api_v1_cashier_visits__visit_id__mark_paid_post",
         "security": [
           {
@@ -82141,6 +82175,14 @@
             ],
             "title": "Mode"
           },
+          "layout": {
+            "type": "string",
+            "enum": [
+              "one_level",
+              "two_level"
+            ],
+            "title": "Layout"
+          },
           "version": {
             "type": "integer",
             "title": "Version"
@@ -82170,6 +82212,7 @@
         "type": "object",
         "required": [
           "mode",
+          "layout",
           "version",
           "tabs",
           "profile_filters",
@@ -105316,6 +105359,17 @@
             "type": "integer",
             "title": "Id"
           },
+          "order_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Order Id"
+          },
           "patient_id": {
             "type": "integer",
             "title": "Patient Id"
@@ -126961,6 +127015,18 @@
             "exclusiveMinimum": 0.0,
             "title": "Target Id"
           },
+          "parent_profile_id": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Profile Id"
+          },
           "title": {
             "anyOf": [
               {
@@ -127022,6 +127088,14 @@
             ],
             "title": "Mode"
           },
+          "layout": {
+            "type": "string",
+            "enum": [
+              "one_level",
+              "two_level"
+            ],
+            "title": "Layout"
+          },
           "version": {
             "type": "integer",
             "title": "Version"
@@ -127044,6 +127118,7 @@
         "type": "object",
         "required": [
           "mode",
+          "layout",
           "version",
           "tabs",
           "profile_filters"
@@ -127052,11 +127127,6 @@
       },
       "RegistrarTabsUpdate": {
         "properties": {
-          "expected_version": {
-            "type": "integer",
-            "minimum": 0.0,
-            "title": "Expected Version"
-          },
           "tabs": {
             "items": {
               "$ref": "#/components/schemas/RegistrarTabInput"
@@ -127064,6 +127134,19 @@
             "type": "array",
             "maxItems": 200,
             "title": "Tabs"
+          },
+          "expected_version": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Expected Version"
+          },
+          "layout": {
+            "type": "string",
+            "enum": [
+              "one_level",
+              "two_level"
+            ],
+            "title": "Layout"
           },
           "reason": {
             "type": "string",
@@ -127074,8 +127157,8 @@
         "additionalProperties": false,
         "type": "object",
         "required": [
-          "expected_version",
           "tabs",
+          "expected_version",
           "reason"
         ],
         "title": "RegistrarTabsUpdate"
@@ -127557,6 +127640,17 @@
           "target_id": {
             "type": "integer",
             "title": "Target Id"
+          },
+          "parent_profile_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Profile Id"
           },
           "custom_title": {
             "anyOf": [

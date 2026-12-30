@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useState, useRef, useCallback } from 'react';
-import type { CSSProperties } from 'react';
 import ReactDOM from 'react-dom';
 import { ArrowRight, ChevronLeft, CreditCard, Plus, Stethoscope, User, Sun as LSun, Moon as LMoon, Monitor as LMonitor, Rainbow as LRainbow, Layers as LLayers, Sparkles as LSparkles, Bell as BellIcon, type LucideIcon } from 'lucide-react';
 import { useNotificationCenter } from '../../contexts/NotificationCenterContext';
@@ -13,7 +12,7 @@ import LanguageSwitcher from '../LanguageSwitcher';
 import GlobalSearchBar from '../search/GlobalSearchBar';
 import ChatButton from '../chat/ChatButton';
 import { COLOR_SCHEMES } from '../../theme/colorScheme';
-import { getCanonicalRouteById, getEffectiveRouteByPath, getRoleHomeRoute } from '../../routing/routeSelectors';
+import { getCanonicalRouteById, getEffectiveRouteByPath, getRoleHomeRoute, hasRouteAccess } from '../../routing/routeSelectors';
 import { HEADER_PORTAL_Z } from '../../theme/zLayers';
 
 import logger from '../../utils/logger';
@@ -152,8 +151,7 @@ export default function HeaderNew() {
     [],
   );
 
-  const toggleThemeMenu = useCallback(() => {
-    logger.log('Theme button clicked, current state:', showThemeMenu);
+  const positionTheme = useCallback(() => {
     // Вычисляем позицию для фиксированного меню
     try {
       const btn = themeButtonRef.current;
@@ -170,8 +168,17 @@ export default function HeaderNew() {
     } catch (error) {
       logger.debug('Failed to position theme menu', error);
     }
-    setShowThemeMenu((v) => !v);
-  }, [showThemeMenu]);
+  }, []);
+  useEffect(() => {
+    if (!showThemeMenu) return;
+    window.addEventListener('resize', positionTheme);
+    return () => window.removeEventListener('resize', positionTheme);
+  }, [showThemeMenu, positionTheme]);
+
+  const toggleThemeMenu = () => {
+    positionTheme();
+    setShowThemeMenu(value => !value);
+  };
 
   const handleThemeClick = (schemeId: string) => {
     logger.info('[FIX:THEME] Header theme change requested', {
@@ -267,10 +274,10 @@ export default function HeaderNew() {
       // PR-UI-04b: cashier home button removed from header — now in canonical Sidebar
       // via SIDEBAR_PRESETS.cashier. Cross-role navigation (registrar → cashier)
       // is still available here for roles that don't have their own sidebar.
-      if (roleNormalized === 'registrar') items.push({ to: getRoleHomeRoute('cashier'), label: t('legacy.hn_nav_cashier_role'), icon: CreditCard });
+      if (roleNormalized === 'registrar' && hasRouteAccess(user, '/cashier')) items.push({ to: getRoleHomeRoute('cashier'), label: t('legacy.hn_nav_cashier_role'), icon: CreditCard });
     }
     return items;
-  }, [roleNormalized]);
+  }, [roleNormalized, user, t]);
 
 
   // QW-05 fix: global Back button. Previously navigate(-1) was used only in 2 of ~50
@@ -279,21 +286,6 @@ export default function HeaderNew() {
   // whenever the user is not on a top-level surface (landing, login, role home).
   // Heuristic: hide on the root path and on each role's home route, where "back"
   // has no meaningful destination.
-  const roleHomePath = useMemo(() => {
-    try {
-      return getRoleHomeRoute(roleNormalized) || '/';
-    } catch {
-      return '/';
-    }
-  }, [roleNormalized]);
-
-  // HDR-POLISH-2 (Codex round 1, P2): the brand home resolves from the
-  // COMPLETE profile object — getRoleHomeRoute preserves Doctor specialty
-  // routing (cardiology -> /doctor/cardiology) and multi-role priority
-  // only when it receives the profile, not a flattened role string.
-  // The Back gate above intentionally keeps the flattened roleHomePath:
-  // its fallback branch fires only when history is exhausted, and the
-  // hide-at-home heuristic must not churn with profile identity.
   const brandHomePath = useMemo(() => {
     try {
       return getRoleHomeRoute(user) || '/';
@@ -305,26 +297,26 @@ export default function HeaderNew() {
   const canGoBack = useMemo(() => {
     const p = location.pathname;
     if (p === '/' || p === landingRoute || p === loginRoute) return false;
-    if (p === roleHomePath) return false;
+    if (p === brandHomePath) return false;
     // No history beyond the current entry (new tab / deep link).
     // P3 (audit, documented): history.length grows monotonically within a
     // session, so after a long session this heuristic can enable Back even
     // when the previous entry lies outside the app (external referrer).
     // navigate(-1) then leaves the SPA — accepted, low-risk behaviour; the
-    // fallback branch below already targets roleHomePath.
+    // fallback branch below already targets brandHomePath.
     if (!window.history || window.history.length <= 1) return false;
     return true;
     // landingRoute/loginRoute are module-level constants, not React state.
-  }, [location.pathname, roleHomePath]);
+  }, [location.pathname, brandHomePath]);
 
   const handleBack = useCallback(() => {
     if (window.history.length > 1) {
       navigate(-1);
     } else {
-      navigate(roleHomePath || landingRoute);
+      navigate(brandHomePath || landingRoute);
     }
     // landingRoute is a module-level constant.
-  }, [navigate, roleHomePath]);
+  }, [navigate, brandHomePath]);
 
   const backButton = canGoBack ? (
     <Button
@@ -447,6 +439,40 @@ export default function HeaderNew() {
     </div>;
 
 
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreRef = useRef<HTMLDivElement>(null);
+  const moreTrigger = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!moreOpen) return;
+    const outside = (event: Event) => {
+      const node = event.target as Element;
+      if (!moreRef.current?.contains(node) && !node.closest?.('[data-theme-menu], #language-switcher-listbox')) {
+        setMoreOpen(false);
+      }
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || showThemeMenu ||
+          document.getElementById('language-switcher-listbox')) return;
+      setMoreOpen(false);
+      moreTrigger.current?.focus();
+    };
+    const collapse = () => setMoreOpen(false);
+    document.addEventListener('pointerdown', outside);
+    document.addEventListener('focusin', outside);
+    document.addEventListener('keydown', escape);
+    window.addEventListener('resize', collapse);
+    return () => {
+      document.removeEventListener('pointerdown', outside);
+      document.removeEventListener('focusin', outside);
+      document.removeEventListener('keydown', escape);
+      window.removeEventListener('resize', collapse);
+    };
+  }, [moreOpen, showThemeMenu]);
+
+  const profileName = String(user?.full_name ?? '') || String(user?.username ?? '');
+  const profileDisplayName = profileName || t('legacy.hn_profile_fallback');
+  const paletteShortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘K' : 'Ctrl+K';
+
   const controls =
     <div className="hdr-controls">
       {/* divider for clearer separation in dark mode */}
@@ -458,22 +484,10 @@ export default function HeaderNew() {
         background: theme === 'dark' ? 'color-mix(in srgb, white, transparent 92%)' : 'var(--mac-separator)'
       }} />
 
-      {/* 1) Язык — PR-UI-03b: replaced inline <select> with canonical LanguageSwitcher
-          component (dropdown UI with flags + nativeName). LanguageSwitcher uses
-          useTranslation().setLanguage() directly — no local state duplication. */}
-      <LanguageSwitcher compact />
-
       {/* 2) Сеть */}
       <div style={{ flex: '0 0 auto', height: '36px', display: 'flex', alignItems: 'center' }}>
-        <CompactConnectionStatus className="mr-2" />
+        <CompactConnectionStatus className="hdr-connection" />
       </div>
-
-      {/* 2.5) Чат */}
-      {user &&
-    <div style={{ flex: '0 0 auto' }}>
-          <ChatButton />
-        </div>
-    }
 
       {/* 2.6) Уведомления — global notification bell, opens inbox via context */}
       {user &&
@@ -488,6 +502,7 @@ export default function HeaderNew() {
           <Button
             variant="ghost"
             size="small"
+            data-inbox-trigger="true"
             onClick={() => setInboxOpen(!inboxOpen)}
             // HDR-POLISH-2 (P3-1): the literal fallback removed — the key
             // exists in ru/en/kk/uz, so the fallback string was dead code.
@@ -528,6 +543,22 @@ export default function HeaderNew() {
           </Button>
         </div>
       }
+
+      <div className="hdr-more" ref={moreRef}>
+        <button ref={moreTrigger} type="button" className="hdr-more-trigger" aria-label={t('misc.hn_more')}
+          aria-expanded={moreOpen} onClick={() => setMoreOpen(value => !value)}>•••</button>
+        <div className="hdr-tools" data-expanded={moreOpen}>
+      {/* 1) Язык — PR-UI-03b: replaced inline <select> with canonical LanguageSwitcher
+          component (dropdown UI with flags + nativeName). LanguageSwitcher uses
+          useTranslation().setLanguage() directly — no local state duplication. */}
+      <LanguageSwitcher compact />
+
+      {/* 2.5) Чат */}
+      {user &&
+    <div style={{ flex: '0 0 auto' }}>
+          <ChatButton />
+        </div>
+    }
 
       {/* 3) Тема */}
       <div style={{ position: 'relative', display: 'flex', alignItems: 'center', flex: '0 0 auto' }}>
@@ -590,6 +621,7 @@ export default function HeaderNew() {
               borderRadius: 'var(--mac-radius-md)',
               padding: 'var(--mac-spacing-2)',
               minWidth: '220px',
+              maxHeight: `calc(100dvh - ${menuPos.top + 8}px)`, overflowY: 'auto',
               boxShadow: 'var(--mac-shadow-md, 0 8px 24px rgba(0,0,0,0.2))',
               zIndex: HEADER_PORTAL_Z,
               display: 'flex',
@@ -629,7 +661,7 @@ export default function HeaderNew() {
                       {renderSchemeIcon(scheme.id)}
                     </span>
                     <span style={{ color: 'var(--mac-text-primary)', fontWeight: colorScheme === scheme.id ? 600 : 400 }}>
-                      {scheme.name}
+                      {scheme.id === 'light' ? t('misc.hn_light') : scheme.id === 'dark' ? t('misc.hn_dark') : scheme.id === 'auto' ? t('misc.hn_auto') : scheme.name}
                     </span>
                   </button>
             )}
@@ -640,6 +672,8 @@ export default function HeaderNew() {
         </div>
       </div>
 
+        </div>
+      </div>
       {/* 4) Профиль / Войти — PR-50: consolidated profile + logout into dropdown (H-6, H-7 fix) */}
       {user ? (
         <div style={{ position: 'relative', flex: '0 0 auto' }}>
@@ -660,7 +694,7 @@ export default function HeaderNew() {
             }
           }}
             title={t('legacy.hn_profile_title')}
-            aria-label={t('legacy.hn_profile_title')}
+            aria-label={`${profileDisplayName} — ${t('legacy.hn_profile_title')}`}
             aria-haspopup="menu"
             aria-expanded={showProfileMenu}
             style={{
@@ -674,8 +708,8 @@ export default function HeaderNew() {
               flex: '0 0 auto'
             }}>
             <User size={16} aria-hidden="true" style={{ color: 'var(--mac-text-primary)' }} />
-            <span style={{ fontWeight: 'var(--mac-font-weight-semibold)' }}>
-              {String(user?.full_name ?? '') || String(user?.username ?? '') || t('legacy.hn_profile_fallback')}
+            <span className="hdr-user-name" style={{ fontWeight: 'var(--mac-font-weight-semibold)' }}>
+              {profileDisplayName}
             </span>
           </Button>
           {showProfileMenu && (
@@ -692,6 +726,7 @@ export default function HeaderNew() {
               />
               <div
                 ref={profileMenuRef}
+                className="hdr-profile-menu"
                 role="menu"
                 aria-label={t('legacy.hn_profile_menu')}
                 // Focus lives on the menuitem children; tabIndex={-1} satisfies
@@ -709,8 +744,10 @@ export default function HeaderNew() {
                   boxShadow: 'var(--mac-shadow-md)',
                   zIndex: PROFILE_MENU_Z,
                   minWidth: '180px',
-                  overflow: 'hidden',
                 }}>
+                {profileName && (
+                  <div className="hdr-profile-name" aria-hidden="true">{profileDisplayName}</div>
+                )}
                 <button
                   type="button"
                   role="menuitem"
@@ -805,7 +842,7 @@ export default function HeaderNew() {
         <button
           type="button"
           title={t('legacy.hn_command_palette_title')}
-          aria-label={t('legacy.hn_command_palette_aria')}
+          aria-label={`${paletteShortcut} — ${t('legacy.hn_command_palette_aria')}`}
           onClick={() => {
             // PR-50: dispatch a custom event instead of a synthetic KeyboardEvent
             document.dispatchEvent(new CustomEvent('open-command-palette'));
@@ -814,8 +851,8 @@ export default function HeaderNew() {
             display: 'inline-flex',
             alignItems: 'center',
             justifyContent: 'center',
-            width: '36px',
-            minWidth: '36px',
+            width: '52px',
+            minWidth: '52px',
             height: '36px',
             padding: 0,
             fontSize: 'var(--mac-font-size-xs)',
@@ -843,7 +880,7 @@ export default function HeaderNew() {
             e.currentTarget.style.background = 'var(--mac-bg-tertiary, #d7e1ee)';
           }}
         >
-          ⌘K
+          {paletteShortcut}
         </button>
         {roleNav}
       </div>

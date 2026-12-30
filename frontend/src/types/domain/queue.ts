@@ -20,6 +20,9 @@ export type QueueEntryStatus = 'waiting' | 'called' | 'in_service' | 'in_cabinet
 export type QueueSource = 'online' | 'desk' | 'qr' | 'morning_assignment';
 
 export interface QueueEntry {
+  daily_queue_id?: number | null;
+  queue_owner_kind?: string | null;
+  queue_owner_id?: number | null;
   id?: string | number;
   queue_number?: number | string;
   patient_id?: string | number;
@@ -123,7 +126,23 @@ export interface QueueData {
 }
 
 export interface QueuePayload {
+  date?: string;
   queues?: QueueData[];
+}
+
+export interface ReceptionQueue {
+  id: number;
+  tag: string | null;
+  cabinet: string | null;
+  active: boolean;
+  opened_at: string | null;
+  /** Actor-specific server hint; absence is not authorization. */
+  can_call_next?: boolean;
+}
+
+export interface ReceptionState {
+  clinic_date: string;
+  queues: ReceptionQueue[];
 }
 
 // === QR codes (was local in useQueueManager.ts) =============================
@@ -150,6 +169,8 @@ export interface QrData {
 // === Action args / responses (was local in useQueueManager.ts) =============
 
 export interface LoadQueueSnapshotArgs {
+  /** Registrar only. A null ID means no explicit choice yet. */
+  reception?: { key: string; dailyQueueId: number | null };
   specialistId: string | number;
   targetDate: string;
   doctor?: QueueSpecialist;
@@ -171,6 +192,18 @@ export interface GenerateClinicQRCodeArgs {
 export interface ReceptionSlotArgs {
   specialistId: string | number;
   targetDate: string;
+}
+
+export interface CallNextQueueArgs extends ReceptionSlotArgs {
+  expectedDailyQueueId?: number;
+}
+
+export interface OpenReceptionArgs extends ReceptionSlotArgs {
+  dailyQueueId: number;
+}
+
+export interface CloseReceptionArgs extends OpenReceptionArgs {
+  expectedOpenedAt: string;
 }
 
 export interface QueueActionResponse {

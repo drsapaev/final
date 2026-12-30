@@ -1,7 +1,7 @@
 # CI-CD-AUDIT: Pipeline is well-configured.
 # Recommendations for future improvement:
 # 1. Add pip dependency caching (actions/setup-python cache: 'pip') for faster CI
-# 2. Add test coverage reporting (codecov/codecov-action)
+# 2. Backend coverage is published as a single GitHub Actions artifact.
 # 3. Add npm dependency caching (actions/setup-node cache: 'npm')
 # 4. WS_DEV_ALLOW=1 and CORS_DISABLE=1 are acceptable for CI environment
 # 5. Consider adding Trivy container security scanning for Docker images
@@ -36,6 +36,7 @@ concurrency:
 
 env:
   PYTHON_VERSION: '3.11.18'
+  BACKEND_COVERAGE_VERSION: '7.18.1'
   NODE_VERSION: '24'
   DATABASE_URL: 'postgresql+psycopg://clinic:clinic_ci_only_password@localhost:5432/clinicdb'
   CORS_DISABLE: '1'
@@ -55,6 +56,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       guardrails_required: ${{ steps.scope.outputs.guardrails_required }}
+      release_required: ${{ github.event_name != 'pull_request' || steps.changes.outputs.release == 'true' }}
       backend_required: ${{ steps.scope.outputs.backend_required }}
       frontend_required: ${{ steps.scope.outputs.frontend_required }}
       metadata_required: ${{ steps.scope.outputs.metadata_required }}
@@ -64,6 +66,7 @@ jobs:
       frontend_e2e_required: ${{ steps.scope.outputs.frontend_e2e_required }}
       telegram_release_gate_required: ${{ steps.scope.outputs.telegram_release_gate_required }}
       workflow_changed: ${{ steps.scope.outputs.workflow_changed }}
+      unified_workflow_changed: ${{ steps.changes.outputs.unified_workflow }}
       skills_changed: ${{ steps.scope.outputs.skills_changed }}
       deps_changed: ${{ steps.scope.outputs.deps_changed }}
       root_deps_changed: ${{ steps.scope.outputs.root_deps_changed }}
@@ -72,16 +75,42 @@ jobs:
       ops_changed: ${{ steps.scope.outputs.ops_changed }}
 
     steps:
-    - uses: actions/checkout@v7
-      with:
-        fetch-depth: 0
-
+    # PR files come from the GitHub API and the filters are inline. Other
+    # events resolve scope from the event name alone. Neither needs Git.
     - name: 🔎 Detect PR-relevant changes
       if: github.event_name == 'pull_request'
       id: changes
       uses: dorny/paths-filter@v3
       with:
         filters: |
+          unified_workflow:
+            - '.github/workflows/ci-cd-unified.yml'
+          release:
+            - '.github/workflows/ci-cd-unified.yml'
+            - 'scripts/deploy_restart.ps1'
+            - 'scripts/windows_release.py'
+            - 'ops/windows/install_release_task.ps1'
+            - 'ops/windows/release_site.ps1'
+            - 'ops/scripts/backup_local_to_r2.py'
+            - 'scripts/tests/test_windows_release.py'
+            - 'scripts/tests/test_install_release_task.py'
+            - 'scripts/tests/test_release_site.py'
+            - 'scripts/run_uvicorn_prod.ps1'
+            - 'scripts/*frontend*cutover*.py'
+            - 'scripts/vercel_alias_bridge.mjs'
+            - 'scripts/tests/vercel_alias_bridge.test.mjs'
+            - 'scripts/verify_frontend_release.py'
+            - 'scripts/tests/test_*frontend*py'
+            - 'scripts/tests/test_deploy_migration_order.py'
+            - 'scripts/tests/test_uvicorn_launch_revision.py'
+            - 'backend/app/core/frontend_release.py'
+            - 'backend/app/api/v1/endpoints/health.py'
+            - 'backend/tests/unit/test_health_revision.py'
+            - 'frontend/vite.config.ts'
+            - 'frontend/scripts/verify-production-api.*'
+            - 'frontend/src/api/runtime.ts'
+            - 'frontend/src/api/productionBuild.ts'
+            - 'vercel.json'
           guardrails:
             - 'backend/**'
             - 'frontend/**'
@@ -365,6 +394,31 @@ jobs:
           -color \
           -shellcheck= \
           -pyflakes=
+
+    - name: Check PR cancellation policy
+      if: needs.ci-scope.outputs.workflow_changed == 'true'
+      shell: bash
+      run: |
+        ruby - <<'RUBY'
+        require "yaml"
+        jobs = YAML.load_file(".github/workflows/ci-cd-unified.yml").fetch("jobs")
+        guard = "github.event_name != 'pull_request' || !cancelled()"
+        %w[backend-test-shards telegram-miniapp-release-gate backend-tests
+           frontend-unit-tests frontend-e2e integration notifications].each do |name|
+          condition = jobs.fetch(name).fetch("if")
+          unless condition == guard || condition.start_with?("(#{guard}) &&")
+            abort "#{name} must release cancelled PRs"
+          end
+        end
+        gate = jobs.fetch("pr-required-gate")
+        unless gate.fetch("if") == "always() && github.event_name == 'pull_request'"
+          abort "The required PR gate must still report incomplete runs"
+        end
+        reject = gate.fetch("steps").first
+        unless reject.fetch("if") == "cancelled() || needs.ci-scope.result != 'success'" && reject.fetch("run").include?("exit 1")
+          abort "Cancelled runs and unsuccessful scope checks must fail the PR gate"
+        end
+        RUBY
 
     - name: Skip GitHub Actions workflow lint
       if: needs.ci-scope.outputs.workflow_changed != 'true'
@@ -698,9 +752,13 @@ jobs:
         npm run audit:icon-controls:components
         echo "Strict accessibility control sweeps passed"
 
-  frontend-unit-tests:
-    name: Frontend unit tests
+  frontend-unit-shards:
+    name: Vitest group ${{ matrix.shard }}/2
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     timeout-minutes: 25
     needs: [ci-scope]
     if: |
@@ -731,9 +789,64 @@ jobs:
         npm ci --legacy-peer-deps
 
     - name: 🧪 Тесты frontend
+      env:
+        SHARD: ${{ matrix.shard }}
       run: |
         cd frontend
-        npm run test:run -- --coverage
+        npm run test:run -- --coverage --shard="$SHARD/2" \
+          --reporter=default --reporter=blob --outputFile.blob="$RUNNER_TEMP/vitest-$SHARD.json"
+
+    - uses: actions/upload-artifact@v7
+      with:
+        name: vitest-blob-${{ matrix.shard }}
+        path: ${{ runner.temp }}/vitest-${{ matrix.shard }}.json
+        if-no-files-found: error
+        retention-days: 1
+
+  # Keep the protected status and report coverage over the entire suite.
+  frontend-unit-tests:
+    name: Frontend unit tests
+    needs: [frontend-unit-shards]
+    if: (github.event_name != 'pull_request' || !cancelled()) && needs.frontend-unit-shards.result != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+    - name: Require both Vitest groups
+      env:
+        RESULT: ${{ needs.frontend-unit-shards.result }}
+      run: test "$RESULT" = success
+    - uses: actions/checkout@v7
+    - uses: actions/setup-node@v7
+      with:
+        node-version: ${{ env.NODE_VERSION }}
+        cache: 'npm'
+        cache-dependency-path: frontend/package-lock.json
+    - uses: actions/download-artifact@v8
+      with:
+        pattern: vitest-blob-*
+        merge-multiple: true
+        path: ${{ runner.temp }}/vitest-blobs
+    - name: Merge both test reports and coverage
+      working-directory: frontend
+      run: |
+        reports="$RUNNER_TEMP/vitest-blobs"
+        test -s "$reports/vitest-1.json"
+        test -s "$reports/vitest-2.json"
+        npm ci --legacy-peer-deps
+        node --test scripts/balancedVitestSequencer.test.mjs
+        npm run test:run -- --coverage --merge-reports="$reports" \
+          --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/merged.json"
+        # Compare the merged results with Vitest's unfiltered file discovery.
+        npx vitest list --filesOnly --json="$RUNNER_TEMP/expected.json"
+        cd "$RUNNER_TEMP"
+        node <<'NODE'
+        const { readFileSync } = require('node:fs');
+        const read = file => JSON.parse(readFileSync(file, 'utf8'));
+        const expected = read('expected.json').map(test => test.file).sort();
+        const actual = read('merged.json').testResults.map(result => result.name).sort();
+        require('node:assert/strict').deepEqual(actual, expected, 'Incomplete or duplicate Vitest files');
+        console.log('Verified all', expected.length, 'Vitest files');
+        NODE
 
   frontend-build:
     name: Frontend build
@@ -779,13 +892,14 @@ jobs:
         cd frontend
         npm run build:ssr
 
-  frontend-e2e:
-    name: Frontend e2e
+  frontend-e2e-groups:
+    name: Playwright ${{ matrix.suite }}
     runs-on: ubuntu-latest
-    # PR #3368 review P1: был 15 — job уже занимал ~10m (npm ci + install
-    # chromium + 128 тестов); добавленный блокирующий lab-dirty-guard suite
-    # (61 тест, workers=1 на CI) требует запаса, чтобы timeout не убивал
-    # валидный прогон на медленных раннерах.
+    # Separate runners keep the existing single worker and local server ports.
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [visual, flows]
     timeout-minutes: 35
     needs: [ci-scope]
     if: |
@@ -813,12 +927,13 @@ jobs:
         npm ci --legacy-peer-deps
 
     - name: 🔒 Type-check e2e specs + Playwright config (e2e/tsconfig.json)
+      if: matrix.suite == 'flows'
       run: |
         cd frontend
         npx tsc --noEmit -p e2e/tsconfig.json
         echo "✅ e2e type-check passed"
 
-    - name: 🧪 Registrar time and complaints theme e2e (Chromium)
+    - name: Install Chromium and dependencies
       run: |
         cd frontend
         # 2026-11-11: a sustained DNS outage of the runner's Ubuntu apt
@@ -837,11 +952,16 @@ jobs:
           sudo sed -i 's/azure\.archive\.ubuntu\.com/archive.ubuntu.com/g' /etc/apt/apt-mirrors.txt
           npx playwright install-deps chromium || echo "WARN: extra font packages unavailable; continuing on the runner's preinstalled fonts"
         fi
+    - name: 🧪 Registrar time and complaints theme e2e (Chromium)
+      if: matrix.suite == 'flows'
+      run: |
+        cd frontend
         # Spec migrated .spec.js -> .spec.ts in PR #2433 (TS migration).
         test -f e2e/complaints-theme-states.spec.ts
         npx playwright test e2e/registrar-time.spec.ts e2e/complaints-theme-states.spec.ts --project=chromium
 
     - name: 📸 UX Audit e2e + Visual regression (Chromium)
+      if: matrix.suite == 'visual'
       env:
         UPDATE_SNAPSHOTS_FLAG: ${{ github.event.inputs.update_snapshots == 'true' && '--update-snapshots' || '' }}
       run: |
@@ -872,6 +992,7 @@ jobs:
       # are tracked for follow-up. See PR description for details.
 
     - name: 🔒 UX/Visual E2E test count invariant
+      if: matrix.suite == 'visual'
       run: |
         cd frontend
         # Verify that Playwright actually executed the expected number of tests.
@@ -881,10 +1002,11 @@ jobs:
         # reality: if the count drops below the expected number, something
         # was skipped).
         #
-        # Expected: 134 passed, 0 skipped, 0 failed
-        # (12 cashier + 9 registrar + 40 visual [7 state baselines + EAT +
-        #  pr16-landing + 22 pr18 twelve-screen baselines] + 12 route-smoke
-        # + 12 visual-a11y + 12 a11y-axe-audit + 34 a11y-axe-authenticated + 3 public-site-accessibility).
+        # Expected: 153 passed, 0 skipped, 0 failed
+        # (12 cashier + 11 registrar + 44 visual + 12 route-smoke + 12 visual-a11y
+        # + 12 a11y-axe-audit + 34 a11y-axe-authenticated + 16 public-site-accessibility).
+        # 134 → 146 reconciles the existing Chromium --list counts for all eight files.
+        # 146 → 153 divides two catalog cases into eight matrix cases and one fallback.
         # Metric integrity (§17, original → revised → methodology → reason):
         # 93 → 127 → 131 → 134. Methodology unchanged (same CI step, count-invariant
         # on passed tests). Reason: AXE-EXP-1 adds a11y-axe-authenticated.spec.ts
@@ -903,7 +1025,7 @@ jobs:
         # verified locally with `playwright --list` per file on the PR-3390
         # review-fix head. If a test is intentionally added/removed, update
         # EXPECTED_COUNT below.
-        EXPECTED_COUNT=134
+        EXPECTED_COUNT=153
         if [ ! -f ux-audit-output.txt ]; then
           echo "ERROR: ux-audit-output.txt not found. The UX Audit step may not have run."
           exit 1
@@ -937,6 +1059,7 @@ jobs:
         echo "✓ UX/Visual E2E count invariant intact: $PASSED passed, $SKIPPED skipped, $FAILED failed (expected ≥ $EXPECTED_COUNT)."
 
     - name: 🧪 Lab dirty-guard e2e (Chromium)
+      if: matrix.suite == 'flows'
       run: |
         cd frontend
         # PR #3368 review P1: regression-пины lab dirty-navigation обязаны быть
@@ -953,6 +1076,7 @@ jobs:
         npx playwright test e2e/lab-dirty-guard.spec.ts --project=chromium --retries=0 2>&1 | tee lab-dirty-guard-output.txt
 
     - name: 🔒 Lab dirty-guard E2E test count invariant
+      if: matrix.suite == 'flows'
       run: |
         cd frontend
         # Тот же контракт, что у UX/Visual count invariant выше: suite реально
@@ -989,6 +1113,7 @@ jobs:
         echo "✓ Lab dirty-guard E2E count invariant intact: $PASSED passed, $SKIPPED skipped, $FAILED failed (expected ≥ $EXPECTED_COUNT)."
 
     - name: 🧪 Lab full-path e2e (Chromium)
+      if: matrix.suite == 'flows'
       run: |
         cd frontend
         # Final gate remainder (codex-lab-workflow-hardening plan, §Final
@@ -1006,6 +1131,7 @@ jobs:
         npx playwright test e2e/lab-full-path.spec.ts --project=chromium --retries=0 2>&1 | tee lab-full-path-output.txt
 
     - name: 🔒 Lab full-path E2E test count invariant
+      if: matrix.suite == 'flows'
       run: |
         cd frontend
         # Тот же контракт, что у lab-dirty-guard count invariant выше: спека
@@ -1042,7 +1168,7 @@ jobs:
         echo "✓ Lab full-path E2E count invariant intact: $PASSED passed, $SKIPPED skipped, $FAILED failed (expected ≥ $EXPECTED_COUNT)."
 
     - name: 📸 Update visual regression baseline snapshots (manual only)
-      if: github.event_name == 'workflow_dispatch' && github.event.inputs.update_snapshots == 'true'
+      if: matrix.suite == 'visual' && github.event_name == 'workflow_dispatch' && github.event.inputs.update_snapshots == 'true'
       run: |
         cd frontend
         npx playwright test e2e/visual-regression.spec.ts --project=chromium --update-snapshots
@@ -1053,7 +1179,7 @@ jobs:
       # --update-snapshots rewrites files in e2e/visual-regression.spec.ts-snapshots/
       # (the __screenshots__/ dir only holds failure diffs) — upload them too,
       # so the operator can commit the regenerated linux baselines.
-      if: always()
+      if: always() && matrix.suite == 'visual'
       uses: actions/upload-artifact@v4
       with:
         name: visual-regression-screenshots
@@ -1064,12 +1190,14 @@ jobs:
         if-no-files-found: ignore
 
     - name: 🧪 Business + Security + Concurrency E2E (Chromium)
+      if: matrix.suite == 'flows'
       run: |
         cd frontend
         npx playwright test e2e/business/ e2e/concurrency/ e2e/integration/ e2e/security/ --project=chromium
       continue-on-error: true  # Non-blocking — these suites use route mocking, not live backend
 
     - name: 🧪 Load + Chaos E2E (Chromium)
+      if: matrix.suite == 'flows'
       run: |
         cd frontend
         npx playwright test e2e/load/ e2e/chaos/ --project=chromium
@@ -1079,21 +1207,79 @@ jobs:
       if: always()
       uses: actions/upload-artifact@v7
       with:
-        name: playwright-failure-artifacts
+        name: playwright-failure-artifacts-${{ matrix.suite }}
         path: frontend/test-results/
         retention-days: 14
         if-no-files-found: ignore
 
+  frontend-e2e:
+    name: Frontend e2e
+    needs: [frontend-e2e-groups]
+    if: (github.event_name != 'pull_request' || !cancelled()) && needs.frontend-e2e-groups.result != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+    - name: Require both Playwright groups
+      env:
+        RESULT: ${{ needs.frontend-e2e-groups.result }}
+      run: test "$RESULT" = success
+
   # --- Backend тесты ---
-  backend-tests:
-    name: 🐍 Backend тесты
+  frontend-release:
+    name: Frontend release (${{ matrix.os }})
+    needs: [ci-scope]
+    if: needs.ci-scope.outputs.release_required == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Require host test prerequisites
+        shell: pwsh
+        run: |
+          Get-Command pwsh, git -ErrorAction Stop | Out-Null
+          if ($IsWindows) { Get-Command powershell.exe, pwsh.exe, git.exe -ErrorAction Stop | Out-Null }
+          if ($IsLinux) { Get-Command sh -ErrorAction Stop | Out-Null }
+      - run: python -m pip install "pytest>=8,<10" "alembic>=1.13,<2"
+      - name: Verify the host and publisher with synthetic data
+        run: >-
+          python -m pytest -q -rs
+          scripts/tests/test_deploy_migration_order.py
+          scripts/tests/test_windows_release.py
+          scripts/tests/test_install_release_task.py
+          scripts/tests/test_release_site.py
+          scripts/tests/test_verify_frontend_release.py
+          scripts/tests/test_check_frontend_cutover.py
+          scripts/tests/test_frontend_cutover_state.py
+          scripts/tests/test_uvicorn_launch_revision.py
+      - run: node --test frontend/scripts/verify-production-api.test.mjs scripts/tests/vercel_alias_bridge.test.mjs
+
+  backend-test-shards:
+    name: 🐍 Backend group ${{ matrix.shard }}/4
     runs-on: ubuntu-24.04
-    # The hosted runner took 28m30s for pytest alone in run 44721383309.
-    # Leave time for dependency setup, migrations and the remaining checks.
+    # Each matrix job owns its PostgreSQL and Redis service containers.
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        shard: [1, 2, 3, 4]
     timeout-minutes: 55
     needs: [ci-scope]
+    # GitHub re-evaluates job conditions on cancellation. Let superseded PRs
+    # release their runners while preserving failure handling on live runs.
     if: |
-      always() &&
+      (github.event_name != 'pull_request' || !cancelled()) &&
       (
         github.event_name == 'workflow_dispatch' ||
         github.event_name == 'schedule' ||
@@ -1118,10 +1304,10 @@ jobs:
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U clinic -d clinicdb"
-          --health-interval 10s
+          --health-cmd "pg_isready -h 127.0.0.1 -U clinic -d clinicdb"
+          --health-interval 2s
           --health-timeout 5s
-          --health-retries 10
+          --health-retries 50
       # PR-1 reminder pipeline: the redis-marked end-to-end wiring test
       # (tests/integration/test_reminder_pipeline.py) needs a real Redis;
       # it skips gracefully when none is reachable.
@@ -1131,9 +1317,9 @@ jobs:
           - 6379:6379
         options: >-
           --health-cmd "redis-cli ping"
-          --health-interval 10s
+          --health-interval 2s
           --health-timeout 5s
-          --health-retries 10
+          --health-retries 50
     env:
       DATABASE_URL: postgresql+psycopg://clinic:clinic_ci_only_password@localhost:5432/clinicdb
       ARQ_REDIS_URL: redis://localhost:6379/0
@@ -1156,7 +1342,7 @@ jobs:
         cd backend
         pip install --upgrade pip
         pip install -r requirements.txt
-        pip install pytest pytest-cov pytest-asyncio pytest-deadfixtures httpx
+        pip install pytest pytest-cov pytest-asyncio pytest-deadfixtures httpx "coverage==$BACKEND_COVERAGE_VERSION"
 
     - name: 🗄️ Подготовка базы данных
       run: |
@@ -1198,20 +1384,26 @@ jobs:
         python ../ops/scripts/check_public_rls.py
 
     - name: 🧪 Запуск тестов
+      env:
+        SHARD: ${{ matrix.shard }}
       run: |
         cd backend
         echo "🔍 Проверяем конфигурацию pytest:"
         cat pytest.ini
-        echo "🧪 Запускаем тесты с покрытием:"
-        pytest tests/
-        echo "📁 Проверяем созданные файлы:"
-        ls -la htmlcov/ || echo "Папка htmlcov не найдена"
-        if [ ! -d "htmlcov" ]; then
-          echo "📊 Создаем папку htmlcov для артефактов"
-          mkdir -p htmlcov
-          echo "Placeholder coverage report - tests completed successfully" > htmlcov/index.html
-        fi
+        mkdir "$RUNNER_TEMP/backend-coverage"
+        python -m coverage run --rcfile=scripts/ci/coverage.ini --data-file="$RUNNER_TEMP/backend-coverage/suite" \
+          -m scripts.ci.pytest_shards run "$SHARD" "$RUNNER_TEMP/manifest.json"
 
+    - name: Record the selected and executed tests by file
+      uses: actions/upload-artifact@v7
+      with:
+        name: backend-inventory-${{ matrix.shard }}
+        path: ${{ runner.temp }}/manifest.json
+        retention-days: 1
+        if-no-files-found: error
+
+    # Group 3 has the lightest main suite in the two reference runs. Keep
+    # the two additional checks together and execute each exactly once.
     # PR-1 reminder pipeline (Codex P2): the concurrent-claim race on
     # visits.reminder_sent_at can only be proven under real PostgreSQL row
     # locks (SQLite ignores FOR UPDATE). gate_d is excluded from the main
@@ -1235,31 +1427,82 @@ jobs:
     # SUM on the shared deposit row (FOR UPDATE + savepoint creation race).
     # Same opt-in variable, same one-off-schema isolation.
     - name: 🧪 Reminder + QR-join + FM serialization + FM deposit race PG concurrency (gate_d)
+      if: matrix.shard == 3
       env:
         FM_GATE_D_ALLOW_ANY_TARGET: '1'
       run: |
         cd backend
-        pytest tests/integration/test_reminder_pipeline_pg.py tests/integration/test_qr_join_probe_concurrency_pg.py tests/integration/test_force_majeure_refund_serialization_pg.py tests/integration/test_force_majeure_deposit_balance_concurrency_pg.py -m gate_d --noconftest
+        python -m coverage run --rcfile=scripts/ci/coverage.ini --data-file="$RUNNER_TEMP/backend-coverage/gate-d" \
+          -m pytest tests/integration/test_reminder_pipeline_pg.py tests/integration/test_qr_join_probe_concurrency_pg.py tests/integration/test_force_majeure_refund_serialization_pg.py tests/integration/test_force_majeure_deposit_balance_concurrency_pg.py -m gate_d --noconftest
 
     - name: 🧪 Critical E2E Smoke
+      if: matrix.shard == 3
       run: |
         cd backend
         echo "🔬 Запускаем критичные E2E сценарии (queue/payment/rbac/emr/print)..."
-        pytest -q \
+        python -m coverage run --rcfile=scripts/ci/coverage.ini --data-file="$RUNNER_TEMP/backend-coverage/smoke" \
+          -m pytest -q \
           tests/integration/test_queue_time_websocket_e2e.py \
           tests/integration/test_payment_init_e2e.py \
           tests/integration/test_rbac_matrix.py \
           tests/integration/test_e2e_doctor_visit.py::TestDoctorVisitFlow::test_doctor_can_fill_emr \
           tests/integration/test_e2e_doctor_visit.py::TestDoctorVisitFlow::test_doctor_can_generate_prescription_pdf
 
-    - name: 📊 Загрузка отчета покрытия
+    - name: Upload coverage measurements for this group
       uses: actions/upload-artifact@v7
-      if: always()
+      with:
+        name: backend-coverage-data-${{ matrix.shard }}
+        path: ${{ runner.temp }}/backend-coverage/
+        retention-days: 1
+        if-no-files-found: error
+
+  # Keep the existing protected status and all downstream dependencies.
+  backend-tests:
+    name: 🐍 Backend тесты
+    needs: [backend-test-shards]
+    if: (github.event_name != 'pull_request' || !cancelled()) && needs.backend-test-shards.result != 'skipped'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+    - name: Require success from all four groups
+      env:
+        GROUP_RESULT: ${{ needs.backend-test-shards.result }}
+      run: test "$GROUP_RESULT" = success
+    - uses: actions/checkout@v7
+      with:
+        sparse-checkout: |
+          backend/scripts/ci
+          backend/app
+        persist-credentials: false
+    - uses: actions/download-artifact@v8
+      with:
+        pattern: backend-inventory-*
+        path: ${{ runner.temp }}/backend-inventories
+    - name: Verify complete, non-overlapping test groups
+      run: |
+        python3 backend/scripts/ci/pytest_shards.py verify "$RUNNER_TEMP/backend-inventories"
+    - uses: actions/setup-python@v7
+      with:
+        python-version: ${{ env.PYTHON_VERSION }}
+    - uses: actions/download-artifact@v8
+      with:
+        pattern: backend-coverage-data-*
+        path: ${{ runner.temp }}/coverage-inputs
+    - name: Verify and combine backend line coverage
+      working-directory: backend
+      run: |
+        python -m pip install "coverage==$BACKEND_COVERAGE_VERSION"
+        python -m unittest -v scripts.ci.test_coverage_report
+        python -m scripts.ci.coverage_report "$RUNNER_TEMP/coverage-inputs" "$RUNNER_TEMP/coverage-report"
+        test -s "$RUNNER_TEMP/coverage-report/htmlcov/index.html"
+        test -s "$RUNNER_TEMP/coverage-report/coverage.json"
+    - name: Upload combined backend coverage
+      uses: actions/upload-artifact@v7
       with:
         name: coverage-report
-        path: backend/htmlcov/
+        path: ${{ runner.temp }}/coverage-report/
         retention-days: 7
-        if-no-files-found: warn
+        if-no-files-found: error
 
   # --- Архитектурные boundary тесты ---
   architecture-boundary:
@@ -1332,19 +1575,16 @@ jobs:
     name: 🔄 Frontend-Backend Parity
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    needs: [ci-scope, frontend-lint, frontend-unit-tests, frontend-build, backend-tests, architecture-boundary]
-    # Required for PRs into `main` after the core test jobs pass.
-    # This job is the contract/UX/RBAC guardrail for frontend↔backend drift.
+    # Parity reads the checkout and builds its own reports. Both integration
+    # and the PR gate still require parity and the applicable test results.
+    needs: [ci-scope]
     if: |
-      always() &&
       (
         github.event_name == 'workflow_dispatch' ||
         (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
         (github.event_name == 'pull_request' && github.base_ref == 'main')
       ) &&
-      needs.ci-scope.outputs.parity_required == 'true' &&
-      !contains(needs.*.result, 'failure') &&
-      !contains(needs.*.result, 'cancelled')
+      needs.ci-scope.outputs.parity_required == 'true'
 
     steps:
     - uses: actions/checkout@v7
@@ -1558,13 +1798,19 @@ jobs:
           BUILDKIT_INLINE_CACHE=1
 
   # --- Интеграционные тесты ---
-  integration:
-    name: 🔗 Интеграционные тесты
+  # This runner owns its database and server and consumes no upstream build
+  # artifacts. Also exercise it on same-repository PRs changing this workflow.
+  integration-tests:
+    name: API integration through local PostgreSQL
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    needs: [backend-tests, frontend-lint, frontend-unit-tests, frontend-build, frontend-e2e, architecture-boundary, frontend-backend-parity]
-    # Integration remains a heavier gate: manual runs and push-to-main only.
-    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
+    needs: [ci-scope]
+    if: |
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       needs.ci-scope.outputs.unified_workflow_changed == 'true')
     services:
       postgres:
         image: postgres:16
@@ -1865,6 +2111,20 @@ jobs:
         if [ -f backend/server.pid ]; then
           kill $(cat backend/server.pid) 2>/dev/null || true
         fi
+
+  # Preserve the original integration status and all prerequisites for its
+  # consumers. A successful standalone API test cannot clear this gate alone.
+  integration:
+    name: 🔗 Интеграционные тесты
+    needs: [integration-tests, backend-tests, frontend-lint, frontend-unit-tests, frontend-build, frontend-e2e, architecture-boundary, frontend-backend-parity]
+    if: (github.event_name != 'pull_request' || !cancelled()) && needs.integration-tests.result != 'skipped'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+    - name: Require API integration and all original checks
+      env:
+        RESULTS: ${{ toJSON(needs.*.result) }}
+      run: jq -e 'length > 0 and all(.[]; . == "success")' <<< "$RESULTS"
 
   # --- Load Tests (Nightly/Manual) ---
   load-tests-nightly:
@@ -2371,7 +2631,7 @@ jobs:
     timeout-minutes: 35
     needs: [ci-scope]
     if: |
-      always() &&
+      (github.event_name != 'pull_request' || !cancelled()) &&
       (
         github.event_name == 'workflow_dispatch' ||
         github.event_name == 'schedule' ||
@@ -2482,6 +2742,7 @@ jobs:
     runs-on: ubuntu-latest
     needs:
       - ci-scope
+      - frontend-release
       - metadata-checks
       - code-quality
       - frontend-lint
@@ -2493,13 +2754,23 @@ jobs:
       - frontend-backend-parity
       - docs
       - telegram-miniapp-release-gate
+    # Keep the required check visible even when the other jobs release their
+    # runners. Missing scope outputs must never turn every check optional.
     if: always() && github.event_name == 'pull_request'
 
     steps:
+    - name: Reject cancelled runs and missing scope results
+      if: cancelled() || needs.ci-scope.result != 'success'
+      run: |
+        echo "::error::PR validation was cancelled or CI Scope did not succeed."
+        exit 1
+
     - name: Summarize path-aware PR gates
       shell: bash
       env:
         METADATA_RESULT: ${{ needs.metadata-checks.result }}
+        RELEASE_RESULT: ${{ needs.frontend-release.result }}
+        RELEASE_REQUIRED: ${{ needs.ci-scope.outputs.release_required }}
         CODE_QUALITY_RESULT: ${{ needs.code-quality.result }}
         FRONTEND_LINT_RESULT: ${{ needs.frontend-lint.result }}
         FRONTEND_UNIT_RESULT: ${{ needs.frontend-unit-tests.result }}
@@ -2561,6 +2832,7 @@ jobs:
         }
 
         check_result "metadata" "$METADATA_REQUIRED" "$METADATA_RESULT"
+        check_result "frontend-release" "$RELEASE_REQUIRED" "$RELEASE_RESULT"
         check_result "code-quality" "$CODE_QUALITY_REQUIRED" "$CODE_QUALITY_RESULT"
         check_result "frontend-lint" "$FRONTEND_CHECKS_REQUIRED" "$FRONTEND_LINT_RESULT"
         check_result "frontend-unit-tests" "$FRONTEND_CHECKS_REQUIRED" "$FRONTEND_UNIT_RESULT"
@@ -2624,7 +2896,7 @@ jobs:
     name: 📧 Уведомления
     runs-on: ubuntu-latest
     needs: [ci-scope, metadata-checks, code-quality, frontend-lint, frontend-unit-tests, frontend-build, frontend-e2e, backend-tests, architecture-boundary, frontend-backend-parity, security, docker, integration, load-tests-nightly, dast-zap-nightly, docs, telegram-miniapp-release-gate, pr-required-gate, deploy-staging, deploy-production]
-    if: always()
+    if: github.event_name != 'pull_request' || !cancelled()
 
     steps:
     - name: 📧 Отправка уведомлений

@@ -100,8 +100,8 @@
       "source_type": "documentation",
       "evidence_summary": "The session worktree and staging runbooks define environment isolation, cleanup and validation boundaries.",
       "anchors": [
-        {"path": "docs/runbooks/AGENT_SESSION_WORKTREES.md", "sha256": "c9b69d5ab45c038590f49b7a4a7169a7aea77a4e798623b456e777557f190c30"},
-        {"path": "docs/runbooks/STAGING_VALIDATION.md", "sha256": "7ff08ec383f194cfe9b3687a18dcf7db9bd689fe88692fb5791b33b22f933c24"}
+        {"path": "docs/runbooks/AGENT_SESSION_WORKTREES.md", "sha256": "3eb775a1491c9f778328d0c864937c8dd7606141c6b7d9316953d409a8c57735"},
+        {"path": "docs/runbooks/STAGING_VALIDATION.md", "sha256": "67295b522857a6d6f57de61a3e55c838148693d9ae6f8fe994a8a9a60a6f4ccd"}
       ],
       "supersedes": []
     },
@@ -159,7 +159,7 @@
       "key": "public-slot-intervals",
       "kind": "fact",
       "topic": "Public booking slots",
-      "summary": "available_starts_for_day uses the supplied doctor shift, calendar, service duration and appointment snapshots. A non-cancelled appointment with unknown time or duration closes the day. Cancelled appointments do not block slots.",
+      "summary": "available_starts_for_day uses the supplied doctor shift, calendar, service duration and appointment snapshots. A non-cancelled appointment on the target date with unknown or invalid time or duration closes that date. Known previous-day intervals can block time carried past midnight; cancelled appointments do not block slots.",
       "tags": [
         "public",
         "slot",
@@ -215,7 +215,7 @@
       "key": "patient-booking-scope",
       "kind": "fact",
       "topic": "Patient portal booking",
-      "summary": "Patient portal routes resolve the authenticated patient's own scope. The booking endpoint requires an Idempotency-Key header. Patient access must be audited through the patient access helpers.",
+      "summary": "Patient portal routes resolve the authenticated patient's own scope. The booking endpoint requires an Idempotency-Key header. Patient access requires audit evidence; the portal calls log_patient_access, whose single-event helper is non-blocking on audit failure. Other callers can use required audit paths; do not infer a committed trail from a successful portal response alone.",
       "tags": [
         "patient",
         "booking",
@@ -232,7 +232,7 @@
         },
         {
           "path": "backend/app/services/patient_access_audit.py",
-          "sha256": "cb721e3bb37d9febc84e3b11ceb341c44df8aca45064a6aa79222cb742cf5de5"
+          "sha256": "42825929f1c45725e1dcb7f0b48d234967fe94f7303d5a66d30912d648c8ae6c"
         }
       ],
       "supersedes": []
@@ -243,7 +243,7 @@
       "key": "public-catalog-eligibility",
       "kind": "fact",
       "topic": "Public catalog eligibility",
-      "summary": "PublicSiteReadRepository filters services by active and show_on_website. Public doctors require an active Doctor, show_on_website and an active linked User. Public doctor output uses the linked User name and Doctor experience and localized professional category when present.",
+      "summary": "PublicSiteReadRepository filters services by active and show_on_website. Public doctor candidates require an active Doctor, show_on_website and an active linked User; the service additionally checks eligibility and complete localized content. Public doctor output uses the linked User name and Doctor experience and localized professional category when present.",
       "tags": [
         "public",
         "catalog",
@@ -271,7 +271,7 @@
       "key": "queue-profile-availability",
       "kind": "fact",
       "topic": "Queue profile availability",
-      "summary": "The queue profile resolver checks the profile key and explicit department claim. Missing or conflicting parent claims produce a conflict and is_available is false. Public visibility also requires show_on_qr_page.",
+      "summary": "The queue profile resolver checks the profile key and explicit department claim. An unresolved explicit parent claim or conflicting resolved parents produces a conflict and is_available is false. A profile without an explicit or matching own-key department is not necessarily a conflict. Public visibility also requires show_on_qr_page.",
       "tags": [
         "queue",
         "profile",
@@ -299,7 +299,7 @@
       "key": "queue-resource-date",
       "kind": "fact",
       "topic": "Resource queue ownership",
-      "summary": "service_routes_to_resource_queue considers active resource registry rows and active DailyQueue ownership for the target date. Preserve the date-specific ownership check when changing registrar classification.",
+      "summary": "service_routes_to_resource_queue considers active resource registry rows and active resource-owned DailyQueue rows for the target date. An existing active resource-owned queue remains the routing surface after registry deactivation; creating a new resource queue still requires the active registry row. Preserve date-specific ownership when changing registrar classification.",
       "tags": [
         "queue",
         "resource",
@@ -376,7 +376,7 @@
       "key": "auth-session-replacement",
       "kind": "fact",
       "topic": "Frontend session replacement",
-      "summary": "The API client snapshots the authentication session generation. Refresh results from a replaced session are discarded, and stale requests are cancelled. Preserve this check when changing refresh or retry handling. A returned replacement refresh token is saved only for the matching session.",
+      "summary": "The API client snapshots the authentication session generation and credential pair. Refresh results from a replaced session are discarded, and stale requests are cancelled. Preserve this check and refresh-turn coordination when changing refresh or retry handling. A returned replacement refresh token is saved only for the matching session.",
       "tags": [
         "auth",
         "session",
@@ -389,7 +389,7 @@
       "anchors": [
         {
           "path": "frontend/src/api/client.ts",
-          "sha256": "351334582ce3cb7ac4e4113ca9c62d16a04660601ce8fdf74bdd7e86fcb7863d"
+          "sha256": "e52beacb1cf374d2db5aaeebd989cacd69c23617a41d88115979ae302c7b98fc"
         }
       ],
       "supersedes": []
@@ -606,7 +606,7 @@
       "anchors": [
         {
           "path": "frontend/src/routing/routeRegistry.ts",
-          "sha256": "5c40581086c255fe7b15ca9bdd7f9f3d8247b5c3949798999373b714e8f7b2f5"
+          "sha256": "24994e023a7e8cff4972225e9e3bc675a7a8e5526827c044e73beae813f14fd2"
         },
         {
           "path": "docs/ROLES_AND_ROUTING.md",
@@ -621,7 +621,7 @@
       "key": "pr-template-validation",
       "kind": "lesson",
       "topic": "PR body validation",
-      "summary": "The PR review template validator checks required section headings and field labels. For a body-only repair, write real Markdown line breaks in a body file and run the local review gate.",
+      "summary": "The PR review template validator requires eight section headings. Four core sections require substantive evidence; the four conditional impact sections permit not applicable with a specific reason or required fields. For a body-only repair, write real Markdown line breaks in a body file and run the local review gate.",
       "tags": [
         "pr",
         "template",
@@ -634,11 +634,11 @@
       "anchors": [
         {
           "path": "scripts/check_pr_review_template.py",
-          "sha256": "e61f831e5fd9334a06fec56213a6fcaf01cee4653ce44679d4636288a5b6e6bc"
+          "sha256": "53f57aab5deb5b3a78fd6d6758075059f19d1636ced11b4f7c8ea55221b999ec"
         },
         {
           "path": ".github/pull_request_template.md",
-          "sha256": "195f3396133026996aa8f16af2090422673d150ac65e24b410010bd3e473cebc"
+          "sha256": "3d33c3995380ec15c5fb63a37044ea1b1b3b18134a19d015dc8151563b31284c"
         },
         {
           "path": "scripts/run_pr_review_gate_checks.py",
@@ -666,7 +666,7 @@
       "anchors": [
         {
           "path": "AGENTS.md",
-          "sha256": "e6daf43fa45ba8f43a77d60cdfa5a6d7a015cb9d2396970344f945a416765cf9"
+          "sha256": "bcc1e1313df0ac7dff51427ce82dbe33ef87fed54aac418ecd2bebca5d6194f7"
         },
         {
           "path": "docs/runbooks/AGENT_CYCLIC_WORKFLOW.md",
@@ -721,7 +721,7 @@
       "anchors": [
         {
           "path": "AGENTS.md",
-          "sha256": "e6daf43fa45ba8f43a77d60cdfa5a6d7a015cb9d2396970344f945a416765cf9"
+          "sha256": "bcc1e1313df0ac7dff51427ce82dbe33ef87fed54aac418ecd2bebca5d6194f7"
         },
         {
           "path": ".gitignore",
@@ -736,7 +736,7 @@
       "key": "staging-compose-isolation",
       "kind": "fact",
       "topic": "Staging isolation",
-      "summary": "The WSL staging launcher controls Compose environment and parallelism. Session teardown removes the owned staging stack unless an explicitly retained failure uses KEEP_STAGING=1. Use synthetic data in an isolated project.",
+      "summary": "The WSL staging launcher controls Compose environment and parallelism. Session teardown removes the verified owned staging stack unless an explicitly authorized retained failure uses KEEP_STAGING=1; retainment blocks cleanup sign-off. Use synthetic data in an isolated project.",
       "tags": [
         "staging",
         "compose",
@@ -753,7 +753,7 @@
         },
         {
           "path": "docs/runbooks/STAGING_VALIDATION.md",
-          "sha256": "7ff08ec383f194cfe9b3687a18dcf7db9bd689fe88692fb5791b33b22f933c24"
+          "sha256": "67295b522857a6d6f57de61a3e55c838148693d9ae6f8fe994a8a9a60a6f4ccd"
         }
       ],
       "supersedes": []

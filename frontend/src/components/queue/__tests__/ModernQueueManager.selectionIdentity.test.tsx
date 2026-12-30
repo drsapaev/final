@@ -7,9 +7,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ThemeProvider } from '../../../contexts/ThemeContext';
 
 const queueMocks = vi.hoisted(() => ({
+  queueData: { entries: [] as Array<Record<string, unknown>>, is_open: true } as { entries: Array<Record<string, unknown>>; is_open: boolean } | null,
   callNextPatientInQueue: vi.fn(),
   getTodayQueue: vi.fn(),
-  loadQueueSnapshot: vi.fn(async () => ({ entries: [], is_open: true })),
+  loadQueueSnapshot: vi.fn(async (): Promise<{ entries: Array<Record<string, unknown>>; is_open: boolean } | null> => ({ entries: [], is_open: true })),
   specialists: [{ id: '7', full_name: 'Doctor A', specialty: 'cardiology' }],
   generateDoctorQRCode: vi.fn(),
   generateClinicQRCode: vi.fn(),
@@ -21,7 +22,7 @@ const queueMocks = vi.hoisted(() => ({
 vi.mock('../../../hooks/useQueueManager', () => ({
   useQueueManager: () => ({
     loading: false,
-    queueData: { entries: [], is_open: true },
+    queueData: queueMocks.queueData,
     statistics: null,
     qrData: null,
     specialists: queueMocks.specialists,
@@ -65,7 +66,7 @@ const DOCTORS = [
 const CALLED_PATIENT = { id: 42, name: 'Synthetic patient', number: 6 };
 const CALLED_ENTRY = { id: 42, patient_id: 1008, visit_id: 801, patient_name: 'Synthetic patient', number: 6, status: 'called', can_start_visit: true };
 const queueSnapshot = (entries: Array<typeof CALLED_ENTRY> = [], doctorId = 7, date = '2026-11-03') => ({
-  doctor: { id: doctorId }, date, entries,
+  queue_exists: true, doctor: { id: doctorId }, date, entries,
 });
 
 function renderManager(props: Record<string, unknown> = {}) {
@@ -86,6 +87,7 @@ function renderManager(props: Record<string, unknown> = {}) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  queueMocks.queueData = { entries: [], is_open: true };
   queueMocks.loadQueueSnapshot.mockResolvedValue({ entries: [], is_open: true });
   queueMocks.getTodayQueue.mockResolvedValue(queueSnapshot());
   queueMocks.callNextPatientInQueue.mockImplementation(async () => {
@@ -317,5 +319,41 @@ describe('QMAN-FE-001 (UI half): a failed current-selection load surfaces a reco
     renderManager();
     await waitFor(() => expect(queueMocks.loadQueueSnapshot).toHaveBeenCalled());
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+});
+
+describe('current doctor queue display', () => {
+  it('shows an owned in-progress entry even when the registrar has no matching bucket', async () => {
+    queueMocks.loadQueueSnapshot.mockResolvedValue(null);
+    queueMocks.getTodayQueue.mockResolvedValue({
+      ...queueSnapshot([{ ...CALLED_ENTRY, status: 'in_progress', can_start_visit: false }]),
+      queue_exists: true,
+      stats: { total: 1, waiting: 0, served: 0 },
+    });
+    renderManager();
+    expect(await screen.findByText('Synthetic patient')).toBeInTheDocument();
+    expect(screen.getByText('На приеме')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'dental.dental_panel_start_visit_for' })).toBeNull();
+  });
+
+  it('never displays another doctor’s current entries', async () => {
+    queueMocks.loadQueueSnapshot.mockResolvedValue(null);
+    queueMocks.getTodayQueue.mockResolvedValue({
+      ...queueSnapshot([{ ...CALLED_ENTRY, status: 'in_progress' }], 3), queue_exists: true,
+    });
+    renderManager();
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    expect(screen.queryByText('Synthetic patient')).toBeNull();
+  });
+
+  it('keeps a historical registrar snapshot separate from today’s doctor entries', async () => {
+    queueMocks.loadQueueSnapshot.mockResolvedValue({
+      entries: [{ id: 15, patient_name: 'Historical synthetic entry', status: 'completed' }], is_open: false,
+    });
+    queueMocks.queueData = { entries: [{ id: 15, patient_name: 'Historical synthetic entry', status: 'completed' }], is_open: false };
+    queueMocks.getTodayQueue.mockResolvedValue({ ...queueSnapshot([CALLED_ENTRY], 7, '2026-11-04'), queue_exists: true });
+    renderManager({ selectedDate: '2026-11-03' });
+    expect(await screen.findByText('Historical synthetic entry')).toBeInTheDocument();
+    expect(screen.queryByText('Synthetic patient')).toBeNull();
   });
 });

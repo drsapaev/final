@@ -4,7 +4,7 @@ import { apiClient, getAuthSessionGeneration } from '../../api/client';
 import logger from '../../utils/logger';
 import tokenManager from '../../utils/tokenManager';
 import { adaptTimeFields } from '../../utils/registrarAggregation';
-import { mergeCompletedDoctorQueueEntries } from '../../utils/doctorQueueAppointments';
+import { mergeDoctorQueueEntries } from '../../utils/doctorQueueAppointments';
 import { isDentistrySpecialty } from '../../utils/dentistrySpecialty';
 import { getAllPatientServices, makeEnsureCanonicalVisitId } from '../../utils/doctorPanelShared';
 import { resolveCanonicalVisitId } from '../../utils/canonicalVisit';
@@ -238,7 +238,7 @@ export function useDentistWorklistData({
           void completedRequest.then((completed) => {
             if (!completed || !isCurrent()) return;
             const current = appointmentsTableDataRef.current;
-            const merged = mergeCompletedDoctorQueueEntries(current, completed.data, 'dentistry');
+            const merged = mergeDoctorQueueEntries(current, completed.data, 'dentistry');
             if (merged.length > current.length) {
               publish([...current, ...enrichAppointments(merged.slice(current.length))]);
             }

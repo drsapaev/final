@@ -101,6 +101,13 @@ describe('useRegistrarNavigation (PR-UI-13-5)', () => {
     expect(hook.current.searchParams.get('view')).toBe(null);
   });
 
+  it('rejects repeated patient IDs instead of selecting the first record', async () => {
+    const { hook } = renderNavigationHook('/registrar?patientId=42&patientId=43');
+    expect(hook.current.patientIdFromUrl).toBeNull();
+    expect(hook.current.patientPrefillError).toBe(true);
+    expect(getPatient).not.toHaveBeenCalled();
+  });
+
   it('uses the patient record ID in ?q= without putting patient FIO in the URL', async () => {
     getPatient.mockResolvedValue({ id: 42, last_name: 'SYNTHETIC-CARD', first_name: 'QR' });
     const { hook } = renderNavigationHook('/registrar?patientId=42');
@@ -108,6 +115,7 @@ describe('useRegistrarNavigation (PR-UI-13-5)', () => {
       expect(hook.current.searchParams.get('q')).toBe('42');
     });
     expect(getPatient).toHaveBeenCalledWith(42);
+    expect(getPatient).toHaveBeenCalledTimes(1);
     expect(hook.current.searchParams.get('patientName')).toBeNull();
   });
 
@@ -176,6 +184,7 @@ describe('useRegistrarNavigation (PR-UI-13-5)', () => {
     const { hook } = renderNavigationHook('/registrar?patientId=99');
     await act(async () => { await Promise.resolve(); });
     expect(hook.current.searchParams.get('q')).toBe(null);
+    expect(hook.current.patientPrefillError).toBe(true);
   });
 
   it('setActiveTab writes ?dept= through the URL (R-02)', async () => {

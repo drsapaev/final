@@ -36,6 +36,7 @@ from app.models.all_free_request import AllFreeRequest
 from app.models.clinic import ClinicSettings
 from app.models.online_queue import DailyQueue, OnlineQueueEntry, QueueResource
 from app.models.payment import Payment
+from app.models.patient_access_audit import PatientAccessAuditLog
 from app.models.payment_invoice import PaymentInvoice, PaymentInvoiceVisit
 from app.models.service import Service
 from app.models.visit import Visit, VisitService
@@ -335,7 +336,7 @@ def _today_queue_service(db: Session) -> tuple[QueueResource, Service]:
 
 
 def test_add_service_today_replays_one_ticket_and_preserves_paid_qr(
-    client, db_session, registrar_auth_headers, test_patient, test_visit
+    client, db_session, registrar_auth_headers, registrar_user, test_patient, test_visit
 ):
     today = clinic_today(db_session)
     yesterday = today - timedelta(days=1)
@@ -397,6 +398,20 @@ def test_add_service_today_replays_one_ticket_and_preserves_paid_qr(
     assert retry.status_code == 200, retry.text
     assert retry.json() == first.json()
     db_session.expire_all()
+    reads = (
+        db_session.query(PatientAccessAuditLog)
+        .filter_by(
+            subject_patient_id=patient_id,
+            actor_staff_user_id=registrar_user.id,
+            actor_type="staff",
+            resource_type="registrar_cart",
+            resource_id=str(first.json()["invoice_id"]),
+            action="view",
+        )
+        .all()
+    )
+    assert len(reads) == 2
+    assert sum((read.extra_data or {}).get("replay") is True for read in reads) == 1
     [new_ticket] = db_session.scalars(
         select(OnlineQueueEntry).where(
             OnlineQueueEntry.patient_id == patient_id,
@@ -544,6 +559,12 @@ def test_idempotency_will_not_replay_a_cart_with_stale_evidence(
     assert replay.status_code == 409, replay.text
     assert replay.json()["code"] == "idempotency_reconciliation_required"
     assert "invoice_id" not in replay.json()
+    [initial_read] = (
+        db_session.query(PatientAccessAuditLog)
+        .filter_by(resource_type="registrar_cart", resource_id=str(invoice_id))
+        .all()
+    )
+    assert not (initial_read.extra_data or {}).get("replay")
     assert _counts(db_session, test_patient.id) == counts
 
 

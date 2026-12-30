@@ -7,7 +7,7 @@ from decimal import ROUND_HALF_EVEN, Context, Decimal, localcontext
 from typing import Any
 
 from fastapi import Request
-from sqlalchemy import tuple_
+from sqlalchemy import insert, tuple_
 from sqlalchemy.exc import DBAPIError
 
 from app.api.trusted_financial_auth import financial_admin, financial_reviewer
@@ -39,6 +39,10 @@ from app.services.encounter_creation import (
     resolve_new_encounter,
 )
 from app.services.encounter_financial_fence import FinancialFenceError
+from app.services.patient_access_audit import (
+    PatientAccessAuditError,
+    stage_registrar_cart_access,
+)
 from app.services.patient_subject_lock import (
     PatientSubjectLockError,
     lock_patient_subject,
@@ -337,7 +341,9 @@ def create_cart_appointments(
         # UPDATE either blocks (revalidated snapshot stays valid) or is
         # already visible here (cart rejected before any write).
         _revalidate_cart_doctor_eligibility_locked(db, cart_data.visits)
-        if all_free_service is not None and db.get_bind().dialect.name != "sqlite":
+        # A quote never reserves its patient. Lock every PostgreSQL cart in
+        # the existing order, after queue and doctor locks and before writes.
+        if db.get_bind().dialect.name != "sqlite":
             if not lock_patient_subject(db, cart_data.patient_id):
                 raise HTTPException(status_code=404, detail="Пациент не найден")
 
@@ -346,10 +352,6 @@ def create_cart_appointments(
         repeat_snapshots: dict[int, Any] = {}
         if effective_discount_mode == "repeat":
             try:
-                if db.get_bind().dialect.name != "sqlite" and not lock_patient_subject(
-                    db, cart_data.patient_id
-                ):
-                    raise HTTPException(status_code=404, detail="Пациент не найден")
                 # SQLite's FOR SHARE is a no-op; reread the doctor linkage
                 # after reserving its writer through the Patient capability.
                 _revalidate_cart_doctor_eligibility_locked(db, cart_data.visits)
@@ -553,7 +555,11 @@ def create_cart_appointments(
         cart_transaction = db.get_transaction()
         try:
             encounter = (
-                create_standalone_encounter(db, patient_id=cart_data.patient_id)
+                create_standalone_encounter(
+                    db,
+                    patient_id=cart_data.patient_id,
+                    ordinary_registrar_cart=effective_discount_mode == "none",
+                )
                 if cart_data.visits
                 else None
             )
@@ -634,6 +640,7 @@ def create_cart_appointments(
                 # Раньше create_visit() коммитил каждый визит отдельно, и
                 # сбой на позднем визите/invoice оставлял частичные данные.
                 commit=False,
+                ordinary_registrar_cart=effective_discount_mode == "none",
             )
             logger.info("REGISTRATION: Визит %d создан через create_visit()", visit.id)
 
@@ -667,29 +674,56 @@ def create_cart_appointments(
         if encounter is not None:
             # Read the generation after all Visit membership triggers ran.
             db.refresh(encounter, attribute_names=["generation"])
-        invoice = PaymentInvoice(
-            patient_id=cart_data.patient_id,
-            registrar_encounter_id_snapshot=(
+        invoice_values = {
+            "patient_id": cart_data.patient_id,
+            "registrar_encounter_id_snapshot": (
                 encounter.id if encounter is not None else None
             ),
-            registrar_encounter_generation_snapshot=(
+            "registrar_encounter_generation_snapshot": (
                 encounter.generation if encounter is not None else None
             ),
-            total_amount=total_invoice_amount,
-            currency=invoice_currency,
-            status="pending",
-            payment_method=cart_data.payment_method,
-            notes=cart_data.notes,
-        )
-        db.add(invoice)
-        db.flush()  # Получаем ID invoice
-        logger.info("REGISTRATION: Инвойс %d создан", invoice.id)
+            "total_amount": total_invoice_amount,
+            "currency": invoice_currency,
+            "status": "pending",
+            "payment_method": cart_data.payment_method,
+            "notes": cart_data.notes,
+        }
+        invoice = None
+        if (
+            effective_discount_mode == "none"
+            and db.get_bind().dialect.name == "postgresql"
+        ):
+            # A pending cashier invoice has no provider or settlement proof.
+            # Explicit INSERT avoids asking the registrar role to write those
+            # unused nullable columns. Keep the surrounding transaction and
+            # deferred origin/total constraints; return only its new identity.
+            db.flush()
+            invoice_id = db.execute(
+                insert(PaymentInvoice.__table__)
+                .values(**invoice_values)
+                .returning(PaymentInvoice.id)
+            ).scalar_one()
+            invoice_snapshot = (
+                invoice_values["registrar_encounter_id_snapshot"],
+                invoice_values["registrar_encounter_generation_snapshot"],
+            )
+        else:
+            # Discount and all-free paths retain the existing ORM lifecycle.
+            invoice = PaymentInvoice(**invoice_values)
+            db.add(invoice)
+            db.flush()
+            invoice_id = invoice.id
+            invoice_snapshot = (
+                invoice.registrar_encounter_id_snapshot,
+                invoice.registrar_encounter_generation_snapshot,
+            )
+        logger.info("REGISTRATION: Инвойс %d создан", invoice_id)
 
         # Связываем визиты с invoice
         for visit in created_visits:
             visit_amount = created_visit_amounts.get(visit.id, Decimal("0"))
             invoice_visit = PaymentInvoiceVisit(
-                invoice_id=invoice.id, visit_id=visit.id, visit_amount=visit_amount
+                invoice_id=invoice_id, visit_id=visit.id, visit_amount=visit_amount
             )
             db.add(invoice_visit)
 
@@ -702,9 +736,18 @@ def create_cart_appointments(
                     bearer=all_free_bearer,
                     decision_kind="policy",
                 )
+            if invoice is None:
+                raise RuntimeError("All-free invoice is unavailable")
             total_invoice_amount = invoice.total_amount
             confirmed_at = datetime.now(UTC)
             for visit in created_visits:
+                # Split-role policy approval already confirmed this visit atomically.
+                if (
+                    visit.status == "confirmed"
+                    and visit.confirmed_at is not None
+                    and visit.confirmed_by == f"registrar_{current_user.id}"
+                ):
+                    continue
                 visit.status = "confirmed"
                 visit.confirmed_at = confirmed_at
                 visit.confirmed_by = f"registrar_{current_user.id}"
@@ -737,10 +780,12 @@ def create_cart_appointments(
             current_encounter = resolve_new_encounter(
                 db, patient_id=cart_data.patient_id, encounter_id=encounter.id
             )
-            if (
-                invoice.registrar_encounter_id_snapshot,
-                invoice.registrar_encounter_generation_snapshot,
-            ) != (
+            if invoice is not None:
+                invoice_snapshot = (
+                    invoice.registrar_encounter_id_snapshot,
+                    invoice.registrar_encounter_generation_snapshot,
+                )
+            if invoice_snapshot != (
                 current_encounter.id,
                 current_encounter.generation,
             ):
@@ -749,7 +794,7 @@ def create_cart_appointments(
                 # PostgreSQL validates these links again with a deferred constraint trigger.
                 links = (
                     db.query(PaymentInvoiceVisit.visit_id)
-                    .filter(PaymentInvoiceVisit.invoice_id == invoice.id)
+                    .filter(PaymentInvoiceVisit.invoice_id == invoice_id)
                     .order_by(PaymentInvoiceVisit.visit_id)
                     .all()
                 )
@@ -758,7 +803,16 @@ def create_cart_appointments(
                 ):
                     raise FinancialFenceError("Состав счёта изменился")
 
-        _attach_issued_ticket_prices(db, invoice.id, created_visits, queue_numbers)
+        _attach_issued_ticket_prices(db, invoice_id, created_visits, queue_numbers)
+        # A failed response releases the idempotency claim. Make the first
+        # disclosure atomic with registration so a retry cannot double-book.
+        stage_registrar_cart_access(
+            db,
+            actor_user=current_user,
+            patient_id=cart_data.patient_id,
+            invoice_id=invoice_id,
+            request=http_request,
+        )
         if all_free_bearer is not None:
             check_bearer_expiry(all_free_bearer)
         db.commit()
@@ -901,21 +955,29 @@ def create_cart_appointments(
             "REGISTRATION: Корзина создана успешно. Создано визитов: %d, ID визитов: %s, Invoice ID: %d, Total amount: %s",
             len(created_visits),
             [v.id for v in created_visits],
-            invoice.id,
+            invoice_id,
             total_invoice_amount,
         )
 
-        return CartResponse(
+        response = CartResponse(
             success=True,
             message=message,
-            invoice_id=invoice.id,
+            invoice_id=invoice_id,
             visit_ids=[v.id for v in created_visits],
             total_amount=total_invoice_amount,
             queue_numbers=queue_numbers,
             print_tickets=print_tickets,
             created_visits=created_visits_info,
         )
+        return response
 
+    except PatientAccessAuditError:
+        db.rollback()
+        raise HTTPException(
+            status_code=503,
+            detail="Оформление временно недоступно",
+            headers={"Cache-Control": "no-store"},
+        ) from None
     except HTTPException:
         # Fix C (cart atomicity): ветка HTTPException (404 услуга и т.п.)
         # раньше делала raise без rollback — при внутренних коммитах
@@ -2302,6 +2364,18 @@ def approve_all_free_request(
             raise HTTPException(
                 status_code=409, detail="Обычные цены заявки требуют сверки"
             )
+        from app.services.all_free_guard import restricted_free_schema
+
+        restricted = restricted_free_schema(db)
+        if restricted and approval_data.action == "reject":
+            # Only optional free text travels through this transaction-local
+            # field. It grants no authority and is never used for pricing.
+            from sqlalchemy import text
+
+            db.execute(
+                text("SELECT set_config('clinic.free_rejection', :reason, true)"),
+                {"reason": approval_data.rejection_reason or ""},
+            )
         decision = AllFreeRequestService(db)._apply_unpublished_decision(
             request_id=request_id,
             action=approval_data.action,
@@ -2311,7 +2385,7 @@ def approve_all_free_request(
             message = "Заявка All Free одобрена"
         else:
             message = "Заявка All Free отклонена"
-            if approval_data.rejection_reason:
+            if approval_data.rejection_reason and not restricted:
                 visit.notes = (
                     visit.notes or ""
                 ) + f"\nОтклонено: {approval_data.rejection_reason}"

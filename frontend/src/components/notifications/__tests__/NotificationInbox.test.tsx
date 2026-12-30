@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Routes, Route, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -15,6 +16,7 @@ import i18n from '@/i18n';
 const {
   store,
   getNotificationsByRole,
+  getUnreadCount,
   markAsRead,
   markAsSeen,
   archiveNotification,
@@ -24,6 +26,7 @@ const {
   return {
     store,
     getNotificationsByRole: vi.fn(() => store.notifications),
+    getUnreadCount: vi.fn((_role?: string | null) => store.notifications.filter(item => !item.isRead && !item.isArchived).length),
     markAsRead: vi.fn(async () => {}),
     markAsSeen: vi.fn(async () => {}),
     archiveNotification: vi.fn(async () => {}),
@@ -34,6 +37,7 @@ const {
 vi.mock('../../../contexts/NotificationCenterContext', () => ({
   useNotificationCenter: () => ({
     getNotificationsByRole,
+    getUnreadCount,
     markAsRead,
     markAsSeen,
     archiveNotification,
@@ -86,18 +90,20 @@ function DirtySourceBridge({
 }
 
 type RenderOptions = {
+  onClose?: () => void;
   userRole?: string;
   initialEntries?: string[];
   registration?: { current?: ReturnType<typeof useLabDirtyGuard>['registerDirtySource'] };
 };
 
 function renderInbox({
+  onClose = () => {},
   userRole = 'admin',
   initialEntries = ['/'],
   registration,
 }: RenderOptions = {}) {
   const inbox = (
-    <NotificationInbox userRole={userRole} onClose={() => {}} />
+    <NotificationInbox userRole={userRole} onClose={onClose} />
   );
   return render(
     <ThemeProvider>
@@ -130,6 +136,7 @@ describe('NotificationInbox routing', () => {
   beforeEach(async () => {
     vi.clearAllMocks();
     store.notifications = [];
+    getUnreadCount.mockImplementation(() => store.notifications.filter(item => !item.isRead && !item.isArchived).length);
     await act(async () => {
       await i18n.changeLanguage('ru');
     });
@@ -139,6 +146,136 @@ describe('NotificationInbox routing', () => {
     await act(async () => {
       await i18n.changeLanguage('ru');
     });
+  });
+
+  it.each(['button', 'Escape'])('returns focus to the inbox trigger on close by %s', method => {
+    const trigger = document.createElement('button');
+    trigger.setAttribute('data-inbox-trigger', 'true');
+    document.body.appendChild(trigger);
+    try {
+      trigger.focus();
+      renderInbox();
+      const close = screen.getByRole('button', { name: 'Закрыть центр уведомлений' });
+      expect(close).toHaveFocus();
+      if (method === 'button') fireEvent.click(close);
+      else fireEvent.keyDown(close, { key: 'Escape' });
+      expect(trigger).toHaveFocus();
+    } finally {
+      trigger.remove();
+    }
+  });
+
+  it('retains the existing inbox severity palette for non-error badges', () => {
+    const severities = ['critical', 'danger', 'warning', 'info', 'success'];
+    store.notifications = severities.map((severity, index) => createNotification({
+      id: `synthetic-${index}`, title: `SYNTHETIC ${severity} message`, severity,
+    }));
+    renderInbox();
+    const color = (severity: string) => screen.getByText(severity, { exact: true }).style.getPropertyValue('color');
+    expect(color('critical')).toBe('var(--mac-error)');
+    expect(color('danger')).toBe(color('critical'));
+    expect(color('warning')).toContain('--mac-warning');
+    expect(color('info')).toBe('var(--mac-accent-blue-hover)');
+    expect(color('success')).toContain('--mac-success');
+  });
+
+  it('uses the existing danger palette for a canonical error severity badge without relabeling it', () => {
+    const severities = ['error', 'critical', 'info'];
+    store.notifications = severities.map((severity, index) => createNotification({
+      id: `synthetic-${index}`, title: `SYNTHETIC ${severity} message`, severity,
+    }));
+    renderInbox();
+    const error = screen.getByText('error', { exact: true });
+    const critical = screen.getByText('critical', { exact: true });
+    const info = screen.getByText('info', { exact: true });
+    expect(error).toHaveTextContent('error');
+    expect(critical.style.getPropertyValue('color')).toBe('var(--mac-error)');
+    expect(error.style.getPropertyValue('color')).toBe(critical.style.getPropertyValue('color'));
+    expect(error.style.getPropertyValue('background')).toBe(critical.style.getPropertyValue('background'));
+    expect(error.style.getPropertyValue('color')).not.toBe(info.style.getPropertyValue('color'));
+  });
+
+  it('keeps the scoped unread total independent of search, status and the cached page', async () => {
+    const user = userEvent.setup();
+    store.notifications = [
+      createNotification({ title: 'SYNTHETIC-NEW' }),
+      createNotification({ id: 'archived', title: 'SYNTHETIC-ARCHIVE', isArchived: true }),
+    ];
+    getUnreadCount.mockReturnValue(7);
+    renderInbox({ userRole: 'doctor' });
+
+    expect(getUnreadCount).toHaveBeenCalledWith('doctor');
+    expect(screen.getByText('Непрочитанных 7')).toBeInTheDocument();
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'missing' } });
+    expect(screen.queryByText('SYNTHETIC-NEW')).not.toBeInTheDocument();
+    expect(screen.getByText('Непрочитанных 7')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: '' } });
+    await user.click(screen.getByRole('button', { name: 'Фильтр по статусу' }));
+    await user.click(screen.getByRole('option', { name: 'Архив' }));
+    expect(screen.getByText('SYNTHETIC-ARCHIVE')).toBeInTheDocument();
+    expect(screen.queryByText('SYNTHETIC-NEW')).not.toBeInTheDocument();
+    expect(screen.getByText('Непрочитанных 7')).toBeInTheDocument();
+  });
+
+  it('preserves a zero scoped unread count even if cached rows are stale', () => {
+    store.notifications = [createNotification()];
+    getUnreadCount.mockReturnValue(0);
+    renderInbox();
+    expect(screen.getByText('Непрочитанных 0')).toBeInTheDocument();
+  });
+
+  it('treats only the owned status popup as inside and applies its scalar value', async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    store.notifications = [
+      createNotification({ title: 'SYNTHETIC-NEW' }),
+      createNotification({ id: 'read', isRead: true, isSeen: true, title: 'SYNTHETIC-READ' }),
+    ];
+    renderInbox({ onClose });
+    expect(screen.getByText('SYNTHETIC-READ')).toBeInTheDocument();
+    const trigger = screen.getByRole('button', { name: 'Фильтр по статусу' });
+    await user.click(trigger);
+    await user.click(screen.getByRole('option', { name: 'Непрочитанные' }));
+    expect(onClose).not.toHaveBeenCalled();
+    expect(trigger).toHaveTextContent('Непрочитанные');
+    expect(screen.getByText('SYNTHETIC-NEW')).toBeInTheDocument();
+    expect(screen.queryByText('SYNTHETIC-READ')).toBeNull();
+    await user.click(trigger);
+    const other = document.createElement('div');
+    other.setAttribute('role', 'listbox');
+    document.body.appendChild(other);
+    try {
+      fireEvent.pointerDown(other);
+      expect(onClose).toHaveBeenCalledTimes(1);
+    } finally {
+      other.remove();
+    }
+  });
+
+  it('supports keyboard selection and closes just the status popup on first Escape', async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    renderInbox({ onClose });
+    const trigger = screen.getByRole('button', { name: 'Фильтр по статусу' });
+    trigger.focus();
+    await user.keyboard('{Enter}{ArrowDown}{Enter}');
+    expect(trigger).toHaveTextContent('Непрочитанные');
+    expect(trigger).toHaveFocus();
+    await user.keyboard('{Enter}{Escape}');
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(trigger).toHaveFocus();
+    expect(onClose).not.toHaveBeenCalled();
+    await user.keyboard('{Escape}');
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('localizes notification controls and the empty state', async () => {
+    await act(async () => { await i18n.changeLanguage('en'); });
+    renderInbox();
+    expect(screen.getByRole('dialog', { name: 'Notification center' })).toBeTruthy();
+    expect(screen.getByText('No notifications match these filters.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Mark all as read' })).toBeTruthy();
   });
 
   const notificationRoutes: Array<{
@@ -178,10 +315,96 @@ describe('NotificationInbox routing', () => {
         expect(screen.getByTestId('location')).toHaveTextContent(expectedTarget);
       });
 
-      expect(markAsSeen).toHaveBeenCalledTimes(1);
+      expect(markAsSeen).not.toHaveBeenCalled();
       expect(markAsRead).toHaveBeenCalledTimes(1);
     },
   );
+
+  it('marks an unread notification as read without opening its route', async () => {
+    store.notifications = [createNotification({ deepLink: '/queue' })];
+    renderInbox({ initialEntries: ['/start-page'] });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /^Прочитать$/ }));
+    });
+
+    expect(markAsRead).toHaveBeenCalledWith('notification-1');
+    expect(markAsRead).toHaveBeenCalledTimes(1);
+    expect(markAsSeen).not.toHaveBeenCalled();
+    expect(screen.getByTestId('location')).toHaveTextContent('/start-page');
+  });
+
+  it('marks as read without engaging the dirty lab leave guard', async () => {
+    const registration: { current?: ReturnType<typeof useLabDirtyGuard>['registerDirtySource'] } = {};
+    const discard = vi.fn();
+    store.notifications = [createNotification({ deepLink: '/queue' })];
+    renderInbox({ initialEntries: ['/lab'], registration });
+    await act(async () => {
+      registration.current?.({ id: 'report', isDirty: () => true, save: vi.fn(), discard });
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /^Прочитать$/ }));
+    });
+    expect(markAsRead).toHaveBeenCalledTimes(1);
+    expect(markAsSeen).not.toHaveBeenCalled();
+    expect(screen.getByTestId('location')).toHaveTextContent('/lab');
+    expect(screen.queryByRole('button', { name: 'Выйти без сохранения' })).toBeNull();
+    expect(discard).not.toHaveBeenCalled();
+  });
+
+  it('marks a message as read without opening chat or closing the inbox', async () => {
+    const onOpenChat = vi.fn();
+    const onClose = vi.fn();
+    window.addEventListener('openChat', onOpenChat);
+    try {
+      store.notifications = [createNotification({ type: 'message_received', eventType: 'message_received' })];
+      renderInbox({ initialEntries: ['/start-page'], onClose });
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: /^Прочитать$/ }));
+      });
+
+      expect(markAsRead).toHaveBeenCalledWith('notification-1');
+      expect(markAsRead).toHaveBeenCalledTimes(1);
+      expect(markAsSeen).not.toHaveBeenCalled();
+      expect(onOpenChat).not.toHaveBeenCalled();
+      expect(onClose).not.toHaveBeenCalled();
+      expect(screen.getByTestId('location')).toHaveTextContent('/start-page');
+    } finally {
+      window.removeEventListener('openChat', onOpenChat);
+    }
+  });
+
+  it.each([
+    { isSeen: true, isRead: false, isArchived: false, expectedRead: 1 },
+    { isSeen: true, isRead: true, isArchived: false, expectedRead: 0 },
+    { isSeen: true, isRead: true, isArchived: true, expectedRead: 0 },
+  ])('opens existing state ($isSeen/$isRead/$isArchived) with $expectedRead read requests', async (state) => {
+    store.notifications = [createNotification({ ...state, deepLink: '/queue' })];
+    renderInbox({ initialEntries: ['/start-page'] });
+    if (state.isArchived) {
+      const user = userEvent.setup();
+      await user.click(screen.getByRole('button', { name: 'Фильтр по статусу' }));
+      await user.click(screen.getByRole('option', { name: 'Архив' }));
+    }
+    fireEvent.click(screen.getByLabelText(/Открыть уведомление:/i));
+
+    await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent('/queue'));
+    expect(markAsRead).toHaveBeenCalledTimes(state.expectedRead);
+    expect(markAsSeen).not.toHaveBeenCalled();
+  });
+
+  it('does not navigate on a rejected read mutation', async () => {
+    store.notifications = [createNotification({ deepLink: '/queue' })];
+    markAsRead.mockRejectedValueOnce(new Error('SYNTHETIC read failure'));
+    renderInbox({ initialEntries: ['/start-page'] });
+
+    await act(async () => {
+      fireEvent.click(screen.getByLabelText(/Открыть уведомление:/i));
+    });
+    expect(markAsRead).toHaveBeenCalledTimes(1);
+    expect(markAsSeen).not.toHaveBeenCalled();
+    expect(screen.getByTestId('location')).toHaveTextContent('/start-page');
+  });
 
   it('uses explicit deep link over type-based routing', async () => {
     store.notifications = [
@@ -215,7 +438,7 @@ describe('NotificationInbox routing', () => {
     fireEvent.click(screen.getByLabelText(/Открыть уведомление:/i));
 
     await waitFor(() => {
-      expect(markAsSeen).toHaveBeenCalledTimes(1);
+      expect(markAsSeen).not.toHaveBeenCalled();
       expect(markAsRead).toHaveBeenCalledTimes(1);
     });
     expect(screen.getByTestId('location')).toHaveTextContent('/start-page');
@@ -242,6 +465,7 @@ describe('NotificationInbox routing', () => {
     expect((onOpenChat.mock.calls[0][0] as CustomEvent).detail).toEqual({ userId: 42 });
     expect(screen.getByTestId('location')).toHaveTextContent('/start-page');
     expect(markAsRead).toHaveBeenCalledTimes(1);
+    expect(markAsSeen).not.toHaveBeenCalled();
     window.removeEventListener('openChat', onOpenChat);
   });
 

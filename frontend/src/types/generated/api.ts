@@ -23596,7 +23596,7 @@ export type paths = {
         /**
          * Mark Visit As Paid
          * @description Отметить визит как оплаченный.
-         *     Создаёт платёж на полную сумму услуг визита.
+         *     Создаёт платёж на остаток задолженности по визиту.
          */
         post: operations["mark_visit_as_paid_api_v1_cashier_visits__visit_id__mark_paid_post"];
         delete?: never;
@@ -26174,6 +26174,11 @@ export type components = {
              * @enum {string}
              */
             mode: "legacy" | "configured";
+            /**
+             * Layout
+             * @enum {string}
+             */
+            layout: "one_level" | "two_level";
             /** Version */
             version: number;
             /** Tabs */
@@ -34426,6 +34431,8 @@ export type components = {
         LabReportInstanceSummaryOut: {
             /** Id */
             id: number;
+            /** Order Id */
+            order_id?: number | null;
             /** Patient Id */
             patient_id: number;
             /** Visit Id */
@@ -42598,6 +42605,8 @@ export type components = {
             target_kind: "profile" | "doctor";
             /** Target Id */
             target_id: number;
+            /** Parent Profile Id */
+            parent_profile_id?: number | null;
             /** Title */
             title?: string | null;
             /**
@@ -42622,6 +42631,11 @@ export type components = {
              * @enum {string}
              */
             mode: "legacy" | "configured";
+            /**
+             * Layout
+             * @enum {string}
+             */
+            layout: "one_level" | "two_level";
             /** Version */
             version: number;
             /** Tabs */
@@ -42631,10 +42645,15 @@ export type components = {
         };
         /** RegistrarTabsUpdate */
         RegistrarTabsUpdate: {
-            /** Expected Version */
-            expected_version: number;
             /** Tabs */
             tabs: components["schemas"]["RegistrarTabInput"][];
+            /** Expected Version */
+            expected_version: number;
+            /**
+             * Layout
+             * @enum {string}
+             */
+            layout?: "one_level" | "two_level";
             /**
              * Reason
              * @constant
@@ -42811,6 +42830,8 @@ export type components = {
             target_kind: "profile" | "doctor";
             /** Target Id */
             target_id: number;
+            /** Parent Profile Id */
+            parent_profile_id?: number | null;
             /** Custom Title */
             custom_title: string | null;
             /** Title */
@@ -56469,6 +56490,7 @@ export interface operations {
             query?: {
                 /** @description Дата очереди (YYYY-MM-DD), по умолчанию сегодня */
                 target_date?: string | null;
+                expected_daily_queue_id?: number | null;
             };
             header?: never;
             path: {
@@ -84760,6 +84782,7 @@ export interface operations {
         parameters: {
             query?: {
                 patient_id?: number | null;
+                order_id?: number | null;
                 visit_ids?: number[] | null;
                 status?: string | null;
                 limit?: number;

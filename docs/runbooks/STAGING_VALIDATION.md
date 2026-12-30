@@ -64,6 +64,48 @@ Use a fresh task in published Cloud `final` at the exact checkout SHA and follow
 
 Verify the Git revision, clean checkout, unique project, image provenance, isolated ports and database, migrations, generated users and applicable environment inputs. Record evidence of served backend and service-worker revisions independently. Check 0 is the first acceptance check after isolated provisioning. Ensure cleanup also runs after an interruption. Verify removal and preserve only sanitized evidence outside the disposable project. If an authorized failure investigation retains a stack, record `KEEP_STAGING=1` and block cleanup sign-off until removal is verified.
 
+### Candidate revision compatibility
+
+Before any acceptance stage (including a resumed registrar, lab or EMR
+stand), record the full target commit, the candidate manifest's commit and
+expected Alembic revision, the actual executed build/checkout revision, and
+the actual database migration rows from the verified isolated target. Run
+`scripts/check_acceptance_revision.py` from the selected clean checkout using
+Python 3.11+:
+
+```bash
+python scripts/check_acceptance_revision.py --target-sha "$TARGET_SHA" \
+  --candidate-sha "$MANIFEST_SHA" --executed-sha "$EXECUTED_SHA" \
+  --declared-head "$MANIFEST_ALEMBIC_HEAD" --observed-head "$OBSERVED_DB_HEAD"
+```
+
+Derive `TARGET_SHA` from the explicitly selected release/PR candidate; the
+checker independently reads that clean checkout and its literal Alembic source
+graph without importing migration modules. If using the checker from a separate
+reviewed copy, pass `--repo` with the selected candidate checkout. Unsupported layouts or metadata
+are blocking; the isolated baseline checks Alembic's runtime graph separately.
+Obtain `EXECUTED_SHA` independently from the executed checkout or served
+version; do not substitute a source revision for a running service. Obtain
+`OBSERVED_DB_HEAD` using a read-only `SELECT version_num FROM
+public.alembic_version` on the already verified disposable PostgreSQL target.
+Pass `--observed-head` once for **every** returned row; if none are returned,
+omit it. Do not copy the expected head into the observed value. Record the
+sanitized JSON report in acceptance evidence. The shared isolated Cloud
+baseline uses the same comparison on its actual migrated database and checks
+the served backend and frontend revisions independently.
+
+A `BLOCKED` result is a stop for this acceptance stage, not a reason to stamp,
+change permissions or upgrade any database automatically. For a stale manifest
+or old stage (for example declared `0178_visit_start_patient` against selected
+source `0180_free_visit_guard`), preserve the old evidence, assess affected
+contracts, prepare a separate synthetic candidate and repeat affected checks.
+At every new migration integration and before resuming an interrupted test,
+recheck active acceptance manifests against the selected target; explicitly
+planned historical-revision tests retain their historical target and cannot
+establish acceptance of a newer candidate. This guard checks revision identity
+only; it does not certify database contents, provenance, roles, behavior or
+release readiness. Missing or unverified observations are blocking.
+
 ## Release checklist
 
 Stable uppercase identifiers distinguish release requirements from the separate SMOKE_JSON probes. The last column lists partial evidence only. A dash means the script does not exercise that requirement. Never infer coverage from a number alone.
