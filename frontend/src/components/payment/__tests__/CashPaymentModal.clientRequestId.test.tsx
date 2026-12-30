@@ -17,7 +17,7 @@
  *   - the key is a UUID so the backend request validation accepts it.
  */
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../../i18n/useTranslation', () => ({
   useTranslation: () => ({
@@ -267,6 +267,8 @@ describe('CashPaymentModal — client_request_id intent rotation (RETRO-FIN-001)
 });
 
 describe('CashPaymentModal — uncertain partial tender', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
   const row = { ...payableVisit, visit_id: 52, can_create_direct_payment: true };
   const attempt = () => ({
     patientId: 13, visitIds: [52], grouped: false, session: getAuthSessionGeneration(),
@@ -332,7 +334,6 @@ describe('CashPaymentModal — uncertain partial tender', () => {
       expect(submit).not.toHaveBeenCalled();
     } finally {
       post.mockRestore();
-      vi.useRealTimers();
     }
   });
 
