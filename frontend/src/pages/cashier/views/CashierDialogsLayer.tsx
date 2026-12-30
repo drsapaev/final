@@ -34,6 +34,7 @@ import {
   canCreateDirectCashierPayment,
   resolveSingleCashierVisitId,
   type CashierTranslationFn,
+  type UncertainPayment,
 } from '../cashierPaymentContracts';
 import type { CashierCancelPaymentContext } from '../useCashierDialogs';
 import type { CashierSessionWarning } from '../useCashierSessionWarning';
@@ -53,6 +54,7 @@ import {
  * callers cast to Appointment at use sites, matching the original panel JSX).
  */
 interface ModalLike {
+  isAnimating?: boolean;
   isOpen: boolean;
   selectedItem: null;
   closeModal: () => void;
@@ -70,6 +72,8 @@ interface CashierDialogsLayerProps extends CashierRefundFormProps {
   // cash payment modal + online payment widget
   paymentModal: ModalLike;
   processPayment: ProcessCashPayment;
+  recovery?: UncertainPayment;
+  receiptConfirmed?: (attempt: UncertainPayment) => void;
   paymentWidget: ModalLike;
   handlePaymentSuccess: (paymentData: unknown) => void;
   handlePaymentError: (error: unknown) => void;
@@ -103,6 +107,8 @@ const CashierDialogsLayer = ({
   processingAction,
   paymentModal,
   processPayment,
+  recovery,
+  receiptConfirmed,
   paymentWidget,
   handlePaymentSuccess,
   handlePaymentError,
@@ -190,10 +196,12 @@ const CashierDialogsLayer = ({
       </Dialog>
 
       {/* ✅ УЛУЧШЕНИЕ: Модальное окно оплаты с универсальным хуком */}
-      {paymentModal.isOpen && paymentModal.selectedItem &&
+      {paymentModal.isOpen && paymentModal.isAnimating !== false && paymentModal.selectedItem &&
       <CashPaymentModal
         appointment={paymentModal.selectedItem}
         onProcessPayment={processPayment}
+        recovery={recovery}
+        onReceiptConfirmed={receiptConfirmed}
         onClose={paymentModal.closeModal} />
 
       }

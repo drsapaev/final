@@ -13,7 +13,7 @@
  *    grouped-payment allocation via /cashier/payments/grouped)
  */
 
-import { api } from '../../api/client';  // PR-53: replace raw fetch with axios
+import { api, type AuthSessionRequestConfig } from '../../api/client';  // PR-53: replace raw fetch with axios
 import type { Appointment } from '../../types/domain/clinic';
 import tokenManager from '../../utils/tokenManager';
 import { formatRegistrarDate, formatRegistrarTime, parseRegistrarTimestamp, getLocalDateString } from '../../utils/dateUtils';
@@ -466,6 +466,38 @@ export const createGroupedCashierPayment = async (appointment: Appointment, paym
 
   return response.data;
 };
+
+// Memory only, scoped to the active cashier panel. Never place payment
+// details or patient identifiers in a browser store or a query string.
+export interface UncertainPayment {
+  session: number;
+  patientId: number;
+  visitIds: number[];
+  grouped: boolean;
+  payment: CashierPaymentData;
+}
+
+export function matchesCashierRow(attempt: UncertainPayment, row: Appointment) {
+  const ids = resolveCashierVisitIds(row);
+  return attempt.patientId === row.patient_id &&
+    attempt.grouped === isBackendGroupedCashierPayment(row) &&
+    ids.length === attempt.visitIds.length && ids.every(id => attempt.visitIds.includes(id));
+}
+
+export async function checkCashierReceipt(attempt: UncertainPayment): Promise<boolean> {
+  const { payment, grouped, patientId, visitIds } = attempt;
+  const config: AuthSessionRequestConfig = { expectedAuthSessionGeneration: attempt.session };
+  const { data } = await api.post<{ confirmed: boolean }>('/cashier/payment-receipts/check', {
+    client_request_id: payment.client_request_id,
+    endpoint: grouped ? 'grouped' : 'single',
+    patient_id: patientId,
+    visit_ids: visitIds,
+    amount: payment.amount,
+    method: payment.method,
+  }, config);
+  if (typeof data?.confirmed !== 'boolean') throw new Error('Invalid cashier receipt status');
+  return data.confirmed;
+}
 
 export const PAYMENT_ACTION_CAN_FIELD = {
   cancel: 'can_cancel',

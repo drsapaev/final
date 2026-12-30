@@ -493,3 +493,58 @@ describe('useCashierActions — client_request_id forwarding (issue 3859)', () =
     expect(body).not.toHaveProperty('client_request_id');
   });
 });
+
+describe('useCashierActions — lost partial payment', () => {
+  const row = { visit_id: 77, patient_id: 45, can_create_direct_payment: true };
+  const tender = { amount: 10, method: 'cash', client_request_id: 'd9d5124e-95de-43bd-9db3-35154012afd2' };
+
+  it('keeps a pending intent per patient across modal close, refuses replacements, reuses the key on explicit retry', async () => {
+    const deps = makeDeps();
+    deps.paymentModal.selectedItem = row;
+    deps.paymentsApi.createPayment.mockResolvedValueOnce({ success: false, outcomeUnknown: true });
+    const { result, rerender } = renderActions(deps);
+    await act(async () => { await result.current.processPayment(row, tender); });
+    const original = result.current.recovery;
+    expect(original?.payment).toEqual(tender);
+    deps.paymentModal.selectedItem = null;
+    rerender();
+    expect(result.current.recovery).toBeUndefined();
+    deps.paymentModal.selectedItem = { ...row, patient_id: 46 };
+    rerender();
+    expect(result.current.recovery).toBeUndefined();
+    deps.paymentModal.selectedItem = row;
+    rerender();
+    expect(result.current.recovery).toBe(original);
+    result.current.openPaymentWidget(row as never);
+    expect(deps.paymentWidget.openModal).not.toHaveBeenCalled();
+    await act(async () => {
+      await result.current.processPayment(row, { ...tender, client_request_id: 'changed' });
+      await result.current.processPayment({ ...row, visit_id: 78 }, original?.payment);
+    });
+    expect(deps.paymentsApi.createPayment).toHaveBeenCalledTimes(1);
+    await act(async () => { await result.current.processPayment(row, original?.payment); });
+    expect(deps.paymentsApi.createPayment).toHaveBeenCalledTimes(2);
+    expect(deps.paymentsApi.createPayment.mock.calls[1]).toEqual(deps.paymentsApi.createPayment.mock.calls[0]);
+    expect(deps.paymentsApi.createPayment).toHaveBeenCalledWith(expect.objectContaining({
+      ...tender, patient_id: 45, visit_id: 77,
+    }));
+    expect(result.current.recovery).toBeUndefined();
+  });
+
+  it('refreshes a confirmed grouped payment without another submission', async () => {
+    const deps = makeDeps();
+    const grouped = { patient_id: 45, visit_ids: [77, 78], can_create_grouped_payment: true };
+    deps.paymentModal.selectedItem = grouped;
+    vi.mocked(createGroupedCashierPayment).mockRejectedValueOnce(new Error('lost response'));
+    const { result } = renderActions(deps);
+    await act(async () => { await result.current.processPayment(grouped, tender); });
+    const original = result.current.recovery;
+    expect(original).toMatchObject({ grouped: true, visitIds: [77, 78], patientId: 45 });
+    if (!original) throw new Error('Missing pending payment');
+    act(() => result.current.receiptConfirmed(original));
+    expect(result.current.recovery).toBeUndefined();
+    expect(deps.paymentModal.closeModal).toHaveBeenCalledOnce();
+    expect(deps.worklist.bumpRefreshKey).toHaveBeenCalledOnce();
+    expect(createGroupedCashierPayment).toHaveBeenCalledOnce();
+  });
+});

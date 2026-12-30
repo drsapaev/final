@@ -25,6 +25,8 @@
 
 import { useRef, useState } from 'react';
 
+import { getAuthSessionGeneration } from '../../api/client';
+import { getErrorStatus } from '../../utils/error-utils';
 import notify from '../../services/notify';
 import logger from '../../utils/logger';
 import { useHotkeys } from '../../hooks/useHotkeys';
@@ -41,6 +43,9 @@ import {
   isBackendGroupedCashierPayment,
   resolveReceiptPaymentIds,
   resolveSingleCashierVisitId,
+  resolveCashierVisitIds,
+  matchesCashierRow,
+  type UncertainPayment,
   type CashierPaymentData,
   type CashierPaymentRow,
   type RefundTarget,
@@ -174,7 +179,35 @@ export const useCashierActions = ({
     paymentWidget.closeModal();
   };
 
+  // Keep the exact original key and tender across dialog remounts. A
+  // different visit set for this patient still requires reconciliation.
+  const [uncertain, setUncertain] = useState(new Map<number, UncertainPayment>());
+  const pendingFor = (row: Appointment | null) => {
+    const pending = row?.patient_id && uncertain.get(row.patient_id);
+    return pending && pending.session === getAuthSessionGeneration() ? pending : undefined;
+  };
+  const recovery = pendingFor(paymentModal.selectedItem);
+  const finishPayment = (patientId?: number) => {
+    if (patientId) setUncertain(previous => {
+      const next = new Map(previous);
+      next.delete(patientId);
+      return next;
+    });
+    paymentModal.closeModal();
+    setPendingPage(1);
+    bumpRefreshKey();
+  };
+  const receiptConfirmed = (attempt: UncertainPayment) => {
+    if (recovery !== attempt || attempt.session !== getAuthSessionGeneration()) return;
+    notify.success(tI18n('cashier.payment_receipt_confirmed'));
+    finishPayment(attempt.patientId);
+  };
+
   const openPaymentWidget = (appointment: Appointment) => {
+    if (pendingFor(appointment)) {
+      paymentModal.openModal(appointment as unknown as null);
+      return;
+    }
     if (!canCreateDirectCashierPayment(appointment) || isBackendGroupedCashierPayment(appointment)) {
       const message = tI18n('cashier.online_payment_group_unavailable');
       setPaymentError(message);
@@ -197,7 +230,23 @@ export const useCashierActions = ({
     // CashPaymentModal displays the returned message for this intent only.
     const appt = appointment as Appointment;
     const pData = paymentData as CashierPaymentData;
+    const session = getAuthSessionGeneration();
+    const pending = pendingFor(appt);
+    const remember = () => {
+      if (!pData.client_request_id || !appt.patient_id || session !== getAuthSessionGeneration()) return;
+      const snapshot: UncertainPayment = {
+        session,
+        patientId: appt.patient_id,
+        visitIds: resolveCashierVisitIds(appt),
+        grouped: isBackendGroupedCashierPayment(appt),
+        payment: { ...pData },
+      };
+      setUncertain(previous => new Map(previous).set(snapshot.patientId, snapshot));
+    };
     try {
+      if (pending && (pData !== pending.payment || !matchesCashierRow(pending, appt))) {
+        return tI18n('cashier.payment_check_failed');
+      }
       const groupedPayment = isBackendGroupedCashierPayment(appt);
       const visitId = resolveSingleCashierVisitId(appt);
 
@@ -212,21 +261,25 @@ export const useCashierActions = ({
         // «внесено/сдача» (cash) и ключ идемпотентности доходят до
         // POST /cashier/payments без сужения (прежде терялись здесь).
         const result = await paymentsApi.createPayment(
-          buildCashierPaymentPayload(visitId, pData, tI18n('cashier.payment_note_default')) as Parameters<typeof paymentsApi.createPayment>[0],
+          {
+            ...buildCashierPaymentPayload(visitId, pData, tI18n('cashier.payment_note_default')),
+            ...(appt.patient_id ? { patient_id: appt.patient_id } : {}),
+          },
         );
 
         if (!result.success) {
+          if (result.outcomeUnknown) remember();
           return result.error || tI18n('cashier.payment_process_failed');
         }
       }
 
+      if (session !== getAuthSessionGeneration()) return;
       notify.success(tI18n('cashier.payment_success', { amount: format(pData.amount) }));
-      paymentModal.closeModal();
-      setPendingPage(1);
-      bumpRefreshKey(); // Принудительное обновление списка
+      finishPayment(appt.patient_id);
 
     } catch (error: unknown) {
-      logger.error('Ошибка обработки платежа:', error);
+      const status = getErrorStatus(error);
+      if (!status || status === 408 || status >= 500) remember();
       return getErrorMessage(error, tI18n('cashier.payment_process_failed'));
     } finally {
       // CSH-FE-008: always release the guard — both on success (the modal is
@@ -430,6 +483,8 @@ export const useCashierActions = ({
     handlePaymentCancel,
     openPaymentWidget,
     processPayment,
+    recovery,
+    receiptConfirmed,
     confirmPayment,
     openCancelDialog,
     handleCancelPayment,

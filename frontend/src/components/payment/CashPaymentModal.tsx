@@ -18,7 +18,9 @@ import {
 } from '../ui/macos';
 import notify from '../../services/notify';
 import { formatUZS } from '../../utils/formatCurrency';
-import { generateCashierClientRequestId } from '../../pages/cashier/cashierPaymentContracts';
+import { getAuthSessionGeneration } from '../../api/client';
+import type { Appointment } from '../../types/domain/clinic';
+import { checkCashierReceipt, generateCashierClientRequestId, matchesCashierRow, type UncertainPayment } from '../../pages/cashier/cashierPaymentContracts';
 // UX Audit #4 regression fix: inline-стили → CSS-классы (после PR #1910 regression).
 import './CashPaymentModal.css';
 import React from 'react';
@@ -57,9 +59,81 @@ interface CashPaymentModalProps {
   appointment?: Record<string, unknown> | null;
   onProcessPayment?: ProcessCashPayment;
   onClose?: () => void;
+  recovery?: UncertainPayment;
+  onReceiptConfirmed?: (attempt: UncertainPayment) => void;
 }
 
-const CashPaymentModal = ({ appointment, onProcessPayment, onClose }: CashPaymentModalProps) => {
+function ReceiptReview({ appointment, recovery, onProcessPayment, onClose, onReceiptConfirmed }:
+    CashPaymentModalProps & { recovery: UncertainPayment }) {
+    const { t } = useTranslation();
+    const [status, setStatus] = useState<'checking' | 'failed' | 'retry' | 'sending'>('checking');
+    const [check, setCheck] = useState(0);
+    const [refusal, setRefusal] = useState<string>();
+    const sending = useRef(false);
+    const confirmed = useRef(onReceiptConfirmed);
+    useEffect(() => { confirmed.current = onReceiptConfirmed; }, [onReceiptConfirmed]);
+
+    useEffect(() => {
+        let active = true;
+        setStatus('checking');
+        checkCashierReceipt(recovery).then(found => {
+            if (!active || recovery.session !== getAuthSessionGeneration()) return;
+            if (found) confirmed.current?.(recovery);
+            else setStatus('retry');
+        }).catch(() => { if (active) setStatus('failed'); });
+        return () => { active = false; };
+    }, [check, recovery]);
+
+    const retryable = status === 'retry' && matchesCashierRow(recovery, appointment as Appointment);
+    const retry = async () => {
+        if (!retryable || sending.current || recovery.session !== getAuthSessionGeneration()) return;
+        sending.current = true;
+        setStatus('sending');
+        try {
+            const error = await onProcessPayment?.(appointment, recovery.payment);
+            if (error) {
+                setRefusal(error);
+                setStatus('failed');
+            }
+        } catch {
+            setStatus('failed');
+        } finally {
+            sending.current = false;
+        }
+    };
+    const close = () => { if (!sending.current) onClose?.(); };
+    return (
+        <Dialog open onClose={close} maxWidth="sm" fullWidth aria-label={t('payment.pay_cash_dialog_aria')}>
+            <DialogTitle>{t('payment.pay_cash_title')}</DialogTitle>
+            <DialogContent>
+                <Typography>{String(appointment?.patient_name ?? '')}</Typography>
+                <Typography>
+                    {formatUZS(recovery.payment.amount)} · {recovery.payment.method === 'cash'
+                        ? t('payment.pay_cash_method_cash') : t('payment.pay_cash_method_card')}
+                </Typography>
+                {status !== 'sending' && <Alert severity={status === 'failed' ? 'error' : 'info'}>
+                    {status === 'checking' ? t('cashier.payment_checking_receipt')
+                        : retryable ? t('cashier.payment_retry_original') : t('cashier.payment_check_failed')}
+                </Alert>}
+                {refusal && <Alert severity="error">{refusal}</Alert>}
+            </DialogContent>
+            <DialogActions>
+                <Button type="button" variant="outline" onClick={close} disabled={status === 'sending'}>
+                    {t('payment.pay_cash_cancel')}
+                </Button>
+                {retryable ? <Button type="button" onClick={retry}>{t('cashier.payment_retry_button')}</Button>
+                    : <Button type="button" disabled={status === 'checking' || status === 'sending'}
+                        onClick={() => setCheck(previous => previous + 1)}>{t('cashier.payment_check_again')}</Button>}
+            </DialogActions>
+        </Dialog>
+    );
+}
+
+const CashPaymentModal = (props: CashPaymentModalProps) => props.recovery
+    ? <ReceiptReview key={props.recovery.payment.client_request_id} {...props} recovery={props.recovery} />
+    : <CashPaymentForm {...props} />;
+
+const CashPaymentForm = ({ appointment, onProcessPayment, onClose }: CashPaymentModalProps) => {
     const { t: rawT } = useTranslation(); const t = rawT;
     // Auto-fill amount from appointment data.
     // CSH-FE-007: the canonical default is the remaining debt (remaining_amount),

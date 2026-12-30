@@ -1,5 +1,6 @@
 import { useCallback, useState } from 'react';
 import { api } from '../api/client';
+import { getErrorStatus } from '../utils/error-utils';
 import { getErrorMessage } from '../utils/errorHandler';
 import logger from '../utils/logger';
 import type { AsyncState } from '../types/async-state';
@@ -39,6 +40,7 @@ interface PaymentListResult {
 // wrapper with a different shape (`data` field) — keeping it under a
 // distinct name satisfies the `no-domain-type-duplication` lint rule.
 interface PaymentOperationResult {
+  outcomeUnknown?: boolean;
   success: boolean;
   data?: unknown;
   error?: string;
@@ -205,7 +207,8 @@ export const usePayments = (): UsePaymentsReturn => {
         );
         setRequestState(errorState<unknown>(String(errorMessage)));
 
-        return { success: false, error: errorMessage };
+        const status = getErrorStatus(err);
+        return { success: false, error: errorMessage, outcomeUnknown: !status || status >= 500 || status === 408 };
       }
     },
     [],

@@ -123,7 +123,7 @@ const CashierPanel = () => {
   const {
     processingAction,
     handlePaymentSuccess, handlePaymentError, handlePaymentCancel,
-    openPaymentWidget, processPayment,
+    openPaymentWidget, processPayment, recovery, receiptConfirmed,
     confirmPayment, openCancelDialog, handleCancelPayment,
     exportToCSV, handleRefresh,
     openRefundDialog, handleRefund,
@@ -315,6 +315,8 @@ const CashierPanel = () => {
             processingAction={processingAction}
             paymentModal={paymentModal}
             processPayment={processPayment}
+            recovery={recovery}
+            receiptConfirmed={receiptConfirmed}
             paymentWidget={paymentWidget}
             handlePaymentSuccess={handlePaymentSuccess}
             handlePaymentError={handlePaymentError}

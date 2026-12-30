@@ -16,7 +16,7 @@
  *     gets a fresh key;
  *   - the key is a UUID so the backend request validation accepts it.
  */
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../../i18n/useTranslation', () => ({
@@ -35,6 +35,7 @@ vi.mock('../../../services/notify', () => ({
   },
 }));
 
+import { api, getAuthSessionGeneration } from '../../../api/client';
 import CashPaymentModal from '../CashPaymentModal';
 
 const payableVisit = {
@@ -261,5 +262,53 @@ describe('CashPaymentModal — client_request_id intent rotation (RETRO-FIN-001)
       .client_request_id;
 
     expect(secondKey).toBe(firstKey);
+  });
+});
+
+describe('CashPaymentModal — uncertain partial tender', () => {
+  const row = { ...payableVisit, visit_id: 52, can_create_direct_payment: true };
+  const attempt = () => ({
+    patientId: 13, visitIds: [52], grouped: false, session: getAuthSessionGeneration(),
+    payment: { amount: 45000, method: 'cash', client_request_id: '99acb0eb-2b70-4ba3-abe0-1c76c71df910' },
+  });
+
+  it('reconciles a lost response on reopening without another charge or an editable amount', async () => {
+    const submit = vi.fn();
+    const confirmed = vi.fn();
+    const recovery = attempt();
+    const post = vi.spyOn(api, 'post')
+      .mockRejectedValueOnce(new Error('connection unavailable'))
+      .mockResolvedValueOnce({ data: { confirmed: true } });
+    const modal = <CashPaymentModal appointment={row} recovery={recovery}
+      onProcessPayment={submit} onReceiptConfirmed={confirmed} />;
+    const first = render(modal);
+    expect(await screen.findByText('cashier.payment_check_failed')).toBeInTheDocument();
+    expect(getForm()).toBeNull();
+    first.unmount();
+    render(modal);
+    await waitFor(() => expect(confirmed).toHaveBeenCalledWith(recovery));
+    expect(post).toHaveBeenCalledTimes(2);
+    expect(post).toHaveBeenLastCalledWith('/cashier/payment-receipts/check', {
+      ...recovery.payment, patient_id: 13, visit_ids: [52], endpoint: 'single',
+    }, { expectedAuthSessionGeneration: recovery.session });
+    expect(submit).not.toHaveBeenCalled();
+    post.mockRestore();
+  });
+
+  it('offers only an explicit replay of the original tender for the same visits', async () => {
+    const submit = vi.fn().mockResolvedValue(undefined);
+    const recovery = attempt();
+    const post = vi.spyOn(api, 'post').mockResolvedValue({ data: { confirmed: false } });
+    const { rerender } = render(<CashPaymentModal appointment={{ ...row, visit_id: 99 }}
+      recovery={recovery} onProcessPayment={submit} />);
+    expect(await screen.findByText('cashier.payment_check_failed')).toBeInTheDocument();
+    expect(screen.queryByText('cashier.payment_retry_button')).toBeNull();
+    rerender(<CashPaymentModal appointment={row} recovery={recovery} onProcessPayment={submit} />);
+    expect(getForm()).toBeNull();
+    expect(submit).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.click(await screen.findByText('cashier.payment_retry_button')); });
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect(submit.mock.calls[0][1]).toBe(recovery.payment);
+    post.mockRestore();
   });
 });
