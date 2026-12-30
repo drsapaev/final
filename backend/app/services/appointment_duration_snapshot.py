@@ -187,7 +187,12 @@ def duration_snapshot_for_service_id(
         .filter(Service.id == service_id, Service.active.is_(True))
         .one_or_none()
     )
-    if service is None:
+    return duration_snapshot_for_service(service)
+
+
+def duration_snapshot_for_service(service: Service | None) -> int | None:
+    """Validate the catalog duration whether queried here or locked by a cart."""
+    if service is None or not service.active:
         return None
     candidate = service.duration_minutes
     if (

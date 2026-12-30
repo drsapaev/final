@@ -704,6 +704,7 @@ def test_quoted_cart_locks_catalog_once_and_batches_issued_prices(
             service_code=f"SYNTH-BATCH-{index}",
             name=f"SYNTHETIC ticket {index}",
             queue_tag=tag,
+            duration_minutes=(15, 481)[index],
             price=price,
             requires_doctor=False,
             is_consultation=False,
@@ -747,6 +748,18 @@ def test_quoted_cart_locks_catalog_once_and_batches_issued_prices(
         assert Decimal(ticket["service_price"]) == services[index].price
 
     assert sum("ORDER BY services.id" in sql for sql in statements) == 1
+    # Durations use the same locked catalog as prices, including the limit
+    # on out-of-range durations. No individual service re-read per line.
+    assert not any(
+        "FROM services WHERE services.id =" in sql and "services.active IS" in sql
+        for sql in statements
+    )
+    assert [
+        line.duration_minutes_snapshot
+        for line in db_session.query(VisitService)
+        .filter(VisitService.visit_id.in_(result["visit_ids"]))
+        .order_by(VisitService.id)
+    ] == [15, None]
     issued_reads = [
         sql for sql in statements
         if "FROM queue_entries" in sql and "queue_entries.services" in sql

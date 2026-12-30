@@ -359,7 +359,7 @@ def create_cart_appointments(
         # row locks until the commit below, so an eligibility-changing
         # UPDATE either blocks (revalidated snapshot stays valid) or is
         # already visible here (cart rejected before any write).
-        _revalidate_cart_doctor_eligibility_locked(db, cart_data.visits)
+        locked_doctors = _revalidate_cart_doctor_eligibility_locked(db, cart_data.visits)
         # A quote never reserves its patient. Lock every PostgreSQL cart in
         # the existing order, after queue and doctor locks and before writes.
         if db.get_bind().dialect.name != "sqlite":
@@ -373,7 +373,9 @@ def create_cart_appointments(
             try:
                 # SQLite's FOR SHARE is a no-op; reread the doctor linkage
                 # after reserving its writer through the Patient capability.
-                _revalidate_cart_doctor_eligibility_locked(db, cart_data.visits)
+                locked_doctors = _revalidate_cart_doctor_eligibility_locked(
+                    db, cart_data.visits
+                )
                 clinic_date = crud_clinic.clinic_today(db)
                 for index, requested in enumerate(cart_data.visits):
                     if requested.doctor_id is None:
@@ -456,7 +458,9 @@ def create_cart_appointments(
                 status_code=409,
                 detail="Маршрутизация услуги изменилась, повторите оформление",
             )
-        _assert_cart_doctor_eligibility(db, cart_data.visits, service_map=service_map)
+        _assert_cart_doctor_eligibility(
+            db, cart_data.visits, doctor_map=locked_doctors, service_map=service_map
+        )
 
         currencies: dict[int, str] = {}
         for service in services:
@@ -645,6 +649,7 @@ def create_cart_appointments(
                 notes=visit_req.notes,
                 discount_mode=effective_discount_mode,
                 services=services_data,
+                locked_cart_services=service_map,
                 trusted_currency_by_service={
                     item.service_id: currencies[item.service_id]
                     for item in visit_req.services

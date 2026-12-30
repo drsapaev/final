@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from app.models.service import Service
 from app.models.visit import Visit, VisitService
 from app.services.appointment_duration_snapshot import (
+    duration_snapshot_for_service,
     duration_snapshot_for_service_id,
 )
 from app.services.encounter_creation import resolve_new_encounter
@@ -148,6 +149,7 @@ def create_visit(
     encounter_id: int | None = None,
     trusted_currency_by_service: Mapping[int, str] | None = None,
     ordinary_registrar_cart: bool = False,
+    locked_cart_services: Mapping[int, Service] | None = None,
 ) -> Visit:
     """
     Создать новый визит - единая функция для всего проекта.
@@ -175,6 +177,8 @@ def create_visit(
             неопределённую связь до её безопасного согласования.
         ordinary_registrar_cart: internal opt-in for an ordinary cart's new
             PostgreSQL visit; no lifecycle evidence is written on creation.
+        locked_cart_services: active catalog rows locked by the cart in this
+            transaction, never supplied by request data.
 
     Returns:
         Созданный Visit
@@ -331,21 +335,23 @@ def create_visit(
     # Добавляем услуги, если переданы
     if services:
         for service_data in services:
+            service_id = service_data.get("service_id") or service_data.get("id")
+            if locked_cart_services is None:
+                duration = duration_snapshot_for_service_id(
+                    db, service_id, doctor_id=visit.doctor_id
+                )
+            else:
+                service = locked_cart_services.get(service_id)
+                if service is None or service.id != service_id or service not in db:
+                    raise ValueError("Missing locked cart service")
+                duration = duration_snapshot_for_service(service)
             visit_service = VisitService(
                 visit_id=visit.id,
-                service_id=service_data.get("service_id") or service_data.get("id"),
-                duration_minutes_snapshot=duration_snapshot_for_service_id(
-                    db,
-                    service_data.get("service_id") or service_data.get("id"),
-                    doctor_id=visit.doctor_id,
-                ),
+                service_id=service_id,
+                duration_minutes_snapshot=duration,
                 qty=service_data.get("quantity", service_data.get("qty", 1)),
                 price=service_data.get("price", 0),
-                currency=(
-                    currencies[service_data.get("service_id") or service_data.get("id")]
-                    if currencies is not None
-                    else None
-                ),
+                currency=currencies[service_id] if currencies is not None else None,
                 code=(
                     normalize_service_code(service_data.get("code"))
                     if service_data.get("code")
