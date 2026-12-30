@@ -20,7 +20,7 @@ import { formatUZS } from '../../utils/formatCurrency';
 import { generateCashierClientRequestId } from '../../pages/cashier/cashierPaymentContracts';
 // UX Audit #4 regression fix: inline-стили → CSS-классы (после PR #1910 regression).
 import './CashPaymentModal.css';
-import React from "react";
+import React from 'react';
 
 /**
  * Cash Payment Modal Component
@@ -74,9 +74,8 @@ const CashPaymentModal = ({ appointment, onProcessPayment, onClose }: CashPaymen
         note: ''
     });
 
-    // CSH-FE-008: single-flight submit guard. POST /cashier/payments is not
-    // idempotent server-side, so every extra in-flight submit is a potential
-    // double charge. The ref is checked synchronously — a `submitting` state
+    // Keep the same payment intent and key until the server responds.
+    // The ref is checked synchronously — a `submitting` state
     // alone would lose the race against a rapid second click/Enter, because
     // the re-render (and the resulting disabled button) only happens after
     // the current tick, while `onProcessPayment` is already firing again.
@@ -127,7 +126,8 @@ const CashPaymentModal = ({ appointment, onProcessPayment, onClose }: CashPaymen
     }, [appointment]);
 
     const numericAmount = Number(paymentData.amount) || 0;
-    const numericReceived = Number(paymentData.receivedAmount) || 0;
+    const hasCashTender = paymentData.method === 'cash' && paymentData.receivedAmount !== '';
+    const numericReceived = Number(paymentData.receivedAmount);
     // CSH-FE-007: canonical debt basis for this visit (remaining first) and the
     // deliberate-overpay (advance) amount derived from what the cashier entered.
     const remainingDebt = useMemo(() => {
@@ -144,11 +144,12 @@ const CashPaymentModal = ({ appointment, onProcessPayment, onClose }: CashPaymen
         return Math.max(0, numericReceived - numericAmount);
     }, [paymentData.method, numericReceived, numericAmount]);
 
-    const insufficientCash = useMemo(() => {
-        if (paymentData.method !== 'cash') return false;
-        if (numericReceived <= 0) return false;
-        return numericReceived < numericAmount;
-    }, [paymentData.method, numericReceived, numericAmount]);
+    const insufficientCash = hasCashTender &&
+        (!Number.isFinite(numericReceived) || numericReceived < numericAmount);
+
+    const requestClose = () => {
+        if (!submittingRef.current) onClose?.();
+    };
 
     const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
         e.preventDefault();
@@ -175,8 +176,8 @@ const CashPaymentModal = ({ appointment, onProcessPayment, onClose }: CashPaymen
             await onProcessPayment?.(appointment, {
                 ...paymentData,
                 amount: Number(paymentData.amount),
-                change_due: changeDue,
-                received_amount: paymentData.method === 'cash' ? numericReceived : numericAmount,
+                // The API accepts either both tender fields or neither.
+                ...(hasCashTender ? { received_amount: numericReceived, change_due: changeDue } : {}),
                 client_request_id: clientRequestIdRef.current,
             });
         } catch {
@@ -193,7 +194,7 @@ const CashPaymentModal = ({ appointment, onProcessPayment, onClose }: CashPaymen
     return (
         <Dialog
             open
-            onClose={onClose}
+            onClose={requestClose}
             maxWidth="sm"
             fullWidth
             aria-label={t('payment.pay_cash_dialog_aria')}>
@@ -207,7 +208,8 @@ const CashPaymentModal = ({ appointment, onProcessPayment, onClose }: CashPaymen
                     <Button
                         variant="ghost"
                         size="small"
-                        onClick={onClose}
+                        onClick={requestClose}
+                        disabled={submitting}
                         aria-label={t('payment.pay_cash_close_aria')}>
                         <XCircle size={20} aria-hidden="true" />
                     </Button>
@@ -356,7 +358,7 @@ const CashPaymentModal = ({ appointment, onProcessPayment, onClose }: CashPaymen
             </DialogContent>
 
             <DialogActions>
-                <Button type="button" variant="outline" onClick={onClose}>
+                <Button type="button" variant="outline" disabled={submitting} onClick={requestClose}>
                     {t('payment.pay_cash_cancel')}
                 </Button>
                 {/* CSH-FE-008: `loading` disables the button, sets aria-busy

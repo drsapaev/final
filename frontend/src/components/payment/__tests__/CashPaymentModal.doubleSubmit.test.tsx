@@ -95,6 +95,27 @@ describe('CashPaymentModal — CSH-FE-008 single-flight submit', () => {
     expect(getSubmitButton().getAttribute('aria-busy')).toBe('true');
   });
 
+  it('keeps the same payment open until the request settles, including backdrop clicks', async () => {
+    let resolvePayment!: () => void;
+    const onClose = vi.fn();
+    const onProcessPayment = vi.fn(() => new Promise<void>((resolve) => { resolvePayment = resolve; }));
+    render(<CashPaymentModal appointment={payableVisit} onProcessPayment={onProcessPayment} onClose={onClose} />);
+    const close = screen.getByLabelText('payment.pay_cash_close_aria');
+    const cancel = screen.getByRole('button', { name: 'payment.pay_cash_cancel' });
+    const backdrop = screen.getByLabelText('misc.fm_aria_close');
+    fireEvent.submit(getForm());
+    fireEvent.click(close);
+    fireEvent.click(cancel);
+    fireEvent.click(backdrop);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(close).toBeDisabled();
+    expect(cancel).toBeDisabled();
+    resolvePayment();
+    await waitFor(() => expect(cancel).toBeEnabled());
+    fireEvent.click(cancel);
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
   it('re-enables the button and accepts a new submit after the payment settles', async () => {
     let resolvePayment!: () => void;
     const onProcessPayment = vi.fn(
