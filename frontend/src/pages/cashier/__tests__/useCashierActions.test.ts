@@ -512,7 +512,7 @@ describe('useCashierActions — lost partial payment', () => {
     deps.paymentModal.selectedItem = { ...row, patient_id: 46 };
     rerender();
     expect(result.current.recovery).toBeUndefined();
-    deps.paymentModal.selectedItem = row;
+    deps.paymentModal.selectedItem = { ...row, patient_id: '45' };
     rerender();
     expect(result.current.recovery).toBe(original);
     result.current.openPaymentWidget(row as never);

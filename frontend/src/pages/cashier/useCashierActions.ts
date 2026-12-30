@@ -45,6 +45,7 @@ import {
   resolveSingleCashierVisitId,
   resolveCashierVisitIds,
   matchesCashierRow,
+  cashierPatientId,
   type UncertainPayment,
   type CashierPaymentData,
   type CashierPaymentRow,
@@ -183,7 +184,8 @@ export const useCashierActions = ({
   // different visit set for this patient still requires reconciliation.
   const [uncertain, setUncertain] = useState(new Map<number, UncertainPayment>());
   const pendingFor = (row: Appointment | null) => {
-    const pending = row?.patient_id && uncertain.get(row.patient_id);
+    const id = cashierPatientId(row);
+    const pending = id && uncertain.get(id);
     return pending && pending.session === getAuthSessionGeneration() ? pending : undefined;
   };
   const recovery = pendingFor(paymentModal.selectedItem);
@@ -231,12 +233,13 @@ export const useCashierActions = ({
     const appt = appointment as Appointment;
     const pData = paymentData as CashierPaymentData;
     const session = getAuthSessionGeneration();
+    const patientId = cashierPatientId(appt);
     const pending = pendingFor(appt);
     const remember = () => {
-      if (!pData.client_request_id || !appt.patient_id || session !== getAuthSessionGeneration()) return;
+      if (!pData.client_request_id || !patientId || session !== getAuthSessionGeneration()) return;
       const snapshot: UncertainPayment = {
         session,
-        patientId: appt.patient_id,
+        patientId,
         visitIds: resolveCashierVisitIds(appt),
         grouped: isBackendGroupedCashierPayment(appt),
         payment: { ...pData },
@@ -263,7 +266,7 @@ export const useCashierActions = ({
         const result = await paymentsApi.createPayment(
           {
             ...buildCashierPaymentPayload(visitId, pData, tI18n('cashier.payment_note_default')),
-            ...(appt.patient_id ? { patient_id: appt.patient_id } : {}),
+            ...(patientId ? { patient_id: patientId } : {}),
           },
         );
 
@@ -275,7 +278,7 @@ export const useCashierActions = ({
 
       if (session !== getAuthSessionGeneration()) return;
       notify.success(tI18n('cashier.payment_success', { amount: format(pData.amount) }));
-      finishPayment(appt.patient_id);
+      finishPayment(patientId);
 
     } catch (error: unknown) {
       const status = getErrorStatus(error);

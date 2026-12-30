@@ -477,9 +477,18 @@ export interface UncertainPayment {
   payment: CashierPaymentData;
 }
 
+// The wire DTO uses integer IDs, while legacy Appointment rows can
+// carry branded decimal strings. Treat both as the same patient.
+export function cashierPatientId(row: Appointment | null): number | undefined {
+  const raw = row?.patient_id;
+  if (!/^[1-9]\d*$/.test(String(raw))) return undefined;
+  const id = Number(raw);
+  return Number.isSafeInteger(id) ? id : undefined;
+}
+
 export function matchesCashierRow(attempt: UncertainPayment, row: Appointment) {
   const ids = resolveCashierVisitIds(row);
-  return attempt.patientId === row.patient_id &&
+  return attempt.patientId === cashierPatientId(row) &&
     attempt.grouped === isBackendGroupedCashierPayment(row) &&
     ids.length === attempt.visitIds.length && ids.every(id => attempt.visitIds.includes(id));
 }
