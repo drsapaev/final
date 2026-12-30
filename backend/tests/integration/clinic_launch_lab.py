@@ -51,7 +51,16 @@ def provision_lab(engine: Engine, schema: str, runtime: Engine) -> None:
         "lab_specimens": "status, revision, collected_at, received_at, accepted_at",
         "lab_critical_communications": "recipient_user_id, state, attempts, next_attempt_at, inbox_recorded_at, acknowledged_at, acknowledged_by_id, escalated_at",
     }
-    tables = reads + additions
+    clinical_inbox = {
+        "equipment": "id, name, model",
+        "lab_equipment_integration_profiles": "id, equipment_id, device_role",
+        "lab_equipment_integration_profile_versions": (
+            "id, profile_id, version_no, adapter_key, protocol_code, mapping_profile, "
+            "simulator_validation_status, simulator_evidence_ref, physical_validation_status, "
+            "physical_evidence_ref, created_at, status, clinical_approved_by_user_id"
+        ),
+    }
+    tables = reads + additions + list(clinical_inbox)
     grantee = engine.dialect.identifier_preparer.quote_identifier(role)
     with engine.begin() as conn:
         safe = conn.execute(
@@ -79,7 +88,8 @@ def provision_lab(engine: Engine, schema: str, runtime: Engine) -> None:
             f"GRANT SELECT (action, entity_type, entity_id, actor_user_id) ON public.audit_logs TO {grantee}"
         )
         for table in tables:
-            sql(f"GRANT SELECT ON public.{table} TO {grantee}")
+            columns = f" ({clinical_inbox[table]})" if table in clinical_inbox else ""
+            sql(f"GRANT SELECT{columns} ON public.{table} TO {grantee}")
             sql(
                 f"CREATE POLICY launch_lab_read ON public.{table} FOR SELECT TO {grantee} USING (true)"
             )

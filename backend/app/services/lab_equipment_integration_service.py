@@ -688,47 +688,44 @@ def list_pending_analyzer_approvals(
     elif actor.role != "Admin":
         return []
 
+    # The clinical inbox never needs device or transport settings. Select
+    # its public fields explicitly so the read works under column grants.
+    version = LabEquipmentIntegrationProfileVersion
     rows = db.execute(
         select(
-            LabEquipmentIntegrationProfileVersion,
-            LabEquipmentIntegrationProfile,
-            Equipment,
+            version.id.label("version_id"),
+            version.profile_id,
+            version.version_no,
+            Equipment.id.label("equipment_id"),
+            Equipment.name.label("equipment_name"),
+            Equipment.model.label("equipment_model"),
+            version.adapter_key,
+            version.protocol_code,
+            version.mapping_profile,
+            version.simulator_validation_status,
+            version.simulator_evidence_ref,
+            version.physical_validation_status,
+            version.physical_evidence_ref,
+            version.created_at,
         )
+        .select_from(version)
         .join(
             LabEquipmentIntegrationProfile,
             LabEquipmentIntegrationProfile.id
-            == LabEquipmentIntegrationProfileVersion.profile_id,
+            == version.profile_id,
         )
         .join(Equipment, Equipment.id == LabEquipmentIntegrationProfile.equipment_id)
         .where(
             LabEquipmentIntegrationProfile.device_role == "analyzer",
-            LabEquipmentIntegrationProfileVersion.status == "DRAFT",
-            LabEquipmentIntegrationProfileVersion.clinical_approved_by_user_id.is_(None),
+            version.status == "DRAFT",
+            version.clinical_approved_by_user_id.is_(None),
         )
         .order_by(
-            LabEquipmentIntegrationProfileVersion.created_at,
-            LabEquipmentIntegrationProfileVersion.id,
+            version.created_at,
+            version.id,
         )
-    ).all()
-    return [
-        {
-            "version_id": version.id,
-            "profile_id": profile.id,
-            "version_no": version.version_no,
-            "equipment_id": equipment.id,
-            "equipment_name": equipment.name,
-            "equipment_model": equipment.model,
-            "adapter_key": version.adapter_key,
-            "protocol_code": version.protocol_code,
-            "mapping_profile": version.mapping_profile,
-            "simulator_validation_status": version.simulator_validation_status,
-            "simulator_evidence_ref": version.simulator_evidence_ref,
-            "physical_validation_status": version.physical_validation_status,
-            "physical_evidence_ref": version.physical_evidence_ref,
-            "created_at": version.created_at,
-        }
-        for version, profile, equipment in rows
-    ]
+    ).mappings()
+    return [dict(row) for row in rows]
 
 
 def approve_analyzer_mapping_version(

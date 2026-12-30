@@ -401,8 +401,19 @@ def completed_clinic(monkeypatch):
                 people["reviewer"],
                 critical=True,
             )
+        with runtime.connect() as conn:
+            assert conn.exec_driver_sql(
+                "SELECT NOT has_column_privilege("
+                "'public.lab_equipment_integration_profile_versions','transport_settings','SELECT') "
+                "AND NOT has_column_privilege("
+                "'public.lab_equipment_integration_profile_versions','device_settings','SELECT')"
+            ).scalar_one()
         with TestClient(app) as client:
             send = _staff_client(client, passwords, factors)
+            for actor in ("admin", "reviewer"):
+                assert send(
+                    people[actor], "GET", "/api/v1/clinic/lab-equipment-integration-approvals"
+                ) == []
             patient, visit, pending = _consultation(
                 owner, send, people, doctors, services, resources, day
             )
