@@ -1355,7 +1355,7 @@ def test_openapi_nurse_serving_publishes_domain_and_auth_errors(
     assert {"200", "401", "403"} <= set(draining["responses"])
 
     # Every published error on every operation carries the typed
-    # {"detail": ...} body (NurseServingErrorDetail).
+    # {"detail": ...} body, including both station-read 404 variants.
     operations = (
         workplaces,
         entries,
@@ -1375,7 +1375,21 @@ def test_openapi_nurse_serving_publishes_domain_and_auth_errors(
             error_schema = operation["responses"][code]["content"]["application/json"][
                 "schema"
             ]
-            assert error_schema["$ref"].rsplit("/", 1)[-1] == "NurseServingErrorDetail"
+            if operation is entries and code == "404":
+                assert len(error_schema["anyOf"]) == 2
+                assert {item["$ref"] for item in error_schema["anyOf"]} == {
+                    "#/components/schemas/NurseInactiveQueueDetail",
+                    "#/components/schemas/NurseServingErrorDetail",
+                }
+            else:
+                assert error_schema["$ref"].rsplit("/", 1)[-1] == "NurseServingErrorDetail"
+
+    inactive = schema["components"]["schemas"]["NurseInactiveQueueDetail"]
+    assert set(inactive["required"]) == {"detail", "queue_resource_id"}
+    assert inactive["properties"]["detail"]["type"] == "string"
+    assert inactive["properties"]["queue_resource_id"]["type"] == "integer"
+    assert inactive["properties"]["code"]["const"] == "station_queue_inactive"
+    assert inactive["properties"]["code"]["default"] == "station_queue_inactive"
 
     detail_contract = schema["components"]["schemas"]["NurseServingErrorDetail"]
     assert set(detail_contract["required"]) == {"detail"}
