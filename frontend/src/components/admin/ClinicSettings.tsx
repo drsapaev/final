@@ -1,6 +1,6 @@
 import type { CSSProperties } from 'react';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo, useId } from 'react';
 // ADR-0015: use useClinicSettings hook instead of importing api/adminSettings
 // and api/ticketPrintSettings directly.
 import {
@@ -28,12 +28,54 @@ import {
   Card,
   Button,
   Input,
-  Select,
   Textarea,
   Checkbox,
 } from '../ui/macos';
 import { useTranslation } from '../../i18n/useTranslation';
 import React from 'react';
+
+// An IANA region/location identifier (or UTC), not an arbitrary UTC offset.
+const isIanaIdentifier = (value: string) =>
+  value === 'UTC' || /^[A-Za-z][A-Za-z0-9_+.-]*(?:\/[A-Za-z0-9_+.-]+)+$/.test(value);
+
+function browserIanaZones(): string[] {
+  try {
+    return typeof Intl.supportedValuesOf === 'function'
+      ? Intl.supportedValuesOf('timeZone').filter(isIanaIdentifier)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function browserValidatedIanaZone(value: string): string | null {
+  if (!isIanaIdentifier(value)) return null;
+  try {
+    // Use the browser's canonical casing for a newly typed zone. Never
+    // rewrite a previously saved alias merely because the page loaded.
+    const canonical = new Intl.DateTimeFormat('en', { timeZone: value }).resolvedOptions().timeZone;
+    return isIanaIdentifier(canonical) ? canonical : null;
+  } catch {
+    return null;
+  }
+}
+
+function localizedPresetLabel(timeZone: string, localized: string): string {
+  // Keep the translated city name, but don't advertise a baked-in offset
+  // that may have changed in the time-zone database (e.g. Almaty).
+  const city = localized.replace(/\s*\(UTC[+-]\d+(?::\d{2})?\)$/, '');
+  try {
+    const offset = new Intl.DateTimeFormat('en', { timeZone, timeZoneName: 'shortOffset' })
+      .formatToParts(new Date()).find(({ type }) => type === 'timeZoneName')?.value;
+    return offset && /^GMT(?:[+-]\d+(?::\d{2})?)?$/.test(offset)
+      ? `${city} (${offset === 'GMT' ? 'UTC+0' : offset.replace('GMT', 'UTC')})`
+      : city;
+  } catch {
+    return city;
+  }
+}
+
+const normalizeTimezoneSearch = (value: string) => value.toLowerCase().replace(/[_/]/g, ' ');
 
 const ClinicSettings = () => {
   const { t: rawT } = useTranslation(); const t = rawT;
@@ -65,16 +107,33 @@ const ClinicSettings = () => {
   const [ticketPrintSaving, setTicketPrintSaving] = useState(false);
   const [ticketPrintMessage, setTicketPrintMessage] = useState({ type: '', text: '' });
 
-  // Список часовых поясов
-  const timezones = [
-    { value: 'Asia/Tashkent', label: t('admin2.cset_tz_tashkent') },
-    { value: 'Asia/Almaty', label: t('admin2.cset_tz_almaty') },
-    { value: 'Europe/Moscow', label: t('admin2.cset_tz_moscow') },
-    { value: 'Asia/Dubai', label: t('admin2.cset_tz_dubai') },
-    { value: 'UTC', label: 'UTC (UTC+0)' }
-  ];
+  const [timezoneSearch, setTimezoneSearch] = useState('');
+  const timezoneControlId = useId();
+  const timezoneHintId = useId();
+  const knownIanaZones = useMemo(browserIanaZones, []);
+  const localizedPresets = new Map([
+    ['Asia/Tashkent', localizedPresetLabel('Asia/Tashkent', t('admin2.cset_tz_tashkent'))],
+    ['Asia/Almaty', localizedPresetLabel('Asia/Almaty', t('admin2.cset_tz_almaty'))],
+    ['Europe/Moscow', localizedPresetLabel('Europe/Moscow', t('admin2.cset_tz_moscow'))],
+    ['Asia/Dubai', localizedPresetLabel('Asia/Dubai', t('admin2.cset_tz_dubai'))],
+    ['UTC', 'UTC (UTC+0)'],
+  ]);
   const clinicTimezone = settings.clinic_timezone || 'Asia/Tashkent';
-  const clinicTimezoneLabel = timezones.find(({ value }) => value === clinicTimezone)?.label ?? clinicTimezone;
+  const clinicTimezoneLabel = localizedPresets.get(clinicTimezone) ?? clinicTimezone;
+  const typedZone = browserValidatedIanaZone(timezoneSearch.trim());
+  const search = normalizeTimezoneSearch(timezoneSearch.trim());
+  const selectableZones = new Set([
+    ...knownIanaZones,
+    ...[...localizedPresets.keys()].filter((zone) => browserValidatedIanaZone(zone) !== null),
+    ...(typedZone ? [typedZone] : []),
+  ]);
+  // Retain the loaded value even when the browser omits an alias, or when
+  // filtering. Search alone never changes the selected or saved setting.
+  const timezones = [...new Set([...selectableZones, clinicTimezone])]
+    .sort()
+    .map((value) => ({ value, label: localizedPresets.get(value) ?? value }))
+    .filter(({ value, label }) => value === clinicTimezone || value === typedZone ||
+      normalizeTimezoneSearch(value).includes(search) || normalizeTimezoneSearch(label).includes(search));
 
   useEffect(() => {
     loadSettings();
@@ -405,20 +464,37 @@ const ClinicSettings = () => {
 
             <div className="flex flex-col gap-4">
               <div>
-                <label className="admin-sm-med-primary-mb-8-flex-ai-center-gap-4">
+                <label htmlFor={timezoneControlId} className="admin-sm-med-primary-mb-8-flex-ai-center-gap-4">
                   <Clock className="w-4 h-4" />
                   {t('admin2.cset_label_timezone')}
                 </label>
-                <Select
-                  aria-label={`${clinicTimezoneLabel} — ${t('admin2.cset_aria_timezone')}`}
-                  value={clinicTimezone}
-                  placeholder={clinicTimezoneLabel}
-                  onChange={(value) => handleInputChange('clinic_timezone', value.target.value)}
-                  options={timezones}
-                  size="large"
-                  className="w-full"
-                />
-                <p className="admin-xs-tertiary-mt-4-m-4px000">
+                <div className="flex flex-col gap-2">
+                  <Input
+                    type="search"
+                    aria-label={`${t('common.search')} — ${t('admin2.cset_aria_timezone')}`}
+                    placeholder={`${t('common.search')} (IANA: Area/Location)`}
+                    value={timezoneSearch}
+                    onChange={(event) => setTimezoneSearch(event.target.value)}
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                  <select
+                    id={timezoneControlId}
+                    aria-label={`${clinicTimezoneLabel} — ${t('admin2.cset_aria_timezone')}`}
+                    aria-describedby={timezoneHintId}
+                    value={clinicTimezone}
+                    className="admin-form-select w-full"
+                    onChange={(event) => {
+                      const zone = event.target.value;
+                      if (!selectableZones.has(zone)) return;
+                      handleInputChange('clinic_timezone', zone);
+                      setTimezoneSearch('');
+                    }}
+                  >
+                    {timezones.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
+                  </select>
+                </div>
+                <p id={timezoneHintId} className="admin-xs-tertiary-mt-4-m-4px000">
                   {t('admin2.cset_hint_timezone')}
                 </p>
               </div>
