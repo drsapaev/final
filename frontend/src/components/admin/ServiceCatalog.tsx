@@ -1149,7 +1149,7 @@ const ServiceCatalog = () => {
 
               price:
               <div className="admin-service-price">
-                  {service.price ? `${service.price.toLocaleString()} ${service.currency || 'UZS'}` : t('admin2.sc_cell_price_not_set')}
+                  {service.price != null ? `${service.price.toLocaleString()} ${service.currency || 'UZS'}` : t('admin2.sc_cell_price_not_set')}
                 </div>,
 
               duration:
@@ -1297,7 +1297,7 @@ const ServiceForm = ({ service, categories, doctors, queueProfiles = [], setMess
     // numeric value that cannot match its string option values and the trigger
     // falls back to the placeholder.
     category_id: service?.category_id ? String(service.category_id) : '',
-    price: service?.price || '',
+    price: service?.price ?? '',
     currency: service?.currency || 'UZS',
     duration_minutes: service?.duration_minutes || 30,
     doctor_id: service?.doctor_id ? String(service.doctor_id) : '',
@@ -1418,7 +1418,7 @@ const ServiceForm = ({ service, categories, doctors, queueProfiles = [], setMess
       // code parsed formData.code for price/category_id/doctor_id/duration,
       // so every save turned price and foreign keys into NaN (null in JSON)
       // and reset duration_minutes to 30 regardless of the user's input.
-      price: formData.price ? parseFloat(String(formData.price)) : null,
+      price: formData.price == null || formData.price === '' ? null : parseFloat(String(formData.price)),
       category_id: formData.category_id ? parseInt(String(formData.category_id), 10) : null,
       doctor_id: formData.doctor_id ? parseInt(String(formData.doctor_id), 10) : null,
       duration_minutes: parseInt(String(formData.duration_minutes ?? ''), 10) || 30,
@@ -1592,7 +1592,10 @@ const ServiceForm = ({ service, categories, doctors, queueProfiles = [], setMess
                 <Input
                 type="number"
                 value={formData.price as string}
-                onChange={(e) => handleChange('price', parseFloat(e.target.value) || '')}
+                onChange={(e) => {
+                  const price = parseFloat(e.target.value);
+                  handleChange('price', Number.isNaN(price) ? '' : price);
+                }}
                 min="0"
                 step="0.01"
                 className="admin-input-flex-1" />
