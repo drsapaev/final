@@ -611,6 +611,7 @@ export function NotificationCenterProvider({ children }: NotificationCenterProvi
       const changed = previous.token !== next.token ||
         previous.profile?.id !== next.profile?.id ||
         previous.profile?.role !== next.profile?.role ||
+        previous.profile?.role_name !== next.profile?.role_name ||
         previous.profile?.clinic_id !== next.profile?.clinic_id;
       previous = next;
       if (!changed) return;

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState, useRef } from 'react';
 import NotificationInbox from './NotificationInbox';
 import { useNotificationCenter } from '../../contexts/NotificationCenterContext';
-import { getProfile } from '../../stores/auth';
+import { getAuthSessionGeneration } from '../../api/client';
+import { getProfile, getState, subscribe } from '../../stores/auth';
 import logger from '../../utils/logger';
 
 interface RecipientScope {
@@ -59,38 +60,57 @@ export default function GlobalNotificationCenter() {
     });
   }, [loadNotifications, recipientScope, shouldSkipLoad]);
 
-  // Resolve the user's role + ID from auth store on mount
+  // The shell may stay mounted across logout and a new login.
   useEffect(() => {
-    let isActive = true;
+    let previous = getState();
+    let session = getAuthSessionGeneration();
+    let revision = 0;
+    const unsubscribe = subscribe(next => {
+      const current = getAuthSessionGeneration();
+      const replaced = current !== session;
+      const changed = previous.profile?.id !== next.profile?.id ||
+        previous.profile?.role !== next.profile?.role ||
+        previous.profile?.role_name !== next.profile?.role_name ||
+        previous.profile?.clinic_id !== next.profile?.clinic_id;
+      const reset = replaced || changed || previous.token !== next.token;
+      previous = next;
+      session = current;
+      revision += 1;
+      if (reset) {
+        lastLoadKeyRef.current = null;
+        lastLoadAtRef.current = 0;
+      }
 
-    const resolveRecipientScope = async () => {
-      try {
-        const profile = await getProfile();
-        if (!isActive) return;
+      // setToken may precede setProfile. Never reuse the previous recipient
+      // during this transition. Ordinary token refresh keeps its generation.
+      const profile = next.profile;
+      if (!next.token || !profile?.id || (replaced && !changed)) {
+        setRecipientScope(null);
+        return;
+      }
+      const recipientId = profile.id;
+      const recipientType = String(profile.role || profile.role_name || 'unknown').toLowerCase();
+      setRecipientScope(old => !reset && old?.recipientId === recipientId &&
+        old.recipientType === recipientType ? old : { recipientId, recipientType });
+    });
 
-        if (!profile?.id) {
-          logger.warn('[GlobalNotificationCenter] missing auth profile');
-          return;
-        }
-
-        const role = String(profile.role || profile.role_name || 'unknown').toLowerCase();
-        // REC-3: receptionist normalization removed with the route alias —
-        // canonical profiles carry 'registrar' directly.
-        const normalizedRole = role;
-
+    if (previous.token && !previous.profile?.id) {
+      const started = revision;
+      const initialSession = session;
+      void getProfile().then(profile => {
+        if (!profile?.id || revision !== started || getAuthSessionGeneration() !== initialSession) return;
         setRecipientScope({
           recipientId: profile.id,
-          recipientType: normalizedRole
+          recipientType: String(profile.role || profile.role_name || 'unknown').toLowerCase(),
         });
-      } catch (error) {
-        if (!isActive) return;
-        logger.warn('[GlobalNotificationCenter] failed to resolve recipient scope', error);
-      }
+      }).catch(error => {
+        if (revision === started) logger.warn('[GlobalNotificationCenter] failed to resolve recipient scope', error);
+      });
+    }
+    return () => {
+      revision += 1;
+      unsubscribe();
     };
-
-    resolveRecipientScope();
-
-    return () => { isActive = false; };
   }, []);
 
   // Initial load when recipient scope is resolved

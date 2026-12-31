@@ -1,7 +1,12 @@
-import { act, renderHook } from '@testing-library/react';
+import { act, render, renderHook, screen, fireEvent } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { clearNotificationQueryCache, notificationsService } from '../../api/services';
 import { applyUnreadSnapshot, NotificationCenterProvider, useNotificationCenter } from '../NotificationCenterContext';
+import GlobalNotificationCenter from '../../components/notifications/GlobalNotificationCenter';
+
+vi.mock('../../components/notifications/NotificationInbox', () => ({
+  default: () => <div data-testid="drawer" />,
+}));
 
 const mock = vi.hoisted(() => {
   const snapshot = (id: number | null) => ({
@@ -19,15 +24,19 @@ const mock = vi.hoisted(() => {
       fn(state);
       return () => { listeners.delete(fn); };
     },
-    change(id: number | null) {
+    change(id: number | null, marker = 'synthetic') {
       state = snapshot(id);
+      if (id) state.token = marker;
       listeners.forEach(fn => fn(state));
     },
   };
 });
 
-vi.mock('../../api/client', () => ({ apiRequest: mock.request }));
-vi.mock('../../stores/auth', () => ({ subscribe: mock.subscribe, getState: mock.getState }));
+vi.mock('../../api/client', () => ({
+  apiRequest: mock.request,
+  getAuthSessionGeneration: () => mock.getState().token === 'next' ? 2 : 1,
+}));
+vi.mock('../../stores/auth', () => ({ subscribe: mock.subscribe, getState: mock.getState, getProfile: async () => mock.getState().profile }));
 
 function pending() {
   let resolve!: (value: unknown) => void;
@@ -41,6 +50,61 @@ describe('notification owner changes', () => {
     clearNotificationQueryCache();
     mock.request.mockReset();
     mock.change(1);
+  });
+
+  it('reloads the mounted bell for the next user, never the previous profile under a new session', async () => {
+    const oldRows = pending();
+    const oldCount = pending();
+    const newRows = pending();
+    const newCount = pending();
+    function Bell() {
+      const { setInboxOpen, inbox, unreadSnapshot } = useNotificationCenter();
+      return <button onClick={() => setInboxOpen(true)}>
+        {inbox.map(item => item.id).join(',')}:{unreadSnapshot.total}
+      </button>;
+    }
+    const view = render(<NotificationCenterProvider><Bell /><GlobalNotificationCenter /></NotificationCenterProvider>);
+    await act(async () => {});
+    expect(mock.request).toHaveBeenCalledTimes(2);
+    act(() => mock.change(1, 'next'));
+    expect(mock.request).toHaveBeenCalledTimes(2);
+    act(() => mock.change(2, 'next'));
+    expect(mock.request).toHaveBeenCalledTimes(4);
+    expect(mock.request.mock.calls[2][1]).toContain('recipient_id=2');
+    await act(async () => {
+      newRows({ items: [{ id: 'B' }] });
+      newCount({ total: 1 });
+    });
+    fireEvent.click(screen.getByRole('button'));
+    expect(screen.getByTestId('drawer')).toBeInTheDocument();
+    await act(async () => {
+      oldRows({ items: [{ id: 'A' }] });
+      oldCount({ total: 7 });
+    });
+    expect(screen.getByRole('button')).toHaveTextContent('B:1');
+    expect(mock.request).toHaveBeenCalledTimes(4);
+    act(() => mock.change(null));
+    fireEvent.click(screen.getByRole('button'));
+    expect(screen.queryByTestId('drawer')).not.toBeInTheDocument();
+    expect(screen.getByRole('button')).toHaveTextContent(/^:0$/);
+    view.unmount();
+  });
+
+  it('refreshes a renewed session and waits for the profile on same-ID replacement', async () => {
+    mock.request.mockImplementation(async (_method: string, url: string) =>
+      url.includes('unread-count') ? { total: 0 } : { items: [] });
+    const view = render(<NotificationCenterProvider><GlobalNotificationCenter /></NotificationCenterProvider>);
+    await act(async () => {});
+    expect(mock.request).toHaveBeenCalledTimes(2);
+    await act(async () => mock.change(1, 'renewed'));
+    expect(mock.request).toHaveBeenCalledTimes(4);
+    await act(async () => mock.change(1, 'next'));
+    expect(mock.request).toHaveBeenCalledTimes(4);
+    await act(async () => mock.change(1, 'next'));
+    expect(mock.request).toHaveBeenCalledTimes(6);
+    await act(async () => mock.change(1, 'next'));
+    expect(mock.request).toHaveBeenCalledTimes(6);
+    view.unmount();
   });
 
   it.each([true, false])('discards old results, old resolves first: %s', async oldFirst => {
