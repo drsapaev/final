@@ -307,3 +307,169 @@ def test_launcher_reports_failed_start_or_listener_loss(started, lost, result):
     server.started, server.listener_lost = started, lost
     assert trial._run_server(runner, server) == result
     runner.run.assert_called_once_with(server.serve.return_value)
+
+
+@pytest.mark.parametrize("fail_at", ["execute", "fetchall"])
+def test_repeat_checkout_rolls_back_even_on_revision_error(fail_at):
+    conn, cur = connection()
+    trial._verify_identity(conn)
+    conn.rollback.assert_called_once_with()
+    conn.reset_mock()
+    failure = RuntimeError("synthetic unavailable revision")
+    if fail_at == "execute":
+        cur.execute.side_effect = [None, None, failure]
+    else:
+        cur.fetchall.side_effect = failure
+    with pytest.raises(RuntimeError, match="unavailable revision"):
+        trial._verify_identity(conn)
+    assert cur.execute.call_args_list[0].args == ("SET TRANSACTION READ ONLY",)
+    assert "public.alembic_version" in cur.execute.call_args_list[-1].args[0]
+    conn.cursor.return_value.__exit__.assert_called_once()
+    conn.rollback.assert_called_once_with()
+    conn.commit.assert_not_called()
+
+
+def test_browser_transport_with_real_csrf_and_cors(monkeypatch):
+    """Only the HTTP transport is under test. No proof of login or DB access."""
+    import ast
+    import sys
+
+    import httpx
+    from starlette.applications import Starlette
+    from starlette.middleware.cors import CORSMiddleware
+    from starlette.responses import JSONResponse
+    from starlette.routing import Route
+
+    def load(name, path):
+        spec = importlib.util.spec_from_file_location(name, ROOT / path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    # Use the repository constants without importing settings or a dotenv file.
+    with monkeypatch.context() as ctx:
+        ctx.setitem(
+            sys.modules,
+            "app.core.pii_masker",
+            load("trial_masker", "app/core/pii_masker.py"),
+        )
+        csrf = load("trial_csrf", "app/middleware/csrf_middleware.py")
+
+    tree = ast.parse((ROOT / "app/main.py").read_text(encoding="utf-8"))
+    cfg = next(
+        ast.literal_eval(n.value)
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Assign)
+        and isinstance(n.value, ast.Dict)
+        and any(
+            isinstance(k, ast.Constant) and k.value == "allow_credentials"
+            for k in n.value.keys
+        )
+    )
+    public = ("/setup/status", "/auth/csrf-token")
+    writes = ("/authentication/login", "/2fa/verify")
+    reads = (
+        "/auth/me",
+        "/registrar/doctors",
+        "/registrar/services",
+        "/registrar/departments",
+    )
+    calls = []
+
+    async def endpoint(request):
+        path = request.url.path.removeprefix("/api/v1")
+        calls.append(path)
+        if path == public[0]:
+            return JSONResponse({"initialized": True})
+        if path == public[1]:
+            response = JSONResponse({"csrf_token": "synthetic-csrf"})
+            response.set_cookie(
+                "csrf_token", "synthetic-csrf", samesite="lax", path="/"
+            )
+            return response
+        if path in writes:
+            assert request.cookies["csrf_token"] == request.headers["x-csrf-token"]
+            if path == writes[0]:
+                return JSONResponse(
+                    {"requires_2fa": True, "pending_2fa_token": "synthetic-challenge"}
+                )
+            assert (await request.json())["pending_2fa_token"] == "synthetic-challenge"
+            return JSONResponse({"access_token": "synthetic-access"})
+        assert request.headers["authorization"] == "Bearer synthetic-access"
+        if path == reads[-1]:
+            assert request.query_params["active_only"] == "true"
+        return JSONResponse({"fixture": path})
+
+    app = Starlette(
+        routes=[
+            Route("/api/v1" + p, endpoint, methods=["POST" if p in writes else "GET"])
+            for p in public + writes + reads
+        ]
+    )
+    wrapped = trial.TrialSurface(
+        CORSMiddleware(
+            csrf.CSRFMiddleware(app, enabled=True), allow_origins=[trial.ORIGIN], **cfg
+        )
+    )
+    transport = httpx.ASGITransport(app=wrapped, client=(trial.HOST, 12345))
+    options = {
+        "transport": transport,
+        "base_url": f"http://{trial.HOST}:{trial.PORT}/api/v1/",
+        "headers": {"Origin": trial.ORIGIN},
+        "trust_env": False,
+    }
+
+    def check(response):
+        assert response.status_code == 200
+        assert response.headers["access-control-allow-origin"] == trial.ORIGIN
+        assert response.headers["access-control-allow-credentials"] == "true"
+        return response
+
+    async def exercise():
+        async with (
+            httpx.AsyncClient(**options) as plain,
+            httpx.AsyncClient(**options) as session,
+        ):
+            check(await plain.get("setup/status"))
+            token = check(await session.get("auth/csrf-token")).json()["csrf_token"]
+            assert session.cookies["csrf_token"] == token
+            payload = {"username": "fixture-only"}
+            for path in writes + reads:
+                write = path in writes
+                before = len(calls)
+                names = "content-type,x-csrf-token" if write else "authorization"
+                result = check(
+                    await plain.options(
+                        path[1:],
+                        headers={
+                            "Access-Control-Request-Method": "POST" if write else "GET",
+                            "Access-Control-Request-Headers": names,
+                        },
+                    )
+                )
+                assert len(calls) == before
+                assert set(names.split(",")) <= {
+                    h.strip().lower()
+                    for h in result.headers["access-control-allow-headers"].split(",")
+                }
+                if write:
+                    payload = check(
+                        await session.post(
+                            path[1:], json=payload, headers={"X-CSRF-Token": token}
+                        )
+                    ).json()
+                else:
+                    params = {"active_only": "true"} if path == reads[-1] else None
+                    result = check(
+                        await plain.get(
+                            path[1:],
+                            params=params,
+                            headers={
+                                "Authorization": "Bearer " + payload["access_token"]
+                            },
+                        )
+                    )
+                    assert result.json()["fixture"] == path
+            assert calls == list(public + writes + reads)
+
+    asyncio.run(exercise())
