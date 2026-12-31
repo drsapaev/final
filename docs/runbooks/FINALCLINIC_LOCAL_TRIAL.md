@@ -49,16 +49,29 @@ process-only bindings, never command arguments or logs. Keys must be for the
 trial and compatible with its MFA data; if unavailable, stop. Set
 TRIAL_ISOLATION_CONFIRMED=1 only after the controls above are in place.
 This is an operator acknowledgement, not automated proof.
+Leave ENV unset or exactly local. Omit TESTING entirely, even if its value
+would be 0. Preserve the genuine Windows directory variables, including WINDIR.
+Use the full 40-character lowercase Git SHA, a nonempty trial password and
+at least 32 characters for each key. The reported revision reflects the
+supplied value; it does not independently establish checkout identity.
 Failed startup and loss of the listener both result in nonzero exit.
 
 From the backend directory with its dedicated Windows x64 CPython 3.11
 virtual environment and verified clinic-native profile (WINDOWS_BACKEND_NATIVE.md):
 `python -I -B app/core/local_trial.py`. Do not run a generic app.main listener
-instead. The launcher replaces its own environment, checks the actual engine
+instead. Resolve python to the absolute path of the reviewed virtual environment
+interpreter before invoking it. The launcher replaces its own environment, checks the actual engine
 on checkout, then mounts the normal app behind a narrow route allowlist.
 Authentication, MFA, CSRF, audit and existing authorization still apply.
 Login/session operations may write the isolated DB. The registrar surface is
-limited to reading doctors and services; this is not full cart acceptance.
+limited to reading doctors, departments and services; this is not full cart
+acceptance. If MFA enrollment is requested, stop. Only existing trial factors
+are supported; do not disable MFA or enroll through another system.
+
+Even health probes must come from 127.0.0.1, use an allowed /api/v1 path,
+Host 127.0.0.1:18027 and Origin http://127.0.0.1:5178. Requests carrying
+Idempotency-Key are rejected. An ordinary address-bar visit is not a valid
+cross-origin application check.
 
 ## Evidence and shutdown
 
