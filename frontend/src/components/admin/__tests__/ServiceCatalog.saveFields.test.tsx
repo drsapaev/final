@@ -2,6 +2,7 @@ import '@testing-library/jest-dom';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AxiosError } from 'axios';
 
 import { ThemeProvider } from '@/contexts/ThemeContext';
 import ServiceCatalog from '../ServiceCatalog';
@@ -16,6 +17,7 @@ const syntheticService = {
   service_code: 'K01',
   category_id: 3,
   price: 50000,
+  price_revision: 1,
   currency: 'UZS',
   duration_minutes: 45,
   doctor_id: 7,
@@ -58,7 +60,11 @@ vi.mock('../../../api/client', () => {
       return Promise.resolve({ data: [] });
     }),
     post: vi.fn(() => Promise.resolve({ data: { id: 9 } })),
-    put: vi.fn(() => Promise.resolve({ data: { ...syntheticService } })),
+    put: vi.fn((_url: string, data: Record<string, unknown> = {}) => {
+      const { expected_price_revision, ...fields } = data;
+      return Promise.resolve({ data: { ...syntheticService, ...fields,
+        price_revision: typeof expected_price_revision === 'number' ? expected_price_revision + 1 : 1 } });
+    }),
     delete: vi.fn()
   };
 
@@ -129,17 +135,24 @@ describe('ServiceCatalog save payload fields (RQ-06.a)', () => {
       // including clearing queued once mocks after any interrupted test.
       vi.mocked(api.get).mockReset();
       vi.mocked(api.put).mockReset();
+      vi.mocked(api.post).mockReset();
     });
 
-    const serviceRow = () => {
-      const row = screen.getByText(syntheticService.name).closest('tr');
+    const priceConflict = (revision = 2) => new AxiosError('SYNTHETIC stale revision', 'ERR_BAD_REQUEST', undefined, {}, {
+      status: 409, statusText: 'Conflict', headers: {},
+      config: {} as import('axios').InternalAxiosRequestConfig,
+      data: { detail: { code: 'service_price_revision_conflict', service_id: 5, current_price_revision: revision } }
+    });
+
+    const serviceRow = (serviceName = syntheticService.name) => {
+      const row = screen.getByText(serviceName).closest('tr');
       expect(row).not.toBeNull();
       return row as HTMLTableRowElement;
     };
 
-    const openEditor = () => {
-      const name = 'Edit service Синтетическая консультация';
-      const button = within(serviceRow()).getByLabelText(name, { selector: 'button' });
+    const openEditor = (serviceName = syntheticService.name) => {
+      const name = `Edit service ${serviceName}`;
+      const button = within(serviceRow(serviceName)).getByLabelText(name, { selector: 'button' });
       expect(button).toHaveRole('button');
       expect(button).toBeVisible();
       expect(button).toHaveAccessibleName(name);
@@ -206,7 +219,7 @@ describe('ServiceCatalog save payload fields (RQ-06.a)', () => {
         target: { value: 'Новая синтетическая услуга' }
       });
       // Distinguish the server result from the optimistic update.
-      await act(async () => resolveSave({ data: { ...syntheticService, price: 0, duration_minutes: 77 } } as never));
+      await act(async () => resolveSave({ data: { ...syntheticService, price: 0, duration_minutes: 77, price_revision: 2 } } as never));
       expect(newForm.getByText(reopen ? 'Редактирование услуги' : 'Добавление услуги')).toBeInTheDocument();
       expect(newForm.getByDisplayValue('Новая синтетическая услуга')).toBeInTheDocument();
       expect(within(serviceRow()).getByText('0 UZS')).toBeInTheDocument();
@@ -239,10 +252,525 @@ describe('ServiceCatalog save payload fields (RQ-06.a)', () => {
       expect(api.post).not.toHaveBeenCalled();
     });
 
+
+    it('prevents a repeated confirmation while the same editor save is pending', async () => {
+      vi.mocked(api.get).mockResolvedValueOnce({ data: [{ ...syntheticService, price: 100 }] });
+      let resolveSave!: (value: Awaited<ReturnType<typeof api.put>>) => void;
+      vi.mocked(api.put).mockReturnValueOnce(new Promise((resolve) => { resolveSave = resolve; }));
+      await renderCatalog();
+      const form = openEditor();
+      fireEvent.change(inputIn(form, '\u0426\u0435\u043d\u0430', 'spinbutton'), { target: { value: '0' } });
+      const confirm = confirmationButton(form);
+      fireEvent.click(confirm);
+      fireEvent.click(confirm);
+      expect(api.put).toHaveBeenCalledTimes(1);
+
+      const save = form.getByText('\u0421\u043e\u0445\u0440\u0430\u043d\u0438\u0442\u044c').closest('button') as HTMLButtonElement;
+      fireEvent.click(save);
+      const repeat = form.queryByRole('dialog');
+      if (repeat) {
+        fireEvent.click(within(repeat).getByLabelText(/\u041f\u043e\u0434\u0442\u0432\u0435\u0440\u0434\u0438\u0442\u044c \d+ \u0438\u0437\u043c\u0435\u043d\u0435\u043d\u0438\u0439/, { selector: 'button' }));
+      }
+      expect(api.put).toHaveBeenCalledTimes(1);
+      expect(save).toBeDisabled();
+      const nativeForm = save.closest('form') as HTMLFormElement;
+      fireEvent.submit(nativeForm);
+      expect(form.queryByRole('dialog')).not.toBeInTheDocument();
+      expect(inputIn(form, '\u0426\u0435\u043d\u0430', 'spinbutton')).toHaveValue(0);
+      await act(async () => resolveSave({ data: { ...syntheticService, price: 0, price_revision: 2 } } as never));
+      expect(api.put).toHaveBeenCalledTimes(1);
+    });
+
+    // Separate the old same-editor lock invariant from the new per-service ordering rule.
+    it('does not unlock a pending editor for a different service when the prior save settles', async () => {
+      const otherService = { ...syntheticService, id: 6, name: 'SYNTHETIC other service', code: 'K02', service_code: 'K02', price: 100 };
+      vi.mocked(api.get).mockResolvedValueOnce({ data: [{ ...syntheticService, price: 100 }, otherService] });
+      let resolveOld!: (value: Awaited<ReturnType<typeof api.put>>) => void;
+      let rejectNew!: (reason: Error) => void;
+      vi.mocked(api.put)
+        .mockReturnValueOnce(new Promise((resolve) => { resolveOld = resolve; }))
+        .mockReturnValueOnce(new Promise((_, reject) => { rejectNew = reject; }));
+      await renderCatalog();
+      const oldForm = openEditor();
+      fireEvent.change(inputIn(oldForm, '\u0426\u0435\u043d\u0430', 'spinbutton'), { target: { value: '0' } });
+      fireEvent.click(confirmationButton(oldForm));
+      cancelEditor(oldForm);
+      const newForm = openEditor(otherService.name);
+      fireEvent.change(inputIn(newForm, '\u0426\u0435\u043d\u0430', 'spinbutton'), { target: { value: '25' } });
+      fireEvent.click(confirmationButton(newForm));
+      expect(api.put).toHaveBeenCalledTimes(2);
+      expect(api.put).toHaveBeenNthCalledWith(2, '/services/6', expect.objectContaining({ price: 25 }));
+      const save = newForm.getByText('\u0421\u043e\u0445\u0440\u0430\u043d\u0438\u0442\u044c').closest('button') as HTMLButtonElement;
+      await act(async () => resolveOld({ data: { ...syntheticService, price: 0, price_revision: 2 } } as never));
+      expect(save).toBeDisabled();
+      fireEvent.submit(save.closest('form') as HTMLFormElement);
+      expect(newForm.queryByRole('dialog')).not.toBeInTheDocument();
+      expect(api.put).toHaveBeenCalledTimes(2);
+      await act(async () => rejectNew(new Error('synthetic current editor rejected')));
+      expect(save).toBeEnabled();
+      expect(inputIn(newForm, '\u0426\u0435\u043d\u0430', 'spinbutton')).toHaveValue(25);
+      expect(screen.getByText('synthetic current editor rejected')).toBeInTheDocument();
+      expect(within(serviceRow(otherService.name)).getByText('100 UZS')).toBeInTheDocument();
+      expect(within(serviceRow()).getByText('0 UZS')).toBeInTheDocument();
+    });
+
+    it.each([
+      { oldResult: 'resolved', nextResult: 'resolved' },
+      { oldResult: 'rejected', nextResult: 'resolved' },
+      { oldResult: 'rejected', nextResult: 'rejected' },
+    ])('serializes saves for the same reopened service ($oldResult then $nextResult)', async ({ oldResult, nextResult }) => {
+      vi.mocked(api.get).mockResolvedValueOnce({ data: [{ ...syntheticService, price: 100 }] });
+      let resolveOld!: (value: Awaited<ReturnType<typeof api.put>>) => void;
+      let rejectOld!: (reason: Error) => void;
+      let resolveNew!: (value: Awaited<ReturnType<typeof api.put>>) => void;
+      let rejectNew!: (reason: Error) => void;
+      vi.mocked(api.put)
+        .mockReturnValueOnce(new Promise((resolve, reject) => { resolveOld = resolve; rejectOld = reject; }))
+        .mockReturnValueOnce(new Promise((resolve, reject) => { resolveNew = resolve; rejectNew = reject; }));
+      await renderCatalog();
+      const oldForm = openEditor();
+      fireEvent.change(inputIn(oldForm, '\u0426\u0435\u043d\u0430', 'spinbutton'), { target: { value: '0' } });
+      fireEvent.click(confirmationButton(oldForm));
+      expect(api.put).toHaveBeenNthCalledWith(1, '/services/5', expect.objectContaining({ price: 0 }));
+      cancelEditor(oldForm);
+
+      const newForm = openEditor();
+      const price = inputIn(newForm, '\u0426\u0435\u043d\u0430', 'spinbutton');
+      expect(price).toBeEnabled();
+      fireEvent.change(price, { target: { value: '25000' } });
+      const save = newForm.getByText('\u0421\u043e\u0445\u0440\u0430\u043d\u0438\u0442\u044c').closest('button') as HTMLButtonElement;
+      expect(save).toBeDisabled();
+      expect(save).toHaveAttribute('aria-busy', 'true');
+      expect(newForm.getByRole('status')).toHaveTextContent('\u0421\u043e\u0445\u0440\u0430\u043d\u0435\u043d\u0438\u0435\u2026');
+      expect(newForm.getByText('\u041e\u0442\u043c\u0435\u043d\u0438\u0442\u044c').closest('button')).toBeEnabled();
+      fireEvent.click(save);
+      fireEvent.submit(save.closest('form') as HTMLFormElement);
+      expect(newForm.queryByRole('dialog')).not.toBeInTheDocument();
+      expect(api.put).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        if (oldResult === 'resolved') {
+          resolveOld({ data: { ...syntheticService, price: 0, duration_minutes: 77, price_revision: 2 } } as never);
+        } else {
+          rejectOld(new Error('synthetic previous editor rejected'));
+        }
+      });
+      expect(newForm.queryByRole('status')).not.toBeInTheDocument();
+      expect(save).toBeEnabled();
+      expect(price).toHaveValue(25000);
+      expect(api.put).toHaveBeenCalledTimes(1);
+      expect(screen.queryByText('synthetic previous editor rejected')).not.toBeInTheDocument();
+      expect(within(serviceRow()).getByText(oldResult === 'resolved' ? '0 UZS' : '100 UZS')).toBeInTheDocument();
+
+      fireEvent.click(confirmationButton(newForm));
+      expect(api.put).toHaveBeenNthCalledWith(2, '/services/5', expect.objectContaining({ price: 25000, expected_price_revision: 1 }));
+      expect(save).toBeDisabled();
+      if (oldResult === 'resolved') {
+        // The second editor opened before A's commit; never silently replace its revision.
+        await act(async () => rejectNew(priceConflict()));
+        expect(save).toBeDisabled();
+        expect(price).toHaveValue(25000);
+        expect(newForm.getByRole('alert')).toHaveTextContent('Версия цены не подтверждена');
+        vi.mocked(api.get).mockImplementation(async (url: string) => ({
+          data: url === '/services/5' ? { ...syntheticService, price: 0, price_revision: 2, duration_minutes: 77 } : [syntheticService]
+        }) as never);
+        await act(async () => fireEvent.click(newForm.getByRole('button', { name: 'Обновить данные о цене' })));
+        expect(api.put).toHaveBeenCalledTimes(2);
+        expect(price).toHaveValue(25000);
+        expect(save).toBeEnabled();
+        expect(newForm.getByText(/Актуальная цена: 0 UZS/)).toBeInTheDocument();
+        vi.mocked(api.put).mockResolvedValueOnce({ data: { ...syntheticService, price: 25000, duration_minutes: 88, price_revision: 3 } } as never);
+        const confirm = confirmationButton(newForm);
+        await act(async () => fireEvent.click(confirm));
+        expect(api.put).toHaveBeenNthCalledWith(3, '/services/5', expect.objectContaining({ price: 25000, expected_price_revision: 2 }));
+      } else {
+        await act(async () => {
+          if (nextResult === 'resolved') {
+            resolveNew({ data: { ...syntheticService, price: 25000, duration_minutes: 88, price_revision: 2 } } as never);
+          } else {
+            rejectNew(new Error('synthetic new editor rejected'));
+          }
+        });
+      }
+      expect(api.put).toHaveBeenCalledTimes(oldResult === 'resolved' ? 3 : 2);
+      expect(api.post).not.toHaveBeenCalled();
+      if (nextResult === 'resolved') {
+        expect(within(serviceRow()).getByText(/^25[\s\u00a0,]?000 UZS$/)).toBeInTheDocument();
+        expect(within(serviceRow()).getByText('88 \u043c\u0438\u043d')).toBeInTheDocument();
+      } else {
+        expect(within(serviceRow()).getByText('100 UZS')).toBeInTheDocument();
+        expect(within(serviceRow()).getByText('45 \u043c\u0438\u043d')).toBeInTheDocument();
+        expect(save).toBeEnabled();
+        expect(price).toHaveValue(25000);
+      }
+    });
+
+    const unknownTitle = '\u0420\u0435\u0437\u0443\u043b\u044c\u0442\u0430\u0442 \u0441\u043e\u0445\u0440\u0430\u043d\u0435\u043d\u0438\u044f \u043d\u0435\u0438\u0437\u0432\u0435\u0441\u0442\u0435\u043d';
+    const assertUnknown = (editor: ReturnType<typeof serviceForm>, priceValue: number) => {
+      const alert = editor.getByRole('alert');
+      expect(alert).toBeVisible();
+      expect(alert).toHaveTextContent(unknownTitle);
+      const price = inputIn(editor, '\u0426\u0435\u043d\u0430', 'spinbutton');
+      expect(price).toBeEnabled();
+      expect(price).toHaveValue(priceValue);
+      const save = editor.getByText('\u0421\u043e\u0445\u0440\u0430\u043d\u0438\u0442\u044c').closest('button') as HTMLButtonElement;
+      expect(save).toBeDisabled();
+      expect(save).toHaveAttribute('aria-busy', 'false');
+      expect(save).toHaveAccessibleDescription(new RegExp(unknownTitle));
+      expect(editor.getByText('\u041e\u0442\u043c\u0435\u043d\u0438\u0442\u044c').closest('button')).toBeEnabled();
+      fireEvent.click(save);
+      fireEvent.submit(save.closest('form') as HTMLFormElement);
+      expect(editor.queryByRole('dialog')).not.toBeInTheDocument();
+      return price;
+    };
+
+    it.each(['ECONNABORTED', 'ETIMEDOUT', 'ERR_NETWORK'])('blocks a service with unknown transport outcome (%s) and preserves its editable draft', async (code) => {
+      vi.mocked(api.get).mockResolvedValueOnce({ data: [{ ...syntheticService, price: 100 }] });
+      vi.mocked(api.put).mockRejectedValueOnce(new AxiosError('synthetic unknown transport outcome', code));
+      await renderCatalog();
+      const form = openEditor();
+      fireEvent.change(inputIn(form, '\u0426\u0435\u043d\u0430', 'spinbutton'), { target: { value: '0' } });
+      const confirmation1 = confirmationButton(form);
+      await act(async () => fireEvent.click(confirmation1));
+      const price = assertUnknown(form, 0);
+      fireEvent.change(price, { target: { value: '25000' } });
+      assertUnknown(form, 25000);
+      expect(api.put).toHaveBeenCalledTimes(1);
+      expect(within(serviceRow()).getByText('100 UZS')).toBeInTheDocument();
+      expect(screen.queryByText('\u0423\u0441\u043b\u0443\u0433\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0430')).not.toBeInTheDocument();
+
+      cancelEditor(form);
+      // Refresh reads a possibly different value but cannot prove the timed-out
+      // request will never finish. Keep the per-ID block for this mount.
+      const refresh = screen.getByText('\u041e\u0431\u043d\u043e\u0432\u0438\u0442\u044c').closest('button') as HTMLButtonElement;
+      await act(async () => fireEvent.click(refresh));
+      const reopened = openEditor();
+      const reopenedPrice = inputIn(reopened, '\u0426\u0435\u043d\u0430', 'spinbutton');
+      assertUnknown(reopened, Number((reopenedPrice as HTMLInputElement).value));
+      expect(api.put).toHaveBeenCalledTimes(1);
+      expect(api.post).not.toHaveBeenCalled();
+    });
+
+    it('warns the new same-ID editor when a cancelled older request has an unknown outcome, not the previous pending indicator', async () => {
+      vi.mocked(api.get).mockResolvedValueOnce({ data: [{ ...syntheticService, price: 100 }] });
+      let rejectOld!: (reason: Error) => void;
+      vi.mocked(api.put).mockReturnValueOnce(new Promise((_, reject) => { rejectOld = reject; }));
+      await renderCatalog();
+      const oldForm = openEditor();
+      fireEvent.change(inputIn(oldForm, '\u0426\u0435\u043d\u0430', 'spinbutton'), { target: { value: '0' } });
+      fireEvent.click(confirmationButton(oldForm));
+      cancelEditor(oldForm);
+      const form = openEditor();
+      fireEvent.change(inputIn(form, '\u0426\u0435\u043d\u0430', 'spinbutton'), { target: { value: '25000' } });
+      expect(form.getByRole('status')).toBeVisible();
+      await act(async () => rejectOld(new AxiosError('synthetic timeout', 'ECONNABORTED')));
+      expect(form.queryByRole('status')).not.toBeInTheDocument();
+      assertUnknown(form, 25000);
+      expect(api.put).toHaveBeenCalledTimes(1);
+    });
+
+    it('isolates an unknown-outcome ID from an already pending save for a different service', async () => {
+      const otherService = { ...syntheticService, id: 6, name: 'SYNTHETIC other service', code: 'K02', service_code: 'K02', price: 100 };
+      vi.mocked(api.get).mockResolvedValueOnce({ data: [{ ...syntheticService, price: 100 }, otherService] });
+      let rejectOld!: (reason: Error) => void;
+      let resolveOther!: (response: Awaited<ReturnType<typeof api.put>>) => void;
+      vi.mocked(api.put)
+        .mockReturnValueOnce(new Promise((_, reject) => { rejectOld = reject; }))
+        .mockReturnValueOnce(new Promise(resolve => { resolveOther = resolve; }));
+      await renderCatalog();
+      const oldForm = openEditor();
+      fireEvent.change(inputIn(oldForm, '\u0426\u0435\u043d\u0430', 'spinbutton'), { target: { value: '0' } });
+      fireEvent.click(confirmationButton(oldForm));
+      cancelEditor(oldForm);
+      const other = openEditor(otherService.name);
+      fireEvent.change(inputIn(other, '\u0426\u0435\u043d\u0430', 'spinbutton'), { target: { value: '55' } });
+      fireEvent.click(confirmationButton(other));
+      expect(api.put).toHaveBeenNthCalledWith(2, '/services/6', expect.objectContaining({ price: 55 }));
+      await act(async () => rejectOld(new AxiosError('synthetic missing transport response', 'ERR_NETWORK')));
+      expect(other.queryByRole('alert')).not.toBeInTheDocument();
+      const otherSave = other.getByText('\u0421\u043e\u0445\u0440\u0430\u043d\u0438\u0442\u044c').closest('button') as HTMLButtonElement;
+      expect(otherSave).toBeDisabled();
+      await act(async () => resolveOther({ data: { ...otherService, price: 55, price_revision: 2 } } as never));
+      expect(within(serviceRow(otherService.name)).getByText('55 UZS')).toBeInTheDocument();
+      const reopened = openEditor();
+      assertUnknown(reopened, 100);
+      expect(api.put).toHaveBeenCalledTimes(2);
+      expect(api.post).not.toHaveBeenCalled();
+    });
+
+    it('retains manual retry for a definite HTTP conflict response', async () => {
+      vi.mocked(api.get).mockResolvedValueOnce({ data: [{ ...syntheticService, price: 100 }] });
+      const conflict = new AxiosError('synthetic conflict', 'ERR_BAD_REQUEST', undefined, {}, {
+        status: 409, statusText: 'Conflict', data: { detail: 'synthetic definite rejection' }, headers: {},
+        config: {} as import('axios').InternalAxiosRequestConfig
+      });
+      vi.mocked(api.put).mockRejectedValueOnce(conflict).mockResolvedValueOnce({ data: { ...syntheticService, price: 0, price_revision: 2 } });
+      await renderCatalog();
+      const form = openEditor();
+      fireEvent.change(inputIn(form, '\u0426\u0435\u043d\u0430', 'spinbutton'), { target: { value: '0' } });
+      const confirmation2 = confirmationButton(form);
+      await act(async () => fireEvent.click(confirmation2));
+      expect(form.queryByRole('alert')).not.toBeInTheDocument();
+      expect(form.getByText('\u0421\u043e\u0445\u0440\u0430\u043d\u0438\u0442\u044c').closest('button')).toBeEnabled();
+      expect(screen.getByText('synthetic definite rejection')).toBeInTheDocument();
+      const confirmation3 = confirmationButton(form);
+      await act(async () => fireEvent.click(confirmation3));
+      expect(api.put).toHaveBeenCalledTimes(2);
+      expect(within(serviceRow()).getByText('0 UZS')).toBeInTheDocument();
+    });
+
+    it('blocks a monetary edit when a legacy backend has no price revision, but permits sparse nonmonetary editing', async () => {
+      vi.mocked(api.get).mockResolvedValueOnce({ data: [{ ...syntheticService, price_revision: undefined }] });
+      await renderCatalog();
+      const form = openEditor();
+      const price = inputIn(form, 'Цена', 'spinbutton');
+      fireEvent.change(price, { target: { value: '0' } });
+      expect(form.getByRole('alert')).toHaveTextContent('Версия цены не подтверждена');
+      const save = form.getByText('Сохранить').closest('button') as HTMLButtonElement;
+      expect(save).toBeDisabled();
+      fireEvent.submit(save.closest('form') as HTMLFormElement);
+      expect(api.put).not.toHaveBeenCalled();
+      fireEvent.change(price, { target: { value: '50000' } });
+      fireEvent.change(inputIn(form, 'Длительность (мин)', 'spinbutton'), { target: { value: '60' } });
+      expect(save).toBeEnabled();
+      const confirm = confirmationButton(form);
+      await act(async () => fireEvent.click(confirm));
+      expect(api.put).toHaveBeenCalledTimes(1);
+      const payload = vi.mocked(api.put).mock.calls[0][1];
+      expect(payload).not.toHaveProperty('price');
+      expect(payload).not.toHaveProperty('currency');
+      expect(payload).not.toHaveProperty('expected_price_revision');
+    });
+
+    it('does not auto-rebase an open editor when the table refreshes, and requires explicit refresh and reconfirmation', async () => {
+      vi.mocked(api.get).mockResolvedValueOnce({ data: [{ ...syntheticService, price: 100 }] });
+      vi.mocked(api.put).mockRejectedValueOnce(priceConflict());
+      await renderCatalog();
+      const form = openEditor();
+      const fresh = { ...syntheticService, price: 200, price_revision: 2 };
+      let resolveTable!: (value: { data: typeof fresh[] }) => void;
+      vi.mocked(api.get).mockImplementation(async (url: string) => {
+        if (url === '/services/5') return { data: fresh } as never;
+        if (url === '/services' && !resolveTable) return new Promise(resolve => { resolveTable = resolve; }) as never;
+        if (url === '/services') return { data: [fresh] } as never;
+        if (url === '/services/categories') return { data: syntheticCategories } as never;
+        if (url === '/services/admin/doctors') return { data: syntheticDoctors } as never;
+        if (url.startsWith('/queues/profiles')) return { data: { profiles: [] } } as never;
+        return { data: { data: [] } } as never;
+      });
+      fireEvent.change(inputIn(form, 'Цена', 'spinbutton'), { target: { value: '25000' } });
+      const refreshTable = screen.getByText('Обновить').closest('button') as HTMLButtonElement;
+      fireEvent.click(refreshTable);
+      expect(inputIn(form, 'Цена', 'spinbutton')).toHaveValue(25000);
+      await act(async () => resolveTable({ data: [fresh] }));
+      expect(inputIn(form, 'Цена', 'spinbutton')).toHaveValue(25000);
+      let confirmation = confirmationButton(form);
+      await act(async () => fireEvent.click(confirmation));
+      expect(api.put).toHaveBeenNthCalledWith(1, '/services/5', expect.objectContaining({ price: 25000, expected_price_revision: 1 }));
+      expect(form.getByRole('alert')).toHaveTextContent('Версия цены не подтверждена');
+      expect(form.getByText('Сохранить').closest('button')).toBeDisabled();
+      await act(async () => fireEvent.click(form.getByRole('button', { name: 'Обновить данные о цене' })));
+      expect(api.put).toHaveBeenCalledTimes(1);
+      expect(inputIn(form, 'Цена', 'spinbutton')).toHaveValue(25000);
+      expect(form.getByText(/Актуальная цена: 200 UZS/)).toBeInTheDocument();
+      confirmation = confirmationButton(form);
+      await act(async () => fireEvent.click(confirmation));
+      expect(api.put).toHaveBeenNthCalledWith(2, '/services/5', expect.objectContaining({ price: 25000, expected_price_revision: 2 }));
+    });
+
+    it('keeps confirmed monetary row values while a cancelled PUT is in flight and reopens without phantom edits', async () => {
+      const original = { ...syntheticService, price: 100, currency: 'UZS' };
+      vi.mocked(api.get).mockResolvedValueOnce({ data: [original] });
+      let rejectOld!: (reason: Error) => void;
+      vi.mocked(api.put)
+        .mockReturnValueOnce(new Promise((_, reject) => { rejectOld = reject; }))
+        .mockResolvedValueOnce({ data: { ...original, duration_minutes: 60 } } as never);
+      await renderCatalog();
+      const oldForm = openEditor();
+      fireEvent.change(inputIn(oldForm, 'Цена', 'spinbutton'), { target: { value: '0' } });
+      fireEvent.click(oldForm.getByText('UZS').closest('button') as HTMLButtonElement);
+      fireEvent.click(screen.getByRole('option', { name: 'USD' }));
+      fireEvent.click(confirmationButton(oldForm));
+      expect(api.put).toHaveBeenNthCalledWith(1, '/services/5',
+        expect.objectContaining({ price: 0, currency: 'USD', expected_price_revision: 1 }));
+      expect(within(serviceRow()).getByText('100 UZS')).toBeInTheDocument();
+      cancelEditor(oldForm);
+      const nextForm = openEditor();
+      expect(inputIn(nextForm, 'Цена', 'spinbutton')).toHaveValue(100);
+      expect(nextForm.getByText('UZS').closest('button')).toBeInTheDocument();
+      expect(nextForm.getByText('Сохранить').closest('button')).toBeDisabled();
+      await act(async () => rejectOld(new Error('synthetic definite rejection')));
+      fireEvent.change(inputIn(nextForm, 'Длительность (мин)', 'spinbutton'), { target: { value: '60' } });
+      const confirm = confirmationButton(nextForm);
+      await act(async () => fireEvent.click(confirm));
+      const payload = vi.mocked(api.put).mock.calls[1][1];
+      expect(payload).toEqual(expect.objectContaining({ duration_minutes: 60 }));
+      expect(payload).not.toHaveProperty('price');
+      expect(payload).not.toHaveProperty('currency');
+      expect(payload).not.toHaveProperty('expected_price_revision');
+      expect(within(serviceRow()).getByText('100 UZS')).toBeInTheDocument();
+      expect(api.put).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([
+      { edit: 'price', freshPrice: 100, freshCurrency: 'USD', draftPrice: 25000, draftCurrency: 'USD' },
+      { edit: 'currency', freshPrice: 200, freshCurrency: 'UZS', draftPrice: 200, draftCurrency: 'USD' },
+    ])('rebases only untouched monetary fields after an explicit conflict refresh ($edit)', async ({
+      edit, freshPrice, freshCurrency, draftPrice, draftCurrency
+    }) => {
+      vi.mocked(api.get).mockResolvedValueOnce({ data: [{ ...syntheticService, price: 100, currency: 'UZS' }] });
+      const fresh = { ...syntheticService, price: freshPrice, currency: freshCurrency, price_revision: 2 };
+      vi.mocked(api.put).mockRejectedValueOnce(priceConflict()).mockResolvedValueOnce({
+        data: { ...fresh, price: draftPrice, currency: draftCurrency, price_revision: 3 }
+      } as never);
+      await renderCatalog();
+      const form = openEditor();
+      if (edit === 'price') {
+        fireEvent.change(inputIn(form, 'Цена', 'spinbutton'), { target: { value: '25000' } });
+      } else {
+        fireEvent.click(form.getByText('UZS').closest('button') as HTMLButtonElement);
+        fireEvent.click(screen.getByRole('option', { name: 'USD' }));
+      }
+      const firstConfirm = confirmationButton(form);
+      await act(async () => fireEvent.click(firstConfirm));
+      vi.mocked(api.get).mockResolvedValueOnce({ data: fresh } as never);
+      await act(async () => fireEvent.click(form.getByRole('button', { name: 'Обновить данные о цене' })));
+      expect(api.put).toHaveBeenCalledTimes(1);
+      expect(inputIn(form, 'Цена', 'spinbutton')).toHaveValue(draftPrice);
+      expect(form.getByText(draftCurrency).closest('button')).toBeInTheDocument();
+      const secondConfirm = confirmationButton(form);
+      await act(async () => fireEvent.click(secondConfirm));
+      const payload = vi.mocked(api.put).mock.calls[1][1];
+      expect(payload).toEqual(expect.objectContaining({ expected_price_revision: 2 }));
+      expect(payload).toEqual(expect.objectContaining(edit === 'price' ? { price: draftPrice } : { currency: draftCurrency }));
+      expect(payload).not.toHaveProperty(edit === 'price' ? 'currency' : 'price');
+      expect(api.put).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not claim success if a monetary PUT reply lacks the revision contract', async () => {
+      vi.mocked(api.get).mockResolvedValueOnce({ data: [{ ...syntheticService, price: 100 }] });
+      vi.mocked(api.put).mockResolvedValueOnce({ data: { ...syntheticService, price: 0, price_revision: undefined } } as never);
+      await renderCatalog();
+      const form = openEditor();
+      fireEvent.change(inputIn(form, 'Цена', 'spinbutton'), { target: { value: '0' } });
+      const confirm = confirmationButton(form);
+      await act(async () => fireEvent.click(confirm));
+      assertUnknown(form, 0);
+      expect(screen.queryByText('Услуга обновлена')).not.toBeInTheDocument();
+      expect(api.put).toHaveBeenCalledTimes(1);
+    });
+
+    it('sends only the changed currency and its original price revision', async () => {
+      await renderCatalog();
+      const form = openEditor();
+      fireEvent.click(form.getByText('UZS').closest('button') as HTMLButtonElement);
+      fireEvent.click(screen.getByRole('option', { name: 'USD' }));
+      const confirm = confirmationButton(form);
+      await act(async () => fireEvent.click(confirm));
+      expect(api.put).toHaveBeenCalledWith('/services/5', expect.objectContaining({ currency: 'USD', expected_price_revision: 1 }));
+      expect(vi.mocked(api.put).mock.calls[0][1]).not.toHaveProperty('price');
+    });
+
+    it('freezes basic inputs and closes a pre-opened select while saving, then restores them on rejection', async () => {
+      vi.mocked(api.get).mockResolvedValueOnce({ data: [{ ...syntheticService, price: 100 }] });
+      let rejectSave!: (reason: Error) => void;
+      vi.mocked(api.put).mockReturnValueOnce(new Promise((_, reject) => { rejectSave = reject; }));
+      await renderCatalog();
+      const form = openEditor();
+      const price = inputIn(form, '\u0426\u0435\u043d\u0430', 'spinbutton');
+      fireEvent.change(price, { target: { value: '0' } });
+      const currency = form.getByText('UZS').closest('button') as HTMLButtonElement;
+      fireEvent.click(currency);
+      const listbox = document.querySelector('[role=listbox]');
+      expect(listbox).not.toBeNull();
+      const oldOption = within(listbox as HTMLElement).getByRole('option', { name: 'USD' });
+      const confirmation = confirmationButton(form);
+      fireEvent.click(confirmation);
+      expect(api.put).toHaveBeenCalledTimes(1);
+      expect(api.put).toHaveBeenCalledWith('/services/5', expect.objectContaining({ price: 0, expected_price_revision: 1 }));
+      expect(vi.mocked(api.put).mock.calls[0][1]).not.toHaveProperty('currency');
+      expect(price).toBeDisabled();
+      const nativeForm = price.closest('form') as HTMLFormElement;
+      const basicInputs = Array.from(nativeForm.querySelectorAll('input'));
+      expect(basicInputs).toHaveLength(4);
+      basicInputs.forEach((input) => expect(input).toBeDisabled());
+      const selectors = Array.from(nativeForm.querySelectorAll('button[aria-haspopup=listbox]'));
+      expect(selectors).toHaveLength(3);
+      selectors.forEach((button) => expect(button).toBeDisabled());
+      expect(document.querySelector('[role=listbox]')).not.toBeInTheDocument();
+      fireEvent.click(oldOption);
+      fireEvent.keyDown(oldOption, { key: 'Enter' });
+      fireEvent.change(price, { target: { value: '25' } });
+
+      await act(async () => rejectSave(new Error('synthetic pending save rejected')));
+      expect(inputIn(form, '\u0426\u0435\u043d\u0430', 'spinbutton')).toBeEnabled();
+      expect(inputIn(form, '\u0426\u0435\u043d\u0430', 'spinbutton')).toHaveValue(0);
+      expect(form.getByText('UZS').closest('button')).toBeEnabled();
+      expect(api.put).toHaveBeenCalledTimes(1);
+    });
+
+    it('freezes option toggles and queue selection while saving, leaving explicit cancel available', async () => {
+      vi.mocked(api.get).mockResolvedValueOnce({ data: [{ ...syntheticService, price: 100 }] });
+      let resolveSave!: (value: Awaited<ReturnType<typeof api.put>>) => void;
+      vi.mocked(api.put).mockReturnValueOnce(new Promise((resolve) => { resolveSave = resolve; }));
+      await renderCatalog();
+      const form = openEditor();
+      fireEvent.change(inputIn(form, '\u0426\u0435\u043d\u0430', 'spinbutton'), { target: { value: '0' } });
+      fireEvent.click(confirmationButton(form));
+      formAction(form, '\u041e\u043f\u0446\u0438\u0438');
+      const options = form.getAllByRole('checkbox');
+      expect(options).toHaveLength(4);
+      const initial = options.map((option) => option.getAttribute('aria-checked'));
+      options.forEach((option) => {
+        expect(option).toHaveAttribute('aria-disabled', 'true');
+        expect(option).toHaveAttribute('tabindex', '-1');
+        fireEvent.click(option);
+        fireEvent.keyDown(option, { key: ' ' });
+        fireEvent.keyDown(option, { key: 'Enter' });
+      });
+      expect(options.map((option) => option.getAttribute('aria-checked'))).toEqual(initial);
+      formAction(form, '\u041e\u0447\u0435\u0440\u0435\u0434\u044c');
+      const queue = form.getAllByRole('button').filter((button) => button.getAttribute('aria-haspopup') === 'listbox');
+      expect(queue).toHaveLength(1);
+      expect(queue[0]).toBeDisabled();
+      expect(form.getByText('\u041e\u0442\u043c\u0435\u043d\u0438\u0442\u044c').closest('button')).toBeEnabled();
+      cancelEditor(form);
+      await act(async () => resolveSave({ data: { ...syntheticService, price: 0, price_revision: 2 } } as never));
+      expect(api.put).toHaveBeenCalledTimes(1);
+    });
+
+    it('blocks repeated native submits for direct service creation and allows explicit retry after rejection', async () => {
+      let rejectCreate!: (reason: Error) => void;
+      vi.mocked(api.post)
+        .mockReturnValueOnce(new Promise((_, reject) => { rejectCreate = reject; }))
+        .mockResolvedValueOnce({ data: { ...syntheticService, id: 9, price: 0 } });
+      await renderCatalog();
+      const form = openNewDraft();
+      const name = inputIn(form, '\u041d\u0430\u0437\u0432\u0430\u043d\u0438\u0435 \u0443\u0441\u043b\u0443\u0433\u0438 *', 'textbox');
+      const price = inputIn(form, '\u0426\u0435\u043d\u0430', 'spinbutton');
+      fireEvent.change(name, { target: { value: 'Synthetic draft' } });
+      fireEvent.change(price, { target: { value: '0' } });
+      const nativeForm = name.closest('form') as HTMLFormElement;
+      const save = form.getByText('\u0421\u043e\u0445\u0440\u0430\u043d\u0438\u0442\u044c').closest('button') as HTMLButtonElement;
+      fireEvent.submit(nativeForm);
+      fireEvent.submit(nativeForm);
+      fireEvent.click(save);
+      expect(api.post).toHaveBeenCalledTimes(1);
+      expect(api.post).toHaveBeenCalledWith('/services', expect.objectContaining({ price: 0, name: 'Synthetic draft' }));
+      expect(save).toBeDisabled();
+      await act(async () => rejectCreate(new Error('synthetic create rejected')));
+      expect(save).toBeEnabled();
+      expect(price).toHaveValue(0);
+      expect(name).toHaveValue('Synthetic draft');
+      await act(async () => fireEvent.submit(nativeForm));
+      expect(api.post).toHaveBeenCalledTimes(2);
+      expect(api.post).toHaveBeenNthCalledWith(2, '/services', expect.objectContaining({ price: 0, name: 'Synthetic draft' }));
+      expect(api.put).not.toHaveBeenCalled();
+    });
     it('preserves entered zero when a mocked save fails and sends zero on explicit retry', async () => {
       vi.mocked(api.get).mockResolvedValueOnce({ data: [{ ...syntheticService, price: 100 }] });
       vi.mocked(api.put).mockRejectedValueOnce(new Error('synthetic network unavailable'))
-        .mockResolvedValueOnce({ data: { ...syntheticService, price: 0 } });
+        .mockResolvedValueOnce({ data: { ...syntheticService, price: 0, price_revision: 2 } });
       await renderCatalog();
       const form = openEditor();
       fireEvent.change(inputIn(form, 'Цена', 'spinbutton'), { target: { value: '0' } });
@@ -279,6 +807,7 @@ describe('ServiceCatalog save payload fields (RQ-06.a)', () => {
         '/services/5',
         expect.objectContaining({
           price: 65000,
+          expected_price_revision: 1,
           category_id: 3,
           doctor_id: 7,
           duration_minutes: 45
@@ -294,6 +823,7 @@ describe('ServiceCatalog save payload fields (RQ-06.a)', () => {
     vi.mocked(api.get).mockResolvedValueOnce({
       data: [{ ...syntheticService, price }],
     });
+    vi.mocked(api.put).mockResolvedValueOnce({ data: { ...syntheticService, price, duration_minutes: 60 } } as never);
     const user = userEvent.setup();
     await renderCatalog();
 
@@ -312,9 +842,14 @@ describe('ServiceCatalog save payload fields (RQ-06.a)', () => {
     await waitFor(() => {
       expect(api.put).toHaveBeenCalledWith(
         '/services/5',
-        expect.objectContaining({ price, duration_minutes: 60 })
+        expect.objectContaining({ duration_minutes: 60 })
       );
     });
+    const payload = vi.mocked(api.put).mock.calls[0][1];
+    expect(payload).not.toHaveProperty('price');
+    expect(payload).not.toHaveProperty('currency');
+    expect(payload).not.toHaveProperty('expected_price_revision');
+    expect(screen.getByText(display)).toBeInTheDocument();
   });
 
   it('saves a deliberately typed zero rather than an unset price', async () => {

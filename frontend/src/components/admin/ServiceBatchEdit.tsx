@@ -1,7 +1,8 @@
 import type { CSSProperties } from 'react';
 
 import { useTranslation } from '../../i18n/useTranslation';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
+import { hasPriceChangeKeys, isPriceRevisionConflict, isUnknownTransportOutcome, priceRevisionMap, servicePriceId, verifiesPriceMutation } from '../../utils/servicePriceRevision';
 import { api } from '../../api/client';
 import logger from '../../utils/logger';
 import {
@@ -15,6 +16,7 @@ import {
   Power
 } from 'lucide-react';
 import {
+  Alert,
   Card,
   Button,
   Input,
@@ -45,6 +47,7 @@ interface BatchFailedService {
 interface BatchUpdateResult {
   updated_count: number;
   failed_count: number;
+  updated_services?: Array<number | string>;
   failed_services: BatchFailedService[];
 }
 
@@ -61,14 +64,69 @@ interface ServiceBatchEditProps {
   categories: ServiceCategoryDto[];
   onComplete: () => void;
   onCancel: () => void;
+  blockedPriceIds?: string[];
+  conflictPriceIds?: string[];
+  onUnknownPriceOutcome?: (ids: string[]) => void;
 }
 
-const ServiceBatchEdit = ({ selectedServices, categories, onComplete, onCancel }: ServiceBatchEditProps) => {
+const ServiceBatchEdit = ({ selectedServices, categories, onComplete, onCancel, blockedPriceIds = [], conflictPriceIds = [], onUnknownPriceOutcome }: ServiceBatchEditProps) => {
   const { t: rawT } = useTranslation(); const t = rawT;
   const [updates, setUpdates] = useState<Record<string, unknown>>({});
   const [comment, setComment] = useState('');
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<BatchUpdateResult | null>(null);
+  // Price revision and selection are captured on opening, not derived from
+  // live table props after a refresh. Only an explicit price refresh rebases.
+  const [baseline, setBaseline] = useState(() => selectedServices.map(service => ({ ...service })));
+  const [priceConflict, setPriceConflict] = useState(false);
+  const [priceReviewed, setPriceReviewed] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshFailed, setRefreshFailed] = useState(false);
+  const [priceOutcomeUnknown, setPriceOutcomeUnknown] = useState(false);
+  const requestRef = useRef(false);
+  const monetary = hasPriceChangeKeys(updates);
+  const selectionIds = baseline.map(service => String(service.id));
+  const currentIds = selectedServices.map(service => String(service.id));
+  const currentIdsRef = useRef(currentIds);
+  currentIdsRef.current = currentIds;
+  const selectionChanged = selectionIds.length !== currentIds.length ||
+    selectionIds.some(id => !currentIds.includes(id));
+  const blockedPrice = monetary && selectionIds.some(id => blockedPriceIds.includes(id));
+  const expectedRevisions = priceRevisionMap(baseline);
+  const needsPriceRefresh = priceConflict || (monetary && (!expectedRevisions ||
+    (!priceReviewed && selectionIds.some(id => conflictPriceIds.includes(id)))));
+  const submitBlocked = loading || refreshing || priceOutcomeUnknown || selectionChanged || blockedPrice || needsPriceRefresh;
+
+  const markBatchUnknown = () => {
+    setPriceOutcomeUnknown(true);
+    onUnknownPriceOutcome?.(selectionIds);
+  };
+
+  const refreshPriceSnapshots = async () => {
+    if (requestRef.current || blockedPrice || priceOutcomeUnknown || selectionChanged) return;
+    requestRef.current = true;
+    setRefreshing(true);
+    setRefreshFailed(false);
+    try {
+      const rows = await Promise.all(baseline.map(async service => {
+        const id = servicePriceId(service.id);
+        if (!id) throw Error('Invalid service identity');
+        const { data } = await api.get('/services/' + id) as { data: ServiceItem };
+        if (servicePriceId(data?.id) !== id) throw Error('Unexpected service identity');
+        return data;
+      }));
+      if (selectionIds.length !== currentIdsRef.current.length || selectionIds.some(id => !currentIdsRef.current.includes(id))) return;
+      if (!priceRevisionMap(rows)) throw Error('Missing price revision');
+      setBaseline(rows.map(service => ({ ...service })));
+      setPriceConflict(false);
+      setPriceReviewed(true);
+    } catch {
+      setRefreshFailed(true);
+    } finally {
+      requestRef.current = false;
+      setRefreshing(false);
+    }
+  };
 
   const availableFields: ServiceBatchField[] = [
     { key: 'price', label: t('admin2.sbe_field_price'), type: 'number', icon: DollarSign },
@@ -84,6 +142,7 @@ const ServiceBatchEdit = ({ selectedServices, categories, onComplete, onCancel }
   const [selectedFields, setSelectedFields] = useState<Set<string>>(new Set());
 
   const toggleField = (fieldKey: string) => {
+    if (requestRef.current) return;
     const newSelected = new Set(selectedFields);
     if (newSelected.has(fieldKey)) {
       newSelected.delete(fieldKey);
@@ -97,34 +156,80 @@ const ServiceBatchEdit = ({ selectedServices, categories, onComplete, onCancel }
   };
 
   const handleFieldChange = (fieldKey: string, value: unknown) => {
+    if (requestRef.current) return;
+    if ((fieldKey === 'price' || fieldKey === 'currency') && value === '') {
+      setUpdates(prev => {
+        const next = { ...prev };
+        delete next[fieldKey];
+        return next;
+      });
+      return;
+    }
     setUpdates(prev => ({ ...prev, [String(fieldKey)]: value }));
   };
 
   const handleSubmit = async () => {
+    if (requestRef.current || submitBlocked || (monetary && !expectedRevisions)) return;
     if (Object.keys(updates).length === 0) {
       notify.warning(t('admin2.select_field_warning'));
       return;
     }
 
+    requestRef.current = true;
     try {
       setLoading(true);
       const response = await api.post('/services/admin/batch-update', {
-        service_ids: selectedServices.map((s: ServiceItem) => s.id),
+        service_ids: baseline.map(service => service.id),
         updates,
-        comment: comment || undefined
+        comment: comment || undefined,
+        ...(monetary ? { expected_price_revisions: expectedRevisions } : {})
       });
+      const data = response.data as BatchUpdateResult;
+      if (monetary) {
+        // The batch reply retains its legacy counts/IDs; verify acknowledged
+        // mutations against fresh versioned rows before displaying success.
+        const succeeded = Array.isArray(data?.updated_services) ? data.updated_services.map(servicePriceId) : [];
+        const failed = Array.isArray(data?.failed_services) ? data.failed_services.map(item => servicePriceId(item.service_id)) : [];
+        const returned = [...succeeded, ...failed];
+        if (succeeded.length !== data?.updated_count || failed.length !== data?.failed_count ||
+            returned.length !== selectionIds.length || new Set(returned).size !== selectionIds.length ||
+            selectionIds.some(id => !returned.includes(id))) {
+          markBatchUnknown();
+          return;
+        }
+        try {
+          const verifications = await Promise.all(baseline.filter(service => succeeded.includes(servicePriceId(service.id))).map(async service => {
+            const fresh = await api.get('/services/' + servicePriceId(service.id)) as { data: ServiceItem };
+            return verifiesPriceMutation(service, updates, fresh.data);
+          }));
+          if (!verifications.every(Boolean)) {
+            markBatchUnknown();
+            return;
+          }
+        } catch {
+          markBatchUnknown();
+          return;
+        }
+      }
+      setResult(data);
 
-      setResult(response.data as BatchUpdateResult);
-
-      if ((response.data as BatchUpdateResult).failed_count === 0) {
+      if (data.failed_count === 0) {
         setTimeout(() => {
           onComplete();
         }, 2000);
       }
     } catch (error) {
       logger.error('Ошибка batch обновления:', error);
-      notify.error(t('admin2.batch_update_error'));
+      if (monetary && isPriceRevisionConflict(error)) {
+        setPriceConflict(true);
+        setPriceReviewed(false);
+      } else if (monetary && isUnknownTransportOutcome(error)) {
+        markBatchUnknown();
+      } else {
+        notify.error(t('admin2.batch_update_error'));
+      }
     } finally {
+      requestRef.current = false;
       setLoading(false);
     }
   };
@@ -184,11 +289,24 @@ const ServiceBatchEdit = ({ selectedServices, categories, onComplete, onCancel }
           {t('admin2.sbe_title')}
         </h3>
         <p className="admin-fs-14-secondary-m-0">
-          {t('admin2.sbe_selected_count', { count: selectedServices.length })}
+          {t('admin2.sbe_selected_count', { count: baseline.length })}
         </p>
       </div>
 
       <div className="admin-p-24-maxh-500-ovy-auto">
+        {priceOutcomeUnknown && <Alert type="warning" title={t('admin2.sc_save_outcome_unknown_title')} description={t('admin2.sc_price_revision_batch_unknown')} />}
+        {!priceOutcomeUnknown && selectionChanged && <Alert type="warning" description={t('admin2.sc_price_revision_selection_changed')} />}
+        {!priceOutcomeUnknown && !selectionChanged && blockedPrice && <Alert type="warning" description={t('admin2.sc_price_revision_blocked_batch')} />}
+        {!priceOutcomeUnknown && !selectionChanged && !blockedPrice && needsPriceRefresh && (
+          <Alert type="warning" title={t('admin2.sc_price_revision_title')}
+            description={refreshFailed ? t('admin2.sc_price_revision_refresh_failed') : t('admin2.sc_price_revision_refresh_hint')}
+            action={<Button type="button" disabled={refreshing || loading} aria-busy={refreshing} onClick={refreshPriceSnapshots}>{t('admin2.sc_price_revision_refresh_btn')}</Button>} />
+        )}
+        {!priceOutcomeUnknown && priceReviewed && !needsPriceRefresh && monetary && (
+          <Alert type="info" description={t('admin2.sc_price_revision_batch_review')}>
+            <ul>{baseline.map(service => <li key={String(service.id)}>{String(service.name ?? service.id)}: {String(service.price ?? '—')} {String(service.currency ?? '')}</li>)}</ul>
+          </Alert>
+        )}
         <div className="admin-mb-20">
           <label className="admin-d-block-fs-14-fw-600-primary-mb-12">
             {t('admin2.sbe_select_fields')}
@@ -199,6 +317,7 @@ const ServiceBatchEdit = ({ selectedServices, categories, onComplete, onCancel }
               return (
                 <button
                   key={field.key}
+                  disabled={loading || refreshing}
                   onClick={() => toggleField(field.key)}
                   className="admin-p-10px-12px-radius-8-cur-pointer-d-flex-ai-center-gap-8-fs-13-primary-tr-all-0-2s-ease-bd-dyn-bgc-dyn" style={{ '--admin-bd0': selectedFields.has(field.key)
                       ? '2px solid var(--mac-accent)'
@@ -232,8 +351,9 @@ const ServiceBatchEdit = ({ selectedServices, categories, onComplete, onCancel }
                       </label>
                       <Input
                         type="number"
+                        disabled={loading || refreshing}
                         value={typeof updates[String(fieldKey)] === 'number' || typeof updates[String(fieldKey)] === 'string' ? updates[String(fieldKey)] as string | number : ''}
-                        onChange={(e) => handleFieldChange(fieldKey, parseFloat(e.target.value) || 0)}
+                        onChange={(e) => handleFieldChange(fieldKey, fieldKey === 'price' && e.target.value === '' ? '' : parseFloat(e.target.value) || 0)}
                         placeholder={t('admin2.sbe_input_placeholder', { label: field.label.toLowerCase() })}
                       />
                     </div>
@@ -255,6 +375,8 @@ const ServiceBatchEdit = ({ selectedServices, categories, onComplete, onCancel }
                         {String(field.label)}
                       </label>
                       <Select
+                        key={loading || refreshing ? 'pending' : 'ready'}
+                        disabled={loading || refreshing}
                         value={selectValue}
                         onChange={(value) => handleFieldChange(fieldKey, value)}
                         options={[
@@ -272,6 +394,7 @@ const ServiceBatchEdit = ({ selectedServices, categories, onComplete, onCancel }
                     <Checkbox
                       key={String(fieldKey)}
                       id={String(fieldKey)}
+                      disabled={loading || refreshing}
                       checked={Boolean(updates[String(fieldKey)])}
                       onChange={(checked) => handleFieldChange(fieldKey, checked)}
                       label={String(field.label)}
@@ -292,23 +415,24 @@ const ServiceBatchEdit = ({ selectedServices, categories, onComplete, onCancel }
           <Input
             type="text"
             value={comment}
-            onChange={(e) => setComment(e.target.value)}
+            disabled={loading || refreshing}
+            onChange={(e) => { if (!requestRef.current) setComment(e.target.value); }}
             placeholder={t('admin2.sbe_comment_placeholder')}
           />
         </div>
       </div>
 
       <div className="admin-p-16px-24px-bd-t-1px-solid-var-mac-bo-d-flex-jc-end-gap-12">
-        <Button variant="outline" onClick={onCancel} disabled={loading}>
+        <Button variant="outline" onClick={onCancel} disabled={loading || refreshing}>
           <X size={16} className="admin-mr-8" />
           {t('admin2.sbe_cancel')}
         </Button>
         <Button
           onClick={handleSubmit}
-          disabled={loading || selectedFields.size === 0}
+          disabled={submitBlocked || selectedFields.size === 0}
         >
           <Save size={16} className="admin-mr-8" />
-          {loading ? t('admin2.sbe_saving') : t('admin2.sbe_update_count', { count: selectedServices.length })}
+          {loading ? t('admin2.sbe_saving') : t('admin2.sbe_update_count', { count: baseline.length })}
         </Button>
       </div>
     </Card>
