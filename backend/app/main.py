@@ -15,6 +15,7 @@ from urllib.parse import urlsplit, urlunsplit
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.core import local_trial
 from app.core.background_jobs import spawn_daemon_job
 from app.core.config import get_settings
 from app.core.logging_config import setup_logging
@@ -106,7 +107,11 @@ def _with_dev_lan_cors_origins(origins: list[str]) -> list[str]:
     return updated_origins
 
 
-CORS_ORIGINS = _with_dev_lan_cors_origins(settings.BACKEND_CORS_ORIGINS)
+CORS_ORIGINS = (
+    [local_trial.ORIGIN]
+    if local_trial.active()
+    else _with_dev_lan_cors_origins(settings.BACKEND_CORS_ORIGINS)
+)
 
 # Fail fast on insecure CORS in production
 if IS_PROD and (CORS_DISABLE or CORS_ALLOW_ALL):
@@ -674,7 +679,8 @@ def _warm_table_reflection() -> None:
 
 async def _startup_tasks() -> None:
     """Startup tasks - validates security settings and prints routes"""
-    _warm_table_reflection()
+    if not local_trial.active():
+        _warm_table_reflection()
     # Validate SECRET_KEY on startup
     try:
         from app.core.config import _DEFAULT_SECRET_KEY, get_settings
@@ -709,11 +715,18 @@ async def _startup_tasks() -> None:
 
     except Exception as e:
         log.error("Security validation failed: %s", e)
-        if os.getenv("ENV", "dev").lower() in ("prod", "production"):
+        if local_trial.active() or os.getenv("ENV", "dev").lower() in (
+            "prod",
+            "production",
+        ):
             raise  # Fail fast in production
         log.warning("Continuing in development mode despite security warning")
 
     # ✅ SECURITY: Start scheduled backups if enabled
+    if local_trial.active():
+        # This profile never schedules backup, media cleanup or lab delivery.
+        return
+
     backup_enabled = settings.AUTO_BACKUP_ENABLED
     if backup_enabled:
         try:
