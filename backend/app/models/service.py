@@ -5,15 +5,18 @@ from decimal import Decimal
 from typing import TYPE_CHECKING
 
 from sqlalchemy import (
+    DDL,
     Boolean,
     CheckConstraint,
     DateTime,
+    FetchedValue,
     ForeignKey,
     Index,
     Integer,
     Numeric,
     String,
     Text,
+    event,
     text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship, synonym
@@ -64,6 +67,13 @@ class Service(Base):
     price: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
     currency: Mapped[str | None] = mapped_column(
         String(8), nullable=True, default="UZS"
+    )
+    price_revision: Mapped[int] = mapped_column(
+        Integer,
+        CheckConstraint("price_revision >= 1", name="ck_services_price_revision_positive"),
+        nullable=False,
+        server_default=text("1"),
+        server_onupdate=FetchedValue(),
     )
     active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     # Backward compatibility for tests/legacy code that still pass `is_active=...`.
@@ -124,6 +134,23 @@ class Service(Base):
     doctor = relationship("Doctor", back_populates="services")
     price_overrides = relationship("DoctorPriceOverride", back_populates="service")
     # department_rel = relationship("Department", back_populates="services")  # Disabled: Department model missing
+
+
+# SQLite create_all fixtures use the same counter transition as the Alembic
+# SQLite trigger. PostgreSQL's revision guard is installed only by migration.
+event.listen(
+    Service.__table__,
+    "after_create",
+    DDL("""
+        CREATE TRIGGER services_price_revision_bump
+        AFTER UPDATE OF price, currency ON services FOR EACH ROW
+        WHEN OLD.price IS NOT NEW.price OR OLD.currency IS NOT NEW.currency
+        BEGIN
+            UPDATE services SET price_revision = OLD.price_revision + 1
+            WHERE id = NEW.id;
+        END
+    """).execute_if(dialect="sqlite"),
+)
 
 
 class ServiceCatalog(Base):
