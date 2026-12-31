@@ -15,6 +15,7 @@ from app.api.v1.endpoints.registrar_wizard._helpers import (
 from app.api.v1.endpoints.registrar_wizard._settings import VisitResponse  # noqa
 from app.crud.clinic import clinic_today as _clinic_today  # noqa: F401
 from app.models.online_queue import OnlineQueueEntry
+from app.repositories.payment_create_repository import PaymentCreateRepository
 from app.services.visit_confirmation_service import _as_aware_utc  # noqa: F401
 from app.services.visit_lifecycle_service import VisitNotFoundError  # noqa: F401
 
@@ -315,7 +316,7 @@ def _serialize_appointments_for_listing(
     # Применяем поиск
     if search:
         # Для поиска по телефону извлекаем только цифры
-        search_digits = ''.join(filter(str.isdigit, search))
+        search_digits = "".join(filter(str.isdigit, search))
 
         if search_digits:
             # Поиск по ФИО, телефону и ID записи (включая только цифры)
@@ -325,7 +326,7 @@ def _serialize_appointments_for_listing(
                 or_(
                     patient_search_name.ilike(f"%{search}%"),
                     Patient.phone.ilike(f"%{search}%"),
-                    func.regexp_replace(Patient.phone, r'[^\d]', '', 'g').ilike(
+                    func.regexp_replace(Patient.phone, r"[^\d]", "", "g").ilike(
                         f"%{search_digits}%"
                     ),
                     Appointment.id.cast(String).ilike(f"%{search_digits}%"),
@@ -398,9 +399,9 @@ def _serialize_appointments_for_listing(
             related_visit = None
 
         visit_type = _normalize_registration_discount_mode(
-            getattr(apt, 'visit_type', None)
+            getattr(apt, "visit_type", None)
         )
-        appointment_payment_processed_at = getattr(apt, 'payment_processed_at', None)
+        appointment_payment_processed_at = getattr(apt, "payment_processed_at", None)
         payment_status, payment_type = _resolve_payment_truth(
             db,
             visit_id=related_visit.id if related_visit else None,
@@ -409,37 +410,37 @@ def _serialize_appointments_for_listing(
 
         result.append(
             {
-                'id': apt.id,
-                'appointment_id': apt.id,
-                'visit_id': related_visit.id if related_visit else None,
-                'patient_id': apt.patient_id,
-                'patient_fio': patient_fio,
-                'doctor_id': apt.doctor_id,
+                "id": apt.id,
+                "appointment_id": apt.id,
+                "visit_id": related_visit.id if related_visit else None,
+                "patient_id": apt.patient_id,
+                "patient_fio": patient_fio,
+                "doctor_id": apt.doctor_id,
                 # Round-6 (owner P1): `apt.department` is the ORM RELATIONSHIP
                 # — for the first portal-created row (non-NULL department_id)
                 # the dict carried a Department OBJECT and response encoding
                 # broke. Unified contract: legacy field = canonical key,
                 # plus the typed id/key/name triple.
-                'department': apt.department_key,
-                'department_id': apt.department_id,
-                'department_key': apt.department_key,
-                'department_name': apt.department_name,
-                'appointment_date': apt.appointment_date,
-                'appointment_time': apt.appointment_time,
-                'status': _preserve_operational_status_on_payment(apt.status),
-                'services': service_names,  # Преобразованные названия услуг
-                'service_codes': service_codes,  # Коды услуг для фильтрации
-                'total_amount': total_amount,  # Общая сумма услуг
-                'payment_status': payment_status,  # [OK] ДОБАВЛЕНО: Статус оплаты
-                'payment_type': payment_type,
-                'visit_type': visit_type,  # Тип визита для совместимости
-                'notes': apt.notes,
-                'created_at': apt.created_at,
-                'source': 'appointments',
-                'queue_numbers': [],  # Старые appointments не имеют номеров в новых очередях
-                'confirmation_status': 'none',  # Старые appointments не требуют подтверждения
-                'confirmed_at': None,
-                'confirmed_by': None,
+                "department": apt.department_key,
+                "department_id": apt.department_id,
+                "department_key": apt.department_key,
+                "department_name": apt.department_name,
+                "appointment_date": apt.appointment_date,
+                "appointment_time": apt.appointment_time,
+                "status": _preserve_operational_status_on_payment(apt.status),
+                "services": service_names,  # Преобразованные названия услуг
+                "service_codes": service_codes,  # Коды услуг для фильтрации
+                "total_amount": total_amount,  # Общая сумма услуг
+                "payment_status": payment_status,  # [OK] ДОБАВЛЕНО: Статус оплаты
+                "payment_type": payment_type,
+                "visit_type": visit_type,  # Тип визита для совместимости
+                "notes": apt.notes,
+                "created_at": apt.created_at,
+                "source": "appointments",
+                "queue_numbers": [],  # Старые appointments не имеют номеров в новых очередях
+                "confirmation_status": "none",  # Старые appointments не требуют подтверждения
+                "confirmed_at": None,
+                "confirmed_by": None,
             }
         )
 
@@ -482,7 +483,7 @@ def _serialize_visits_for_listing(
     # Применяем поиск
     if search:
         # Для поиска по телефону извлекаем только цифры
-        search_digits = ''.join(filter(str.isdigit, search))
+        search_digits = "".join(filter(str.isdigit, search))
 
         if search_digits:
             # Поиск по ФИО, телефону и ID записи (включая только цифры)
@@ -492,7 +493,7 @@ def _serialize_visits_for_listing(
                 or_(
                     Patient.full_name.ilike(f"%{search}%"),
                     Patient.phone.ilike(f"%{search}%"),
-                    func.regexp_replace(Patient.phone, r'[^\d]', '', 'g').ilike(
+                    func.regexp_replace(Patient.phone, r"[^\d]", "", "g").ilike(
                         f"%{search_digits}%"
                     ),
                     Visit.id.cast(String).ilike(f"%{search_digits}%"),
@@ -602,50 +603,50 @@ def _serialize_visits_for_listing(
         payment_status, payment_type = _resolve_payment_truth(
             db,
             visit_id=visit.id,
-            legacy_paid_at=getattr(visit, 'payment_processed_at', None),
+            legacy_paid_at=getattr(visit, "payment_processed_at", None),
         )
         discount_mode = _normalize_registration_discount_mode(
-            getattr(visit, 'discount_mode', None)
+            getattr(visit, "discount_mode", None)
         )
 
         result.append(
             {
-                'id': visit.id + 20000,  # Смещение для избежания конфликтов
-                'appointment_id': None,
-                'visit_id': visit.id,
-                'patient_id': visit.patient_id,
-                'patient_fio': patient_fio,
-                'doctor_id': visit.doctor_id,
+                "id": visit.id + 20000,  # Смещение для избежания конфликтов
+                "appointment_id": None,
+                "visit_id": visit.id,
+                "patient_id": visit.patient_id,
+                "patient_fio": patient_fio,
+                "doctor_id": visit.doctor_id,
                 # Round-6 (owner P1): Visit.department is a plain string
                 # column — mapped to the key field; no label resolution.
-                'department': visit.department,
-                'department_id': visit.department_id,
-                'department_key': visit.department,
-                'department_name': None,
-                'appointment_date': visit.visit_date,
-                'appointment_time': visit.visit_time,
-                'status': _preserve_operational_status_on_payment(visit.status),
-                'services': service_names,  # Реальные названия услуг
-                'service_codes': service_codes,  # Коды услуг для фильтрации
-                'total_amount': total_amount,  # Общая сумма услуг
-                'payment_status': payment_status,  # [OK] ДОБАВЛЕНО: Статус оплаты
-                'payment_type': payment_type,
-                'discount_mode': discount_mode,  # Тип визита для отображения
-                'approval_status': visit.approval_status,  # [OK] ДОБАВЛЕНО: Статус одобрения для all_free
-                'notes': visit.notes,
-                'created_at': visit.created_at,
-                'source': 'visits',
-                'queue_numbers': queue_numbers,  # Номера в очередях
-                'confirmation_status': confirmation_status,  # Статус подтверждения
-                'confirmed_at': (
+                "department": visit.department,
+                "department_id": visit.department_id,
+                "department_key": visit.department,
+                "department_name": None,
+                "appointment_date": visit.visit_date,
+                "appointment_time": visit.visit_time,
+                "status": _preserve_operational_status_on_payment(visit.status),
+                "services": service_names,  # Реальные названия услуг
+                "service_codes": service_codes,  # Коды услуг для фильтрации
+                "total_amount": total_amount,  # Общая сумма услуг
+                "payment_status": payment_status,  # [OK] ДОБАВЛЕНО: Статус оплаты
+                "payment_type": payment_type,
+                "discount_mode": discount_mode,  # Тип визита для отображения
+                "approval_status": visit.approval_status,  # [OK] ДОБАВЛЕНО: Статус одобрения для all_free
+                "notes": visit.notes,
+                "created_at": visit.created_at,
+                "source": "visits",
+                "queue_numbers": queue_numbers,  # Номера в очередях
+                "confirmation_status": confirmation_status,  # Статус подтверждения
+                "confirmed_at": (
                     visit.confirmed_at.isoformat() if visit.confirmed_at else None
                 ),
-                'confirmed_by': visit.confirmed_by,
+                "confirmed_by": visit.confirmed_by,
             }
         )
 
     # Сортируем по дате создания
-    result.sort(key=lambda x: x['created_at'], reverse=True)
+    result.sort(key=lambda x: x["created_at"], reverse=True)
 
     # Применяем пагинацию
     paginated_result = result[offset : offset + limit]
@@ -1231,7 +1232,11 @@ def _receive_registrar_payment(
             )
             visit = next(v for v in visits if v.id == visit_id)
             balance = balances[visit_id]
-            received_amount = received.get(visit_id, Decimal("0")) if visit_id not in reported_visits else Decimal("0")
+            received_amount = (
+                received.get(visit_id, Decimal("0"))
+                if visit_id not in reported_visits
+                else Decimal("0")
+            )
             reported_visits.add(visit_id)
             results.append(
                 _registrar_command_item(
@@ -1258,6 +1263,18 @@ def _receive_registrar_payment(
             results=results,
             payment_summary=summary,
         )
+        if payments:
+            if current_user.id is None:
+                raise HTTPException(403, "Не определён сотрудник для аудита оплаты")
+            try:
+                PaymentCreateRepository(db).record_registrar_payment(
+                    payments, actor_id=current_user.id, actor_role=current_user.role
+                )
+            except Exception:
+                # Use the outer rollback. Never expose SQL, binds or actor data.
+                raise HTTPException(
+                    503, "Оплата отменена: не удалось записать аудит"
+                ) from None
         # Validate the response before committing; no database reads after commit.
         db.commit()
         return response
@@ -1466,9 +1483,14 @@ def run_registrar_record_action(
 
     if action == "mark_paid" and request.amount is not None:
         return _receive_registrar_payment(
-            db, current_user, unique_records,
-            MarkPaidRequest(amount=request.amount, method=request.method,
-                            payment_snapshot=request.payment_snapshot),
+            db,
+            current_user,
+            unique_records,
+            MarkPaidRequest(
+                amount=request.amount,
+                method=request.method,
+                payment_snapshot=request.payment_snapshot,
+            ),
         )
 
     results = [
@@ -1628,7 +1650,9 @@ def confirm_visit_by_registrar(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_roles("Admin", "Registrar")),
 ):
-    response, _ = _confirm_visit_by_staff(visit_id, request, http_request, db, current_user)
+    response, _ = _confirm_visit_by_staff(
+        visit_id, request, http_request, db, current_user
+    )
     return response
 
 

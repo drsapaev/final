@@ -11,6 +11,7 @@ from alembic.operations import Operations
 from sqlalchemy import event, text
 
 from app.db.capability_namespace import capability_schema_name
+from app.models.audit import AuditLog
 from app.models.payment import Payment
 from app.models.payment_invoice import PaymentInvoice, PaymentInvoiceVisit
 from app.models.visit import Visit, VisitService
@@ -24,8 +25,17 @@ from tests.integration.test_staff_confirmation_guard_pg import (
 
 @pytest.fixture
 def payment_visits(db_session, test_patient):
+    return _seed_payment_visits(db_session, test_patient)
+
+
+def _seed_payment_visits(db_session, test_patient):
     visits = [
-        Visit(patient_id=test_patient.id, status="open", discount_mode="none", confirmation_context_epoch=1)
+        Visit(
+            patient_id=test_patient.id,
+            status="open",
+            discount_mode="none",
+            confirmation_context_epoch=1,
+        )
         for _ in range(2)
     ]
     db_session.add_all(visits)
@@ -41,7 +51,9 @@ def payment_visits(db_session, test_patient):
                 currency="UZS",
             )
         )
-    invoice = PaymentInvoice(patient_id=test_patient.id, total_amount=100000, currency="UZS")
+    invoice = PaymentInvoice(
+        patient_id=test_patient.id, total_amount=100000, currency="UZS"
+    )
     db_session.add(invoice)
     db_session.flush()
     for visit, amount in zip(visits, (60000, 40000), strict=True):
@@ -141,7 +153,11 @@ def test_partial_refund_reopens_debt_and_allows_top_up(
     refund_response = client.post(
         f"/api/v1/cashier/payments/{first_payment.id}/refund",
         headers=admin_auth_headers,
-        json={"amount": 10000, "reason": "SYNTHETIC-partial-refund", "client_request_id": str(uuid4())},
+        json={
+            "amount": 10000,
+            "reason": "SYNTHETIC-partial-refund",
+            "client_request_id": str(uuid4()),
+        },
     )
     assert refund_response.status_code == 200, refund_response.text
     db_session.refresh(invoice)
@@ -205,12 +221,18 @@ def test_provider_refund_requires_reconciliation_before_amount_and_invoice_chang
     db_session.commit()
 
     get_manager = Mock()
-    monkeypatch.setattr(payment_provider_manager_factory, "get_payment_manager", get_manager)
+    monkeypatch.setattr(
+        payment_provider_manager_factory, "get_payment_manager", get_manager
+    )
 
     response = client.post(
         f"/api/v1/cashier/payments/{payment.id}/refund",
         headers=admin_auth_headers,
-        json={"amount": 10000, "reason": "SYNTHETIC-provider-failure", "client_request_id": str(uuid4())},
+        json={
+            "amount": 10000,
+            "reason": "SYNTHETIC-provider-failure",
+            "client_request_id": str(uuid4()),
+        },
     )
     assert response.status_code == 409, response.text
     get_manager.assert_not_called()
@@ -325,7 +347,8 @@ def test_payment_summary_rejects_doctor(client, cardio_auth_headers, payment_vis
     visits, _ = payment_visits
     response = client.post(
         "/api/v1/registrar/records/payment-summary",
-        headers=cardio_auth_headers, json={"records": records_for(visits)},
+        headers=cardio_auth_headers,
+        json={"records": records_for(visits)},
     )
     assert response.status_code == 403
 
@@ -429,18 +452,31 @@ def payment_engines(guarded_pg):
     private = quote(capability_schema_name(schema_name))
     with admin.begin() as conn:
         migration = _migration("0123_reconciliation_fence.py")
-        migration.op = Operations(MigrationContext.configure(conn, opts={"version_table_schema": schema_name}))
+        migration.op = Operations(
+            MigrationContext.configure(conn, opts={"version_table_schema": schema_name})
+        )
         migration.upgrade()
-        conn.exec_driver_sql(f"ALTER TABLE {schema}.click_callback_receipts ENABLE ROW LEVEL SECURITY")
-        conn.exec_driver_sql(f"ALTER TABLE {schema}.click_callback_receipts FORCE ROW LEVEL SECURITY")
+        conn.exec_driver_sql(
+            f"ALTER TABLE {schema}.click_callback_receipts ENABLE ROW LEVEL SECURITY"
+        )
+        conn.exec_driver_sql(
+            f"ALTER TABLE {schema}.click_callback_receipts FORCE ROW LEVEL SECURITY"
+        )
         owner = conn.scalar(text("SELECT CURRENT_USER"))
-        capability = conn.scalar(text("""
+        capability = conn.scalar(
+            text(
+                """
             SELECT pg_catalog.pg_get_userbyid(p.proowner) FROM pg_catalog.pg_proc p
             WHERE p.oid=pg_catalog.to_regprocedure(:signature)
-        """), {"signature": f"{private}.financial_lock_rows(text,integer[])"})
+        """
+            ),
+            {"signature": f"{private}.financial_lock_rows(text,integer[])"},
+        )
         conn.exec_driver_sql(f"GRANT SELECT, INSERT ON {schema}.payments TO {role}")
         conn.exec_driver_sql(f"GRANT SELECT ON {schema}.payment_visits TO {role}")
-        conn.exec_driver_sql(f"GRANT USAGE ON SEQUENCE {schema}.payments_id_seq TO {role}")
+        conn.exec_driver_sql(
+            f"GRANT USAGE ON SEQUENCE {schema}.payments_id_seq TO {role}"
+        )
         conn.exec_driver_sql(
             f"CREATE POLICY receipt_insert ON {schema}.payments FOR INSERT TO {role} WITH CHECK (true)"
         )
@@ -452,10 +488,19 @@ def payment_engines(guarded_pg):
             "USING (true) WITH CHECK (true)"
         )
         conn.exec_driver_sql(f"GRANT SELECT ON {schema}.queue_entries TO {role}")
+        conn.exec_driver_sql(f"GRANT INSERT ON {schema}.audit_logs TO {role}")
+        conn.exec_driver_sql(
+            f"GRANT USAGE ON SEQUENCE {schema}.audit_logs_id_seq TO {role}"
+        )
     root = Path(__file__).resolve().parents[3]
     reconciler = _module(root / "scripts/provision_reconciliation_fence_role.py")
-    reconciler.provision(admin, schema=schema_name, expected_owner=owner,
-                         backend_role=runtime_name, capability_role=capability)
+    reconciler.provision(
+        admin,
+        schema=schema_name,
+        expected_owner=owner,
+        backend_role=runtime_name,
+        capability_role=capability,
+    )
     return admin, runtime
 
 
@@ -490,7 +535,9 @@ def test_concurrent_payment_rechecks_locked_balance(payment_engines, use_snapsho
         visit_id = visit.id
 
     with Session(runtime) as first, Session(runtime) as second:
-        second.get(Visit, visit_id)  # A stale identity map must refresh after the conflict.
+        second.get(
+            Visit, visit_id
+        )  # A stale identity map must refresh after the conflict.
         service = PaymentInvariantService(first)
         snapshot = service.summarize_visits([first.get(Visit, visit_id)])["snapshot"]
         service.receive_grouped_payment(
@@ -524,7 +571,91 @@ def test_concurrent_payment_rechecks_locked_balance(payment_engines, use_snapsho
 
 
 @pytest.mark.gate_d
-def test_concurrent_visits_close_their_shared_invoice(payment_engines, monkeypatch):
+def test_registrar_audit_failure_rolls_back_then_retry_succeeds(
+    payment_engines, guarded_pg
+):
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException
+    from sqlalchemy.orm import Session
+
+    from app.api.v1.endpoints.registrar_wizard._helpers import (
+        MarkPaidRequest,
+        RegistrarRecordRef,
+    )
+    from app.api.v1.endpoints.registrar_wizard._visits import _receive_registrar_payment
+
+    admin, runtime = payment_engines
+    actor = SimpleNamespace(role="Registrar", id=guarded_pg[2]["confirm"])
+    with Session(admin) as seed:
+        from app.models.patient import Patient
+
+        patient = Patient(last_name="SYNTHETIC-Audit", first_name="SYNTHETIC-R6")
+        seed.add(patient)
+        seed.flush()
+        visits, invoice = _seed_payment_visits(seed, patient)
+        refs = [RegistrarRecordRef(**ref) for ref in records_for(visits)]
+        invoice_id, initial_status = invoice.id, invoice.status
+    with Session(runtime) as reader:
+        rows = [reader.get(Visit, ref.record_id) for ref in refs]
+        snapshot = PaymentInvariantService(reader).summarize_visits(rows)["snapshot"]
+    request = MarkPaidRequest(amount=100000, method="cash", payment_snapshot=snapshot)
+    quote = admin.dialect.identifier_preparer.quote_identifier
+    schema, role = map(quote, (admin.dialect.default_schema_name, runtime.url.username))
+    with admin.begin() as conn:
+        conn.exec_driver_sql(f"REVOKE INSERT ON {schema}.audit_logs FROM {role}")
+    with Session(runtime) as worker:
+        with pytest.raises(HTTPException) as rejected:
+            _receive_registrar_payment(worker, actor, refs, request)
+        assert rejected.value.status_code == 503
+        assert not worker.in_transaction()
+    with Session(admin) as verify:
+        assert verify.query(Payment).count() == 0
+        assert verify.query(AuditLog).count() == 0
+        invoice = verify.get(PaymentInvoice, invoice_id)
+        assert invoice.status == initial_status and invoice.paid_at is None
+    with Session(runtime) as reader:
+        rows = [reader.get(Visit, ref.record_id) for ref in refs]
+        balance = PaymentInvariantService(reader).summarize_visits(rows)
+        assert balance["remaining_amount"] == 100000
+        assert balance["snapshot"] == snapshot
+    with admin.begin() as conn:
+        conn.exec_driver_sql(f"GRANT INSERT ON {schema}.audit_logs TO {role}")
+    with Session(runtime) as retry:
+        for privilege in ("SELECT", "UPDATE", "DELETE"):
+            assert not retry.scalar(
+                text("SELECT has_table_privilege('audit_logs', :p)"), {"p": privilege}
+            )
+        assert _receive_registrar_payment(retry, actor, refs, request).success
+    with Session(runtime) as repeat:
+        with pytest.raises(HTTPException) as stale:
+            _receive_registrar_payment(repeat, actor, refs[::-1], request)
+        assert stale.value.status_code == 409
+        _receive_registrar_payment(repeat, actor, refs, MarkPaidRequest(method="cash"))
+    with Session(admin) as verify:
+        payments = verify.query(Payment).order_by(Payment.id).all()
+        assert len(payments) == 2
+        assert sum(p.amount for p in payments) == 100000
+        log = verify.query(AuditLog).one()
+        assert log.event_type == "REGISTRAR_PAYMENT_RECEIVED"
+        assert log.actor_user_id == actor.id and log.actor_role == actor.role
+        assert log.outcome == "success" and log.entity_id == payments[0].id
+        assert log.payload == {
+            "allocations": [
+                {
+                    "payment_id": p.id,
+                    "amount": format(p.amount, ".2f"),
+                    "currency": "UZS",
+                }
+                for p in payments
+            ]
+        }
+
+
+@pytest.mark.gate_d
+def test_concurrent_visits_close_their_shared_invoice(
+    payment_engines, monkeypatch, guarded_pg
+):
     import threading
     from types import SimpleNamespace
 
@@ -585,7 +716,8 @@ def test_concurrent_visits_close_their_shared_invoice(payment_engines, monkeypat
 
     def pay_visit(session, visit_id):
         return _receive_registrar_payment(
-            session, SimpleNamespace(role="Registrar", id=None),
+            session,
+            SimpleNamespace(role="Registrar", id=guarded_pg[2]["confirm"]),
             [RegistrarRecordRef(record_kind="visit", record_id=visit_id)],
             MarkPaidRequest(amount=100, method="cash"),
         )

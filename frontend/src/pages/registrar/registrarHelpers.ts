@@ -364,6 +364,21 @@ export const normalizeIssuedQueueTicket = (value: unknown): string | null => {
   return Number.isSafeInteger(ordinal) && ordinal > 0 ? normalized : null;
 };
 
+// After payment only an issued ticket may be offered. The general printer also
+// supports visit slips, so exclude unassigned visits before passing the group on.
+export function getPaymentTicketSource(row: RegistrarRecordLike): RegistrarRecordLike | null {
+  if (!hasBackendAction(row, 'print_ticket')) return null;
+  for (const collection of [row.print_tickets, row.queue_numbers]) {
+    if (!Array.isArray(collection)) continue;
+    const issued = collection.filter(ticket =>
+      ticket && normalizeIssuedQueueTicket(ticket.queue_number ?? ticket.number ?? ticket.ticket_number),
+    );
+    if (issued.length) return { ...row, print_tickets: issued };
+  }
+  if (!normalizeIssuedQueueTicket(row.queue_number)) return null;
+  return { ...row, print_tickets: [], queue_numbers: [] };
+}
+
 // REG-FE-083 (follow-up audit 2026-11-02): выделенный форматер НОМЕРОВ
 // ТАЛОНОВ очереди. Прежде «Очередь» в предпросмотре записи печаталась
 // через formatPreviewList — он выбирает name/service_name/code/queue_name/

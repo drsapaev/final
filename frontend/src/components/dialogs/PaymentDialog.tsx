@@ -11,7 +11,7 @@ import { Input } from '../ui/macos';
 import { useTranslation } from '../../i18n/useTranslation';
 import type { Appointment } from '../../types/domain/clinic';
 import { getRegistrarPaymentSummary } from '../../api/registrarPayments';
-import { formatPreviewList, getRegistrarPaymentRefs } from '../../pages/registrar/registrarHelpers';
+import { formatPreviewList, getPaymentTicketSource, getRegistrarPaymentRefs } from '../../pages/registrar/registrarHelpers';
 import type { RegistrarPaymentInput, RegistrarPaymentSummary } from '../../api/registrarPayments';
 
 interface PaymentDialogProps {
@@ -144,10 +144,12 @@ const PaymentSession = ({
     }
   };
 
+  const ticket = isPaid && onPrintTicket
+    ? getPaymentTicketSource(appointment as Record<string, unknown>)
+    : null;
   const handlePrintAndClose = () => {
-    if (onPrintTicket) {
-      onPrintTicket(appointment);
-    }
+    if (!ticket || !onPrintTicket) return;
+    onPrintTicket(ticket);
     onClose();
   };
 
@@ -157,12 +159,12 @@ const PaymentSession = ({
 
   const actions = isPaid
     ? [
-        {
+        ...(ticket ? [{
           label: t('misc.pd_pechat_talona'),
           variant: 'primary',
           icon: <Printer size={16} />,
           onClick: handlePrintAndClose,
-        },
+        }] : []),
         {
           label: t('misc.pd_zakryt'),
           variant: 'secondary',
@@ -231,11 +233,6 @@ const PaymentSession = ({
             <br />
             Способ: <strong>{paymentMethods.find((method) => method.value === paymentMethod)?.label || paymentMethod}</strong>
           </p>
-          <div className="payment-success-cta">
-            <p className="payment-success-cta-text">
-              Теперь вы можете распечатать талон для пациента
-            </p>
-          </div>
         </div>
       ) : (
         <div>

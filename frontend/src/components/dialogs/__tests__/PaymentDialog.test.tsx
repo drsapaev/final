@@ -269,6 +269,46 @@ describe('PaymentDialog', () => {
     expect(screen.queryByText(/object Object/)).toBeNull();
   });
 
+  it.each([
+    { visit_id: 501 },
+    { queue_entry_id: 88, queue_position: 3 },
+    { queue_number: 0 },
+    { queue_numbers: [{ number: 'invalid' }] },
+    { queue_number: 9, available_actions: ['mark_paid'] },
+  ])('does not offer an unissued or disallowed ticket after payment %#', async (fields) => {
+    const onPrintTicket = vi.fn();
+    const row = { ...appointment, can_print_ticket: true, ...fields };
+    render(<PaymentDialog isOpen onClose={vi.fn()} appointment={row as typeof appointment}
+      onPrintTicket={onPrintTicket} onPaymentSuccess={vi.fn().mockResolvedValue(after)} />);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'misc.pd_oplatit' })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: 'misc.pd_oplatit' }));
+    await screen.findByRole('button', { name: 'misc.pd_zakryt' });
+    expect(screen.queryByRole('button', { name: 'misc.pd_pechat_talona' })).toBeNull();
+    expect(onPrintTicket).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { queue_number: 92 },
+    { queue_numbers: [{ number: 92 }, { number: 0, visit_id: 502 }] },
+    { print_tickets: [{ queue_number: 92 }, { visit_id: 502 }] },
+  ])('offers only the issued ticket after explicit selection %#', async (fields) => {
+    const onPrintTicket = vi.fn();
+    const row = { ...appointment, available_actions: ['print_ticket'], ...fields };
+    const pay = vi.fn().mockResolvedValue(after);
+    render(<PaymentDialog isOpen onClose={vi.fn()} appointment={row as typeof appointment}
+      onPrintTicket={onPrintTicket} onPaymentSuccess={pay} />);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'misc.pd_oplatit' })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: 'misc.pd_oplatit' }));
+    const print = await screen.findByRole('button', { name: 'misc.pd_pechat_talona' });
+    expect(onPrintTicket).not.toHaveBeenCalled();
+    fireEvent.click(print);
+    expect(onPrintTicket).toHaveBeenCalledTimes(1);
+    const source = onPrintTicket.mock.calls[0][0];
+    expect(source.print_tickets).toEqual('queue_number' in fields ? [] :
+      ['print_tickets' in fields ? { queue_number: 92 } : { number: 92 }]);
+    expect(pay).toHaveBeenCalledTimes(1);
+  });
+
   it('does not accept payment when loading the balance failed', async () => {
     vi.mocked(getRegistrarPaymentSummary).mockRejectedValue(new Error('network'));
     render(<PaymentDialog isOpen onClose={vi.fn()} appointment={appointment} onPaymentSuccess={vi.fn()} />);
