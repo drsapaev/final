@@ -6,10 +6,9 @@
  * Usage: node scripts/auditThemeUsage.js [--fix] [--strict] [--output=json|html|text]
  */
 
-const fs = require('fs');
-const path = require('path');
-const glob = require('glob');
-const { parse } = require('@babel/parser');
+import fs from 'node:fs';
+import path from 'node:path';
+import { globSync } from 'glob';
 
 // Color codes for console output
 const colors = {
@@ -26,11 +25,13 @@ class ThemeAudit {
     this.violations = [];
     this.warnings = [];
     this.filesScanned = 0;
+    this.sourceFilesFound = false;
+    const cwd = process.cwd();
     this.options = {
       strict: options.strict || false,
       fix: options.fix || false,
       outputFormat: options.output || 'text',
-      projectRoot: path.resolve(process.cwd(), 'frontend'),
+      projectRoot: path.basename(cwd).toLowerCase() === 'frontend' ? cwd : path.resolve(cwd, 'frontend'),
     };
   }
 
@@ -38,10 +39,18 @@ class ThemeAudit {
     console.log(`${colors.cyan}Starting Theme Audit...${colors.reset}`);
     console.log(`Project root: ${this.options.projectRoot}\n`);
 
+    if (!fs.existsSync(path.join(this.options.projectRoot, 'src'))) {
+      throw new Error('No theme audit source files found under the selected frontend root');
+    }
+
     // Scan for violations
     await this.scanComponents();
     await this.scanStyles();
     await this.scanImports();
+
+    if (!this.sourceFilesFound) {
+      throw new Error('No theme audit source files found under the selected frontend root');
+    }
 
     // Generate report
     this.generateReport();
@@ -51,7 +60,8 @@ class ThemeAudit {
     console.log(`${colors.blue}Scanning components...${colors.reset}`);
     const pattern = 'src/components/**/*.{jsx,tsx}';
     
-    const files = glob.sync(pattern, { cwd: this.options.projectRoot, absolute: true, nodir: true });
+    const files = globSync(pattern, { cwd: this.options.projectRoot, absolute: true, nodir: true });
+    this.sourceFilesFound ||= files.length > 0;
     this.filesScanned += files.length;
 
     for (const file of files) {
@@ -135,7 +145,8 @@ class ThemeAudit {
     console.log(`${colors.blue}Scanning CSS files...${colors.reset}`);
     const pattern = 'src/**/*.{css,module.css}';
     
-    const files = glob.sync(pattern, { cwd: this.options.projectRoot, absolute: true, nodir: true });
+    const files = globSync(pattern, { cwd: this.options.projectRoot, absolute: true, nodir: true });
+    this.sourceFilesFound ||= files.length > 0;
     
     for (const file of files) {
       // Legacy CSS files should be removed
@@ -158,7 +169,8 @@ class ThemeAudit {
     console.log(`${colors.blue}Scanning imports...${colors.reset}`);
     const pattern = 'src/**/*.{jsx,tsx}';
     
-    const files = glob.sync(pattern, { cwd: this.options.projectRoot, absolute: true, nodir: true });
+    const files = globSync(pattern, { cwd: this.options.projectRoot, absolute: true, nodir: true });
+    this.sourceFilesFound ||= files.length > 0;
     let importIssues = 0;
 
     for (const file of files) {
