@@ -49,9 +49,9 @@ class ThemeAudit {
 
   async scanComponents() {
     console.log(`${colors.blue}Scanning components...${colors.reset}`);
-    const pattern = path.join(this.options.projectRoot, 'src/components/**/*.{jsx,tsx}');
+    const pattern = 'src/components/**/*.{jsx,tsx}';
     
-    const files = glob.sync(pattern, { nodir: true });
+    const files = glob.sync(pattern, { cwd: this.options.projectRoot, absolute: true, nodir: true });
     this.filesScanned += files.length;
 
     for (const file of files) {
@@ -133,9 +133,9 @@ class ThemeAudit {
 
   async scanStyles() {
     console.log(`${colors.blue}Scanning CSS files...${colors.reset}`);
-    const pattern = path.join(this.options.projectRoot, 'src/**/*.{css,module.css}');
+    const pattern = 'src/**/*.{css,module.css}';
     
-    const files = glob.sync(pattern, { nodir: true });
+    const files = glob.sync(pattern, { cwd: this.options.projectRoot, absolute: true, nodir: true });
     
     for (const file of files) {
       // Legacy CSS files should be removed
@@ -156,9 +156,9 @@ class ThemeAudit {
 
   async scanImports() {
     console.log(`${colors.blue}Scanning imports...${colors.reset}`);
-    const pattern = path.join(this.options.projectRoot, 'src/**/*.{jsx,tsx}');
+    const pattern = 'src/**/*.{jsx,tsx}';
     
-    const files = glob.sync(pattern, { nodir: true });
+    const files = glob.sync(pattern, { cwd: this.options.projectRoot, absolute: true, nodir: true });
     let importIssues = 0;
 
     for (const file of files) {
