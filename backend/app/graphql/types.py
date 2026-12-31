@@ -67,6 +67,7 @@ class ServiceType:
     name: str
     code: str | None = None
     price: float | None = None
+    price_revision: int
     unit: str | None = None
     currency: str | None = None
     category_code: str | None = None

@@ -129640,6 +129640,22 @@
             "minProperties": 1,
             "title": "Updates"
           },
+          "expected_price_revisions": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "integer",
+                  "maximum": 2147483647.0,
+                  "minimum": 1.0
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Price Revisions"
+          },
           "comment": {
             "anyOf": [
               {
@@ -130234,6 +130250,11 @@
             ],
             "title": "Price"
           },
+          "price_revision": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Price Revision"
+          },
           "currency": {
             "anyOf": [
               {
@@ -130364,7 +130385,8 @@
         "type": "object",
         "required": [
           "id",
-          "name"
+          "name",
+          "price_revision"
         ],
         "title": "ServiceOut"
       },
@@ -130848,6 +130870,19 @@
       },
       "ServiceUpdate": {
         "properties": {
+          "expected_price_revision": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2147483647.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Price Revision"
+          },
           "code": {
             "anyOf": [
               {

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import logging
 import re
+from decimal import Decimal, InvalidOperation
+from types import SimpleNamespace
 from typing import Any
 
 from fastapi import HTTPException
@@ -39,6 +41,27 @@ _WEBSITE_PUBLICATION_BATCH_FIELDS = frozenset(
 )
 
 
+_MONETARY_FIELDS = frozenset({"price", "currency"})
+_REVISION_FIELDS = frozenset({"price_revision", "expected_price_revision", "expected_price_revisions"})
+
+
+class ServicePriceRevisionError(ValueError):
+    """A catalogue price precondition failed before any mutation."""
+
+    def __init__(self, code: str, service: Service):
+        super().__init__(code)
+        self.code = code
+        self.service_id = service.id
+        self.current_price_revision = service.price_revision
+
+    def as_detail(self) -> dict[str, Any]:
+        return {
+            "code": self.code,
+            "service_id": self.service_id,
+            "current_price_revision": self.current_price_revision,
+        }
+
+
 class ServicesApiService:
     """Handles business rules for services and service categories."""
 
@@ -49,6 +72,58 @@ class ServicesApiService:
     ):
         self.db = db
         self.repository = repository or ServicesApiRepository(db)
+
+    @staticmethod
+    def _result_snapshot(service: Service) -> SimpleNamespace:
+        # Capture the persisted response while still owning the row lock.
+        # A refresh after commit could otherwise report somebody else's price.
+        columns = {column.key: getattr(service, column.key) for column in Service.__table__.columns}
+        department = service.department
+        if department is not None and not isinstance(department, str):
+            department = next(
+                (value for key in ("key", "name_ru", "name", "code")
+                 if isinstance(value := getattr(department, key, None), str) and value.strip()),
+                None,
+            )
+        return SimpleNamespace(**columns, department=department)
+
+    @staticmethod
+    def _monetary_changes(service: Service, updates: dict[str, Any]) -> dict[str, Any]:
+        changed = {}
+        for field in _MONETARY_FIELDS.intersection(updates):
+            incoming, current = updates[field], getattr(service, field)
+            if field == "price" and incoming is not None:
+                try:
+                    incoming = Decimal(str(incoming))
+                except (InvalidOperation, ValueError) as exc:
+                    raise ValueError("Invalid service price") from exc
+                if not incoming.is_finite():
+                    raise ValueError("Invalid service price")
+            if incoming != current:
+                changed[field] = incoming
+        return changed
+
+    def _price_checked_updates(
+        self, service: Service, updates: dict[str, Any], expected: int | None
+    ) -> dict[str, Any]:
+        if not _MONETARY_FIELDS.intersection(updates):
+            return updates
+        try:
+            if expected is not None and (
+                type(expected) is not int or expected < 1 or expected > 2147483647
+            ):
+                raise ValueError("Invalid expected service price revision")
+            if expected is not None and expected != service.price_revision:
+                raise ServicePriceRevisionError("service_price_revision_conflict", service)
+            changes = self._monetary_changes(service, updates)
+            if changes and expected is None:
+                raise ServicePriceRevisionError("service_price_revision_required", service)
+        except ValueError:
+            self.db.rollback()
+            raise
+        # Versionless legacy metadata edits may include unchanged price/currency;
+        # remove these no-ops, never treat them as authorization to change money.
+        return {**{k: v for k, v in updates.items() if k not in _MONETARY_FIELDS}, **changes}
 
     @staticmethod
     def _normalize_category_code_value(value: Any) -> str:
@@ -176,7 +251,8 @@ class ServicesApiService:
         old_service: Service | None = None,
         user_id: int | None = None,
         comment: str | None = None,
-    ) -> None:
+        snapshot: bool = False,
+    ) -> SimpleNamespace | None:
         try:
             # Read the persisted values (including numeric rounding) while
             # the writer still owns the row and queue-scope locks.
@@ -192,11 +268,14 @@ class ServicesApiService:
                     user_id=user_id,
                     comment=comment,
                 )
+            result = self._result_snapshot(service) if snapshot else None
             self.repository.commit()
         except Exception:
             self.db.rollback()
             raise
-        self.repository.refresh(service)
+        if not snapshot:
+            self.repository.refresh(service)
+        return result
 
     def list_service_categories(self, *, active: bool | None):
         return self.repository.list_service_categories(active=active)
@@ -395,7 +474,8 @@ class ServicesApiService:
         return service
 
     def update_service(
-        self, *, service_id: int, service_data, user_id: int | None = None
+        self, *, service_id: int, service_data, user_id: int | None = None,
+        expected_price_revision: int | None = None,
     ):
         # RQ-17 round-2 (P1-2): row-level serialization ДО вычисления
         # effective old_tag -- конкурентный writer той же Service
@@ -417,6 +497,21 @@ class ServicesApiService:
                 else dict(service_data)
             )
         )
+
+        update_data.pop("expected_price_revision", None)
+        if _REVISION_FIELDS.intersection(update_data):
+            self.db.rollback()
+            raise ValueError("Service price revision is server-owned")
+        monetary_supplied = bool(_MONETARY_FIELDS.intersection(update_data))
+        update_data = self._price_checked_updates(
+            service, update_data, expected_price_revision
+        )
+        if monetary_supplied and set(update_data) == {"updated_at"}:
+            update_data.clear()
+        if not update_data:
+            result = self._result_snapshot(service)
+            self.repository.commit()
+            return result
 
         if self._should_validate_service_code_alignment(update_data, service):
             validation_payload = self._service_validation_payload(service)
@@ -521,10 +616,9 @@ class ServicesApiService:
             for tag in affected_tags:
                 validate_tag_owner_invariant(db, tag, today)
 
-        self._commit_service_with_audit(
-            service, old_service=old_service, user_id=user_id
+        return self._commit_service_with_audit(
+            service, old_service=old_service, user_id=user_id, snapshot=True
         )
-        return service
 
     def delete_service(
         self, *, service_id: int, user_id: int | None = None
@@ -579,6 +673,7 @@ class ServicesApiService:
         updates: dict[str, Any],
         comment: str | None = None,
         user_id: int | None = None,
+        expected_price_revisions: dict[str, int] | None = None,
     ) -> tuple[list[int], list[dict[str, Any]]]:
         """RQ-17 round-2 (P1-1): batch -- равноправный writer того же
         serialization-scope, а не прямой setattr-обход инварианта §3.1.
@@ -603,6 +698,16 @@ class ServicesApiService:
         поведения endpoint'а).
         """
         from sqlalchemy.exc import SQLAlchemyError
+
+        if _REVISION_FIELDS.intersection(updates):
+            raise ValueError("Service price revision is server-owned")
+        monetary = bool(_MONETARY_FIELDS.intersection(updates))
+        if monetary:
+            ids = {str(service_id) for service_id in service_ids}
+            if len(ids) != len(service_ids):
+                raise ValueError("Duplicate services in monetary batch")
+            if expected_price_revisions is not None and set(expected_price_revisions) != ids:
+                raise ValueError("Expected price revisions must match the selected services")
 
         active_fields = [field for field in ("active", "is_active") if field in updates]
         if active_fields:
@@ -669,8 +774,21 @@ class ServicesApiService:
         services = [
             by_id[service_id] for service_id in service_ids if service_id in by_id
         ]
+        if monetary and failed_services:
+            self.db.rollback()
+            raise ValueError("All services must exist for a monetary batch")
         if not services:
             return [], failed_services
+        per_service_updates = {
+            service.id: self._price_checked_updates(
+                service, updates,
+                expected_price_revisions.get(str(service.id))
+                if expected_price_revisions is not None else None,
+            )
+            for service in services
+        }
+        # Validate every locked row before any mutation/audit. Unchanged legacy
+        # monetary fields are stripped independently for each service.
 
         retag_requested = "queue_tag" in updates
         owner_sensitive_flip = ("active" in updates) or ("requires_doctor" in updates)
@@ -708,7 +826,7 @@ class ServicesApiService:
         }
         try:
             for service in services:
-                for field, value in updates.items():
+                for field, value in per_service_updates[service.id].items():
                     if hasattr(service, field):
                         setattr(service, field, value)
                 if updates.get("active") is False:
@@ -734,7 +852,11 @@ class ServicesApiService:
             # нарушалась, row/advisory-локи освобождались до конца
             # критической секции, конкурентный writer мог изменить строку
             # до формирования следующего audit snapshot.
+            db.flush()
             for service in services:
+                if not per_service_updates[service.id]:
+                    continue
+                self.repository.refresh(service)
                 self.repository.log_service_update(
                     service_id=service.id,
                     old_service=old_snapshots[service.id],
@@ -742,17 +864,18 @@ class ServicesApiService:
                     user_id=user_id,
                     comment=f"Batch update: {comment}" if comment else "Batch update",
                 )
+            # Monetary values, trigger-owned revisions and audit commit together.
+            self.repository.commit()
         except OwnerInvariantViolation:
             db.rollback()
             raise
         except SQLAlchemyError as exc:
             db.rollback()
             raise ValueError(f"Batch update failed: {exc}") from exc
+        except Exception:
+            db.rollback()
+            raise
 
-        # single commit: изменения Service и весь audit одной транзакцией
-        self.repository.commit()
-        for service in services:
-            self.repository.refresh(service)
         return [service.id for service in services], failed_services
 
     def list_doctors_temp(self, *, limit: int, offset: int):

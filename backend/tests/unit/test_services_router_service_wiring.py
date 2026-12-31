@@ -48,6 +48,7 @@ def test_get_service_endpoint_delegates_to_service(client, auth_headers, monkeyp
             department="cardiology",
             unit="service",
             price=125000,
+            price_revision=3,
             currency="UZS",
             active=True,
             category_id=5,
@@ -71,6 +72,7 @@ def test_get_service_endpoint_delegates_to_service(client, auth_headers, monkeyp
     assert payload["id"] == 42
     assert payload["code"] == "K01"
     assert payload["name"] == "Consultation"
+    assert payload["price_revision"] == 3
     assert captured["service_id"] == 42
 
 
@@ -88,6 +90,7 @@ def test_list_services_serializes_department_relationship(client, monkeypatch) -
                 department=SimpleNamespace(key="cardio", name_ru="Кардиология"),
                 unit="service",
                 price=50000,
+                price_revision=7,
                 currency="UZS",
                 active=True,
                 category_id=3,
@@ -111,6 +114,7 @@ def test_list_services_serializes_department_relationship(client, monkeypatch) -
     assert payload[0]["id"] == 7
     assert payload[0]["department"] == "cardio"
     assert payload[0]["department_key"] == "cardio"
+    assert payload[0]["price_revision"] == 7
     assert captured["active"] is True
 
 

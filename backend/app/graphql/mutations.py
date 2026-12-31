@@ -69,7 +69,10 @@ from app.services.queue_claim_service import (
 )
 from app.services.queue_position_notifications import notify_patient_called_sync
 from app.services.queue_service import queue_service
-from app.services.services_api_service import ServicesApiService
+from app.services.services_api_service import (
+    ServicePriceRevisionError,
+    ServicesApiService,
+)
 from app.services.visit_lifecycle_service import VisitLifecycleService
 
 logger = logging.getLogger(__name__)
@@ -1072,7 +1075,8 @@ class Mutation:
     @strawberry.mutation
     @offloop
     def update_service_price(
-        self, info: strawberry.Info, id: int, price: float
+        self, info: strawberry.Info, id: int, price: float,
+        expected_price_revision: int | None = None,
     ) -> ServiceMutationResponse:
         """Обновить цену услуги (SSOT: ServicesApiService.update_service)"""
         # Codex P2 (round-15): аудит изменения цены должен указывать
@@ -1103,6 +1107,11 @@ class Mutation:
                         service_id=id,
                         service_data={"price": price, "updated_at": datetime.now(UTC)},
                         user_id=actor.id,
+                        expected_price_revision=expected_price_revision,
+                    )
+                except ServicePriceRevisionError as exc:
+                    return ServiceMutationResponse(
+                        success=False, message=exc.code, errors=[exc.code.upper()]
                     )
                 except LookupError:
                     return ServiceMutationResponse(

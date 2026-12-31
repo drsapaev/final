@@ -536,6 +536,7 @@ def test_batch_update_requires_doctor_on_resource_tag_rejected_atomic(
         ServicesApiService(db_session).batch_update_services(
             service_ids=[service.id],
             updates={"price": 555, "requires_doctor": True},
+            expected_price_revisions={str(service.id): service.price_revision},
         )
     db_session.expire_all()
     row = db_session.get(Service, service.id)
@@ -588,6 +589,7 @@ def test_batch_update_price_only_skips_invariant_scope(
     updated, failed = ServicesApiService(db_session).batch_update_services(
         service_ids=[service_a.id, service_b.id],
         updates={"price": 100, "duration_minutes": 30},
+        expected_price_revisions={str(row.id): row.price_revision for row in (service_a, service_b)},
     )
     assert updated == [service_a.id, service_b.id]
     assert failed == []
@@ -616,7 +618,7 @@ def test_batch_update_missing_ids_reported_found_updated(
     endpoint'а), найденные обновляются в той же транзакции."""
     service = _make_service(db_session, name="Есть", queue_tag="btag6")
     updated, failed = ServicesApiService(db_session).batch_update_services(
-        service_ids=[service.id, 10_000_001], updates={"price": 42}
+        service_ids=[service.id, 10_000_001], updates={"duration_minutes": 42}
     )
     assert updated == [service.id]
     assert failed == [{"service_id": 10_000_001, "error": "Услуга не найдена"}]
@@ -1529,6 +1531,7 @@ def test_pin21_batch_audit_rows_share_single_commit_transaction(
     ServicesApiService(db_session).batch_update_services(
         service_ids=[service.id],
         updates={"price": 777},
+        expected_price_revisions={str(service.id): service.price_revision},
         comment="single-commit boundary pin",
     )
 
@@ -1590,6 +1593,7 @@ def test_single_service_writer_commits_audit_atomically(operation: str) -> None:
                     service_id=service_id,
                     service_data={"price": Decimal("123.456")},
                     user_id=actor_id,
+                    expected_price_revision=1,
                 ).id
             return writer.delete_service(service_id=service_id, user_id=actor_id)["service_id"]
 
@@ -1638,3 +1642,187 @@ def test_single_service_writer_commits_audit_atomically(operation: str) -> None:
                     assert audit.old_values["price"] == 0.0
     finally:
         _pg_cleanup(admin_engine, engine, schema)
+
+
+@pytest.mark.parametrize("database_kind", ["sqlite", "postgresql"])
+def test_catalog_price_revision_rest_contract(database_kind, monkeypatch):
+    """Real catalogue router/auth with fresh committed sessions, never live data."""
+    import os
+    from uuid import uuid4
+
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.engine import make_url
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    from app.api.deps import get_db
+    from app.api.v1.endpoints.services import router
+    from app.db import base  # noqa: F401
+    from app.db import session as db_session_module
+    from app.db.base_class import Base
+    from app.graphql.schema import graphql_router
+    from app.models.service_audit import ServiceAuditLog
+    from app.services.authentication_service import authentication_service
+
+    if database_kind == "postgresql":
+        if os.environ.get("SERVICE_PRICE_CAS_PG_TEST") != "1":
+            pytest.skip("requires explicitly authorized disposable PG database")
+        from tests._pg_admin_guard import is_local_admin_dsn
+
+        dsn = os.environ["DATABASE_URL"]
+        database = os.environ["SERVICE_PRICE_CAS_PG_DATABASE"]
+        assert is_local_admin_dsn(dsn)
+        assert database.startswith("clinic_test_price_")
+        assert make_url(dsn).database == database
+        engine = create_engine(dsn)
+        with engine.connect() as check:
+            assert check.scalar(text("SELECT current_database()")) == database
+            expected = ScriptDirectory.from_config(Config("alembic.ini")).get_current_head()
+            assert expected is not None
+            assert check.scalar(text("SELECT version_num FROM alembic_version")) == expected
+    else:
+        engine = create_engine(
+            "sqlite://", poolclass=StaticPool,
+            connect_args={"check_same_thread": False},
+        )
+        Base.metadata.create_all(engine)
+
+    try:
+        suffix = uuid4().hex[:12]
+        with Session(engine) as seed:
+            actor = _make_user(seed, username=f"synthetic_price_{suffix}")
+            target = Service(name=f"SYNTHETIC price {suffix}", price=12000, active=True)
+            control = Service(name=f"SYNTHETIC control {suffix}", price=17000, active=True)
+            seed.add_all([target, control])
+            seed.commit()
+            target_id, control_id, actor_id = target.id, control.id, actor.id
+            token = authentication_service.create_access_token(
+                {"sub": str(actor_id), "username": actor.username, "role": actor.role,
+                 "is_active": actor.is_active, "is_superuser": actor.is_superuser}
+            )
+        headers = {"Authorization": f"Bearer {token}"}
+        test_app = FastAPI()
+        test_app.include_router(router, prefix="/api/v1/services")
+        test_app.include_router(graphql_router, prefix="/api")
+        monkeypatch.setattr(db_session_module, "SessionLocal", sessionmaker(bind=engine))
+
+        def synthetic_db():
+            with Session(engine) as db:
+                yield db
+
+        test_app.dependency_overrides[get_db] = synthetic_db
+        path = f"/api/v1/services/{target_id}"
+        control_path = f"/api/v1/services/{control_id}"
+        batch_path = "/api/v1/services/admin/batch-update"
+
+        with TestClient(test_app) as http:
+            def get(path):
+                response = http.get(path, headers=headers)
+                assert response.status_code == 200, response.text
+                return response.json()
+
+            def put(payload, status=200):
+                response = http.put(path, headers=headers, json=payload)
+                assert response.status_code == status, response.text
+                return response.json()
+
+            first = get(path)
+            assert (first["price"], first["price_revision"]) == (12000, 1)
+            assert (get(control_path)["price"], get(control_path)["price_revision"]) == (17000, 1)
+
+            b = put({"price": 25000, "expected_price_revision": 1})
+            assert (b["price"], b["price_revision"]) == (25000, 2)
+            stale = put({"price": 0, "expected_price_revision": 1}, 409)
+            assert stale["detail"] == {
+                "code": "service_price_revision_conflict",
+                "service_id": target_id,
+                "current_price_revision": 2,
+            }
+            assert (get(path)["price"], get(path)["price_revision"]) == (25000, 2)
+
+            name = f"SYNTHETIC renamed {suffix}"
+            assert put({"name": name})["price_revision"] == 2
+            blocked = put({"name": "should not commit", "price": 12000}, 409)
+            assert blocked["detail"]["code"] == "service_price_revision_required"
+            assert get(path)["name"] == name
+            equal = put({"name": name, "price": 25000})
+            assert (equal["price"], equal["price_revision"]) == (25000, 2)
+
+            # ABA and invalid expected revision.
+            aba = put({"price": 12000, "expected_price_revision": 2})
+            assert aba["price_revision"] == 3
+            assert put({"price": 12000, "expected_price_revision": 1}, 409)["detail"]["code"] == "service_price_revision_conflict"
+            assert put({"price": 1, "expected_price_revision": True}, 422)
+            before = get(path)
+            stale_batch = http.post(
+                batch_path, headers=headers,
+                json={"service_ids": [target_id, control_id], "updates": {"price": 0},
+                      "expected_price_revisions": {str(target_id): 2, str(control_id): 1}},
+            )
+            assert stale_batch.status_code == 409, stale_batch.text
+            assert get(path)["price_revision"] == before["price_revision"]
+            assert get(control_path)["price"] == 17000
+            assert get(control_path)["price_revision"] == 1
+            with Session(engine) as observer:
+                assert observer.query(ServiceAuditLog).filter(
+                    ServiceAuditLog.service_id == control_id
+                ).count() == 0
+
+            valid_batch = http.post(
+                batch_path, headers=headers,
+                json={"service_ids": [control_id, target_id], "updates": {"price": 0},
+                      "expected_price_revisions": {str(target_id): 3, str(control_id): 1}},
+            )
+            assert valid_batch.status_code == 200, valid_batch.text
+            assert valid_batch.json()["updated_count"] == 2
+            assert (get(path)["price"], get(path)["price_revision"]) == (0, 4)
+            assert (get(control_path)["price"], get(control_path)["price_revision"]) == (0, 2)
+            direct_revision = http.post(
+                batch_path, headers=headers,
+                json={"service_ids": [target_id], "updates": {"price_revision": 1}},
+            )
+            assert direct_revision.status_code == 400
+            assert get(path)["price_revision"] == 4
+
+            def graphql_price(args):
+                response = http.post(
+                    "/api/graphql", headers=headers,
+                    json={"query": f"mutation {{ updateServicePrice(id: {target_id}, {args}) "
+                          "{ success errors service { price priceRevision } } }"},
+                )
+                assert response.status_code == 200, response.text
+                body = response.json()
+                assert not body.get("errors"), body
+                return body["data"]["updateServicePrice"]
+
+            stale_gql = graphql_price("price: 5000, expectedPriceRevision: 3")
+            assert stale_gql["success"] is False
+            assert stale_gql["errors"] == ["SERVICE_PRICE_REVISION_CONFLICT"]
+            old_gql = graphql_price("price: 5000")
+            assert old_gql["success"] is False
+            assert old_gql["errors"] == ["SERVICE_PRICE_REVISION_REQUIRED"]
+            accepted_gql = graphql_price("price: 5000, expectedPriceRevision: 4")
+            assert accepted_gql["success"] is True
+            assert accepted_gql["service"] == {"price": 5000, "priceRevision": 5}
+            assert (get(path)["price"], get(path)["price_revision"]) == (5000, 5)
+
+        with Session(engine) as observer:
+            audits = observer.query(ServiceAuditLog).filter(
+                ServiceAuditLog.service_id == target_id
+            ).order_by(ServiceAuditLog.id).all()
+            assert [a.changes["price"] for a in audits if a.changes and "price" in a.changes] == [
+                {"old": 12000, "new": 25000},
+                {"old": 25000, "new": 12000},
+                {"old": 12000, "new": 0},
+                {"old": 0, "new": 5000},
+            ]
+            assert all(a.user_id == actor_id for a in audits)
+            assert observer.query(ServiceAuditLog).filter(
+                ServiceAuditLog.service_id == control_id
+            ).count() == 1
+    finally:
+        engine.dispose()

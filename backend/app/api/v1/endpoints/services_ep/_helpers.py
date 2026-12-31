@@ -4,7 +4,7 @@ import logging  # noqa: F401
 import re  # noqa: F401
 from datetime import datetime  # noqa: F401
 from decimal import Decimal  # noqa: F401
-from typing import Any  # noqa: F401
+from typing import Annotated, Any  # noqa: F401
 
 from fastapi import APIRouter, Depends, HTTPException, Query  # noqa: F401
 from pydantic import BaseModel, ConfigDict, Field  # noqa: F401
@@ -64,6 +64,7 @@ class ServiceOut(BaseModel):
     department: str | None = None
     unit: str | None = None
     price: float | None = None
+    price_revision: int = Field(ge=1)
     currency: str | None = None
     active: bool = True
     category_id: int | None = None
@@ -104,7 +105,11 @@ class ServiceCreate(BaseModel):
     )  # ✅ ДОБАВЛЕНО: связь с отделением
 
 
+PriceRevision = Annotated[int, Field(strict=True, ge=1, le=2147483647)]
+
+
 class ServiceUpdate(BaseModel):
+    expected_price_revision: PriceRevision | None = None
     code: str | None = Field(None, max_length=32)
     name: str | None = Field(None, max_length=256)
     department: str | None = Field(None, max_length=64)
@@ -294,6 +299,7 @@ def _row_to_out(r) -> ServiceOut:
         department=department,
         unit=r.unit,
         price=price,
+        price_revision=r.price_revision,
         currency=r.currency,
         active=bool(r.active),
         category_id=r.category_id,
