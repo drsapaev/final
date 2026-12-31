@@ -15,6 +15,8 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('../../stores/auth', () => ({
+  getState: () => ({ profile: mocks.profile }),
+  subscribe: () => () => {},
   default: {
     getState: () => ({ profile: mocks.profile }),
     subscribe: () => () => {},
