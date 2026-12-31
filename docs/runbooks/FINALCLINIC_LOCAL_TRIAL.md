@@ -49,10 +49,11 @@ process-only bindings, never command arguments or logs. Keys must be for the
 trial and compatible with its MFA data; if unavailable, stop. Set
 TRIAL_ISOLATION_CONFIRMED=1 only after the controls above are in place.
 This is an operator acknowledgement, not automated proof.
+Failed startup and loss of the listener both result in nonzero exit.
 
 From the backend directory with its dedicated Windows x64 CPython 3.11
 virtual environment and verified clinic-native profile (WINDOWS_BACKEND_NATIVE.md):
-`python -I app/core/local_trial.py`. Do not run a generic app.main listener
+`python -I -B app/core/local_trial.py`. Do not run a generic app.main listener
 instead. The launcher replaces its own environment, checks the actual engine
 on checkout, then mounts the normal app behind a narrow route allowlist.
 Authentication, MFA, CSRF, audit and existing authorization still apply.

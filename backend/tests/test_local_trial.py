@@ -297,3 +297,13 @@ def test_native_profile_is_mandatory_before_engine_import(monkeypatch):
     with pytest.raises(RuntimeError, match="Local trial prerequisites"):
         trial._configure_native()
     package.windows_native.configure.assert_called_once_with()
+
+
+@pytest.mark.parametrize(
+    "started,lost,result", [(False, False, 1), (True, True, 1), (True, False, 0)]
+)
+def test_launcher_reports_failed_start_or_listener_loss(started, lost, result):
+    runner, server = MagicMock(), MagicMock()
+    server.started, server.listener_lost = started, lost
+    assert trial._run_server(runner, server) == result
+    runner.run.assert_called_once_with(server.serve.return_value)

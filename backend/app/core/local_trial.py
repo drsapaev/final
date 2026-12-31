@@ -229,9 +229,12 @@ def _launch():
     os.environ.update(profile)
     # Create the Windows event loop (including its local wake-up pair) before
     # fencing application network calls. Never widen the permitted API ports.
-    with asyncio.Runner() as runner:
+    sys.path.insert(0, str(root))
+    from app.windows_server import create_loop
+
+    with asyncio.Runner(loop_factory=create_loop) as runner:
         runner.get_loop()
-        _serve(runner, root, profile)
+        return _serve(runner, profile)
 
 
 def _configure_native():
@@ -240,9 +243,9 @@ def _configure_native():
     _require(windows_native.configure() is True)
 
 
-def _serve(runner, root, profile):
+def _serve(runner, profile):
     sys.addaudithook(_network_policy)
-    sys.path.insert(0, str(root))
+
     _configure_native()
 
     import uvicorn
@@ -250,6 +253,7 @@ def _serve(runner, root, profile):
 
     from app.core import local_trial
     from app.db.session import engine
+    from app.windows_server import WindowsServer
 
     _require("app.main" not in sys.modules)
     _require(
@@ -274,13 +278,19 @@ def _serve(runner, root, profile):
         port=PORT,
         proxy_headers=False,
         access_log=False,
+        timeout_graceful_shutdown=30,
         lifespan="on",
         workers=1,
         reload=False,
         ws="none",
     )
-    runner.run(uvicorn.Server(config).serve())
+    return _run_server(runner, WindowsServer(config))
+
+
+def _run_server(runner, server):
+    runner.run(server.serve())
+    return 0 if server.started and not server.listener_lost else 1
 
 
 if __name__ == "__main__":
-    _launch()
+    raise SystemExit(_launch())
