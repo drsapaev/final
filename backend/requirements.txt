@@ -1,6 +1,6 @@
 fastapi>=0.121,<0.164
 opentelemetry-api>=1.44,<=1.46.2,!=1.46.0.*,!=1.46.1.*  # Keep old logger API range; 1.46.2 restores positional and legacy keyword compatibility.
-uvicorn[standard]>=0.29,<0.55
+uvicorn[standard]>=0.29,<0.59
 pydantic>=2.7,<2.15
 pydantic-settings>=2.14.1,<2.17
 SQLAlchemy[asyncio]>=2.0,<2.2

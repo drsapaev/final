@@ -67,7 +67,7 @@ dependencies = [
   # Web framework & ASGI
   "fastapi>=0.121,<0.164",
   "opentelemetry-api>=1.44,<=1.46.2,!=1.46.0.*,!=1.46.1.*",  # Keep old logger API range; 1.46.2 restores positional and legacy keyword compatibility.
-  "uvicorn[standard]>=0.29,<0.55",
+  "uvicorn[standard]>=0.29,<0.59",
   "starlette>=0.40,<1.4",
   "python-multipart>=0.0.32,<0.0.33",
   "aiofiles>=24.1,<25.0",
