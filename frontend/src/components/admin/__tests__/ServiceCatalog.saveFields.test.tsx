@@ -152,6 +152,55 @@ describe('ServiceCatalog save payload fields (RQ-06.a)', () => {
     });
   });
 
+  it.each([
+    { price: 0, display: '0 UZS' },
+    { price: null, display: 'Не указана' },
+  ])('preserves $price when another field is edited', async ({ price, display }) => {
+    vi.mocked(api.get).mockResolvedValueOnce({
+      data: [{ ...syntheticService, price }],
+    });
+    const user = userEvent.setup();
+    await renderCatalog();
+
+    expect(screen.getByText(display)).toBeInTheDocument();
+    await user.click(catalogAction('Edit service Синтетическая консультация'));
+    const form = serviceForm('Редактирование услуги');
+    const priceContainer = form.getByText('Цена').closest('div');
+    expect(priceContainer).not.toBeNull();
+    const priceInput = within(priceContainer as HTMLElement).getByRole('spinbutton');
+    expect(priceInput).toHaveValue(price);
+
+    fillNumberField('Длительность (мин)', '60');
+    await user.click(form.getByRole('button', { name: 'Сохранить' }));
+    await user.click(catalogAction(/Подтвердить \d+ изменений/));
+
+    await waitFor(() => {
+      expect(api.put).toHaveBeenCalledWith(
+        '/services/5',
+        expect.objectContaining({ price, duration_minutes: 60 })
+      );
+    });
+  });
+
+  it('saves a deliberately typed zero rather than an unset price', async () => {
+    const user = userEvent.setup();
+    await renderCatalog();
+
+    await user.click(screen.getAllByRole('button', { name: 'Добавить услугу' })[0]);
+    const form = serviceForm('Добавление услуги');
+    await fillName(user, 'Синтетическая бесплатная услуга');
+    fillNumberField('Цена', '0');
+
+    await user.click(form.getByRole('button', { name: 'Сохранить' }));
+
+    await waitFor(() => {
+      expect(api.post).toHaveBeenCalledWith(
+        '/services',
+        expect.objectContaining({ price: 0 })
+      );
+    });
+  });
+
   it('saves the typed price and duration of a new service instead of parsing the code field', async () => {
     const user = userEvent.setup();
     await renderCatalog();
