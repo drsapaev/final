@@ -4,10 +4,9 @@ Run after owner mapping and all-free role provisioning, in the caller's
 transaction. No grant, role change, runtime hook or production target.
 """
 
+from app.db.capability_namespace import capability_schema_name
 from psycopg import Connection, sql
 from psycopg.pq import TransactionStatus
-
-from app.db.capability_namespace import capability_schema_name
 
 _CAP = capability_schema_name("public")
 # Exact 0114 public-schema body, with just its server-specific digest parameter.
@@ -67,7 +66,17 @@ def _target(db: Connection) -> None:
     _require(
         db.execute(
             """SELECT current_database()='clinic_test_cart' AND session_user='synthetic_admin'
-            AND current_user='km17_owner' AND inet_server_port()>40000
+               AND inet_server_port()>40000"""
+        ).fetchone() == (True,),
+        "Expected dedicated restore with restricted owner and runtime",
+    )
+    _owner(db)
+
+
+def _owner(db: Connection) -> None:
+    _require(
+        db.execute(
+            """SELECT current_user='km17_owner'
             AND inet_server_addr()='127.0.0.1'::inet AND inet_client_addr()='127.0.0.1'::inet
             AND current_setting('cluster_name')='kosmed_recovery_1712'
             AND current_setting('server_version_num')='170012'
@@ -200,13 +209,18 @@ def provision(db: Connection) -> None:
         db.execute("SET LOCAL search_path=pg_catalog")
         db.execute("SET LOCAL lock_timeout='2s'")
         _target(db)
-        db.execute("""LOCK TABLE public.all_free_requests, public.all_free_request_lines,
-                   public.all_free_request_events, public.payment_invoices,
-                   public.payment_invoice_visits IN ACCESS EXCLUSIVE MODE""")
-        _pin(db)
-        for table in ("payment_invoices", "payment_invoice_visits"):
-            _cart(db, table)
+        _apply_locked(db)
         db.execute(
             "SELECT set_config('search_path',%s,true),set_config('lock_timeout',%s,true)",
             (path, timeout),
         )
+
+
+def _apply_locked(db: Connection) -> None:
+    """Shared policy changes inside an already validated owner transaction."""
+    db.execute("""LOCK TABLE public.all_free_requests, public.all_free_request_lines,
+               public.all_free_request_events, public.payment_invoices,
+               public.payment_invoice_visits IN ACCESS EXCLUSIVE MODE""")
+    _pin(db)
+    for table in ("payment_invoices", "payment_invoice_visits"):
+        _cart(db, table)

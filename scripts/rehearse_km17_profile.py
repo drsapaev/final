@@ -14,11 +14,11 @@ from pathlib import Path
 from alembic.config import Config
 from alembic.runtime.environment import EnvironmentContext
 from alembic.script import ScriptDirectory
-from sqlalchemy.engine import Connection
-
 from app.db.capability_namespace import capability_schema_name
 from app.db.financial_capability_contract import financial_contract_is_valid
 from app.db.windows_roles import verify_recovery_migration_revision
+from sqlalchemy.engine import Connection
+
 from scripts import provision_all_free_backend_role as requests
 from scripts import provision_km17_guard_policies as guards
 
@@ -86,6 +86,12 @@ def _check_target(db, system_id, data_dir):
         and data_dir.name == "data" and data_dir.is_relative_to(HERE.parent / ".scratch"),
         "Wrong restore identity or directory",
     )
+    _lock_baseline(db)
+
+
+def _lock_baseline(db):
+    """Shared catalog/empty-data boundary after a verified target check."""
+    q = db.exec_driver_sql
     _require(
         q("""SELECT NOT (o.rolcanlogin OR o.rolsuper OR o.rolbypassrls OR o.rolcreatedb
                          OR o.rolcreaterole OR o.rolreplication)
@@ -238,6 +244,11 @@ def missing_prerequisites(db: Connection) -> tuple[str, ...]:
             AND session_user IN ('km17_app','synthetic_admin')""").scalar_one() is True,
         "Expected disposable profile check",
     )
+    return _missing(db)
+
+
+def _missing(db):
+    q = db.exec_driver_sql
     gaps = []
     for role in ("km17_migrator", "km17_reader"):
         if not q("SELECT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname=%s AND rolcanlogin)",
@@ -275,24 +286,30 @@ def rehearse(db: Connection, *, system_id: str, data_dir: Path) -> tuple[str, ..
         q("SET LOCAL lock_timeout='2s'")
         q("SET LOCAL statement_timeout='45s'")
         _check_target(db, system_id, data_dir)
-        _financial_contract(db, "pg_database_owner")
-        _map_owners(db)
-        _financial_contract(db, "km17_owner")
-        q("SET LOCAL ROLE km17_owner")
-        q("SET LOCAL search_path=public")
-        _upgrade(db)
-        q("SET LOCAL search_path=pg_catalog")
-        q("SET LOCAL lock_timeout='2s'")
-        requests.provision(_SingleTransaction(db), "public", "km17_app", expected_owner="km17_owner")
-        for table in FINANCE:
-            q(f"ALTER TABLE public.{table} FORCE ROW LEVEL SECURITY")
-        raw = db.connection.driver_connection
-        guards.provision(raw)
-        for overlay in ("reads", "refunds"):
-            raw.execute((HERE / f"provision_km17_cashier_{overlay}.psql").read_text(encoding="utf-8"))
-        _financial_contract(db, "km17_owner")
-        q("SET LOCAL ROLE NONE")
+        _migrate_locked(db, guards.provision)
         gaps = missing_prerequisites(db)
         for key, value in saved.items():
             q("SELECT pg_catalog.set_config(%s,%s,true)", (key, value))
         return gaps
+
+
+def _migrate_locked(db, guard_policies):
+    """Internal body. The caller holds the verified 0177 locks and a savepoint."""
+    q = db.exec_driver_sql
+    _financial_contract(db, "pg_database_owner")
+    _map_owners(db)
+    _financial_contract(db, "km17_owner")
+    q("SET LOCAL ROLE km17_owner")
+    q("SET LOCAL search_path=public")
+    _upgrade(db)
+    q("SET LOCAL search_path=pg_catalog")
+    q("SET LOCAL lock_timeout='2s'")
+    requests.provision(_SingleTransaction(db), "public", "km17_app", expected_owner="km17_owner")
+    for table in FINANCE:
+        q(f"ALTER TABLE public.{table} FORCE ROW LEVEL SECURITY")
+    raw = db.connection.driver_connection
+    guard_policies(raw)
+    for overlay in ("reads", "refunds"):
+        raw.execute((HERE / f"provision_km17_cashier_{overlay}.psql").read_text(encoding="utf-8"))
+    _financial_contract(db, "km17_owner")
+    q("SET LOCAL ROLE NONE")
