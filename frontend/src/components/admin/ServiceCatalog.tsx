@@ -1334,6 +1334,7 @@ const ServiceCatalog = () => {
       <div className="admin-modal-overlay">
         <div className="admin-modal-body-catalog-700">
       <ServiceForm
+        key={editingService ? String(editingService.id) : 'new'}
         service={editingService}
         categories={categories}
         doctors={doctors}

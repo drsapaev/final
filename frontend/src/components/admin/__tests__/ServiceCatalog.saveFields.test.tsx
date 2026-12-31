@@ -578,6 +578,240 @@ describe('ServiceCatalog save payload fields (RQ-06.a)', () => {
       expect(api.put).toHaveBeenNthCalledWith(2, '/services/5', expect.objectContaining({ price: 25000, expected_price_revision: 2 }));
     });
 
+    it('does not transfer a service draft to another row through keyboard navigation during price refresh', async () => {
+      const user = userEvent.setup();
+      const original = { ...syntheticService, price: 100, price_revision: 1 };
+      const otherService = { ...syntheticService, id: 6, name: 'SYNTHETIC other service',
+        code: 'K02', service_code: 'K02', price: 300, currency: 'USD', price_revision: 7 };
+      const freshA = { ...original, price: 200, price_revision: 2 };
+      vi.mocked(api.get).mockResolvedValueOnce({ data: [original, otherService] });
+      // Only synthetic mock rejections: capture both request bodies without any writes.
+      vi.mocked(api.put).mockRejectedValueOnce(priceConflict(2))
+        .mockRejectedValueOnce(new Error('SYNTHETIC capture only'));
+      await renderCatalog();
+      let resolveA!: (value: { data: typeof freshA }) => void;
+      vi.mocked(api.get).mockImplementation(async (url: string) => {
+        if (url === '/services/5') return new Promise(resolve => { resolveA = resolve; }) as never;
+        if (url === '/services') return { data: [original, otherService] } as never;
+        if (url === '/services/categories') return { data: syntheticCategories } as never;
+        if (url === '/services/admin/doctors') return { data: syntheticDoctors } as never;
+        if (url.startsWith('/queues/profiles')) return { data: { profiles: [] } } as never;
+        return { data: { data: [] } } as never;
+      });
+
+      // Follow real sequential focus; distinguish a full focus cycle from an
+      // arbitrary timeout. No programmatic focus/click through the overlay.
+      const seek = async (target: Element, shift = false) => {
+        const seen = new Set<Element>();
+        for (let i = 0; i < 120; i++) {
+          const active = document.activeElement;
+          if (active === target) return true;
+          if (active && seen.has(active)) return false;
+          if (active) seen.add(active);
+          await user.tab({ shift });
+        }
+        throw new Error('Synthetic keyboard traversal exceeded guard before cycling');
+      };
+      const activate = async (target: Element, shift = false) => {
+        expect(await seek(target, shift)).toBe(true);
+        expect(target).toHaveFocus();
+        await user.keyboard('{Enter}');
+      };
+      const aForm = openEditor();
+      const priceA = inputIn(aForm, 'Цена', 'spinbutton');
+      fireEvent.change(priceA, { target: { value: '7' } });
+      const firstConfirm = confirmationButton(aForm);
+      await act(async () => fireEvent.click(firstConfirm));
+      const editB = within(serviceRow(otherService.name)).getByLabelText('Edit service ' + otherService.name, { selector: 'button' });
+      expect(api.put).toHaveBeenNthCalledWith(1, '/services/5', expect.objectContaining({
+        price: 7, expected_price_revision: 1
+      }));
+      expect(aForm.getByRole('alert')).toHaveTextContent('Версия цены не подтверждена');
+      await user.click(aForm.getByRole('button', { name: 'Обновить данные о цене' }));
+      expect(resolveA).toBeTypeOf('function');
+
+      // Reverse Tab from the editor: the last table row is immediately before
+      // the overlay. Either background focus is prevented, or switching must
+      // initialize a completely new service draft.
+      const backgroundReachable = await seek(editB, true);
+      if (!backgroundReachable) {
+        await activate(aForm.getByText('Отменить').closest('button') as HTMLButtonElement);
+        expect(aForm.queryByText('Редактирование услуги')).not.toBeInTheDocument();
+        await activate(editB);
+      } else {
+        expect(editB).toHaveFocus();
+        await user.keyboard('{Enter}');
+      }
+      const bForm = serviceForm('Редактирование услуги');
+      await act(async () => resolveA({ data: freshA }));
+      expect(within(serviceRow(original.name)).getByText('100 UZS')).toBeInTheDocument();
+      expect(api.put).toHaveBeenCalledTimes(1);
+      const priceB = inputIn(bForm, 'Цена', 'spinbutton');
+      const nameB = inputIn(bForm, 'Название услуги *', 'textbox') as HTMLInputElement;
+      const codeB = inputIn(bForm, 'Код услуги (K01, D02...)', 'textbox') as HTMLInputElement;
+      const captured = { price: (priceB as HTMLInputElement).value, name: nameB.value, code: codeB.value };
+      fireEvent.change(priceB, { target: { value: '8' } });
+      expect(priceB).toHaveValue(8);
+      const secondConfirm = confirmationButton(bForm);
+      await act(async () => fireEvent.click(secondConfirm));
+      expect(api.put).toHaveBeenCalledTimes(2);
+      expect(api.put).toHaveBeenNthCalledWith(2, '/services/6', expect.objectContaining({
+        price: 8, expected_price_revision: 7
+      }));
+      // These two assertions differentiate correct B ownership from a stale
+      // A draft carrying a valid B revision (CAS alone cannot prevent that).
+      expect(captured).toEqual({ price: '300', name: otherService.name, code: otherService.code });
+      expect(vi.mocked(api.put).mock.calls[1][1]).toEqual(expect.objectContaining({
+        name: otherService.name, code: otherService.code, service_code: otherService.service_code
+      }));
+    });
+
+    it.each(['price', 'currency', 'price_revision', 'id'] as const)(
+      'keeps the draft blocked after an invalid price refresh (%s), until a valid explicit retry',
+      async (invalidField) => {
+        const original = { ...syntheticService, price: 100, currency: 'UZS' };
+        const fresh = { ...original, price: 200, currency: 'USD', price_revision: 3 };
+        const invalid: Partial<typeof fresh> = { ...fresh, price: 777, currency: 'EUR', price_revision: 9 };
+        if (invalidField === 'id') invalid.id = 99;
+        else delete invalid[invalidField]; // genuinely absent JSON key, not null/zero
+        const detailGet = vi.fn()
+          .mockRejectedValue(new Error('unexpected additional synthetic detail GET'))
+          .mockResolvedValueOnce({ data: invalid })
+          .mockResolvedValueOnce({ data: fresh });
+        vi.mocked(api.get).mockResolvedValueOnce({ data: [original] });
+        vi.mocked(api.put).mockRejectedValueOnce(priceConflict(2)).mockResolvedValueOnce({
+          data: { ...fresh, price: 25000, price_revision: 4 }
+        } as never);
+        await renderCatalog();
+
+        // Route the detail replies by URL, not global mockResolvedValueOnce:
+        // ServiceForm also issues a debounced /services duplicate-code GET.
+        vi.mocked(api.get).mockImplementation(async (url: string) => {
+          if (url === '/services/5') return detailGet() as never;
+          if (url === '/services') return { data: [original] } as never;
+          if (url === '/services/categories') return { data: syntheticCategories } as never;
+          if (url === '/services/admin/doctors') return { data: syntheticDoctors } as never;
+          if (url.startsWith('/queues/profiles')) return { data: { profiles: [] } } as never;
+          return { data: { data: [] } } as never;
+        });
+        const form = openEditor();
+        fireEvent.change(inputIn(form, 'Цена', 'spinbutton'), { target: { value: '25000' } });
+        const firstConfirm = confirmationButton(form);
+        await act(async () => fireEvent.click(firstConfirm));
+        expect(api.put).toHaveBeenCalledTimes(1);
+        expect(api.put).toHaveBeenNthCalledWith(1, '/services/5', expect.objectContaining({
+          price: 25000, expected_price_revision: 1
+        }));
+        expect(form.getByRole('alert')).toHaveTextContent('Версия цены не подтверждена');
+        expect(form.getByRole('alert')).not.toHaveTextContent('Не удалось получить подтверждённую версию цены');
+        expect(detailGet).not.toHaveBeenCalled();
+
+        const refresh = () => form.getByRole('button', { name: 'Обновить данные о цене' });
+        await act(async () => fireEvent.click(refresh()));
+        expect(detailGet).toHaveBeenCalledTimes(1);
+        expect(api.get).toHaveBeenCalledWith('/services/5');
+        expect(form.getByRole('alert')).toHaveTextContent(
+          'Не удалось получить подтверждённую версию цены. Сохранение денежного изменения заблокировано.'
+        );
+        expect(inputIn(form, 'Цена', 'spinbutton')).toHaveValue(25000);
+        expect(form.getByText('UZS').closest('button')).toBeInTheDocument();
+        expect(within(serviceRow()).getByText('100 UZS')).toBeInTheDocument();
+        const save = form.getByText('Сохранить').closest('button') as HTMLButtonElement;
+        expect(save).toBeDisabled();
+        expect(refresh()).toBeEnabled();
+        fireEvent.submit(save.closest('form') as HTMLFormElement);
+        expect(form.queryByRole('dialog')).not.toBeInTheDocument();
+        expect(api.put).toHaveBeenCalledTimes(1);
+        expect(screen.queryByText('Услуга обновлена')).not.toBeInTheDocument();
+
+        await act(async () => fireEvent.click(refresh()));
+        expect(detailGet).toHaveBeenCalledTimes(2);
+        expect(api.put).toHaveBeenCalledTimes(1);
+        expect(form.queryByText(/Не удалось получить подтверждённую версию цены/)).not.toBeInTheDocument();
+        expect(form.getByText(/Актуальная цена: 200 USD/)).toBeInTheDocument();
+        expect(inputIn(form, 'Цена', 'spinbutton')).toHaveValue(25000);
+        expect(form.getByText('USD').closest('button')).toBeInTheDocument();
+        expect(save).toBeEnabled();
+        expect(within(serviceRow()).getByText('200 USD')).toBeInTheDocument();
+        const secondConfirm = confirmationButton(form);
+        expect(api.put).toHaveBeenCalledTimes(1);
+        await act(async () => fireEvent.click(secondConfirm));
+        expect(api.put).toHaveBeenCalledTimes(2);
+        expect(api.put).toHaveBeenNthCalledWith(2, '/services/5', expect.objectContaining({
+          price: 25000, expected_price_revision: 3
+        }));
+        expect(vi.mocked(api.put).mock.calls[1][1]).not.toHaveProperty('currency');
+        expect(within(serviceRow()).getByText(`${(25000).toLocaleString()} USD`)).toBeInTheDocument();
+      }
+    );
+
+    it('ignores a delayed price GET from a cancelled editor while another service refreshes', async () => {
+      const original = { ...syntheticService, price: 100 };
+      const otherService = { ...syntheticService, id: 6, name: 'SYNTHETIC other service',
+        code: 'K02', service_code: 'K02', price: 300 };
+      const freshA = { ...original, price: 200, currency: 'EUR', price_revision: 2 };
+      const freshB = { ...otherService, price: 400, currency: 'USD', price_revision: 2 };
+      vi.mocked(api.get).mockResolvedValueOnce({ data: [original, otherService] });
+      const conflictB = new AxiosError('SYNTHETIC stale revision', 'ERR_BAD_REQUEST', undefined, {}, {
+        status: 409, statusText: 'Conflict', headers: {},
+        config: {} as import('axios').InternalAxiosRequestConfig,
+        data: { detail: { code: 'service_price_revision_conflict', service_id: 6, current_price_revision: 2 } }
+      });
+      vi.mocked(api.put).mockRejectedValueOnce(priceConflict()).mockRejectedValueOnce(conflictB);
+      await renderCatalog();
+      let resolveA!: (value: { data: typeof freshA }) => void;
+      let resolveB!: (value: { data: typeof freshB }) => void;
+      vi.mocked(api.get).mockImplementation(async (url: string) => {
+        if (url === '/services/5') return new Promise(resolve => { resolveA = resolve; }) as never;
+        if (url === '/services/6') return new Promise(resolve => { resolveB = resolve; }) as never;
+        if (url === '/services') return { data: [original, otherService] } as never;
+        if (url === '/services/categories') return { data: syntheticCategories } as never;
+        if (url === '/services/admin/doctors') return { data: syntheticDoctors } as never;
+        if (url.startsWith('/queues/profiles')) return { data: { profiles: [] } } as never;
+        return { data: { data: [] } } as never;
+      });
+      const aForm = openEditor();
+      fireEvent.change(inputIn(aForm, 'Цена', 'spinbutton'), { target: { value: '25000' } });
+      const aConfirm = confirmationButton(aForm);
+      await act(async () => fireEvent.click(aConfirm));
+      fireEvent.click(aForm.getByRole('button', { name: 'Обновить данные о цене' }));
+      expect(resolveA).toBeTypeOf('function');
+      cancelEditor(aForm);
+      const bForm = openEditor(otherService.name);
+      expect(inputIn(bForm, 'Цена', 'spinbutton')).toHaveValue(300);
+      fireEvent.change(inputIn(bForm, 'Цена', 'spinbutton'), { target: { value: '35000' } });
+      const bConfirm = confirmationButton(bForm);
+      await act(async () => fireEvent.click(bConfirm));
+      expect(api.put).toHaveBeenNthCalledWith(2, '/services/6', expect.objectContaining({
+        price: 35000, expected_price_revision: 1
+      }));
+      fireEvent.click(bForm.getByRole('button', { name: 'Обновить данные о цене' }));
+      expect(resolveB).toBeTypeOf('function');
+      const save = bForm.getByText('Сохранить').closest('button') as HTMLButtonElement;
+      const refresh = bForm.getByRole('button', { name: 'Обновить данные о цене' });
+      expect(refresh).toBeDisabled();
+      await act(async () => resolveA({ data: freshA }));
+      expect(refresh).toBeDisabled();
+      expect(refresh).toHaveAttribute('aria-busy', 'true');
+      expect(save).toBeDisabled();
+      expect(inputIn(bForm, 'Цена', 'spinbutton')).toHaveValue(35000);
+      expect(within(serviceRow()).getByText('100 UZS')).toBeInTheDocument();
+      expect(api.put).toHaveBeenCalledTimes(2);
+
+      await act(async () => resolveB({ data: freshB }));
+      expect(save).toBeEnabled();
+      expect(bForm.getByText(/Актуальная цена: 400 USD/)).toBeInTheDocument();
+      expect(inputIn(bForm, 'Цена', 'spinbutton')).toHaveValue(35000);
+      expect(api.put).toHaveBeenCalledTimes(2);
+      // Cancelling B and reopening A requires a fresh explicit GET; late A did not clear its conflict.
+      cancelEditor(bForm);
+      const reopenedA = openEditor();
+      expect(reopenedA.getByRole('alert')).toHaveTextContent('Версия цены не подтверждена');
+      expect(inputIn(reopenedA, 'Цена', 'spinbutton')).toHaveValue(100);
+      expect(reopenedA.getByText('Сохранить').closest('button')).toBeDisabled();
+      expect(api.put).toHaveBeenCalledTimes(2);
+    });
+
     it('keeps confirmed monetary row values while a cancelled PUT is in flight and reopens without phantom edits', async () => {
       const original = { ...syntheticService, price: 100, currency: 'UZS' };
       vi.mocked(api.get).mockResolvedValueOnce({ data: [original] });

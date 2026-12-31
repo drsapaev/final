@@ -1,7 +1,7 @@
 import type { CSSProperties } from 'react';
 
 import { useTranslation } from '../../i18n/useTranslation';
-import { useRef, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { hasPriceChangeKeys, isPriceRevisionConflict, isUnknownTransportOutcome, priceRevisionMap, servicePriceId, verifiesPriceMutation } from '../../utils/servicePriceRevision';
 import { api } from '../../api/client';
 import logger from '../../utils/logger';
@@ -85,6 +85,13 @@ const ServiceBatchEdit = ({ selectedServices, categories, onComplete, onCancel, 
   const [priceOutcomeUnknown, setPriceOutcomeUnknown] = useState(false);
   const requestRef = useRef(false);
   const monetary = hasPriceChangeKeys(updates);
+  const pricePrecisionErrorId = useId();
+  const draftPrice = updates.price;
+  // Never round a financial draft silently. Compare the number with its
+  // two-decimal representation rather than multiplying by 100 (0.29 is
+  // susceptible to binary floating-point artifacts).
+  const invalidPricePrecision = Object.hasOwn(updates, 'price') &&
+    (typeof draftPrice !== 'number' || !Number.isFinite(draftPrice) || Number(draftPrice.toFixed(2)) !== draftPrice);
   const selectionIds = baseline.map(service => String(service.id));
   const currentIds = selectedServices.map(service => String(service.id));
   const currentIdsRef = useRef(currentIds);
@@ -95,7 +102,7 @@ const ServiceBatchEdit = ({ selectedServices, categories, onComplete, onCancel, 
   const expectedRevisions = priceRevisionMap(baseline);
   const needsPriceRefresh = priceConflict || (monetary && (!expectedRevisions ||
     (!priceReviewed && selectionIds.some(id => conflictPriceIds.includes(id)))));
-  const submitBlocked = loading || refreshing || priceOutcomeUnknown || selectionChanged || blockedPrice || needsPriceRefresh;
+  const submitBlocked = loading || refreshing || priceOutcomeUnknown || selectionChanged || blockedPrice || needsPriceRefresh || invalidPricePrecision;
 
   const markBatchUnknown = () => {
     setPriceOutcomeUnknown(true);
@@ -351,11 +358,21 @@ const ServiceBatchEdit = ({ selectedServices, categories, onComplete, onCancel, 
                       </label>
                       <Input
                         type="number"
+                        step={fieldKey === 'price' ? '0.01' : undefined}
+                        error={fieldKey === 'price' && invalidPricePrecision}
+                        aria-describedby={fieldKey === 'price' && invalidPricePrecision ? pricePrecisionErrorId : undefined}
                         disabled={loading || refreshing}
                         value={typeof updates[String(fieldKey)] === 'number' || typeof updates[String(fieldKey)] === 'string' ? updates[String(fieldKey)] as string | number : ''}
                         onChange={(e) => handleFieldChange(fieldKey, fieldKey === 'price' && e.target.value === '' ? '' : parseFloat(e.target.value) || 0)}
                         placeholder={t('admin2.sbe_input_placeholder', { label: field.label.toLowerCase() })}
                       />
+                      {fieldKey === 'price' && invalidPricePrecision && (
+                        <div id={pricePrecisionErrorId}>
+                          <Alert type="error" description={t('admin2.sc_validation_error', {
+                            errors: `${t('admin2.sbe_field_price')} (0.01)`
+                          })} />
+                        </div>
+                      )}
                     </div>
                   );
                 }

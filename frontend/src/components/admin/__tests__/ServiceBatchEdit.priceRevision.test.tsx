@@ -107,6 +107,44 @@ describe('ServiceBatchEdit price revision contract (synthetic, no real transport
     expect(screen.getByRole('spinbutton')).toHaveValue(0);
   });
 
+  it.each([
+    { invalid: '12.345', corrected: '12.34' },
+    { invalid: '0.001', corrected: '0' },
+    { invalid: '1.005', corrected: '0.29' },
+  ])('blocks non-cent prices without dropping the batch draft ($invalid -> $corrected)', async ({ invalid, corrected }) => {
+    vi.mocked(api.post).mockRejectedValue(new Error('SYNTHETIC unexpected POST'));
+    render(<ServiceBatchEdit selectedServices={rows} categories={[]} onComplete={vi.fn()} onCancel={vi.fn()} />);
+    choosePrice(invalid);
+    fireEvent.click(screen.getByRole('button', { name: 'admin2.sbe_field_duration' }));
+    const [price, duration] = screen.getAllByRole('spinbutton');
+    fireEvent.change(duration, { target: { value: '30' } });
+    await act(async () => fireEvent.click(submit()));
+    expect(api.post).not.toHaveBeenCalled();
+    expect(api.get).not.toHaveBeenCalled();
+    expect(submit()).toBeDisabled();
+    expect(price).toHaveValue(Number(invalid));
+    expect(price).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByRole('alert')).toHaveTextContent('admin2.sc_validation_error');
+    expect(duration).toHaveValue(30);
+
+    fireEvent.change(price, { target: { value: corrected } });
+    expect(price).toHaveAttribute('aria-invalid', 'false');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(submit()).toBeEnabled();
+    vi.mocked(api.post).mockResolvedValue({ data: result } as never);
+    vi.mocked(api.get).mockImplementation(async (url: string) => {
+      const row = rows.find(item => url.endsWith('/' + item.id))!;
+      return { data: { ...row, price: Number(corrected), duration_minutes: 30, price_revision: row.price_revision + 1 } } as never;
+    });
+    await act(async () => fireEvent.click(submit()));
+    expect(api.post).toHaveBeenCalledTimes(1);
+    expect(api.post).toHaveBeenCalledWith('/services/admin/batch-update', expect.objectContaining({
+      service_ids: [5, 6], updates: { price: Number(corrected), duration_minutes: 30 },
+      expected_price_revisions: { '5': 1, '6': 2 }
+    }));
+    expect(screen.getByText('admin2.sbe_success_title')).toBeInTheDocument();
+  });
+
   it('blocks a price batch containing a service with a pending or unknown single save', async () => {
     render(<ServiceBatchEdit selectedServices={rows} categories={[]} onComplete={vi.fn()} onCancel={vi.fn()} blockedPriceIds={['5']} />);
     choosePrice('0');
