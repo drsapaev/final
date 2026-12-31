@@ -236,6 +236,7 @@ def service_to_type(service: Service) -> ServiceType:
         name=service.name,
         code=service.code,
         price=float(service.price) if service.price is not None else None,
+        price_revision=service.price_revision,
         unit=service.unit,
         currency=service.currency,
         category_code=service.category_code,

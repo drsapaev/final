@@ -43671,6 +43671,10 @@ export type components = {
             updates: {
                 [key: string]: unknown;
             };
+            /** Expected Price Revisions */
+            expected_price_revisions?: {
+                [key: string]: number;
+            } | null;
             /** Comment */
             comment?: string | null;
         };
@@ -43870,6 +43874,8 @@ export type components = {
             unit?: string | null;
             /** Price */
             price?: number | null;
+            /** Price Revision */
+            price_revision: number;
             /** Currency */
             currency?: string | null;
             /**
@@ -44027,6 +44033,8 @@ export type components = {
         };
         /** ServiceUpdate */
         ServiceUpdate: {
+            /** Expected Price Revision */
+            expected_price_revision?: number | null;
             /** Code */
             code?: string | null;
             /** Name */

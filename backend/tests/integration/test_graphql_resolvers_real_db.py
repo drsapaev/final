@@ -501,12 +501,23 @@ def test_graphql_mutations_succeed_against_real_db(gql_data, monkeypatch):
     service_id = data["createService"]["service"]["id"]
 
     data = _execute(
-        "mutation($id: Int!) { updateServicePrice(id: $id, price: 250000) "
+        "mutation($id: Int!) { updateServicePrice(id: $id, price: 250000, expectedPriceRevision: 1) "
         "{ success service { price } } }",
         {"id": service_id},
     )
     assert data["updateServicePrice"]["success"] is True
     assert data["updateServicePrice"]["service"]["price"] == 250000.0
+    for args, error in [
+        ("expectedPriceRevision: 1,", "SERVICE_PRICE_REVISION_CONFLICT"),
+        ("", "SERVICE_PRICE_REVISION_REQUIRED"),
+    ]:
+        rejected = _execute(
+            f"mutation($id: Int!) {{ updateServicePrice(id: $id, {args} price: 0) "
+            "{ success errors } }",
+            {"id": service_id},
+        )["updateServicePrice"]
+        assert rejected["success"] is False
+        assert rejected["errors"] == [error]
 
     # --- createAppointment ---
     data = _execute(
@@ -1009,7 +1020,7 @@ def test_graphql_round6_guards(gql_data, monkeypatch):
     audit_service_id = data["createService"]["service"]["id"]
 
     data = _execute(
-        "mutation($id: Int!) { updateServicePrice(id: $id, price: 250000) "
+        "mutation($id: Int!) { updateServicePrice(id: $id, price: 250000, expectedPriceRevision: 1) "
         "{ success service { price } } }",
         {"id": audit_service_id},
     )
@@ -2300,10 +2311,12 @@ def test_graphql_round15(gql_data, monkeypatch, caplog):
         )
 
     # --- 6) updateServicePrice: ServiceAuditLog.user_id == актор
+    with S() as s:
+        revision = s.get(Service, d["service"].id).price_revision
     data = _execute(
-        "mutation($id: Int!) { updateServicePrice(id: $id, price: 275000) "
-        "{ success service { id price } } }",
-        {"id": d["service"].id},
+        "mutation($id: Int!, $revision: Int!) { updateServicePrice(id: $id, price: 275000, expectedPriceRevision: $revision) "
+        "{ success service { id price priceRevision } } }",
+        {"id": d["service"].id, "revision": revision},
     )
     price = data["updateServicePrice"]
     assert price["success"] is True, price

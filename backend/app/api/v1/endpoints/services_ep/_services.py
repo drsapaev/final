@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from app.api.v1.endpoints.services_ep._helpers import *  # noqa: F401, F403
 from app.api.v1.endpoints.services_ep._helpers import (
+    PriceRevision,
     _row_to_out,
     router,
 )  # noqa: F401
@@ -16,6 +17,7 @@ from app.services.public_site_admin_service import (
     PublicSiteAdminService,
     WebsiteContentServiceError,
 )
+from app.services.services_api_service import ServicePriceRevisionError
 
 
 @router.get(
@@ -332,8 +334,11 @@ async def update_service(
             service_id=service_id,
             service_data=service_data,
             user_id=current_user.id,
+            expected_price_revision=service_data.expected_price_revision,
         )
         return _row_to_out(service)
+    except ServicePriceRevisionError as exc:
+        raise HTTPException(status_code=409, detail=exc.as_detail()) from exc
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except OwnerInvariantViolation as exc:
@@ -567,6 +572,7 @@ class ServiceBatchUpdateRequest(BaseModel):
 
     service_ids: list[int] = Field(..., min_items=1, max_items=100)
     updates: dict[str, Any] = Field(..., min_items=1)
+    expected_price_revisions: dict[str, PriceRevision] | None = None
     comment: str | None = None
 
     model_config = ConfigDict(from_attributes=True)
@@ -612,7 +618,11 @@ async def batch_update_services(
             service_ids=request.service_ids,
             updates=request.updates,
             comment=request.comment,
+            user_id=current_user.id,
+            expected_price_revisions=request.expected_price_revisions,
         )
+    except ServicePriceRevisionError as exc:
+        raise HTTPException(status_code=409, detail=exc.as_detail()) from exc
     except OwnerInvariantViolation as exc:
         # RQ-17 §3.1: batch-мутация owner-sensitive полей
         # (active/requires_doctor/queue_tag) при живой RESOURCE_SURFACE
