@@ -193,6 +193,10 @@ export const computeRegistrarWorklistRows = ({
     row => patientFilter !== null && String(row.patient_id) === String(patientFilter),
   );
   const searchQuery = patientFilter === undefined ? text : '';
+  // A mixed name or service code must not match an unrelated phone by its digits.
+  const searchDigits = /^[+\d\s().-]+$/.test(searchQuery) ? searchQuery.replace(/\D/g, '') : '';
+  const matchesPhone = (phone: unknown) =>
+    searchDigits.length > 0 && String(phone ?? '').replace(/\D/g, '').includes(searchDigits);
   // Если выбрана конкретная вкладка (не "Все отделения"), используем appointments с фильтрацией по queue_tag
   if (activeTab || activeDoctorId != null) {
     // ⭐ SSOT: queue_tags from API profiles, not hardcoded
@@ -216,13 +220,7 @@ export const computeRegistrarWorklistRows = ({
       if (searchQuery) {
         const inFio = (entry.patient_fio || entry.patient_name || '').toLowerCase().includes(searchQuery);
         const inId = String(entry.id).includes(searchQuery) || String(entry.patient_id ?? '') === searchQuery;
-        const phoneDigits = String(entry.patient_phone || entry.phone || '').replace(/\D/g, '');
-        const searchDigits = searchQuery.replace(/\D/g, '');
-        // RQ-02: the phone branch participates only when the query has digits.
-        // Previously a letter-only query produced searchDigits='' and
-        // phoneDigits.includes('') === true, so inPhone passed for EVERY row
-        // and letter search never filtered (F-01).
-        const inPhone = searchDigits.length > 0 && phoneDigits.includes(searchDigits);
+        const inPhone = matchesPhone(entry.patient_phone || entry.phone);
         if (!inFio && !inId && !inPhone) return false;
       }
 
@@ -295,15 +293,7 @@ export const computeRegistrarWorklistRows = ({
         // Поиск по ID записи
         const inId = String(p.id).includes(searchQuery) || String(p.patient_id ?? '') === searchQuery;
 
-        // Улучшенный поиск по телефону
-        const originalPhone = String(p.patient_phone || '').toLowerCase();
-        const phoneDigits = originalPhone.replace(/\D/g, '');
-        const searchDigits = searchQuery.replace(/\D/g, '');
-
-        const inPhone = searchDigits.length > 0 && (
-        originalPhone.includes(searchQuery) ||
-        phoneDigits.includes(searchDigits) ||
-        searchDigits.length >= 3 && phoneDigits.includes(searchDigits));
+        const inPhone = matchesPhone(p.patient_phone);
 
         // Поиск по услугам (теперь ищем в агрегированном списке)
         const inServices = Array.isArray(patient.services) && patient.services.some((s: string) => String(s).toLowerCase().includes(searchQuery));
