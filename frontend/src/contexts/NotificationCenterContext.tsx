@@ -1,5 +1,6 @@
-import { createContext, useCallback, useContext, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react';
-import { notificationsService } from '../api/services';
+import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react';
+import { getState, subscribe } from '../stores/auth';
+import { clearNotificationQueryCache, notificationsService } from '../api/services';
 import logger from '../utils/logger';
 import type { HttpApiError } from '../types/errors';
 
@@ -603,6 +604,35 @@ export function NotificationCenterProvider({ children }: NotificationCenterProvi
   const unreadCooldownUntilRef = useRef<number>(0);
   const inboxCooldownUntilRef = useRef<number>(0);
 
+  const generation = useRef(0);
+  useLayoutEffect(() => {
+    let previous = getState();
+    const unsubscribe = subscribe(next => {
+      const changed = previous.token !== next.token ||
+        previous.profile?.id !== next.profile?.id ||
+        previous.profile?.role !== next.profile?.role ||
+        previous.profile?.clinic_id !== next.profile?.clinic_id;
+      previous = next;
+      if (!changed) return;
+
+      // Invalidate both layers before a new user's first request.
+      generation.current += 1;
+      clearNotificationQueryCache();
+      unreadRefreshPromiseRef.current = null;
+      inboxSyncPromiseRef.current = null;
+      unreadCooldownUntilRef.current = 0;
+      inboxCooldownUntilRef.current = 0;
+      inboxRef.current = [];
+      unreadSnapshotRef.current = EMPTY_UNREAD_SNAPSHOT;
+      setInbox([]);
+      setUnreadSnapshot(EMPTY_UNREAD_SNAPSHOT);
+      setInboxOpen(false);
+      setIsLoading(false);
+      setLastSyncAt(null);
+    });
+    return unsubscribe;
+  }, []);
+
   inboxRef.current = inbox;
   unreadSnapshotRef.current = unreadSnapshot;
 
@@ -624,6 +654,7 @@ export function NotificationCenterProvider({ children }: NotificationCenterProvi
 
   const refreshUnreadCounts = useCallback(
     async (params: SyncParams = {}) => {
+      const owner = generation.current;
       const now = Date.now();
       if (now < unreadCooldownUntilRef.current) {
         logger.info('[NotificationCenter] unread refresh skipped during cooldown', {
@@ -640,11 +671,13 @@ export function NotificationCenterProvider({ children }: NotificationCenterProvi
       unreadRefreshPromiseRef.current = (async () => {
         try {
           const payload = await notificationsService.getUnreadCount(params);
+          if (owner !== generation.current) return EMPTY_UNREAD_SNAPSHOT;
           const snapshot = getUnreadSnapshotFromResponse(payload);
           setUnreadSnapshot((current) => applyUnreadSnapshot(current, snapshot, true));
           unreadCooldownUntilRef.current = 0;
           return snapshot;
         } catch (error) {
+          if (owner !== generation.current) return EMPTY_UNREAD_SNAPSHOT;
           const err = error as HttpApiError;
           const status = err?.response?.status;
           if (status === 429) {
@@ -658,7 +691,7 @@ export function NotificationCenterProvider({ children }: NotificationCenterProvi
           }
           return unreadSnapshotRef.current;
         } finally {
-          unreadRefreshPromiseRef.current = null;
+          if (owner === generation.current) unreadRefreshPromiseRef.current = null;
         }
       })();
 
@@ -669,6 +702,7 @@ export function NotificationCenterProvider({ children }: NotificationCenterProvi
 
   const syncNotifications = useCallback(
     async (params: SyncParams = {}) => {
+      const owner = generation.current;
       const now = Date.now();
       if (now < inboxCooldownUntilRef.current) {
         logger.info('[NotificationCenter] inbox sync skipped during cooldown', {
@@ -690,6 +724,7 @@ export function NotificationCenterProvider({ children }: NotificationCenterProvi
           refreshUnreadCounts(params)
         ]);
 
+        if (owner !== generation.current) return [];
         const inboxPayload = inboxResult.status === 'fulfilled' ? (inboxResult.value as InboxResponse) : null;
         const unreadPayload = unreadResult.status === 'fulfilled' ? (unreadResult.value as UnreadSnapshot) : null;
 
@@ -745,6 +780,7 @@ export function NotificationCenterProvider({ children }: NotificationCenterProvi
         setLastSyncAt(new Date().toISOString());
         return normalized;
       } catch (error) {
+        if (owner !== generation.current) return [];
         const err = error as HttpApiError;
         const status = err?.response?.status;
         if (status === 429) {
@@ -759,8 +795,10 @@ export function NotificationCenterProvider({ children }: NotificationCenterProvi
         logger.error('[NotificationCenter] syncNotifications failed', error);
         throw error;
       } finally {
-        setIsLoading(false);
-        inboxSyncPromiseRef.current = null;
+        if (owner === generation.current) {
+          setIsLoading(false);
+          inboxSyncPromiseRef.current = null;
+        }
       }
       })();
 
