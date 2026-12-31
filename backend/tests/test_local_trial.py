@@ -276,3 +276,24 @@ def test_preflight_requires_exact_method():
     login = http("POST", "/authentication/login")
     login["headers"].append((b"idempotency-key", b"unrelated"))
     assert not trial._allowed(login)
+
+
+def test_compare_host_without_postgresql_inet_prefix():
+    conn, cur = connection()
+    trial._verify_identity(conn)
+    statement = cur.execute.call_args_list[1].args[0]
+    assert "pg_catalog.host(pg_catalog.inet_server_addr())" in statement
+    assert "inet_server_addr()::text" not in statement
+
+
+def test_native_profile_is_mandatory_before_engine_import(monkeypatch):
+    import sys
+    from types import ModuleType
+
+    package = ModuleType("app")
+    package.windows_native = MagicMock()
+    package.windows_native.configure.return_value = False
+    monkeypatch.setitem(sys.modules, "app", package)
+    with pytest.raises(RuntimeError, match="Local trial prerequisites"):
+        trial._configure_native()
+    package.windows_native.configure.assert_called_once_with()

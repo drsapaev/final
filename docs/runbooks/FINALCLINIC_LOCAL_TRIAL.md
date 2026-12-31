@@ -50,7 +50,8 @@ trial and compatible with its MFA data; if unavailable, stop. Set
 TRIAL_ISOLATION_CONFIRMED=1 only after the controls above are in place.
 This is an operator acknowledgement, not automated proof.
 
-From the backend directory with its verified Python 3.11+ environment:
+From the backend directory with its dedicated Windows x64 CPython 3.11
+virtual environment and verified clinic-native profile (WINDOWS_BACKEND_NATIVE.md):
 `python -I app/core/local_trial.py`. Do not run a generic app.main listener
 instead. The launcher replaces its own environment, checks the actual engine
 on checkout, then mounts the normal app behind a narrow route allowlist.

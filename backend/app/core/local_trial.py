@@ -122,7 +122,7 @@ def _verify_identity(connection, *_):
         with connection.cursor() as cur:
             cur.execute("SET TRANSACTION READ ONLY")
             cur.execute("""
-                SELECT current_database(), inet_server_addr()::text, inet_server_port(),
+                SELECT current_database(), pg_catalog.host(pg_catalog.inet_server_addr()), inet_server_port(),
                        session_user, current_user, current_setting('server_version_num'),
                        NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication
                             OR rolbypassrls OR NOT rolcanlogin),
@@ -234,9 +234,16 @@ def _launch():
         _serve(runner, root, profile)
 
 
+def _configure_native():
+    from app import windows_native
+
+    _require(windows_native.configure() is True)
+
+
 def _serve(runner, root, profile):
     sys.addaudithook(_network_policy)
     sys.path.insert(0, str(root))
+    _configure_native()
 
     import uvicorn
     from sqlalchemy import event
