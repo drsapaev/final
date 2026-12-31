@@ -123,6 +123,141 @@ const fillNumberField = (labelText: string, value: string) => {
 };
 
 describe('ServiceCatalog save payload fields (RQ-06.a)', () => {
+  describe('pending service editor ownership', () => {
+    afterEach(() => {
+      // vi.fn(implementation).mockReset restores the initial implementation,
+      // including clearing queued once mocks after any interrupted test.
+      vi.mocked(api.get).mockReset();
+      vi.mocked(api.put).mockReset();
+    });
+
+    const serviceRow = () => {
+      const row = screen.getByText(syntheticService.name).closest('tr');
+      expect(row).not.toBeNull();
+      return row as HTMLTableRowElement;
+    };
+
+    const openEditor = () => {
+      const name = 'Edit service Синтетическая консультация';
+      const button = within(serviceRow()).getByLabelText(name, { selector: 'button' });
+      expect(button).toHaveRole('button');
+      expect(button).toBeVisible();
+      expect(button).toHaveAccessibleName(name);
+      fireEvent.click(button);
+      return serviceForm('Редактирование услуги');
+    };
+
+    const inputIn = (form: ReturnType<typeof serviceForm>, label: string, role: 'spinbutton' | 'textbox') => {
+      const field = form.getByText(label).closest('div');
+      expect(field).not.toBeNull();
+      return within(field as HTMLElement).getByRole(role);
+    };
+
+    const formAction = (form: ReturnType<typeof serviceForm>, name: string) => {
+      // Scope text and button semantics to the current editor, rather than
+      // computing the accessible names of the entire catalog.
+      const button = form.getByText(name).closest('button');
+      expect(button).not.toBeNull();
+      expect(button).toHaveRole('button');
+      expect(button).toBeVisible();
+      expect(button).toHaveAccessibleName(name);
+      fireEvent.click(button as HTMLButtonElement);
+    };
+
+    const confirmationButton = (form: ReturnType<typeof serviceForm>) => {
+      formAction(form, 'Сохранить');
+      const dialog = form.getByRole('dialog');
+      return within(dialog).getByLabelText(/Подтвердить \d+ изменений/, { selector: 'button' });
+    };
+
+    const openNewDraft = () => {
+      const add = screen.getAllByText('Добавить услугу')
+        .map((entry) => entry.closest('button')).find(Boolean);
+      expect(add).toHaveRole('button');
+      expect(add).toBeVisible();
+      expect(add).toHaveAccessibleName('Добавить услугу');
+      fireEvent.click(add as HTMLButtonElement);
+      return serviceForm('Добавление услуги');
+    };
+
+    const cancelEditor = (form: ReturnType<typeof serviceForm>) => {
+      formAction(form, 'Отменить');
+      // Keep established explicit cancellation behavior. A passing test
+      // must actually leave the prior editor, not accept a blocked cancel.
+      expect(form.queryByText('Редактирование услуги')).not.toBeInTheDocument();
+    };
+
+    it.each([
+      { title: 'new service', reopen: false },
+      { title: 'same service', reopen: true },
+    ])('does not let a late zero-price save close a newer editor ($title)', async ({ reopen }) => {
+      vi.mocked(api.get).mockResolvedValueOnce({ data: [{ ...syntheticService, price: 100 }] });
+      let resolveSave!: (value: Awaited<ReturnType<typeof api.put>>) => void;
+      vi.mocked(api.put).mockReturnValueOnce(new Promise((resolve) => { resolveSave = resolve; }));
+      await renderCatalog();
+      const form = openEditor();
+      fireEvent.change(inputIn(form, 'Цена', 'spinbutton'), { target: { value: '0' } });
+      fireEvent.click(confirmationButton(form));
+      expect(api.put).toHaveBeenCalledWith('/services/5', expect.objectContaining({ price: 0 }));
+
+      cancelEditor(form);
+      const newForm = reopen ? openEditor() : openNewDraft();
+      fireEvent.change(inputIn(newForm, 'Название услуги *', 'textbox'), {
+        target: { value: 'Новая синтетическая услуга' }
+      });
+      // Distinguish the server result from the optimistic update.
+      await act(async () => resolveSave({ data: { ...syntheticService, price: 0, duration_minutes: 77 } } as never));
+      expect(newForm.getByText(reopen ? 'Редактирование услуги' : 'Добавление услуги')).toBeInTheDocument();
+      expect(newForm.getByDisplayValue('Новая синтетическая услуга')).toBeInTheDocument();
+      expect(within(serviceRow()).getByText('0 UZS')).toBeInTheDocument();
+      expect(within(serviceRow()).getByText('77 мин')).toBeInTheDocument();
+      expect(api.put).toHaveBeenCalledTimes(1);
+      expect(api.post).not.toHaveBeenCalled();
+    });
+
+    it('does not publish a late rejection into a newly opened service draft', async () => {
+      vi.mocked(api.get).mockResolvedValueOnce({ data: [{ ...syntheticService, price: 100 }] });
+      let rejectSave!: (reason: Error) => void;
+      vi.mocked(api.put).mockReturnValueOnce(new Promise((_, reject) => { rejectSave = reject; }));
+      await renderCatalog();
+      const form = openEditor();
+      fireEvent.change(inputIn(form, 'Цена', 'spinbutton'), { target: { value: '0' } });
+      fireEvent.click(confirmationButton(form));
+      expect(api.put).toHaveBeenCalledWith('/services/5', expect.objectContaining({ price: 0 }));
+
+      cancelEditor(form);
+      const newForm = openNewDraft();
+      fireEvent.change(inputIn(newForm, 'Название услуги *', 'textbox'), {
+        target: { value: 'Новая синтетическая услуга' }
+      });
+      await act(async () => rejectSave(new Error('synthetic previous editor rejected')));
+      expect(newForm.getByText('Добавление услуги')).toBeInTheDocument();
+      expect(newForm.getByDisplayValue('Новая синтетическая услуга')).toBeInTheDocument();
+      expect(screen.queryByText('synthetic previous editor rejected')).not.toBeInTheDocument();
+      expect(within(serviceRow()).getByText('100 UZS')).toBeInTheDocument();
+      expect(api.put).toHaveBeenCalledTimes(1);
+      expect(api.post).not.toHaveBeenCalled();
+    });
+
+    it('preserves entered zero when a mocked save fails and sends zero on explicit retry', async () => {
+      vi.mocked(api.get).mockResolvedValueOnce({ data: [{ ...syntheticService, price: 100 }] });
+      vi.mocked(api.put).mockRejectedValueOnce(new Error('synthetic network unavailable'))
+        .mockResolvedValueOnce({ data: { ...syntheticService, price: 0 } });
+      await renderCatalog();
+      const form = openEditor();
+      fireEvent.change(inputIn(form, 'Цена', 'spinbutton'), { target: { value: '0' } });
+      const firstConfirmation = confirmationButton(form);
+      await act(async () => fireEvent.click(firstConfirmation));
+      expect(screen.getByText('synthetic network unavailable')).toBeInTheDocument();
+      expect(inputIn(form, 'Цена', 'spinbutton')).toHaveValue(0);
+      expect(within(serviceRow()).getByText('100 UZS')).toBeInTheDocument();
+      const retryConfirmation = confirmationButton(form);
+      await act(async () => fireEvent.click(retryConfirmation));
+      expect(api.put).toHaveBeenCalledTimes(2);
+      expect(api.put).toHaveBeenNthCalledWith(2, '/services/5', expect.objectContaining({ price: 0 }));
+    });
+  });
+
   it('preserves price/category/doctor/duration of an edited service in the update payload', async () => {
     const user = userEvent.setup();
     await renderCatalog();
