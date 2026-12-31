@@ -185,7 +185,7 @@ export interface GenerateDoctorQRCodeArgs {
 }
 
 export interface GenerateClinicQRCodeArgs {
-  targetDate: string;
+  targetDate?: string;
   expiresHours?: number;
 }
 
