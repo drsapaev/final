@@ -35,12 +35,16 @@ def get_department_services(
                     "code": ds.service.service_code or get_service_code(
                         ds.service.id, db
                     ),
-                    "base_price": float(ds.service.price) if ds.service.price else None,
+                    "base_price": (
+                        float(ds.service.price)
+                        if ds.service.price is not None
+                        else None
+                    ),
                 },
                 "is_default": ds.is_default,
                 "display_order": ds.display_order,
                 "price_override": (
-                    float(ds.price_override) if ds.price_override else None
+                    float(ds.price_override) if ds.price_override is not None else None
                 ),
             }
             for ds in services
