@@ -108,7 +108,9 @@ function resolveNotificationTarget(item: NormalizedNotificationLike, userRole: s
     case 'lab_new_study': {
       const metadata = extractMetadata(item);
       if (role === 'lab' || role === 'admin') {
-        return validId(metadata.report_instance_id) ? `/lab?instance=${metadata.report_instance_id}` : '/lab';
+        // A tab-less /lab selects the queue before the dirty-report dialog resolves.
+        const reports = '/lab?tab=reports';
+        return validId(metadata.report_instance_id) ? `${reports}&instance=${metadata.report_instance_id}` : reports;
       }
       if (role === 'patient') return '/patient';
       const report = destination('lab', { id: metadata.order_id, patient_id: metadata.patient_id }, profile);
