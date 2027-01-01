@@ -439,6 +439,81 @@ class TestPaymentReadService:
             assert f"Номер платежа: {payment_id}" in content
         assert provider.mock_calls == []
 
+    def test_receipt_keeps_recorded_amount_and_currency_after_catalog_change(
+        self, db_session, test_visit, test_service, monkeypatch,
+    ):
+        """Changing a catalog entry cannot reprice an already recorded receipt."""
+        from reportlab.pdfgen import canvas
+
+        # The existing test fixture creates an isolated temporary SQLite file.
+        assert db_session.get_bind().dialect.name == "sqlite"
+        test_visit.status = "open"
+        test_service.price = Decimal("25000.00")
+        test_service.currency = "UZS"
+        line = VisitService(
+            visit_id=test_visit.id, service_id=test_service.id,
+            name="SYNTHETIC catalog receipt", qty=2,
+            price=Decimal("25000.00"), currency="UZS",
+        )
+        payment = Payment(
+            visit_id=test_visit.id, amount=Decimal("12345.67"), currency="UZS",
+            method="cash", status="paid", receipt_no="SYNTHETIC-CATALOG-RECEIPT",
+        )
+        db_session.add_all([line, payment])
+        db_session.commit()
+        visit_id, line_id, payment_id = test_visit.id, line.id, payment.id
+        db_session.expire_all()
+
+        provider = Mock(side_effect=AssertionError("stored receipt must not call a provider"))
+        service = PaymentReadService(db_session, provider)
+        rendered_lines = []
+        original_draw = canvas.Canvas.drawString
+
+        def record_draw(instance, x, y, text, *args, **kwargs):
+            rendered_lines.append(text)
+            return original_draw(instance, x, y, text, *args, **kwargs)
+
+        monkeypatch.setattr(canvas.Canvas, "drawString", record_draw)
+
+        def render_receipt():
+            rendered_lines.clear()
+            pdf = service.build_receipt_pdf(payment_id=payment_id)
+            assert pdf.startswith(b"%PDF") and len(pdf) > 500
+            assert [text for text in rendered_lines if text.startswith("Сумма: ")] == [
+                "Сумма: 12 345.67 UZS"
+            ]
+            assert "Номер чека: SYNTHETIC-CATALOG-RECEIPT" in rendered_lines
+            assert f"Визит ID: {visit_id}" in rendered_lines
+            content = service.build_receipt_content(payment_id=payment_id)
+            assert [text for text in content.splitlines() if text.startswith("Сумма: ")] == [
+                "Сумма: 12 345.67 UZS"
+            ]
+            assert f"Номер платежа: {payment_id}" in content
+            return list(rendered_lines), content
+
+        before = render_receipt()
+        # This is a synthetic catalog edit, not a request to update a real
+        # service, and deliberately does not call catalog or payment commands.
+        test_service.price = Decimal("40.00")
+        test_service.currency = "USD"
+        db_session.commit()
+        db_session.expire_all()
+        assert (test_service.price, test_service.currency) == (Decimal("40.00"), "USD")
+        fixed_line = db_session.get(VisitService, line_id)
+        fixed_payment = db_session.get(Payment, payment_id)
+        assert (fixed_line.price, fixed_line.qty, fixed_line.currency) == (
+            Decimal("25000.00"), 2, "UZS"
+        )
+        assert (fixed_payment.amount, fixed_payment.currency) == (
+            Decimal("12345.67"), "UZS"
+        )
+
+        after = render_receipt()
+        assert after == before
+        assert "Сумма: 40.00 USD" not in rendered_lines
+        assert "Сумма: 50 000.00 UZS" not in rendered_lines
+        assert provider.mock_calls == []
+
     @pytest.mark.parametrize("currency,label", [
         ("USD", "USD"), ("UZS", "UZS"), (None, "валюта не указана"), ("usd", "валюта не указана"),
     ])
