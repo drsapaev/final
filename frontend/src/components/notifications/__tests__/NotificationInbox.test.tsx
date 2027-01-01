@@ -1,3 +1,4 @@
+import { useState, type ReactNode } from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Routes, Route, useLocation } from 'react-router-dom';
@@ -34,7 +35,17 @@ const {
   };
 });
 
-vi.mock('../../../contexts/NotificationCenterContext', () => ({
+const authSession = vi.hoisted(() => ({ generation: 1 }));
+vi.mock('../../../api/client', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../../api/client')>();
+  return {
+    ...actual,
+    getAuthSessionGeneration: () => authSession.generation,
+  };
+});
+
+vi.mock('../../../contexts/NotificationCenterContext', async importOriginal => ({
+  ...await importOriginal<typeof import('../../../contexts/NotificationCenterContext')>(),
   useNotificationCenter: () => ({
     getNotificationsByRole,
     getUnreadCount,
@@ -89,9 +100,19 @@ function DirtySourceBridge({
   return null;
 }
 
+function ControlledInboxMount({ control, children }: {
+  control: { current?: () => void }; children: ReactNode;
+}) {
+  const [mounted, setMounted] = useState(true);
+  control.current = () => setMounted(false);
+  return mounted ? children : null;
+}
+
 type RenderOptions = {
   onClose?: () => void;
   userRole?: string;
+  notificationRole?: string;
+  mountControl?: { current?: () => void };
   initialEntries?: string[];
   registration?: { current?: ReturnType<typeof useLabDirtyGuard>['registerDirtySource'] };
 };
@@ -99,11 +120,13 @@ type RenderOptions = {
 function renderInbox({
   onClose = () => {},
   userRole = 'admin',
+  notificationRole,
+  mountControl,
   initialEntries = ['/'],
   registration,
 }: RenderOptions = {}) {
   const inbox = (
-    <NotificationInbox userRole={userRole} onClose={onClose} />
+    <NotificationInbox userRole={userRole} notificationRole={notificationRole} onClose={onClose} />
   );
   return render(
     <ThemeProvider>
@@ -125,7 +148,7 @@ function renderInbox({
             <Route path="/patient" element={<div>patient page</div>} />
             <Route path="*" element={<div>fallback</div>} />
           </Routes>
-          {inbox}
+          {mountControl ? <ControlledInboxMount control={mountControl}>{inbox}</ControlledInboxMount> : inbox}
         </LabDirtyGuardProvider>
       </MemoryRouter>
     </ThemeProvider>,
@@ -135,6 +158,7 @@ function renderInbox({
 describe('NotificationInbox routing', () => {
   beforeEach(async () => {
     vi.clearAllMocks();
+    authSession.generation = 1;
     store.notifications = [];
     getUnreadCount.mockImplementation(() => store.notifications.filter(item => !item.isRead && !item.isArchived).length);
     await act(async () => {
@@ -216,6 +240,24 @@ describe('NotificationInbox routing', () => {
     expect(screen.getByText('SYNTHETIC-ARCHIVE')).toBeInTheDocument();
     expect(screen.queryByText('SYNTHETIC-NEW')).not.toBeInTheDocument();
     expect(screen.getByText('Непрочитанных 7')).toBeInTheDocument();
+  });
+
+  it('uses the canonical notification role for list, count and mark-all', async () => {
+    getUnreadCount.mockReturnValue(4);
+    renderInbox({ userRole: 'doctor', notificationRole: 'cardiologist' });
+    expect(getNotificationsByRole).toHaveBeenCalledWith('cardiologist');
+    expect(getUnreadCount).toHaveBeenCalledWith('cardiologist');
+    expect(screen.getByText('Непрочитанных 4')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Прочитать все' }));
+    expect(markAllAsRead).toHaveBeenCalledWith('cardiologist');
+  });
+
+  it('preserves navigation role when the notification role differs', async () => {
+    store.notifications = [createNotification({ type: 'system_alert', eventType: 'system_alert' })];
+    renderInbox({ userRole: 'admin', notificationRole: 'cardiologist' });
+    expect(getNotificationsByRole).toHaveBeenCalledWith('cardiologist');
+    fireEvent.click(screen.getByLabelText(/Открыть уведомление:/i));
+    await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent('/admin'));
   });
 
   it('preserves a zero scoped unread count even if cached rows are stale', () => {
@@ -386,11 +428,119 @@ describe('NotificationInbox routing', () => {
       await user.click(screen.getByRole('button', { name: 'Фильтр по статусу' }));
       await user.click(screen.getByRole('option', { name: 'Архив' }));
     }
-    fireEvent.click(screen.getByLabelText(/Открыть уведомление:/i));
+    fireEvent.click(await screen.findByLabelText(/Открыть уведомление:/i));
 
     await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent('/queue'));
     expect(markAsRead).toHaveBeenCalledTimes(state.expectedRead);
     expect(markAsSeen).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['route', 'replacement'], ['chat', 'replacement'],
+    ['route', 'unmount'], ['chat', 'unmount'],
+    ['route', 'same-session'], ['chat', 'same-session'],
+  ] as const)('handles a delayed %s open only while current (%s)', async (kind, transition) => {
+    const onOpenChat = vi.fn();
+    const onClose = vi.fn();
+    const mountControl: { current?: () => void } = {};
+    let finishRead!: () => void;
+    markAsRead.mockImplementationOnce(() => new Promise<void>(resolve => { finishRead = resolve; }));
+    store.notifications = [createNotification(kind === 'chat' ? {
+      type: 'message_received', eventType: 'message_received',
+      payloadSnapshot: { metadata: { sender_id: 42 } },
+    } : { deepLink: '/custom-target' })];
+    window.addEventListener('openChat', onOpenChat);
+    try {
+      renderInbox({ initialEntries: ['/start-page'], mountControl, onClose });
+      fireEvent.click(screen.getByLabelText(/Открыть уведомление:/i));
+      expect(markAsRead).toHaveBeenCalledTimes(1);
+      expect(onOpenChat).not.toHaveBeenCalled();
+      expect(screen.getByTestId('location')).toHaveTextContent('/start-page');
+      if (transition === 'replacement') authSession.generation += 1;
+      if (transition === 'unmount') {
+        act(() => mountControl.current?.());
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      }
+      await act(async () => finishRead());
+      if (transition === 'same-session' && kind === 'chat') {
+        expect(onOpenChat).toHaveBeenCalledTimes(1);
+        expect((onOpenChat.mock.calls[0][0] as CustomEvent).detail).toEqual({ userId: 42 });
+        expect(onClose).toHaveBeenCalledTimes(1);
+      } else {
+        expect(onOpenChat).not.toHaveBeenCalled();
+        expect(onClose).not.toHaveBeenCalled();
+      }
+      const expectedPath = transition === 'same-session' && kind === 'route' ? '/custom-target' : '/start-page';
+      expect(screen.getByTestId('location')).toHaveTextContent(expectedPath);
+    } finally {
+      window.removeEventListener('openChat', onOpenChat);
+    }
+  });
+
+  it.each([
+    'A then B', 'B then A', 'B rejects then A', 'A then B rejects', 'session replacement',
+  ] as const)('keeps the latest notification click with delayed reads (%s)', async order => {
+    const first = '/registrar?invitation=00000000-0000-4000-8000-000000000001';
+    const second = '/registrar?invitation=00000000-0000-4000-8000-000000000002';
+    let finishFirst!: () => void;
+    let finishSecond!: (reject?: boolean) => void;
+    markAsRead
+      .mockImplementationOnce(() => new Promise<void>(resolve => { finishFirst = resolve; }))
+      .mockImplementationOnce(() => new Promise<void>((resolve, fail) => {
+        finishSecond = reject => reject ? fail(new Error('SYNTHETIC read failure')) : resolve();
+      }));
+    store.notifications = [
+      createNotification({ id: 'SYNTHETIC-A', title: 'SYNTHETIC-A', type: 'appointment_confirmation_task', deepLink: first }),
+      createNotification({ id: 'SYNTHETIC-B', title: 'SYNTHETIC-B', type: 'appointment_confirmation_task', deepLink: second }),
+    ];
+    renderInbox({ userRole: 'registrar', initialEntries: ['/registrar'] });
+    fireEvent.click(screen.getByLabelText(/Открыть уведомление: SYNTHETIC-A/i));
+    fireEvent.click(screen.getByLabelText(/Открыть уведомление: SYNTHETIC-B/i));
+    expect(markAsRead).toHaveBeenNthCalledWith(1, 'SYNTHETIC-A');
+    expect(markAsRead).toHaveBeenNthCalledWith(2, 'SYNTHETIC-B');
+    expect(screen.getByTestId('location').textContent).toBe('/registrar');
+    if (order === 'session replacement') authSession.generation += 1;
+    if (order === 'A then B' || order === 'A then B rejects') {
+      await act(async () => finishFirst());
+      expect(screen.getByTestId('location').textContent).toBe('/registrar');
+      await act(async () => finishSecond(order === 'A then B rejects'));
+    } else {
+      await act(async () => finishSecond(order === 'B rejects then A'));
+      expect(screen.getByTestId('location').textContent).toBe(order === 'B then A' ? second : '/registrar');
+      expect(screen.getByRole('dialog')).toBeInTheDocument();
+      await act(async () => finishFirst());
+    }
+    const target = order === 'A then B' || order === 'B then A' ? second : '/registrar';
+    expect(screen.getByTestId('location').textContent).toBe(target);
+  });
+
+  it('does not let a superseded message read open chat after the latest route opens', async () => {
+    const onOpenChat = vi.fn();
+    const onClose = vi.fn();
+    let finishFirst!: () => void;
+    let finishSecond!: () => void;
+    markAsRead
+      .mockImplementationOnce(() => new Promise<void>(resolve => { finishFirst = resolve; }))
+      .mockImplementationOnce(() => new Promise<void>(resolve => { finishSecond = resolve; }));
+    store.notifications = [
+      createNotification({ id: 'SYNTHETIC-A', title: 'SYNTHETIC-A', type: 'message_received', eventType: 'message_received',
+        payloadSnapshot: { metadata: { sender_id: 42 } } }),
+      createNotification({ id: 'SYNTHETIC-B', title: 'SYNTHETIC-B', deepLink: '/custom-target' }),
+    ];
+    window.addEventListener('openChat', onOpenChat);
+    try {
+      renderInbox({ initialEntries: ['/start-page'], onClose });
+      fireEvent.click(screen.getByLabelText(/Открыть уведомление: SYNTHETIC-A/i));
+      fireEvent.click(screen.getByLabelText(/Открыть уведомление: SYNTHETIC-B/i));
+      await act(async () => finishSecond());
+      expect(screen.getByTestId('location').textContent).toBe('/custom-target');
+      await act(async () => finishFirst());
+      expect(screen.getByTestId('location').textContent).toBe('/custom-target');
+      expect(onOpenChat).not.toHaveBeenCalled();
+      expect(onClose).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener('openChat', onOpenChat);
+    }
   });
 
   it('does not navigate on a rejected read mutation', async () => {

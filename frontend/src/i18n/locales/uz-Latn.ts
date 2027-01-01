@@ -12180,6 +12180,7 @@ const uzLatn = {
     rp_err_unsupported_doc_type: "Qo'llab-quvvatlanmaydigan hujjat turi: {docType}",
     rp_err_print_blocked: "Brauzer chop etish oynasini blokladi. Ilova uchun qalqib chiquvchi oynalarga ruxsat bering va chop etishni qaytadan urinib ko'ring.",
     rp_err_print_prepare: "Talonni chop etishga tayyorlab bo'lmadi. Yozuv ma'lumotlarini tekshiring va qaytadan urinib ko'ring.",
+    rp_ticket_prepared_at: 'Chop etishga tayyorlandi',
     rp_notify_appointment_updated: "Yozuv muvaffaqiyatli yangilandi!",
     rp_notify_appointment_created: "Yozuv muvaffaqiyatli yaratildi!",
     rp_err_reschedule_failed: "Yozuvni ko'chirib bo'lmadi. Ulanishni tekshiring va qaytadan urinib ko'ring.",

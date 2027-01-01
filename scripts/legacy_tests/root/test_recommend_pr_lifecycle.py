@@ -151,6 +151,56 @@ class RecommendPRLifecycleTests(unittest.TestCase):
             rec.next_actions,
         )
 
+    def test_notification_duplicate_write_fix_is_not_a_duplicate_pr(self):
+        rec = recommend(ctx(
+            title="fix(notifications): isolate pending saves and avoid duplicate channel settings writes",
+            body=VALID_RUNTIME_BODY + "\n\nFollow up on merged #4710; remove duplicate PUT retries.",
+            head_ref="codex/notification-settings-save-20270101",
+            files=("frontend/src/components/settings/NotificationPreferences.tsx",),
+        ))
+
+        self.assertNotIn("decision:possible-duplicate", rec.labels)
+        self.assertIn("decision:needs-review", rec.labels)
+        self.assertIs(rec.gate_passed, True)
+        self.assertNotIn("decision:safe-to-merge-candidate", rec.labels)
+
+    def test_technical_duplicate_words_are_not_pr_relationships(self):
+        for title, body, branch in (
+            ("Prevent duplicate requests", "Deduplicate retries and duplicate records.", "fix/duplicate-requests"),
+            ("Fix ticket replacement", "An issued ticket supersedes the old ticket; the old receipt is superseded by the new receipt.", "fix/ticket-replacement"),
+            ("Repair duplicate PR comments", "Avoid duplicate PR comments in a workflow.", "fix/duplicate-pr-comments"),
+        ):
+            with self.subTest(title=title):
+                rec = recommend(ctx(title=title, body=VALID_RUNTIME_BODY + "\n\n" + body, head_ref=branch))
+                self.assertNotIn("decision:possible-duplicate", rec.labels)
+                self.assertIn("decision:needs-review", rec.labels)
+
+    def test_explicit_pr_duplicate_or_replacement_signals_are_preserved(self):
+        for title, body, branch in (
+            ("possible duplicate of #290", "", "feature/runtime"),
+            ("Duplicate PR #290", "", "feature/runtime"),
+            ("Runtime correction", "Duplicate of [#123](https://github.com/drsapaev/final/pull/123)", "feature/runtime"),
+            ("Runtime correction", "Supersedes: PR #123", "feature/runtime"),
+            ("Runtime correction", "Duplicate of drsapaev/final#123", "feature/runtime"),
+            ("Possible duplicate", "", "feature/runtime"),
+            ("Runtime correction", "This PR is a duplicate.", "feature/runtime"),
+            ("Runtime correction", "This is a duplicate.", "feature/runtime"),
+            ("Duplicate: #290", "", "feature/runtime"),
+            ("Repair duplicate writes", "This PR duplicates #290.", "feature/runtime"),
+            ("Runtime correction", "Duplicate of https://github.com/drsapaev/final/pull/290", "feature/runtime"),
+            ("Supersedes #290", "", "feature/runtime"),
+            ("Runtime correction", "Superseded by PR #290.", "feature/runtime"),
+            ("Replaces #290", "", "feature/runtime"),
+            ("Same as #290", "", "feature/runtime"),
+            ("Runtime correction", "This PR supersedes the previous PR.", "feature/runtime"),
+            ("Runtime correction", "", "codex/duplicate-of-290"),
+        ):
+            with self.subTest(title=title, body=body, branch=branch):
+                rec = recommend(ctx(title=title, body=VALID_RUNTIME_BODY + "\n\n" + body, head_ref=branch))
+                self.assertIn("decision:possible-duplicate", rec.labels)
+                self.assertNotIn("decision:should-close-candidate", rec.labels)
+                self.assertTrue(any("close manually" in action for action in rec.next_actions))
+
     def test_unrelated_labels_are_not_known_lifecycle_labels(self):
         self.assertNotIn("team:clinic", KNOWN_LIFECYCLE_LABELS)
         self.assertIn("source:ai", KNOWN_LIFECYCLE_LABELS)

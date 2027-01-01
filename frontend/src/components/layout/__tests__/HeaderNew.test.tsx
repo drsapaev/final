@@ -26,7 +26,7 @@ const authState = {
 };
 
 // Controllable unread count for the notification bell (P2-2 live region).
-const unreadState = vi.hoisted(() => ({ count: 0 }));
+const unreadState = vi.hoisted(() => ({ count: 0, canonicalRole: 'admin' as string | null, requestedRole: null as string | null }));
 
 vi.mock('../../../stores/auth.ts', () => ({
   getState: () => authState,
@@ -52,7 +52,8 @@ vi.mock('../../../contexts/NotificationCenterContext', async (importOriginal) =>
     useNotificationCenter: () => ({
       inboxOpen: false,
       setInboxOpen: vi.fn(),
-      getUnreadCount: () => unreadState.count,
+      canonicalInboxRole: unreadState.canonicalRole,
+      getUnreadCount: (role: string | null) => { unreadState.requestedRole = role; return unreadState.count; },
     }),
   };
 });
@@ -105,6 +106,8 @@ describe('HeaderNew theme menu', () => {
   beforeEach(() => {
     localStorage.clear();
     unreadState.count = 0;
+    unreadState.canonicalRole = 'admin';
+    unreadState.requestedRole = null;
     document.documentElement.removeAttribute('data-color-scheme');
     document.documentElement.setAttribute('data-theme', 'light');
     document.body.className = 'light-theme';
@@ -162,6 +165,8 @@ describe('HeaderNew chrome (HDR-FX-1)', () => {
   beforeEach(() => {
     localStorage.clear();
     unreadState.count = 0;
+    unreadState.canonicalRole = 'admin';
+    unreadState.requestedRole = null;
     document.documentElement.removeAttribute('data-color-scheme');
     document.documentElement.setAttribute('data-theme', 'light');
     document.body.className = 'light-theme';
@@ -335,8 +340,27 @@ describe('HeaderNew chrome (HDR-FX-1)', () => {
     expect(screen.getByText('99+')).toHaveAttribute('aria-hidden', 'true');
   });
 
+  it('uses the canonical inbox role for a department-specific bell', () => {
+    unreadState.count = 3;
+    unreadState.canonicalRole = 'cardiologist';
+    renderHeader({ role: 'Doctor', path: '/doctor' });
+    expect(unreadState.requestedRole).toBe('cardiologist');
+    expect(screen.getByRole('status')).toHaveTextContent('Непрочитанных: 3');
+  });
+
+  it('does not reuse a previous role count before the current inbox role is confirmed', () => {
+    unreadState.count = 7;
+    unreadState.canonicalRole = null;
+    unreadState.requestedRole = null;
+    renderHeader({ role: 'Doctor', path: '/doctor' });
+    expect(unreadState.requestedRole).toBeNull();
+    expect(screen.getByRole('status')).toHaveTextContent('Непрочитанных: 0');
+  });
+
   it('unread badge renders nothing when the count is zero, but the live region stays mounted (P2-2, Codex round 3)', () => {
     unreadState.count = 0;
+    unreadState.canonicalRole = 'admin';
+    unreadState.requestedRole = null;
     renderHeader({ role: 'Admin', path: '/admin' });
     // The badge is gone...
     expect(screen.queryByText('99+')).not.toBeInTheDocument();
@@ -380,6 +404,8 @@ describe('HeaderNew brand navigation (HDR-POLISH-2, audit P3-3)', () => {
   beforeEach(() => {
     localStorage.clear();
     unreadState.count = 0;
+    unreadState.canonicalRole = 'admin';
+    unreadState.requestedRole = null;
   });
 
   it('authed user: brand navigates to the role home, not the public landing', () => {

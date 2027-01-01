@@ -122,6 +122,7 @@ interface RawNotification {
 }
 
 interface InboxResponse {
+  role?: string | null;
   items?: RawNotification[];
   results?: RawNotification[];
   data?: RawNotification[];
@@ -162,6 +163,7 @@ interface UpdateUnreadSnapshotOptions {
 }
 
 interface NotificationCenterContextValue {
+  canonicalInboxRole: string | null;
   inbox: NormalizedNotification[];
   unreadSnapshot: UnreadSnapshot;
   lastSyncAt: string | null;
@@ -593,6 +595,7 @@ export function applyUnreadSnapshot(
 
 export function NotificationCenterProvider({ children }: NotificationCenterProviderProps) {
   const [inbox, setInbox] = useState<NormalizedNotification[]>([]);
+  const [canonicalInboxRole, setCanonicalInboxRole] = useState<string | null>(null);
   const [unreadSnapshot, setUnreadSnapshot] = useState<UnreadSnapshot>(EMPTY_UNREAD_SNAPSHOT);
   const [lastSyncAt, setLastSyncAt] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(false);
@@ -600,6 +603,7 @@ export function NotificationCenterProvider({ children }: NotificationCenterProvi
   const inboxRef = useRef<NormalizedNotification[]>(inbox);
   const unreadSnapshotRef = useRef<UnreadSnapshot>(unreadSnapshot);
   const unreadRefreshPromiseRef = useRef<Promise<UnreadSnapshot> | null>(null);
+  const unreadRefreshGeneration = useRef(0);
   const inboxSyncPromiseRef = useRef<Promise<NormalizedNotification[]> | null>(null);
   const unreadCooldownUntilRef = useRef<number>(0);
   const inboxCooldownUntilRef = useRef<number>(0);
@@ -612,6 +616,9 @@ export function NotificationCenterProvider({ children }: NotificationCenterProvi
         previous.profile?.id !== next.profile?.id ||
         previous.profile?.role !== next.profile?.role ||
         previous.profile?.role_name !== next.profile?.role_name ||
+        previous.profile?.is_superuser !== next.profile?.is_superuser ||
+        previous.profile?.specialty !== next.profile?.specialty ||
+        previous.profile?.doctor_id !== next.profile?.doctor_id ||
         previous.profile?.clinic_id !== next.profile?.clinic_id;
       previous = next;
       if (!changed) return;
@@ -626,6 +633,7 @@ export function NotificationCenterProvider({ children }: NotificationCenterProvi
       inboxRef.current = [];
       unreadSnapshotRef.current = EMPTY_UNREAD_SNAPSHOT;
       setInbox([]);
+      setCanonicalInboxRole(null);
       setUnreadSnapshot(EMPTY_UNREAD_SNAPSHOT);
       setInboxOpen(false);
       setIsLoading(false);
@@ -656,6 +664,9 @@ export function NotificationCenterProvider({ children }: NotificationCenterProvi
   const refreshUnreadCounts = useCallback(
     async (params: SyncParams = {}) => {
       const owner = generation.current;
+      const refreshGeneration = unreadRefreshGeneration.current;
+      const isCurrent = () => owner === generation.current && refreshGeneration === unreadRefreshGeneration.current;
+      const discardedSnapshot = () => owner === generation.current ? unreadSnapshotRef.current : EMPTY_UNREAD_SNAPSHOT;
       const now = Date.now();
       if (now < unreadCooldownUntilRef.current) {
         logger.info('[NotificationCenter] unread refresh skipped during cooldown', {
@@ -672,13 +683,13 @@ export function NotificationCenterProvider({ children }: NotificationCenterProvi
       unreadRefreshPromiseRef.current = (async () => {
         try {
           const payload = await notificationsService.getUnreadCount(params);
-          if (owner !== generation.current) return EMPTY_UNREAD_SNAPSHOT;
+          if (!isCurrent()) return discardedSnapshot();
           const snapshot = getUnreadSnapshotFromResponse(payload);
-          setUnreadSnapshot((current) => applyUnreadSnapshot(current, snapshot, true));
+          setUnreadSnapshot((current) => isCurrent() ? applyUnreadSnapshot(current, snapshot, true) : current);
           unreadCooldownUntilRef.current = 0;
           return snapshot;
         } catch (error) {
-          if (owner !== generation.current) return EMPTY_UNREAD_SNAPSHOT;
+          if (!isCurrent()) return discardedSnapshot();
           const err = error as HttpApiError;
           const status = err?.response?.status;
           if (status === 429) {
@@ -692,7 +703,7 @@ export function NotificationCenterProvider({ children }: NotificationCenterProvi
           }
           return unreadSnapshotRef.current;
         } finally {
-          if (owner === generation.current) unreadRefreshPromiseRef.current = null;
+          if (isCurrent()) unreadRefreshPromiseRef.current = null;
         }
       })();
 
@@ -741,6 +752,14 @@ export function NotificationCenterProvider({ children }: NotificationCenterProvi
             return inboxRef.current;
           }
           throw inboxError;
+        }
+
+        // A roleless inbox response carries the server's canonical panel role
+        // (including department and superuser mappings), even on empty pages.
+        // A filtered role query is not authoritative for the global bell.
+        if (params.role == null) {
+          setCanonicalInboxRole(typeof inboxPayload?.role === 'string'
+            ? normalizeRole(inboxPayload.role) : null);
         }
 
         const items = extractItems(inboxPayload);
@@ -849,6 +868,7 @@ export function NotificationCenterProvider({ children }: NotificationCenterProvi
   }, []);
 
   const markAsSeen = useCallback(async (notificationId: string | number) => {
+    const owner = generation.current;
     setInbox((current) => current.map((item) => (
       String(item.id) === String(notificationId)
         ? replaceItemState(item, {
@@ -862,16 +882,19 @@ export function NotificationCenterProvider({ children }: NotificationCenterProvi
 
     try {
       const response = await notificationsService.markSeen(notificationId);
-      await refreshUnreadCounts();
+      if (owner === generation.current) await refreshUnreadCounts();
       return response;
     } catch (error) {
-      logger.warn('[NotificationCenter] markAsSeen failed, resyncing inbox', error);
-      await syncNotifications();
+      if (owner === generation.current) {
+        logger.warn('[NotificationCenter] markAsSeen failed, resyncing inbox', error);
+        await syncNotifications();
+      }
       throw error;
     }
   }, [refreshUnreadCounts, syncNotifications]);
 
   const markAsRead = useCallback(async (notificationId: string | number) => {
+    const owner = generation.current;
     setInbox((current) => current.map((item) => (
       String(item.id) === String(notificationId)
         ? replaceItemState(item, {
@@ -887,16 +910,19 @@ export function NotificationCenterProvider({ children }: NotificationCenterProvi
 
     try {
       const response = await notificationsService.markAsRead(notificationId);
-      await refreshUnreadCounts();
+      if (owner === generation.current) await refreshUnreadCounts();
       return response;
     } catch (error) {
-      logger.warn('[NotificationCenter] markAsRead failed, resyncing inbox', error);
-      await syncNotifications();
+      if (owner === generation.current) {
+        logger.warn('[NotificationCenter] markAsRead failed, resyncing inbox', error);
+        await syncNotifications();
+      }
       throw error;
     }
   }, [refreshUnreadCounts, syncNotifications]);
 
   const archiveNotification = useCallback(async (notificationId: string | number) => {
+    const owner = generation.current;
     setInbox((current) => current.map((item) => (
       String(item.id) === String(notificationId)
         ? replaceItemState(item, {
@@ -914,43 +940,81 @@ export function NotificationCenterProvider({ children }: NotificationCenterProvi
 
     try {
       const response = await notificationsService.archiveNotification(notificationId);
-      await refreshUnreadCounts();
+      if (owner === generation.current) await refreshUnreadCounts();
       return response;
     } catch (error) {
-      logger.warn('[NotificationCenter] archiveNotification failed, resyncing inbox', error);
-      await syncNotifications();
+      if (owner === generation.current) {
+        logger.warn('[NotificationCenter] archiveNotification failed, resyncing inbox', error);
+        await syncNotifications();
+      }
       throw error;
     }
   }, [refreshUnreadCounts, syncNotifications]);
 
   const markAllAsRead = useCallback(async (role: string | null = null, departmentKey: string | null = null) => {
-    setInbox((current) => current.map((item) => {
-      if (role && item.role && item.role !== normalizeRole(role)) {
-        return item;
-      }
-      return replaceItemState(item, {
-        isRead: true,
-        isSeen: true,
-        readAt: item.readAt || new Date().toISOString(),
-        seenAt: item.seenAt || new Date().toISOString(),
-        deliveryStatus: item.isArchived ? item.deliveryStatus : 'read',
-        status: item.isArchived ? item.status : 'read'
-      });
-    }));
+    const owner = generation.current;
+    // Match the existing server request scope, not the display role inferred
+    // from an event type. A roleless request resolves to the canonical panel
+    // role; when we have not learned that role, leave cached rows unchanged.
+    const requestedRole = normalizeRole(role);
+    const effectiveRole = requestedRole === 'labtechnician' || requestedRole === 'lab_technician'
+      ? 'lab' : requestedRole ?? canonicalInboxRole;
+    const requestedDepartment = normalizeDepartmentKey(departmentKey);
+    // Request aliases match notification platform normalization. Compare the
+    // stored delivery fields as returned, not inferred display aliases.
+    const departmentAliases = new Map<string, string>([
+      ['cardiology', 'cardiologist'], ['dentistry', 'dentist'], ['dental', 'dentist'],
+      ['dermatology', 'dermatologist'], ['laboratory', 'lab'], ['reception', 'registrar'],
+      ['clinic', 'doctor'], ['general', 'doctor'],
+    ]);
+    const effectiveDepartment = requestedDepartment === null ? null :
+      departmentAliases.get(requestedDepartment) ?? requestedDepartment;
+    const matchesScope = (item: NormalizedNotification) => {
+      if (!effectiveRole || !isUnread(item)) return false;
+      const raw = item.raw as RawNotification | null;
+      if (typeof raw?.role !== 'string' || raw.role.toLowerCase() !== effectiveRole) return false;
+      return effectiveDepartment === null ||
+        (typeof raw.department_key === 'string' && raw.department_key.toLowerCase() === effectiveDepartment);
+    };
+    // Snapshot existing matching deliveries; new arrivals are not known to have
+    // participated. Also recheck scope when the acknowledgment arrives.
+    const targetIds = new Set(inboxRef.current.filter(matchesScope).map(item => String(item.id)));
 
     try {
       const response = await notificationsService.markAllAsRead({
         role,
         department_key: departmentKey
       });
-      await refreshUnreadCounts({ role, department_key: departmentKey });
+      if (owner === generation.current) {
+        // Do not mark rows locally until the request is acknowledged. A failed
+        // optimistic read cannot be reconciled by the monotonic inbox merge.
+        setInbox((current) => owner === generation.current ? current.map((item) => {
+          if (!targetIds.has(String(item.id)) || !matchesScope(item)) return item;
+          return replaceItemState(item, {
+            isRead: true,
+            isSeen: true,
+            readAt: item.readAt || new Date().toISOString(),
+            seenAt: item.seenAt || new Date().toISOString(),
+            deliveryStatus: item.isArchived ? item.deliveryStatus : 'read',
+            status: item.isArchived ? item.status : 'read'
+          });
+        }) : current);
+        // The service invalidated its HTTP cache upon success. Retire a
+        // provider read sampled before acknowledgment as well; preserve 429
+        // backoff, and do not let that old promise detach the new refresh.
+        unreadRefreshGeneration.current += 1;
+        unreadRefreshPromiseRef.current = null;
+        await refreshUnreadCounts({ role, department_key: departmentKey });
+      }
       return response;
     } catch (error) {
-      logger.warn('[NotificationCenter] markAllAsRead failed, resyncing inbox', error);
-      await syncNotifications({ role, department_key: departmentKey });
+      if (owner === generation.current) {
+        logger.warn('[NotificationCenter] markAllAsRead failed, resyncing inbox', error);
+        await syncNotifications({ role, department_key: departmentKey });
+      }
       throw error;
     }
-  }, [refreshUnreadCounts, syncNotifications]);
+  }, [canonicalInboxRole, refreshUnreadCounts, syncNotifications]);
 
   const getNotificationsByRole = useCallback((role: string | null) => {
     const normalizedRole = normalizeRole(role);
@@ -985,6 +1049,7 @@ export function NotificationCenterProvider({ children }: NotificationCenterProvi
   }, [getNotificationsByRole, inbox, unreadSnapshot.by_role, unreadSnapshot.total]);
 
   const value = useMemo<NotificationCenterContextValue>(() => ({
+    canonicalInboxRole,
     inbox,
     unreadSnapshot,
     lastSyncAt,
@@ -1004,6 +1069,7 @@ export function NotificationCenterProvider({ children }: NotificationCenterProvi
     getNotificationsByRole,
     getUnreadCount
   }), [
+    canonicalInboxRole,
     inbox,
     unreadSnapshot,
     lastSyncAt,

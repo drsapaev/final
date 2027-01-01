@@ -69,7 +69,7 @@ async function requestQr() {
 }
 async function confirmedDialog(day: string) {
   const dialog = await screen.findByRole('dialog', { name: dialogName });
-  expect(within(dialog).getByText(formatDay(day))).toBeVisible();
+  await waitFor(() => expect(within(dialog).getByText(formatDay(day))).toBeVisible());
   return dialog;
 }
 async function closeQr(dialog: HTMLElement) {
@@ -135,6 +135,44 @@ describe('clinic-wide QR uses the clinic day without changing the queue date sel
     await requestQr();
     expect(mock.post).toHaveBeenCalledExactlyOnceWith(qrEndpoint, { target_date: date, expires_hours: 24 });
     await confirmedDialog(date);
+  });
+
+  it('waits for the exact date to become visible when its parent is still fading in', async () => {
+    // Keep the real dialog and its real enclosing QueueView mounted. A controlled
+    // outer opacity models the interval before the actual parent fade completes.
+    const wrapped = (visible: boolean) => <div style={{ opacity: visible ? 1 : 0 }}>{view('date=' + E)}</div>;
+    const rendered = render(wrapped(false));
+    await requestQr();
+    expect(mock.post).toHaveBeenCalledExactlyOnceWith(qrEndpoint, { target_date: E, expires_hours: 24 });
+    const dialog = await screen.findByRole('dialog', { name: dialogName });
+    const day = within(dialog).getByText(formatDay(E));
+    expect(day).toBeInTheDocument();
+    expect(day).not.toBeVisible();
+
+    // Intentionally reveal the parent after confirmation has started, without
+    // changing any production delay or assertion timeout. Await both completions
+    // even if the old immediate assertion rejects, so nothing leaks to the next test.
+    const reveal = new Promise<void>(resolve => setTimeout(() => {
+      rendered.rerender(wrapped(true));
+      resolve();
+    }, 150));
+    const [confirmed] = await Promise.allSettled([confirmedDialog(E), reveal]);
+    expect(confirmed.status).toBe('fulfilled');
+    expect(day).toBeVisible();
+    expect(mock.post).toHaveBeenCalledTimes(1);
+  });
+
+  it('still rejects confirmation when the exact date stays permanently hidden', async () => {
+    render(<div style={{ opacity: 0 }}>{view('date=' + E)}</div>);
+    await requestQr();
+    expect(mock.post).toHaveBeenCalledExactlyOnceWith(qrEndpoint, { target_date: E, expires_hours: 24 });
+    const dialog = await screen.findByRole('dialog', { name: dialogName });
+    const day = within(dialog).getByText(formatDay(E));
+    expect(day).toBeInTheDocument();
+    expect(day).not.toBeVisible();
+    await expect(confirmedDialog(E)).rejects.toThrow(/not visible/i);
+    expect(day).not.toBeVisible();
+    expect(mock.post).toHaveBeenCalledTimes(1);
   });
 
   it('keeps queue rows, counts and doctor identity when a historical URL is cleared', async () => {
