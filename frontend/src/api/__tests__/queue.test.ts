@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../client', () => ({
   api: {
@@ -39,6 +39,11 @@ const apiMock = api as unknown as {
 describe('queue API', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
   });
 
   it('rejects ambiguous or incomplete reception state and never posts unversioned closes', async () => {
