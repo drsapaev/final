@@ -589,7 +589,7 @@ _app_start_time = _time.time()
 # -----------------------------------------------------------------------------
 # Диагностика подключённых маршрутов (called from lifespan)
 # -----------------------------------------------------------------------------
-def _warm_table_reflection() -> None:
+def _warm_table_reflection(*, skip_lab_seed: bool = False) -> None:
     """Pre-reflect service tables once per process (perf P0 2026-09-03).
 
     visits_api_service reflects schema tables lazily; the first reflection
@@ -617,7 +617,8 @@ def _warm_table_reflection() -> None:
             from app.models.clinic import Doctor as _Doctor
             from app.models.patient import Patient as _Patient
             from app.models.user import User as _User
-            from app.services.lab_reporting_service import LabReportingService
+            if not skip_lab_seed:
+                from app.services.lab_reporting_service import LabReportingService
             from app.services.visits_api_service import _REFLECTED_META
 
             session = SessionLocal()
@@ -646,35 +647,49 @@ def _warm_table_reflection() -> None:
                 # statements against the remote DB — pay it here, once per
                 # process. Cross-PROCESS losers (multi-worker deploys) hit
                 # IntegrityError; the seeders treat it as "already seeded".
-                try:
-                    LabReportingService(session).list_templates()
-                except Exception as lab_exc:
-                    log.info(
-                        "Warmup lab seed skipped (%s) — seeders re-arm lazily",
-                        type(lab_exc).__name__,
-                    )
+                if skip_lab_seed:
+                    log.info("T18 disposable startup: lab seed warmup skipped")
+                else:
                     try:
-                        session.rollback()
-                    except Exception:
-                        pass
+                        LabReportingService(session).list_templates()
+                    except Exception as lab_exc:
+                        log.info(
+                            "Warmup lab seed skipped (%s) — seeders re-arm lazily",
+                            type(lab_exc).__name__,
+                        )
+                        try:
+                            session.rollback()
+                        except Exception:
+                            pass
             finally:
                 try:
                     session.close()
                 except Exception:
                     pass
-            log.info(
-                "✅ Warmup complete (reflection %s tables + ORM touch + lab seed)",
-                len(_REFLECTED_META.tables),
-            )
+            if skip_lab_seed:
+                log.info(
+                    "✅ Warmup complete (reflection %s tables + ORM touch)",
+                    len(_REFLECTED_META.tables),
+                )
+            else:
+                log.info(
+                    "✅ Warmup complete (reflection %s tables + ORM touch + lab seed)",
+                    len(_REFLECTED_META.tables),
+                )
         except Exception as exc:  # pragma: no cover - startup best-effort
             log.warning("Table reflection warmup skipped: %s", type(exc).__name__)
 
     threading.Thread(target=_warm, name="schema-reflection-warmup", daemon=True).start()
 
 
-async def _startup_tasks() -> None:
+async def _startup_tasks(
+    *, skip_lab_seed: bool = False, skip_lab_scheduler: bool = False
+) -> None:
     """Startup tasks - validates security settings and prints routes"""
-    _warm_table_reflection()
+    if skip_lab_seed:
+        _warm_table_reflection(skip_lab_seed=True)
+    else:
+        _warm_table_reflection()
     # Validate SECRET_KEY on startup
     try:
         from app.core.config import _DEFAULT_SECRET_KEY, get_settings
@@ -759,6 +774,9 @@ async def _startup_tasks() -> None:
                 type(e).__name__,
             )
 
+    if skip_lab_scheduler:
+        log.info("T18 disposable startup: lab notification scheduler skipped")
+        return
     if TESTING and os.getenv("LAB_SCHEDULER_FORCE_START") != "1":
         # Test container: the every-5-minutes worker shares the sqlite engine
         # with live per-test transactions — its periodic commits surface as
