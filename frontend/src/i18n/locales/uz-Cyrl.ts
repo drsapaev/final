@@ -12191,6 +12191,7 @@ const uzCyrl = {
     rp_err_unsupported_doc_type: 'Неподдерживаемый тип документа: {docType}',
     rp_err_print_blocked: 'Браузер заблокировал окно печати. Разрешите всплывающие окна для приложения и повторите печать.',
     rp_err_print_prepare: 'Не удалось подготовить талон к печати. Проверьте данные записи и повторите попытку.',
+    rp_ticket_prepared_at: 'Чоп этишга тайёрланди',
     rp_notify_appointment_updated: 'Запись успешно обновлена!',
     rp_notify_appointment_created: 'Запись успешно создана!',
     rp_err_reschedule_failed: 'Не удалось перенести запись. Проверьте соединение и попробуйте снова.',
