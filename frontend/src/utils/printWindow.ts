@@ -39,13 +39,28 @@ export const finalizePrintableWindow = (
 
   let finalized = false;
   let printInvoked = false;
+  let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
 
   const finalizePrint = () => {
-    if (finalized || printWindow.closed) {
+    if (finalized) {
       return;
     }
 
     finalized = true;
+    if (fallbackTimer !== undefined) {
+      clearTimeout(fallbackTimer);
+      fallbackTimer = undefined;
+    }
+    // Release only our handler before entering the native dialog, whose
+    // void return does not distinguish printing from cancellation.
+    try {
+      if (printWindow.onload === finalizePrint) printWindow.onload = null;
+    } catch {
+      // A closed popup may no longer allow access to its handler.
+    }
+    if (printWindow.closed) {
+      return;
+    }
 
     try {
       printWindow.focus();
@@ -69,7 +84,7 @@ export const finalizePrintableWindow = (
   // Отложенный путь: print() сработает позже (onload/300ms) — исход
   // честно помечается как «окно открыто, печать не подтверждена».
   printWindow.onload = finalizePrint;
-  setTimeout(finalizePrint, 300);
+  fallbackTimer = setTimeout(finalizePrint, 300);
   return { opened: true, printInvoked: false, deferred: true };
 };
 
