@@ -1270,10 +1270,25 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
   // pending-only операция не блокирует уход; P2: фантомная sentinel-запись.
 
   test('message notification opens chat without discarding a dirty lab draft (review round 3)', async ({ page }) => {
+    // The mounted notification center confirms the active recipient with
+    // /auth/me; the generic empty API fallback is not a valid profile.
+    await page.route('**/api/v1/auth/me', (route) => route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ ...LAB_PROFILE, is_active: true, is_superuser: false }),
+    }));
     await page.route('**/api/v1/notifications/inbox**', (route) => route.fulfill({
       status: 200,
       contentType: 'application/json',
       body: JSON.stringify({
+        // The role-less inbox response supplies the canonical panel role.
+        role: 'lab',
+        status: 'all',
+        total: 1,
+        unread_count: 1,
+        cursor: null,
+        next_cursor: null,
+        has_more: false,
         items: [{
           id: 501,
           type: 'message_received',
@@ -1386,10 +1401,25 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
   });
 
   test('notification lab_results deep-link asks the guard instead of unmounting the panel (review round 3)', async ({ page }) => {
+    // The mounted notification center confirms the active recipient with
+    // /auth/me; the generic empty API fallback is not a valid profile.
+    await page.route('**/api/v1/auth/me', (route) => route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ ...LAB_PROFILE, is_active: true, is_superuser: false }),
+    }));
     await page.route('**/api/v1/notifications/inbox**', (route) => route.fulfill({
       status: 200,
       contentType: 'application/json',
       body: JSON.stringify({
+        // The role-less inbox response supplies the canonical panel role.
+        role: 'lab',
+        status: 'all',
+        total: 1,
+        unread_count: 1,
+        cursor: null,
+        next_cursor: null,
+        has_more: false,
         items: [{
           id: 502,
           type: 'lab_results',
