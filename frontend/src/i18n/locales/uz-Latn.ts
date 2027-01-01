@@ -4555,6 +4555,7 @@ const uzLatn = {
     sc_page_title: 'Xizmatlar katalogi',
     sc_page_subtitle: 'Mutaxassisliklar boʻyicha xizmatlar va narxlarni boshqarish',
     sc_edit_count_btn: 'Tahrirlash ({count})',
+    sc_hidden_selected_count: 'Filtrda yashirilgan: {count}',
     sc_refresh_btn: 'Yangilash',
     sc_add_btn: 'Xizmat qoʻshish',
     sc_filter_search_label: 'Nomi boʻyicha qidirish',

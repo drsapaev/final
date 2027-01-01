@@ -710,12 +710,27 @@ const ServiceCatalog = () => {
     setSelectedServiceIds(newSelected);
   };
 
+  // Refresh can temporarily omit a selected service. Only current rows are
+  // actionable, while the underlying selection survives if the row returns.
+  const existingSelectedServices = services.filter(service => selectedServiceIds.has(service.id));
+  const hiddenSelectedCount = existingSelectedServices.length -
+    filteredServices.filter(service => selectedServiceIds.has(service.id)).length;
+
+  const allFilteredServicesSelected = filteredServices.length > 0 &&
+    filteredServices.every(service => selectedServiceIds.has(service.id));
+
   const toggleSelectAll = () => {
-    if (selectedServiceIds.size === filteredServices.length) {
-      setSelectedServiceIds(new Set());
-    } else {
-      setSelectedServiceIds(new Set(filteredServices.map(s => s.id)));
-    }
+    if (filteredServices.length === 0) return;
+    setSelectedServiceIds(current => {
+      const next = new Set(current);
+      const clearVisible = filteredServices.every(service => current.has(service.id));
+      // Selection persists across filters; this checkbox changes visible IDs only.
+      for (const service of filteredServices) {
+        if (clearVisible) next.delete(service.id);
+        else next.add(service.id);
+      }
+      return next;
+    });
   };
 
   const handleBatchEditComplete = () => {
@@ -752,14 +767,17 @@ const ServiceCatalog = () => {
         </div>
 
         <div className="admin-form-row-gap-12">
-          {selectedServiceIds.size > 0 && (
+          {existingSelectedServices.length > 0 && (
             <Button
               variant="outline"
               onClick={() => setShowBatchEdit(true)}
               className="admin-btn-filter-active-catalog"
             >
               <CheckSquare size={16} className="mr-2" />
-              {t('admin2.sc_edit_count_btn', { count: selectedServiceIds.size })}
+              {t('admin2.sc_edit_count_btn', { count: existingSelectedServices.length })}
+              {hiddenSelectedCount > 0 && (
+                <span>{' · '}{t('admin2.sc_hidden_selected_count', { count: hiddenSelectedCount })}</span>
+              )}
             </Button>
           )}
           <Button variant="outline" onClick={refreshCatalog} disabled={loading}>
@@ -1093,7 +1111,7 @@ const ServiceCatalog = () => {
           {
             key: 'select',
             title: (
-              <Checkbox aria-label="Select all filtered services" checked={selectedServiceIds.size === filteredServices.length && filteredServices.length > 0}
+              <Checkbox aria-label="Select all filtered services" checked={allFilteredServicesSelected}
                 onChange={toggleSelectAll}
                 className="admin-checkbox-cursor-pointer"
               />
@@ -1275,7 +1293,7 @@ const ServiceCatalog = () => {
         <div className="admin-modal-overlay">
           <div className="admin-modal-body-catalog-700">
             <ServiceBatchEdit
-              selectedServices={services.filter(s => selectedServiceIds.has(s.id))}
+              selectedServices={existingSelectedServices}
               categories={categories}
               onComplete={handleBatchEditComplete}
               onCancel={() => setShowBatchEdit(false)}
