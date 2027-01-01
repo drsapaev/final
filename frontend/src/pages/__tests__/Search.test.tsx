@@ -8,6 +8,8 @@ import Search from '../Search';
 
 const session = { profile: null as UserProfile | null };
 vi.mock('../../stores/auth', () => ({
+  getState: () => session,
+  subscribe: () => () => {},
   default: {
     getState: () => session,
     subscribe: () => () => {},

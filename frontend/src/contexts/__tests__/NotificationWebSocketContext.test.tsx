@@ -1,6 +1,6 @@
-import { act, render } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useNavigate } from 'react-router-dom';
 import { NotificationWebSocketProvider } from '../NotificationWebSocketContext';
 
 const {
@@ -10,6 +10,7 @@ const {
   runtimeMock,
   notifyMock,
   cacheMock,
+  authGenerationMock,
 } = vi.hoisted(() => {
   const notificationCenterMock = {
     appendNotification: vi.fn((notification: unknown) => notification),
@@ -43,6 +44,8 @@ const {
     clearNotificationQueryCache: vi.fn(),
   };
 
+  const authGenerationMock = vi.fn(() => 1);
+
   return {
     notificationCenterMock,
     tokenManagerMock,
@@ -50,11 +53,16 @@ const {
     runtimeMock,
     notifyMock,
     cacheMock,
+    authGenerationMock,
   };
 });
 
 vi.mock('../NotificationCenterContext', () => ({
   useNotificationCenter: () => notificationCenterMock,
+}));
+
+vi.mock('../../api/client', () => ({
+  getAuthSessionGeneration: authGenerationMock,
 }));
 
 vi.mock('../../utils/tokenManager', () => ({
@@ -168,6 +176,9 @@ describe('NotificationWebSocketContext', () => {
   beforeEach(() => {
     MockWebSocket.instances = [];
     vi.clearAllMocks();
+    authGenerationMock.mockReturnValue(1);
+    tokenManagerMockTyped.getAccessToken.mockReturnValue('token-1');
+    tokenManagerMockTyped.isTokenValid.mockReturnValue(true);
     vi.useFakeTimers();
     global.WebSocket = MockWebSocket as unknown as typeof WebSocket;
     Object.defineProperty(window, 'WebSocket', {
@@ -205,6 +216,139 @@ describe('NotificationWebSocketContext', () => {
 
     expect(MockWebSocket.instances).toHaveLength(0);
     expect(tokenManagerMockTyped.isTokenValid).not.toHaveBeenCalled();
+  });
+
+  it('closes the notification socket when navigating from protected to public and does not reconnect there', async () => {
+    function NavigateHarness() {
+      const navigate = useNavigate();
+      return <button onClick={() => navigate('/login')}>Open login</button>;
+    }
+    render(
+      <MemoryRouter initialEntries={['/admin/users']}>
+        <NotificationWebSocketProvider>
+          <NavigateHarness />
+        </NotificationWebSocketProvider>
+      </MemoryRouter>
+    );
+    await act(async () => { vi.runAllTimers(); });
+    const first = MockWebSocket.instances[0];
+    await act(async () => { first.triggerOpen(); });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Open login' }));
+    });
+    expect(first.close).toHaveBeenCalledTimes(1);
+    await act(async () => { vi.advanceTimersByTime(6000); });
+    expect(MockWebSocket.instances).toHaveLength(1);
+  });
+
+  it('leaves the socket alone for a same-login auth state refresh', async () => {
+    renderProvider('/admin/users');
+    await act(async () => { vi.runAllTimers(); });
+    const first = MockWebSocket.instances[0];
+    await act(async () => {
+      first.triggerOpen();
+      window.dispatchEvent(new Event('authStateChanged'));
+    });
+    await act(async () => { vi.runAllTimers(); });
+    expect(first.close).not.toHaveBeenCalled();
+    expect(MockWebSocket.instances).toHaveLength(1);
+  });
+
+  it('replaces the socket for another login on the same protected route', async () => {
+    renderProvider('/admin/users');
+    await act(async () => { vi.runAllTimers(); });
+    const first = MockWebSocket.instances[0];
+    await act(async () => { first.triggerOpen(); });
+    await act(async () => {
+      authGenerationMock.mockReturnValue(2);
+      tokenManagerMockTyped.getAccessToken.mockReturnValue('token-2');
+      window.dispatchEvent(new Event('authStateChanged'));
+    });
+    await act(async () => { vi.advanceTimersByTime(6000); });
+    expect(first.close).toHaveBeenCalledTimes(1);
+    expect(MockWebSocket.instances).toHaveLength(2);
+    expect(MockWebSocket.instances[1]).not.toBe(first);
+    await act(async () => {
+      first.triggerMessage(systemNotice('synthetic-old-socket'));
+    });
+    expect(notificationCenterMockTyped.appendNotification).not.toHaveBeenCalled();
+  });
+
+  it.each(['replacement', 'logout'] as const)(
+    'discards an obsolete mock callback during the %s lifecycle boundary before passive cleanup',
+    async (transition) => {
+      renderProvider('/admin/users');
+      await act(async () => { vi.runAllTimers(); });
+      const first = MockWebSocket.instances[0];
+      await act(async () => {
+        first.triggerOpen();
+        first.triggerMessage(systemNotice('synthetic-in-session'));
+      });
+      expect(notificationCenterMockTyped.appendNotification).toHaveBeenCalledTimes(1);
+      expect(notifyMock.warning).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        authGenerationMock.mockReturnValue(2);
+        tokenManagerMockTyped.getAccessToken.mockReturnValue(transition === 'logout' ? null : 'token-2');
+        window.dispatchEvent(new Event('authStateChanged'));
+        // A callback already queued by the former connection must be inert,
+        // even before React runs its passive cleanup. Only mock notices here.
+        first.triggerMessage(systemNotice('synthetic-obsolete-callback'));
+      });
+      expect(notificationCenterMockTyped.appendNotification).toHaveBeenCalledTimes(1);
+      expect(cacheMock.clearNotificationQueryCache).toHaveBeenCalledTimes(1);
+      expect(notifyMock.warning).toHaveBeenCalledTimes(1);
+      await act(async () => { vi.advanceTimersByTime(6000); });
+      expect(first.close).toHaveBeenCalledTimes(1);
+      if (transition === 'replacement') {
+        expect(MockWebSocket.instances).toHaveLength(2);
+        await act(async () => {
+          MockWebSocket.instances[1].triggerOpen();
+          MockWebSocket.instances[1].triggerMessage(systemNotice('synthetic-new-session'));
+        });
+        expect(notifyMock.warning).toHaveBeenCalledTimes(2);
+      } else {
+        expect(MockWebSocket.instances).toHaveLength(1);
+      }
+    },
+  );
+
+  it('disconnects on logout before route change and reconnects only after a new login', async () => {
+    renderProvider('/admin/users');
+    await act(async () => { vi.runAllTimers(); });
+    const first = MockWebSocket.instances[0];
+    await act(async () => { first.triggerOpen(); });
+    await act(async () => {
+      authGenerationMock.mockReturnValue(2);
+      tokenManagerMockTyped.getAccessToken.mockReturnValue(null);
+      window.dispatchEvent(new Event('authStateChanged'));
+    });
+    expect(first.close).toHaveBeenCalledTimes(1);
+    await act(async () => { vi.advanceTimersByTime(6000); });
+    expect(MockWebSocket.instances).toHaveLength(1);
+    await act(async () => {
+      authGenerationMock.mockReturnValue(3);
+      tokenManagerMockTyped.getAccessToken.mockReturnValue('token-3');
+      window.dispatchEvent(new Event('authStateChanged'));
+    });
+    await act(async () => { vi.advanceTimersByTime(6000); });
+    expect(MockWebSocket.instances).toHaveLength(2);
+  });
+
+  it('retires a connecting socket after logout without opening another anonymous connection', async () => {
+    renderProvider('/admin/users');
+    await act(async () => { vi.runAllTimers(); });
+    const first = MockWebSocket.instances[0];
+    expect(first.readyState).toBe(MockWebSocket.CONNECTING);
+    await act(async () => {
+      authGenerationMock.mockReturnValue(2);
+      tokenManagerMockTyped.getAccessToken.mockReturnValue(null);
+      window.dispatchEvent(new Event('authStateChanged'));
+    });
+    await act(async () => { first.triggerOpen(); });
+    expect(first.close).toHaveBeenCalledTimes(1);
+    expect(first.readyState).toBe(MockWebSocket.CLOSED);
+    await act(async () => { vi.advanceTimersByTime(6000); });
+    expect(MockWebSocket.instances).toHaveLength(1);
   });
 
   it('normalizes legacy queue_changed websocket events to queue_update', async () => {
@@ -323,6 +467,19 @@ describe('NotificationWebSocketContext', () => {
       );
     },
   );
+
+  const systemNotice = (deliveryId?: string) => ({
+    type: 'notification',
+    event_type: 'system_alert',
+    ...(deliveryId !== undefined ? { delivery_id: deliveryId } : {}),
+    notification: {
+      ...(deliveryId !== undefined ? { delivery_id: deliveryId } : {}),
+      event_type: 'system_alert',
+      title: 'SYNTHETIC system notice',
+      message: 'Routine synthetic notice',
+      role: 'doctor',
+    },
+  });
 
   it.each([
     { type: 'connection_established', unread_count: 2 },

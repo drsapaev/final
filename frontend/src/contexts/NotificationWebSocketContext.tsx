@@ -1,6 +1,7 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState, useMemo, type ReactNode, type MutableRefObject } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState, useMemo, useSyncExternalStore, type ReactNode, type MutableRefObject } from 'react';
 import { useLocation } from 'react-router-dom';
 import { buildWsUrl } from '../api/runtime';
+import { getAuthSessionGeneration } from '../api/client';
 import notify from '../services/notify';
 import i18n from '../i18n';
 import { tokenManager } from '../utils/tokenManager';
@@ -50,6 +51,11 @@ interface NotificationWebSocketContextValue {
 }
 
 const NotificationWebSocketContext = createContext<NotificationWebSocketContextValue | null>(null);
+
+function subscribeAuthSession(onChange: () => void): () => void {
+  window.addEventListener('authStateChanged', onChange);
+  return () => window.removeEventListener('authStateChanged', onChange);
+}
 
 const TYPE_ALIASES: Record<string, string> = {
   queue_changed: 'queue_update',
@@ -112,7 +118,11 @@ export function NotificationWebSocketProvider({ children }: NotificationWebSocke
   const closeOnOpenReasonRef = useRef<string>('');
   const reconnectTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
   const shouldReconnect = useRef<boolean>(true);
+  const activeRouteGeneration = useRef<number | null>(null);
   const location = useLocation();
+  const isPublicRoute = isPublicRoutePath(location.pathname);
+  const authGeneration = useSyncExternalStore(subscribeAuthSession, getAuthSessionGeneration, getAuthSessionGeneration);
+  const hasAccessToken = Boolean(tokenManager.getAccessToken());
   const { appendNotification, replaceNotifications, updateUnreadSnapshot } =
     useNotificationCenter();
 
@@ -317,6 +327,9 @@ export function NotificationWebSocketProvider({ children }: NotificationWebSocke
       return () => {};
     }
 
+    // Bind each existing connection callback to its login generation.
+    const generation = getAuthSessionGeneration();
+    if (!shouldReconnect.current || activeRouteGeneration.current !== generation) return;
     const wsUrl = `${buildWsUrl('/api/v1/ws/notifications/connect')}`;
     const socket = new WebSocket(wsUrl, [`bearer.${token}`]);  // P1-6: token via subprotocol;
     ws.current = socket;
@@ -341,8 +354,9 @@ export function NotificationWebSocketProvider({ children }: NotificationWebSocke
     };
 
     socket.onmessage = (event: MessageEvent) => {
-      // A replaced socket must not mutate the current user's inbox.
-      if (ws.current !== socket) return;
+      // Reject a replaced connection or login before processing, even while
+      // React is still committing the previous connection's cleanup.
+      if (ws.current !== socket || getAuthSessionGeneration() !== generation) return;
       try {
         const parsed = parseWsEvent(event.data as string);
         if (!parsed) return;
@@ -390,10 +404,10 @@ export function NotificationWebSocketProvider({ children }: NotificationWebSocke
 
   (connectRef as MutableRefObject<typeof connect | null>).current = connect;
 
+  // Keep the existing per-route connection lifecycle; also retire it on a login boundary.
   useEffect(() => {
-    const isPublicRoute = isPublicRoutePath(location.pathname);
-
-    shouldReconnect.current = !isPublicRoute;
+    activeRouteGeneration.current = authGeneration;
+    shouldReconnect.current = !isPublicRoute && hasAccessToken;
 
     if (connectTimerRef.current) {
       clearTimeout(connectTimerRef.current);
@@ -405,13 +419,13 @@ export function NotificationWebSocketProvider({ children }: NotificationWebSocke
       reconnectTimeout.current = null;
     }
 
-    if (isPublicRoute) {
+    if (!shouldReconnect.current) {
       if (disconnectRef.current) {
         disconnectRef.current();
         disconnectRef.current = null;
       }
       const socket = ws.current;
-      closeSocketSafely(socket, 'Public route');
+      closeSocketSafely(socket, isPublicRoute ? 'Public route' : 'Session ended');
       return () => {};
     }
 
@@ -420,6 +434,8 @@ export function NotificationWebSocketProvider({ children }: NotificationWebSocke
     }, 0);
 
     return () => {
+      activeRouteGeneration.current = null;
+      shouldReconnect.current = false;
       if (connectTimerRef.current) {
         clearTimeout(connectTimerRef.current);
         connectTimerRef.current = null;
@@ -433,7 +449,7 @@ export function NotificationWebSocketProvider({ children }: NotificationWebSocke
       }
       closeSocketSafely(ws.current, 'Unmount');
     };
-  }, [closeSocketSafely, connect, location.pathname]);
+  }, [closeSocketSafely, connect, location.pathname, isPublicRoute, hasAccessToken, authGeneration]);
 
   // audit/phase-4, BS-20: memoize the value so its identity is stable
   // between socket changes. Consumers re-render only when wsState actually

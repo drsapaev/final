@@ -30,6 +30,11 @@ const authState = {
 };
 
 vi.mock('../../../stores/auth.ts', () => ({
+  getState: () => authState,
+  subscribe: (callback: (state: typeof authState) => void) => {
+    callback(authState);
+    return () => {};
+  },
   default: {
     getState: () => authState,
     subscribe: (callback: (state: typeof authState) => void) => {
