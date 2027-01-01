@@ -165,17 +165,44 @@ def _is_ai_pr(ctx: PullRequestContext) -> bool:
 
 
 def _is_possible_duplicate(ctx: PullRequestContext) -> bool:
-    text = " ".join((ctx.title, ctx.body, ctx.head_ref)).lower()
-    return _contains_any(
+    # A bare technical word (e.g. "avoid duplicate writes") says nothing
+    # about the relationship between this PR and another one. Require an
+    # explicit relationship or a standalone duplicate declaration instead.
+    text = "\n".join((ctx.title, HTML_COMMENT_RE.sub("", ctx.body))).lower()
+    pr = r"(?:pr|pull\s+request)"
+    pull_url = r"https://github\.com/[^/\s]+/[^/\s]+/pull/\d+\b"
+    short_ref = r"(?:[a-z0-9_.-]+/[a-z0-9_.-]+)?#\d+\b"
+    reference = rf"(?:{short_ref}|{pull_url}|\[{short_ref}\]\({pull_url}\))"
+    relation = r"(?:duplicate\s+of|duplicates?|supersedes|superseded\s+by|replaces|same\s+as)"
+    if re.search(rf"\b{relation}(?:\s+|\s*:\s*)(?:{pr}\s*)?{reference}", text):
+        return True
+    if re.search(
+        rf"\b(?:duplicate\s+of|duplicates|supersedes|superseded\s+by|replaces|same\s+as)\s+"
+        rf"(?:(?:a|an|the|another|previous|earlier|older|newer)\s+)*{pr}\b",
         text,
-        (
-            "duplicate",
-            "possible duplicate",
-            "supersedes",
-            "superseded by",
-            "replaces #",
-            "same as #",
-        ),
+    ):
+        return True
+    if re.search(
+        rf"\b(?:this(?:\s+{pr})?|(?:the|current)\s+{pr})\s+(?:is|may\s+be|appears\s+to\s+be)\s+"
+        r"(?:a\s+)?(?:possible\s+)?duplicate(?=$|[.!,:;]|\s+of\b)",
+        text,
+        re.MULTILINE,
+    ):
+        return True
+    if re.search(
+        rf"^\s*(?:[-*]\s*)?(?:possible\s+)?duplicate(?:\s+{pr})?\s*[.!:]?\s*$",
+        text,
+        re.MULTILINE,
+    ):
+        return True
+    # Keep explicit numbered relationship markers in a branch name, not a
+    # generic feature/fix name describing duplicate application records.
+    return bool(
+        re.search(
+            r"(?:^|[/_-])(?:duplicate[-_]of|possible[-_]duplicate|supersedes|superseded[-_]by|replaces|same[-_]as)"
+            r"[-_](?:pr[-_])?\d+(?=$|[/_-])",
+            ctx.head_ref.lower(),
+        )
     )
 
 
