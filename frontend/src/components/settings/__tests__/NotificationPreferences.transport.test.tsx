@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AxiosError, type AxiosAdapter, type AxiosResponse, type InternalAxiosRequestConfig } from 'axios';
 import { api, getAuthSessionGeneration, setToken } from '../../../api/client';
+import { notificationsService } from '../../../api/services';
 import { clearToken, setProfile } from '../../../stores/auth';
 import { ThemeProvider } from '../../../contexts/ThemeContext';
 import NotificationPreferences, {
@@ -429,5 +430,353 @@ describe('notification settings — real service/client HTTP-error normalization
     await screen.findByRole('switch', { name: 'Do Not Disturb' });
     expect(requestCount(POLICY)).toBe(2);
     expect(requestCount(SETTINGS)).toBe(1);
+  });
+});
+
+// Save characterization is separate from the read/session correction.
+// Use a single unchanged synthetic profile and a closed/reopened panel only.
+const settingsPutCount = () => requests.filter(item => item.method === 'put' && item.url === SETTINGS).length;
+const saveSettingsButton = () => screen.getByRole('button', { name: 'Сохранить настройки' });
+const savedSettingsMessage = 'Настройки уведомлений сохранены.';
+const unavailableMessage = 'Synthetic service unavailable';
+
+function observeSettingsSaveCompletion(userId = USER_ID) {
+  let completion: Promise<void> | null = null;
+  const originalUpdate = notificationsService.updateSettings.bind(notificationsService);
+  vi.spyOn(notificationsService, 'updateSettings').mockImplementation((owner, payload) => {
+    const result = originalUpdate(owner, payload);
+    if (owner === userId) completion = result.then(() => undefined, () => undefined);
+    return result;
+  });
+  return async () => {
+    if (!completion) throw new Error('Expected observed mock save');
+    await completion;
+  };
+}
+
+function holdFirstSettingsSave(outcome: '503' | 'success') {
+  const settleSave = observeSettingsSaveCompletion();
+  const fallback = api.defaults.adapter as AxiosAdapter;
+  let complete: (() => void) | null = null;
+  let held = false;
+  api.defaults.adapter = config => {
+    if (config.method !== 'put' || config.url !== SETTINGS) return fallback(config);
+    requests.push({ method: config.method, url: config.url });
+    if (held) return Promise.reject(unavailable(config));
+    held = true;
+    return new Promise<AxiosResponse>((resolve, reject) => {
+      complete = () => {
+        if (outcome === '503') reject(unavailable(config));
+        else resolve(ok(config, { ...baseSettings, email_appointment_reminder: false }));
+      };
+    });
+  };
+  return {
+    async finish() {
+      if (!complete) throw new Error('Expected local mock PUT');
+      await act(async () => { complete?.(); await settleSave(); });
+      await act(async () => {});
+    },
+  };
+}
+
+describe('notification settings save lifecycle — mock transport only', () => {
+  it('does not repeat an ordinary 503 PUT and permits a deliberate save retry', async () => {
+    const fallback = api.defaults.adapter as AxiosAdapter;
+    let failSave = true;
+    api.defaults.adapter = config => {
+      if (config.method !== 'put' || config.url !== SETTINGS) return fallback(config);
+      requests.push({ method: config.method, url: config.url });
+      if (failSave) return Promise.reject(unavailable(config));
+      return Promise.resolve(ok(config, { ...baseSettings, email_appointment_reminder: false }));
+    };
+    renderPreferences();
+    const reminder = await screen.findByRole('switch', { name: reminderLabel });
+    expect(reminder).toBeChecked();
+    fireEvent.click(reminder);
+    fireEvent.click(saveSettingsButton());
+    await screen.findByText(unavailableMessage);
+    const beforeRetry = settingsPutCount();
+    expect(screen.getByRole('switch', { name: reminderLabel })).not.toBeChecked();
+    expect(screen.getByText('Есть несохранённые изменения')).toBeInTheDocument();
+    failSave = false;
+    fireEvent.click(saveSettingsButton());
+    await screen.findByText(savedSettingsMessage);
+    expect(screen.getByRole('switch', { name: reminderLabel })).not.toBeChecked();
+    expect(saveSettingsButton()).toBeDisabled();
+    expect({ beforeRetry, afterRetry: settingsPutCount() }).toEqual({ beforeRetry: 1, afterRetry: 2 });
+    // A normal successful retry still refreshes the cache for same-session reentry.
+    cleanup();
+    renderPreferences();
+    expect(await screen.findByRole('switch', { name: reminderLabel })).not.toBeChecked();
+    expect(requestCount(SETTINGS)).toBe(1);
+    expect(settingsPutCount()).toBe(2);
+  });
+
+  it('does not repeat a deferred failed PUT after closing the panel or alter the reopened UI', async () => {
+    const former = holdFirstSettingsSave('503');
+    renderPreferences();
+    fireEvent.click(await screen.findByRole('switch', { name: reminderLabel }));
+    fireEvent.click(saveSettingsButton());
+    await waitFor(() => expect(settingsPutCount()).toBe(1));
+    cleanup();
+    renderPreferences();
+    await screen.findByRole('switch', { name: reminderLabel });
+    fireEvent.click(screen.getByRole('button', { name: /^Обновить$/ }));
+    await waitFor(() => expect(requestCount(SETTINGS)).toBe(2));
+    expect(await screen.findByRole('switch', { name: reminderLabel })).toBeChecked();
+    await former.finish();
+    expect(screen.getByRole('switch', { name: reminderLabel })).toBeChecked();
+    expect(screen.queryByText(unavailableMessage)).not.toBeInTheDocument();
+    expect(screen.queryByText(savedSettingsMessage)).not.toBeInTheDocument();
+    expect(saveSettingsButton()).toBeDisabled();
+    expect(settingsPutCount()).toBe(1);
+  });
+
+  it('keeps the newer explicit server snapshot on reopening after an obsolete successful save response', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+    const former = holdFirstSettingsSave('success');
+    // The mock HTTP promises settle locally. Flush React work explicitly and
+    // keep queries scoped to the same labelled switch and actual buttons.
+    const reminder = () => screen.getByLabelText(reminderLabel, { selector: 'input[role="switch"]' });
+    const labelledButton = (label: string) => {
+      const button = screen.getByText(label).closest('button');
+      if (!button) throw new Error(`Expected button labelled ${label}`);
+      return button;
+    };
+    const saveButton = () => labelledButton('Сохранить настройки');
+    const mountPreferences = async () => {
+      await act(async () => { renderPreferences(); });
+      await waitFor(() => expect(reminder()).toBeInTheDocument());
+    };
+    await mountPreferences();
+    await act(async () => { fireEvent.click(reminder()); });
+    await act(async () => { fireEvent.click(saveButton()); });
+    await waitFor(() => expect(settingsPutCount()).toBe(1));
+    cleanup();
+    await mountPreferences();
+    // The adapter holds only an earlier save response. An explicitly fetched
+    // later snapshot represents the current server value after that write.
+    await act(async () => { fireEvent.click(labelledButton('Обновить')); });
+    await waitFor(() => expect(requestCount(SETTINGS)).toBe(2));
+    await waitFor(() => expect(reminder()).toBeChecked());
+    await former.finish();
+    expect(reminder()).toBeChecked();
+    expect(screen.queryByText(savedSettingsMessage)).not.toBeInTheDocument();
+    cleanup();
+    await mountPreferences();
+    expect(reminder()).toBeChecked();
+    expect(saveButton()).toBeDisabled();
+    // Dispatch order alone does not establish server freshness. After both
+    // overlapping operations finish, the next mount must fetch a fresh snapshot.
+    expect(requestCount(SETTINGS)).toBe(3);
+    expect(settingsPutCount()).toBe(1);
+  });
+
+  it.each(['read-first', 'save-first'] as const)(
+    'revalidates after an overlapping read captured before save commit (%s delivery)',
+    async deliveryOrder => {
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+      const settleSave = observeSettingsSaveCompletion();
+      const fallback = api.defaults.adapter as AxiosAdapter;
+      let commitSave: (() => void) | null = null;
+      let deliverOldRead: (() => void) | null = null;
+      let committed = false;
+      api.defaults.adapter = config => {
+        if (config.method === 'put' && config.url === SETTINGS) {
+          requests.push({ method: config.method, url: config.url });
+          return new Promise<AxiosResponse>(resolve => {
+            commitSave = () => {
+              committed = true;
+              resolve(ok(config, { ...baseSettings, email_appointment_reminder: false }));
+            };
+          });
+        }
+        if (config.method === 'get' && config.url === SETTINGS) {
+          requests.push({ method: config.method, url: config.url });
+          // Capture the server state at read time, not at delivery time.
+          const snapshot = { ...baseSettings, email_appointment_reminder: !committed };
+          if (requestCount(SETTINGS) === 2) {
+            return new Promise<AxiosResponse>(resolve => {
+              deliverOldRead = () => resolve(ok(config, snapshot));
+            });
+          }
+          return Promise.resolve(ok(config, snapshot));
+        }
+        return fallback(config);
+      };
+
+      renderPreferences();
+      fireEvent.click(await screen.findByRole('switch', { name: reminderLabel }));
+      fireEvent.click(saveSettingsButton());
+      await waitFor(() => expect(settingsPutCount()).toBe(1));
+      cleanup();
+      renderPreferences();
+      await screen.findByRole('switch', { name: reminderLabel });
+      fireEvent.click(screen.getByRole('button', { name: /^Обновить$/ }));
+      await waitFor(() => expect(requestCount(SETTINGS)).toBe(2));
+      expect(committed).toBe(false);
+      expect(commitSave).not.toBeNull();
+      expect(deliverOldRead).not.toBeNull();
+
+      const finishSave = async () => {
+        await act(async () => { commitSave?.(); await settleSave(); });
+        await act(async () => {});
+      };
+      const finishRead = async () => {
+        await act(async () => { deliverOldRead?.(); });
+        expect(await screen.findByRole('switch', { name: reminderLabel })).toBeChecked();
+      };
+      if (deliveryOrder === 'read-first') {
+        await finishRead();
+        await finishSave();
+      } else {
+        await finishSave();
+        await finishRead();
+      }
+      // Both operations are settled. The delayed read was captured before
+      // commit even when its delivery followed the successful ACK.
+      cleanup();
+      renderPreferences();
+      const current = await screen.findByRole('switch', { name: reminderLabel }) as HTMLInputElement;
+      expect({ checked: current.checked, reads: requestCount(SETTINGS), writes: settingsPutCount() }).toEqual({
+        checked: false,
+        reads: 3,
+        writes: 1,
+      });
+    },
+  );
+});
+
+// Separate characterization: the same mounted component changes its synthetic
+// profile while an earlier save is pending. Real service/client code runs on
+// the local mock adapter; no real credentials or HTTP requests are involved.
+function holdSaveAcrossOwnerChange(outcome: '503' | 'success') {
+  const replacementSettings = '/notifications/settings/21';
+  const fallback = api.defaults.adapter as AxiosAdapter;
+  let releaseFormer: (() => void) | null = null;
+  let releaseReplacement: (() => void) | null = null;
+  let formerSettlement: Promise<void> | null = null;
+  let replacementSettlement: Promise<void> | null = null;
+  const originalUpdate = notificationsService.updateSettings.bind(notificationsService);
+  vi.spyOn(notificationsService, 'updateSettings').mockImplementation((userId, payload) => {
+    const result = originalUpdate(userId, payload);
+    // Observe actual service completion without replacing its result or
+    // requiring an obsolete callback to log errors in a correct implementation.
+    const settlement = result.then(() => undefined, () => undefined);
+    if (userId === USER_ID) formerSettlement = settlement;
+    if (userId === 21) replacementSettlement = settlement;
+    return result;
+  });
+  api.defaults.adapter = config => {
+    if (config.method === 'put' && config.url === SETTINGS) {
+      requests.push({ method: config.method, url: config.url });
+      return new Promise<AxiosResponse>((resolve, reject) => {
+        releaseFormer = () => {
+          if (outcome === '503') reject(unavailable(config));
+          else resolve(ok(config, { ...baseSettings, email_appointment_reminder: false }));
+        };
+      });
+    }
+    if (config.method === 'get' && config.url === replacementSettings) {
+      requests.push({ method: config.method, url: config.url });
+      return Promise.resolve(ok(config, { ...baseSettings, email_appointment_reminder: false }));
+    }
+    if (config.method === 'put' && config.url === replacementSettings) {
+      requests.push({ method: config.method, url: config.url });
+      return new Promise<AxiosResponse>(resolve => {
+        releaseReplacement = () => resolve(ok(config, { ...baseSettings, email_appointment_reminder: true }));
+      });
+    }
+    return fallback(config);
+  };
+  return {
+    replacementReads: () => requestCount(replacementSettings),
+    replacementWrites: () => requests.filter(item => item.method === 'put' && item.url === replacementSettings).length,
+    async finishFormer() {
+      if (!releaseFormer || !formerSettlement) throw new Error('Expected former mock save to be dispatched');
+      await act(async () => { releaseFormer?.(); await formerSettlement; });
+      await act(async () => {});
+    },
+    async finishReplacement() {
+      if (!releaseReplacement || !replacementSettlement) throw new Error('Expected replacement mock save to be dispatched');
+      await act(async () => { releaseReplacement?.(); await replacementSettlement; });
+      await act(async () => {});
+    },
+  };
+}
+
+const currentReminderInput = () => screen.getByLabelText(reminderLabel, { selector: 'input[role="switch"]' }) as HTMLInputElement;
+const buttonByLabel = (label: string) => {
+  const button = screen.getByText(label).closest('button');
+  if (!button) throw new Error(`Expected button labelled ${label}`);
+  return button;
+};
+const visibleAlertTexts = () => Array.from(document.querySelectorAll('[role="alert"]'), alert => alert.textContent?.trim() ?? '');
+
+async function startFormerSaveAndLoadReplacement(mock: ReturnType<typeof holdSaveAcrossOwnerChange>) {
+  await act(async () => { renderPreferences(); });
+  await waitFor(() => expect(currentReminderInput()).toBeChecked());
+  await act(async () => { fireEvent.click(currentReminderInput()); });
+  await act(async () => { fireEvent.click(buttonByLabel('Сохранить настройки')); });
+  await waitFor(() => expect(settingsPutCount()).toBe(1));
+  // Keep NotificationPreferences mounted; only the synthetic profile changes.
+  act(replaceOwner);
+  await act(async () => { fireEvent.click(buttonByLabel('Повторить загрузку')); });
+  await waitFor(() => expect(currentReminderInput()).not.toBeChecked());
+  expect(mock.replacementReads()).toBe(1);
+}
+
+describe('notification settings former save owner — mock transport only', () => {
+  it.each(['503', 'success'] as const)(
+    'ignores a former save completion (%s) after replacement settings are loaded',
+    async outcome => {
+      const mock = holdSaveAcrossOwnerChange(outcome);
+      await startFormerSaveAndLoadReplacement(mock);
+      const alertsBefore = visibleAlertTexts();
+      await mock.finishFormer();
+      // Actual client may convert either late response to cancellation. Do
+      // not display that obsolete result as a replacement user's save error.
+      expect(currentReminderInput()).not.toBeChecked();
+      expect(visibleAlertTexts()).toEqual(alertsBefore);
+      expect(screen.queryByText(savedSettingsMessage)).not.toBeInTheDocument();
+      expect(mock.replacementReads()).toBe(1);
+      expect(mock.replacementWrites()).toBe(0);
+      expect(settingsPutCount()).toBe(1);
+    },
+  );
+
+  it('allows a replacement save while the former save is pending and does not clear its busy state', async () => {
+    const mock = holdSaveAcrossOwnerChange('success');
+    await startFormerSaveAndLoadReplacement(mock);
+    const replacementControlsReady = !currentReminderInput().disabled && !buttonByLabel('Обновить').disabled;
+    if (!replacementControlsReady) {
+      // Release the pending promise before failing. Never force a disabled
+      // control to create an artificial second mutation in the broken UI.
+      await mock.finishFormer();
+      expect(replacementControlsReady).toBe(true);
+      return;
+    }
+    await act(async () => { fireEvent.click(currentReminderInput()); });
+    await act(async () => { fireEvent.click(buttonByLabel('Сохранить настройки')); });
+    await waitFor(() => expect(mock.replacementWrites()).toBe(1));
+    expect(buttonByLabel('Сохранить настройки').getAttribute('aria-busy')).toBe('true');
+    const alertsBefore = visibleAlertTexts();
+    await mock.finishFormer();
+    const afterFormer = {
+      busy: buttonByLabel('Сохранить настройки').getAttribute('aria-busy'),
+      disabled: currentReminderInput().disabled,
+      alerts: visibleAlertTexts(),
+      checked: currentReminderInput().checked,
+      formerWrites: settingsPutCount(),
+      replacementWrites: mock.replacementWrites(),
+    };
+    await mock.finishReplacement();
+    expect(afterFormer).toEqual({ busy: 'true', disabled: true, alerts: alertsBefore, checked: true, formerWrites: 1, replacementWrites: 1 });
+    expect(await screen.findByText(savedSettingsMessage)).toBeInTheDocument();
+    expect(currentReminderInput()).toBeChecked();
+    expect(buttonByLabel('Сохранить настройки')).toBeDisabled();
+    expect(mock.replacementWrites()).toBe(1);
+    expect(settingsPutCount()).toBe(1);
   });
 });
