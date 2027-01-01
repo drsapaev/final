@@ -4566,6 +4566,7 @@ const uzCyrl = {
     sc_page_title: 'Справочник услуг',
     sc_page_subtitle: 'Управление услугами и ценами по специальностям',
     sc_edit_count_btn: 'Редактировать ({count})',
+    sc_hidden_selected_count: 'Фильтрда яширилган: {count}',
     sc_refresh_btn: 'Обновить',
     sc_add_btn: 'Добавить услугу',
     sc_filter_search_label: 'Поиск по названию',
