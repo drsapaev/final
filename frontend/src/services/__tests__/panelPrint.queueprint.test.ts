@@ -40,7 +40,7 @@ vi.mock('../../api/ticketPrintSettings', () => {
   };
 });
 
-import { buildPanelTicketPayload, buildPanelTicketsBatchPrintableHtml, buildPanelTicketPrintableHtml } from '../panelPrint';
+import { buildPanelTicketPayload, buildPanelTicketsBatchPrintableHtml, buildPanelTicketPrintableHtml, resolvePanelTicketPayloads } from '../panelPrint';
 
 const SETTINGS_MOCK = '../../api/ticketPrintSettings';
 void SETTINGS_MOCK;
@@ -114,5 +114,43 @@ describe('QUEUEPRINT-FE-004 — honest price under show_price=true', () => {
       },
     ]);
     expect(String(html)).toMatch(/50[\s\u00A0]?000\s*UZS/);
+  });
+});
+
+
+// Projection only: synthetic issued ticket charge vs current catalogue
+// fixture. No catalogue API write, persisted visit or physical printer.
+describe('issued ticket price remains distinct from current catalogue price', () => {
+  const currentCataloguePrice = 75000;
+  const label = 'SYNTHETIC consultation';
+
+  it.each([50000, 0])('preserves exact issued charge %s over a matching current catalogue service', async assignedPrice => {
+    const row = {
+      visit_id: 501,
+      print_tickets: [{ visit_id: 501, queue_id: 12, queue_number: 4,
+        queue_name: label, service_price: assignedPrice }],
+      services: [{ name: label, price: currentCataloguePrice }],
+    };
+    expect(resolvePanelTicketPayloads(row)).toMatchObject([
+      { queue_number: '4', service_price: assignedPrice },
+    ]);
+    const html = String(await buildPanelTicketsBatchPrintableHtml([row]));
+    const priceLines = [...html.matchAll(/<span class="label">Цена:<\/span>\s*([^<]+)<\/div>/g)];
+    expect(priceLines).toHaveLength(1);
+    expect(priceLines[0][1].replace(/\s/g, '')).toBe(String(assignedPrice) + 'UZS');
+  });
+
+  it('does not turn an absent issued charge into the unmatched current catalogue price or zero', async () => {
+    const row = {
+      visit_id: 501,
+      print_tickets: [{ visit_id: 501, queue_id: 12, queue_number: 4,
+        queue_name: 'SYNTHETIC unmatched queue', service_price: null }],
+      services: [{ name: label, price: currentCataloguePrice }],
+    };
+    expect(resolvePanelTicketPayloads(row)).toMatchObject([
+      { queue_number: '4', service_price: null },
+    ]);
+    const html = String(await buildPanelTicketsBatchPrintableHtml([row]));
+    expect(html).not.toContain('<span class="label">Цена:</span>');
   });
 });

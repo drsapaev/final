@@ -938,7 +938,10 @@ async def test_appointment_confirmation_does_not_repeat_push_in_visit_confirmati
         id=91,
         patient_id=72,
         patient=patient,
-        doctor=SimpleNamespace(name="Synthetic Doctor", specialty="General"),
+        doctor=SimpleNamespace(
+            user=SimpleNamespace(full_name="Synthetic Doctor", username="synthetic-doctor"),
+            specialty="General",
+        ),
         appointment_date=datetime(2026, 11, 15).date(),
         appointment_time="09:15",
         department_key="general",
@@ -972,6 +975,10 @@ async def test_appointment_confirmation_does_not_repeat_push_in_visit_confirmati
     push.assert_awaited_once()
     visit_confirmation.assert_awaited_once()
     assert visit_confirmation.await_args.kwargs["send_push_notification"] is False
+    assert "Synthetic Doctor" in push.await_args.kwargs["message"]
+    assert "09:15" in push.await_args.kwargs["message"]
+    assert visit_confirmation.await_args.kwargs["doctor_name"] == "Synthetic Doctor"
+    assert visit_confirmation.await_args.kwargs["visit_date"] == datetime(2026, 11, 15, 9, 15)
 
 
 @pytest.mark.asyncio

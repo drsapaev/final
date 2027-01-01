@@ -9,6 +9,7 @@ from fastapi import HTTPException
 
 from app.api.v1.endpoints.notifications import _validate_recipient_scope
 from app.models.notification import NotificationDelivery, NotificationEvent
+from app.schemas.notification import NotificationInboxResponse
 from app.services.notification_platform_service import NotificationPlatformService
 from app.services.notifications import notification_sender_service
 from app.services.notifications_pkg._helpers import REGISTRAR_NOTIFICATION_EVENT_TYPES
@@ -114,6 +115,32 @@ async def test_notification_platform_service_creates_persistent_delivery_and_ded
     )
     assert archived_inbox["total"] == 1
     assert archived_inbox["items"][0]["delivery_status"] == "archived"
+
+
+@pytest.mark.parametrize(
+    ("user_fixture", "expected_role"),
+    [("admin_user", "admin"), ("registrar_user", "registrar")],
+)
+def test_empty_inbox_preserves_canonical_role_in_response_dto(
+    db_session, request, user_fixture, expected_role,
+):
+    user = request.getfixturevalue(user_fixture)
+    service = NotificationPlatformService(db_session)
+
+    inbox = service.get_inbox(current_user=user, status="all", limit=10)
+
+    expected = {
+        "items": [],
+        "total": 0,
+        "unread_count": 0,
+        "next_cursor": None,
+        "has_more": False,
+        "cursor": None,
+        "role": expected_role,
+        "status": "all",
+    }
+    assert inbox == expected
+    assert NotificationInboxResponse.model_validate(inbox).model_dump() == expected
 
 
 @pytest.mark.asyncio

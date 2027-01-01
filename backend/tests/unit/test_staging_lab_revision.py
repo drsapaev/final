@@ -16,8 +16,8 @@ WORKFLOW = (ROOT / ".github/workflows/staging-miniapp-pr.yml").read_text(
 STEP = (
     "- name: Verify Lab candidate against its running backend and disposable database"
 )
-CANDIDATE = "892d40090aab5f0632204bb8537eebd07a28d8a9"
-HEAD = "0180_free_visit_guard"
+CANDIDATE = "42e75788d8e42c37a22102a432a52cf5d9c0aba2"
+HEAD = "0181_cart_rls_visibility"
 CHECKER = Path("scripts/check_acceptance_revision.py")
 
 
@@ -163,6 +163,7 @@ exit "$DB_STATUS"
         (("older",), "DATABASE_HEAD_MISMATCH"),
         (("0177_morning_qr_closed_at",), "DATABASE_HEAD_MISMATCH"),
         (("0179_registrar_cart_total",), "DATABASE_HEAD_MISMATCH"),
+        (("0180_free_visit_guard",), "DATABASE_HEAD_MISMATCH"),
         (("invalid\nrow",), "UNVERIFIED_SOURCE_OR_INVALID_EVIDENCE"),
     ],
 )

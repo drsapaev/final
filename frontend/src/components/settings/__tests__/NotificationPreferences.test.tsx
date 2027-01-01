@@ -29,6 +29,7 @@ vi.mock('../../../api/client', () => ({
     put: apiPut,
   },
   me,
+  getAuthSessionGeneration: () => 1,
 }));
 
 vi.mock('../../../stores/auth', () => ({
@@ -211,6 +212,24 @@ describe('NotificationPreferences', () => {
       20, expect.objectContaining({ dnd: expect.objectContaining({ enabled: true }) })
     ));
     expect(notificationUpdateSettings).not.toHaveBeenCalled();
+  });
+
+  it('keeps the draft and retries an ambiguous policy write only on explicit save', async () => {
+    notificationUpdatePolicy.mockRejectedValueOnce(new Error('Policy transport failed'));
+    renderPreferences(<NotificationPreferences />);
+    await screen.findByText('Каналы уведомлений');
+    fireEvent.click(screen.getByRole('button', { name: 'Загрузить anti-noise policy' }));
+    const dnd = await screen.findByRole('switch', { name: 'Do Not Disturb' });
+    fireEvent.click(dnd);
+    const save = screen.getByRole('button', { name: /сохранить настройки/i });
+    fireEvent.click(save);
+    await screen.findByText('Policy transport failed');
+    expect(dnd).toBeChecked();
+    expect(notificationUpdatePolicy).toHaveBeenCalledTimes(1);
+    expect(apiPut).not.toHaveBeenCalled();
+    fireEvent.click(save);
+    await waitFor(() => expect(notificationUpdatePolicy).toHaveBeenCalledTimes(2));
+    expect(notificationUpdatePolicy.mock.calls[1]).toEqual(notificationUpdatePolicy.mock.calls[0]);
   });
 
   it('does not carry a policy draft to a different user on channel refresh', async () => {

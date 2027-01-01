@@ -143,6 +143,11 @@ Follow the [isolated PostgreSQL drill](staging/OPERATIONS.md#check-2--dr-drill-b
 On an owned synthetic backend with exclusive access to this flag, verify the exact version and staging environment using detailed health. Obtain `ADMIN_TOKEN` and `DOCTOR_TOKEN` from normal login, including admin 2FA. Supply them only through an approved private environment. Never log tokens. Confirm the flag exists. For a missing row verify the target first and use `python -m app.scripts.seed_ai_feature_flags` only on the isolated database, without reset.
 
 Run from repository root after confirming the loopback port and ownership.
+After checking the staging revision and original flag, the helper obtains a separate
+CSRF cookie and matching response token for each role from `GET /api/v1/auth/csrf-token`.
+It keeps both pairs in memory, sends the matching cookie and `X-CSRF-Token` on each
+POST, and uses the original admin pair for rollback. Missing or mismatched pairs
+block the first write. Leave CSRF protection enabled. No extra credentials are needed.
 
 ```bash
 : "${STAGING_BACKEND_PORT:?isolated backend port required}"

@@ -272,6 +272,8 @@ const ServiceCatalog = () => {
   const [selectedDepartment, setSelectedDepartment] = useState('all');
   const [editingService, setEditingService] = useState<ServiceItem | null>(null);
   const [showAddForm, setShowAddForm] = useState(false);
+  // A reopened editor (even for the same service) owns a new draft.
+  const editorSessionRef = useRef(0);
   const [showHistory, setShowHistory] = useState<HistoryTarget | null>(null); // { serviceId, serviceName }
   const [showBatchEdit, setShowBatchEdit] = useState(false);
   const [selectedServiceIds, setSelectedServiceIds] = useState<Set<string | number>>(new Set());
@@ -555,6 +557,7 @@ const ServiceCatalog = () => {
   });
 
   const handleSaveService = async (serviceData: Record<string, unknown>) => {
+    const owner = editorSessionRef.current;
     try {
       logger.log('🔄 Отправляем данные услуги:', serviceData);
 
@@ -591,12 +594,15 @@ const ServiceCatalog = () => {
         setServices(prevServices => [savedServiceItem, ...prevServices]);
       }
 
-      setMessage({
-        type: 'success',
-        text: editingService ? t('admin2.sc_service_updated') : t('admin2.sc_service_created')
-      });
-      setEditingService(null);
-      setShowAddForm(false);
+      if (editorSessionRef.current === owner) {
+        setMessage({
+          type: 'success',
+          text: editingService ? t('admin2.sc_service_updated') : t('admin2.sc_service_created')
+        });
+        editorSessionRef.current += 1;
+        setEditingService(null);
+        setShowAddForm(false);
+      }
       refreshWebsiteContent();
     } catch (error) {
       logger.error('Ошибка сохранения:', error);
@@ -629,7 +635,7 @@ const ServiceCatalog = () => {
         errorMessage = errAny.message;
       }
 
-      setMessage({ type: 'error', text: errorMessage });
+      if (editorSessionRef.current === owner) setMessage({ type: 'error', text: errorMessage });
     }
   };
 
@@ -760,7 +766,7 @@ const ServiceCatalog = () => {
             <RefreshCw size={16} className="mr-2" />
             {t('admin2.sc_refresh_btn')}
           </Button>
-          <Button onClick={() => setShowAddForm(true)}>
+          <Button onClick={() => { editorSessionRef.current += 1; setShowAddForm(true); }}>
             <Plus size={16} className="mr-2" />
             {t('admin2.sc_add_btn')}
           </Button>
@@ -1149,7 +1155,7 @@ const ServiceCatalog = () => {
 
               price:
               <div className="admin-service-price">
-                  {service.price ? `${service.price.toLocaleString()} ${service.currency || 'UZS'}` : t('admin2.sc_cell_price_not_set')}
+                  {service.price != null ? `${service.price.toLocaleString()} ${service.currency || 'UZS'}` : t('admin2.sc_cell_price_not_set')}
                 </div>,
 
               duration:
@@ -1184,7 +1190,7 @@ const ServiceCatalog = () => {
                   size="small"
                   variant="outline"
                   aria-label={`Edit service ${service.name}`}
-                  onClick={() => setEditingService(service)}
+                  onClick={() => { editorSessionRef.current += 1; setEditingService(service); }}
                   className="admin-icon-square-btn"
                   title={t('admin2.sc_action_edit_title')}>
                     <Edit aria-hidden="true" size={14} />
@@ -1211,7 +1217,7 @@ const ServiceCatalog = () => {
                 t('admin2.sc_empty_desc_filtered') :
                 t('admin2.sc_empty_desc_initial')}
                 action={
-                <Button onClick={() => setShowAddForm(true)}>
+                <Button onClick={() => { editorSessionRef.current += 1; setShowAddForm(true); }}>
                       <Plus className="w-4 h-4 mr-2" />
                       {t('admin2.sc_add_btn')}
                     </Button>
@@ -1233,6 +1239,7 @@ const ServiceCatalog = () => {
         setMessage={setMessage}
         onSave={handleSaveService}
         onCancel={() => {
+          editorSessionRef.current += 1;
           setShowAddForm(false);
           setEditingService(null);
         }} />
@@ -1297,7 +1304,7 @@ const ServiceForm = ({ service, categories, doctors, queueProfiles = [], setMess
     // numeric value that cannot match its string option values and the trigger
     // falls back to the placeholder.
     category_id: service?.category_id ? String(service.category_id) : '',
-    price: service?.price || '',
+    price: service?.price ?? '',
     currency: service?.currency || 'UZS',
     duration_minutes: service?.duration_minutes || 30,
     doctor_id: service?.doctor_id ? String(service.doctor_id) : '',
@@ -1418,7 +1425,7 @@ const ServiceForm = ({ service, categories, doctors, queueProfiles = [], setMess
       // code parsed formData.code for price/category_id/doctor_id/duration,
       // so every save turned price and foreign keys into NaN (null in JSON)
       // and reset duration_minutes to 30 regardless of the user's input.
-      price: formData.price ? parseFloat(String(formData.price)) : null,
+      price: formData.price == null || formData.price === '' ? null : parseFloat(String(formData.price)),
       category_id: formData.category_id ? parseInt(String(formData.category_id), 10) : null,
       doctor_id: formData.doctor_id ? parseInt(String(formData.doctor_id), 10) : null,
       duration_minutes: parseInt(String(formData.duration_minutes ?? ''), 10) || 30,
@@ -1592,7 +1599,10 @@ const ServiceForm = ({ service, categories, doctors, queueProfiles = [], setMess
                 <Input
                 type="number"
                 value={formData.price as string}
-                onChange={(e) => handleChange('price', parseFloat(e.target.value) || '')}
+                onChange={(e) => {
+                  const price = parseFloat(e.target.value);
+                  handleChange('price', Number.isNaN(price) ? '' : price);
+                }}
                 min="0"
                 step="0.01"
                 className="admin-input-flex-1" />

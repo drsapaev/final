@@ -40,7 +40,22 @@ jobs:
         run: |
           set +e
           code=$(curl -s -o /tmp/body -w '%{http_code}' \
-            -A "$UPTIME_UA" -m 20 "$HEALTH_URL")
+            -A "$UPTIME_UA" -m 20 "$HEALTH_URL" 2>/dev/null)
+          curl_exit_code=$?
+          # Transport diagnostics only. Do not log raw curl errors, headers,
+          # or additional response data; the existing HTTP/DB gate is unchanged.
+          # Stable codes: https://curl.se/libcurl/c/libcurl-errors.html
+          case "$curl_exit_code" in
+            0) transport_category=none ;;
+            5|6) transport_category=dns ;;
+            7|52|55|56) transport_category=connectivity ;;
+            28) transport_category=timeout ;;
+            35|58|59|60|66|77|80|82|83|90|91|98) transport_category=tls ;;
+            *) transport_category=other ;;
+          esac
+          echo "curl_exit_code=$curl_exit_code" >> "$GITHUB_OUTPUT"
+          echo "transport_category=$transport_category" >> "$GITHUB_OUTPUT"
+          echo "probe transport: curl_exit_code=$curl_exit_code category=$transport_category"
           code=${code:-000}
           body=$(head -c 300 /tmp/body 2>/dev/null | tr -d '\n`')
           echo "status=$code" >> "$GITHUB_OUTPUT"

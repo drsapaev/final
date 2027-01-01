@@ -6,9 +6,8 @@ start without credentials. The isolated fixture controls SCRAM and HBA.
 
 from pathlib import Path
 
-from sqlalchemy.engine import Connection
-
 from app.db.windows_roles import RECOVERY_MIGRATOR, RECOVERY_READER
+from sqlalchemy.engine import Connection
 
 from scripts import provision_confirmation_subject_role as subject
 from scripts import provision_encounter_benefit_role as benefit
@@ -18,10 +17,10 @@ from scripts import rehearse_km17_profile as baseline
 
 APP = "km17_app"
 OWNER = "km17_owner"
-FINANCIAL = "km17_trial_financial"
+FINANCIAL = "km17_financial"
 LOGINS = (RECOVERY_MIGRATOR, RECOVERY_READER)
-SUBJECT = "km17_trial_subject"
-RECON = "km17_trial_recon"
+SUBJECT = "km17_subject"
+RECON = "km17_recon"
 ROLES = (*LOGINS, FINANCIAL, SUBJECT, RECON)
 
 # SQLAlchemy writes the nullable provider fields as NULL, including on cash
@@ -43,7 +42,7 @@ _INVOICE = """currency='UZS' AND total_amount>0 AND total_amount<'Infinity'
     AND registrar_encounter_id_snapshot IS NOT NULL AND status IN ('pending','paid')"""
 
 
-def _create_roles(q):
+def _create_roles(q, database):
     for name in ROLES:
         mode = "LOGIN" if name in LOGINS else "NOLOGIN"
         # No IF NOT EXISTS. Never take over or reuse a pre-existing role.
@@ -52,12 +51,17 @@ def _create_roles(q):
             "NOCREATEDB NOCREATEROLE NOREPLICATION"
         )
     for name in LOGINS:
-        q(f"GRANT CONNECT ON DATABASE clinic_test_cart TO {name}")
+        if database == "clinic_test_cart":
+            q(f"GRANT CONNECT ON DATABASE clinic_test_cart TO {name}")
+        elif database == "kosmed_recovery":
+            q(f"GRANT CONNECT ON DATABASE kosmed_recovery TO {name}")
+        else:
+            raise RuntimeError("Unexpected profile database")
         q(f"GRANT USAGE ON SCHEMA public TO {name}")
         q(f"ALTER ROLE {name} SET default_transaction_read_only = on")
         q(f"GRANT SELECT(version_num) ON public.alembic_version TO {name}")
         q(
-            f"CREATE POLICY trial_revision_{name} ON public.alembic_version "
+            f"CREATE POLICY km17_revision_{name} ON public.alembic_version "
             f"FOR SELECT TO {name} USING (true)"
         )
     # Catalog reader only. No users, clinical records or private functions.
@@ -67,7 +71,7 @@ def _create_roles(q):
     ):
         q(f"GRANT SELECT({columns}) ON public.{table} TO km17_reader")
         q(
-            f"CREATE POLICY trial_catalog ON public.{table} FOR SELECT TO km17_reader USING (true)"
+            f"CREATE POLICY km17_catalog ON public.{table} FOR SELECT TO km17_reader USING (true)"
         )
 
 
@@ -82,7 +86,7 @@ def _payments(q):
         q(f"GRANT USAGE ON SEQUENCE public.{table}_id_seq TO km17_app")
     # Initial charge requires a key. mark-paid deliberately has no key and
     # may only cover the exact gap left by one partial refund.
-    q(f"""CREATE POLICY trial_payment ON public.payments FOR INSERT TO km17_app
+    q(f"""CREATE POLICY km17_payment ON public.payments FOR INSERT TO km17_app
         WITH CHECK ({_CASH} AND refunded_by IS NULL AND refund_reason IS NULL
           AND refunded_at IS NULL AND coalesce(refunded_amount,0)=0
           AND EXISTS (
@@ -103,7 +107,7 @@ def _payments(q):
                       AND prev.amount=i.total_amount AND prev.refunded_amount=payments.amount
                       AND prev.refunded_amount<prev.amount)
                     FROM public.payments prev WHERE prev.visit_id=l.visit_id)))))""")
-    q(f"""CREATE POLICY trial_refund ON public.payments FOR UPDATE TO km17_app
+    q(f"""CREATE POLICY km17_refund ON public.payments FOR UPDATE TO km17_app
         USING ({_CASH} AND client_request_id ~ {_UUID} AND coalesce(refunded_amount,0)=0
           AND EXISTS (SELECT FROM public.payment_client_requests req
             WHERE req.endpoint='single' AND req.client_request_id=payments.client_request_id
@@ -121,7 +125,7 @@ def _payments(q):
         WITH CHECK ({_CASH} AND refunded_amount>0 AND refunded_amount<amount
           AND refunded_at IS NOT NULL AND length(btrim(refund_reason))>0
           AND EXISTS ({_CASHIER}payments.refunded_by))""")
-    q(f"""CREATE POLICY trial_invoice ON public.payment_invoices FOR UPDATE TO km17_app
+    q(f"""CREATE POLICY km17_invoice ON public.payment_invoices FOR UPDATE TO km17_app
         USING ({_INVOICE}) WITH CHECK ({_INVOICE}
           AND (SELECT count(*) FROM public.payment_invoice_visits all_links
                WHERE all_links.invoice_id=payment_invoices.id)=1
@@ -136,9 +140,9 @@ def _payments(q):
                 OR (payment_invoices.status='pending' AND payment_invoices.paid_at IS NULL
                     AND sum(p.amount-coalesce(p.refunded_amount,0))>0
                     AND sum(p.amount-coalesce(p.refunded_amount,0))<payment_invoices.total_amount))))""")
-    q("""CREATE POLICY trial_replay ON public.payment_client_requests FOR SELECT TO km17_app
+    q("""CREATE POLICY km17_replay ON public.payment_client_requests FOR SELECT TO km17_app
          USING (endpoint IN ('single','refund'))""")
-    q(f"""CREATE POLICY trial_receipt ON public.payment_client_requests FOR INSERT TO km17_app
+    q(f"""CREATE POLICY km17_receipt ON public.payment_client_requests FOR INSERT TO km17_app
         WITH CHECK (client_request_id ~ {_UUID} AND request_fingerprint ~ '^[0-9a-f]{{64}}$'
           AND jsonb_typeof(response_payload::jsonb)='object'
           AND EXISTS ({_CASHIER}payment_client_requests.created_by)
@@ -165,8 +169,10 @@ def _registrar(q):
     for table, columns, check in (
         (
             "patient_access_audit_logs",
-            "subject_patient_id,actor_patient_id,actor_staff_user_id,actor_type,actor_telegram_user_id,"
-            "resource_type,resource_id,action,outcome,ip_address,user_agent,session_id,correlation_id,extra_data,timestamp",
+            (
+                "subject_patient_id,actor_patient_id,actor_staff_user_id,actor_type,actor_telegram_user_id,"
+                "resource_type,resource_id,action,outcome,ip_address,user_agent,session_id,correlation_id,extra_data,timestamp"
+            ),
             "actor_type='staff' AND actor_staff_user_id IS NOT NULL AND subject_patient_id IS NOT NULL",
         ),
         (
@@ -179,34 +185,40 @@ def _registrar(q):
         q(f"GRANT INSERT({columns}),SELECT({returned}) ON public.{table} TO km17_app")
         q(f"GRANT USAGE ON SEQUENCE public.{table}_id_seq TO km17_app")
         q(
-            f"CREATE POLICY trial_log ON public.{table} FOR INSERT TO km17_app WITH CHECK ({check})"
+            f"CREATE POLICY km17_log ON public.{table} FOR INSERT TO km17_app WITH CHECK ({check})"
         )
         q(
-            f"CREATE POLICY trial_return ON public.{table} FOR SELECT TO km17_app USING ({check})"
+            f"CREATE POLICY km17_return ON public.{table} FOR SELECT TO km17_app USING ({check})"
         )
     q("""GRANT INSERT(user_id,last_name,first_name,middle_name,birth_date,birth_date_precision,
          gender,phone,email,doc_type,doc_number,address,emergency_contact,allergies,chronic_conditions,created_at,
          is_deleted,deleted_at,deleted_by) ON public.patients TO km17_app""")
     q("""GRANT USAGE ON SEQUENCE public.patients_id_seq,public.patient_birth_generation_seq,
          public.patient_notification_owner_clock TO km17_app""")
-    q("""CREATE POLICY trial_patient ON public.patients FOR INSERT TO km17_app
+    q("""CREATE POLICY km17_patient ON public.patients FOR INSERT TO km17_app
          WITH CHECK (user_id IS NULL AND NOT is_deleted AND deleted_at IS NULL
                      AND deleted_by IS NULL AND birth_date IS NULL AND birth_date_precision='unknown')""")
     for table, columns, rule in (
         (
             "notification_events",
-            "event_id,schema_version,event_type,correlation_id,dedup_key,"
-            "source_module,actor_id,actor_role,entity_type,entity_id,severity,priority,title,message,"
-            "payload_snapshot,deep_link,expires_at,created_at,updated_at",
+            (
+                "event_id,schema_version,event_type,correlation_id,dedup_key,"
+                "source_module,actor_id,actor_role,entity_type,entity_id,severity,priority,title,message,"
+                "payload_snapshot,deep_link,expires_at,created_at,updated_at"
+            ),
             "event_type IN ('patient_registered','payment_notification')",
         ),
         (
             "notification_deliveries",
-            "delivery_id,event_id,recipient_type,recipient_id,role,department_key,"
-            "channel,dedup_key,sequence_id,delivery_status,dispatched_at,first_delivered_at,seen_at,read_at,"
-            "archived_at,last_error,retry_count,payload_snapshot,created_at,updated_at",
-            "channel='in_app_inbox' AND EXISTS (SELECT FROM public.notification_events e "
-            "WHERE e.id=notification_deliveries.event_id)",
+            (
+                "delivery_id,event_id,recipient_type,recipient_id,role,department_key,"
+                "channel,dedup_key,sequence_id,delivery_status,dispatched_at,first_delivered_at,seen_at,read_at,"
+                "archived_at,last_error,retry_count,payload_snapshot,created_at,updated_at"
+            ),
+            (
+                "channel='in_app_inbox' AND EXISTS (SELECT FROM public.notification_events e "
+                "WHERE e.id=notification_deliveries.event_id)"
+            ),
         ),
     ):
         q(
@@ -214,14 +226,14 @@ def _registrar(q):
         )
         q(f"GRANT USAGE ON SEQUENCE public.{table}_id_seq TO km17_app")
         q(
-            f"CREATE POLICY trial_inbox ON public.{table} FOR SELECT TO km17_app USING ({rule})"
+            f"CREATE POLICY km17_inbox ON public.{table} FOR SELECT TO km17_app USING ({rule})"
         )
         q(
-            f"CREATE POLICY trial_event ON public.{table} FOR INSERT TO km17_app WITH CHECK ({rule})"
+            f"CREATE POLICY km17_event ON public.{table} FOR INSERT TO km17_app WITH CHECK ({rule})"
         )
     # SELECT FOR UPDATE must see today's already opened visit. Permissive
     # WITH CHECK expressions are ORed. Guard the old row independently.
-    q("""CREATE FUNCTION public.trial_no_open_write() RETURNS trigger
+    q("""CREATE FUNCTION public.km17_no_open_write() RETURNS trigger
          LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog AS $$
          BEGIN
            IF (session_user='km17_app' OR current_user='km17_app') AND OLD.status='open' THEN
@@ -229,17 +241,17 @@ def _registrar(q):
            END IF;
            RETURN NEW;
          END $$""")
-    q("REVOKE ALL ON FUNCTION public.trial_no_open_write() FROM PUBLIC")
-    q("""CREATE TRIGGER trial_no_open_write BEFORE UPDATE ON public.visits
-         FOR EACH ROW EXECUTE FUNCTION public.trial_no_open_write()""")
-    q("""CREATE POLICY trial_lock ON public.visits FOR UPDATE TO km17_app
+    q("REVOKE ALL ON FUNCTION public.km17_no_open_write() FROM PUBLIC")
+    q("""CREATE TRIGGER km17_no_open_write BEFORE UPDATE ON public.visits
+         FOR EACH ROW EXECUTE FUNCTION public.km17_no_open_write()""")
+    q("""CREATE POLICY km17_lock ON public.visits FOR UPDATE TO km17_app
          USING (status='open' AND discount_mode='none' AND approval_status IN ('none','approved')
            AND confirmation_token IS NULL AND repeat_proof_generation IS NULL
            AND visit_date=(CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Tashkent')::date)
          WITH CHECK (false)""")
     q("GRANT SELECT ON public.medical_specialties TO km17_app")
     q(
-        "CREATE POLICY trial_specialties ON public.medical_specialties FOR SELECT TO km17_app USING (true)"
+        "CREATE POLICY km17_specialties ON public.medical_specialties FOR SELECT TO km17_app USING (true)"
     )
 
 
@@ -257,72 +269,75 @@ def prepare(db: Connection, *, system_id: str, data_dir: Path) -> None:
     if not db.in_transaction() or db.connection.driver_connection.autocommit:
         raise RuntimeError("An explicit transaction is required")
     with db.begin_nested():
-        q = db.exec_driver_sql
         initial = baseline.rehearse(db, system_id=system_id, data_dir=data_dir)
-        expected = {
-            "km17_migrator:LOGIN",
-            "km17_reader:LOGIN",
-            "payments:INSERT:ACL",
-            "payments:INSERT:RLS",
-            "payment_client_requests:INSERT:ACL",
-            "payment_client_requests:INSERT:RLS",
-            "payments:UPDATE:RLS",
-            "payment_invoices:UPDATE:RLS",
-        }
-        if set(initial) != expected:
-            raise RuntimeError("Expected the eight known gaps on a pristine copy")
-        path = q("SHOW search_path").scalar_one()
-        locks = q("SHOW lock_timeout").scalar_one()
-        timeout = q("SHOW statement_timeout").scalar_one()
-        q("SET LOCAL search_path=pg_catalog")
-        q("SET LOCAL lock_timeout='2s'")
-        q("SET LOCAL statement_timeout='45s'")
-        previous = _updates(q)
-        _create_roles(q)
-        joined = baseline._SingleTransaction(db)
-        roles = dict(
-            schema="public",
-            backend_role=APP,
-            capability_role=FINANCIAL,
-            expected_owner=OWNER,
+        _complete(db, initial, "clinic_test_cart")
+
+
+def _complete(db: Connection, initial: tuple[str, ...], database: str) -> None:
+    """Finish the restricted cash profile under the caller's verified target and savepoint."""
+    q = db.exec_driver_sql
+    expected = {
+        "km17_migrator:LOGIN",
+        "km17_reader:LOGIN",
+        "payments:INSERT:ACL",
+        "payments:INSERT:RLS",
+        "payment_client_requests:INSERT:ACL",
+        "payment_client_requests:INSERT:RLS",
+        "payments:UPDATE:RLS",
+        "payment_invoices:UPDATE:RLS",
+    }
+    if set(initial) != expected:
+        raise RuntimeError("Expected the eight known gaps on a pristine copy")
+    path = q("SHOW search_path").scalar_one()
+    locks = q("SHOW lock_timeout").scalar_one()
+    timeout = q("SHOW statement_timeout").scalar_one()
+    q("SET LOCAL search_path=pg_catalog")
+    q("SET LOCAL lock_timeout='2s'")
+    q("SET LOCAL statement_timeout='45s'")
+    previous = _updates(q)
+    _create_roles(q, database)
+    joined = baseline._SingleTransaction(db)
+    roles = {
+        "schema": "public",
+        "backend_role": APP,
+        "capability_role": FINANCIAL,
+        "expected_owner": OWNER,
+    }
+    financial.provision(joined, **roles, grant_backend_adjustments=False)
+    benefit.provision(joined, **roles)
+    subject.provision(joined, "public", SUBJECT, APP, expected_owner=OWNER)
+    for table in ("click_callback_receipts", "provider_reconciliation_mutex"):
+        q(f"ALTER TABLE public.{table} OWNER TO km17_owner")
+    reconciliation.provision(
+        joined,
+        schema="public",
+        backend_role=APP,
+        capability_role=RECON,
+        expected_owner=OWNER,
+    )
+    q("SET LOCAL ROLE km17_owner")
+    _registrar(q)
+    _payments(q)
+    # Re-run the canonical assertion for the exact eight UPDATE columns.
+    db.connection.driver_connection.execute(
+        (baseline.HERE / "provision_km17_cashier_refunds.psql").read_text(
+            encoding="utf-8"
         )
-        financial.provision(joined, **roles, grant_backend_adjustments=False)
-        benefit.provision(joined, **roles)
-        subject.provision(joined, "public", SUBJECT, APP, expected_owner=OWNER)
-        for table in ("click_callback_receipts", "provider_reconciliation_mutex"):
-            q(f"ALTER TABLE public.{table} OWNER TO km17_owner")
-        reconciliation.provision(
-            joined,
-            schema="public",
-            backend_role=APP,
-            capability_role=RECON,
-            expected_owner=OWNER,
-        )
-        q("SET LOCAL ROLE km17_owner")
-        _registrar(q)
-        _payments(q)
-        # Re-run the canonical assertion for the exact eight UPDATE columns.
-        db.connection.driver_connection.execute(
-            (baseline.HERE / "provision_km17_cashier_refunds.psql").read_text(
-                encoding="utf-8"
-            )
-        )
-        q("SET LOCAL ROLE NONE")
-        writers = q(
-            """SELECT tablename,policyname FROM pg_catalog.pg_policies
-            WHERE schemaname='public' AND tablename=ANY(%s) AND cmd IN ('UPDATE','ALL')
-              AND ('public'=ANY(roles) OR 'km17_app'=ANY(roles))""",
-            (list(baseline.FINANCE),),
-        )
-        if set(writers) != {
-            ("payments", "trial_refund"),
-            ("payment_invoices", "trial_invoice"),
-        }:
-            raise RuntimeError("Unexpected financial policies")
-        if _updates(q) != previous or baseline.missing_prerequisites(db):
-            raise RuntimeError(
-                "Unexpected application privileges or unresolved conditions"
-            )
-        q("SELECT pg_catalog.set_config('statement_timeout',%s,true)", (timeout,))
-        q("SELECT pg_catalog.set_config('lock_timeout',%s,true)", (locks,))
-        q("SELECT pg_catalog.set_config('search_path',%s,true)", (path,))
+    )
+    q("SET LOCAL ROLE NONE")
+    writers = q(
+        """SELECT tablename,policyname FROM pg_catalog.pg_policies
+        WHERE schemaname='public' AND tablename=ANY(%s) AND cmd IN ('UPDATE','ALL')
+          AND ('public'=ANY(roles) OR 'km17_app'=ANY(roles))""",
+        (list(baseline.FINANCE),),
+    )
+    if set(writers) != {
+        ("payments", "km17_refund"),
+        ("payment_invoices", "km17_invoice"),
+    }:
+        raise RuntimeError("Unexpected financial policies")
+    if _updates(q) != previous or baseline._missing(db):
+        raise RuntimeError("Unexpected application privileges or unresolved conditions")
+    q("SELECT pg_catalog.set_config('statement_timeout',%s,true)", (timeout,))
+    q("SELECT pg_catalog.set_config('lock_timeout',%s,true)", (locks,))
+    q("SELECT pg_catalog.set_config('search_path',%s,true)", (path,))

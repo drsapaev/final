@@ -395,6 +395,31 @@ jobs:
           -shellcheck= \
           -pyflakes=
 
+    - name: Check PR cancellation policy
+      if: needs.ci-scope.outputs.workflow_changed == 'true'
+      shell: bash
+      run: |
+        ruby - <<'RUBY'
+        require "yaml"
+        jobs = YAML.load_file(".github/workflows/ci-cd-unified.yml").fetch("jobs")
+        guard = "github.event_name != 'pull_request' || !cancelled()"
+        %w[backend-test-shards telegram-miniapp-release-gate backend-tests
+           frontend-unit-tests frontend-e2e integration notifications].each do |name|
+          condition = jobs.fetch(name).fetch("if")
+          unless condition == guard || condition.start_with?("(#{guard}) &&")
+            abort "#{name} must release cancelled PRs"
+          end
+        end
+        gate = jobs.fetch("pr-required-gate")
+        unless gate.fetch("if") == "always() && github.event_name == 'pull_request'"
+          abort "The required PR gate must still report incomplete runs"
+        end
+        reject = gate.fetch("steps").first
+        unless reject.fetch("if") == "cancelled() || needs.ci-scope.result != 'success'" && reject.fetch("run").include?("exit 1")
+          abort "Cancelled runs and unsuccessful scope checks must fail the PR gate"
+        end
+        RUBY
+
     - name: Skip GitHub Actions workflow lint
       if: needs.ci-scope.outputs.workflow_changed != 'true'
       shell: bash
@@ -782,7 +807,7 @@ jobs:
   frontend-unit-tests:
     name: Frontend unit tests
     needs: [frontend-unit-shards]
-    if: always() && needs.frontend-unit-shards.result != 'skipped'
+    if: (github.event_name != 'pull_request' || !cancelled()) && needs.frontend-unit-shards.result != 'skipped'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -977,10 +1002,11 @@ jobs:
         # reality: if the count drops below the expected number, something
         # was skipped).
         #
-        # Expected: 134 passed, 0 skipped, 0 failed
-        # (12 cashier + 9 registrar + 40 visual [7 state baselines + EAT +
-        #  pr16-landing + 22 pr18 twelve-screen baselines] + 12 route-smoke
-        # + 12 visual-a11y + 12 a11y-axe-audit + 34 a11y-axe-authenticated + 3 public-site-accessibility).
+        # Expected: 153 passed, 0 skipped, 0 failed
+        # (12 cashier + 11 registrar + 44 visual + 12 route-smoke + 12 visual-a11y
+        # + 12 a11y-axe-audit + 34 a11y-axe-authenticated + 16 public-site-accessibility).
+        # 134 → 146 reconciles the existing Chromium --list counts for all eight files.
+        # 146 → 153 divides two catalog cases into eight matrix cases and one fallback.
         # Metric integrity (§17, original → revised → methodology → reason):
         # 93 → 127 → 131 → 134. Methodology unchanged (same CI step, count-invariant
         # on passed tests). Reason: AXE-EXP-1 adds a11y-axe-authenticated.spec.ts
@@ -999,7 +1025,7 @@ jobs:
         # verified locally with `playwright --list` per file on the PR-3390
         # review-fix head. If a test is intentionally added/removed, update
         # EXPECTED_COUNT below.
-        EXPECTED_COUNT=134
+        EXPECTED_COUNT=153
         if [ ! -f ux-audit-output.txt ]; then
           echo "ERROR: ux-audit-output.txt not found. The UX Audit step may not have run."
           exit 1
@@ -1189,7 +1215,7 @@ jobs:
   frontend-e2e:
     name: Frontend e2e
     needs: [frontend-e2e-groups]
-    if: always() && needs.frontend-e2e-groups.result != 'skipped'
+    if: (github.event_name != 'pull_request' || !cancelled()) && needs.frontend-e2e-groups.result != 'skipped'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -1250,8 +1276,10 @@ jobs:
         shard: [1, 2, 3, 4]
     timeout-minutes: 55
     needs: [ci-scope]
+    # GitHub re-evaluates job conditions on cancellation. Let superseded PRs
+    # release their runners while preserving failure handling on live runs.
     if: |
-      always() &&
+      (github.event_name != 'pull_request' || !cancelled()) &&
       (
         github.event_name == 'workflow_dispatch' ||
         github.event_name == 'schedule' ||
@@ -1432,7 +1460,7 @@ jobs:
   backend-tests:
     name: 🐍 Backend тесты
     needs: [backend-test-shards]
-    if: always() && needs.backend-test-shards.result != 'skipped'
+    if: (github.event_name != 'pull_request' || !cancelled()) && needs.backend-test-shards.result != 'skipped'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -2089,7 +2117,7 @@ jobs:
   integration:
     name: 🔗 Интеграционные тесты
     needs: [integration-tests, backend-tests, frontend-lint, frontend-unit-tests, frontend-build, frontend-e2e, architecture-boundary, frontend-backend-parity]
-    if: always() && needs.integration-tests.result != 'skipped'
+    if: (github.event_name != 'pull_request' || !cancelled()) && needs.integration-tests.result != 'skipped'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -2603,7 +2631,7 @@ jobs:
     timeout-minutes: 35
     needs: [ci-scope]
     if: |
-      always() &&
+      (github.event_name != 'pull_request' || !cancelled()) &&
       (
         github.event_name == 'workflow_dispatch' ||
         github.event_name == 'schedule' ||
@@ -2726,9 +2754,17 @@ jobs:
       - frontend-backend-parity
       - docs
       - telegram-miniapp-release-gate
+    # Keep the required check visible even when the other jobs release their
+    # runners. Missing scope outputs must never turn every check optional.
     if: always() && github.event_name == 'pull_request'
 
     steps:
+    - name: Reject cancelled runs and missing scope results
+      if: cancelled() || needs.ci-scope.result != 'success'
+      run: |
+        echo "::error::PR validation was cancelled or CI Scope did not succeed."
+        exit 1
+
     - name: Summarize path-aware PR gates
       shell: bash
       env:
@@ -2860,7 +2896,7 @@ jobs:
     name: 📧 Уведомления
     runs-on: ubuntu-latest
     needs: [ci-scope, metadata-checks, code-quality, frontend-lint, frontend-unit-tests, frontend-build, frontend-e2e, backend-tests, architecture-boundary, frontend-backend-parity, security, docker, integration, load-tests-nightly, dast-zap-nightly, docs, telegram-miniapp-release-gate, pr-required-gate, deploy-staging, deploy-production]
-    if: always()
+    if: github.event_name != 'pull_request' || !cancelled()
 
     steps:
     - name: 📧 Отправка уведомлений

@@ -18,6 +18,7 @@ const {
   store,
   loadNotifications,
   getNotificationsByRole,
+  getUnreadCount,
   markAsRead,
   markAsSeen,
   archiveNotification,
@@ -28,6 +29,7 @@ const {
     store,
     loadNotifications: vi.fn(async () => []),
     getNotificationsByRole: vi.fn(() => store.notifications),
+    getUnreadCount: vi.fn((_role?: string | null) => store.notifications.filter(item => !item.isRead && !item.isArchived).length),
     markAsRead: vi.fn(async () => {}),
     markAsSeen: vi.fn(async () => {}),
     archiveNotification: vi.fn(async () => {}),
@@ -41,8 +43,8 @@ vi.mock('../../../contexts/NotificationCenterContext', () => ({
     panelRole: store.panelRole,
     nextCursor: store.nextCursor,
     nextArchiveCursor: store.nextArchiveCursor,
-    getUnreadCount: () => 53,
     getNotificationsByRole,
+    getUnreadCount,
     markAsRead,
     markAsSeen,
     archiveNotification,
@@ -146,6 +148,7 @@ describe('NotificationInbox routing', () => {
     store.panelRole = '';
     store.nextCursor = '';
     store.nextArchiveCursor = '';
+    getUnreadCount.mockImplementation(() => store.notifications.filter(item => !item.isRead && !item.isArchived).length);
     await act(async () => {
       await i18n.changeLanguage('ru');
     });
@@ -172,6 +175,66 @@ describe('NotificationInbox routing', () => {
     } finally {
       trigger.remove();
     }
+  });
+
+  it('retains the existing inbox severity palette for non-error badges', () => {
+    const severities = ['critical', 'danger', 'warning', 'info', 'success'];
+    store.notifications = severities.map((severity, index) => createNotification({
+      id: `synthetic-${index}`, title: `SYNTHETIC ${severity} message`, severity,
+    }));
+    renderInbox();
+    const color = (severity: string) => screen.getByText(severity, { exact: true }).style.getPropertyValue('color');
+    expect(color('critical')).toBe('var(--mac-error)');
+    expect(color('danger')).toBe(color('critical'));
+    expect(color('warning')).toContain('--mac-warning');
+    expect(color('info')).toBe('var(--mac-accent-blue-hover)');
+    expect(color('success')).toContain('--mac-success');
+  });
+
+  it('uses the existing danger palette for a canonical error severity badge without relabeling it', () => {
+    const severities = ['error', 'critical', 'info'];
+    store.notifications = severities.map((severity, index) => createNotification({
+      id: `synthetic-${index}`, title: `SYNTHETIC ${severity} message`, severity,
+    }));
+    renderInbox();
+    const error = screen.getByText('error', { exact: true });
+    const critical = screen.getByText('critical', { exact: true });
+    const info = screen.getByText('info', { exact: true });
+    expect(error).toHaveTextContent('error');
+    expect(critical.style.getPropertyValue('color')).toBe('var(--mac-error)');
+    expect(error.style.getPropertyValue('color')).toBe(critical.style.getPropertyValue('color'));
+    expect(error.style.getPropertyValue('background')).toBe(critical.style.getPropertyValue('background'));
+    expect(error.style.getPropertyValue('color')).not.toBe(info.style.getPropertyValue('color'));
+  });
+
+  it('keeps the scoped unread total independent of search, status and the cached page', async () => {
+    const user = userEvent.setup();
+    store.notifications = [
+      createNotification({ title: 'SYNTHETIC-NEW' }),
+      createNotification({ id: 'archived', title: 'SYNTHETIC-ARCHIVE', isArchived: true }),
+    ];
+    getUnreadCount.mockReturnValue(7);
+    renderInbox({ userRole: 'doctor' });
+
+    expect(getUnreadCount).toHaveBeenCalledWith('doctor');
+    expect(screen.getByText('Непрочитанных 7')).toBeInTheDocument();
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'missing' } });
+    expect(screen.queryByText('SYNTHETIC-NEW')).not.toBeInTheDocument();
+    expect(screen.getByText('Непрочитанных 7')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: '' } });
+    await user.click(screen.getByRole('button', { name: 'Фильтр по статусу' }));
+    await user.click(screen.getByRole('option', { name: 'Архив' }));
+    expect(screen.getByText('SYNTHETIC-ARCHIVE')).toBeInTheDocument();
+    expect(screen.queryByText('SYNTHETIC-NEW')).not.toBeInTheDocument();
+    expect(screen.getByText('Непрочитанных 7')).toBeInTheDocument();
+  });
+
+  it('preserves a zero scoped unread count even if cached rows are stale', () => {
+    store.notifications = [createNotification()];
+    getUnreadCount.mockReturnValue(0);
+    renderInbox();
+    expect(screen.getByText('Непрочитанных 0')).toBeInTheDocument();
   });
 
   it('treats only the owned status popup as inside and applies its scalar value', async () => {

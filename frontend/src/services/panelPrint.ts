@@ -13,6 +13,7 @@ import {
 // Using `any` for return types and some params as a pragmatic measure.
 
 import logger from '../utils/logger';
+import i18n from '../i18n';
 import {
   formatRegistrarDate,
   formatRegistrarDateTime,
@@ -565,7 +566,9 @@ export function resolvePanelTicketPayloads(row: Record<string, unknown>, overrid
       payload.specialty_name,
       payload.cabinet || '',
       ticket.visit_id || '',
-      ticket.queue_id || '',
+      // Worklist uses daily_queue_id; the wizard uses queue_id for the same
+      // physical DailyQueue. Never substitute the queue-entry PK.
+      getFirstDefined(ticket.daily_queue_id, ticket.queue_id) || '',
       ticket.queue_tag || '',
     ].join('::');
 
@@ -720,7 +723,7 @@ function renderTicketQrMarkup(qrPayload: unknown, visible: unknown) {
   return `<div class="qr-wrap">${qrSvg}</div>`;
 }
 
-function renderPanelTicketMarkup(payload: Record<string, unknown>, settings: Record<string, unknown>, branding: Record<string, unknown>, issuedAt: unknown): string {
+function renderPanelTicketMarkup(payload: Record<string, unknown>, settings: Record<string, unknown>, branding: Record<string, unknown>, preparedAt: unknown): string {
   const clinicName = resolveClinicName(payload, {}, branding);
   const logoUrl = resolveClinicLogo(payload, {}, branding);
   const servicePrice = resolveServicePrice(payload);
@@ -762,7 +765,7 @@ function renderPanelTicketMarkup(payload: Record<string, unknown>, settings: Rec
       <div class="line"></div>
       ${settings.show_printed_at ? `
         <div class="center footnote">
-          Выдан: ${escapeHtml(issuedAt)}<br/>
+          ${escapeHtml(i18n.t('registrarPanel.rp_ticket_prepared_at', { defaultValue: 'Подготовлен к печати' }))}: ${escapeHtml(preparedAt)}<br/>
           Сохраните талон до завершения приёма
         </div>
       ` : ''}
@@ -771,7 +774,7 @@ function renderPanelTicketMarkup(payload: Record<string, unknown>, settings: Rec
 }
 
 function renderPanelTicketHtml(payloads: unknown, settings: Record<string, unknown>, branding: Record<string, unknown>, timeZone: string | null) {
-  const issuedAt = formatPrintableDateTime(new Date(), timeZone);
+  const preparedAt = formatPrintableDateTime(new Date(), timeZone);
   const safePayloads = Array.isArray(payloads) && payloads.length > 0 ? payloads : [];
   const documentTitle = safePayloads.length > 1
     ? `Талоны (${safePayloads.length})`
@@ -883,7 +886,7 @@ function renderPanelTicketHtml(payloads: unknown, settings: Record<string, unkno
       <body>
         ${safePayloads.map((payload: Record<string, unknown>) => `
           <div class="ticket-page">
-            ${renderPanelTicketMarkup(payload, settings, branding, issuedAt)}
+            ${renderPanelTicketMarkup(payload, settings, branding, preparedAt)}
           </div>
         `).join('')}
       </body>

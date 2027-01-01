@@ -30,6 +30,7 @@ import logger from '../../utils/logger';
 import notify from '../../services/notify';
 import { getErrorMessage } from '../../utils/errorHandler';
 import {
+  getRegistrarPaymentRefs,
   getRegistrarRecordRefs,
   findRegistrarRecordBySelectionKey,
   hasBackendAction,
@@ -71,7 +72,7 @@ export const useRegistrarActions = ({ appointments, loadAppointments }: {
   loadAppointments: (opts?: Record<string, unknown>) => Promise<RegistrarWorklistLoadOutcome | void> | void;
 }) => {
   const runRegistrarRecordAction = useCallback(async (record: Record<string, unknown>, action: string, payload: Record<string, unknown> = {}) => {
-    const records = getRegistrarRecordRefs(record);
+    const records = action === 'mark_paid' ? getRegistrarPaymentRefs(record) : getRegistrarRecordRefs(record);
     if (records.length === 0) {
       logger.warn('RegistrarPanel: action requires backend record refs', { action });
       notify.error('Недостаточно данных для выполнения действия');

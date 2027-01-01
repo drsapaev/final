@@ -34,6 +34,7 @@ function formatDate(value: string | null | undefined, language: string) {
 function getSeverityStyle(severity = 'info') {
   switch (String(severity).toLowerCase()) {
     case 'critical':
+    case 'error':
     case 'danger':
       return { color: 'var(--mac-error)', background: 'color-mix(in srgb, var(--mac-error), transparent 88%)' };
     case 'warning':
@@ -255,7 +256,8 @@ export default function NotificationInbox({ userRole, onClose }: NotificationInb
       });
   }, [getNotificationsByRole, userRole, searchText, archived, statusFilter]);
 
-  const unreadCount = getUnreadCount(userRole);
+  // Match the bell's recipient-scoped count, not the filtered cached page.
+  const unreadCount = getUnreadCount(userRole ?? null);
 
   const markUnreadAsRead = async (item: NormalizedNotificationLike) => {
     setFailed(false);

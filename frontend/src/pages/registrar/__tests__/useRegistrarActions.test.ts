@@ -53,6 +53,32 @@ describe('registrar payment acknowledgement', () => {
     expect(new Set(keys).size).toBe(5);
   });
 
+  it('retries the same grouped payment with identical body and key after a row reorder', async () => {
+    const refs = [
+      { record_kind: 'visit', record_id: 2 },
+      { record_kind: 'online_queue', record_id: 1 },
+      { record_kind: 'visit', record_id: 1 },
+    ];
+    const reversed = [...refs].reverse();
+    vi.mocked(api.post).mockRejectedValue(new Error('network'));
+    const { result } = renderHook(() => useRegistrarActions({ appointments: [], loadAppointments: vi.fn() }));
+    for (const group of [refs, reversed]) {
+      const row = { ...record, grouped_record_refs: group };
+      await expect(result.current.handlePayment(row, payment)).rejects.toThrow('network');
+    }
+    expect(refs).toEqual([...reversed].reverse());
+    expect(api.post).toHaveBeenCalledTimes(2);
+    const [first, retry] = vi.mocked(api.post).mock.calls;
+    expect(first[1]).toMatchObject({ records: [
+      { record_kind: 'online_queue', record_id: 1 },
+      { record_kind: 'visit', record_id: 1 },
+      { record_kind: 'visit', record_id: 2 },
+    ] });
+    expect(first[2]).toMatchObject(keyed);
+    expect(retry[1]).toEqual(first[1]);
+    expect(retry[2]?.headers?.['Idempotency-Key'] === first[2]?.headers?.['Idempotency-Key']).toBe(true);
+  });
+
   it('never sends a payment with a missing snapshot or failed key generation', async () => {
     const { result } = renderHook(() => useRegistrarActions({ appointments: [], loadAppointments: vi.fn() }));
     await expect(result.current.handlePayment(record, { ...payment, payment_snapshot: '' })).rejects.toThrow();
