@@ -484,6 +484,13 @@ function buildPolicyPayload(policyDraft: PolicyDraft) {
 
 const NOTIFICATION_SETTINGS_CACHE_MS = 30_000;
 let notificationSettingsCacheGeneration: number | null = null;
+interface NotificationSettingsActivity {
+  readEpoch: number;
+  writeEpoch: number;
+  activeReads: number;
+  activeWrites: number;
+}
+const notificationSettingsActivity = new Map<string | number, NotificationSettingsActivity>();
 const notificationSettingsCache = new Map<string | number, { data: Record<string, unknown>; cachedAt: number }>();
 const notificationSettingsRequests = new Map<string | number, Promise<Record<string, unknown>>>();
 
@@ -513,18 +520,47 @@ function syncNotificationSettingsCache(generation: number): boolean {
   if (notificationSettingsCacheGeneration !== generation) {
     notificationSettingsCache.clear();
     notificationSettingsRequests.clear();
+    notificationSettingsActivity.clear();
     notificationSettingsCacheGeneration = generation;
   }
   return true;
 }
 
-function rememberNotificationSettings(userId: string | number, settings: Record<string, unknown>, generation: number): Record<string, unknown> {
-  if (!syncNotificationSettingsCache(generation)) return settings;
-  notificationSettingsCache.set(userId, {
-    data: settings,
-    cachedAt: Date.now(),
-  });
-  return settings;
+function beginNotificationSettingsSnapshot(userId: string | number, generation: number, kind: 'read' | 'write') {
+  if (!syncNotificationSettingsCache(generation)) return (_settings?: Record<string, unknown>) => {};
+  let activity = notificationSettingsActivity.get(userId);
+  if (!activity) {
+    activity = { readEpoch: 0, writeEpoch: 0, activeReads: 0, activeWrites: 0 };
+    notificationSettingsActivity.set(userId, activity);
+  }
+  const currentActivity = activity;
+  const overlapsAtStart = currentActivity.activeWrites > 0 || (kind === 'write' && currentActivity.activeReads > 0);
+  if (kind === 'read') {
+    currentActivity.activeReads += 1;
+    currentActivity.readEpoch += 1;
+  } else {
+    currentActivity.activeWrites += 1;
+    currentActivity.writeEpoch += 1;
+  }
+  const { readEpoch, writeEpoch } = currentActivity;
+  if (overlapsAtStart) notificationSettingsCache.delete(userId);
+
+  return (settings?: Record<string, unknown>) => {
+    if (kind === 'read') currentActivity.activeReads -= 1;
+    else currentActivity.activeWrites -= 1;
+    if (!syncNotificationSettingsCache(generation) || notificationSettingsActivity.get(userId) !== currentActivity) return;
+
+    // Client dispatch/response order does not establish when a server read
+    // captured its snapshot relative to a write's commit. Cache neither
+    // overlapping result; the next non-overlapping GET must revalidate it.
+    const overlapped = overlapsAtStart || currentActivity.writeEpoch !== writeEpoch
+      || (kind === 'write' && currentActivity.readEpoch !== readEpoch);
+    if (overlapped || (kind === 'write' && !settings)) {
+      notificationSettingsCache.delete(userId);
+      return;
+    }
+    if (settings) notificationSettingsCache.set(userId, { data: settings, cachedAt: Date.now() });
+  };
 }
 
 function getFreshNotificationSettings(userId: string | number): Record<string, unknown> | null {
@@ -555,15 +591,9 @@ async function requestNotificationSettings(userId: string | number): Promise<Rec
 }
 
 async function persistNotificationSettings(userId: string | number, payload: Record<string, unknown>): Promise<Record<string, unknown>> {
-  try {
-    return (await notificationsServiceModule.updateSettings(userId, payload)) as Record<string, unknown>;
-  } catch (error) {
-    if (!shouldFallbackToDirectApi(error)) {
-      throw error;
-    }
-    const response = (await api.put(`/notifications/settings/${userId}`, payload)) as import('axios').AxiosResponse<Record<string, unknown>>;
-    return response.data;
-  }
+  // Both paths used the same PUT. A normalized transport failure is not
+  // proof that the first write failed; surface it for explicit user retry.
+  return (await notificationsServiceModule.updateSettings(userId, payload)) as Record<string, unknown>;
 }
 
 async function requestNotificationPolicy(userId: string | number) {
@@ -603,8 +633,15 @@ async function fetchNotificationSettings(userId: string | number, { force = fals
     }
   }
 
+  const settleSnapshot = beginNotificationSettingsSnapshot(userId, generation, 'read');
   const request = requestNotificationSettings(userId)
-    .then((response) => rememberNotificationSettings(userId, response, generation))
+    .then((response) => {
+      settleSnapshot(response);
+      return response;
+    }, (error: unknown) => {
+      settleSnapshot();
+      throw error;
+    })
     .finally(() => {
       if (notificationSettingsCacheGeneration === generation && notificationSettingsRequests.get(userId) === request) {
         notificationSettingsRequests.delete(userId);
@@ -703,6 +740,7 @@ export function __resetNotificationSettingsCacheForTests() {
   notificationSettingsCacheGeneration = null;
   notificationSettingsCache.clear();
   notificationSettingsRequests.clear();
+  notificationSettingsActivity.clear();
 }
 
 export default function NotificationPreferences() {
@@ -726,6 +764,7 @@ export default function NotificationPreferences() {
   const readOwner = useRef(readPreferencesOwner());
   const settingsReadVersion = useRef(0);
   const policyReadVersion = useRef(0);
+  const saveVersion = useRef(0);
 
   useEffect(() => {
     const onAuthChange = () => { syncReadOwner(); };
@@ -735,6 +774,7 @@ export default function NotificationPreferences() {
       window.removeEventListener('authStateChanged', onAuthChange);
       settingsReadVersion.current += 1;
       policyReadVersion.current += 1;
+      saveVersion.current += 1;
     };
   }, []);
 
@@ -769,8 +809,10 @@ export default function NotificationPreferences() {
       readOwner.current = current;
       settingsReadVersion.current += 1;
       policyReadVersion.current += 1;
+      saveVersion.current += 1;
       clearIdentityDrafts();
       setLoading(false);
+      setSaving(false);
       setPolicyLoading(false);
       setLastSavedAt(null);
       setError('');
@@ -779,7 +821,7 @@ export default function NotificationPreferences() {
     return readOwner.current;
   }
 
-  function isCurrentRead(owner: PreferencesReadOwner, version: { current: number }, started: number): boolean {
+  function isCurrentOwnerOperation(owner: PreferencesReadOwner, version: { current: number }, started: number): boolean {
     if (version.current !== started || readOwner.current !== owner) return false;
     // Also observe a changed session when it has not emitted a store event yet.
     return syncReadOwner() === owner && version.current === started;
@@ -788,7 +830,7 @@ export default function NotificationPreferences() {
   async function loadSettings({ force = false }: { force?: boolean } = {}) {
     const owner = syncReadOwner();
     const started = ++settingsReadVersion.current;
-    const current = () => isCurrentRead(owner, settingsReadVersion, started);
+    const current = () => isCurrentOwnerOperation(owner, settingsReadVersion, started);
     let resolvedUserId: string | number | null = null;
     try {
       setLoading(true);
@@ -862,7 +904,7 @@ export default function NotificationPreferences() {
     }
 
     const started = ++policyReadVersion.current;
-    const current = () => isCurrentRead(owner, policyReadVersion, started);
+    const current = () => isCurrentOwnerOperation(owner, policyReadVersion, started);
     try {
       setPolicyLoading(true);
       setPolicyError('');
@@ -897,7 +939,8 @@ export default function NotificationPreferences() {
   }
 
   async function handleSave() {
-    if (!draft || !userId) {
+    const owner = readOwner.current;
+    if (syncReadOwner() !== owner || !draft || !userId) {
       return;
     }
 
@@ -905,8 +948,10 @@ export default function NotificationPreferences() {
       return;
     }
 
+    const started = ++saveVersion.current;
+    const current = () => isCurrentOwnerOperation(owner, saveVersion, started);
     const savedParts: string[] = [];
-    const cacheGeneration = getAuthSessionGeneration();
+    const cacheGeneration = owner.generation;
 
     try {
       setSaving(true);
@@ -915,22 +960,37 @@ export default function NotificationPreferences() {
       setPolicyError('');
 
       if (hasSettingsChanges) {
-        const updatedSettings = await persistNotificationSettings(userId, draft);
-        const nextSettings = rememberNotificationSettings(userId, updatedSettings || draft, cacheGeneration);
-        setSettings(nextSettings);
-        setDraft(getInitialDraft(nextSettings));
+        const settleSnapshot = beginNotificationSettingsSnapshot(userId, cacheGeneration, 'write');
+        const nextSettings = await persistNotificationSettings(userId, draft).then((response) => {
+          const updated = response || draft;
+          settleSnapshot(updated);
+          return updated;
+        }, (error: unknown) => {
+          settleSnapshot();
+          throw error;
+        });
+        if (current()) {
+          setSettings(nextSettings);
+          setDraft(getInitialDraft(nextSettings));
+        }
+        // Preserve a deliberate same-owner multi-part save even if its panel
+        // closed; never begin a remaining part for a different owner.
+        if (!samePreferencesOwner(owner, readPreferencesOwner())) return;
         savedParts.push(t('misc.np_saved_part_channels'));
       }
 
       if (policyLoaded && policyDraft && hasPolicyChanges) {
         const policyPayload = buildPolicyPayload(policyDraft);
         const updatedPolicy = await persistNotificationPolicy(userId, policyPayload);
-        const nextPolicy = normalizePolicyDraft(updatedPolicy || policyPayload);
-        setPolicySettings(cloneValue(nextPolicy));
-        setPolicyDraft(cloneValue(nextPolicy));
+        if (current()) {
+          const nextPolicy = normalizePolicyDraft(updatedPolicy || policyPayload);
+          setPolicySettings(cloneValue(nextPolicy));
+          setPolicyDraft(cloneValue(nextPolicy));
+        }
         savedParts.push(t('misc.np_saved_part_policy'));
       }
 
+      if (!current()) return;
       setLastSavedAt(new Date());
       setSuccess(
         savedParts.length > 1
@@ -939,6 +999,7 @@ export default function NotificationPreferences() {
       );
       logger.info('[FIX:PROFILE] Saved notification preferences', { userId });
     } catch (err: unknown) {
+      if (!current()) return;
       logger.error('Failed to save settings:', err);
       if (savedParts.length > 0) {
         setError(
@@ -948,7 +1009,7 @@ export default function NotificationPreferences() {
         setError(getErrorMessage(err) || t('misc.np_save_error'));
       }
     } finally {
-      setSaving(false);
+      if (current()) setSaving(false);
     }
   }
 
