@@ -55,9 +55,13 @@ def _find(rows, kind, record_id):
 
 
 def test_real_allocated_ticket_is_preserved_at_any_position_and_date(
-    client, db_session, auth_headers, admin_user, test_doctor, test_service
+    client, db_session, auth_headers, admin_user, test_doctor, test_service, monkeypatch
 ):
     today = clinic_today(db_session)
+    # Both HTTP responses must observe the same clinic clock even if this
+    # test spans midnight. Explicit target_date parsing and database date
+    # filters remain real, so the historical/current membership is not mocked.
+    monkeypatch.setattr("app.crud.clinic.clinic_today", lambda _db: today)
     yesterday = today - timedelta(days=1)
     queue = DailyQueue(day=today, specialist_id=test_doctor.id, queue_tag="cardiology_common")
     history_queue = DailyQueue(day=yesterday, specialist_id=test_doctor.id, queue_tag="cardiology_common")
@@ -90,21 +94,47 @@ def test_real_allocated_ticket_is_preserved_at_any_position_and_date(
     db_session.add_all(entries)
     db_session.commit()
 
-    rows = _rows_for(client.get(
+    current_response = client.get(
         f"/api/v1/registrar/queues/today?target_date={today.isoformat()}",
         headers=auth_headers,
-    ))
+    )
+    rows = _rows_for(current_response)
     ticket_row = _find(rows, "online_queue", entries[2].id)
     assert ticket_row["number"] == 17
     assert ticket_row["queue_position"] == 17
 
-    history_rows = _rows_for(client.get(
+    history_response = client.get(
         f"/api/v1/registrar/queues/today?target_date={yesterday.isoformat()}",
         headers=auth_headers,
-    ))
+    )
+    history_rows = _rows_for(history_response)
     history_row = _find(history_rows, "online_queue", entries[3].id)
     assert history_row["number"] == 8
     assert history_row["queue_position"] == 8
+
+    # Both days include the same patient and doctor. A correct number alone
+    # does not prove that the physical queue or the requested day is correct.
+    seeded_ids = {entry.id for entry in entries}
+    for response, read_rows, requested_day, expected_queue, expected_entries in (
+        (current_response, rows, today, queue, entries[:3]),
+        (history_response, history_rows, yesterday, history_queue, entries[3:]),
+    ):
+        payload = response.json()
+        assert payload["date"] == requested_day.isoformat()
+        assert payload["clinic_date"] == today.isoformat()
+        visible = [
+            row for row in read_rows
+            if row["record_kind"] == "online_queue" and row["id"] in seeded_ids
+        ]
+        assert sorted(row["id"] for row in visible) == sorted(
+            entry.id for entry in expected_entries
+        )
+        for entry in expected_entries:
+            row = _find(visible, "online_queue", entry.id)
+            assert row["record_date"] == requested_day.isoformat()
+            assert row["daily_queue_id"] == expected_queue.id
+            assert row["queue_entry_id"] == entry.id
+            assert row["patient_id"] == entry.patient_id
 
 
 def test_unlinked_appointment_amid_other_rows_has_no_ticket_number(
