@@ -4,12 +4,16 @@ import type {
   QueueSpecialist,
   QueueData,
   QueuePayload,
+  ReceptionState,
+  ReceptionSlotArgs,
+  CallNextQueueArgs,
+  OpenReceptionArgs,
+  CloseReceptionArgs,
   QrData,
   QueueActionResponse,
   QueueJoinSessionData,
   QrTokenInfo,
   QueueProfilesResponse,
-  ReceptionOptions,
 } from '../types/domain/queue';
 import {
   mapQueueSpecialistDtos,
@@ -160,11 +164,11 @@ export async function generateClinicQrToken({
   targetDate,
   expiresHours = 24,
 }: {
-  targetDate: string;
+  targetDate?: string;
   expiresHours?: number;
 }): Promise<QrData> {
   const payload = {
-    target_date: targetDate,
+    ...(targetDate ? { target_date: targetDate } : {}),
     expires_hours: expiresHours,
   };
   const response = await api.post(
@@ -174,45 +178,40 @@ export async function generateClinicQrToken({
   return mapQrDataDto(response.data as Record<string, unknown>);
 }
 
-export async function fetchReceptionOptions({
-  day, specialistId,
-}: { day: string; specialistId: string | number }): Promise<ReceptionOptions> {
-  const { data } = await api.get('/registrar/reception', {
-    params: { day, specialist_id: specialistId },
+// Preserve the original timestamp (including fractional seconds and offset).
+// A JS Date round-trip would change the PostgreSQL concurrency token.
+const validOpening = (value: unknown): value is string =>
+  typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(value)
+  && Number.isFinite(Date.parse(value));
+
+export async function fetchReceptionState({ targetDate, specialistId }: ReceptionSlotArgs): Promise<ReceptionState> {
+  const { data } = await api.get<ReceptionState>('/registrar/reception', {
+    params: { day: targetDate, specialist_id: specialistId },
   });
-  // The legacy bucket ID is an ordinal; only this authenticated response
-  // identifies physical queues, including empty ones.
-  const validOpenedAt = (value: unknown) => value === null ||
-    (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(value) &&
-      Number.isFinite(Date.parse(value)));
-  if (!data || typeof data.clinic_date !== 'string' ||
-      !/^\d{4}-\d{2}-\d{2}$/.test(data.clinic_date) || !Array.isArray(data.queues) ||
-      !data.queues.every((q: unknown) => {
-        if (!q || typeof q !== 'object') return false;
-        const row = q as Record<string, unknown>;
-        return typeof row.id === 'number' && Number.isSafeInteger(row.id) && row.id > 0 &&
-          (row.tag === null || typeof row.tag === 'string') && typeof row.active === 'boolean' &&
-          (row.cabinet === null || typeof row.cabinet === 'string' || typeof row.cabinet === 'number') &&
-          validOpenedAt(row.opened_at);
-      }) || new Set(data.queues.map((q: { id: number }) => q.id)).size !== data.queues.length) {
-    throw new Error('Invalid reception options');
+  if (typeof data?.clinic_date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(data.clinic_date)
+    || !Array.isArray(data.queues)) throw new Error('Invalid reception state');
+  const ids = new Set<number>();
+  for (const row of data.queues) {
+    if (!Number.isSafeInteger(row?.id) || row.id <= 0 || ids.has(row.id)
+      || typeof row.active !== 'boolean' || (row.opened_at !== null && !validOpening(row.opened_at))
+      || (row.tag !== null && typeof row.tag !== 'string')
+      || (row.cabinet !== null && typeof row.cabinet !== 'string')
+      || (row.can_call_next !== undefined && typeof row.can_call_next !== 'boolean')) {
+      throw new Error('Invalid daily queue');
+    }
+    ids.add(row.id);
   }
-  return data as ReceptionOptions;
+  return data;
 }
 
 export async function openReceptionSlot({
-  day,
-  specialistId,
-  dailyQueueId,
-}: {
-  day: string;
-  specialistId: string | number;
-  dailyQueueId: number;
-}): Promise<QueueActionResponse> {
+  targetDate, specialistId, dailyQueueId,
+}: OpenReceptionArgs): Promise<QueueActionResponse> {
+  // Zero is the server's compare-and-create guard for a confirmed empty list.
   if (!Number.isSafeInteger(dailyQueueId) || dailyQueueId < 0) throw new Error('Invalid daily queue');
   const response = await api.post('/registrar/open-reception', null, {
     params: {
-      day,
+      day: targetDate,
       specialist_id: specialistId,
       daily_queue_id: dailyQueueId,
     },
@@ -225,23 +224,14 @@ export async function openReceptionSlot({
 // (queue.py is mounted with prefix="/queue/legacy" in api.py:389).
 // The previous /queue/close path was a frontend orphan — no backend match.
 export async function closeReceptionSlot({
-  day,
-  specialistId,
-  dailyQueueId,
-  expectedOpenedAt,
-}: {
-  day: string;
-  specialistId: string | number;
-  dailyQueueId: number;
-  expectedOpenedAt: string;
-}): Promise<QueueActionResponse> {
-  if (!Number.isSafeInteger(dailyQueueId) || dailyQueueId <= 0 ||
-      typeof expectedOpenedAt !== 'string' || !Number.isFinite(Date.parse(expectedOpenedAt))) {
-    throw new Error('Invalid reception selection');
+  targetDate, specialistId, dailyQueueId, expectedOpenedAt,
+}: CloseReceptionArgs): Promise<QueueActionResponse> {
+  if (!Number.isSafeInteger(dailyQueueId) || dailyQueueId <= 0 || !validOpening(expectedOpenedAt)) {
+    throw new Error('Invalid reception version');
   }
   const response = await api.post('/queue/legacy/close', null, {
     params: {
-      day,
+      day: targetDate,
       specialist_id: specialistId,
       daily_queue_id: dailyQueueId,
       expected_opened_at: expectedOpenedAt,
@@ -253,15 +243,17 @@ export async function closeReceptionSlot({
 export async function callNextQueuePatient({
   specialistId,
   targetDate,
-}: {
-  specialistId: string | number;
-  targetDate: string;
-}): Promise<QueueActionResponse> {
+  expectedDailyQueueId,
+}: CallNextQueueArgs): Promise<QueueActionResponse> {
+  if (expectedDailyQueueId !== undefined
+    && (!Number.isSafeInteger(expectedDailyQueueId) || expectedDailyQueueId <= 0)) {
+    throw new Error('Invalid expected daily queue');
+  }
   const response = await api.post(
     `/queue/${Number(specialistId)}/call-next`,
     null,
     {
-      params: withParams({ target_date: targetDate }),
+      params: withParams({ target_date: targetDate, expected_daily_queue_id: expectedDailyQueueId }),
     }
   );
   return mapQueueActionResponseDto(response.data as Record<string, unknown>);

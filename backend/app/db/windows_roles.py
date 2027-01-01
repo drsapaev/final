@@ -6,8 +6,9 @@ from pathlib import Path
 from typing import NamedTuple
 
 from dotenv import dotenv_values
+from sqlalchemy import text
 from sqlalchemy.engine import URL, make_url
-from sqlalchemy.exc import ArgumentError
+from sqlalchemy.exc import ArgumentError, SQLAlchemyError
 
 PORT = 5432
 DATABASE = "clinic_prod_local"
@@ -222,6 +223,32 @@ def verify_connection(connection, role: str, *, owner: str | None = None) -> Non
             row = cursor.fetchone()
             if not row or row[0] is not True:
                 raise RoleBoundaryError("PostgreSQL role boundary failed")
+
+
+def verify_recovery_migration_revision(connection) -> None:
+    """The pre-provisioned recovery DB must expose one version before any DDL.
+
+    A valid LOGIN and table SELECT grant are not proof of visibility under RLS.
+    An empty result must never be interpreted as a new database.
+    This check does not change policies or grant permissions.
+    """
+    message = "PostgreSQL recovery migration revision is unavailable"
+    try:
+        revisions = (
+            connection.execute(
+                text("SELECT version_num FROM public.alembic_version LIMIT 2")
+            )
+            .scalars()
+            .all()
+        )
+    except SQLAlchemyError:
+        raise RoleBoundaryError(message) from None
+    if (
+        len(revisions) != 1
+        or not isinstance(revisions[0], str)
+        or not revisions[0].strip()
+    ):
+        raise RoleBoundaryError(message)
 
 
 def guard_engine(engine, role: str, *, owner: str | None = None) -> None:

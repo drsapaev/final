@@ -60,8 +60,8 @@ function renderSection() {
 }
 
 async function openEditorAndType() {
-  // Open the «Мой опыт» panel (personal treatment patterns by ICD-10).
-  fireEvent.click(screen.getByRole('button', { name: /Мой опыт/i }));
+  fireEvent.click(screen.getByRole('button', { name: 'Шаблоны и фразы' }));
+  fireEvent.click(screen.getByRole('button', { name: /Фразы из прошлых приёмов/ }));
   // Start editing the template.
   fireEvent.click(screen.getByRole('button', { name: 'Редактировать шаблон лечения' }));
   const textarea = screen.getByLabelText('Текст шаблона лечения');

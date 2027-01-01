@@ -8,9 +8,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from typing import Literal
+from uuid import uuid4
 
 from fastapi import HTTPException
 from sqlalchemy import text
@@ -18,6 +19,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.core.prometheus import record_notification_outcome
 from app.core.roles import is_doctor_role_spelling
 from app.db.trusted_schema import (
     TrustedSchemaUnavailable,
@@ -68,6 +70,9 @@ class PatientNotificationIntent:
     payment_id: int | None
     eligible_channels: tuple[str, ...]
     bearer: ProfileBearerContext
+    # Stable on replay of this intent. Never put patient, payment or visit
+    # identifiers in the neutral notice just to distinguish different sends.
+    intent_id: str = field(default_factory=lambda: str(uuid4()))
 
 
 def _require_revocable_bearer(bearer: ProfileBearerContext) -> None:
@@ -251,6 +256,10 @@ def _eligible_channels(
         channels.append("inbox")
     sender = notification_sender_service
     for channel, contact in (("email", patient.email), ("sms", patient.phone)):
+        # A missing transport cannot have accepted a send. In contrast, a
+        # failed attempt below has an uncertain outcome and still stops here.
+        if channel == "email" and not sender.email_configured:
+            continue
         if contact and sender._patient_channel_opted_in(
             db=db, patient_id=patient.id, channel=channel, event_type=purpose
         ):
@@ -416,6 +425,8 @@ async def dispatch_patient_notification_intent(
         patient, channels, portal_user_id = _lock_current_intent(db, intent)
         email, phone = patient.email, patient.phone
         db.commit()
+        if email and not notification_sender_service.email_configured:
+            record_notification_outcome("email", "skipped")
         neutral_message = neutral_patient_notice(has_portal=portal_user_id is not None)
 
         async def contact(channel, expected, send):
@@ -488,7 +499,7 @@ async def dispatch_patient_notification_intent(
             check_bearer_expiry(intent.bearer)
             await asyncio.wait_for(notification_sender_service.send_push(
                 user_id=portal_user_id, title="Новое уведомление", message=neutral_message,
-                data={"type": "notification"}, db=db,
+                data={"type": "notification"}, db=db, intent_id=intent.intent_id,
                 subject_after_commit=after_inbox_commit, subject_schema_pin=schema_pin,
                 subject_before_send=before_send, subject_preference_event_type=intent.purpose,
             ), timeout=15)

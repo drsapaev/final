@@ -13,6 +13,7 @@ import {
 // Using `any` for return types and some params as a pragmatic measure.
 
 import logger from '../utils/logger';
+import i18n from '../i18n';
 import {
   formatRegistrarDate,
   formatRegistrarDateTime,
@@ -20,7 +21,7 @@ import {
   getLocale,
   parseRegistrarTimestamp,
 } from '../utils/dateUtils';
-import { finalizePrintableWindow, openPrintableWindow, type PrintableWindowResult } from '../utils/printWindow';
+import { finalizePrintableWindow, finalizeTrackedPrintableWindow, openPrintableWindow, type PrintableWindowResult } from '../utils/printWindow';
 import { normalizeIssuedQueueTicket } from '../pages/registrar/registrarHelpers';
 
 function normalizePrintableDateString(value: unknown): string | null {
@@ -565,7 +566,9 @@ export function resolvePanelTicketPayloads(row: Record<string, unknown>, overrid
       payload.specialty_name,
       payload.cabinet || '',
       ticket.visit_id || '',
-      ticket.queue_id || '',
+      // Worklist uses daily_queue_id; the wizard uses queue_id for the same
+      // physical DailyQueue. Never substitute the queue-entry PK.
+      getFirstDefined(ticket.daily_queue_id, ticket.queue_id) || '',
       ticket.queue_tag || '',
     ].join('::');
 
@@ -720,7 +723,7 @@ function renderTicketQrMarkup(qrPayload: unknown, visible: unknown) {
   return `<div class="qr-wrap">${qrSvg}</div>`;
 }
 
-function renderPanelTicketMarkup(payload: Record<string, unknown>, settings: Record<string, unknown>, branding: Record<string, unknown>, issuedAt: unknown): string {
+function renderPanelTicketMarkup(payload: Record<string, unknown>, settings: Record<string, unknown>, branding: Record<string, unknown>, preparedAt: unknown): string {
   const clinicName = resolveClinicName(payload, {}, branding);
   const logoUrl = resolveClinicLogo(payload, {}, branding);
   const servicePrice = resolveServicePrice(payload);
@@ -762,7 +765,7 @@ function renderPanelTicketMarkup(payload: Record<string, unknown>, settings: Rec
       <div class="line"></div>
       ${settings.show_printed_at ? `
         <div class="center footnote">
-          Выдан: ${escapeHtml(issuedAt)}<br/>
+          ${escapeHtml(i18n.t('registrarPanel.rp_ticket_prepared_at', { defaultValue: 'Подготовлен к печати' }))}: ${escapeHtml(preparedAt)}<br/>
           Сохраните талон до завершения приёма
         </div>
       ` : ''}
@@ -771,7 +774,7 @@ function renderPanelTicketMarkup(payload: Record<string, unknown>, settings: Rec
 }
 
 function renderPanelTicketHtml(payloads: unknown, settings: Record<string, unknown>, branding: Record<string, unknown>, timeZone: string | null) {
-  const issuedAt = formatPrintableDateTime(new Date(), timeZone);
+  const preparedAt = formatPrintableDateTime(new Date(), timeZone);
   const safePayloads = Array.isArray(payloads) && payloads.length > 0 ? payloads : [];
   const documentTitle = safePayloads.length > 1
     ? `Талоны (${safePayloads.length})`
@@ -883,7 +886,7 @@ function renderPanelTicketHtml(payloads: unknown, settings: Record<string, unkno
       <body>
         ${safePayloads.map((payload: Record<string, unknown>) => `
           <div class="ticket-page">
-            ${renderPanelTicketMarkup(payload, settings, branding, issuedAt)}
+            ${renderPanelTicketMarkup(payload, settings, branding, preparedAt)}
           </div>
         `).join('')}
       </body>
@@ -1039,7 +1042,84 @@ function renderPrintableErrorWindow(printWindow: Window, error: unknown, row: Re
   }
 }
 
-export async function printPanelTicketInBrowserAsync(row: Record<string, unknown>, overrides: Record<string, unknown> = {}): Promise<any> {
+// Opt-in for callers that must not infer invocation from deferred preparation.
+export interface PanelTicketInvocationOptions {
+  waitForInvocation?: boolean;
+  signal?: AbortSignal;
+}
+
+interface PanelTicketInvocationResult {
+  opened: boolean;
+  success: boolean;
+  cancelled?: boolean;
+  error?: unknown;
+}
+
+// Same owned preparation/terminal hand-off as the tracked single-ticket
+// path: one lifecycle for single and batch, no second finalizer.
+function waitForPanelTicketInvocation(
+  printWindow: Window,
+  prepare: () => Promise<string>,
+  signal?: AbortSignal,
+): Promise<PanelTicketInvocationResult> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const settle = (result: PanelTicketInvocationResult) => {
+      if (settled) return;
+      settled = true;
+      signal?.removeEventListener('abort', cancelPreparation);
+      resolve(result);
+    };
+    const closeOwnedWindow = () => {
+      if (!printWindow.closed) {
+        try { printWindow.close(); } catch { /* best effort */ }
+      }
+    };
+    const cancelPreparation = () => {
+      if (settled) return;
+      closeOwnedWindow();
+      settle({ opened: true, success: false, cancelled: true });
+    };
+
+    signal?.addEventListener('abort', cancelPreparation, { once: true });
+    if (signal?.aborted || printWindow.closed) {
+      cancelPreparation();
+      return;
+    }
+
+    void prepare().then((html) => {
+      if (settled) return;
+      if (signal?.aborted || printWindow.closed) {
+        cancelPreparation();
+        return;
+      }
+      signal?.removeEventListener('abort', cancelPreparation);
+      finalizeTrackedPrintableWindow(printWindow, html, logger, {
+        signal,
+        onSettled: (outcome) => {
+          if (outcome.status === 'invoked') settle({ opened: true, success: true });
+          else if (outcome.status === 'cancelled') settle({ opened: true, success: false, cancelled: true });
+          else settle({ opened: true, success: false, error: outcome.error });
+        },
+      });
+    }).catch((error: unknown) => {
+      if (settled) return;
+      if (signal?.aborted || printWindow.closed) {
+        cancelPreparation();
+        return;
+      }
+      closeOwnedWindow();
+      settle({ opened: true, success: false, error });
+    });
+  });
+}
+
+export async function printPanelTicketInBrowserAsync(
+  row: Record<string, unknown>,
+  overrides: Record<string, unknown> = {},
+  options?: PanelTicketInvocationOptions,
+): Promise<any> {
+  if (options?.signal?.aborted) return { opened: false, success: false, cancelled: true };
   const printWindow = window.open('', '_blank', 'width=420,height=720');
 
   if (!printWindow) {
@@ -1047,6 +1127,9 @@ export async function printPanelTicketInBrowserAsync(row: Record<string, unknown
   }
 
   try {
+    if (options?.waitForInvocation || options?.signal) {
+      return await waitForPanelTicketInvocation(printWindow, () => buildPanelTicketPrintableHtml(row, overrides), options.signal);
+    }
     const fin = await buildAndFinalizePanelTicketWindow(printWindow, row, overrides);
     return { opened: true, success: fin.success };
   } catch (error) {
@@ -1090,12 +1173,16 @@ export function openPanelTicketBatchWindow(): Window | null {
 export async function printPanelTicketsBatchInExistingWindow(
   printWindow: Window | null,
   rows: Array<Record<string, unknown>>,
-  overrides: Record<string, unknown> = {}
+  overrides: Record<string, unknown> = {},
+  options?: PanelTicketInvocationOptions,
 ): Promise<{ opened: boolean; success: boolean; error?: unknown }> {
   if (!printWindow) {
     return { opened: false, success: false, error: new Error('Окно пакетной печати не открыто') };
   }
   try {
+    if (options?.waitForInvocation || options?.signal) {
+      return await waitForPanelTicketInvocation(printWindow, () => buildPanelTicketsBatchPrintableHtml(rows, overrides), options.signal);
+    }
     const html = await buildPanelTicketsBatchPrintableHtml(rows, overrides);
     const fin = finalizePrintableWindow(printWindow, html, logger);
     return { opened: true, success: Boolean(fin.printInvoked || fin.deferred) };

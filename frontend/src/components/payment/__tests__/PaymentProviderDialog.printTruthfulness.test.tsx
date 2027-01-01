@@ -177,6 +177,7 @@ describe('PaymentProviderDialog — CSH-FE-045 batch print in a single gesture',
     fireEvent.click(screen.getByRole('button', { name: /pay_dlg_print_tickets/ }));
 
     await waitFor(() => expect(warnSpy).toHaveBeenCalledWith('Browser batch ticket print failed'));
+    expect(screen.getByRole('alert')).toHaveTextContent('payment.pay_dlg_print_prepare_failed');
   });
 
   it('blocked batch window → honest warn, no fill call', async () => {
@@ -189,5 +190,14 @@ describe('PaymentProviderDialog — CSH-FE-045 batch print in a single gesture',
     expect(batchOpenMock).toHaveBeenCalledTimes(1);
     expect(batchFillMock).not.toHaveBeenCalled();
     expect(warnSpy).toHaveBeenCalledWith('Browser popup blocked for batch ticket print');
+    expect(screen.getByRole('alert')).toHaveTextContent('payment.pay_dlg_print_popup_blocked');
+    expect(screen.getAllByRole('button', { name: /pay_dlg_print_ticket_aria/ })).toHaveLength(2);
+    const fakeWindow = { document: { write: vi.fn() } } as unknown as Window;
+    batchOpenMock.mockReturnValue(fakeWindow);
+    batchFillMock.mockResolvedValue({ opened: true, success: true });
+    fireEvent.click(screen.getByRole('button', { name: /pay_dlg_print_tickets/ }));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    await waitFor(() => expect(batchFillMock).toHaveBeenCalledTimes(1));
+    expect(apiMocks.post).toHaveBeenCalledTimes(1);
   });
 });

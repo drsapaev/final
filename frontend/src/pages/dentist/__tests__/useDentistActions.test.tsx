@@ -16,7 +16,7 @@ import { describe, expect, it, vi, beforeEach } from 'vitest';
 
 import notify from '../../../services/notify';
 import logger from '../../../utils/logger';
-import { apiClient } from '../../../api/client';
+import { apiClient, getAuthSessionGeneration } from '../../../api/client';
 import { queueService } from '../../../services/queue';
 import { printPanelTicket } from '../../../services/panelPrint';
 
@@ -30,7 +30,11 @@ vi.mock('../../../utils/logger', () => ({
   default: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 vi.mock('../../../api/client', () => ({
-  apiClient: { post: vi.fn(async () => ({ status: 200 })) },
+  apiClient: {
+    post: vi.fn(async () => ({ status: 200 })),
+    get: vi.fn(async () => ({ data: { doctor: { id: 7 }, entries: [] } })),
+  },
+  getAuthSessionGeneration: vi.fn(() => 1),
 }));
 vi.mock('../../../utils/tokenManager', () => ({
   default: { getAccessToken: vi.fn(() => 'test-token') },
@@ -52,12 +56,13 @@ const t = (key: string, params?: Record<string, unknown>) =>
 type Deps = Parameters<typeof useDentistActions>[0];
 
 const makeDeps = (overrides: Partial<Deps> = {}): Deps => ({
+  navigationKey: 'initial',
   tI18n: t,
   confirm: vi.fn(async (_options: Record<string, unknown>) => true),
   setLoading: vi.fn(),
   selectedPatient: null,
   setSelectedPatient: vi.fn(),
-  handleTabChange: vi.fn(),
+  handleTabChange: vi.fn((_tab: string, accept: () => void) => accept()),
   ensureCanonicalVisitId: vi.fn(async () => null),
   loadDentistryAppointments: vi.fn(async () => []),
   loadDentistVisitProtocolByVisitId: vi.fn(async () => null),
@@ -80,6 +85,8 @@ const optIn = async (options: Record<string, unknown>) => {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(apiClient.get).mockReset();
+  vi.mocked(apiClient.get).mockResolvedValue({ data: { doctor: { id: 7 }, entries: [] } } as never);
 });
 
 describe('useDentistActions (PR-UI-15-5) — patient normalization', () => {
@@ -111,23 +118,136 @@ describe('useDentistActions (PR-UI-15-5) — handlePatientSelect routing', () =>
     expect(deps.setSelectedPatient).toHaveBeenCalledWith(
       expect.objectContaining({ patient_name: 'P', patient_fio: 'P', visit_id: 5 }),
     );
-    expect(deps.handleTabChange).toHaveBeenCalledWith('visit');
+    expect(deps.handleTabChange).toHaveBeenCalledWith('visit', expect.any(Function));
     expect(notify.info).not.toHaveBeenCalled();
   });
 
-  it('shows no-visit notice and stays on patients tab without a visit', () => {
+  it('shows no-visit notice and stays on patients tab without a visit', async () => {
     const deps = makeDeps();
     const { result } = renderHook(() => useDentistActions(deps));
-    act(() => {
-      result.current.handlePatientSelect({ patient_name: 'P' });
+    await act(async () => {
+      await result.current.handlePatientSelect({ patient_name: 'P', patient_id: 23 });
     });
     expect(notify.info).toHaveBeenCalledWith('dental.no_active_visit');
-    expect(deps.handleTabChange).toHaveBeenCalledWith('patients');
-    expect(deps.handleTabChange).not.toHaveBeenCalledWith('visit');
+    expect(deps.handleTabChange).toHaveBeenCalledWith('patients', expect.any(Function));
+    expect(deps.handleTabChange).not.toHaveBeenCalledWith('visit', expect.any(Function));
+  });
+
+  it('opens only the selected patient’s active visit from the owned queue', async () => {
+    vi.mocked(apiClient.get).mockResolvedValue({ data: { doctor: { id: 7 }, entries: [
+      { id: 90, patient_id: 24, visit_id: 78, status: 'in_progress' },
+      { id: 91, patient_id: 23, visit_id: 77, status: 'in_progress' },
+    ] } } as never);
+    const deps = makeDeps();
+    const { result } = renderHook(() => useDentistActions(deps));
+    await act(async () => { await result.current.handlePatientSelect({ id: 23, patient_id: 23, name: 'Synthetic' }); });
+    expect(apiClient.get).toHaveBeenCalledWith('/doctor/dentistry/queue/today');
+    expect(deps.setSelectedPatient).toHaveBeenLastCalledWith(expect.objectContaining({
+      patient_id: 23, visit_id: 77, doctor_queue_entry_id: 91,
+    }));
+    expect(deps.handleTabChange).toHaveBeenCalledWith('visit', expect.any(Function));
+  });
+
+  it('does not select an ambiguous visit or treat a failed lookup as no visit', async () => {
+    const deps = makeDeps();
+    const { result } = renderHook(() => useDentistActions(deps));
+    vi.mocked(apiClient.get).mockResolvedValue({ data: { doctor: { id: 7 }, entries: [
+      { id: 91, patient_id: 23, visit_id: 77, status: 'in_progress' },
+      { id: 92, patient_id: 23, visit_id: 78, status: 'diagnostics' },
+    ] } } as never);
+    await act(async () => { await result.current.handlePatientSelect({ patient_id: 23 }); });
+    expect(deps.handleTabChange).not.toHaveBeenCalledWith('visit', expect.any(Function));
+    expect(deps.setSelectedPatient).toHaveBeenLastCalledWith(expect.objectContaining({ patient_id: 23 }));
+    expect(vi.mocked(deps.setSelectedPatient).mock.calls[0][0]).not.toHaveProperty('visit_id');
+    expect(notify.error).toHaveBeenCalled();
+    vi.mocked(apiClient.get).mockRejectedValue(new Error('unavailable'));
+    await act(async () => { await result.current.handlePatientSelect({ patient_id: 23 }); });
+    expect(notify.error).toHaveBeenCalledTimes(2);
+    expect(notify.info).not.toHaveBeenCalled();
+  });
+
+  it('ignores a late lookup after selecting another patient', async () => {
+    let resolve!: (value: never) => void;
+    vi.mocked(apiClient.get).mockReturnValue(new Promise(res => { resolve = res; }) as never);
+    const deps = makeDeps();
+    const { result } = renderHook(() => useDentistActions(deps));
+    await act(async () => {
+      const pending = result.current.handlePatientSelect({ patient_id: 23 });
+      await result.current.handlePatientSelect({ patient_id: 24, visit_id: 78 });
+      resolve({ data: { doctor: { id: 7 }, entries: [{ id: 91, patient_id: 23, visit_id: 77, status: 'in_progress' }] } } as never);
+      await pending;
+    });
+    expect(deps.setSelectedPatient).toHaveBeenLastCalledWith(expect.objectContaining({ patient_id: 24, visit_id: 78 }));
+  });
+
+  it.each(['Escape', 'change tab', 'unmount', 'session change'])('ignores a late search after %s', async action => {
+    let resolve!: (response: never) => void;
+    vi.mocked(apiClient.get).mockReturnValueOnce(new Promise<never>(res => { resolve = res; }));
+    const deps = makeDeps({ locationSearch: '?tab=patients' });
+    const { result, rerender, unmount } = renderHook((props: Deps) => useDentistActions(props), { initialProps: deps });
+    const pending = result.current.handlePatientSelect({ patient_id: 23 });
+    expect(deps.setSelectedPatient).not.toHaveBeenCalled();
+    if (action === 'Escape') result.current.clearPatientSelection();
+    else if (action === 'change tab') rerender({ ...deps, locationSearch: '?tab=queue' });
+    else if (action === 'session change') vi.mocked(getAuthSessionGeneration).mockReturnValueOnce(2);
+    else unmount();
+    resolve({ data: { doctor: { id: 7 }, entries: [{ id: 91, patient_id: 23, visit_id: 77, status: 'in_progress' }] } } as never);
+    await pending;
+    expect(deps.setSelectedPatient).toHaveBeenCalledTimes(action === 'Escape' ? 1 : 0);
+    if (action === 'Escape') expect(deps.setSelectedPatient).toHaveBeenLastCalledWith(null);
+    expect(deps.handleTabChange).not.toHaveBeenCalled();
+    expect(notify.info).not.toHaveBeenCalled();
+    expect(notify.error).not.toHaveBeenCalled();
+  });
+
+  it('waits for a guarded transition after finding an active visit and ignores a dismissed choice', async () => {
+    vi.mocked(apiClient.get).mockResolvedValueOnce({ data: { doctor: { id: 7 }, entries: [
+      { id: 91, patient_id: 23, visit_id: 77, status: 'in_progress' },
+    ] } } as never);
+    const change = vi.fn<Deps['handleTabChange']>();
+    const deps = makeDeps({ handleTabChange: change });
+    const { result } = renderHook(() => useDentistActions(deps));
+    await result.current.handlePatientSelect({ patient_id: 23 });
+    expect(change).toHaveBeenCalledWith('visit', expect.any(Function));
+    expect(deps.setSelectedPatient).not.toHaveBeenCalled();
+    result.current.clearPatientSelection();
+    change.mock.calls[0][1]();
+    expect(deps.setSelectedPatient).toHaveBeenCalledTimes(1);
+    expect(deps.setSelectedPatient).toHaveBeenLastCalledWith(null);
+  });
+
+  it('does not let an older row resolution replace a newer visit for the same patient', async () => {
+    let resolve!: (visitId: number) => void;
+    const deps = makeDeps({
+      ensureCanonicalVisitId: () => new Promise<number>(res => { resolve = res; }),
+    });
+    const { result } = renderHook(() => useDentistActions(deps));
+    const pending = result.current.handleAppointmentRowClick({ patient_id: 23, patient_fio: 'SYNTHETIC' } as never);
+    await result.current.handlePatientSelect({ patient_id: 23, visit_id: 78 });
+    resolve(77);
+    await pending;
+    expect(deps.setSelectedPatient).toHaveBeenCalledTimes(1);
+    expect(deps.setSelectedPatient).toHaveBeenCalledWith(expect.objectContaining({ patient_id: 23, visit_id: 78 }));
+    expect(deps.handleTabChange).toHaveBeenCalledTimes(1);
   });
 });
 
 describe('useDentistActions — start a called queue patient', () => {
+  it('keeps the queue acknowledgement without navigating after Escape', async () => {
+    type Response = Awaited<ReturnType<typeof queueService.startVisit>>;
+    let resolve!: (response: Response) => void;
+    vi.mocked(queueService.startVisit).mockReturnValueOnce(new Promise<Response>(res => { resolve = res; }));
+    const deps = makeDeps();
+    const { result } = renderHook(() => useDentistActions(deps));
+    const pending = result.current.handleStartQueueVisit({ id: 91 });
+    result.current.clearPatientSelection();
+    resolve({ success: true, patient_id: 23, visit_id: 77 });
+    await expect(pending).resolves.toBe(true);
+    expect(deps.setSelectedPatient).toHaveBeenCalledTimes(1);
+    expect(deps.setSelectedPatient).toHaveBeenLastCalledWith(null);
+    expect(deps.handleTabChange).not.toHaveBeenCalled();
+  });
+
   it('starts the canonical queue entry, opens its returned visit, and keeps the queue entry id for completion', async () => {
     const deps = makeDeps();
     const { result } = renderHook(() => useDentistActions(deps));
@@ -150,7 +270,7 @@ describe('useDentistActions — start a called queue patient', () => {
         source: 'queue',
       }),
     );
-    expect(deps.handleTabChange).toHaveBeenCalledWith('visit');
+    expect(deps.handleTabChange).toHaveBeenCalledWith('visit', expect.any(Function));
     expect(notify.error).not.toHaveBeenCalled();
   });
 
@@ -181,7 +301,7 @@ describe('useDentistActions — start a called queue patient', () => {
 
     expect(started).toBe(false);
     expect(deps.setSelectedPatient).not.toHaveBeenCalled();
-    expect(deps.handleTabChange).not.toHaveBeenCalledWith('visit');
+    expect(deps.handleTabChange).not.toHaveBeenCalledWith('visit', expect.any(Function));
     expect(notify.error).toHaveBeenCalledWith('dental.dental_panel_start_visit_failed');
   });
 });
@@ -310,7 +430,7 @@ describe('useDentistActions (PR-UI-15-5) — handleCompleteVisit C-1 tiered conf
     expect(deps.setSelectedPatient).toHaveBeenCalledWith(null);
     expect(deps.setShowVisitProtocol).toHaveBeenCalledWith(false);
     expect(deps.setProtocolTemplateDraft).toHaveBeenCalledWith(null);
-    expect(deps.handleTabChange).toHaveBeenCalledWith('queue');
+    expect(deps.handleTabChange).toHaveBeenCalledWith('queue', expect.any(Function));
     expect(queueService.callNextWaiting).toHaveBeenCalledWith('dentistry');
     expect(notify.success).toHaveBeenCalledWith('dental.dental_panel_next_patient_called:{"number":7}');
     expect(deps.setLoading).toHaveBeenCalledWith(false);
@@ -330,7 +450,7 @@ describe('useDentistActions (PR-UI-15-5) — handleCompleteVisit C-1 tiered conf
     const { result } = renderHook(() => useDentistActions(deps));
     expect(await result.current.handleCompleteVisit({})).toBe(true);
     expect(queueService.completeVisit).toHaveBeenCalledTimes(1);
-    expect(deps.handleTabChange).toHaveBeenCalledWith('queue');
+    expect(deps.handleTabChange).toHaveBeenCalledWith('queue', expect.any(Function));
     expect(notify.warning).toHaveBeenCalledWith('misc.visit_completed_call_next_unconfirmed');
     expect(notify.error).not.toHaveBeenCalled();
   });
@@ -410,7 +530,7 @@ describe('useDentistActions (PR-UI-15-5) — appointment table actions', () => {
     expect(deps.setSelectedPatient).toHaveBeenCalledWith(
       expect.objectContaining({ visit_id: 55, patient_name: 'Q', source: 'appointments' }),
     );
-    expect(deps.handleTabChange).toHaveBeenCalledWith('visit');
+    expect(deps.handleTabChange).toHaveBeenCalledWith('visit', expect.any(Function));
   });
 });
 
@@ -603,7 +723,7 @@ describe('useDentistActions — DOCFLOW-FE-001/002 (audit 3886): honest completi
     expect(notify.success).not.toHaveBeenCalledWith('dental.visit_completed');
     expect(deps.setSelectedPatient).not.toHaveBeenCalledWith(null);
     expect(deps.setShowVisitProtocol).not.toHaveBeenCalledWith(false);
-    expect(deps.handleTabChange).not.toHaveBeenCalledWith('queue');
+    expect(deps.handleTabChange).not.toHaveBeenCalledWith('queue', expect.any(Function));
     expect(queueService.callNextWaiting).not.toHaveBeenCalled();
     expect(deps.setLoading).toHaveBeenCalledWith(false);
   });
@@ -658,7 +778,7 @@ describe('useDentistActions — DOCFLOW-FE-001/002 (audit 3886): honest completi
 
     expect(queueService.completeVisit).not.toHaveBeenCalled();
     expect(depsA.setSelectedPatient).not.toHaveBeenCalledWith(null);
-    expect(depsA.handleTabChange).not.toHaveBeenCalledWith('queue');
+    expect(depsA.handleTabChange).not.toHaveBeenCalledWith('queue', expect.any(Function));
     expect(queueService.callNextWaiting).not.toHaveBeenCalled();
     expect(notify.success).not.toHaveBeenCalledWith('dental.visit_completed');
   });
@@ -703,5 +823,113 @@ describe('useDentistActions — DOCFLOW-FE-001/002 (audit 3886): honest completi
     expect(queueService.completeVisit).toHaveBeenCalledWith(91, expect.objectContaining({ patient_id: 11 }));
     expect(depsA.setSelectedPatient).toHaveBeenCalledWith(null);
     expect(queueService.callNextWaiting).not.toHaveBeenCalled();
+  });
+});
+
+describe('dental selection ownership during navigation', () => {
+  const started = { success: true, patient_id: 23, visit_id: 77 };
+  const called = { id: 91, name: 'SYNTHETIC-QUEUE' };
+
+  it.each(['navigation', 'selection', 'unmount'])('drops a late queue start after %s', async reason => {
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    vi.mocked(queueService.startVisit).mockImplementationOnce(async () => {
+      await gate;
+      return started as never;
+    });
+    const deps = makeDeps();
+    const { result, rerender, unmount } = renderHook(
+      (props: Deps) => useDentistActions(props), { initialProps: deps },
+    );
+    const pending = result.current.handleStartQueueVisit(called);
+    if (reason === 'navigation') {
+      rerender({ ...deps, navigationKey: 'another-entry' });
+      // Back to the original history entry must not revive the request.
+      rerender(deps);
+    } else if (reason === 'selection') {
+      rerender({ ...deps, selectedPatient: { patient_id: 901, visit_id: 904 } });
+    } else {
+      unmount();
+    }
+    release();
+    expect(await pending).toBe(false);
+    expect(deps.handleTabChange).not.toHaveBeenCalled();
+    expect(deps.setSelectedPatient).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { entry_id: 92 }, { patient_id: 55 }, { visit_id: 88 }, { visit_id: '77x' },
+  ])('does not select a different or malformed queue acknowledgement %o', async override => {
+    const deps = makeDeps();
+    const { result } = renderHook(() => useDentistActions(deps));
+    vi.mocked(queueService.startVisit).mockResolvedValueOnce({ ...started, ...override } as never);
+    expect(await result.current.handleStartQueueVisit({ ...called, patient_id: 23, visit_id: 77 })).toBe(false);
+    expect(deps.setSelectedPatient).not.toHaveBeenCalled();
+    expect(deps.handleTabChange).not.toHaveBeenCalled();
+  });
+
+  it('waits for guard acceptance and rechecks ownership before applying a delayed transition', async () => {
+    const change = vi.fn<Deps['handleTabChange']>();
+    const deps = makeDeps({ handleTabChange: change });
+    const { result } = renderHook(() => useDentistActions(deps));
+    await result.current.handleStartQueueVisit(called);
+    expect(deps.setSelectedPatient).not.toHaveBeenCalled();
+    result.current.handlePatientSelect({ patient_id: 902, visit_id: 905 });
+    const [[, stale], [, accepted]] = change.mock.calls;
+    stale();
+    expect(deps.setSelectedPatient).not.toHaveBeenCalled();
+    accepted();
+    expect(deps.setSelectedPatient).toHaveBeenCalledWith(expect.objectContaining({ patient_id: 902 }));
+  });
+
+  it('drops async row and protocol resolutions after a different manual choice', async () => {
+    const deps = makeDeps({ ensureCanonicalVisitId: vi.fn(async () => 77) });
+    const { result } = renderHook(() => useDentistActions(deps));
+    const row = { patient_id: 23, patient_fio: 'SYNTHETIC-ROW', visit_id: 77 };
+    const pending = [
+      result.current.handleAppointmentRowClick(row as never),
+      result.current.handleVisitProtocol(row),
+    ];
+    result.current.handlePatientSelect({ patient_id: 902, visit_id: 905 });
+    await Promise.all(pending);
+    expect(deps.setSelectedPatient).toHaveBeenCalledTimes(1);
+    expect(deps.setSelectedPatient).toHaveBeenCalledWith(expect.objectContaining({ patient_id: 902 }));
+    expect(deps.setShowVisitProtocol).not.toHaveBeenCalled();
+  });
+
+  it('accepts a newer manual selection even before React has committed it', async () => {
+    const deps = makeDeps();
+    const { result } = renderHook(() => useDentistActions(deps));
+    const pending = result.current.handleStartQueueVisit(called);
+    result.current.handlePatientSelect({ patient_id: 902, visit_id: 905 });
+    expect(await pending).toBe(false);
+    expect(deps.setSelectedPatient).toHaveBeenCalledTimes(1);
+    expect(deps.setSelectedPatient).toHaveBeenCalledWith(expect.objectContaining({ patient_id: 902 }));
+  });
+
+  it('never changes patients or clears a completed visit before the guard accepts the transition', async () => {
+    const deps = makeDeps({
+      handleTabChange: vi.fn(),
+      selectedPatient: { doctor_queue_entry_id: 92, patient_id: 902, visit_id: 905 },
+    });
+    const { result } = renderHook(() => useDentistActions(deps));
+    result.current.handlePatientSelect({ patient_id: 903 });
+    expect(deps.setSelectedPatient).not.toHaveBeenCalled();
+    expect(notify.info).not.toHaveBeenCalled();
+    await result.current.handleCompleteVisit({});
+    expect(deps.handleTabChange).toHaveBeenCalledWith('queue', expect.any(Function));
+    expect(deps.setSelectedPatient).not.toHaveBeenCalled();
+    expect(deps.setShowVisitProtocol).not.toHaveBeenCalled();
+  });
+
+  it('invalidates a pending completion when the visit changes for the same patient and queue entry', async () => {
+    const selectedPatient = { doctor_queue_entry_id: 92, patient_id: 902, visit_id: 905 };
+    const deps = makeDeps({ selectedPatient });
+    const { result, rerender } = renderHook((props: Deps) => useDentistActions(props), { initialProps: deps });
+    const pending = result.current.handleCompleteVisit({});
+    rerender({ ...deps, selectedPatient: { ...selectedPatient, visit_id: 906 } });
+    await pending;
+    expect(queueService.completeVisit).not.toHaveBeenCalled();
+    expect(deps.setSelectedPatient).not.toHaveBeenCalled();
   });
 });

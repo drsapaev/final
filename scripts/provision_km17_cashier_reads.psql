@@ -1,0 +1,63 @@
+-- Explicit owner operation, never run from migrations, startup or the runtime.
+-- Use a fresh transaction as km17_owner. See WINDOWS_POSTGRES_ROLE_SEPARATION.md.
+DO $cashier_reads$
+BEGIN
+    SET LOCAL search_path = pg_catalog, pg_temp;
+    SET LOCAL lock_timeout = '2s';
+
+    IF (current_user = 'km17_owner'
+        AND inet_server_addr() = '127.0.0.1'::inet
+        AND inet_client_addr() = '127.0.0.1'::inet
+        AND current_setting('cluster_name') = 'kosmed_recovery_1712'
+        AND current_setting('server_version_num') = '170012'
+        AND current_setting('row_security') = 'on'
+        AND NOT pg_is_in_recovery()
+        AND ((current_database() = 'kosmed_recovery' AND inet_server_port() = 25432)
+          OR (current_database() = 'clinic_test_cart' AND inet_server_port() > 40000
+              AND session_user = 'synthetic_admin'))
+    ) IS NOT TRUE THEN
+        RAISE EXCEPTION 'Unexpected km17 cashier target or owner';
+    END IF;
+
+    LOCK TABLE ONLY public.payments, ONLY public.payment_visits
+        IN SHARE UPDATE EXCLUSIVE MODE;
+
+    IF NOT EXISTS (
+        SELECT FROM pg_roles AS app
+        JOIN pg_roles AS owner_role ON owner_role.rolname = current_user
+        JOIN pg_namespace AS ns ON ns.nspowner = owner_role.oid
+        WHERE app.rolname = 'km17_app' AND ns.nspname = 'public'
+          AND NOT (owner_role.rolcanlogin OR owner_role.rolsuper OR owner_role.rolbypassrls)
+          AND app.rolcanlogin AND NOT (app.rolsuper OR app.rolbypassrls OR app.rolinherit
+              OR app.rolcreaterole OR app.rolcreatedb OR app.rolreplication)
+          AND NOT EXISTS (
+              SELECT FROM pg_roles AS other
+              WHERE other.oid <> app.oid AND pg_has_role(app.oid, other.oid, 'MEMBER'))
+          AND NOT EXISTS (
+              SELECT FROM pg_roles AS other
+              WHERE other.oid NOT IN (app.oid, owner_role.oid) AND NOT other.rolsuper
+                AND (pg_has_role(other.oid, owner_role.oid, 'MEMBER')
+                  OR pg_has_role(other.oid, app.oid, 'MEMBER')))
+          AND (SELECT count(*) = 2 FROM pg_class AS t
+               WHERE t.relnamespace = ns.oid AND t.relowner = owner_role.oid
+                 AND t.relname IN ('payments', 'payment_visits')
+                 AND t.relkind = 'r' AND t.relrowsecurity
+                 AND NOT has_table_privilege(app.oid, t.oid, 'SELECT'))
+    ) THEN
+        RAISE EXCEPTION 'Unexpected km17 role, ownership, RLS or table grants';
+    END IF;
+
+    -- Receipt binding checks the inserting transaction. ORM selectin refresh
+    -- reads the link timestamp after commit. Neither needs a table-wide grant.
+    GRANT SELECT (xmin) ON public.payments TO km17_app;
+    GRANT SELECT (created_at) ON public.payment_visits TO km17_app;
+
+    IF NOT (has_column_privilege('km17_app', 'public.payments', 'xmin', 'SELECT')
+        AND has_column_privilege('km17_app', 'public.payment_visits', 'created_at', 'SELECT'))
+        OR has_column_privilege('km17_app', 'public.payments', 'xmin', 'SELECT WITH GRANT OPTION')
+        OR has_column_privilege('km17_app', 'public.payment_visits', 'created_at', 'SELECT WITH GRANT OPTION')
+    THEN
+        RAISE EXCEPTION 'Unexpected km17 cashier column grants';
+    END IF;
+END
+$cashier_reads$;

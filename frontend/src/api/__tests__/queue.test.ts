@@ -16,9 +16,10 @@ import {
   fetchPublicQueueProfiles,
   fetchQrTokenInfo,
   fetchQueuesToday,
-  fetchReceptionOptions,
-  openReceptionSlot,
+  fetchReceptionState,
   closeReceptionSlot,
+  callNextQueuePatient,
+  openReceptionSlot,
   fetchQueueEntryTransferTargets,
   transferQueueEntry,
   startQueueJoinSession,
@@ -36,6 +37,79 @@ const apiMock = api as unknown as {
 describe('queue API', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it('rejects ambiguous or incomplete reception state and never posts unversioned closes', async () => {
+    const args = { specialistId: 7, targetDate: '2026-12-24' };
+    const row = { id: 52, active: true, tag: null, opened_at: null, cabinet: null };
+    for (const queues of [[row, row], [{ ...row, id: 0 }], [{ ...row, opened_at: undefined }], null]) {
+      apiMock.get.mockResolvedValueOnce({ data: { clinic_date: args.targetDate, queues } });
+      await expect(fetchReceptionState(args)).rejects.toThrow();
+    }
+    expect(apiMock.get).toHaveBeenCalledWith('/registrar/reception', {
+      params: { specialist_id: 7, day: args.targetDate },
+    });
+    await expect(closeReceptionSlot({ ...args, dailyQueueId: 52, expectedOpenedAt: '' })).rejects.toThrow();
+    await expect(openReceptionSlot({ ...args, dailyQueueId: -1 })).rejects.toThrow();
+    expect(apiMock.post).not.toHaveBeenCalled();
+  });
+
+  it('preserves authoritative physical IDs and the exact raw opening timestamp from the original #4198 contract', async () => {
+    const targetDate = '2026-11-03';
+    const args = { specialistId: 7, targetDate };
+    const expectedOpenedAt = '2026-11-03T08:00:00.123456+05:00';
+    const payload = { clinic_date: targetDate, queues: [
+      { id: 183, tag: null, cabinet: '6', opened_at: null, active: true },
+      { id: 274, tag: 'cardiology', cabinet: '7', opened_at: expectedOpenedAt, active: true },
+    ] };
+    apiMock.get.mockResolvedValueOnce({ data: payload });
+    await expect(fetchReceptionState(args)).resolves.toEqual(payload);
+    expect(apiMock.get).toHaveBeenCalledWith('/registrar/reception', {
+      params: { day: targetDate, specialist_id: 7 },
+    });
+    for (const malformed of [
+      { ...payload.queues[1], opened_at: 'bad' },
+      { ...payload.queues[0], active: 'true' },
+    ]) {
+      apiMock.get.mockResolvedValueOnce({ data: { clinic_date: targetDate, queues: [malformed] } });
+      await expect(fetchReceptionState(args)).rejects.toThrow();
+    }
+    apiMock.post.mockResolvedValue({ data: { success: true } });
+    await openReceptionSlot({ ...args, dailyQueueId: 0 });
+    expect(apiMock.post).toHaveBeenLastCalledWith('/registrar/open-reception', null, {
+      params: { day: targetDate, specialist_id: 7, daily_queue_id: 0 },
+    });
+    await openReceptionSlot({ ...args, dailyQueueId: 183 });
+    expect(apiMock.post).toHaveBeenLastCalledWith('/registrar/open-reception', null, {
+      params: { day: targetDate, specialist_id: 7, daily_queue_id: 183 },
+    });
+    await closeReceptionSlot({ ...args, dailyQueueId: 274, expectedOpenedAt });
+    expect(apiMock.post).toHaveBeenLastCalledWith('/queue/legacy/close', null, {
+      params: { day: targetDate, specialist_id: 7, daily_queue_id: 274, expected_opened_at: expectedOpenedAt },
+    });
+    await expect(closeReceptionSlot({ ...args, dailyQueueId: 0, expectedOpenedAt })).rejects.toThrow();
+    expect(apiMock.post).toHaveBeenCalledTimes(3);
+  });
+
+  it('validates optional call capability and forwards the exact expected queue', async () => {
+    const args = { specialistId: 7, targetDate: '2026-12-24' };
+    const row = { id: 52, active: true, tag: null, opened_at: null, cabinet: null };
+    apiMock.get.mockResolvedValueOnce({ data: { clinic_date: args.targetDate, queues: [{ ...row, can_call_next: 'true' }] } });
+    await expect(fetchReceptionState(args)).rejects.toThrow();
+    apiMock.get.mockResolvedValueOnce({ data: { clinic_date: args.targetDate, queues: [row] } });
+    expect((await fetchReceptionState(args)).queues[0].can_call_next).not.toBe(true);
+    await expect(callNextQueuePatient({ ...args, expectedDailyQueueId: 0 })).rejects.toThrow();
+    expect(apiMock.post).not.toHaveBeenCalled();
+    apiMock.post.mockResolvedValueOnce({ data: { success: true } });
+    await callNextQueuePatient({ ...args, expectedDailyQueueId: 52 });
+    expect(apiMock.post).toHaveBeenCalledWith('/queue/7/call-next', null, {
+      params: { target_date: args.targetDate, expected_daily_queue_id: 52 },
+    });
+    apiMock.post.mockResolvedValueOnce({ data: { success: true } });
+    await callNextQueuePatient(args);
+    expect(apiMock.post).toHaveBeenLastCalledWith('/queue/7/call-next', null, {
+      params: { target_date: args.targetDate },
+    });
   });
 
   it('sends only the selected ticket, original queue, number, reason and allowed target', async () => {
@@ -172,47 +246,6 @@ describe('queue API envelope fail-closed (REG-FE-034)', () => {
   it('mapQueuePayloadDto passes a valid envelope through', () => {
     const payload = { queues: [] } as never;
     expect(mapQueuePayloadDto(payload)).toEqual({ queues: [] });
-  });
-
-  it('reads authoritative physical IDs, not the legacy specialty ordinal', async () => {
-    const payload = { clinic_date: '2026-11-03', queues: [
-      { id: 183, tag: null, cabinet: '1', opened_at: null, active: true },
-      { id: 274, tag: 'cardiology', cabinet: '2', opened_at: '2026-11-03T08:00:00.123456+05:00', active: true },
-    ] };
-    apiMock.get.mockResolvedValueOnce({ data: payload });
-    await expect(fetchReceptionOptions({ day: '2026-11-03', specialistId: 7 })).resolves.toEqual(payload);
-    expect(apiMock.get).toHaveBeenCalledWith('/registrar/reception', { params: { day: '2026-11-03', specialist_id: 7 } });
-  });
-
-  it('rejects malformed and duplicate reception IDs', async () => {
-    for (const row of [
-      { id: 0, tag: 'cardiology', cabinet: null, opened_at: null, active: true },
-      { id: 183, tag: 'cardiology', cabinet: null, opened_at: 'bad', active: true },
-      { id: 183, tag: 'cardiology', cabinet: null, opened_at: null, active: 'true' },
-    ]) {
-      apiMock.get.mockResolvedValueOnce({ data: { clinic_date: '2026-11-03', queues: [row] } });
-      await expect(fetchReceptionOptions({ day: '2026-11-03', specialistId: 7 })).rejects.toThrow();
-    }
-    const row = { id: 183, tag: 'cardiology', cabinet: null, opened_at: null, active: true };
-    apiMock.get.mockResolvedValueOnce({ data: { clinic_date: '2026-11-03', queues: [row, row] } });
-    await expect(fetchReceptionOptions({ day: '2026-11-03', specialistId: 7 })).rejects.toThrow();
-  });
-
-  it('binds open to exact queue ID or create-only zero, and close to original opened timestamp', async () => {
-    apiMock.post.mockResolvedValue({ data: { success: true } });
-    const day = '2026-11-03';
-    const expectedOpenedAt = '2026-11-03T08:00:00.123456+05:00';
-    await openReceptionSlot({ day, specialistId: 7, dailyQueueId: 0 });
-    expect(apiMock.post).toHaveBeenLastCalledWith('/registrar/open-reception', null,
-      { params: { day, specialist_id: 7, daily_queue_id: 0 } });
-    await openReceptionSlot({ day, specialistId: 7, dailyQueueId: 183 });
-    expect(apiMock.post).toHaveBeenLastCalledWith('/registrar/open-reception', null,
-      { params: { day, specialist_id: 7, daily_queue_id: 183 } });
-    await closeReceptionSlot({ day, specialistId: 7, dailyQueueId: 183, expectedOpenedAt });
-    expect(apiMock.post).toHaveBeenLastCalledWith('/queue/legacy/close', null,
-      { params: { day, specialist_id: 7, daily_queue_id: 183, expected_opened_at: expectedOpenedAt } });
-    await expect(closeReceptionSlot({ day, specialistId: 7, dailyQueueId: 0, expectedOpenedAt })).rejects.toThrow();
-    expect(apiMock.post).toHaveBeenCalledTimes(3);
   });
 
   it('fetchQueuesToday rejects a malformed 200 body', async () => {

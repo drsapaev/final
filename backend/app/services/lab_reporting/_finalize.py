@@ -8,6 +8,21 @@ from __future__ import annotations
 from app.services.lab_reporting._base import *  # noqa: F401, F403
 from app.services.lab_reporting._base import LabReportingServiceMixinBase
 
+_pending_ready_notifications: set[asyncio.Task] = set()
+
+
+async def _notify_committed_release(bind, instance_id: int) -> None:
+    """An async caller can close its session before a queued coroutine runs."""
+    from app.services.lab_reporting import LabReportingService
+
+    try:
+        with Session(bind=bind) as db:
+            report = db.get(LabReportInstance, instance_id)
+            if report is not None:
+                await LabReportingService(db)._notify_visit_doctor(report)
+    except Exception as exc:
+        logger.warning("[LAB] results-ready notification failed: %s", type(exc).__name__)
+
 
 class FinalizeMixin(LabReportingServiceMixinBase):
     """Finalize methods for LabReportingService."""
@@ -132,6 +147,7 @@ class FinalizeMixin(LabReportingServiceMixinBase):
         try:
             self._emit_lab_results_ready_notification(instance)
         except Exception as notify_err:
+            self.db.rollback()
             logger.warning(
                 "[LAB] results-ready notification failed: %s", type(notify_err).__name__
             )
@@ -475,105 +491,58 @@ class FinalizeMixin(LabReportingServiceMixinBase):
                 )
 
     def _emit_lab_results_ready_notification(self, instance: LabReportInstance) -> None:
-        """
-        P0 fix: emit notifications when lab results are finalized.
+        """Notify the visit doctor after release. Patient delivery is order-based."""
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            asyncio.run(self._notify_visit_doctor(instance))
+            return
+        # Never nest asyncio.run() or retain the request's session/ORM objects.
+        task = loop.create_task(_notify_committed_release(self.db.get_bind(), instance.id))
+        _pending_ready_notifications.add(task)
+        task.add_done_callback(_pending_ready_notifications.discard)
 
-        Notifies:
-          1. The ordering doctor (if instance has a linked LabOrder with
-             requested_by_doctor_id) — so they know results are ready.
-          2. The patient via Telegram (if patient has a Telegram link and
-             lab_notifications enabled) — so they can pick up results.
+    async def _notify_visit_doctor(self, instance: LabReportInstance) -> None:
+        from app.services.lab_critical_communication import _active_visit_doctor_query
 
-        This replaces the old lab_notification_service.py cron
-        approach with inline emission from finalize().
-        The HTTP release endpoint separately schedules the critical scan
-        after finalization commits.
-        """
-        patient_id = instance.patient_id
+        if instance.status not in FINAL_INSTANCE_STATUSES:
+            return
         visit_id = instance.visit_id
-        template_name = ""
-        if instance.template_version and instance.template_version.template:
-            template_name = instance.template_version.template.name or ""
-
-        # Count flagged findings for the notification message.
-        flagged_count = sum(
-            1
-            for v in instance.values
-            if v.resolved_flag_severity and v.resolved_flag_severity > 0
+        if instance.order_id is not None:
+            order = self.db.get(LabOrder, instance.order_id, populate_existing=True)
+            if (
+                order is None
+                or order.status in ("canceled", "cancelled")
+                or order.patient_id not in (None, instance.patient_id)
+                or (visit_id and order.visit_id and order.visit_id != visit_id)
+            ):
+                return
+            visit_id = order.visit_id or visit_id
+        if visit_id is None:
+            return
+        recipient_id = self.db.scalar(
+            _active_visit_doctor_query(visit_id, instance.patient_id).with_for_update(
+                read=True, of=(Visit, Doctor, User)
+            )
         )
-
-        # 1. Notify the ordering doctor via in-app notification.
-        # LAB-AUDIT-28 P0-2: field name was wrong (lab_order_id → order_id),
-        # and LabOrder has no requested_by_doctor_id column — doctor is found
-        # via visit.doctor_id. Ordering doctor was NEVER notified on finalize.
-        order = None
-        if instance.order_id:
-            order = (
-                self.db.query(LabOrder).filter(LabOrder.id == instance.order_id).first()
-            )
-
-        doctor_id = None
-        if order and order.visit_id:
-            visit = self.db.query(Visit).filter(Visit.id == order.visit_id).first()
-            if visit:
-                doctor_id = visit.doctor_id
-        elif instance.visit_id:
-            visit = self.db.query(Visit).filter(Visit.id == instance.visit_id).first()
-            if visit:
-                doctor_id = visit.doctor_id
-
-        if doctor_id:
-            doctor_user = (
-                self.db.query(User)
-                .join(Doctor, Doctor.user_id == User.id)
-                .filter(Doctor.id == doctor_id, User.is_active.is_(True))
-                .first()
-            )
-            if doctor_user:
-                try:
-                    asyncio.run(
-                        notification_sender_service.send_lab_event_notification(
-                            db=self.db,
-                            recipient=doctor_user,
-                            event_type="lab_results_ready",
-                            title="Результаты анализов готовы",
-                            message=(
-                                f"Результаты анализов{' («' + template_name + '»)' if template_name else ''} "
-                                f"для пациента #{patient_id} готовы."
-                                + (
-                                    f" Отклонений: {flagged_count}."
-                                    if flagged_count > 0
-                                    else ""
-                                )
-                            ),
-                            metadata={
-                                "instance_id": instance.id,
-                                "patient_id": patient_id,
-                                "visit_id": visit_id,
-                                "template_name": template_name,
-                                "flagged_count": flagged_count,
-                            },
-                        )
-                    )
-                    logger.info(
-                        "[LAB] results-ready notification sent to doctor user_id=%s",
-                        doctor_user.id,
-                    )
-                except RuntimeError:
-                    logger.warning(
-                        "[LAB] results-ready doctor notification skipped (event loop active)"
-                    )
-                except Exception as exc:
-                    logger.error(
-                        "[LAB] results-ready doctor notification error: %s", exc
-                    )
-
-        # 2. Notify the patient via Telegram.
-        # The telegram webhook's _send_clinic_lab_results function handles
-        # sending PDF results to patients. Here we just log that results are
-        # ready — the patient can pull results via the bot's "📄 Results"
-        # button, or an admin can use POST /telegram/send-lab-results to
-        # push them. A full push integration requires calling the async
-        # telegram bot API from this sync context, which is deferred to
-        # a background task queue in a future iteration.
-        logger.info("Lab results finalized", extra={"has_patient": True})
+        if recipient_id is None:
+            return
+        doctor_user = self.db.get(User, recipient_id, populate_existing=True)
+        sent = await notification_sender_service.send_lab_event_notification(
+            db=self.db,
+            recipient=doctor_user,
+            event_type="lab_results",
+            title="Результаты анализов готовы",
+            message="Результаты лабораторного исследования доступны для просмотра.",
+            metadata={
+                "report_instance_id": instance.id,
+                "order_id": instance.order_id,
+                "patient_id": instance.patient_id,
+                "visit_id": visit_id,
+            },
+        )
+        if sent:
+            logger.info("[LAB] results-ready notification sent to doctor")
+        else:
+            self.db.rollback()
+            logger.warning("[LAB] results-ready doctor notification failed")

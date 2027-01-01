@@ -214,6 +214,7 @@ class FCMService:
         sound: str = "default",
         badge: int | None = None,
         click_action: str | None = None,
+        data_only: bool = False,
     ) -> FCMResponse:
         """Отправка push уведомления (HTTP v1)"""
 
@@ -257,6 +258,9 @@ class FCMService:
             if image:
                 message["notification"]["image"] = image
 
+            if data_only:
+                message = {"token": device_token, "android": {"priority": "high"}}
+
             if data:
                 # Все значения data должны быть строками
                 message["data"] = {k: str(v) for k, v in data.items()}
@@ -296,13 +300,15 @@ class FCMService:
                     )
 
                 # Успешный ответ v1 содержит name (message_id)
+                if not isinstance(response_data, dict) or not response_data.get("name"):
+                    return FCMResponse(success=False, error="FCM did not confirm acceptance")
                 return FCMResponse(
                     success=True,
                     message_id=response_data.get("name"),
                 )
 
         except Exception as e:
-            logger.error(f"FCM send error: {e}")
+            logger.error("FCM send error (%s)", type(e).__name__)
             return FCMResponse(success=False, error=str(e))
 
     async def send_multicast(

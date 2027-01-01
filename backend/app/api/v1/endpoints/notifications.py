@@ -476,6 +476,23 @@ def _validate_recipient_scope(
         raise HTTPException(status_code=403, detail="Нет прав доступа")
 
 
+def _initial_settings_unique_conflict(exc: IntegrityError, table: str) -> bool:
+    """Recognize only the two unique owner keys on the record being initialized."""
+    original = exc.orig
+    sqlstate = getattr(original, "sqlstate", None) or getattr(original, "pgcode", None)
+    if sqlstate == "23505":
+        diag = getattr(original, "diag", None)
+        return getattr(diag, "table_name", None) == table and getattr(
+            diag, "constraint_name", None
+        ) in {f"{table}_user_id_key", f"{table}_profile_id_key"}
+    if getattr(original, "sqlite_errorcode", None) == 2067:
+        return str(original) in {
+            f"UNIQUE constraint failed: {table}.user_id",
+            f"UNIQUE constraint failed: {table}.profile_id",
+        }
+    return False
+
+
 def get_or_create_notification_settings(db: Session, user_id: int):
     settings = crud_user_notification_settings.get_by_user_id(db, user_id=user_id)
     if settings:
@@ -485,8 +502,28 @@ def get_or_create_notification_settings(db: Session, user_id: int):
     if not profile:
         raise HTTPException(status_code=404, detail="Профиль пользователя не найден")
 
-    create_data = UserNotificationSettingsCreate(user_id=user_id, profile_id=profile.id)
-    return crud_user_notification_settings.create(db, obj_in=create_data)
+    profile_id = profile.id
+    create_data = UserNotificationSettingsCreate(user_id=user_id, profile_id=profile_id)
+
+    # Begin outside the recovery block: an unrelated pending write must not
+    # be classified as failure of this initialization.
+    creation = db.begin_nested()
+    try:
+        with creation:
+            settings = crud_user_notification_settings.create(
+                db, obj_in=create_data, commit=False
+            )
+    except IntegrityError as exc:
+        if not _initial_settings_unique_conflict(exc, "user_notification_settings"):
+            raise
+        settings = crud_user_notification_settings.get_by_user_id(db, user_id=user_id)
+        if settings is None or settings.profile_id != profile_id:
+            raise
+        return settings
+
+    db.commit()
+    db.refresh(settings)
+    return settings
 
 
 def get_or_create_user_preferences(db: Session, user_id: int):
@@ -502,11 +539,25 @@ def get_or_create_user_preferences(db: Session, user_id: int):
     if not profile:
         raise HTTPException(status_code=404, detail="Профиль пользователя не найден")
 
-    preferences = UserPreferences(
-        user_id=user_id,
-        profile_id=profile.id,
-    )
-    db.add(preferences)
+    profile_id = profile.id
+    creation = db.begin_nested()
+    try:
+        with creation:
+            preferences = UserPreferences(user_id=user_id, profile_id=profile_id)
+            db.add(preferences)
+            db.flush()
+    except IntegrityError as exc:
+        if not _initial_settings_unique_conflict(exc, "user_preferences"):
+            raise
+        preferences = (
+            db.query(UserPreferences)
+            .filter(UserPreferences.user_id == user_id)
+            .first()
+        )
+        if preferences is None or preferences.profile_id != profile_id:
+            raise
+        return preferences
+
     db.commit()
     db.refresh(preferences)
     return preferences
@@ -1171,9 +1222,14 @@ async def get_notification_stats(
 ):
     """Получение статистики уведомлений."""
     platform_service = get_notification_platform_service(db)
-    stats = platform_service.get_stats(days=days)
+    stats = platform_service.get_stats(days=days, include_external=True)
 
     return NotificationStatsResponse(
+        events_created=stats["events_created"],
+        inbox_saved=stats["inbox_saved"],
+        inbox_seen=stats["inbox_seen"],
+        inbox_read=stats["inbox_read"],
+        external_history=stats["external_history"],
         total_sent=stats["total_sent"],
         successful=stats["successful"],
         failed=stats["failed"],
@@ -1251,15 +1307,17 @@ async def update_user_notification_policy(
 
     preferences = get_or_create_user_preferences(db, user_id)
     security_settings = preferences.security_settings if isinstance(preferences.security_settings, dict) else {}
-    security_settings["notification_policy"] = normalized_policy
-    preferences.security_settings = security_settings
+    preferences.security_settings = {
+        **security_settings,
+        "notification_policy": normalized_policy,
+    }
     db.add(preferences)
     db.commit()
     db.refresh(preferences)
 
     return {
         "user_id": user_id,
-        "policy": normalized_policy,
+        "policy": preferences.security_settings["notification_policy"],
         "updated_at": preferences.updated_at.isoformat() if preferences.updated_at else None,
     }
 

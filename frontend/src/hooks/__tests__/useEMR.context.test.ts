@@ -102,6 +102,28 @@ describe('stored patient context changes', () => {
         });
     });
 
+    it.each(['template', 'section_template'])('undoes only the latest treatment insertion with its %s provenance', async source => {
+        const { result } = await renderLoadedHook(source === 'template' ? 850 : 851);
+        const original = { list: [{ id: 1 }], text: '  SYNTHETIC-ORIGINAL\n ' };
+        act(() => result.current.setField('medications', original));
+        const before = result.current.data;
+        const insert = () => result.current.setField('medications', { ...original, text: 'SYNTHETIC-INSERT' },
+            { source, templateId: 'synthetic-1', templateRevision: 3 });
+        act(insert);
+        expect(result.current.canUndoTreatmentInsertion).toBe(true);
+        expect(result.current.data.content_sources).toEqual([expect.objectContaining({
+            source, field: 'medications', template_id: 'synthetic-1', template_revision: 3,
+        })]);
+        act(() => result.current.undo());
+        expect(result.current.canUndoTreatmentInsertion).toBe(false);
+        expect(result.current.data).toEqual(before);
+        act(insert);
+        act(() => result.current.setField('notes', 'SYNTHETIC-LATER'));
+        expect(result.current.canUndoTreatmentInsertion).toBe(false);
+        act(() => result.current.setField('notes', 'SYNTHETIC-OTHER', { source, templateId: 'synthetic-2' }));
+        expect(result.current.canUndoTreatmentInsertion).toBe(false);
+    });
+
     it('ignores an earlier write response after a patient context denial', async () => {
         const visitId = 831;
         const utils = await renderLoadedHook(visitId);
@@ -233,15 +255,31 @@ describe('EMRCACHE-FE-002: writes refresh the cache; 404 placeholders are not ca
         });
         first.unmount();
 
-        // Remount: the auto-load must surface the SAVED content (cache hit on
-        // the refreshed entry — no server GET needed)
-        const second = renderHook(() => useEMR(20, { specialty: 'therapy' }));
+        // An explicit cache read still sees the successful save.
+        const second = renderHook(() => useEMR(20, { specialty: 'therapy', autoLoad: false }));
+        await act(async () => { await second.result.current.loadEMR(); });
         await waitFor(() => {
             expect(second.result.current.emr).not.toBeNull();
         });
         expect(second.result.current.data.complaints).toBe('saved clinical text');
         expect(second.result.current.rowVersion).toBe(1);
         expect(apiClientMock.get).toHaveBeenCalledTimes(1); // only the original 404 GET
+        second.unmount();
+
+        // Reopening from the queue must not return that snapshot if another
+        // tab has since saved a new version. Never show stale text while waiting.
+        let finish!: (response: { status: number; data: unknown }) => void;
+        apiClientMock.get.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+        const reopened = renderHook(() => useEMR(20, { specialty: 'therapy' }));
+        expect(reopened.result.current.emr).toBeNull();
+        expect(apiClientMock.get).toHaveBeenCalledTimes(2);
+        await act(async () => {
+            finish({ status: 200, data: serverEmr(20, {
+                row_version: 2, data: { complaints: 'DEV-DEMO newer', specialty: 'therapy' },
+            }) });
+        });
+        expect(reopened.result.current.data.complaints).toBe('DEV-DEMO newer');
+        expect(reopened.result.current.rowVersion).toBe(2);
     });
 
     it('a 404-only session never serves a cached empty draft on remount', async () => {
@@ -316,20 +354,20 @@ describe('EMRDIAG-FE-001/002: structured diagnosis wiring (container contract)',
         );
 
         // EMRDIAG-FE-001: main text edits diagnosis.main, not the whole object
-        expect(source).toContain("onDiagnosisChange={handleNestedFieldChange('diagnosis.main')}");
-        expect(source).not.toContain("onDiagnosisChange={handleFieldChange('diagnosis')}");
+        expect(source).toContain('onDiagnosisChange={handleNestedFieldChange(\'diagnosis.main\')}');
+        expect(source).not.toContain('onDiagnosisChange={handleFieldChange(\'diagnosis\')}');
 
         // EMRDIAG-FE-002: the visible ICD field is canonical (nested-first read,
         // nested write mirrored to the flat field)
         expect(source).toContain('icd10Code={canonicalIcd10Code}');
         expect(source).toContain('onIcd10Change={handleCanonicalIcd10Change}');
-        expect(source).toContain("setNestedField('diagnosis.icd10_code', value)");
+        expect(source).toContain('setNestedField(\'diagnosis.icd10_code\', value)');
         const visitTab = fs.readFileSync(
             path.join(__dirname, '../../components/cardiology/VisitTab.tsx'),
             'utf8',
         );
         // EMRCTX-FE-001 belt: the cardiology mount is keyed by visit identity
-        expect(visitTab).toContain("key={selectedPatient?.visit_id ?? 'no-visit'}");
+        expect(visitTab).toContain('key={selectedPatient?.visit_id ?? \'no-visit\'}');
     });
 });
 

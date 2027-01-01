@@ -1,0 +1,67 @@
+# Opt-in only. Build backend first. Use a new PostgreSQL volume per project.
+services:
+  postgres:
+    environment:
+      POSTGRES_USER: r6_seed
+      POSTGRES_DB: clinic_r6_staging
+      POSTGRES_HOST_AUTH_METHOD: scram-sha-256
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "r6_seed", "-d", "clinic_r6_staging"]
+
+  r6-init:
+    image: ${COMPOSE_PROJECT_NAME:?missing project}-backend
+    pull_policy: never
+    labels:
+      clinic.lifecycle: ephemeral
+      clinic.purpose: staging
+      clinic.owner: ${CLINIC_OWNER:?missing owner}
+      clinic.expires_at: ${CLINIC_EXPIRES_AT:?missing expiry}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      ENV: staging
+      R6_PROJECT: ${COMPOSE_PROJECT_NAME:?missing project}
+      DATABASE_URL: postgresql+psycopg://r6_seed:${POSTGRES_PASSWORD:?missing bootstrap credential}@postgres:5432/clinic_r6_staging
+      R6_SQL_PASSWORD: ${R6_SQL_PASSWORD:?missing runtime credential}
+      R6_LOGIN_PASSWORD: ${R6_LOGIN_PASSWORD:?missing synthetic login credential}
+      SECRET_KEY: ${SECRET_KEY}
+      AUTH_SECRET: ${AUTH_SECRET}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY}
+      TIMEZONE: Asia/Tashkent
+      PYTHONPATH: /repo/backend
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - ../backend:/repo/backend:ro
+      - ../scripts:/repo/scripts:ro
+    working_dir: /repo/backend
+    command: ["python", "/repo/scripts/provision_staging_r6.py"]
+
+  backend:
+    depends_on:
+      r6-init:
+        condition: service_completed_successfully
+    environment:
+      DATABASE_URL: postgresql+psycopg://r6_api:${R6_SQL_PASSWORD:?missing runtime credential}@postgres:5432/clinic_r6_staging
+      TRUSTED_DB_SCHEMA: public
+      TRUSTED_DB_SCHEMA_OWNER: pg_database_owner
+      TRUSTED_DB_RUNTIME_ROLE: r6_api
+      TRUSTED_AUTH_TABLE_OWNER: r6_seed
+      TRUSTED_AUTH_USERS_OWNER: r6_seed
+      RUN_ALEMBIC_ON_START: "0"
+      ENSURE_ADMIN: "0"
+      ADMIN_PASSWORD: ""
+      TELEGRAM_BOT_TOKEN: ""
+      TEXTBEE_API_KEY: ""
+      PATIENT_OTP_SMS_PROVIDER: ""
+      SENTRY_DSN: ""
+      ENABLE_FALLBACK_AUTH: "false"
+      IDEMPOTENCY_REDIS_URL: redis://redis:6379/0
+      ARQ_REDIS_URL: redis://redis:6379/0
+      WS_REDIS_URL: redis://redis:6379/0
+
+  worker:
+    profiles: ["r6-disabled"]
+    environment:
+      DATABASE_URL: ""
+    command: ["false"]

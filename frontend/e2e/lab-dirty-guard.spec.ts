@@ -1,6 +1,8 @@
 // @ts-check
 import { test, expect } from '@playwright/test';
-import type { Page, Response, Route } from '@playwright/test';
+import type { Page, Request, Response, Route } from '@playwright/test';
+import { stat } from 'node:fs/promises';
+import path from 'node:path';
 
 /**
  * PR5 (lab workflow hardening plan): mocked workflow spec.
@@ -550,6 +552,26 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     releaseRecentReportsHold = null;
     await installSession(page);
     await installApiMocks(page);
+    const dist = process.env.SYNTHETIC_PRELOAD_DIST;
+    if (dist) {
+      // Optional production-build rehearsal: serve the isolated artifact through
+      // Playwright, not an actual server. All API responses remain the existing mocks.
+      const root = path.resolve(dist);
+      await page.context().route('**/*', route => route.abort());
+      await page.routeWebSocket('**/*', socket => socket.close());
+      await page.route('http://127.0.0.1:5998/**', async route => {
+        const url = new URL(route.request().url());
+        if (url.pathname.startsWith('/api/')) return route.fallback();
+        const target = route.request().isNavigationRequest()
+          ? path.join(root, 'index.html')
+          : path.resolve(root, '.' + decodeURIComponent(url.pathname));
+        if (!target.startsWith(root + path.sep)) return route.abort();
+        const file = await stat(target).catch(() => null);
+        return file?.isFile()
+          ? route.fulfill({ path: target, headers: { 'Cache-Control': 'no-store' } })
+          : route.fulfill({ status: 404 });
+      });
+    }
   });
 
   test('dirty value -> select another queue patient -> Cancel preserves input', async ({ page }) => {
@@ -1286,6 +1308,83 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     expect(new URL(page.url()).pathname).toBe('/lab');
   });
 
+  test('stale chat chunk must not discard an unsaved Lab draft', async ({ page }) => {
+    const dist = process.env.SYNTHETIC_PRELOAD_DIST;
+    await page.addInitScript(() => {
+      const state = { events: 0, prevented: false, beforeUnload: 0 };
+      Object.defineProperty(window, '__syntheticPreloadProbe', { value: state });
+      window.addEventListener('vite:preloadError', event => {
+        state.events += 1;
+        queueMicrotask(() => { state.prevented = event.defaultPrevented; });
+      });
+      window.addEventListener('beforeunload', () => { state.beforeUnload += 1; });
+    });
+    await page.goto('/lab');
+    await page.getByRole('button', { name: /Пациент Один/ }).first().click();
+    const field = page.getByLabel('Результат: Лейкоциты');
+    await expect(field).toBeVisible();
+    await field.fill('6.5');
+    await expect(page.getByText(/несохранённые изменения/).first()).toBeVisible();
+    const savedBefore = bulkSavePostCount;
+    const chatChunk = /\/(?:assets\/ChatWindow-[^/?]+\.js|src\/components\/chat\/ChatWindow\.tsx)(?:\?.*)?$/;
+    await page.route(chatChunk, route => route.fulfill({ status: 404, contentType: 'application/javascript', body: '' }));
+    const missingChunk = page.waitForResponse(response => chatChunk.test(response.url()) && response.status() === 404);
+    await page.getByRole('button', { name: /Открыть сообщения/ }).click();
+    await missingChunk;
+    const readProbe = () => page.evaluate(() => (window as unknown as {
+      __syntheticPreloadProbe: { events: number; prevented: boolean; beforeUnload: number };
+    }).__syntheticPreloadProbe);
+    if (dist) await expect.poll(async () => (await readProbe()).events).toBe(1);
+    await expect(page.getByRole('status').filter({ hasText: /Загрузка/ })).toHaveCount(0);
+    await waitForReactToSettle(page);
+    await test.info().attach('stale-lazy-import', {
+      contentType: 'application/json',
+      body: JSON.stringify({ ...await readProbe(), appFallback: await page.getByRole('heading', { name: 'Что-то пошло не так' }).isVisible() }),
+    });
+    // Safety contract: an optional lazy feature failure must not replace a dirty draft or silently navigate away.
+    await expect(field).toHaveValue('6.5');
+    const warning = page.getByRole('alert').filter({ hasText: 'Не удалось открыть чат' });
+    await expect(warning).toBeVisible();
+    await expect(warning).toContainText('Сохраните несохранённые изменения перед ручным обновлением страницы.');
+    await expect(page.getByRole('heading', { name: 'Что-то пошло не так' })).toHaveCount(0);
+    expect((await readProbe()).beforeUnload).toBe(0);
+    expect(new URL(page.url()).pathname).toBe('/lab');
+    expect(bulkSavePostCount).toBe(savedBefore);
+
+    await warning.getByRole('button', { name: 'Закрыть', exact: true }).click();
+    await expect(warning).toHaveCount(0);
+    await expect(field).toHaveValue('6.5');
+    // React.lazy caches the rejected import: reopening may show the honest local warning,
+    // but must not navigate, reload or discard the unrelated draft.
+    await page.getByRole('button', { name: /Открыть сообщения/ }).click();
+    await expect(warning).toBeVisible();
+    await expect(field).toHaveValue('6.5');
+    await warning.getByRole('button', { name: 'Закрыть', exact: true }).click();
+
+    // Exercise the actual language selector and each warning's accessible
+    // dismiss label, without a reload or another failed import.
+    for (const locale of [
+      { code: 'en', option: 'English', title: 'Could not open chat', close: 'Close' },
+      { code: 'kk', option: 'Қазақ', title: 'Чатты ашу мүмкін болмады', close: 'Жабу' },
+      { code: 'uz-Cyrl', option: 'Ўзбекча', title: 'Чатни очиб бўлмади', close: 'Ёпиш' },
+      { code: 'uz-Latn', option: "O'zbek", title: 'Chatni ochib bo‘lmadi', close: 'Yopish' },
+      { code: 'ru', option: 'Русский', title: 'Не удалось открыть чат', close: 'Закрыть' },
+    ]) {
+      await page.locator('button[aria-haspopup="listbox"]').first().click();
+      await page.getByRole('option', { name: locale.option, exact: true }).click();
+      await expect.poll(() => page.evaluate(() => localStorage.getItem('language'))).toBe(locale.code);
+      await page.evaluate(() => window.dispatchEvent(new CustomEvent('openChat')));
+      const localized = page.getByRole('alert').filter({ hasText: locale.title });
+      await expect(localized).toBeVisible();
+      await expect(localized.getByRole('button', { name: locale.close, exact: true })).toBeVisible();
+      await localized.getByRole('button', { name: locale.close, exact: true }).click();
+      await expect(localized).toHaveCount(0);
+    }
+    await expect(field).toHaveValue('6.5');
+    expect((await readProbe()).beforeUnload).toBe(0);
+    expect(bulkSavePostCount).toBe(savedBefore);
+  });
+
   test('notification lab_results deep-link asks the guard instead of unmounting the panel (review round 3)', async ({ page }) => {
     await page.route('**/api/v1/notifications/inbox**', (route) => route.fulfill({
       status: 200,
@@ -1946,9 +2045,9 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
 
     // Command Palette (Ctrl+K) → маршрут «Лаборатория» (canonical /lab).
     await page.keyboard.press('Control+k');
-    const palette = page.getByRole('dialog', { name: 'Command palette' });
+    const palette = page.getByRole('dialog', { name: 'Панель команд' });
     await expect(palette).toBeVisible();
-    await palette.getByLabel('Search commands').fill('Лаборатория');
+    await palette.getByLabel('Поиск команд').fill('Лаборатория');
     await palette.getByRole('option', { name: /Лаборатория/ }).first().click();
     // Палитра закрылась; диалогом владеет urlIntent-флоу панели.
     await expect(palette).toHaveCount(0);
@@ -2204,9 +2303,9 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
 
     // Command Palette (Ctrl+K) → маршрут «Лаборатория» (canonical /lab).
     await page.keyboard.press('Control+k');
-    const palette = page.getByRole('dialog', { name: 'Command palette' });
+    const palette = page.getByRole('dialog', { name: 'Панель команд' });
     await expect(palette).toBeVisible();
-    await palette.getByLabel('Search commands').fill('Лаборатория');
+    await palette.getByLabel('Поиск команд').fill('Лаборатория');
     await palette.getByRole('option', { name: /Лаборатория/ }).first().click();
     await expect(palette).toHaveCount(0);
 
@@ -2728,10 +2827,18 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
       service_details: [],
     }));
     let secondPageRequests = 0;
-    await page.route(WORKLIST_ROUTE, (route) => {
+    const heldRefreshes = new Set<Request>();
+    let holdRefresh = false;
+    let releaseRefresh = () => {};
+    const refreshGate = new Promise<void>((resolve) => { releaseRefresh = resolve; });
+    await page.route(WORKLIST_ROUTE, async (route) => {
       const { limit = 50, cursor } = route.request().postDataJSON();
       const offset = cursor === NEXT_WORKLIST_CURSOR ? 50 : 0;
       if (offset > 0) secondPageRequests += 1;
+      if (cursor == null && holdRefresh) {
+        heldRefreshes.add(route.request());
+        await refreshGate;
+      }
       return apiJson(route, worklistPage(PAGINATED_QUEUE.slice(offset, offset + limit), PAGINATED_QUEUE.length,
         offset + limit < PAGINATED_QUEUE.length ? NEXT_WORKLIST_CURSOR : null));
     });
@@ -2752,15 +2859,32 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
 
     // Вкладка очереди: дождаться refresh повторного входа (замещает список)
     // — только затем load-more, без гонки двух ответов.
-    const queueRefreshed = page.waitForResponse((response) => (
-      response.url().endsWith(WORKLIST_PATH) && response.request().postDataJSON().cursor == null
+    holdRefresh = true;
+    const queueRefreshRequested = page.waitForRequest((request) => (
+      request.url().endsWith(WORKLIST_PATH) && request.postDataJSON().cursor == null
     ));
-    await page.getByRole('tab', { name: /^Рабочий список/ }).click();
-    await queueRefreshed;
+    // A newer refresh can abort the first response after its headers arrive.
+    // Wait for a held request that actually finished, then check the UI.
+    const queueRefreshed = page.waitForEvent('requestfinished', (request) => heldRefreshes.has(request));
     const queuePanel = page.locator('#lab-panel-tabpanel-queue');
-    await expect(queuePanel.getByRole('button', { name: 'Обновить' })).toBeEnabled();
+    const refreshButton = queuePanel.getByRole('button', { name: 'Обновить' });
     const loadMoreButton = queuePanel.getByRole('button', { name: /Загрузить ещё записи/ });
-    await expect(loadMoreButton).toBeVisible();
+    try {
+      await page.getByRole('tab', { name: /^Рабочий список/ }).click();
+      await queueRefreshRequested;
+      await expect(refreshButton).toBeDisabled();
+      await expect(loadMoreButton).toBeVisible();
+      // The old page remains visible while a new generation is outstanding.
+      // Pagination must not advertise an action its handler will refuse.
+      await expect(loadMoreButton).toBeDisabled();
+      expect(secondPageRequests).toBe(0);
+    } finally {
+      releaseRefresh();
+    }
+    await queueRefreshed;
+    await expect(refreshButton).toBeEnabled();
+    await expect(loadMoreButton).toBeEnabled();
+    expect(secondPageRequests).toBe(0);
 
     // Gate: запрос второй страницы; программный клик без scroll-событий —
     // infinite-scroll-обработчик не срабатывает, запрос ровно один.
@@ -2784,6 +2908,7 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     const targetCard = page.locator('#lab-panel-tabpanel-queue .lqw-queue-card', { hasText: 'Пациент Два' }).first();
     await expect(targetCard).toBeVisible();
     await expect(targetCard).toHaveClass(/lqw-queue-card-selected/);
+    expect(secondPageRequests).toBe(1);
   });
 
   test('a deferred stale recent-reports response cannot overwrite the fresh list (request epoch latest-wins)', async ({ page }) => {

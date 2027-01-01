@@ -181,7 +181,9 @@ Before requesting review, the PR author confirms:
 
 ## Lightweight Enforcement
 
-The repository includes a soft PR-body gate for the template sections in `.github/pull_request_template.md`.
+The PR-body gate checks the template in `.github/pull_request_template.md`. Every PR has four core evidence sections (Summary, Cyclic Execution Evidence, Scope Gate, Validation). These cannot be dismissed as not applicable. Validation always includes targeted tests or smoke run, result, and not checked; use an explicit NOT RUN with the reason when a check is deferred. UI-only Tier 1/2 evidence applies to UI changes, not docs-only or backend-only PRs.
+
+Four conditional impact sections (Contract Impact, RBAC / Permissions, Notification / Realtime, Frontend Resilience) keep their heading and either contain the required evidence fields or one specific, reasoned not-applicable line. A reviewer must confirm that each reason matches the actual diff. Do not treat template syntax as proof of test execution or merge eligibility. Validate the finished PR description locally before publication to avoid a redundant CI cycle.
 
 Use `docs/runbooks/PR_REVIEW_SAMPLE_BODIES.md` for valid docs-only and runtime-contract examples.
 
@@ -200,7 +202,7 @@ CI check:
 - The workflow runs `python scripts/run_pr_review_gate_checks.py --body-env PR_BODY`.
 - The runner executes checker unit tests, validates documented sample PR bodies, and then validates the live PR body.
 - The check fails when required sections are missing or left as empty placeholders, including the cyclic execution evidence required by `docs/runbooks/AGENT_CYCLIC_WORKFLOW.md`.
-- `not applicable` is accepted when paired with a short reason, so docs-only and surgical PRs can stay lightweight.
+- A whole-section `not applicable` is accepted only for the four conditional impact sections and must include a specific reason. Core execution, scope and validation evidence cannot be omitted. The checker does not replace technical review or required CI.
 
 After-review evidence:
 - For the weekly practice track, record live uses in `docs/runbooks/PR_REVIEW_ADOPTION_LOG.md`.

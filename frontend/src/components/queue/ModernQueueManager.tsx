@@ -1,5 +1,5 @@
 import { useTranslation } from '../../i18n/useTranslation';
-import { useState, useEffect, useCallback, useLayoutEffect, useMemo, useRef } from 'react';
+import { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } from 'react';
 import type { CSSProperties } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import ModernDialog from '../dialogs/ModernDialog';
@@ -18,12 +18,12 @@ import {
   Input } from '../ui/macos';
 import { getLocalDateString } from '../../utils/dateUtils';
 import { useQueueManager } from '../../hooks/useQueueManager';
-import type { QueueActionResponse, ReceptionOptions } from '../../types/domain/queue';
+import type { QrData, QueueActionResponse, ReceptionQueue } from '../../types/domain/queue';
 import { queueService } from '../../services/queue';
 // UX Audit Stage 3 (Queue issue 7.1):
 // WebSocket подписка для мгновенных обновлений очереди вместо 30s polling.
 import { useQueueWebSocket } from '../../hooks/useQueueWebSocket';
-import QueueTable, { type QueueTableData } from './QueueTable';
+import QueueTable, { type QueueTableData, type QueueTableEntry } from './QueueTable';
 // RQ-11: честный показ срока действия QR (F-10) — классификация expires_at
 // из серверного ответа и подписи для скачиваемого PNG (pure-хелпер).
 import { buildQrDownloadCaptions, resolveQrExpiryView } from './qrExpiry';
@@ -53,6 +53,8 @@ export interface ModernQueueManagerProps {
   mode: 'doctor' | 'registrar';
   /** Currently selected date (YYYY-MM-DD). */
   selectedDate?: string;
+  /** An implicit registrar date delegates clinic-wide QR dating to the server. */
+  clinicQrUsesServerDay?: boolean;
   /** Currently selected doctor id. */
   selectedDoctor?: string | number;
   /** Called when the queue snapshot needs to be reloaded. */
@@ -60,6 +62,8 @@ export interface ModernQueueManagerProps {
   /** Specialty of the authenticated doctor queue for visit actions. */
   doctorQueueSpecialty?: string;
   /** Called when a doctor explicitly starts a server-confirmed called entry. */
+  onOpenVisit?: (patientId: number, visitId: number) => void;
+  onReviewVisit?: (patientId: number, visitId: number) => void;
   onStartVisit?: (patient: NonNullable<QueueActionResponse['patient']>) => boolean | void | Promise<boolean | void>;
   /** Active UI language. */
   language?: string;
@@ -83,20 +87,16 @@ export interface ModernQueueManagerProps {
 const EMPTY_DOCTORS: ModernQueueManagerDoctor[] = [];
 
 interface DoctorQueueActionSnapshot {
+  queue_exists?: boolean;
   doctor?: { id?: number };
   date?: string;
-  entries?: Array<{
-    id?: unknown;
-    status?: unknown;
-    can_start_visit?: unknown;
-    patient_name?: unknown;
-    number?: unknown;
-  }>;
+  entries?: Array<QueueTableEntry & { can_start_visit?: unknown }>;
+  stats?: { total?: number; waiting?: number; served?: number };
 }
-
 const ModernQueueManager = ({
   mode,
   selectedDate,
+  clinicQrUsesServerDay = false,
   // PR-3856 review follow-up: NO default for selectedDoctor — `undefined` now
   // strictly means "uncontrolled mode" (internal UI state drives the
   // selection), while any passed value (INCLUDING the empty string) means
@@ -104,6 +104,8 @@ const ModernQueueManager = ({
   selectedDoctor,
   onQueueUpdate,
   doctorQueueSpecialty,
+  onOpenVisit,
+  onReviewVisit,
   onStartVisit,
   language = 'ru',
   // PR-3856 review follow-up: a stable module-level default — a fresh `[]`
@@ -116,15 +118,15 @@ const ModernQueueManager = ({
 }: ModernQueueManagerProps) => {
   const isRegistrarMode = mode === 'registrar';
   const {
-    loading,
-    queueData,
-    statistics,
-    qrData,
+    loading: queueLoading,
+    queueData: snapshot,
+    statistics: snapshotStats,
+    receptionState,
+    qrData: clinicQrData,
     specialists,
     loadQueueSnapshot,
     generateDoctorQRCode,
     generateClinicQRCode,
-    loadReceptionOptions,
     openReceptionForDoctor,
     closeReceptionForDoctor,
     callNextPatientInQueue
@@ -136,6 +138,9 @@ const ModernQueueManager = ({
   // date remains selected when a refresh brings a newer clinic day.
   const [internalDate, setInternalDate] = useState('');
   const [verifiedClinicDay, setVerifiedClinicDay] = useState<{ owner: string; date: string } | null>(null);
+  // Registrar calendar is clinic-wide, unlike the authenticated doctor
+  // action snapshot. Keep it independent of the selected physical queue.
+  const [verifiedRegistrarClinicDay, setVerifiedRegistrarClinicDay] = useState<string | null>(null);
   const browserDefaultDate = getLocalDateString();
   // PR-3856 review follow-up (controlled vs uncontrolled): when the parent
   // passes `selectedDoctor`, the prop is authoritative INCLUDING the empty
@@ -144,55 +149,83 @@ const ModernQueueManager = ({
   // (prop not passed) keeps the uncontrolled internal-state mode.
   const effectiveDoctor = selectedDoctor !== undefined ? String(selectedDoctor) : internalDoctor;
   const actionSpecialty = !isRegistrarMode && onStartVisit ? doctorQueueSpecialty : undefined;
-  const clinicDayOwner = JSON.stringify([effectiveDoctor, actionSpecialty, isRegistrarMode]);
-  const clinicDay = (actionSpecialty || isRegistrarMode) && verifiedClinicDay?.owner === clinicDayOwner
+  const clinicDayOwner = JSON.stringify([effectiveDoctor, actionSpecialty]);
+  const clinicDay = actionSpecialty && verifiedClinicDay?.owner === clinicDayOwner
     ? verifiedClinicDay.date : undefined;
-  const effectiveDate = selectedDate || internalDate || clinicDay || browserDefaultDate;
-  const doctorClinicDay = actionSpecialty ? clinicDay : undefined;
-  const [showQrDialog, setShowQrDialog] = useState(false);
+  // QueueView marks an implicit URL date via clinicQrUsesServerDay; the
+  // parent-provided date is only a bootstrap fallback in that mode.
+  const registrarClinicDay = isRegistrarMode ? verifiedRegistrarClinicDay : null;
+  const effectiveDate = (clinicQrUsesServerDay ? registrarClinicDay : null)
+    || selectedDate || internalDate || clinicDay || browserDefaultDate;
+  const [showClinicQrDialog, setShowClinicQrDialog] = useState(false);
   const [autoRefresh, setAutoRefresh] = useState(true);
-  const selectionKey = JSON.stringify([effectiveDoctor, effectiveDate, actionSpecialty, isRegistrarMode]);
+  const scope = JSON.stringify([mode, effectiveDoctor, effectiveDate, actionSpecialty]);
+  // A Doctor QR is owned by a single committed selection and request epoch.
+  // Moving A → B → A must not revive A's old in-flight response or download.
+  // Its busy state is separate from polling and from clinic-wide QR generation.
+  const doctorQrEpoch = useRef(0);
+  const doctorQrPendingRef = useRef<number | null>(null);
+  const [doctorQrPending, setDoctorQrPending] = useState<{ scope: string; epoch: number } | null>(null);
+  const [doctorQrPresentation, setDoctorQrPresentation] = useState<{
+    scope: string; epoch: number; data: QrData;
+  } | null>(null);
+  useLayoutEffect(() => {
+    setDoctorQrPending(null);
+    setDoctorQrPresentation(null);
+    return () => {
+      doctorQrEpoch.current += 1;
+      doctorQrPendingRef.current = null;
+    };
+  }, [scope]);
+  const currentDoctorQr = doctorQrPresentation?.scope === scope ? doctorQrPresentation : null;
+  const qrData = currentDoctorQr?.data ?? clinicQrData;
+  const showQrDialog = Boolean(currentDoctorQr) || showClinicQrDialog;
+  const loading = queueLoading || doctorQrPending?.scope === scope;
+  const clearDoctorQr = () => {
+    doctorQrEpoch.current += 1;
+    doctorQrPendingRef.current = null;
+    setDoctorQrPending(null);
+    setDoctorQrPresentation(null);
+  };
+  const closeQrDialog = () => {
+    clearDoctorQr();
+    setShowClinicQrDialog(false);
+  };
+
+  const [choice, setChoice] = useState<{ scope: string; id: number } | null>(null);
+  const chosenId = choice?.scope === scope ? choice.id : null;
+  const selectionKey = JSON.stringify([scope, chosenId]);
+  const reception = receptionState?.key === selectionKey ? receptionState : null;
+  const receptionClinicDay = reception?.clinic_date;
+  useEffect(() => {
+    if (!isRegistrarMode || !receptionClinicDay) return;
+    // useQueueManager validates the server day and owns request epochs.
+    // Do not let an older reported day undo a newer one; existing mutation
+    // guards still require the reception response to agree with effectiveDate.
+    setVerifiedRegistrarClinicDay(previous =>
+      previous && previous >= receptionClinicDay ? previous : receptionClinicDay
+    );
+  }, [isRegistrarMode, receptionClinicDay]);
+  const selected = reception?.selected;
+  const needsChoice = reception?.needsChoice;
+  const showSnapshot = !isRegistrarMode || (reception && !needsChoice);
+  const queueData = showSnapshot ? snapshot : null;
+  const statistics = showSnapshot ? snapshotStats : null;
+  const [online, setOnline] = useState(navigator.onLine);
+  const [savingReception, setSavingReception] = useState(false);
   const selectionKeyRef = useRef(selectionKey);
   selectionKeyRef.current = selectionKey;
-  // Reception controls use the authoritative physical queues, never the
-  // specialty bucket ordinal or an ID inferred from a patient row.
-  const [receptionSnapshot, setReceptionSnapshot] = useState<{
-    selectionKey: string; options: ReceptionOptions;
-  } | null>(null);
-  const [receptionChoice, setReceptionChoice] = useState<{
-    selectionKey: string; id: number;
-  } | null>(null);
-  const receptionOptions = isRegistrarMode && receptionSnapshot?.selectionKey === selectionKey
-    ? receptionSnapshot.options : null;
-  const activeReceptionQueues = receptionOptions?.queues.filter((row) => row.active) ?? [];
-  const chosenReceptionQueue = activeReceptionQueues.length === 1
-    ? activeReceptionQueues[0]
-    : activeReceptionQueues.find((row) =>
-      receptionChoice?.selectionKey === selectionKey && row.id === receptionChoice.id);
-  const receptionTarget = receptionOptions?.clinic_date === effectiveDate
-    ? chosenReceptionQueue
-      ? { id: chosenReceptionQueue.id, openedAt: chosenReceptionQueue.opened_at }
-      : receptionOptions.queues.length === 0
-        ? { id: 0, openedAt: null }
-        : null
-    : null;
-  const isReceptionOpen = Boolean(receptionTarget?.openedAt);
-  const registrarCanCall = Boolean(receptionTarget && receptionTarget.id > 0 && activeReceptionQueues.length === 1);
-  const receptionActionKey = receptionTarget
-    ? JSON.stringify([selectionKey, receptionTarget.id, receptionTarget.openedAt])
-    : null;
-  const receptionActionKeyRef = useRef(receptionActionKey);
-  receptionActionKeyRef.current = receptionActionKey;
-  // Each committed selection/physical queue owns its confirmation. Cleanup
-  // rejects A → B → A, changes in opened_at, and unmount.
-  const receptionSelectionGeneration = useRef(0);
-  useLayoutEffect(() => {
-    if (isRegistrarMode) setReceptionChoice(null);
-  }, [selectionKey, isRegistrarMode]);
-  useLayoutEffect(() => () => {
-    receptionSelectionGeneration.current += 1;
-  }, [selectionKey, receptionActionKey]);
   const loadEpoch = useRef(0);
+  // Preserve the original #4198 committed-selection consent lifetime alongside
+  // the newer loadEpoch guard. Layout cleanup invalidates even A → B → A or
+  // unmount before the next passive load/cleanup, without changing the API.
+  const receptionConsentGeneration = useRef(0);
+  useLayoutEffect(() => () => {
+    receptionConsentGeneration.current += 1;
+  }, [selectionKey, receptionClinicDay, selected?.id, selected?.opened_at, selected?.active, needsChoice]);
+  useLayoutEffect(() => {
+    setChoice(null);
+  }, [scope]);
   const startingRef = useRef(false);
   const [starting, setStarting] = useState(false);
   const [actionSnapshot, setActionSnapshot] = useState<{
@@ -201,7 +234,30 @@ const ModernQueueManager = ({
   } | null>(null);
   // Never render a previous doctor's or date's clinical actions while loading.
   const calledPatients = actionSnapshot?.selectionKey === selectionKey ? actionSnapshot.patients : [];
+  const [doctorQueueSnapshot, setDoctorQueueSnapshot] = useState<{
+    selectionKey: string;
+    queue: DoctorQueueActionSnapshot;
+  } | null>(null);
   const [queueLoadError, setQueueLoadError] = useState<string | null>(null);
+  const isCurrentDoctorDay = Boolean(actionSpecialty && effectiveDoctor && (!clinicDay || effectiveDate === clinicDay));
+  const currentDoctorSnapshot = doctorQueueSnapshot?.selectionKey === selectionKey ? doctorQueueSnapshot.queue : null;
+  // The authenticated doctor endpoint owns current entries and their identities.
+  // The registrar view can omit linked in-progress entries entirely.
+  const doctorTableData: QueueTableData | null = currentDoctorSnapshot?.queue_exists === true
+    ? {
+      entries: (currentDoctorSnapshot.entries ?? [])
+        .filter((entry) => entry && typeof entry.id === 'number' && Number.isSafeInteger(entry.id) && entry.id > 0)
+        .map((entry) => ({ ...entry, status: entry.status === 'served' ? 'completed' : entry.status })),
+    }
+    : null;
+  const displayedQueueData = isCurrentDoctorDay ? doctorTableData : queueData as unknown as QueueTableData | null;
+  const doctorStats = currentDoctorSnapshot?.stats;
+  const displayedStatistics = isCurrentDoctorDay
+    ? doctorStats && typeof doctorStats.total === 'number' && typeof doctorStats.waiting === 'number'
+      && typeof doctorStats.served === 'number'
+      ? { total_entries: doctorStats.total, waiting: doctorStats.waiting, completed: doctorStats.served }
+      : null
+    : statistics;
 
   // RQ-11 (F-10): классификация срока из серверного expires_at (valid/expired/
   // unspecified). Пересчитывается при открытии диалога, чтобы истекший код
@@ -264,24 +320,19 @@ const ModernQueueManager = ({
     );
 
     if (selectionKeyRef.current !== selectionKey) return;
-    if (isRegistrarMode) setReceptionSnapshot(null);
     const epoch = ++loadEpoch.current;
     const isCurrent = () => selectionKeyRef.current === selectionKey && loadEpoch.current === epoch;
     try {
       // Registrar snapshots can substitute Visit IDs and statuses. Only the
       // authenticated doctor read model owns entry identities and start flags.
-      const [, snapshot, reception] = await Promise.all([
-        loadQueueSnapshot({ specialistId: effectiveDoctor, targetDate: effectiveDate, doctor }),
+      const [, snapshot] = await Promise.all([
+        loadQueueSnapshot({
+          specialistId: effectiveDoctor, targetDate: effectiveDate, doctor,
+          reception: isRegistrarMode ? { key: selectionKey, dailyQueueId: chosenId } : undefined,
+        }),
         actionSpecialty && effectiveDoctor ? queueService.getTodayQueue(actionSpecialty) : null,
-        isRegistrarMode && effectiveDoctor ? loadReceptionOptions({ specialistId: effectiveDoctor, targetDate: effectiveDate }) : null,
       ]);
       if (!isCurrent()) return;
-      if (reception) {
-        setVerifiedClinicDay((previous) =>
-          previous?.owner === clinicDayOwner && previous.date === reception.clinic_date
-            ? previous : { owner: clinicDayOwner, date: reception.clinic_date });
-        setReceptionSnapshot({ selectionKey, options: reception });
-      }
       if (actionSpecialty && effectiveDoctor) {
         const queue = snapshot as DoctorQueueActionSnapshot | null;
         if (!queue || !Array.isArray(queue.entries)
@@ -289,12 +340,13 @@ const ModernQueueManager = ({
           || String(queue.doctor?.id) !== effectiveDoctor) {
           throw new Error('');
         }
-        if (doctorClinicDay && queue.date < doctorClinicDay) throw new Error('');
-        if (queue.date !== doctorClinicDay) setVerifiedClinicDay({ owner: clinicDayOwner, date: queue.date });
+        if (clinicDay && queue.date < clinicDay) throw new Error('');
+        if (queue.date !== clinicDay) setVerifiedClinicDay({ owner: clinicDayOwner, date: queue.date });
         // Follow the server day only while today is selected implicitly. A
         // historical selection keeps its table and never borrows live actions.
         if (queue.date > effectiveDate || (!selectedDate && !internalDate && queue.date !== effectiveDate)) {
           setActionSnapshot(null);
+          setDoctorQueueSnapshot(null);
           setQueueLoadError(null);
           return;
         }
@@ -312,13 +364,14 @@ const ModernQueueManager = ({
             number: typeof entry.number === 'number' ? entry.number : undefined,
           }];
         });
+        setDoctorQueueSnapshot({ selectionKey, queue });
         setActionSnapshot({ selectionKey, patients });
       }
       setQueueLoadError(null);
     } catch (error) {
       if (!isCurrent()) return;
-      if (isRegistrarMode) setReceptionSnapshot(null);
       setActionSnapshot(null);
+      setDoctorQueueSnapshot(null);
       // QMAN-FE-001 (audit 3886): a failed load of the CURRENT selection is
       // surfaced as a recoverable error with a retry — the hook has already
       // cleared the previous selection's data, so nothing stale is
@@ -340,8 +393,28 @@ const ModernQueueManager = ({
     // The translation is locale-pure for a fixed key — a stale closure only
     // means the previous locale's text for one error message.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [effectiveDoctor, effectiveDate, doctors, loadQueueSnapshot, loadReceptionOptions, isRegistrarMode, actionSpecialty, selectionKey,
-    doctorClinicDay, clinicDayOwner, selectedDate, internalDate]);
+  }, [effectiveDoctor, effectiveDate, doctors, loadQueueSnapshot, actionSpecialty, selectionKey,
+    clinicDay, clinicDayOwner, selectedDate, internalDate, isRegistrarMode, chosenId]);
+
+  useEffect(() => {
+    if (!isRegistrarMode) return;
+    const invalidateConfirmation = () => { ++loadEpoch.current; };
+    const offline = () => {
+      invalidateConfirmation();
+      setOnline(false);
+    };
+    const reconnect = () => {
+      setOnline(true);
+      void loadQueue();
+    };
+    window.addEventListener('offline', offline);
+    window.addEventListener('online', reconnect);
+    return () => {
+      window.removeEventListener('offline', offline);
+      window.removeEventListener('online', reconnect);
+      invalidateConfirmation();
+    };
+  }, [isRegistrarMode, loadQueue]);
 
   // Автоматическая загрузка при изменении врача или даты
   useEffect(() => {
@@ -390,28 +463,52 @@ const ModernQueueManager = ({
     return () => window.removeEventListener('queueUpdated', handleQueueUpdate);
   }, [actionSpecialty, loadQueue]);
 
+  // An implicit today must never issue a dated Doctor QR from the
+  // bootstrap date or from another selection's stale confirmation.
+  // Explicit URL dates and clinic-wide QR retain their existing paths.
+  const implicitDoctorQrUnverified = Boolean(
+    isRegistrarMode && clinicQrUsesServerDay
+    && (!online || queueLoadError || reception?.clinic_date !== effectiveDate)
+  );
+
   // Генерация QR кода для одного специалиста
   const generateQR = async () => {
     if (!effectiveDoctor || !effectiveDate) {
       toast.error(t('misc.mqm_select_doctor_and_date'));
       return;
     }
+    if (doctorQrPendingRef.current !== null) return;
+    if (isRegistrarMode && clinicQrUsesServerDay
+      && (implicitDoctorQrUnverified || loading || !navigator.onLine)) return;
 
     const doctor = doctors.find(
       (item) => String(item.id) === String(effectiveDoctor)
     );
 
+    const epoch = ++doctorQrEpoch.current;
+    doctorQrPendingRef.current = epoch;
+    setDoctorQrPending({ scope, epoch });
+    setDoctorQrPresentation(null);
     try {
-      await generateDoctorQRCode({
+      const data = await generateDoctorQRCode({
         specialistId: effectiveDoctor,
         targetDate: effectiveDate,
         department: doctor?.department || doctor?.specialty || 'general',
         specialistName: doctor?.full_name || doctor?.name
       });
-      setShowQrDialog(true);
+      if (doctorQrEpoch.current !== epoch) return;
+      setShowClinicQrDialog(false);
+      setDoctorQrPresentation({ scope, epoch, data });
       toast.success(t('misc.mqm_qr_generated'));
     } catch (error) {
-      toast.error(getErrorMessage(error) || t('misc.mqm_qr_gen_error'));
+      if (doctorQrEpoch.current === epoch) {
+        toast.error(getErrorMessage(error) || t('misc.mqm_qr_gen_error'));
+      }
+    } finally {
+      if (doctorQrPendingRef.current === epoch) {
+        doctorQrPendingRef.current = null;
+        setDoctorQrPending(null);
+      }
     }
   };
 
@@ -422,119 +519,70 @@ const ModernQueueManager = ({
       return;
     }
 
+    clearDoctorQr();
     try {
-      await generateClinicQRCode({ targetDate: effectiveDate });
-      setShowQrDialog(true);
+      await generateClinicQRCode({ targetDate: clinicQrUsesServerDay ? undefined : effectiveDate });
+      setShowClinicQrDialog(true);
       toast.success(t('misc.mqm_clinic_qr_generated'));
     } catch (error) {
-      toast.error(getErrorMessage(error) || t('misc.mqm_clinic_qr_gen_error'));
+      const detail = error instanceof RangeError ? undefined : getErrorMessage(error);
+      toast.error(detail || t('misc.mqm_clinic_qr_gen_error'));
     }
   };
 
-  // Открытие приема
-  // UX Audit Registrar #6: добавлен confirmation dialog.
-  // «Открыть приём» — необратимое действие: закрывает онлайн-запись.
-  // Раньше выполнялось без подтверждения.
-  const openReception = async () => {
-    if (!effectiveDoctor) {
-      toast.error(t('misc.mqm_select_doctor_only'));
-      return;
-    }
+  const queueLabel = (row: ReceptionQueue) =>
+    [row.tag, row.cabinet && t('misc.mqm_cabinet_info', { cabinet: row.cabinet }), '#' + row.id]
+      .filter(Boolean).join(' · ');
+  const canManage = isRegistrarMode && online && !loading && !savingReception && !queueLoadError
+    && specialists.some(item => String(item.id) === effectiveDoctor)
+    && reception?.clinic_date === effectiveDate
+    && !needsChoice && (selected ? selected.active : reception.queues.length === 0);
+  const registrarCanCall = Boolean(canManage && selected?.can_call_next === true
+    && reception?.queues.filter(row => row.active).length === 1);
 
-    if (!receptionTarget || loading) return;
-    if (isReceptionOpen) {
-      toast.info(t('misc.mqm_reception_already_open'));
-      return;
-    }
-
-    // Confirmation: открытие приёма закрывает онлайн-запись для новых пациентов.
-    // UX Audit Registrar #2: window.confirm() → useConfirm hook.
-    const doctorName = doctors.find((d) => String(d.id) === String(effectiveDoctor))?.full_name || t('misc.mqm_selected_doctor_default');
-    const generation = receptionSelectionGeneration.current;
-    const targetKey = receptionActionKey;
+  const changeReception = async () => {
+    if (!canManage || !navigator.onLine) return;
+    const epoch = loadEpoch.current;
+    const consentGeneration = receptionConsentGeneration.current;
+    const expectedOpenedAt = selected?.opened_at;
+    const doctorName = doctorOptions.find(item => String(item.id) === effectiveDoctor)?.label;
+    const target = [doctorName, effectiveDate, selected && queueLabel(selected)].filter(Boolean).join(' · ');
     const confirmed = await confirm({
-      title: t('misc.mqm_confirm_open_title'),
-      message: t('misc.mqm_confirm_open_message', { doctorName }),
-      description: t('misc.mqm_confirm_open_desc'),
-      confirmLabel: t('misc.mqm_confirm_open_label'),
+      title: expectedOpenedAt ? t('misc.mqm_confirm_close_title') : t('misc.mqm_confirm_open_title'),
+      message: target,
+      description: expectedOpenedAt ? t('misc.mqm_confirm_close_desc') : t('misc.mqm_confirm_open_desc'),
+      confirmLabel: expectedOpenedAt ? t('misc.mqm_confirm_close_label') : t('misc.mqm_confirm_open_label'),
       cancelLabel: t('misc.cancel'),
-      intent: 'warning',
+      intent: expectedOpenedAt ? 'primary' : 'warning',
     });
-    if (!confirmed || generation !== receptionSelectionGeneration.current ||
-      targetKey !== receptionActionKeyRef.current) {
+    if (!confirmed || consentGeneration !== receptionConsentGeneration.current) return;
+    // Never apply an earlier confirmation to another queue or a newer opening.
+    if (!navigator.onLine || selectionKeyRef.current !== selectionKey || epoch !== loadEpoch.current) {
+      toast.info(t('misc.mqm_reception_changed'));
       return;
     }
 
+    const args = { specialistId: effectiveDoctor, targetDate: effectiveDate, dailyQueueId: selected?.id ?? 0 };
+    setSavingReception(true);
     try {
-      const result = await openReceptionForDoctor({
-        specialistId: effectiveDoctor,
-        targetDate: effectiveDate,
-        dailyQueueId: receptionTarget.id,
-      });
-
-      toast.success(result?.message || t('misc.mqm_reception_opened'));
+      const result = expectedOpenedAt
+        ? await closeReceptionForDoctor({ ...args, expectedOpenedAt })
+        : await openReceptionForDoctor(args);
+      if (result.success !== true) throw new Error('Unconfirmed reception change');
+      toast.success(expectedOpenedAt ? t('misc.mqm_reception_closed') : t('misc.mqm_reception_opened'));
+      void onQueueUpdate?.();
+    } catch {
+      toast.error(t('misc.mqm_reception_changed'));
+    } finally {
+      // Includes conflicts and lost responses. Never automatically retry a write.
       await loadQueue();
-
-      if (onQueueUpdate) {
-        onQueueUpdate();
-      }
-    } catch (error) {
-      toast.error(getErrorMessage(error) || t('misc.mqm_reception_open_error'));
-    }
-  };
-
-  // UX Audit Registrar #7: Закрытие приёма (открывает онлайн-запись обратно).
-  const closeReception = async () => {
-    if (!effectiveDoctor) {
-      toast.error(t('misc.mqm_select_doctor_only'));
-      return;
-    }
-
-    if (!receptionTarget || loading) return;
-    const expectedOpenedAt = receptionTarget.openedAt;
-    if (!expectedOpenedAt || receptionTarget.id <= 0) {
-      toast.info(t('misc.mqm_reception_already_closed'));
-      return;
-    }
-
-    // UX Audit Registrar #2: window.confirm() → useConfirm hook.
-    const generation = receptionSelectionGeneration.current;
-    const targetKey = receptionActionKey;
-    const confirmed = await confirm({
-      title: t('misc.mqm_confirm_close_title'),
-      message: t('misc.mqm_confirm_close_message'),
-      description: t('misc.mqm_confirm_close_desc'),
-      confirmLabel: t('misc.mqm_confirm_close_label'),
-      cancelLabel: t('misc.cancel'),
-      intent: 'primary',
-    });
-    if (!confirmed || generation !== receptionSelectionGeneration.current ||
-      targetKey !== receptionActionKeyRef.current) {
-      return;
-    }
-
-    try {
-      const result = await closeReceptionForDoctor({
-        specialistId: effectiveDoctor,
-        targetDate: effectiveDate,
-        dailyQueueId: receptionTarget.id,
-        expectedOpenedAt,
-      });
-
-      toast.success(result?.message || t('misc.mqm_reception_closed'));
-      await loadQueue();
-
-      if (onQueueUpdate) {
-        onQueueUpdate();
-      }
-    } catch (error) {
-      toast.error(getErrorMessage(error) || t('misc.mqm_reception_close_error'));
+      setSavingReception(false);
     }
   };
 
   // Вызов пациента
   const callPatient = async () => {
-    if (isRegistrarMode && !registrarCanCall) return;
+    if (isRegistrarMode && (!registrarCanCall || !navigator.onLine)) return;
     if (actionSpecialty && (effectiveDate !== clinicDay || queueLoadError)) return;
     if (!effectiveDoctor) {
       toast.error(t('misc.mqm_select_doctor_only'));
@@ -544,7 +592,8 @@ const ModernQueueManager = ({
     try {
       const result = await callNextPatientInQueue({
         specialistId: effectiveDoctor,
-        targetDate: effectiveDate
+        targetDate: effectiveDate,
+        ...(isRegistrarMode && selected ? { expectedDailyQueueId: selected.id } : {}),
       });
       if (selectionKeyRef.current !== selectionKey) return;
 
@@ -560,6 +609,8 @@ const ModernQueueManager = ({
     } catch (error) {
       if (selectionKeyRef.current === selectionKey) {
         toast.error(getErrorMessage(error) || t('misc.mqm_call_patient_error'));
+        // A conflict or lost response invalidates the action hint, never retry the write.
+        if (isRegistrarMode) await loadQueue();
       }
     }
   };
@@ -608,7 +659,11 @@ const ModernQueueManager = ({
       },
     });
 
+    // Image decoding is asynchronous. Do not finish an old Doctor QR
+    // download (including the raw fallback) after its dialog/owner changed.
+    const downloadEpoch = currentDoctorQr?.epoch;
     const finishDownload = (dataUrl: string) => {
+      if (downloadEpoch !== undefined && doctorQrEpoch.current !== downloadEpoch) return;
       const link = document.createElement('a');
       link.download = `qr-queue-${qrData.day}-${(qrData.specialist_name || 'doctor').replace(/\s+/g, '_')}.png`;
       link.href = dataUrl;
@@ -693,14 +748,14 @@ const ModernQueueManager = ({
   return (
     <div className="modern-queue-manager">
       {/* Статистические карточки */}
-      {statistics &&
+      {displayedStatistics &&
       <div className="mqm-stats-grid">
           <div className="mqm-card mqm-stat-card">
             <div className="mqm-stat-icon primary">
               <User size={20} color="white" aria-hidden="true" />
             </div>
             <div>
-              <div className="mqm-stat-value">{statistics.total_entries}</div>
+              <div className="mqm-stat-value">{displayedStatistics.total_entries}</div>
               <div className="mqm-stat-label">{t('misc.mqm_total_entries')}</div>
             </div>
           </div>
@@ -710,7 +765,7 @@ const ModernQueueManager = ({
               <QrCode size={20} color="white" aria-hidden="true" />
             </div>
             <div>
-              <div className="mqm-stat-value">{statistics.waiting}</div>
+              <div className="mqm-stat-value">{displayedStatistics.waiting}</div>
               <div className="mqm-stat-label">{t('misc.mqm_waiting')}</div>
             </div>
           </div>
@@ -720,7 +775,7 @@ const ModernQueueManager = ({
               <CheckCircle size={20} color="white" aria-hidden="true" />
             </div>
             <div>
-              <div className="mqm-stat-value">{statistics.completed}</div>
+              <div className="mqm-stat-value">{displayedStatistics.completed}</div>
               <div className="mqm-stat-label">{t('misc.mqm_completed')}</div>
             </div>
           </div>
@@ -748,7 +803,7 @@ const ModernQueueManager = ({
                 // Min удален, чтобы можно было смотреть историю и текущий день в любое время.
                 // Max добавлен — без него можно создать очередь на 2030 год.
                 // Раньше: только комментарий, без max.
-                max={clinicDay || browserDefaultDate}
+                max={registrarClinicDay || clinicDay || browserDefaultDate}
                 onChange={(e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => {
                   const newDate = e.target.value;
                   setInternalDate(newDate === clinicDay ? '' : newDate);
@@ -790,31 +845,30 @@ const ModernQueueManager = ({
             </div>
             )}
 
-            {isRegistrarMode && activeReceptionQueues.length > 1 && (
+            {isRegistrarMode && reception && reception.queues.length > 0 && (reception.queues.length > 1 || needsChoice) && (
               <div className="mqm-input-group">
-                <label className="mqm-label" htmlFor="modern-reception-queue">{t('misc.mqm_current_queue')}</label>
-                <Select
+                <label htmlFor="modern-reception-queue" className="mqm-label">{t('nav.queue')}</label>
+                <select
                   id="modern-reception-queue"
-                  aria-label={t('misc.mqm_current_queue')}
                   className="mqm-select mqm-select-full"
-                  value={chosenReceptionQueue ? String(chosenReceptionQueue.id) : ''}
-                  onValueChange={(value) => setReceptionChoice({ selectionKey, id: Number(value) })}
-                  options={[
-                    { value: '', label: '—' },
-                    ...activeReceptionQueues.map((row) => ({
-                      value: String(row.id),
-                      label: [row.tag, row.cabinet, `#${row.id}`].filter((part) => part != null && part !== '').join(' · '),
-                    })),
-                  ]}
-                />
+                  value={selected?.id ?? ''}
+                  disabled={savingReception}
+                  onChange={event => setChoice({ scope, id: Number(event.target.value) })}
+                >
+                  <option value="" disabled>{t('misc.mqm_choose_queue')}</option>
+                  {reception.queues.map(row => (
+                    <option key={row.id} value={row.id} disabled={!row.active}>{queueLabel(row)}</option>
+                  ))}
+                </select>
               </div>
             )}
+
             {isRegistrarMode && <div className="mqm-actions">
               <Button
                 variant="primary"
                 size="default"
                 onClick={generateQR}
-                disabled={!effectiveDoctor || loading}
+                disabled={!effectiveDoctor || loading || implicitDoctorQrUnverified}
                 className="mqm-button-icon"
                 title={t('misc.mqm_title_gen_doctor_qr')}>
 
@@ -835,39 +889,27 @@ const ModernQueueManager = ({
               </Button>
             </div>}
 
-            {isRegistrarMode && (() => {
-              const isDisabled = !effectiveDoctor || loading || !receptionTarget || isReceptionOpen;
-              return (
-                <Button
-                  variant="primary"
-                  size="default"
-                  className="mqm-reception-btn"
-                  onClick={openReception}
-                  disabled={isDisabled}
-                  title={
-                  !effectiveDoctor ?
-                  t('misc.mqm_select_doctor_only') :
-                  isReceptionOpen ?
-                  t('misc.mqm_reception_already_open') :
-                  t('misc.mqm_title_open_reception')
-                  }>
+            {isRegistrarMode && (
+              <Button
+                variant="primary"
+                size="default"
+                className="mqm-reception-btn"
+                onClick={changeReception}
+                disabled={!canManage || Boolean(selected?.opened_at)}
+                title={t('misc.mqm_title_open_reception')}
+              >
+                <CheckCircle size={16} color="white" aria-hidden="true" />
+                {t('misc.mqm_open_reception')}
+              </Button>
+            )}
 
-                  <CheckCircle size={16} color="white" aria-hidden="true" />
-                  {t('misc.mqm_open_reception')}
-                </Button>);
-
-            })()}
-
-            {/* UX Audit Registrar #7: «Закрыть приём» кнопка.
-                Раньше не было в UI — только «Открыть».
-                Показывается только при подтверждённом открытом физическом приёме. */}
-            {isRegistrarMode && isReceptionOpen && (
+            {isRegistrarMode && selected?.opened_at && (
               <Button
                 variant="outline"
                 size="default"
                 className="mqm-reception-btn"
-                onClick={closeReception}
-                disabled={loading}
+                onClick={changeReception}
+                disabled={!canManage}
                 title={t('misc.mqm_title_close_reception')}
               >
                 <X size={16} aria-hidden="true" />
@@ -891,7 +933,8 @@ const ModernQueueManager = ({
                 variant="primary"
                 size="default"
                 onClick={callPatient}
-                disabled={!effectiveDoctor || loading || (isRegistrarMode && !registrarCanCall) || Boolean(actionSpecialty && (effectiveDate !== clinicDay || queueLoadError))}
+                disabled={!effectiveDoctor || loading || (isRegistrarMode && !registrarCanCall)
+                  || Boolean(actionSpecialty && (effectiveDate !== clinicDay || queueLoadError))}
                 className="mqm-button-icon"
                 title="Backend call-next command">
                 <Bell size={16} color="white" aria-hidden="true" />
@@ -968,6 +1011,22 @@ const ModernQueueManager = ({
             doctor={doctorOptions.find((item) => String(item.id) === effectiveDoctor)}
           />
         )}
+        {/* Use only linked visits on the authenticated doctor's day. Viewing
+            a closed record must never call, start or reopen a queue entry. */}
+        {(onOpenVisit || onReviewVisit) && isCurrentDoctorDay && !loading && !queueLoadError &&
+          doctorTableData?.entries?.map(({ id, status, patient_id, visit_id, number }) => {
+            const resume = status === 'in_progress' ? onOpenVisit : undefined;
+            const open = resume ?? (status === 'in_progress' || status === 'completed' ? onReviewVisit : undefined);
+            if (!open ||
+              typeof patient_id !== 'number' || !Number.isSafeInteger(patient_id) || patient_id <= 0 ||
+              typeof visit_id !== 'number' || !Number.isSafeInteger(visit_id) || visit_id <= 0) return null;
+            return (
+              <Button key={String(id)} variant={resume ? 'primary' : 'outline'} disabled={starting}
+                onClick={() => open(patient_id, visit_id)}>
+                {t(resume ? 'doctor.resume_visit' : 'doctor.review_emr')} №{String(number ?? '—')}
+              </Button>
+            );
+          })}
         {!isRegistrarMode && onStartVisit && calledPatients.length > 0 && (
           <section className="mqm-called-visits" aria-label={t('dental.dental_panel_called_waiting')}>
             <h4 className="mqm-called-visits-title">{t('dental.dental_panel_called_waiting')}</h4>
@@ -1003,15 +1062,18 @@ const ModernQueueManager = ({
             <h3 className="mqm-title">
               {t('misc.mqm_current_queue')}
             </h3>
-            {isRegistrarMode ? (
-              receptionTarget && <Badge variant={isReceptionOpen ? 'success' : 'secondary'}>
-                {isReceptionOpen ? t('misc.mqm_reception_open') : t('misc.mqm_reception_already_closed')}
-              </Badge>
-            ) : queueData && (
-              <Badge variant={queueData.is_open ? 'success' : 'secondary'}>
-                {queueData.is_open ? t('misc.mqm_reception_open') : queueData.online_start_time ? t('misc.mqm_will_open_at', { time: queueData.online_start_time }) : t('misc.mqm_will_open')}
+            {isRegistrarMode && reception && !needsChoice && (
+              <Badge variant={selected?.opened_at ? 'success' : 'secondary'}>
+                {selected && queueLabel(selected) + ' · '}
+                {selected && !selected.active ? t('misc.mqm_queue_inactive')
+                  : selected?.opened_at ? t('misc.mqm_reception_open') : t('misc.mqm_reception_state_closed')}
               </Badge>
             )}
+            {!isRegistrarMode && !isCurrentDoctorDay && queueData &&
+            <Badge variant={queueData.is_open ? 'success' : 'secondary'}>
+                {queueData.is_open ? t('misc.mqm_reception_open') : queueData.online_start_time ? t('misc.mqm_will_open_at', { time: queueData.online_start_time }) : t('misc.mqm_will_open')}
+              </Badge>
+            }
           </div>
 
           {/* QMAN-FE-001 (audit 3886): a failed load of the CURRENT selection
@@ -1030,12 +1092,17 @@ const ModernQueueManager = ({
             </div>
           )}
 
-          <QueueTable
-            queueData={queueData as unknown as QueueTableData | null}
+          {needsChoice ? (
+            <p role="status">{reception.queues.length ? t('misc.mqm_choose_queue') : t('misc.mqm_queue_not_found')}</p>
+          ) : <QueueTable
+            queueData={displayedQueueData}
             effectiveDoctor={String(effectiveDoctor ?? '')}
             onGenerateQR={isRegistrarMode ? generateQR : undefined}
-            loading={loading}
-            t={queueTableT} />
+            loading={loading || (!queueLoadError && (
+              (isCurrentDoctorDay && !currentDoctorSnapshot) ||
+              (isRegistrarMode && Boolean(effectiveDoctor) && !reception)
+            ))}
+            t={queueTableT} />}
 
         </CardContent>
       </div>
@@ -1043,7 +1110,7 @@ const ModernQueueManager = ({
       {/* Диалог QR кода */}
       {isRegistrarMode && <ModernDialog
         isOpen={showQrDialog}
-        onClose={() => setShowQrDialog(false)}
+        onClose={closeQrDialog}
         title={qrData?.is_clinic_wide ? t('misc.mqm_dialog_title_clinic_qr') : t('misc.mqm_dialog_title_doctor_qr')}
         maxWidth="32rem"
         maxHeight="calc(100dvh - 2rem)"
@@ -1089,7 +1156,8 @@ const ModernQueueManager = ({
                   {new Date(qrData.target_date).toLocaleDateString('ru-RU', {
                   day: 'numeric',
                   month: 'long',
-                  year: 'numeric'
+                  year: 'numeric',
+                  timeZone: 'UTC'
                 })}
                 </span>
               </div>
@@ -1161,7 +1229,7 @@ const ModernQueueManager = ({
             </Button>
             <Button
               variant="secondary"
-              onClick={() => setShowQrDialog(false)}
+              onClick={closeQrDialog}
               className="mqm-qr-action-btn">
 
               {t('misc.mqm_close')}

@@ -267,13 +267,15 @@ describe('DataTable — row virtualization (DT-13..16, PR-UI-09e-1)', () => {
 
   // jsdom performs no layout: every element reports offsetHeight 0 and
   // @tanstack/react-virtual would compute an empty window. The virtualizer
-  // measures the viewport (a <div>) and the rows (<tr>) via offsetHeight, so
+  // measures rows (<tr>) via offsetHeight; newer virtual-core measures the
+  // viewport (a <div>) via clientHeight rather than offsetHeight. Both
   // tag-specific prototype mocks give a deterministic 320px viewport and a
   // configurable row height — scoped to this describe block and restored.
   const VIEWPORT = 320;
   let mockRowHeight = 32;
   const trDescriptor = Object.getOwnPropertyDescriptor(HTMLTableRowElement.prototype, 'offsetHeight');
   const divDescriptor = Object.getOwnPropertyDescriptor(HTMLDivElement.prototype, 'offsetHeight');
+  const divClientDescriptor = Object.getOwnPropertyDescriptor(HTMLDivElement.prototype, 'clientHeight');
   beforeEach(() => {
     mockRowHeight = 32;
     Object.defineProperty(HTMLTableRowElement.prototype, 'offsetHeight', {
@@ -283,6 +285,10 @@ describe('DataTable — row virtualization (DT-13..16, PR-UI-09e-1)', () => {
     Object.defineProperty(HTMLDivElement.prototype, 'offsetHeight', {
       configurable: true,
       value: VIEWPORT,
+    });
+    Object.defineProperty(HTMLDivElement.prototype, 'clientHeight', {
+      configurable: true,
+      get(this: HTMLDivElement) { return this.offsetHeight; },
     });
   });
   afterEach(() => {
@@ -301,6 +307,8 @@ describe('DataTable — row virtualization (DT-13..16, PR-UI-09e-1)', () => {
     } else {
       delete (HTMLDivElement.prototype as { offsetHeight?: number }).offsetHeight;
     }
+    if (divClientDescriptor) Object.defineProperty(HTMLDivElement.prototype, 'clientHeight', divClientDescriptor);
+    else Reflect.deleteProperty(HTMLDivElement.prototype, 'clientHeight');
   });
 
   it('DT-13: virtualized=true + maxHeight renders a windowed subset of 1000 rows with spacer geometry', () => {
@@ -1043,6 +1051,7 @@ describe('DataTable — PR-UI-12 features (DT-17..27)', () => {
     // manual scrollTop assignment like DT-14).
     const trDescriptor = Object.getOwnPropertyDescriptor(HTMLTableRowElement.prototype, 'offsetHeight');
     const divDescriptor = Object.getOwnPropertyDescriptor(HTMLDivElement.prototype, 'offsetHeight');
+    const divClientDescriptor = Object.getOwnPropertyDescriptor(HTMLDivElement.prototype, 'clientHeight');
     Object.defineProperty(HTMLTableRowElement.prototype, 'offsetHeight', {
       configurable: true,
       get: () => 20
@@ -1050,6 +1059,10 @@ describe('DataTable — PR-UI-12 features (DT-17..27)', () => {
     Object.defineProperty(HTMLDivElement.prototype, 'offsetHeight', {
       configurable: true,
       value: 200
+    });
+    Object.defineProperty(HTMLDivElement.prototype, 'clientHeight', {
+      configurable: true,
+      get(this: HTMLDivElement) { return this.offsetHeight; },
     });
     try {
       const bigData = Array.from({ length: 200 }, (_, i) => ({
@@ -1107,6 +1120,8 @@ describe('DataTable — PR-UI-12 features (DT-17..27)', () => {
       } else {
         Reflect.deleteProperty(HTMLDivElement.prototype, 'offsetHeight');
       }
+      if (divClientDescriptor) Object.defineProperty(HTMLDivElement.prototype, 'clientHeight', divClientDescriptor);
+      else Reflect.deleteProperty(HTMLDivElement.prototype, 'clientHeight');
     }
   });
 
@@ -1308,6 +1323,7 @@ describe('DataTable — PR-UI-12-4 sticky-header bounded viewport (DT-45..47)', 
     // actually opens a window.
     const trDescriptor = Object.getOwnPropertyDescriptor(HTMLTableRowElement.prototype, 'offsetHeight');
     const divDescriptor = Object.getOwnPropertyDescriptor(HTMLDivElement.prototype, 'offsetHeight');
+    const divClientDescriptor = Object.getOwnPropertyDescriptor(HTMLDivElement.prototype, 'clientHeight');
     Object.defineProperty(HTMLTableRowElement.prototype, 'offsetHeight', {
       configurable: true,
       get: () => 32,
@@ -1315,6 +1331,10 @@ describe('DataTable — PR-UI-12-4 sticky-header bounded viewport (DT-45..47)', 
     Object.defineProperty(HTMLDivElement.prototype, 'offsetHeight', {
       configurable: true,
       value: 320,
+    });
+    Object.defineProperty(HTMLDivElement.prototype, 'clientHeight', {
+      configurable: true,
+      get(this: HTMLDivElement) { return this.offsetHeight; },
     });
     try {
       const many = Array.from({ length: 100 }, (_, i) => ({ id: i, name: `Row ${i}`, nick: `n${i}` }));
@@ -1342,6 +1362,8 @@ describe('DataTable — PR-UI-12-4 sticky-header bounded viewport (DT-45..47)', 
       } else {
         delete (HTMLDivElement.prototype as { offsetHeight?: number }).offsetHeight;
       }
+      if (divClientDescriptor) Object.defineProperty(HTMLDivElement.prototype, 'clientHeight', divClientDescriptor);
+      else Reflect.deleteProperty(HTMLDivElement.prototype, 'clientHeight');
     }
   });
 });

@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react';
-import { notificationsService } from '../api/services';
+import { clearNotificationQueryCache, notificationsService } from '../api/services';
 import logger from '../utils/logger';
 import type { HttpApiError } from '../types/errors';
 
@@ -121,6 +121,8 @@ interface RawNotification {
 }
 
 interface InboxResponse {
+  role?: string;
+  next_cursor?: string | null;
   items?: RawNotification[];
   results?: RawNotification[];
   data?: RawNotification[];
@@ -144,6 +146,8 @@ interface UnreadCountResponse {
 }
 
 interface SyncParams {
+  status?: string;
+  cursor?: string | null;
   replace?: boolean;
   role?: string | null;
   department_key?: string | null;
@@ -151,16 +155,22 @@ interface SyncParams {
 }
 
 interface ReplaceNotificationsMeta {
+  role?: string | null;
+  nextCursor?: string | null;
   source?: string;
   unreadSnapshot?: UnreadSnapshot | Record<string, unknown>;
   lastSyncAt?: string;
 }
 
 interface UpdateUnreadSnapshotOptions {
+  role?: string | null;
   replace?: boolean;
 }
 
 interface NotificationCenterContextValue {
+  panelRole: string | null;
+  nextCursor: string | null;
+  nextArchiveCursor: string | null;
   inbox: NormalizedNotification[];
   unreadSnapshot: UnreadSnapshot;
   lastSyncAt: string | null;
@@ -169,7 +179,7 @@ interface NotificationCenterContextValue {
   setInboxOpen: Dispatch<SetStateAction<boolean>>;
   replaceNotifications: (items: RawNotification[] | unknown[], meta?: ReplaceNotificationsMeta) => NormalizedNotification[];
   updateUnreadSnapshot: (snapshot: UnreadSnapshot | Record<string, unknown>, options?: UpdateUnreadSnapshotOptions) => void;
-  appendNotification: (event: RawNotification | Record<string, unknown>, source?: string) => NormalizedNotification;
+  appendNotification: (event: RawNotification | Record<string, unknown>, source?: string) => NormalizedNotification | null;
   loadNotifications: (params?: SyncParams) => Promise<NormalizedNotification[]>;
   syncNotifications: (params?: SyncParams) => Promise<NormalizedNotification[]>;
   refreshUnreadCounts: (params?: SyncParams) => Promise<UnreadSnapshot>;
@@ -177,7 +187,7 @@ interface NotificationCenterContextValue {
   markAsRead: (notificationId: string | number) => Promise<unknown>;
   archiveNotification: (notificationId: string | number) => Promise<unknown>;
   markAllAsRead: (role?: string | null, departmentKey?: string | null) => Promise<unknown>;
-  getNotificationsByRole: (role: string | null) => NormalizedNotification[];
+  getNotificationsByRole: (role: string | null, archived?: boolean) => NormalizedNotification[];
   getUnreadCount: (role?: string | null) => number;
 }
 
@@ -380,7 +390,7 @@ const EMPTY_UNREAD_SNAPSHOT = {
   by_severity: {}
 };
 
-const MAX_INBOX_ITEMS = 200;
+const RECENT_DELIVERIES_LIMIT = 500;
 
 function normalizeSlug(value: unknown): string {
   return String(value || '')
@@ -404,16 +414,6 @@ function normalizeDepartmentKey(departmentKey: unknown): string | null {
 function normalizeNotificationType(type: unknown): string {
   const normalized = normalizeSlug(type || 'notification');
   return TYPE_ALIASES[normalized as keyof typeof TYPE_ALIASES] || normalized;
-}
-
-function inferRoleFromType(type: unknown): string | null {
-  const normalizedType = normalizeNotificationType(type);
-  for (const [role, types] of Object.entries(ROLE_NOTIFICATION_TYPES)) {
-    if (types.includes(normalizedType)) {
-      return role;
-    }
-  }
-  return null;
 }
 
 function extractItems(payload: unknown): RawNotification[] {
@@ -450,14 +450,16 @@ function normalizeNotification(input: RawNotification | Record<string, unknown>,
   const type = normalizeNotificationType(
     raw.type || raw.event_type || raw.notification_type || raw.eventType
   );
+  const status = raw.delivery_status || raw.deliveryStatus || raw.status || null;
   const role = normalizeRole(
     raw.role || raw.target_role || raw.recipient_role || raw.recipientType
-  ) || inferRoleFromType(type);
+  );
 
   return {
     id: String(
-      raw.id ||
-        raw.delivery_id ||
+      raw.delivery_id ||
+        raw.deliveryId ||
+        raw.id ||
         raw.notification_id ||
         raw.event_id ||
         `${source}-${Date.now()}-${Math.random()}`
@@ -479,17 +481,16 @@ function normalizeNotification(input: RawNotification | Record<string, unknown>,
       (raw.department_key as string) || (raw.departmentKey as string) || (raw.department as string)
     ),
     channel: (raw.channel as string) || 'in_app_inbox',
-    status: (raw.delivery_status as string) || (raw.deliveryStatus as string) || (raw.status as string) || null,
-    deliveryStatus:
-      (raw.delivery_status as string) || (raw.deliveryStatus as string) || (raw.status as string) || null,
+    status,
+    deliveryStatus: status,
     isRead: Boolean(
-      raw.is_read ?? raw.isRead ?? raw.read_at ?? raw.readAt ?? false
+      raw.is_read ?? raw.isRead ?? raw.read_at ?? raw.readAt ?? (status === 'read' || status === 'archived')
     ),
     isSeen: Boolean(
-      raw.is_seen ?? raw.isSeen ?? raw.seen_at ?? raw.seenAt ?? false
+      raw.is_seen ?? raw.isSeen ?? raw.seen_at ?? raw.seenAt ?? (status === 'seen' || status === 'read' || status === 'archived')
     ),
     isArchived: Boolean(
-      raw.is_archived ?? raw.isArchived ?? raw.archived_at ?? raw.archivedAt ?? false
+      raw.is_archived ?? raw.isArchived ?? raw.archived_at ?? raw.archivedAt ?? (status === 'archived')
     ),
     correlationId: (raw.correlation_id as string) || (raw.correlationId as string) || null,
     dedupKey: (raw.dedup_key as string) || (raw.dedupKey as string) || null,
@@ -513,20 +514,7 @@ function mergeInboxItems(current: NormalizedNotification[], incoming: Normalized
   }
 
   for (const item of incoming) {
-    const key = String(item.id);
-    const existing = byId.get(key);
-    if (!existing) {
-      byId.set(key, item);
-      continue;
-    }
-
-    byId.set(key, {
-      ...existing,
-      ...item,
-      isRead: existing.isRead || item.isRead,
-      isSeen: existing.isSeen || item.isSeen,
-      isArchived: existing.isArchived || item.isArchived
-    });
+    byId.set(item.id, item);
   }
 
   return Array.from(byId.values()).sort((a, b) => {
@@ -536,14 +524,7 @@ function mergeInboxItems(current: NormalizedNotification[], incoming: Normalized
     }
 
     return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
-  }).slice(0, MAX_INBOX_ITEMS);
-}
-
-function replaceItemState(item: NormalizedNotification, patch: Partial<NormalizedNotification>): NormalizedNotification {
-  return {
-    ...item,
-    ...patch
-  };
+  });
 }
 
 function isUnread(item: NormalizedNotification): boolean {
@@ -590,363 +571,252 @@ export function applyUnreadSnapshot(
   };
 }
 
+// The profile can say Doctor while deliveries belong to a specialty. Let
+// the server infer this scope on reads, and use the returned role in the UI.
+function requestScope(params: SyncParams) {
+  const scope = { ...params };
+  delete scope.replace;
+  if (!scope.role || normalizeRole(scope.role) === 'doctor') delete scope.role;
+  return scope;
+}
+
 export function NotificationCenterProvider({ children }: NotificationCenterProviderProps) {
   const [inbox, setInbox] = useState<NormalizedNotification[]>([]);
+  const [archive, setArchive] = useState<NormalizedNotification[]>([]);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [nextArchiveCursor, setNextArchiveCursor] = useState<string | null>(null);
+  const [panelRole, setPanelRole] = useState<string | null>(null);
   const [unreadSnapshot, setUnreadSnapshot] = useState<UnreadSnapshot>(EMPTY_UNREAD_SNAPSHOT);
   const [lastSyncAt, setLastSyncAt] = useState<string | null>(null);
-  const [isLoading, setIsLoading] = useState<boolean>(false);
+  const [pendingLoads, setPendingLoads] = useState(0);
+  const isLoading = pendingLoads > 0;
   const [inboxOpen, setInboxOpen] = useState<boolean>(false);
   const inboxRef = useRef<NormalizedNotification[]>(inbox);
   const unreadSnapshotRef = useRef<UnreadSnapshot>(unreadSnapshot);
-  const unreadRefreshPromiseRef = useRef<Promise<UnreadSnapshot> | null>(null);
-  const inboxSyncPromiseRef = useRef<Promise<NormalizedNotification[]> | null>(null);
-  const unreadCooldownUntilRef = useRef<number>(0);
-  const inboxCooldownUntilRef = useRef<number>(0);
+  const scopeRef = useRef<SyncParams>({});
+  const version = useRef({ all: 0, archived: 0, unread: 0 });
+  const recentIds = useRef(new Set<string>());
+  const unreadCooldownUntilRef = useRef(0);
+  const inboxCooldownUntilRef = useRef(0);
 
-  inboxRef.current = inbox;
-  unreadSnapshotRef.current = unreadSnapshot;
+  // Ref updates are synchronous, even when React batches several socket
+  // messages. React state updaters must not have side effects in StrictMode.
+  const commitInbox = useCallback((items: NormalizedNotification[]) => {
+    inboxRef.current = items;
+    setInbox(items);
+  }, []);
 
-  const replaceNotifications = useCallback((items: RawNotification[] | unknown[], meta: ReplaceNotificationsMeta = {}) => {
-    const normalized = (items as RawNotification[]).map((item) => normalizeNotification(item, meta.source || 'api'));
-    setInbox((current) => mergeInboxItems(current, normalized));
-    if (meta.unreadSnapshot) {
-      setUnreadSnapshot((current) => applyUnreadSnapshot(current, meta.unreadSnapshot as UnreadSnapshot, true));
+  const remember = useCallback((items: NormalizedNotification[]) => {
+    const ids = recentIds.current;
+    for (const item of items) {
+      ids.delete(item.id);
+      ids.add(item.id);
+      if (ids.size > RECENT_DELIVERIES_LIMIT) ids.delete(ids.values().next().value!);
     }
-    if (meta.lastSyncAt) {
-      setLastSyncAt(meta.lastSyncAt);
-    }
-    return normalized;
   }, []);
 
   const updateUnreadSnapshot = useCallback((snapshot: UnreadSnapshot | Record<string, unknown>, options: UpdateUnreadSnapshotOptions = {}) => {
-    setUnreadSnapshot((current) => applyUnreadSnapshot(current, snapshot as UnreadSnapshot, options.replace === true));
+    ++version.current.unread;
+    if (options.role) setPanelRole(normalizeRole(options.role));
+    unreadSnapshotRef.current = applyUnreadSnapshot(unreadSnapshotRef.current, snapshot, options.replace);
+    setUnreadSnapshot(unreadSnapshotRef.current);
   }, []);
 
-  const refreshUnreadCounts = useCallback(
-    async (params: SyncParams = {}) => {
-      const now = Date.now();
-      if (now < unreadCooldownUntilRef.current) {
-        logger.info('[NotificationCenter] unread refresh skipped during cooldown', {
-          cooldownUntil: unreadCooldownUntilRef.current,
-          params
+  const replaceNotifications = useCallback((items: unknown[], meta: ReplaceNotificationsMeta = {}) => {
+    ++version.current.all;
+    const normalized = items.map((item) => normalizeNotification(item as RawNotification, meta.source));
+    // This is an authoritative first page. Rows omitted after a remote
+    // archive or expiration must disappear, even if cached locally.
+    remember(normalized);
+    commitInbox(mergeInboxItems([], normalized.filter(item => !item.isArchived)));
+    setNextCursor(meta.nextCursor ?? null);
+    if (meta.role) setPanelRole(normalizeRole(meta.role));
+    updateUnreadSnapshot(meta.unreadSnapshot ?? { total: normalized.filter(isUnread).length }, { replace: true });
+    setLastSyncAt(meta.lastSyncAt || new Date().toISOString());
+    return normalized;
+  }, [commitInbox, remember, updateUnreadSnapshot]);
+
+  const refreshUnreadCounts = useCallback(async (params: SyncParams = {}) => {
+    if (Date.now() < unreadCooldownUntilRef.current) return unreadSnapshotRef.current;
+    const revision = ++version.current.unread;
+    try {
+      const payload = await notificationsService.getUnreadCount(requestScope({ ...scopeRef.current, ...params }));
+      if (revision === version.current.unread) {
+        updateUnreadSnapshot(getUnreadSnapshotFromResponse(payload), { replace: true });
+      }
+    } catch (error) {
+      if ((error as HttpApiError)?.response?.status === 429) unreadCooldownUntilRef.current = Date.now() + 60_000;
+      logger.warn('[NotificationCenter] unread count refresh failed');
+    }
+    return unreadSnapshotRef.current;
+  }, [updateUnreadSnapshot]);
+
+  const syncNotifications = useCallback(async (params: SyncParams = {}) => {
+    const status = params.status === 'archived' ? 'archived' : 'all';
+    if (params.recipient_id != null) {
+      if (scopeRef.current.recipient_id != null && scopeRef.current.recipient_id !== params.recipient_id) {
+        ++version.current.archived;
+        inboxCooldownUntilRef.current = 0;
+        unreadCooldownUntilRef.current = 0;
+        setInboxOpen(false);
+        recentIds.current.clear();
+        setArchive([]);
+        setNextArchiveCursor(null);
+        setPanelRole(null);
+        replaceNotifications([], { unreadSnapshot: EMPTY_UNREAD_SNAPSHOT });
+      }
+      scopeRef.current = requestScope({
+        recipient_id: params.recipient_id,
+        recipient_type: params.recipient_type,
+        role: params.role,
+      });
+    }
+    if (Date.now() < inboxCooldownUntilRef.current) throw new Error('Notification requests temporarily rate limited');
+    const query = requestScope({ ...scopeRef.current, status, limit: 50, ...params });
+    const revision = ++version.current[status];
+    const before = status === 'all' && !params.cursor ? new Set(inboxRef.current.map(item => item.id)) : null;
+    setPendingLoads(count => count + 1);
+    try {
+      const payload = await notificationsService.getInbox(query) as InboxResponse;
+      if (revision !== version.current[status]) return inboxRef.current;
+      const items = extractItems(payload);
+      const cursor = payload.next_cursor ?? null;
+      if (before) {
+        // A live delivery can arrive while REST is in flight.
+        const arrivals = inboxRef.current.filter(item => !before.has(item.id));
+        const normalized = replaceNotifications(items, {
+          role: payload.role || query.role,
+          nextCursor: cursor,
+          unreadSnapshot: payload.unread_count == null ? undefined : { total: payload.unread_count }
         });
-        return unreadSnapshotRef.current;
-      }
-
-      if (unreadRefreshPromiseRef.current) {
-        return unreadRefreshPromiseRef.current;
-      }
-
-      unreadRefreshPromiseRef.current = (async () => {
-        try {
-          const payload = await notificationsService.getUnreadCount(params);
-          const snapshot = getUnreadSnapshotFromResponse(payload);
-          setUnreadSnapshot((current) => applyUnreadSnapshot(current, snapshot, true));
-          unreadCooldownUntilRef.current = 0;
-          return snapshot;
-        } catch (error) {
-          const err = error as HttpApiError;
-          const status = err?.response?.status;
-          if (status === 429) {
-            unreadCooldownUntilRef.current = Date.now() + 60_000;
-            logger.warn('[NotificationCenter] refreshUnreadCounts rate limited, cooling down', {
-              cooldownMs: 60_000,
-              params
-            });
-          } else {
-            logger.warn('[NotificationCenter] refreshUnreadCounts failed', error);
-          }
-          return unreadSnapshotRef.current;
-        } finally {
-          unreadRefreshPromiseRef.current = null;
-        }
-      })();
-
-      return unreadRefreshPromiseRef.current;
-    },
-    []
-  );
-
-  const syncNotifications = useCallback(
-    async (params: SyncParams = {}) => {
-      const now = Date.now();
-      if (now < inboxCooldownUntilRef.current) {
-        logger.info('[NotificationCenter] inbox sync skipped during cooldown', {
-          cooldownUntil: inboxCooldownUntilRef.current,
-          params
-        });
-        return inboxRef.current;
-      }
-
-      if (inboxSyncPromiseRef.current) {
-        return inboxSyncPromiseRef.current;
-      }
-
-      inboxSyncPromiseRef.current = (async () => {
-      setIsLoading(true);
-      try {
-        const [inboxResult, unreadResult] = await Promise.allSettled([
-          notificationsService.getInbox(params),
-          refreshUnreadCounts(params)
-        ]);
-
-        const inboxPayload = inboxResult.status === 'fulfilled' ? (inboxResult.value as InboxResponse) : null;
-        const unreadPayload = unreadResult.status === 'fulfilled' ? (unreadResult.value as UnreadSnapshot) : null;
-
-        if (inboxResult.status === 'rejected') {
-          const inboxError = inboxResult.reason as HttpApiError;
-          if (inboxError?.response?.status === 429) {
-            inboxCooldownUntilRef.current = Date.now() + 60_000;
-            unreadCooldownUntilRef.current = Date.now() + 60_000;
-            logger.warn('[NotificationCenter] inbox sync rate limited, cooling down', {
-              cooldownMs: 60_000,
-              params
-            });
-            return inboxRef.current;
-          }
-          throw inboxError;
-        }
-
-        const items = extractItems(inboxPayload);
-        const normalized = items.map((item) => normalizeNotification(item, 'api'));
-
-        setInbox((current) => {
-          const merged = mergeInboxItems(current, normalized);
-          if (params.replace === true) {
-            return normalized
-              .concat(current.filter((item) => !normalized.some((next) => String(next.id) === String(item.id))))
-              .sort((a, b) => {
-                const sequenceDiff = (Number(b.sequenceId) || 0) - (Number(a.sequenceId) || 0);
-                if (sequenceDiff !== 0) {
-                  return sequenceDiff;
-                }
-
-                return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
-              })
-              .slice(0, MAX_INBOX_ITEMS);
-          }
-          return merged;
-        });
-
-        if (inboxPayload?.unread_count !== undefined && unreadPayload?.total === undefined) {
-          setUnreadSnapshot((current) => applyUnreadSnapshot(current, {
-            total: Number(inboxPayload.unread_count || 0)
-          }));
-        }
-
-        if (unreadResult.status === 'rejected' && ((unreadResult.reason as HttpApiError)?.response?.status === 429)) {
-          unreadCooldownUntilRef.current = Date.now() + 60_000;
-          logger.warn('[NotificationCenter] unread snapshot refresh rate limited, cooling down', {
-            cooldownMs: 60_000,
-            params
-          });
-        }
-
-        setLastSyncAt(new Date().toISOString());
+        if (arrivals.length) commitInbox(mergeInboxItems(arrivals, inboxRef.current));
+        if (arrivals.length || payload.unread_count == null) await refreshUnreadCounts();
         return normalized;
-      } catch (error) {
-        const err = error as HttpApiError;
-        const status = err?.response?.status;
-        if (status === 429) {
-          inboxCooldownUntilRef.current = Date.now() + 60_000;
-          unreadCooldownUntilRef.current = Date.now() + 60_000;
-          logger.warn('[NotificationCenter] syncNotifications rate limited, cooling down', {
-            cooldownMs: 60_000,
-            params
-          });
-          return inboxRef.current;
-        }
-        logger.error('[NotificationCenter] syncNotifications failed', error);
-        throw error;
-      } finally {
-        setIsLoading(false);
-        inboxSyncPromiseRef.current = null;
       }
-      })();
+      const normalized = items.map(item => normalizeNotification(item));
+      remember(normalized);
+      if (status === 'archived') {
+        setArchive(current => mergeInboxItems(params.cursor ? current : [], normalized));
+        setNextArchiveCursor(cursor);
+      } else {
+        commitInbox(mergeInboxItems(inboxRef.current, normalized.filter(item => !item.isArchived)));
+        setNextCursor(cursor);
+      }
+      return normalized;
+    } catch (error) {
+      if (revision !== version.current[status]) return inboxRef.current;
+      if ((error as HttpApiError)?.response?.status === 429) {
+        inboxCooldownUntilRef.current = Date.now() + 60_000;
+        unreadCooldownUntilRef.current = inboxCooldownUntilRef.current;
+      }
+      logger.warn('[NotificationCenter] inbox request failed');
+      throw error;
+    } finally {
+      setPendingLoads(count => count - 1);
+    }
+  }, [commitInbox, refreshUnreadCounts, remember, replaceNotifications]);
 
-      return inboxSyncPromiseRef.current as Promise<NormalizedNotification[]>;
-    },
-    [refreshUnreadCounts]
-  );
-
-  const loadNotifications = useCallback(
-    async (params: SyncParams = {}) => syncNotifications(params),
-    [syncNotifications]
-  );
+  const loadNotifications = syncNotifications;
 
   const appendNotification = useCallback((event: RawNotification | Record<string, unknown>, source = 'ws') => {
-    const normalized = normalizeNotification(event, source);
-    setInbox((current) => {
-      const existingIdx = current.findIndex((item) => String(item.id) === String(normalized.id));
-      if (existingIdx >= 0) {
-        const next = [...current];
-        next[existingIdx] = replaceItemState(next[existingIdx], {
-          ...normalized,
-          isRead: next[existingIdx].isRead || normalized.isRead,
-          isSeen: next[existingIdx].isSeen || normalized.isSeen,
-          isArchived: next[existingIdx].isArchived || normalized.isArchived
-        });
-        return next;
-      }
-
-      if (isUnread(normalized)) {
-        setUnreadSnapshot((currentSnapshot) => {
-          const nextRole = normalized.role || 'unknown';
-          return {
-            ...currentSnapshot,
-            total: currentSnapshot.total + 1,
-            by_role: {
-              ...currentSnapshot.by_role,
-              [nextRole]: (currentSnapshot.by_role?.[nextRole] || 0) + 1
-            }
-          };
-        });
-      }
-
-      return mergeInboxItems(current, [normalized]);
-    });
-
-    return normalized;
-  }, []);
-
-  const markAsSeen = useCallback(async (notificationId: string | number) => {
-    setInbox((current) => current.map((item) => (
-      String(item.id) === String(notificationId)
-        ? replaceItemState(item, {
-            isSeen: true,
-            seenAt: new Date().toISOString(),
-            deliveryStatus: item.deliveryStatus === 'pending' ? 'seen' : item.deliveryStatus,
-            status: item.deliveryStatus === 'pending' ? 'seen' : item.status
-          })
-        : item
-    )));
-
-    try {
-      const response = await notificationsService.markSeen(notificationId);
-      await refreshUnreadCounts();
-      return response;
-    } catch (error) {
-      logger.warn('[NotificationCenter] markAsSeen failed, resyncing inbox', error);
-      await syncNotifications();
-      throw error;
-    }
-  }, [refreshUnreadCounts, syncNotifications]);
-
-  const markAsRead = useCallback(async (notificationId: string | number) => {
-    setInbox((current) => current.map((item) => (
-      String(item.id) === String(notificationId)
-        ? replaceItemState(item, {
-            isRead: true,
-            isSeen: true,
-            readAt: new Date().toISOString(),
-            seenAt: item.seenAt || new Date().toISOString(),
-            deliveryStatus: 'read',
-            status: 'read'
-          })
-        : item
-    )));
-
-    try {
-      const response = await notificationsService.markAsRead(notificationId);
-      await refreshUnreadCounts();
-      return response;
-    } catch (error) {
-      logger.warn('[NotificationCenter] markAsRead failed, resyncing inbox', error);
-      await syncNotifications();
-      throw error;
-    }
-  }, [refreshUnreadCounts, syncNotifications]);
-
-  const archiveNotification = useCallback(async (notificationId: string | number) => {
-    setInbox((current) => current.map((item) => (
-      String(item.id) === String(notificationId)
-        ? replaceItemState(item, {
-            isArchived: true,
-            isSeen: true,
-            isRead: true,
-            archivedAt: new Date().toISOString(),
-            readAt: item.readAt || new Date().toISOString(),
-            seenAt: item.seenAt || new Date().toISOString(),
-            deliveryStatus: 'archived',
-            status: 'archived'
-          })
-        : item
-    )));
-
-    try {
-      const response = await notificationsService.archiveNotification(notificationId);
-      await refreshUnreadCounts();
-      return response;
-    } catch (error) {
-      logger.warn('[NotificationCenter] archiveNotification failed, resyncing inbox', error);
-      await syncNotifications();
-      throw error;
-    }
-  }, [refreshUnreadCounts, syncNotifications]);
-
-  const markAllAsRead = useCallback(async (role: string | null = null, departmentKey: string | null = null) => {
-    setInbox((current) => current.map((item) => {
-      if (role && item.role && item.role !== normalizeRole(role)) {
-        return item;
-      }
-      return replaceItemState(item, {
-        isRead: true,
-        isSeen: true,
-        readAt: item.readAt || new Date().toISOString(),
-        seenAt: item.seenAt || new Date().toISOString(),
-        deliveryStatus: item.isArchived ? item.deliveryStatus : 'read',
-        status: item.isArchived ? item.status : 'read'
+    const item = normalizeNotification(event, source);
+    if (recentIds.current.has(item.id) || inboxRef.current.some(existing => existing.id === item.id)) return null;
+    remember([item]);
+    if (item.isArchived || (panelRole && item.role && panelRole !== item.role)) return null;
+    commitInbox(mergeInboxItems(inboxRef.current, [item]));
+    if (isUnread(item)) {
+      const current = unreadSnapshotRef.current;
+      const role = item.role || panelRole || 'unknown';
+      updateUnreadSnapshot({
+        total: current.total + 1,
+        by_role: { ...current.by_role, [role]: (current.by_role[role] ?? current.total) + 1 }
       });
+    }
+    return item;
+  }, [commitInbox, panelRole, remember, updateUnreadSnapshot]);
+
+  // Only commit confirmed changes. A failed request cannot leave an
+  // optimistic read/archive flag behind or roll back a newer user action.
+  const mutate = useCallback(async (
+    request: Promise<unknown>,
+    applies: (item: NormalizedNotification) => boolean,
+    action: 'seen' | 'read' | 'archived'
+  ) => {
+    const recipient = scopeRef.current.recipient_id;
+    const revision = version.current.all;
+    const unreadRevision = version.current.unread;
+    let response: unknown;
+    try {
+      response = await request;
+    } catch (error) {
+      if (revision === version.current.all) {
+        clearNotificationQueryCache();
+        // The server may have committed before the connection failed.
+        await syncNotifications().catch(() => undefined);
+      }
+      throw error;
+    }
+    if (scopeRef.current.recipient_id !== recipient) return response;
+    ++version.current.all;
+    const now = new Date().toISOString();
+    commitInbox(inboxRef.current.flatMap(item => {
+      if (!applies(item)) return [item];
+      if (action === 'archived') return [];
+      if (item.isRead) return [item];
+      const read = action === 'read';
+      return [{
+        ...item, isSeen: true, seenAt: item.seenAt || now, isRead: read,
+        readAt: read ? now : item.readAt, status: action, deliveryStatus: action
+      }];
     }));
+    const count = (response as UnreadCountResponse | undefined)?.unread_count;
+    if (count == null || unreadRevision !== version.current.unread) await refreshUnreadCounts();
+    else updateUnreadSnapshot({ total: count }, { replace: true });
+    return response;
+  }, [commitInbox, refreshUnreadCounts, syncNotifications, updateUnreadSnapshot]);
 
-    try {
-      const response = await notificationsService.markAllAsRead({
-        role,
-        department_key: departmentKey
-      });
-      await refreshUnreadCounts({ role, department_key: departmentKey });
-      return response;
-    } catch (error) {
-      logger.warn('[NotificationCenter] markAllAsRead failed, resyncing inbox', error);
-      await syncNotifications({ role, department_key: departmentKey });
-      throw error;
-    }
-  }, [refreshUnreadCounts, syncNotifications]);
+  const markAsSeen = useCallback((id: string | number) =>
+    mutate(notificationsService.markSeen(id), item => item.id === String(id), 'seen'), [mutate]);
 
-  const getNotificationsByRole = useCallback((role: string | null) => {
-    const normalizedRole = normalizeRole(role);
-    if (!normalizedRole) {
-      return inbox;
-    }
+  const markAsRead = useCallback((id: string | number) =>
+    mutate(notificationsService.markAsRead(id), item => item.id === String(id), 'read'), [mutate]);
 
-    const roleTypes = ROLE_NOTIFICATION_TYPES[normalizedRole as keyof typeof ROLE_NOTIFICATION_TYPES] || [];
-    return inbox.filter((item) => {
-      if (item.role) {
-        return item.role === normalizedRole;
-      }
-      if (!roleTypes.length) {
-        return true;
-      }
-      return roleTypes.includes(item.type);
-    });
-  }, [inbox]);
+  const archiveNotification = useCallback((id: string | number) =>
+    mutate(notificationsService.archiveNotification(id), item => item.id === String(id), 'archived'), [mutate]);
+
+  const resolveRole = useCallback((role: string | null) => {
+    const normalized = normalizeRole(role);
+    return normalized === 'doctor' ? panelRole : normalized;
+  }, [panelRole]);
+
+  const getNotificationsByRole = useCallback((role: string | null, archived = false) => {
+    const resolved = resolveRole(role);
+    const items = archived ? archive : inbox;
+    return items.filter(item => !resolved || !item.role || item.role === resolved);
+  }, [archive, inbox, resolveRole]);
+
+  const markAllAsRead = useCallback((role: string | null = null, departmentKey: string | null = null) => {
+    const resolved = resolveRole(role);
+    const targets = new Set(getNotificationsByRole(role).filter(item =>
+      !departmentKey || item.departmentKey === normalizeDepartmentKey(departmentKey)
+    ).map(item => item.id));
+    return mutate(notificationsService.markAllAsRead({
+      ...(resolved ? { role: resolved } : {}),
+      department_key: departmentKey
+    }), item => targets.has(item.id), 'read');
+  }, [getNotificationsByRole, mutate, resolveRole]);
 
   const getUnreadCount = useCallback((role: string | null = null) => {
-    const normalizedRole = normalizeRole(role);
-    if (!normalizedRole) {
-      return unreadSnapshot.total || inbox.filter((item) => isUnread(item)).length;
-    }
-
-    const snapshotCount = unreadSnapshot.by_role?.[normalizedRole];
-    if (typeof snapshotCount === 'number') {
-      return snapshotCount;
-    }
-
-    return getNotificationsByRole(normalizedRole).filter((item) => isUnread(item)).length;
-  }, [getNotificationsByRole, inbox, unreadSnapshot.by_role, unreadSnapshot.total]);
+    const resolved = resolveRole(role);
+    if (!resolved || resolved === panelRole) return unreadSnapshot.total;
+    return unreadSnapshot.by_role[resolved] ?? getNotificationsByRole(role).filter(isUnread).length;
+  }, [getNotificationsByRole, panelRole, resolveRole, unreadSnapshot]);
 
   const value = useMemo<NotificationCenterContextValue>(() => ({
     inbox,
+    panelRole,
+    nextCursor,
+    nextArchiveCursor,
     unreadSnapshot,
     lastSyncAt,
     isLoading,
@@ -966,6 +836,9 @@ export function NotificationCenterProvider({ children }: NotificationCenterProvi
     getUnreadCount
   }), [
     inbox,
+    panelRole,
+    nextCursor,
+    nextArchiveCursor,
     unreadSnapshot,
     lastSyncAt,
     isLoading,

@@ -30,6 +30,7 @@ import logger from '../../utils/logger';
 import notify from '../../services/notify';
 import { getErrorMessage } from '../../utils/errorHandler';
 import {
+  getRegistrarPaymentRefs,
   getRegistrarRecordRefs,
   findRegistrarRecordBySelectionKey,
   hasBackendAction,
@@ -38,6 +39,7 @@ import {
 import type { RegistrarRecordLike } from './registrarHelpers';
 import type { RegistrarWorklistLoadOutcome } from './useRegistrarWorklistData';
 import type { RegistrarPaymentInput, RegistrarPaymentSummary } from '../../api/registrarPayments';
+import { registrarPaymentHeaders } from '../../api/registrarPayments';
 
 /**
  * REG-FE-015 (audit 3803): серверный /registrar/records/actions батч
@@ -70,7 +72,7 @@ export const useRegistrarActions = ({ appointments, loadAppointments }: {
   loadAppointments: (opts?: Record<string, unknown>) => Promise<RegistrarWorklistLoadOutcome | void> | void;
 }) => {
   const runRegistrarRecordAction = useCallback(async (record: Record<string, unknown>, action: string, payload: Record<string, unknown> = {}) => {
-    const records = getRegistrarRecordRefs(record);
+    const records = action === 'mark_paid' ? getRegistrarPaymentRefs(record) : getRegistrarRecordRefs(record);
     if (records.length === 0) {
       logger.warn('RegistrarPanel: action requires backend record refs', { action });
       notify.error('Недостаточно данных для выполнения действия');
@@ -82,11 +84,12 @@ export const useRegistrarActions = ({ appointments, loadAppointments }: {
       return null;
     }
 
-    const response = await api.post('/registrar/records/actions', {
-      ...payload,
-      action,
-      records,
-    });
+    const command = { ...payload, action, records };
+    const response = action === 'mark_paid'
+      ? await api.post('/registrar/records/actions', command, {
+          headers: await registrarPaymentHeaders(command),
+        })
+      : await api.post('/registrar/records/actions', command);
     return response.data;
   }, []);
 
@@ -120,7 +123,8 @@ export const useRegistrarActions = ({ appointments, loadAppointments }: {
   }, [loadAppointments, runRegistrarRecordAction]);
 
   const handlePayment = useCallback(async (appointment: Record<string, unknown>, paymentData: RegistrarPaymentInput): Promise<RegistrarPaymentSummary> => {
-    const result = await runRegistrarRecordAction(appointment, 'mark_paid', paymentData as unknown as Record<string, unknown>);
+    const { amount, method, payment_snapshot } = paymentData;
+    const result = await runRegistrarRecordAction(appointment, 'mark_paid', { amount, method, payment_snapshot });
     if (!result?.success || Number(result.failed_count) > 0 || !result.payment_summary) {
       throw new Error('Payment was not confirmed. Refresh payment details.');
     }

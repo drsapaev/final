@@ -23596,7 +23596,7 @@ export type paths = {
         /**
          * Mark Visit As Paid
          * @description Отметить визит как оплаченный.
-         *     Создаёт платёж на полную сумму услуг визита.
+         *     Создаёт платёж на остаток задолженности по визиту.
          */
         post: operations["mark_visit_as_paid_api_v1_cashier_visits__visit_id__mark_paid_post"];
         delete?: never;
@@ -26174,6 +26174,11 @@ export type components = {
              * @enum {string}
              */
             mode: "legacy" | "configured";
+            /**
+             * Layout
+             * @enum {string}
+             */
+            layout: "one_level" | "two_level";
             /** Version */
             version: number;
             /** Tabs */
@@ -32130,6 +32135,11 @@ export type components = {
                 [key: string]: string;
             } | null;
         };
+        /** FCMUnregisterRequest */
+        FCMUnregisterRequest: {
+            /** Device Token */
+            device_token: string;
+        };
         /**
          * FeatureFlagCreateRequest
          * @description Запрос на создание фича-флага
@@ -34426,6 +34436,8 @@ export type components = {
         LabReportInstanceSummaryOut: {
             /** Id */
             id: number;
+            /** Order Id */
+            order_id?: number | null;
             /** Patient Id */
             patient_id: number;
             /** Visit Id */
@@ -36340,6 +36352,31 @@ export type components = {
             permissions?: string[];
         };
         /**
+         * MobilePushTestResponse
+         * @description FCM acceptance is independent of the persistent inbox entry.
+         */
+        MobilePushTestResponse: {
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "success" | "error";
+            /** Message */
+            message: string;
+            /** Inbox Saved */
+            inbox_saved: boolean;
+            /**
+             * Fcm Status
+             * @enum {string}
+             */
+            fcm_status: "accepted" | "failed" | "unknown" | "skipped";
+            /**
+             * Timestamp
+             * Format: date-time
+             */
+            timestamp: string;
+        };
+        /**
          * MobileQuickStats
          * @description Быстрая статистика для мобильного приложения
          */
@@ -36759,7 +36796,7 @@ export type components = {
             push_enabled: boolean;
             /**
              * Sms Enabled
-             * @default true
+             * @default false
              */
             sms_enabled: boolean;
             /**
@@ -42598,6 +42635,8 @@ export type components = {
             target_kind: "profile" | "doctor";
             /** Target Id */
             target_id: number;
+            /** Parent Profile Id */
+            parent_profile_id?: number | null;
             /** Title */
             title?: string | null;
             /**
@@ -42622,6 +42661,11 @@ export type components = {
              * @enum {string}
              */
             mode: "legacy" | "configured";
+            /**
+             * Layout
+             * @enum {string}
+             */
+            layout: "one_level" | "two_level";
             /** Version */
             version: number;
             /** Tabs */
@@ -42631,10 +42675,15 @@ export type components = {
         };
         /** RegistrarTabsUpdate */
         RegistrarTabsUpdate: {
-            /** Expected Version */
-            expected_version: number;
             /** Tabs */
             tabs: components["schemas"]["RegistrarTabInput"][];
+            /** Expected Version */
+            expected_version: number;
+            /**
+             * Layout
+             * @enum {string}
+             */
+            layout?: "one_level" | "two_level";
             /**
              * Reason
              * @constant
@@ -42811,6 +42860,8 @@ export type components = {
             target_kind: "profile" | "doctor";
             /** Target Id */
             target_id: number;
+            /** Parent Profile Id */
+            parent_profile_id?: number | null;
             /** Custom Title */
             custom_title: string | null;
             /** Title */
@@ -48207,8 +48258,28 @@ export type components = {
             /** Description */
             description?: string | null;
         };
-        /** NotificationStatsResponse */
+        /**
+         * NotificationStatsResponse
+         * @description Legacy totals count inbox deliveries. External history is tracked separately.
+         */
         app__schemas__notification__NotificationStatsResponse: {
+            /** Events Created */
+            events_created: number;
+            /** Inbox Saved */
+            inbox_saved: number;
+            /** Inbox Seen */
+            inbox_seen: number;
+            /** Inbox Read */
+            inbox_read: number;
+            /**
+             * External History
+             * @description Recorded external attempts by channel and status, independent of inbox totals
+             */
+            external_history: {
+                [key: string]: {
+                    [key: string]: number;
+                };
+            };
             /** Total Sent */
             total_sent: number;
             /** Successful */
@@ -56469,6 +56540,7 @@ export interface operations {
             query?: {
                 /** @description Дата очереди (YYYY-MM-DD), по умолчанию сегодня */
                 target_date?: string | null;
+                expected_daily_queue_id?: number | null;
             };
             header?: never;
             path: {
@@ -67816,10 +67888,10 @@ export interface operations {
     };
     board_state_api_v1_board_state_get: {
         parameters: {
-            query: {
+            query?: {
                 department?: string | null;
-                /** @description YYYY-MM-DD */
-                date: string;
+                /** @description YYYY-MM-DD; defaults to the clinic queue day */
+                date?: string | null;
                 board?: string | null;
             };
             header?: never;
@@ -73581,6 +73653,7 @@ export interface operations {
             query?: {
                 limit?: number;
                 offset?: number;
+                delivery_id?: string | null;
             };
             header?: never;
             path?: never;
@@ -73680,9 +73753,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["MobilePushTestResponse"];
                 };
             };
         };
@@ -80029,7 +80100,11 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["FCMUnregisterRequest"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -80040,6 +80115,15 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -84760,6 +84844,7 @@ export interface operations {
         parameters: {
             query?: {
                 patient_id?: number | null;
+                order_id?: number | null;
                 visit_ids?: number[] | null;
                 status?: string | null;
                 limit?: number;

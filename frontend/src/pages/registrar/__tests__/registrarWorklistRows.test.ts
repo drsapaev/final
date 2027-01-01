@@ -177,6 +177,39 @@ describe('computeRegistrarWorklistRows (PR-UI-13-2)', () => {
     expect(rows).toHaveLength(1);
   });
 
+  it.each([null, 'cardio'])('matches only the selected patient before grouping in %s', activeTab => {
+    const input = {
+      appointments: asAppointments([
+        appt({ id: '41', patient_id: 52, patient_fio: 'SYNTHETIC-OTHER', queue_tag: 'cardiology' }),
+        appt({ id: '53', patient_id: 41, patient_fio: 'SYNTHETIC-SELECTED', queue_tag: 'cardiology' }),
+      ]),
+      activeTab, queueProfiles: profiles, services: {}, fallbackPatientLabel: FALLBACK,
+      statusFilter: null, searchQuery: '41', patientFilter: 41,
+    };
+    expect(computeRegistrarWorklistRows(input).map(row => row.patient_id)).toEqual([41]);
+    expect(computeRegistrarWorklistRows({ ...input, searchQuery: 'other' }).map(row => row.patient_id)).toEqual([41]);
+    expect(computeRegistrarWorklistRows({ ...input, patientFilter: null })).toEqual([]);
+  });
+
+  it.each([null, 'cardio'])('keeps mixed names distinct from phone digits on tab %s', (activeTab) => {
+    const input = {
+      appointments: asAppointments([
+        appt({ id: '71', patient_id: 71, queue_tag: 'cardiology', patient_fio: 'SYNTHETIC-A42', services: ['CODE42'] }),
+        appt({ id: '72', patient_id: 72, queue_tag: 'cardiology', patient_fio: 'SYNTHETIC-B', patient_phone: '000-42' }),
+      ]),
+      activeTab, statusFilter: null, queueProfiles: profiles, services: {}, fallbackPatientLabel: FALLBACK,
+    };
+    const matches = (searchQuery: string) =>
+      computeRegistrarWorklistRows({ ...input, searchQuery }).map(row => row.patient_fio);
+
+    expect(matches('synthetic-a42')).toEqual(['SYNTHETIC-A42']);
+    expect(matches('нет42')).toEqual([]);
+    expect(matches('+0 (00) 4-2')).toEqual(['SYNTHETIC-B']);
+    expect(matches('0042')).toEqual(['SYNTHETIC-B']);
+    expect(matches('42').sort()).toEqual(['SYNTHETIC-A42', 'SYNTHETIC-B']);
+    if (!activeTab) expect(matches('code42')).toEqual(['SYNTHETIC-A42']);
+  });
+
   it('search matches FIO (case-insensitive), record id, and phone digits; letter-only query filters via remaining branches (RQ-02)', () => {
     const base = {
       appointments: asAppointments([

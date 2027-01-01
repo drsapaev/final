@@ -9,7 +9,7 @@ Audit report: /home/z/my-project/download/AUDIT_PR1_MOBILE_EXTENDED.md
 """
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta, time
+from datetime import date, datetime, time, timedelta
 from uuid import uuid4
 
 import pytest
@@ -18,7 +18,6 @@ from app.core.security import get_password_hash
 from app.models.appointment import Appointment
 from app.models.clinic import Doctor, Schedule, ServiceCategory
 from app.models.patient import Patient
-from app.models.service import Service
 from app.models.user import User
 
 
@@ -106,6 +105,75 @@ def test_search_doctors_returns_200(client, db_session) -> None:
     payload = response.json()
     assert "doctors" in payload
     assert "total_found" in payload
+
+
+@pytest.mark.parametrize(
+    ("timezone_name", "utc_instant", "weekday", "next_slot"),
+    [
+        ("Asia/Tashkent", "2026-12-27T20:30:00+00:00", 6, "2027-01-03"),
+        ("America/Los_Angeles", "2026-12-28T01:30:00+00:00", 0, "2026-12-28"),
+    ],
+)
+def test_search_doctors_uses_one_clinic_day_for_weekly_hints(
+    client, db_session, monkeypatch, timezone_name, utc_instant, weekday, next_slot
+) -> None:
+    from zoneinfo import ZoneInfo
+
+    from app.crud import clinic
+    from app.models.clinic import ClinicSettings
+
+    instant = datetime.fromisoformat(utc_instant)
+    expected_day = instant.astimezone(ZoneInfo(timezone_name)).date()
+    assert instant.date().weekday() == weekday
+    assert expected_day.weekday() != weekday
+
+    class HostDate(date):
+        @classmethod
+        def today(cls):
+            return instant.date()
+
+    monkeypatch.setattr(clinic, "_date", HostDate)
+    # The route must use the settings-backed clinic-day service once. Its
+    # clock is fixed here to keep the request deterministic across host zones.
+    calls = []
+
+    def fixed_clinic_day(db):
+        calls.append(True)
+        zone = ZoneInfo(clinic.get_queue_settings(db)["timezone"])
+        return instant.astimezone(zone).date()
+
+    monkeypatch.setattr(clinic, "clinic_today", fixed_clinic_day)
+    setting = db_session.query(ClinicSettings).filter_by(key="timezone").first()
+    if setting is None:
+        setting = ClinicSettings(key="timezone", category="queue")
+        db_session.add(setting)
+    setting.category = "queue"
+    setting.value = timezone_name
+    label = f"weekly-{_suffix()}"
+    doctor = _make_doctor(db_session, label=label)
+    db_session.add(
+        Schedule(
+            doctor_id=doctor.id,
+            weekday=weekday,
+            active=True,
+            start_time=time(9),
+            end_time=time(17),
+        )
+    )
+    db_session.commit()
+    user, _patient = _make_patient_user(db_session, label="weekly")
+    headers = _patient_headers(client, user)
+    response = client.post(
+        "/api/v1/mobile/doctors/search",
+        json={"name": label, "limit": 5},
+        headers=headers,
+    )
+    assert response.status_code == 200, response.text
+    rows = response.json()["doctors"]
+    assert len(rows) == 1 and rows[0]["id"] == doctor.id
+    assert rows[0]["available_today"] is False
+    assert rows[0]["next_available_slot"] == next_slot
+    assert calls == [True]
 
 
 # ==================== 2. GET /doctors/{id}/schedule ====================
@@ -435,3 +503,60 @@ def test_get_notification_settings_returns_200(client, db_session) -> None:
     payload = response.json()
     assert "push_enabled" in payload
     assert "sms_enabled" in payload
+
+
+def test_mobile_notification_categories_and_channels_are_independent(client, db_session):
+    from itertools import product
+
+    from app.crud.user import get_notification_settings, update_notification_settings
+    from app.models.user_profile import UserNotificationSettings, UserPreferences
+    from app.services.notifications_pkg import NotificationSenderService
+
+    user, _ = _make_patient_user(db_session, label="categories")
+    headers = _patient_headers(client, user)
+    path = "/api/v1/mobile/settings/notifications"
+    sender = NotificationSenderService()
+    assert client.get(path, headers=headers).json()["sms_enabled"] is False
+    assert db_session.query(UserPreferences).filter_by(user_id=user.id).count() == 0
+
+    assert not sender._channel_opted_in(
+        db=db_session, user_id=user.id, channel="sms", event_type="lab_results"
+    )
+    disabled = {
+        "push_enabled": False, "sms_enabled": False, "email_enabled": False,
+        "appointment_reminders": True, "lab_results": True, "promotions": False,
+    }
+    assert client.put(path, headers=headers, json=disabled).status_code == 200
+    db_session.expire_all()
+    assert client.get(path, headers=headers).json() == disabled
+    for channel in ("push", "email", "sms"):
+        assert not sender._channel_opted_in(
+            db=db_session, user_id=user.id, channel=channel, event_type="appointment_reminder"
+        )
+
+    partial = {"push_enabled": True, "lab_results": False}
+    assert client.put(path, headers=headers, json=partial).status_code == 200
+    db_session.expire_all()
+    assert client.get(path, headers=headers).json() == {**disabled, **partial}
+    for event, expected in (
+        ("lab_results", False), ("lab_result_sent_confirmation", False), ("queue_position", True),
+    ):
+        assert sender._channel_opted_in(
+            db=db_session, user_id=user.id, channel="push", event_type=event
+        ) is expected
+
+    # All six switches round-trip independently, including an existing
+    # event-specific opt-out that the coarse mobile settings must not clear.
+    notif = db_session.query(UserNotificationSettings).filter_by(user_id=user.id).one()
+    notif.push_appointment_reminder = False
+    db_session.commit()
+    keys = tuple(get_notification_settings(db_session, user_id=user.id))
+    assert len(keys) == 6
+    for values in product((False, True), repeat=len(keys)):
+        requested = dict(zip(keys, values, strict=True))
+        update_notification_settings(db_session, user_id=user.id, settings=requested)
+        db_session.expire_all()
+        assert get_notification_settings(db_session, user_id=user.id) == requested
+    assert not sender._channel_opted_in(
+        db=db_session, user_id=user.id, channel="push", event_type="appointment_reminder"
+    )

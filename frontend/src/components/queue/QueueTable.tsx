@@ -70,6 +70,7 @@ const STATUS_MAP: Record<string, { variant: string; label: string; icon: LucideI
   'waiting':     { variant: 'warning',   label: 'Ожидает',   icon: Clock },
   'called':      { variant: 'info',      label: 'Вызван',    icon: Bell },
   'in_progress': { variant: 'primary',   label: 'На приеме', icon: UserRound },
+  'diagnostics': { variant: 'info',      label: 'На диагностике', icon: Clock },
   'completed':   { variant: 'success',   label: 'Завершен',  icon: CheckCircle2 },
   'cancelled':   { variant: 'secondary', label: 'Отменен',   icon: XCircle },
   'no_show':     { variant: 'secondary', label: 'Не явился', icon: UserRoundX }

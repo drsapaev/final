@@ -205,8 +205,11 @@ class VisitsApiService:
             "discount_mode": "none",
             "approval_status": "none",
         }
-        if hasattr(table.c, "planned_date") and payload.planned_date is not None:
-            ins_values["planned_date"] = payload.planned_date
+        if payload.planned_date is not None:
+            if "visit_date" in table.c:
+                ins_values["visit_date"] = payload.planned_date
+            elif "planned_date" in table.c:
+                ins_values["planned_date"] = payload.planned_date
         if hasattr(table.c, "source"):
             ins_values["source"] = payload.source or "desk"
 
@@ -236,7 +239,7 @@ class VisitsApiService:
             description=f"Создан визит ID={visit_id}",
         )
         self.repository.commit()
-        return dict(row)
+        return {**row, "planned_date": row.get("visit_date", row.get("planned_date"))}
 
     def get_visit(self, *, visit_id: int) -> dict[str, Any]:
         visits_table = self._visits()

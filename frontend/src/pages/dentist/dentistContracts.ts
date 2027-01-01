@@ -50,7 +50,7 @@ export type SelectedPatient = {
 export type DoctorPanelState = {
   activeTab: string;
   setActiveTab: (tab: string) => void;
-  handleTabChange: (tab: string) => void;
+  handleTabChange: (tab: string, beforeTransition?: () => void, options?: { clearPatientLink?: boolean }) => void;
   patientIdFromUrl: number | null;
   visitIdFromUrl: number | null;
   selectedPatient: SelectedPatient | null;

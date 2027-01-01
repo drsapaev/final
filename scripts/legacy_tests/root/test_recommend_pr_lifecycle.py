@@ -3,8 +3,10 @@ import unittest
 from scripts.recommend_pr_lifecycle import (
     KNOWN_LIFECYCLE_LABELS,
     PullRequestContext,
+    _event_to_context,
     classify_source,
     recommend,
+    render_comment,
 )
 from test_check_pr_review_template import VALID_RUNTIME_BODY
 
@@ -66,6 +68,67 @@ class RecommendPRLifecycleTests(unittest.TestCase):
         self.assertIn("source:dependabot", rec.labels)
         self.assertIn("risk:deps", rec.labels)
 
+    def test_verified_dependabot_body_is_exempt_but_needs_review_and_tests(self):
+        for author in ("app/dependabot", "dependabot[bot]"):
+            with self.subTest(author=author):
+                pr = ctx(
+                    author_login=author,
+                    head_ref="dependabot/npm_and_yarn/root-npm-minor-patch",
+                    title="deps(deps): bump package group",
+                    body="Automatically generated release notes.",
+                    files=("package-lock.json",),
+                )
+                rec = recommend(pr)
+                comment = render_comment(pr, rec)
+                self.assertIsNone(rec.gate_passed)
+                self.assertEqual(rec.gate_errors, ())
+                self.assertNotIn("pr-gate:failed", rec.labels)
+                self.assertNotIn("pr-gate:passed", rec.labels)
+                self.assertIn("decision:needs-review", rec.labels)
+                self.assertIn("decision:needs-tests", rec.labels)
+                self.assertNotIn("decision:safe-to-merge-candidate", rec.labels)
+                self.assertIn("Body gate: `not applicable (Dependabot-generated body)`", comment)
+                self.assertNotIn("Body gate gaps", comment)
+                self.assertNotIn("Fill the required gate sections", comment)
+                self.assertIn("required CI", comment)
+
+    def test_dependabot_branch_hint_does_not_exempt_human_author(self):
+        pr = ctx(
+            author_login="drsapaev",
+            head_ref="dependabot/npm_and_yarn/root-npm-minor-patch",
+            title="deps(deps): dependency update",
+            body="Missing human review template.",
+            files=("package-lock.json",),
+        )
+        rec = recommend(pr)
+        comment = render_comment(pr, rec)
+        self.assertIn("source:dependabot", rec.labels)
+        self.assertIs(rec.gate_passed, False)
+        self.assertTrue(rec.gate_errors)
+        self.assertIn("pr-gate:failed", rec.labels)
+        self.assertIn("Body gate gaps", comment)
+        self.assertIn("Fill the required gate sections", comment)
+
+    def test_missing_author_login_does_not_use_display_name_for_exemption(self):
+        event = {"pull_request": {
+            "title": "Dependency update",
+            "body": "Missing human review template.",
+            "base": {"ref": "main"},
+            "head": {"ref": "dependabot/npm_and_yarn/root-npm-minor-patch"},
+            "user": {"name": "dependabot[bot]"},
+        }}
+        pr = _event_to_context(event, ("package-lock.json",))
+        self.assertEqual(pr.author_login, "")
+        self.assertIs(recommend(pr).gate_passed, False)
+
+    def test_valid_human_body_gate_remains_passed(self):
+        pr = ctx()
+        rec = recommend(pr)
+        self.assertIs(rec.gate_passed, True)
+        self.assertIn("pr-gate:passed", rec.labels)
+        self.assertIn("Body gate: `passed`", render_comment(pr, rec))
+        self.assertIn("decision:needs-review", rec.labels)
+
     def test_ai_runtime_without_validation_needs_review_and_tests(self):
         rec = recommend(
             ctx(
@@ -87,6 +150,56 @@ class RecommendPRLifecycleTests(unittest.TestCase):
             any("close manually" in action for action in rec.next_actions),
             rec.next_actions,
         )
+
+    def test_notification_duplicate_write_fix_is_not_a_duplicate_pr(self):
+        rec = recommend(ctx(
+            title="fix(notifications): isolate pending saves and avoid duplicate channel settings writes",
+            body=VALID_RUNTIME_BODY + "\n\nFollow up on merged #4710; remove duplicate PUT retries.",
+            head_ref="codex/notification-settings-save-20270101",
+            files=("frontend/src/components/settings/NotificationPreferences.tsx",),
+        ))
+
+        self.assertNotIn("decision:possible-duplicate", rec.labels)
+        self.assertIn("decision:needs-review", rec.labels)
+        self.assertIs(rec.gate_passed, True)
+        self.assertNotIn("decision:safe-to-merge-candidate", rec.labels)
+
+    def test_technical_duplicate_words_are_not_pr_relationships(self):
+        for title, body, branch in (
+            ("Prevent duplicate requests", "Deduplicate retries and duplicate records.", "fix/duplicate-requests"),
+            ("Fix ticket replacement", "An issued ticket supersedes the old ticket; the old receipt is superseded by the new receipt.", "fix/ticket-replacement"),
+            ("Repair duplicate PR comments", "Avoid duplicate PR comments in a workflow.", "fix/duplicate-pr-comments"),
+        ):
+            with self.subTest(title=title):
+                rec = recommend(ctx(title=title, body=VALID_RUNTIME_BODY + "\n\n" + body, head_ref=branch))
+                self.assertNotIn("decision:possible-duplicate", rec.labels)
+                self.assertIn("decision:needs-review", rec.labels)
+
+    def test_explicit_pr_duplicate_or_replacement_signals_are_preserved(self):
+        for title, body, branch in (
+            ("possible duplicate of #290", "", "feature/runtime"),
+            ("Duplicate PR #290", "", "feature/runtime"),
+            ("Runtime correction", "Duplicate of [#123](https://github.com/drsapaev/final/pull/123)", "feature/runtime"),
+            ("Runtime correction", "Supersedes: PR #123", "feature/runtime"),
+            ("Runtime correction", "Duplicate of drsapaev/final#123", "feature/runtime"),
+            ("Possible duplicate", "", "feature/runtime"),
+            ("Runtime correction", "This PR is a duplicate.", "feature/runtime"),
+            ("Runtime correction", "This is a duplicate.", "feature/runtime"),
+            ("Duplicate: #290", "", "feature/runtime"),
+            ("Repair duplicate writes", "This PR duplicates #290.", "feature/runtime"),
+            ("Runtime correction", "Duplicate of https://github.com/drsapaev/final/pull/290", "feature/runtime"),
+            ("Supersedes #290", "", "feature/runtime"),
+            ("Runtime correction", "Superseded by PR #290.", "feature/runtime"),
+            ("Replaces #290", "", "feature/runtime"),
+            ("Same as #290", "", "feature/runtime"),
+            ("Runtime correction", "This PR supersedes the previous PR.", "feature/runtime"),
+            ("Runtime correction", "", "codex/duplicate-of-290"),
+        ):
+            with self.subTest(title=title, body=body, branch=branch):
+                rec = recommend(ctx(title=title, body=VALID_RUNTIME_BODY + "\n\n" + body, head_ref=branch))
+                self.assertIn("decision:possible-duplicate", rec.labels)
+                self.assertNotIn("decision:should-close-candidate", rec.labels)
+                self.assertTrue(any("close manually" in action for action in rec.next_actions))
 
     def test_unrelated_labels_are_not_known_lifecycle_labels(self):
         self.assertNotIn("team:clinic", KNOWN_LIFECYCLE_LABELS)

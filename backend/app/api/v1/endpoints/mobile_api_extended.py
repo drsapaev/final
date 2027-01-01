@@ -158,7 +158,7 @@ class NotificationSettingsRequest(BaseModel):
     """Настройки уведомлений"""
 
     push_enabled: bool = True
-    sms_enabled: bool = True
+    sms_enabled: bool = False
     email_enabled: bool = True
     appointment_reminders: bool = True
     lab_results: bool = True
@@ -185,6 +185,8 @@ async def search_doctors(
             exclude_internal_only=True,
         )
 
+        # Both weekly hints share the same clinic day even across midnight.
+        clinic_date = crud_doctor.clinic_today(db)
         result = []
         for doctor in doctors:
             # Получаем статистику врача
@@ -201,10 +203,10 @@ async def search_doctors(
                     "rating": avg_rating or 0.0,
                     "total_patients": total_patients,
                     "available_today": crud_doctor.is_doctor_available_today(
-                        db, doctor.id
+                        db, doctor.id, clinic_date=clinic_date
                     ),
                     "next_available_slot": crud_doctor.get_next_available_slot(
-                        db, doctor.id
+                        db, doctor.id, clinic_date=clinic_date
                     ),
                     "consultation_fee": (
                         float(doctor.price_default)
@@ -816,14 +818,16 @@ async def update_notification_settings(
 ):
     """Обновление настроек уведомлений"""
     try:
-        # Обновляем настройки пользователя
+        fields = {
+            "push_enabled": "push_notifications",
+            "sms_enabled": "sms_notifications",
+            "email_enabled": "email_notifications",
+            "appointment_reminders": "appointment_reminders",
+            "lab_results": "lab_results_notifications",
+            "promotions": "promotions_notifications",
+        }
         settings_data = {
-            "push_notifications": request.push_enabled,
-            "sms_notifications": request.sms_enabled,
-            "email_notifications": request.email_enabled,
-            "appointment_reminders": request.appointment_reminders,
-            "lab_results_notifications": request.lab_results,
-            "promotions_notifications": request.promotions,
+            fields[key]: value for key, value in request.model_dump(exclude_unset=True).items()
         }
 
         crud_user.update_notification_settings(
@@ -833,7 +837,7 @@ async def update_notification_settings(
         return {
             "success": True,
             "message": "Настройки уведомлений обновлены",
-            "settings": settings_data,
+            "settings": crud_user.get_notification_settings(db, user_id=current_user.id),
         }
 
     except Exception as exc:
@@ -851,7 +855,7 @@ async def get_notification_settings(
 
         return {
             "push_enabled": settings.get("push_notifications", True),
-            "sms_enabled": settings.get("sms_notifications", True),
+            "sms_enabled": settings.get("sms_notifications", False),
             "email_enabled": settings.get("email_notifications", True),
             "appointment_reminders": settings.get("appointment_reminders", True),
             "lab_results": settings.get("lab_results_notifications", True),

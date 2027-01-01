@@ -1,6 +1,6 @@
 import React from 'react';
 import '@testing-library/jest-dom';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ThemeProvider } from '@/contexts/ThemeContext';
 import i18n from '@/i18n';
@@ -45,6 +45,18 @@ beforeEach(async () => {
 });
 
 describe('EMRHIST-FE-002 (diff): responses are bound to the request identity', () => {
+  it('names the comparison and closes with Escape from inside the dialog', async () => {
+    getMock.mockResolvedValueOnce({ data: { changes: [] } });
+    const onClose = vi.fn();
+    render(<ThemeProvider>
+      <EMRDiffViewer visitId={5} versionFrom={1} versionTo={2} onClose={onClose} />
+    </ThemeProvider>);
+    const dialog = screen.getByRole('dialog', { name: /Сравнить версии v1 → v2/ });
+    expect(await screen.findByText('Нет различий между версиями')).toBeInTheDocument();
+    fireEvent.keyDown(dialog, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
   it('a late visit-A diff cannot overwrite visit B\'s diff', async () => {
     let resolveA: ((v: unknown) => void) | null = null;
     getMock.mockImplementation((url: string) => {
@@ -129,4 +141,29 @@ describe('EMRHIST-FE-002 (diff): responses are bound to the request identity', (
     expect(screen.getByText('Сводка различий B')).toBeInTheDocument();
     expect(screen.queryByText(/Не удалось загрузить сравнение/)).toBeNull();
   });
+});
+
+describe('live conflict comparison', () => {
+  const props = { visitId: 5, versionFrom: 9, versionTo: 2, patientId: 7,
+    localDraft: { notes: 'DEV-DEMO local', vitals: { pulse: 0, rate: 1 } } };
+  const server = { visit_id: 5, patient_id: 7, row_version: 9, version: 3,
+    data: { notes: 'DEV-DEMO server', vitals: { rate: 1, pulse: 0 } } };
+
+  it('compares the saved row to unsaved edits, independent of history versions', async () => {
+    getMock.mockResolvedValueOnce({ data: server });
+    render(<ThemeProvider><EMRDiffViewer {...props} /></ThemeProvider>);
+    expect(await screen.findByText('DEV-DEMO local')).toBeVisible();
+    expect(screen.getByText('DEV-DEMO server')).toBeVisible();
+    expect(screen.getAllByRole('listitem')).toHaveLength(1);
+    expect(getMock.mock.calls[0][0]).toBe('/v2/emr/5');
+  });
+
+  it.each([{ visit_id: 6 }, { patient_id: 8 }, { row_version: 10 }, { data: null }])(
+    'rejects a mismatched or missing server snapshot %o', async patch => {
+      getMock.mockResolvedValueOnce({ data: { ...server, ...patch } });
+      render(<ThemeProvider><EMRDiffViewer {...props} /></ThemeProvider>);
+      expect(await screen.findByRole('alert')).toBeVisible();
+      expect(screen.queryByText('DEV-DEMO server')).toBeNull();
+      expect(screen.queryByText('DEV-DEMO local')).toBeNull();
+    });
 });

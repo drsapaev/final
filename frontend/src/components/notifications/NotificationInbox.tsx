@@ -1,5 +1,10 @@
+import { HEADER_PORTAL_Z } from '../../theme/zLayers';
 
 import { useMemo, useState } from 'react';
+import { useLocation } from 'react-router-dom';
+import { getRoleHomeRoute, hasRouteAccess } from '../../routing/routeSelectors';
+import { canReadLabReports } from '../search/globalSearchAccess';
+import { destination, validId } from '../search/searchDestination';
 import {
   Archive,
   CheckCheck,
@@ -17,17 +22,10 @@ import { useGuardedLabNavigate } from '../laboratory/LabDirtyGuardContext';
 import React from 'react';
 import { safeJsonParse } from '../../utils/safeJsonParse';
 
-const STATUS_FILTER_OPTIONS = [
-  { value: 'all', label: '\u0412\u0441\u0435' },
-  { value: 'unread', label: '\u041d\u0435\u043f\u0440\u043e\u0447\u0438\u0442\u0430\u043d\u043d\u044b\u0435' },
-  { value: 'seen', label: '\u041f\u0440\u043e\u0441\u043c\u043e\u0442\u0440\u0435\u043d\u043d\u044b\u0435' },
-  { value: 'archived', label: '\u0410\u0440\u0445\u0438\u0432' }
-];
-
-function formatDate(value: string | null | undefined) {
+function formatDate(value: string | null | undefined, language: string) {
   if (!value) return '';
   try {
-    return new Date(value).toLocaleString('ru-RU');
+    return new Date(value).toLocaleString(language);
   } catch {
     return value;
   }
@@ -36,6 +34,7 @@ function formatDate(value: string | null | undefined) {
 function getSeverityStyle(severity = 'info') {
   switch (String(severity).toLowerCase()) {
     case 'critical':
+    case 'error':
     case 'danger':
       return { color: 'var(--mac-error)', background: 'color-mix(in srgb, var(--mac-error), transparent 88%)' };
     case 'warning':
@@ -75,46 +74,73 @@ function extractMetadata(item: { payloadSnapshot?: unknown; raw?: unknown } | nu
   return metadata && typeof metadata === 'object' ? (metadata as Record<string, unknown>) : {};
 }
 
-function resolveNotificationTarget(item: { deepLink?: string | null; type?: string; eventType?: string; payloadSnapshot?: unknown; raw?: unknown } | null | undefined, userRole: string | null | undefined) {
-  const type = String(item?.type || item?.eventType || '').trim().toLowerCase();
-  if (type === 'message_received') {
-    return null;
-  }
+function resolveNotificationTarget(item: NormalizedNotificationLike, userRole: string | null | undefined, panelRole: string | null) {
+  const role = String(userRole || '').toLowerCase();
+  const specialty = role === 'doctor'
+    ? ({ cardiologist: 'cardiology', dermatologist: 'dermatology', dentist: 'dentistry' } as Record<string, string>)[panelRole || '']
+    : undefined;
+  const profile = { role, specialty };
+  const accessible = (link: string) => link.startsWith('/') && !link.startsWith('//') && !link.includes('\\')
+    && hasRouteAccess(profile, link.split(/[?#]/)[0]);
+  const home = getRoleHomeRoute(profile);
+  const fallback = accessible(home) ? home : null;
+  const link = String(item.deepLink || '').trim();
+  if (link && accessible(link)) return link;
 
-  const explicitDeepLink = String(item?.deepLink || '').trim();
-  if (explicitDeepLink) {
-    return explicitDeepLink;
-  }
-
+  // Older deliveries persisted these paths. Resolve them using the same
+  // role-aware destinations as new events without an explicit deep link.
+  const legacy: Record<string, string> = {
+    '/queue': 'queue_update',
+    '/registrar/patients': 'patient_registered',
+    '/lab/results': 'lab_results',
+    '/admin/all-free-requests': 'all_free_requested',
+  };
+  const type = legacy[link.split(/[?#]/)[0]] || String(item.type || item.eventType || '').toLowerCase();
   switch (type) {
     case 'all_free_requested':
     case 'all_free_approved':
     case 'all_free_rejected':
-      return '/admin/all-free-requests';
+      return accessible('/admin/all-free') ? '/admin/all-free' : fallback;
     case 'lab_results':
-      return '/lab/results';
     case 'lab_critical_result':
-      return '/lab/results?critical=1';
-    case 'new_appointment':
-    case 'queue_status_changed':
-    case 'price_change':
-      return '/registrar';
+    case 'lab_critical_finding':
+    case 'lab_result_sent_confirmation':
+    case 'lab_new_study': {
+      const metadata = extractMetadata(item);
+      if (role === 'lab' || role === 'admin') {
+        // A tab-less /lab selects the queue before the dirty-report dialog resolves.
+        const reports = '/lab?tab=reports';
+        return validId(metadata.report_instance_id) ? `${reports}&instance=${metadata.report_instance_id}` : reports;
+      }
+      if (role === 'patient') return '/patient';
+      const report = destination('lab', { id: metadata.order_id, patient_id: metadata.patient_id }, profile);
+      if (report) return report;
+      if (metadata.order_id == null && validId(metadata.patient_id) && canReadLabReports(profile)) {
+        const pickup = `/clinical/pickup/${metadata.patient_id}`;
+        if (accessible(pickup)) return pickup + '?tab=lab';
+      }
+      return accessible('/clinical/search') ? '/clinical/search' : fallback;
+    }
     case 'patient_registered':
-      return '/registrar/patients';
+      if (accessible('/admin/patients')) return '/admin/patients';
+      return accessible('/clinical/search') ? '/clinical/search' : fallback;
+    case 'queue_status_changed':
     case 'queue_call':
     case 'queue_position':
     case 'queue_reminder':
     case 'queue_update':
     case 'queue_changed':
     case 'diagnostics_return_needed':
-      return '/queue';
+      return accessible('/registrar/queue') ? '/registrar/queue' : fallback;
+    case 'new_appointment':
+    case 'price_change':
+    case 'registrar_system_alert':
+      return accessible('/registrar') ? '/registrar' : fallback;
+    case 'payment_notification':
     case 'security_alert':
     case 'billing_alert':
-      return '/admin';
-    case 'registrar_system_alert':
-      return '/registrar';
     case 'system_alert':
-      return userRole === 'admin' ? '/admin' : '/registrar';
+      return fallback;
     default:
       return null;
   }
@@ -143,35 +169,59 @@ type NormalizedNotificationLike = {
 };
 
 export default function NotificationInbox({ userRole, onClose }: NotificationInboxProps) {
-  const { t: rawT } = useTranslation(); const t = rawT;
+  const { t, language } = useTranslation();
+  const statusOptions = [
+    { value: 'all', label: t('misc.ni_all') },
+    { value: 'unread', label: t('misc.ni_unread') },
+    { value: 'seen', label: t('misc.ni_seen') },
+    { value: 'archived', label: t('misc.ni_archive') },
+  ];
   const {
     getNotificationsByRole,
+    getUnreadCount,
+    loadNotifications,
+    nextCursor,
+    nextArchiveCursor,
+    lastSyncAt,
+    panelRole,
+    isLoading,
     markAsRead,
-    markAsSeen,
     archiveNotification,
     markAllAsRead
   } = useNotificationCenter();
-  // PR 3351 (review round 3, P1): единый guarded navigator. Прежний прямой
-  // обход History API (push в history + синтетический popstate) миновал
-  // route-level leave guard — клик по уведомлению молча размонтировал
-  // LabPanel с несохранёнными черновиками (message_received → /messages)
-  // или уводил на wildcard-redirect (lab_results → /lab/results →
-  // /not-found).
+  const location = useLocation();
   const navigateToNotificationTarget = useGuardedLabNavigate();
-  const [showUnreadOnly, setShowUnreadOnly] = useState(false);
   const [statusFilter, setStatusFilter] = useState('all');
   const [searchText, setSearchText] = useState('');
 
+  const [failed, setFailed] = useState(false);
+  const [failedPage, setFailedPage] = useState<{ cursor: string | null } | null>(null);
+  const archived = statusFilter === 'archived';
+  const cursor = archived ? nextArchiveCursor : nextCursor;
+  const loadPage = React.useCallback(async (after: string | null) => {
+    setFailedPage(null);
+    try {
+      await loadNotifications({
+        status: archived ? 'archived' : 'all',
+        limit: 50,
+        ...(after ? { cursor: after } : {})
+      });
+    } catch {
+      setFailedPage({ cursor: after });
+    }
+  }, [archived, loadNotifications]);
+
+  React.useEffect(() => {
+    if (archived) void loadPage(null);
+    else setFailedPage(null);
+  }, [archived, lastSyncAt, loadPage]);
+
   const notifications = useMemo(() => {
-    const scoped = getNotificationsByRole(userRole ?? null);
+    const scoped = getNotificationsByRole(userRole ?? null, archived);
     const query = searchText.trim().toLowerCase();
 
     return scoped
       .filter((item) => {
-        if (showUnreadOnly && (item.isRead || item.isArchived)) {
-          return false;
-        }
-
         if (statusFilter === 'unread') {
           return !item.isRead && !item.isArchived;
         }
@@ -184,7 +234,7 @@ export default function NotificationInbox({ userRole, onClose }: NotificationInb
           return Boolean(item.isSeen) && !item.isRead && !item.isArchived;
         }
 
-        return true;
+        return !item.isArchived;
       })
       .filter((item) => {
         if (!query) {
@@ -206,22 +256,32 @@ export default function NotificationInbox({ userRole, onClose }: NotificationInb
 
         return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
       });
-  }, [getNotificationsByRole, userRole, searchText, showUnreadOnly, statusFilter]);
+  }, [getNotificationsByRole, userRole, searchText, archived, statusFilter]);
 
-  const unreadCount = useMemo(
-    () => notifications.filter((item) => !item.isRead && !item.isArchived).length,
-    [notifications]
-  );
+  // Match the bell's recipient-scoped count, not the filtered cached page.
+  const unreadCount = getUnreadCount(userRole ?? null);
+
+  const markUnreadAsRead = async (item: NormalizedNotificationLike) => {
+    setFailed(false);
+    // The canonical read mutation also records seen_at. A separate seen
+    // request adds a round trip and a second state update for the same click.
+    if (!item.isRead && !item.isArchived) {
+      await markAsRead(item.id);
+    }
+  };
+
+  const handleMarkRead = async (item: NormalizedNotificationLike) => {
+    try {
+      await markUnreadAsRead(item);
+    } catch {
+      setFailed(true);
+      logger.warn('[NotificationInbox] failed to mark notification as read');
+    }
+  };
 
   const handleOpen = async (item: NormalizedNotificationLike) => {
     try {
-      if (!item.isSeen) {
-        await markAsSeen(item.id);
-      }
-
-      if (!item.isRead && !item.isArchived) {
-        await markAsRead(item.id);
-      }
+      await markUnreadAsRead(item);
 
       const notificationType = String(item.type || item.eventType || '').trim().toLowerCase();
       if (notificationType === 'message_received' && typeof window !== 'undefined') {
@@ -235,47 +295,88 @@ export default function NotificationInbox({ userRole, onClose }: NotificationInb
         return;
       }
 
-      const target = resolveNotificationTarget(item, userRole);
+      const target = resolveNotificationTarget(item, userRole, panelRole);
       if (!target || typeof window === 'undefined') {
         return;
       }
-      const current = `${window.location.pathname || ''}${window.location.search || ''}`;
-      if (current === target) {
+      if (location.pathname + location.search === target) {
+        onClose();
         return;
       }
-      navigateToNotificationTarget(target);
-    } catch (error) {
-      logger.warn('[NotificationInbox] failed to mark notification open state', error);
+      navigateToNotificationTarget(target, { onLeave: onClose });
+    } catch {
+      setFailed(true);
+      logger.warn('[NotificationInbox] failed to mark notification open state');
     }
   };
 
   const handleArchive = async (item: { id: string | number }, event: React.MouseEvent<HTMLElement>) => {
     event.stopPropagation();
+    setFailed(false);
     try {
       await archiveNotification(item.id);
-    } catch (error) {
-      logger.warn('[NotificationInbox] failed to archive notification', error);
+    } catch {
+      setFailed(true);
+      logger.warn('[NotificationInbox] failed to archive notification');
     }
   };
 
   const handleMarkAllRead = async () => {
+    setFailed(false);
     try {
       await markAllAsRead(userRole);
-    } catch (error) {
-      logger.warn('[NotificationInbox] failed to mark all notifications as read', error);
+    } catch {
+      setFailed(true);
+      logger.warn('[NotificationInbox] failed to mark all notifications as read');
     }
   };
 
+  const dialog = React.useRef<HTMLDivElement>(null);
+  const filterTrigger = React.useRef<HTMLButtonElement>(null);
+  const closeButton = React.useRef<HTMLButtonElement>(null);
+  const closeAndRestore = React.useCallback(() => {
+    onClose();
+    document.querySelector<HTMLElement>('[data-inbox-trigger]')?.focus();
+  }, [onClose]);
+  React.useEffect(() => {
+    closeButton.current?.focus({ preventScroll: true });
+  }, []);
+  React.useEffect(() => {
+    const trigger = document.querySelector<HTMLElement>('[data-inbox-trigger]');
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        closeAndRestore();
+      }
+    };
+    const outside = (event: Event) => {
+      const target = event.target as Node;
+      // Select renders its listbox in a body portal, outside the inbox DOM.
+      const popupId = filterTrigger.current?.getAttribute('aria-controls');
+      if (popupId && document.getElementById(popupId)?.contains(target)) return;
+      if (!dialog.current?.contains(target) && !trigger?.contains(target)) onClose();
+    };
+    document.addEventListener('keydown', escape);
+    document.addEventListener('pointerdown', outside);
+    document.addEventListener('focusin', outside);
+    return () => {
+      document.removeEventListener('keydown', escape);
+      document.removeEventListener('pointerdown', outside);
+      document.removeEventListener('focusin', outside);
+    };
+  }, [onClose, closeAndRestore]);
+
   return (
     <div
+      ref={dialog}
       role="dialog"
       aria-label={t('misc.ni_tsentr_uvedomleniy')}
       style={{
-        position: 'absolute',
-        top: 52,
-        right: 0,
-        width: 420,
-        maxHeight: 560,
+        position: 'fixed',
+        top: 'var(--inbox-offset, 60px)',
+        right: 8,
+        boxSizing: 'border-box',
+        width: 'min(420px, 100vw - 16px)',
+        maxHeight: 'min(560px, 100dvh - var(--inbox-offset, 60px) - 8px)',
         overflow: 'hidden',
         display: 'flex',
         flexDirection: 'column',
@@ -283,7 +384,7 @@ export default function NotificationInbox({ userRole, onClose }: NotificationInb
         border: '1px solid var(--mac-border)',
         background: 'var(--mac-bg-primary)',
         boxShadow: 'var(--mac-shadow-lg)',
-        zIndex: 30
+        zIndex: HEADER_PORTAL_Z
       }}
     >
       <div
@@ -299,12 +400,13 @@ export default function NotificationInbox({ userRole, onClose }: NotificationInb
         <div>
           <strong style={{ display: 'block' }}>{t('misc.ni_uvedomleniya')}</strong>
           <span style={{ fontSize: 12, color: 'var(--mac-text-tertiary)' }}>
-            {userRole || 'all'} · {unreadCount} unread
+            {t('misc.ni_unread_count', { count: unreadCount })}
           </span>
         </div>
         <button
           type="button"
-          onClick={onClose}
+          ref={closeButton}
+          onClick={closeAndRestore}
           style={{
             border: 'none',
             background: 'transparent',
@@ -351,26 +453,28 @@ export default function NotificationInbox({ userRole, onClose }: NotificationInb
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
           <button
             type="button"
-            onClick={() => setShowUnreadOnly((value) => !value)}
+            onClick={() => setStatusFilter(statusFilter === 'unread' ? 'all' : 'unread')}
             style={{
               padding: '7px 10px',
               borderRadius: 999,
               border: '1px solid var(--mac-border)',
-              background: showUnreadOnly ? 'rgba(29, 78, 216, 0.12)' : 'var(--mac-bg-secondary)',
+              background: statusFilter === 'unread' ? 'color-mix(in srgb, var(--mac-accent-blue), transparent 88%)' : 'var(--mac-bg-secondary)',
               color: 'var(--mac-text-primary)',
               cursor: 'pointer'
             }}
           >
-            {showUnreadOnly ? t('misc.ni_vse_uvedomleniya') : t('misc.ni_tolko_neprochitannye')}
+            {statusFilter === 'unread' ? t('misc.ni_vse_uvedomleniya') : t('misc.ni_tolko_neprochitannye')}
           </button>
 
           <Select
+            ref={filterTrigger}
+            manageFocus
             value={statusFilter}
-            onChange={(v: unknown) => setStatusFilter(String(v))}
-            options={STATUS_FILTER_OPTIONS}
+            onValueChange={(value) => setStatusFilter(String(value))}
+            options={statusOptions}
             size="small"
             style={{ minWidth: 190 }}
-            aria-label={'\u0424\u0438\u043b\u044c\u0442\u0440 \u043f\u043e \u0441\u0442\u0430\u0442\u0443\u0441\u0443'}
+            aria-label={t('misc.ni_filter')}
           ></Select>
 
           <button
@@ -385,15 +489,17 @@ export default function NotificationInbox({ userRole, onClose }: NotificationInb
               cursor: 'pointer'
             }}
           >
-            Прочитать все
+            {t('misc.ni_read_all')}
           </button>
         </div>
       </div>
 
       <div style={{ padding: 14, overflowY: 'auto', flex: 1 }}>
-        {notifications.length === 0 ? (
+        {failed && <div role="alert">{t('misc.ni_action_error')}</div>}
+        {failedPage && <div role="alert">{t('misc.ni_load_error')}</div>}
+        {notifications.length === 0 && !isLoading && !failedPage ? (
           <div style={{ color: 'var(--mac-text-secondary)', padding: 16, textAlign: 'center' }}>
-            Нет уведомлений по выбранным фильтрам.
+            {t('misc.ni_empty')}
           </div>
         ) : (
           notifications.map((item) => {
@@ -412,7 +518,7 @@ export default function NotificationInbox({ userRole, onClose }: NotificationInb
                   borderRadius: 14,
                   marginBottom: 10,
                   padding: 12,
-                  background: item.isRead ? 'var(--mac-bg-secondary)' : 'rgba(29, 78, 216, 0.08)',
+                  background: item.isRead ? 'var(--mac-bg-secondary)' : 'color-mix(in srgb, var(--mac-accent-blue), transparent 92%)',
                   cursor: 'pointer'
                 }}
               >
@@ -487,10 +593,10 @@ export default function NotificationInbox({ userRole, onClose }: NotificationInb
                       color: 'var(--mac-text-tertiary)'
                     }}
                   >
-                    <span>{formatDate(item.createdAt)}</span>
+                    <span>{formatDate(item.createdAt, language)}</span>
                     <span style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                      {!item.isSeen && !item.isArchived ? <span>new</span> : null}
-                      {item.isArchived ? <span>archived</span> : null}
+                      {!item.isSeen && !item.isArchived ? <span>{t('misc.ni_new')}</span> : null}
+                      {item.isArchived ? <span>{t('misc.ni_archived')}</span> : null}
                     </span>
                   </div>
                 </button>
@@ -501,13 +607,13 @@ export default function NotificationInbox({ userRole, onClose }: NotificationInb
                       style={{
                         padding: '5px 8px',
                         borderRadius: 999,
-                        border: '1px solid rgba(29, 78, 216, 0.2)',
-                        background: 'rgba(29, 78, 216, 0.12)',
+                        border: '1px solid color-mix(in srgb, var(--mac-accent-blue), transparent 80%)',
+                        background: 'color-mix(in srgb, var(--mac-accent-blue), transparent 88%)',
                         color: 'var(--mac-accent-blue-hover)',
                         fontSize: 11
                       }}
                     >
-                      Непрочитано
+                      {t('misc.ni_unread_badge')}
                     </span>
                   ) : null}
 
@@ -516,18 +622,18 @@ export default function NotificationInbox({ userRole, onClose }: NotificationInb
                       type="button"
                       onClick={(event: React.MouseEvent<HTMLElement>) => {
                         event.stopPropagation();
-                        void handleOpen(item);
+                        void handleMarkRead(item);
                       }}
                       style={{
                         border: 'none',
                         borderRadius: 999,
                         padding: '6px 10px',
-                        background: 'rgba(29, 78, 216, 0.12)',
+                        background: 'color-mix(in srgb, var(--mac-accent-blue), transparent 88%)',
                         color: 'var(--mac-accent-blue-hover)',
                         cursor: 'pointer'
                       }}
                     >
-                      Прочитать
+                      {t('misc.ni_read')}
                     </button>
                   ) : null}
 
@@ -548,13 +654,23 @@ export default function NotificationInbox({ userRole, onClose }: NotificationInb
                       }}
                     >
                       <Archive size={14} />
-                      Архив
+                      {t('misc.ni_archive')}
                     </button>
                   ) : null}
                 </div>
               </div>
             );
           })
+        )}
+        {(cursor || failedPage) && (
+          <button
+            type="button"
+            disabled={isLoading}
+            onClick={() => void loadPage(failedPage ? failedPage.cursor : cursor)}
+            style={{ width: '100%', padding: 10, borderRadius: 10, color: 'var(--mac-text-primary)', background: 'var(--mac-bg-secondary)' }}
+          >
+            {failedPage ? t('misc.btn_retry') : t('misc.ni_load_more')}
+          </button>
         )}
       </div>
     </div>

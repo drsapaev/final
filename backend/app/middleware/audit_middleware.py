@@ -61,9 +61,11 @@ class AuditMiddleware(BaseHTTPMiddleware):
             # The intake writes aggregate totals and takes no authenticated action.
             return await call_next(request)
 
-        # Генерируем уникальный request_id для каждого запроса
-        request_id = str(uuid4())
-        request.state.request_id = request_id
+        # Preserve the server-assigned ID shared by the request and audit trail.
+        request_id = getattr(request.state, "request_id", None)
+        if not request_id:
+            request_id = str(uuid4())
+            request.state.request_id = request_id
 
         # ✅ Сохраняем Request в contextvar для использования в dependencies
         token = _request_context.set(request)

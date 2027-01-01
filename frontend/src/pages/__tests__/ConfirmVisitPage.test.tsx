@@ -311,6 +311,102 @@ describe('ConfirmVisitPage — /confirm-visit public screen', () => {
     expect(screen.getByText('SYNTHETIC Test Doctor')).toBeTruthy();
   });
 
+  it.each([
+    ['network interruption', new Error('connection lost'), 404],
+    ['server error', { response: { status: 503 } }, 400],
+    ['request timeout', { response: { status: 408 } }, 404],
+  ])('keeps the outcome uncertain after %s and terminal retry rejection', async (_cause, firstError, terminalStatus) => {
+    apiMock
+      .mockResolvedValueOnce(ok(VISIT_INFO))
+      .mockRejectedValueOnce(firstError)
+      .mockRejectedValueOnce({ response: { status: terminalStatus, data: { detail: 'Ссылка недоступна' } } });
+
+    renderAt(`?token=${TOKEN}`);
+    fireEvent.click(await screen.findByText('final.cv_confirm'));
+    expect(await screen.findByText('final.cv_result_unknown')).toBeTruthy();
+    fireEvent.click(screen.getByText('final.cv_confirm'));
+
+    expect(await screen.findByText('final.cv_result_unknown_hint')).toBeTruthy();
+    expect(screen.getByText('final.cv_result_unknown')).toBeTruthy();
+    expect(screen.queryByText('Ссылка недоступна')).toBeNull();
+    expect(screen.queryByText('final.cv_confirm')).toBeNull();
+    expect(screen.queryByText('final.cv_confirmed')).toBeNull();
+    expect(apiMock.mock.calls.filter(([url]) => url === '/patient/visits/confirm')).toHaveLength(2);
+  });
+
+  it('a positively acknowledged retry is still displayed as confirmed', async () => {
+    apiMock
+      .mockResolvedValueOnce(ok(VISIT_INFO))
+      .mockRejectedValueOnce(new Error('connection lost'))
+      .mockResolvedValueOnce(ok(CONFIRM_OK));
+
+    renderAt(`?token=${TOKEN}`);
+    fireEvent.click(await screen.findByText('final.cv_confirm'));
+    expect(await screen.findByText('final.cv_result_unknown')).toBeTruthy();
+    fireEvent.click(screen.getByText('final.cv_confirm'));
+    expect(await screen.findByText('Визит подтвержден')).toBeTruthy();
+    expect(screen.getByText('№12')).toBeTruthy();
+    expect(screen.queryByText('final.cv_result_unknown')).toBeNull();
+  });
+
+  it('a known rate-limit rejection alone does not make a later invalid response uncertain', async () => {
+    apiMock
+      .mockResolvedValueOnce(ok(VISIT_INFO))
+      .mockRejectedValueOnce({ response: { status: 429, data: { detail: 'Попробуйте позже' } } })
+      .mockRejectedValueOnce({ response: { status: 404, data: { detail: 'Ссылка недоступна' } } });
+
+    renderAt(`?token=${TOKEN}`);
+    fireEvent.click(await screen.findByText('final.cv_confirm'));
+    expect(await screen.findByText('Попробуйте позже')).toBeTruthy();
+    fireEvent.click(screen.getByText('final.cv_confirm'));
+    expect(await screen.findByText('Ссылка недоступна')).toBeTruthy();
+    expect(screen.queryByText('final.cv_result_unknown')).toBeNull();
+  });
+
+  it('a later rate-limit rejection does not erase an already uncertain attempt', async () => {
+    apiMock
+      .mockResolvedValueOnce(ok(VISIT_INFO))
+      .mockRejectedValueOnce(new Error('connection lost'))
+      .mockRejectedValueOnce({ response: { status: 429 } })
+      .mockRejectedValueOnce({ response: { status: 400 } });
+
+    renderAt(`?token=${TOKEN}`);
+    fireEvent.click(await screen.findByText('final.cv_confirm'));
+    expect(await screen.findByText('final.cv_result_unknown')).toBeTruthy();
+    fireEvent.click(screen.getByText('final.cv_confirm'));
+    await waitFor(() => expect(apiMock).toHaveBeenCalledTimes(3));
+    expect(await screen.findByText('final.cv_result_unknown')).toBeTruthy();
+    fireEvent.click(screen.getByText('final.cv_confirm'));
+    expect(await screen.findByText('final.cv_result_unknown_hint')).toBeTruthy();
+  });
+
+  it('a new invitation does not inherit the prior uncertain result', async () => {
+    const nextToken = 'synthetic-next-invitation';
+    apiMock
+      .mockResolvedValueOnce(ok(VISIT_INFO))
+      .mockRejectedValueOnce(new Error('connection lost'))
+      .mockResolvedValueOnce(ok({ ...VISIT_INFO, doctor_name: 'SYNTHETIC Second Doctor' }))
+      .mockRejectedValueOnce({ response: { status: 404, data: { detail: 'Ссылка недоступна' } } });
+
+    const NextInvitation = () => {
+      const navigate = useNavigate();
+      return <button onClick={() => navigate(`?token=${nextToken}`)}>next invitation</button>;
+    };
+    render(
+      <MemoryRouter initialEntries={[`/confirm-visit?token=${TOKEN}`]}>
+        <NextInvitation />
+        <ConfirmVisitPage />
+      </MemoryRouter>,
+    );
+    fireEvent.click(await screen.findByText('final.cv_confirm'));
+    expect(await screen.findByText('final.cv_result_unknown')).toBeTruthy();
+    fireEvent.click(screen.getByText('next invitation'));
+    expect(await screen.findByText('SYNTHETIC Second Doctor')).toBeTruthy();
+    fireEvent.click(screen.getByText('final.cv_confirm'));
+    expect(await screen.findByText('Ссылка недоступна')).toBeTruthy();
+    expect(screen.queryByText('final.cv_result_unknown')).toBeNull();
+  });
+
   it('terminal confirm failure (400, expired) moves to the invalid state with the reason', async () => {
     apiMock
       .mockResolvedValueOnce(ok(VISIT_INFO))

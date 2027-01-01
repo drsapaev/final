@@ -94,14 +94,14 @@
       "key": "session-worktree-production-staging-boundary",
       "kind": "fact",
       "topic": "agent worktrees and staging",
-      "summary": "Use separate worktrees for sessions and only a clean, synced main tree for production deployment. On the clinic host, WSL staging uses an isolated Compose project and synthetic fixtures. Tear it down after validation unless retaining a recorded failure for investigation.",
+      "summary": "Use separate worktrees for sessions and only a clean, synced main tree for production deployment. Full release staging uses a fresh published Codex Cloud final task; clinic-host WSL staging requires explicit approval and uses an isolated Compose project with synthetic fixtures. Verify teardown, including after interruption; retain a failed stack only with explicit KEEP_STAGING=1 recorded.",
       "tags": ["worktree", "production", "staging", "synthetic", "deploy", "validation"],
       "scope": "repo",
       "source_type": "documentation",
       "evidence_summary": "The session worktree and staging runbooks define environment isolation, cleanup and validation boundaries.",
       "anchors": [
-        {"path": "docs/runbooks/AGENT_SESSION_WORKTREES.md", "sha256": "31f45a2dd64cb116917e625addf09e58a6ee2340e1cf95dc5e5694577765ae3b"},
-        {"path": "docs/runbooks/STAGING_VALIDATION.md", "sha256": "854ed556a6bd8fa9e249c5b41455e3425401a1f2dd00228c1893e316ac4045d3"}
+        {"path": "docs/runbooks/AGENT_SESSION_WORKTREES.md", "sha256": "c9b69d5ab45c038590f49b7a4a7169a7aea77a4e798623b456e777557f190c30"},
+        {"path": "docs/runbooks/STAGING_VALIDATION.md", "sha256": "7ff08ec383f194cfe9b3687a18dcf7db9bd689fe88692fb5791b33b22f933c24"}
       ],
       "supersedes": []
     }

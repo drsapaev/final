@@ -10,6 +10,20 @@ import sys
 from dataclasses import dataclass
 
 
+# Keep an explicit impact decision for all four conditional domains.
+# The four core sections may never be dismissed wholesale.
+CORE_SECTIONS = frozenset(
+    ("Summary", "Cyclic Execution Evidence", "Scope Gate", "Validation")
+)
+CONDITIONAL_SECTIONS = frozenset(
+    (
+        "Contract Impact",
+        "RBAC / Permissions",
+        "Notification / Realtime",
+        "Frontend Resilience",
+    )
+)
+
 REQUIRED_SECTIONS = (
     "Summary",
     "Cyclic Execution Evidence",
@@ -151,8 +165,8 @@ def _has_meaningful_text(text: str) -> bool:
         return False
 
     lowered = cleaned.lower()
-    if "not applicable" in lowered:
-        return True
+    if _starts_not_applicable(cleaned):
+        return _has_not_applicable_reason(cleaned)
 
     placeholder_hits = 0
     for pattern in PLACEHOLDER_PATTERNS:
@@ -160,7 +174,7 @@ def _has_meaningful_text(text: str) -> bool:
             placeholder_hits += 1
 
     field_values = [value.strip() for _, value in FIELD_RE.findall(cleaned)]
-    non_empty_values = [value for value in field_values if value and value.lower() != "n/a"]
+    non_empty_values = [value for value in field_values if _has_answer(value)]
 
     if field_values:
         return bool(non_empty_values)
@@ -168,13 +182,32 @@ def _has_meaningful_text(text: str) -> bool:
     return placeholder_hits == 0 and len(cleaned.split()) >= 4
 
 
+def _strip_list_marker(text: str) -> str:
+    return re.sub(r"^[-*+]\s+", "", text.strip(), count=1)
+
+
+def _starts_not_applicable(text: str) -> bool:
+    return _strip_list_marker(text).lower().startswith("not applicable")
+
+
 def _has_not_applicable_reason(text: str) -> bool:
-    cleaned = _strip_guidance_lines(text).strip()
-    match = re.search(r"\bnot applicable\b\s*(?:[-:;,]|\sbecause\b)\s*(.+)", cleaned, re.I)
+    cleaned = _strip_list_marker(_strip_guidance_lines(text))
+    match = re.fullmatch(
+        r"not applicable\s*(?:[-:;,]|\sbecause\b)\s*(.+)", cleaned, re.I
+    )
     if not match:
         return False
     reason = match.group(1).strip()
     return len(reason.split()) >= 3
+
+
+def _has_answer(value: str) -> bool:
+    normalized = value.strip().lower()
+    if not normalized or normalized in {"n/a", "na", "todo", "tbd", "-", "—", "..."}:
+        return False
+    if normalized.startswith("not applicable"):
+        return _has_not_applicable_reason(value)
+    return True
 
 
 def _missing_required_field_answers(section: str, text: str) -> list[str]:
@@ -184,7 +217,11 @@ def _missing_required_field_answers(section: str, text: str) -> list[str]:
 
     cleaned = _strip_guidance_lines(text)
     field_pairs = FIELD_RE.findall(cleaned)
-    if not field_pairs and _has_not_applicable_reason(cleaned):
+    if (
+        not field_pairs
+        and section in CONDITIONAL_SECTIONS
+        and _has_not_applicable_reason(cleaned)
+    ):
         return []
 
     fields = {name.strip().lower(): value.strip() for name, value in field_pairs}
@@ -192,11 +229,15 @@ def _missing_required_field_answers(section: str, text: str) -> list[str]:
 
     for field in required_fields:
         value = fields.get(field.lower(), "")
-        if not value or value.lower() == "n/a":
+        if not _has_answer(value):
             missing.append(field)
             continue
-        if value.lower() == "not applicable" or (
-            value.lower().startswith("not applicable") and not _has_not_applicable_reason(value)
+        # Core execution and validation evidence must state the actual outcome.
+        # A deferred check must be reported honestly (e.g. NOT RUN with reason).
+        if (
+            section in {"Cyclic Execution Evidence", "Validation"}
+            and field != "Not checked"
+            and value.lower().startswith("not applicable")
         ):
             missing.append(field)
 
@@ -220,11 +261,19 @@ def validate_pr_body(body: str) -> ValidationResult:
         if required not in sections:
             errors.append(f"Missing required section: ## {required}")
             continue
-        if not _has_meaningful_text(sections[required]):
+        cleaned = _strip_guidance_lines(sections[required])
+        if required in CORE_SECTIONS and _starts_not_applicable(cleaned):
             errors.append(
-                f"Section ## {required} still looks empty. Fill it or write "
-                "`not applicable` with a short reason."
+                f"Section ## {required} requires core evidence; it cannot be not applicable."
             )
+            continue
+        if not _has_meaningful_text(sections[required]):
+            hint = (
+                "Fill it."
+                if required in CORE_SECTIONS
+                else "Fill it or write `not applicable` with a short reason."
+            )
+            errors.append(f"Section ## {required} still looks empty. {hint}")
             continue
         missing_fields = _missing_required_field_answers(required, sections[required])
         if missing_fields:

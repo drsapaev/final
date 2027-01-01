@@ -318,12 +318,113 @@ class TestQueueBatchAPI:
         assert len(data["entries"]) == 1
         assert data["entries"][0]["specialist_id"] == test_specialists[0].id
 
+    @pytest.mark.parametrize(
+        ("timezone_name", "utc_instant"),
+        [
+            ("Asia/Tokyo", "2026-09-01T23:45:00+00:00"),
+            ("America/Los_Angeles", "2026-09-02T01:15:00+00:00"),
+        ],
+    )
+    def test_batch_uses_configured_clinic_day_and_clock(
+        self,
+        client,
+        registrar_auth_headers,
+        test_patient,
+        test_specialists,
+        test_services,
+        db_session,
+        monkeypatch,
+        timezone_name,
+        utc_instant,
+    ):
+        """A host/clinic midnight mismatch must not create yesterday's queue."""
+        from app.api.v1.endpoints.registrar_integration import _today_queues
+        from app.models.clinic import ClinicSettings
+        from app.services.queue_svc import _core
+
+        instant = datetime.fromisoformat(utc_instant)
+        expected = instant.astimezone(ZoneInfo(timezone_name))
+        assert expected.date() != instant.date()
+
+        class HostDate(date):
+            @classmethod
+            def today(cls):
+                return instant.date()
+
+        class FrozenDateTime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return instant.astimezone(tz) if tz else instant.replace(tzinfo=None)
+
+        monkeypatch.setattr(_today_queues, "date", HostDate)
+        monkeypatch.setattr(_today_queues, "datetime", FrozenDateTime)
+        monkeypatch.setattr(_core, "_now", FrozenDateTime.now)
+        setting = db_session.query(ClinicSettings).filter_by(key="timezone").first()
+        if setting is None:
+            setting = ClinicSettings(key="timezone", category="queue")
+            db_session.add(setting)
+        setting.category = "queue"
+        setting.value = timezone_name
+        db_session.commit()
+
+        payload = {
+            "patient_id": test_patient.id,
+            "source": "desk",
+            "services": [
+                {
+                    "specialist_id": test_specialists[0].id,
+                    "service_id": test_services[0].id,
+                    "quantity": 1,
+                }
+            ],
+        }
+        responses = [
+            client.post(
+                "/api/v1/registrar-integration/queue/entries/batch",
+                headers=registrar_auth_headers,
+                json=payload,
+            )
+            for _ in range(2)
+        ]
+        assert [response.status_code for response in responses] == [200, 200]
+        first, repeated = (response.json()["entries"][0] for response in responses)
+        assert (first["queue_id"], first["number"]) == (
+            repeated["queue_id"],
+            repeated["number"],
+        )
+        db_session.expire_all()
+        queue = db_session.get(DailyQueue, first["queue_id"])
+        assert queue.day == expected.date()
+        assert (
+            db_session.query(DailyQueue)
+            .filter_by(specialist_id=test_specialists[0].id, day=instant.date())
+            .count()
+            == 0
+        )
+        entries = db_session.query(OnlineQueueEntry).filter_by(queue_id=queue.id).all()
+        assert len(entries) == 1
+        assert entries[0].source == "desk"
+        assert entries[0].queue_time is not None
+        # SQLite drops the offset; PostgreSQL returns a timezone-aware instant.
+        observed = entries[0].queue_time
+        if observed.tzinfo is None:
+            observed = observed.replace(tzinfo=ZoneInfo(timezone_name))
+        assert observed == instant
+
     def test_auto_create_daily_queue(
-        self, client, registrar_auth_headers, test_patient, test_specialists, test_services, db_session
+        self,
+        client,
+        registrar_auth_headers,
+        test_patient,
+        test_specialists,
+        test_services,
+        db_session,
     ):
         """Тест: Автоматическое создание DailyQueue если не существует"""
         # Убедимся что очереди для специалиста сегодня нет
-        today = date.today()
+        from app.crud.clinic import clinic_today
+
+        today = clinic_today(db_session)
         existing_queue = db_session.query(DailyQueue).filter_by(
             day=today,
             specialist_id=test_specialists[0].id

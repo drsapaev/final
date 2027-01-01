@@ -301,6 +301,40 @@ class MemoryTests(unittest.TestCase):
   unknown=self.runmem("recall",extra=("--task-id","unknown-task"))
   self.assertEqual(unknown["knowledge"],[])
   self.assertEqual(unknown["active_tasks"],[])
+ def test_short_symbol_beats_goal_overlap_before_the_limit(self):
+  goal="Investigate warehouse stock shipping dispatch container"
+  distractors=[dict(KN,id=f"z{i}",key=f"noise-{i}",summary=goal+" ArchiveWidget ArchiveWidgetInfo",evidence_summary="prefix_list_entries_suffix") for i in range(6)]
+  self.capture("target",knowledge=distractors[:3],checkpoint=dict(CP,goal=goal))
+  self.capture("other",knowledge=distractors[3:])
+  wanted=dict(KN,id="a-hit",key="dispatch-api",summary="The public inventory contract",evidence_summary="Verified Widget and list_entries in the pinned source.")
+  self.capture("source",knowledge=[wanted])
+  for symbol in ("Widget","list_entries"):
+   with self.subTest(symbol=symbol):
+    result=self.runmem("recall",extra=("--task-id","target","--query",symbol))
+    self.assertEqual(result["knowledge"][0]["id"],"a-hit")
+    self.assertEqual(len(result["knowledge"]),5)
+    self.assertEqual(result["omitted_count"],2)
+    self.assertEqual(result["active_tasks"],[])
+    self.assertLessEqual(len(json.dumps(result,separators=(",",":")).encode()),8192)
+    self.assertNotIn("_rank",result["knowledge"][0])
+    self.assertEqual(self.runmem("recall",extra=("--query",symbol))["knowledge"][0]["id"],"a-hit")
+  self.assertEqual(self.runmem("recall",extra=("--query","Wid"))["knowledge"],[])
+  self.assertEqual(self.runmem("recall",extra=("--query","list_ent"))["knowledge"],[])
+
+ def test_symbol_evidence_cannot_revive_stale_or_private_knowledge(self):
+  public=dict(KN,id="public",key="public-symbol",evidence_summary="Pinned QuickCheck declaration")
+  private=dict(public,id="private",key="private-symbol",scope="task")
+  self.capture("other",knowledge=[public,private])
+  self.capture("exact",knowledge=[dict(KN,id="own",key="own-note",scope="task")],checkpoint=dict(CP,goal="Unrelated work"))
+  args=("--task-id","exact","--query","QuickCheck")
+  result=self.runmem("recall",extra=args)
+  self.assertEqual(result["knowledge"][0]["id"],"public")
+  self.assertNotIn("private",[k["id"] for k in result["knowledge"]])
+  (self.root/"source.py").write_text("x = 2\n")
+  result=self.runmem("recall",extra=args)
+  self.assertEqual(result["knowledge"][0]["id"],"own")
+  self.assertFalse(any(k["current_assertion"] for k in result["knowledge"]))
+
  def test_concurrent_writes_and_many_records_bounded(self):
   ps=[]
   for i in range(3):

@@ -61,7 +61,7 @@ const RefundRequestsTable = ({ onRefresh }: RefundRequestsTableProps) => {
           <Select
             id="refund-request-filter"
             value={filter}
-            onChange={(v: unknown) => setFilter(String(v))}
+            onValueChange={(value) => setFilter(String(value))}
             options={getRefundFilterOptions(t)}
             size="default"
             aria-label={t('misc.rrt_filtr_zayavok_na_vozvrat')}

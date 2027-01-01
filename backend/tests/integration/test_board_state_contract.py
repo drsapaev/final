@@ -29,6 +29,7 @@ def test_board_state_is_stats_only_contract(client, db_session):
     payload = response.json()
     assert payload == {
         "department": department,
+        "clinic_timezone": "Asia/Tashkent",
         # RQ-24.a.1: contract gains one additive settings key — board
         # privacy synced from DisplayBoard.main_board ('initials' fallback
         # when the row is absent). Stats-only guarantee kept: the three

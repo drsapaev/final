@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+from collections.abc import Sequence
 from typing import Literal
 
 from pydantic import ValidationError
@@ -51,11 +52,55 @@ def _target(tab: RegistrarTabInput | ResolvedRegistrarTab) -> Target:
     return tab.target_kind, tab.target_id
 
 
-def _safe_audit_tabs(tabs: list[RegistrarTabInput]) -> list[dict[str, object]]:
+def _merge_tabs(
+    current: StoredRegistrarTabs | None,
+    update: RegistrarTabsUpdate,
+    catalog: dict[Target, ResolvedRegistrarTab],
+) -> StoredRegistrarTabs:
+    """Merge under the version lock. Only an explicit null detaches a doctor."""
+    previous = {_target(tab): tab for tab in current.tabs} if current else {}
+    incoming = {_target(tab): tab for tab in update.tabs}
+    for key, old in previous.items():
+        parent = old.parent_profile_id
+        if parent is not None and (
+            key not in incoming or ("profile", parent) not in incoming
+        ):
+            # A linked target must be detached and saved before deletion.
+            raise RegistrarTabsError(409, "registrar_tabs_link_conflict")
+
+    document: dict[str, object] = {"version": update.expected_version + 1}
+    if "layout" in update.model_fields_set:
+        document["layout"] = update.layout
+    elif current and "layout" in current.model_fields_set:
+        document["layout"] = current.layout
+
+    rows = []
+    for key, tab in incoming.items():
+        row = tab.model_dump(exclude={"parent_profile_id"})
+        old = previous.get(key)
+        if "parent_profile_id" in tab.model_fields_set:
+            parent = tab.parent_profile_id
+            if parent is not None and (old is None or old.parent_profile_id != parent):
+                for target in (key, ("profile", parent)):
+                    option = catalog.get(target)
+                    if option is None or not option.available:
+                        raise RegistrarTabsError(
+                            422, "registrar_tabs_target_unavailable"
+                        )
+            row["parent_profile_id"] = parent
+        elif old and "parent_profile_id" in old.model_fields_set:
+            row["parent_profile_id"] = old.parent_profile_id
+        rows.append(row)
+    document["tabs"] = rows
+    return StoredRegistrarTabs.model_validate(document)
+
+
+def _safe_audit_tabs(tabs: Sequence[RegistrarTabInput]) -> list[dict[str, object]]:
     return [
         {
             "target_kind": tab.target_kind,
             "target_id": tab.target_id,
+            "parent_profile_id": tab.parent_profile_id,
             "visible": tab.visible,
             "title_sha256": (
                 hashlib.sha256(tab.title.encode()).hexdigest() if tab.title else None
@@ -175,7 +220,9 @@ class RegistrarTabsService:
         ]
 
     def _resolve(
-        self, tabs: list[RegistrarTabInput], catalog: dict[Target, ResolvedRegistrarTab]
+        self,
+        tabs: Sequence[RegistrarTabInput],
+        catalog: dict[Target, ResolvedRegistrarTab],
     ) -> list[ResolvedRegistrarTab]:
         missing_doctor_ids = [
             tab.target_id
@@ -220,6 +267,7 @@ class RegistrarTabsService:
             resolved.append(
                 current.model_copy(
                     update={
+                        "parent_profile_id": tab.parent_profile_id,
                         "custom_title": tab.title,
                         "title": tab.title or current.title,
                         "title_ru": tab.title or current.title_ru,
@@ -257,6 +305,7 @@ class RegistrarTabsService:
         common = {
             "mode": "configured" if stored is not None else "legacy",
             "version": stored.version if stored is not None else 0,
+            "layout": stored.layout if stored else "one_level",
             "profile_filters": profile_filters,
         }
         if admin:
@@ -299,13 +348,14 @@ class RegistrarTabsService:
                     tab
                 ) not in retained:
                     raise RegistrarTabsError(422, "registrar_tabs_target_unavailable")
-            stored = StoredRegistrarTabs(version=version + 1, tabs=update.tabs)
+            stored = _merge_tabs(current, update, catalog)
             if row is None:
                 row = ClinicSettings(
                     key=REGISTRAR_TABS_KEY, category=REGISTRAR_TABS_CATEGORY
                 )
                 self.db.add(row)
-            row.value = stored.model_dump(mode="json")
+            # Old documents must remain readable by the pre-layout release.
+            row.value = stored.model_dump(mode="json", exclude_unset=True)
             row.updated_by = actor_user_id
             self.db.flush()
             self.db.add(
@@ -323,7 +373,9 @@ class RegistrarTabsService:
                         "old_version": version,
                         "new_version": stored.version,
                         "old": _safe_audit_tabs(old_tabs),
-                        "new": _safe_audit_tabs(update.tabs),
+                        "new": _safe_audit_tabs(stored.tabs),
+                        "old_layout": current.layout if current else "one_level",
+                        "new_layout": stored.layout,
                         "request_id": request_id[:128],
                     },
                 )

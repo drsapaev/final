@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import type { CSSProperties, ReactNode, ChangeEvent } from "react";
+import { useEffect, useRef, useState } from 'react';
+import type { ReactNode, ChangeEvent } from "react";
 import {
   Bell,
   Clock3,
@@ -12,12 +12,8 @@ import {
   Smartphone,
 } from 'lucide-react';
 
-import { api, me } from '../../api/client';
-// ADR-0015: use useServicesApi hook instead of importing api/services directly.
-import { useServicesApi } from '../../hooks/useServicesApi';
-// Module-level access to notificationsService for utility functions
-// (requestNotificationSettings, etc.) that run outside React component lifecycle.
-import { notificationsService as notificationsServiceModule } from '../../api/services';
+import { getAuthSessionGeneration, me } from '../../api/client';
+import { useServicesApi, type NotificationsService } from '../../hooks/useServicesApi';
 import {
   Alert,
   Card,
@@ -33,11 +29,19 @@ import { useTranslation } from '../../i18n/useTranslation';
 import logger from '../../utils/logger';
 import { getErrorMessage } from '../../utils/type-guards';
 import { safeJsonParse } from '../../utils/safeJsonParse';
-import type { HttpApiError } from '../../types/errors';
 
 interface PolicyControl {
   desktop: boolean;
 }
+
+// The server supports Boolean controls and the following normalized object
+// fields even for events/families that this editor does not display.
+type StoredPolicyControl = boolean | {
+  enabled?: boolean;
+  realtime_enabled?: boolean;
+  desktop?: boolean;
+  channels?: Partial<Record<'desktop' | 'push' | 'email' | 'sms', boolean>>;
+};
 
 interface PolicyDnd {
   enabled: boolean;
@@ -52,7 +56,8 @@ interface PolicyDraft {
   dnd: PolicyDnd;
   channel_controls: PolicyControl;
   family_controls: Record<string, PolicyControl>;
-  event_controls: Record<string, PolicyControl>;
+  event_controls: Record<string, StoredPolicyControl>;
+  unlistedFamilyControls: Record<string, StoredPolicyControl>;
 }
 
 interface NotificationChannelCardProps {
@@ -65,6 +70,7 @@ interface NotificationChannelCardProps {
 }
 
 interface PreferenceRowProps {
+  accessibleLabel?: string;
   checked?: boolean;
   description: string;
   disabled?: boolean;
@@ -158,6 +164,11 @@ const notificationSections = [
         hintKey: 'misc.np_push_appointment_confirmation_hint',
       },
       {
+        key: 'push_system_updates',
+        labelKey: 'misc.np_push_system_updates_label',
+        hintKey: 'misc.np_push_system_updates_hint',
+      },
+      {
         key: 'push_payment_receipt',
         labelKey: 'misc.np_push_payment_receipt_label',
         hintKey: 'misc.np_push_payment_receipt_hint',
@@ -218,7 +229,7 @@ const policyFamilyFields = [
   },
 ];
 
-const policyEventFields = [
+const mandatoryEventFields = [
   {
     key: 'lab_critical_result',
     labelKey: 'misc.np_event_lab_critical_result_label',
@@ -237,11 +248,6 @@ const policyEventFields = [
 ];
 
 const defaultPolicyFamilies: Record<string, PolicyControl> = policyFamilyFields.reduce<Record<string, PolicyControl>>((acc, item) => {
-  acc[item.key] = { desktop: true };
-  return acc;
-}, {});
-
-const defaultPolicyEvents: Record<string, PolicyControl> = policyEventFields.reduce<Record<string, PolicyControl>>((acc, item) => {
   acc[item.key] = { desktop: true };
   return acc;
 }, {});
@@ -299,6 +305,38 @@ function normalizePolicyControl(control: unknown, fallback = true): PolicyContro
   return { desktop: fallback };
 }
 
+function preserveStoredPolicyControl(control: unknown): StoredPolicyControl | undefined {
+  if (typeof control === 'boolean') {
+    return control;
+  }
+  if (!control || typeof control !== 'object' || Array.isArray(control)) {
+    return undefined;
+  }
+
+  const source = control as Record<string, unknown>;
+  const normalized: Exclude<StoredPolicyControl, boolean> = {};
+  for (const key of ['enabled', 'realtime_enabled', 'desktop'] as const) {
+    if (typeof source[key] === 'boolean') {
+      normalized[key] = source[key];
+    }
+  }
+
+  if (source.channels && typeof source.channels === 'object' && !Array.isArray(source.channels)) {
+    const sourceChannels = source.channels as Record<string, unknown>;
+    const channels: NonNullable<Exclude<StoredPolicyControl, boolean>['channels']> = {};
+    for (const key of ['desktop', 'push', 'email', 'sms'] as const) {
+      if (typeof sourceChannels[key] === 'boolean') {
+        channels[key] = sourceChannels[key];
+      }
+    }
+    if (Object.keys(channels).length) {
+      normalized.channels = channels;
+    }
+  }
+
+  return Object.keys(normalized).length ? normalized : undefined;
+}
+
 function createDefaultPolicyDraft(): PolicyDraft {
   return {
     muted_until: null,
@@ -311,7 +349,8 @@ function createDefaultPolicyDraft(): PolicyDraft {
     },
     channel_controls: { desktop: true },
     family_controls: cloneValue(defaultPolicyFamilies),
-    event_controls: cloneValue(defaultPolicyEvents),
+    event_controls: {},
+    unlistedFamilyControls: {},
   };
 }
 
@@ -357,6 +396,10 @@ function normalizePolicyDraft(policy: unknown): PolicyDraft {
   if (policyFamilyControls && typeof policyFamilyControls === 'object') {
     for (const [familyKey, familyControl] of Object.entries(policyFamilyControls)) {
       if (!Object.prototype.hasOwnProperty.call(defaultPolicyFamilies, familyKey)) {
+        const retained = preserveStoredPolicyControl(familyControl);
+        if (retained !== undefined) {
+          next.unlistedFamilyControls = { ...next.unlistedFamilyControls, [familyKey]: retained };
+        }
         continue;
       }
       next.family_controls[familyKey] = normalizePolicyControl(
@@ -369,21 +412,27 @@ function normalizePolicyDraft(policy: unknown): PolicyDraft {
   const policyEventControls = p.event_controls;
   if (policyEventControls && typeof policyEventControls === 'object') {
     for (const [eventKey, eventControl] of Object.entries(policyEventControls)) {
-      if (!Object.prototype.hasOwnProperty.call(defaultPolicyEvents, eventKey)) {
-        continue;
-      }
-      next.event_controls[eventKey] = normalizePolicyControl(
-        eventControl,
-        next.event_controls[eventKey]?.desktop ?? true
-      );
+      // Mandatory realtime alerts bypass these controls. Preserve stored
+      // settings for other channels and events when unrelated options change.
+      const retained = preserveStoredPolicyControl(eventControl);
+      if (retained !== undefined) next.event_controls = { ...next.event_controls, [eventKey]: retained };
     }
   }
 
   return next;
 }
 
+function normalizeExistingPolicyDraft(policyDraft: PolicyDraft): PolicyDraft {
+  // Only the internal, already split draft supplies these sidecars. API
+  // responses are always normalized from the real server control maps.
+  return normalizePolicyDraft({
+    ...policyDraft,
+    family_controls: { ...policyDraft.unlistedFamilyControls, ...policyDraft.family_controls },
+  });
+}
+
 function buildPolicyPayload(policyDraft: PolicyDraft) {
-  const normalized = normalizePolicyDraft(policyDraft);
+  const normalized = normalizeExistingPolicyDraft(policyDraft);
   return {
     muted_until: normalized.muted_until,
     snooze_until: normalized.snooze_until,
@@ -396,23 +445,29 @@ function buildPolicyPayload(policyDraft: PolicyDraft) {
     channel_controls: {
       desktop: Boolean(normalized.channel_controls?.desktop ?? true),
     },
-    family_controls: Object.fromEntries(
-      Object.entries(normalized.family_controls || {}).map(([familyKey, familyControl]) => [
-        familyKey,
-        { desktop: Boolean((familyControl as PolicyControl)?.desktop ?? true) },
-      ])
-    ),
-    event_controls: Object.fromEntries(
-      Object.entries(normalized.event_controls || {}).map(([eventKey, eventControl]) => [
-        eventKey,
-        { desktop: Boolean((eventControl as PolicyControl)?.desktop ?? true) },
-      ])
-    ),
+    family_controls: {
+      ...normalized.unlistedFamilyControls,
+      ...Object.fromEntries(
+        Object.entries(normalized.family_controls || {}).map(([familyKey, familyControl]) => [
+          familyKey,
+          { desktop: Boolean((familyControl as PolicyControl)?.desktop ?? true) },
+        ])
+      ),
+    },
+    event_controls: normalized.event_controls,
   };
 }
 
 
 const NOTIFICATION_SETTINGS_CACHE_MS = 30_000;
+let notificationSettingsCacheGeneration: number | null = null;
+interface NotificationSettingsActivity {
+  readEpoch: number;
+  writeEpoch: number;
+  activeReads: number;
+  activeWrites: number;
+}
+const notificationSettingsActivity = new Map<string | number, NotificationSettingsActivity>();
 const notificationSettingsCache = new Map<string | number, { data: Record<string, unknown>; cachedAt: number }>();
 const notificationSettingsRequests = new Map<string | number, Promise<Record<string, unknown>>>();
 
@@ -421,12 +476,68 @@ function resolveCurrentUserId(): string | number | null {
   return authState?.profile?.id || null;
 }
 
-function rememberNotificationSettings(userId: string | number, settings: Record<string, unknown>): Record<string, unknown> {
-  notificationSettingsCache.set(userId, {
-    data: settings,
-    cachedAt: Date.now(),
-  });
-  return settings;
+interface PreferencesReadOwner {
+  generation: number;
+  userId: string | number | null;
+}
+
+function readPreferencesOwner(): PreferencesReadOwner {
+  return { generation: getAuthSessionGeneration(), userId: resolveCurrentUserId() };
+}
+
+function samePreferencesOwner(left: PreferencesReadOwner, right: PreferencesReadOwner) {
+  return left.generation === right.generation && left.userId === right.userId;
+}
+
+
+// Cache and in-flight reads belong to a login lifecycle, even when the
+// preferences component was unmounted during logout and login.
+function syncNotificationSettingsCache(generation: number): boolean {
+  if (getAuthSessionGeneration() !== generation) return false;
+  if (notificationSettingsCacheGeneration !== generation) {
+    notificationSettingsCache.clear();
+    notificationSettingsRequests.clear();
+    notificationSettingsActivity.clear();
+    notificationSettingsCacheGeneration = generation;
+  }
+  return true;
+}
+
+function beginNotificationSettingsSnapshot(userId: string | number, generation: number, kind: 'read' | 'write') {
+  if (!syncNotificationSettingsCache(generation)) return (_settings?: Record<string, unknown>) => {};
+  let activity = notificationSettingsActivity.get(userId);
+  if (!activity) {
+    activity = { readEpoch: 0, writeEpoch: 0, activeReads: 0, activeWrites: 0 };
+    notificationSettingsActivity.set(userId, activity);
+  }
+  const currentActivity = activity;
+  const overlapsAtStart = currentActivity.activeWrites > 0 || (kind === 'write' && currentActivity.activeReads > 0);
+  if (kind === 'read') {
+    currentActivity.activeReads += 1;
+    currentActivity.readEpoch += 1;
+  } else {
+    currentActivity.activeWrites += 1;
+    currentActivity.writeEpoch += 1;
+  }
+  const { readEpoch, writeEpoch } = currentActivity;
+  if (overlapsAtStart) notificationSettingsCache.delete(userId);
+
+  return (settings?: Record<string, unknown>) => {
+    if (kind === 'read') currentActivity.activeReads -= 1;
+    else currentActivity.activeWrites -= 1;
+    if (!syncNotificationSettingsCache(generation) || notificationSettingsActivity.get(userId) !== currentActivity) return;
+
+    // Client dispatch/response order does not establish when a server read
+    // captured its snapshot relative to a write's commit. Cache neither
+    // overlapping result; the next non-overlapping GET must revalidate it.
+    const overlapped = overlapsAtStart || currentActivity.writeEpoch !== writeEpoch
+      || (kind === 'write' && currentActivity.readEpoch !== readEpoch);
+    if (overlapped || (kind === 'write' && !settings)) {
+      notificationSettingsCache.delete(userId);
+      return;
+    }
+    if (settings) notificationSettingsCache.set(userId, { data: settings, cachedAt: Date.now() });
+  };
 }
 
 function getFreshNotificationSettings(userId: string | number): Record<string, unknown> | null {
@@ -443,62 +554,39 @@ function getFreshNotificationSettings(userId: string | number): Record<string, u
   return cached.data;
 }
 
-function shouldFallbackToDirectApi(error: unknown): boolean {
-  const err = error as HttpApiError;
-  return !err?.response;
+async function requestNotificationSettings(service: NotificationsService, userId: string | number): Promise<Record<string, unknown>> {
+  // The service wrapper and the direct Axios call use the same endpoint and
+  // transport. Its normalized errors do not retain response metadata; a
+  // fallback cannot distinguish HTTP failure from a missing API. Surface the
+  // error instead of repeating the read before the user's explicit retry.
+  return (await service.getSettings(userId)) as Record<string, unknown>;
 }
 
-async function requestNotificationSettings(userId: string | number): Promise<Record<string, unknown>> {
-  try {
-    return (await notificationsServiceModule.getSettings(userId)) as Record<string, unknown>;
-  } catch (error) {
-    if (!shouldFallbackToDirectApi(error)) {
-      throw error;
-    }
-    const response = (await api.get(`/notifications/settings/${userId}`)) as import('axios').AxiosResponse<Record<string, unknown>>;
-    return response.data;
-  }
+async function persistNotificationSettings(service: NotificationsService, userId: string | number, payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+  // Both paths used the same PUT. A normalized transport failure is not
+  // proof that the first write failed; surface it for explicit user retry.
+  return (await service.updateSettings(userId, payload)) as Record<string, unknown>;
 }
 
-async function persistNotificationSettings(userId: string | number, payload: Record<string, unknown>): Promise<Record<string, unknown>> {
-  try {
-    return (await notificationsServiceModule.updateSettings(userId, payload)) as Record<string, unknown>;
-  } catch (error) {
-    if (!shouldFallbackToDirectApi(error)) {
-      throw error;
-    }
-    const response = (await api.put(`/notifications/settings/${userId}`, payload)) as import('axios').AxiosResponse<Record<string, unknown>>;
-    return response.data;
-  }
+async function requestNotificationPolicy(service: NotificationsService, userId: string | number) {
+  // Keep the same single-request error/retry contract as channel settings.
+  const payload = (await service.getPolicy(userId)) as Record<string, unknown>;
+  return payload?.policy || {};
 }
 
-async function requestNotificationPolicy(userId: string | number) {
-  try {
-    const payload = (await notificationsServiceModule.getPolicy(userId)) as Record<string, unknown>;
-    return payload?.policy || {};
-  } catch (error) {
-    if (!shouldFallbackToDirectApi(error)) {
-      throw error;
-    }
-    const response = (await api.get(`/notifications/settings/${userId}/policy`)) as import('axios').AxiosResponse<Record<string, unknown>>;
-    return response?.data?.policy || {};
-  }
+async function persistNotificationPolicy(
+  service: NotificationsService,
+  userId: string | number,
+  payload: Record<string, unknown>,
+) {
+  // As with channel settings, retry an ambiguous PUT only on user action.
+  const response = (await service.updatePolicy(userId, payload)) as Record<string, unknown>;
+  return response?.policy || payload;
 }
 
-async function persistNotificationPolicy(userId: string | number, payload: Record<string, unknown>) {
-  try {
-    const response = (await notificationsServiceModule.updatePolicy(userId, payload)) as Record<string, unknown>;
-    return response?.policy || payload;
-  } catch (error) {
-    if (!shouldFallbackToDirectApi(error)) {
-      throw error;
-    }
-    const response = (await api.put(`/notifications/settings/${userId}/policy`, payload)) as import('axios').AxiosResponse<Record<string, unknown>>;
-    return response?.data?.policy || payload;
-  }
-}
-
-async function fetchNotificationSettings(userId: string | number, { force = false }: { force?: boolean } = {}): Promise<Record<string, unknown>> {
+async function fetchNotificationSettings(service: NotificationsService, userId: string | number, { force = false }: { force?: boolean } = {}): Promise<Record<string, unknown>> {
+  const generation = getAuthSessionGeneration();
+  syncNotificationSettingsCache(generation);
   if (!force) {
     const cached = getFreshNotificationSettings(userId);
     if (cached) {
@@ -514,10 +602,19 @@ async function fetchNotificationSettings(userId: string | number, { force = fals
     }
   }
 
-  const request = requestNotificationSettings(userId)
-    .then((response) => rememberNotificationSettings(userId, response))
+  const settleSnapshot = beginNotificationSettingsSnapshot(userId, generation, 'read');
+  const request = requestNotificationSettings(service, userId)
+    .then((response) => {
+      settleSnapshot(response);
+      return response;
+    }, (error: unknown) => {
+      settleSnapshot();
+      throw error;
+    })
     .finally(() => {
-      notificationSettingsRequests.delete(userId);
+      if (notificationSettingsCacheGeneration === generation && notificationSettingsRequests.get(userId) === request) {
+        notificationSettingsRequests.delete(userId);
+      }
     });
 
   notificationSettingsRequests.set(userId, request);
@@ -582,7 +679,7 @@ function NotificationChannelCard({ accent, description, icon: Icon, title, note,
 }
 
 
-function PreferenceRow({ checked, description, disabled, label, onChange }: PreferenceRowProps) {
+function PreferenceRow({ accessibleLabel, checked, description, disabled, label, onChange }: PreferenceRowProps) {
   return (
     <div
       className="theme-soft-surface"
@@ -602,21 +699,21 @@ function PreferenceRow({ checked, description, disabled, label, onChange }: Pref
           {description}
         </div>
       </div>
-      <Switch checked={checked} disabled={disabled} onChange={onChange} />
+      <Switch aria-label={accessibleLabel ?? label} checked={checked} disabled={disabled} onChange={onChange} />
     </div>
   );
 }
 
 
 export function __resetNotificationSettingsCacheForTests() {
+  notificationSettingsCacheGeneration = null;
   notificationSettingsCache.clear();
   notificationSettingsRequests.clear();
+  notificationSettingsActivity.clear();
 }
 
 export default function NotificationPreferences() {
-  const { t: rawT } = useTranslation();
-  const t = rawT as unknown as (key: string, options?: Record<string, unknown>) => string;
-  // ADR-0015: services API accessed via hook.
+  const { t } = useTranslation();
   const { notificationsService } = useServicesApi();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -631,9 +728,21 @@ export default function NotificationPreferences() {
   const [policyLoaded, setPolicyLoaded] = useState(false);
   const [policySettings, setPolicySettings] = useState<PolicyDraft | null>(null);
   const [policyDraft, setPolicyDraft] = useState<PolicyDraft | null>(null);
+  const readOwner = useRef(readPreferencesOwner());
+  const settingsReadVersion = useRef(0);
+  const policyReadVersion = useRef(0);
+  const saveVersion = useRef(0);
 
   useEffect(() => {
+    const onAuthChange = () => { syncReadOwner(); };
+    window.addEventListener('authStateChanged', onAuthChange);
     void loadSettings();
+    return () => {
+      window.removeEventListener('authStateChanged', onAuthChange);
+      settingsReadVersion.current += 1;
+      policyReadVersion.current += 1;
+      saveVersion.current += 1;
+    };
   }, []);
 
   const hasSettingsChanges = Boolean(
@@ -649,33 +758,84 @@ export default function NotificationPreferences() {
   );
   const hasChanges = hasSettingsChanges || hasPolicyChanges;
 
+  function clearIdentityDrafts() {
+    setUserId(null);
+    setSettings(null);
+    setDraft(null);
+    setPolicyError('');
+    setPolicyLoaded(false);
+    setPolicySettings(null);
+    setPolicyDraft(null);
+  }
+
+  function syncReadOwner(): PreferencesReadOwner {
+    const current = readPreferencesOwner();
+    if (!samePreferencesOwner(readOwner.current, current)) {
+      // Invalidate both local read flows and reveal only the existing manual
+      // retry surface. An old request must not clear a new owner's draft.
+      readOwner.current = current;
+      settingsReadVersion.current += 1;
+      policyReadVersion.current += 1;
+      saveVersion.current += 1;
+      clearIdentityDrafts();
+      setLoading(false);
+      setSaving(false);
+      setPolicyLoading(false);
+      setLastSavedAt(null);
+      setError('');
+      setSuccess('');
+    }
+    return readOwner.current;
+  }
+
+  function isCurrentOwnerOperation(owner: PreferencesReadOwner, version: { current: number }, started: number): boolean {
+    if (version.current !== started || readOwner.current !== owner) return false;
+    // Also observe a changed session when it has not emitted a store event yet.
+    return syncReadOwner() === owner && version.current === started;
+  }
+
   async function loadSettings({ force = false }: { force?: boolean } = {}) {
+    const owner = syncReadOwner();
+    const started = ++settingsReadVersion.current;
+    const current = () => isCurrentOwnerOperation(owner, settingsReadVersion, started);
+    let resolvedUserId: string | number | null = null;
     try {
       setLoading(true);
       setError('');
       setSuccess('');
-      setPolicyError('');
-      setPolicyLoaded(false);
-      setPolicySettings(null);
-      setPolicyDraft(null);
 
-      let resolvedUserId = resolveCurrentUserId();
+      resolvedUserId = resolveCurrentUserId();
       if (!resolvedUserId) {
         const user = await me();
+        if (!current()) return;
         resolvedUserId = user.id;
       }
 
+      // Channel refresh is independent of the loaded policy. Preserve its
+      // draft only after confirming the same identity; never carry edits
+      // across an account change or an unresolved identity lookup.
+      if (resolvedUserId !== userId) {
+        clearIdentityDrafts();
+      }
+      if (!resolvedUserId) {
+        throw new Error(t('misc.np_load_error'));
+      }
       setUserId(resolvedUserId);
-      const nextSettings = await fetchNotificationSettings(resolvedUserId, { force });
+      const nextSettings = await fetchNotificationSettings(notificationsService, resolvedUserId, { force });
+      if (!current()) return;
       setSettings(nextSettings);
       setDraft(getInitialDraft(nextSettings));
       setLastSavedAt(new Date());
       logger.info('[FIX:PROFILE] Loaded notification preferences', { userId: resolvedUserId });
     } catch (err: unknown) {
+      if (!current()) return;
+      if (!resolvedUserId || resolvedUserId !== userId) {
+        clearIdentityDrafts();
+      }
       logger.error('Failed to load notification settings:', err);
       setError(getErrorMessage(err) || t('misc.np_load_error'));
     } finally {
-      setLoading(false);
+      if (current()) setLoading(false);
     }
   }
 
@@ -689,7 +849,7 @@ export default function NotificationPreferences() {
 
   function updatePolicyDraft(updater: (prev: PolicyDraft) => PolicyDraft) {
     setPolicyDraft((prev) => {
-      const base = normalizePolicyDraft(prev || policySettings || createDefaultPolicyDraft());
+      const base = normalizeExistingPolicyDraft(prev || policySettings || createDefaultPolicyDraft());
       return updater(base);
     });
     setSuccess('');
@@ -697,7 +857,8 @@ export default function NotificationPreferences() {
   }
 
   async function loadPolicy({ force = false }: { force?: boolean } = {}) {
-    if (!userId) {
+    const owner = readOwner.current;
+    if (syncReadOwner() !== owner || !userId) {
       return;
     }
 
@@ -709,21 +870,25 @@ export default function NotificationPreferences() {
       return;
     }
 
+    const started = ++policyReadVersion.current;
+    const current = () => isCurrentOwnerOperation(owner, policyReadVersion, started);
     try {
       setPolicyLoading(true);
       setPolicyError('');
 
-      const policy = await requestNotificationPolicy(userId);
+      const policy = await requestNotificationPolicy(notificationsService, userId);
+      if (!current()) return;
       const normalizedPolicy = normalizePolicyDraft(policy || {});
       setPolicySettings(cloneValue(normalizedPolicy));
       setPolicyDraft(cloneValue(normalizedPolicy));
       setPolicyLoaded(true);
       logger.info('[FIX:PROFILE] Loaded notification runtime policy', { userId });
     } catch (err: unknown) {
+      if (!current()) return;
       logger.warn('[FIX:PROFILE] Failed to load notification runtime policy', err);
       setPolicyError(getErrorMessage(err) || t('misc.np_load_policy_error'));
     } finally {
-      setPolicyLoading(false);
+      if (current()) setPolicyLoading(false);
     }
   }
 
@@ -741,7 +906,8 @@ export default function NotificationPreferences() {
   }
 
   async function handleSave() {
-    if (!draft || !userId) {
+    const owner = readOwner.current;
+    if (syncReadOwner() !== owner || !draft || !userId) {
       return;
     }
 
@@ -749,7 +915,10 @@ export default function NotificationPreferences() {
       return;
     }
 
+    const started = ++saveVersion.current;
+    const current = () => isCurrentOwnerOperation(owner, saveVersion, started);
     const savedParts: string[] = [];
+    const cacheGeneration = owner.generation;
 
     try {
       setSaving(true);
@@ -758,22 +927,37 @@ export default function NotificationPreferences() {
       setPolicyError('');
 
       if (hasSettingsChanges) {
-        const updatedSettings = await persistNotificationSettings(userId, draft);
-        const nextSettings = rememberNotificationSettings(userId, updatedSettings || draft);
-        setSettings(nextSettings);
-        setDraft(getInitialDraft(nextSettings));
+        const settleSnapshot = beginNotificationSettingsSnapshot(userId, cacheGeneration, 'write');
+        const nextSettings = await persistNotificationSettings(notificationsService, userId, draft).then((response) => {
+          const updated = response || draft;
+          settleSnapshot(updated);
+          return updated;
+        }, (error: unknown) => {
+          settleSnapshot();
+          throw error;
+        });
+        if (current()) {
+          setSettings(nextSettings);
+          setDraft(getInitialDraft(nextSettings));
+        }
+        // Preserve a deliberate same-owner multi-part save even if its panel
+        // closed; never begin a remaining part for a different owner.
+        if (!samePreferencesOwner(owner, readPreferencesOwner())) return;
         savedParts.push(t('misc.np_saved_part_channels'));
       }
 
       if (policyLoaded && policyDraft && hasPolicyChanges) {
         const policyPayload = buildPolicyPayload(policyDraft);
-        const updatedPolicy = await persistNotificationPolicy(userId, policyPayload);
-        const nextPolicy = normalizePolicyDraft(updatedPolicy || policyPayload);
-        setPolicySettings(cloneValue(nextPolicy));
-        setPolicyDraft(cloneValue(nextPolicy));
+        const updatedPolicy = await persistNotificationPolicy(notificationsService, userId, policyPayload);
+        if (current()) {
+          const nextPolicy = normalizePolicyDraft(updatedPolicy || policyPayload);
+          setPolicySettings(cloneValue(nextPolicy));
+          setPolicyDraft(cloneValue(nextPolicy));
+        }
         savedParts.push(t('misc.np_saved_part_policy'));
       }
 
+      if (!current()) return;
       setLastSavedAt(new Date());
       setSuccess(
         savedParts.length > 1
@@ -782,6 +966,7 @@ export default function NotificationPreferences() {
       );
       logger.info('[FIX:PROFILE] Saved notification preferences', { userId });
     } catch (err: unknown) {
+      if (!current()) return;
       logger.error('Failed to save settings:', err);
       if (savedParts.length > 0) {
         setError(
@@ -791,7 +976,7 @@ export default function NotificationPreferences() {
         setError(getErrorMessage(err) || t('misc.np_save_error'));
       }
     } finally {
-      setSaving(false);
+      if (current()) setSaving(false);
     }
   }
 
@@ -844,7 +1029,7 @@ export default function NotificationPreferences() {
               <Button
                 variant="outline"
                 onClick={() => loadSettings({ force: true })}
-                disabled={saving}
+                disabled={saving || policyLoading}
                 startIcon={<RefreshCw size={16} />}
               >
                 {t('misc.np_refresh')}
@@ -892,6 +1077,7 @@ export default function NotificationPreferences() {
           {section.fields.map((field) => (
             <PreferenceRow
               key={field.key}
+              accessibleLabel={`${t(section.titleKey)}: ${t(field.labelKey)}`}
               checked={Boolean(draft[field.key])}
               description={t(field.hintKey)}
               disabled={saving}
@@ -1230,25 +1416,15 @@ export default function NotificationPreferences() {
                 />
               ))}
 
-              {policyEventFields.map((eventField) => (
+              <p>{t('misc.np_critical_always')}</p>
+              {mandatoryEventFields.map((eventField) => (
                 <PreferenceRow
                   key={eventField.key}
-                  checked={Boolean(policyDraft.event_controls?.[eventField.key]?.desktop ?? true)}
+                  checked
+                  disabled
                   description={t(eventField.hintKey)}
-                  disabled={saving}
                   label={`Realtime: ${t(eventField.labelKey)}`}
-                  onChange={(nextValue: boolean) =>
-                    updatePolicyDraft((prev) => ({
-                      ...prev,
-                      event_controls: {
-                        ...(prev.event_controls || {}),
-                        [eventField.key]: {
-                          ...(prev.event_controls?.[eventField.key] || {}),
-                          desktop: nextValue,
-                        },
-                      },
-                    }))
-                  }
+                  onChange={() => {}}
                 />
               ))}
             </>

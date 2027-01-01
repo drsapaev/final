@@ -1,6 +1,6 @@
 import React from 'react';
 import '@testing-library/jest-dom';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -106,6 +106,7 @@ vi.mock('../../api/labReporting', () => ({
   labReportingApi: {
     listQueueToday: vi.fn(async () => ({ entries: QUEUE_ENTRIES, total: QUEUE_ENTRIES.length })),
     listTemplates: vi.fn(async () => TEMPLATES_SUMMARY),
+    getTemplate: vi.fn(async () => TEMPLATE_DETAIL),
     resolveTemplateOptions: vi.fn(async () => ({
       visit_id: 601,
       service_codes: ['svc-101'],
@@ -180,18 +181,8 @@ function installToken(expiresAtMs: number, sub: string) {
   window.sessionStorage.setItem('auth_token', token);
 }
 
-const settle = async () => {
-  // Несколько act-флашей: клик → guard → GET instance → setState →
-  // резолв шаблона → setState → render (каждый await — микротаск-хоп).
-  // Под fake-таймерами каждый флаш ещё и продвигает очередь таймеров на 0 —
-  // async act React-а ждёт собственного scheduler-тика, который подменён.
-  for (let i = 0; i < 10; i += 1) {
-    await act(async () => {
-      vi.advanceTimersByTime(0);
-      await Promise.resolve();
-    });
-  }
-};
+// Drain resolved API promises and zero-delay work without advancing the session clock.
+const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(0); });
 
 const nativeDialogMethods = Object.getOwnPropertyDescriptors(HTMLDialogElement.prototype);
 
@@ -249,16 +240,20 @@ describe('LabPanel session-expiry overlays (PR 3351, review round 8, P2 — comp
     await settle();
 
     // Открываем пациента → отчёт #88 → резолв шаблона.
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: /Пациент Один/ }));
-    });
+    const patient = screen.getByText('Пациент Один');
+    expect(patient).toHaveRole('button');
+    expect(patient).toHaveAccessibleName(/Пациент Один/);
+    expect(patient).toBeVisible();
+    await act(async () => { fireEvent.click(patient); });
     await settle();
     expect(screen.getByText('Отчёт #88')).toBeInTheDocument();
 
     // CREATE «висит»: pending-источник 'report' в обоих реестрах guard-а.
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: /Добавить бланк/ }));
-    });
+    const addReport = screen.getByText('Добавить бланк').closest('button');
+    expect(addReport).toHaveRole('button');
+    expect(addReport).toHaveAccessibleName(/Добавить бланк/);
+    expect(addReport).toBeVisible();
+    await act(async () => { fireEvent.click(addReport!); });
     expect(createInstanceMock).toHaveBeenCalledTimes(1);
     await settle();
 
@@ -350,10 +345,10 @@ describe('LabPanel session-expiry overlays (PR 3351, review round 8, P2 — comp
     // Клик: refresh в полёте — кнопка заблокирована, overlay НЕ закрыт
     // (успех ещё не подтверждён новым значением токена).
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Продлить сессию' }));
+      fireEvent.click(within(warningDialog).getByRole('button', { name: 'Продлить сессию' }));
     });
     expect(forceRefreshTokenMock).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole('button', { name: 'Продлеваем сессию...' })).toBeDisabled();
+    expect(within(warningDialog).getByRole('button', { name: 'Продлеваем сессию...' })).toBeDisabled();
     expect(
       screen.getByRole('alertdialog', { name: 'Предупреждение об истечении сессии' }),
     ).toBeInTheDocument();
@@ -390,8 +385,9 @@ describe('LabPanel session-expiry overlays (PR 3351, review round 8, P2 — comp
     );
     await settle();
 
+    const initialDialog = screen.getByRole('alertdialog', { name: 'Предупреждение об истечении сессии' });
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Продлить сессию' }));
+      fireEvent.click(within(initialDialog).getByRole('button', { name: 'Продлить сессию' }));
     });
     await settle();
 
@@ -400,7 +396,7 @@ describe('LabPanel session-expiry overlays (PR 3351, review round 8, P2 — comp
     const warningDialog = screen.getByRole('alertdialog', { name: 'Предупреждение об истечении сессии' });
     expect(warningDialog).toBeInTheDocument();
     expect(screen.getByText(/Не удалось продлить сессию/)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Продлить сессию' })).toBeEnabled();
+    expect(within(warningDialog).getByRole('button', { name: 'Продлить сессию' })).toBeEnabled();
     // Токен не ротирован — значение прежнее.
     expect(window.sessionStorage.getItem('auth_token')).not.toBeNull();
   });

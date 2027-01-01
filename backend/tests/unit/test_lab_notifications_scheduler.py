@@ -9,6 +9,8 @@ entrypoint. This test pins the orchestrator's contract.
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from unittest.mock import AsyncMock
@@ -18,6 +20,7 @@ from sqlalchemy import select
 
 from app.models.lab import (
     LabOrder,
+    LabOrderTest,
     LabReportInstance,
     LabReportTemplate,
     LabReportTemplateVersion,
@@ -25,8 +28,19 @@ from app.models.lab import (
     LabResult,
 )
 from app.models.lab_critical_communication import LabCriticalCommunication
-from app.models.notification import NotificationDelivery, NotificationEvent
+from app.models.notification import (
+    NotificationDelivery,
+    NotificationEvent,
+    NotificationHistory,
+)
+from app.models.service import Service
+from app.models.visit import VisitService
 from app.services import lab_notification_service as mod
+from app.services.lab_critical_communication import (
+    dispatch_pending,
+    record_released_report,
+)
+from app.services.lab_reporting import LabReportingService
 from app.services.notification_platform import NotificationPlatformService
 
 
@@ -83,6 +97,166 @@ def test_scheduler_module_exposes_orchestrator_not_the_ghost_method():
     # Защита от регрессии вызова: оркестратор существует, «призрак» — нет.
     assert hasattr(mod, "run_lab_notifications")
     assert not hasattr(mod.LabNotificationService, "run_all_notifications")
+
+
+@pytest.fixture
+def cbc_draft(db_session, test_patient, test_visit, monkeypatch):
+    monkeypatch.setattr(
+        NotificationPlatformService, "_broadcast_delivery_with_policy", AsyncMock()
+    )
+    service = LabReportingService(db_session)
+    template = next(t for t in service.list_templates() if t.code == "cbc_oak")
+    report = service.create_instance(
+        {
+            "patient_id": test_patient.id,
+            "visit_id": test_visit.id,
+            "template_id": template.id,
+        }
+    )
+    report, _ = service.bulk_upsert_values(
+        report.id, [{"field_key": "plt", "value_text": "49"}]
+    )
+    return report
+
+
+def test_finalized_cbc_records_doctor_inbox_and_patient_order_once(
+    db_session, cbc_draft, cardio_user, test_patient, admin_user
+):
+    cbc_release = LabReportingService(db_session).finalize(cbc_draft.id)
+    test_patient.user_id = admin_user.id
+    test_patient.phone = None
+    db_session.flush()
+    scheduler = mod.LabNotificationService(db_session)
+    assert cbc_release.order.status == "ordered"
+    assert asyncio.run(scheduler.check_and_notify_ready_results()) == {
+        "total_checked": 1,
+        "notifications_sent": 1,
+        "errors": [],
+    }
+    replay = asyncio.run(scheduler.check_and_notify_ready_results())
+    assert replay["notifications_sent"] == 0
+    # A modern explicit noncritical/unevaluated snapshot is authoritative.
+    assert asyncio.run(scheduler.check_critical_values())["critical_found"] == 0
+    rows = db_session.execute(
+        select(NotificationEvent, NotificationDelivery.recipient_id)
+        .join(
+            NotificationDelivery, NotificationDelivery.event_id == NotificationEvent.id
+        )
+        .where(NotificationEvent.event_type == "lab_results")
+    ).all()
+    assert sorted(recipient for _, recipient in rows) == sorted(
+        (cardio_user.id, admin_user.id)
+    )
+    doctor_event = next(event for event, user in rows if user == cardio_user.id)
+    assert doctor_event.payload_snapshot["metadata"] == {
+        "order_id": cbc_release.order_id,
+        "report_instance_id": cbc_release.id,
+        "visit_id": cbc_release.visit_id,
+        "patient_id": test_patient.id,
+    }
+
+
+@pytest.mark.parametrize("material,expected", [("blood", 1), ("urine", 0)])
+def test_historical_cbc_platelets_recover_catalog_unit_once_for_both_scans(
+    db_session, cbc_draft, material, expected
+):
+    # Model a pre-snapshot projection. Its immutable CBC field omitted a unit.
+    field = next(v for v in cbc_draft.values if v.field_key == "plt")
+    field.evaluation_snapshot = field.result_payload = None
+    cbc_draft.patient_snapshot = {"reference_material_code": material}
+    db_session.flush()
+    cbc_draft.status = "FINALIZED"
+    cbc_draft.finalized_at = datetime.now(UTC)
+    service = LabReportingService(db_session)
+    service._sync_legacy_lab_results(
+        cbc_draft, service._field_map(cbc_draft.template_version)
+    )
+    db_session.commit()
+    scheduler = mod.LabNotificationService(db_session)
+    immediate = asyncio.run(
+        scheduler.check_critical_values(report_instance_id=cbc_draft.id)
+    )
+    periodic = asyncio.run(scheduler.check_critical_values())
+    assert immediate["critical_found"] == periodic["critical_found"] == expected
+    events = db_session.scalars(
+        select(NotificationEvent).where(
+            NotificationEvent.event_type == "lab_critical_result"
+        )
+    ).all()
+    assert len(events) == expected
+    if expected:
+        assert immediate["critical_results"][0]["unit"] == "10^9/L"
+        assert immediate["critical_results"][0]["is_low"]
+        metadata = events[0].payload_snapshot["metadata"]
+        assert metadata["report_instance_id"] == cbc_draft.id
+
+
+def test_unlinked_platelet_alias_requires_exact_unit_and_unambiguous_sample():
+    scheduler = mod.LabNotificationService(object())
+    for unit in (None, "10^12/L", "10^9/L"):
+        result = LabResult(
+            test_name="SYNTHETIC-PLT", test_code="PLT", unit=unit, value="49"
+        )
+        assert bool(scheduler._historical_measurements(result)) == (unit == "10^9/L")
+    urine = LabResult(
+        test_name="SYNTHETIC-glucose",
+        test_code="urine_glucose",
+        unit="mmol/L",
+        value="25",
+    )
+    assert scheduler._historical_measurements(urine) == []
+
+
+def test_configured_cbc_routes_ready_and_critical_to_doctor_independently(
+    db_session, test_patient, test_visit, cardio_user, monkeypatch
+):
+    monkeypatch.setattr(
+        NotificationPlatformService, "_broadcast_delivery_with_policy", AsyncMock()
+    )
+    service = LabReportingService(db_session)
+    template = next(t for t in service.list_templates() if t.code == "cbc_oak")
+    published = next(v for v in template.versions if v.status == "PUBLISHED")
+    draft = service.create_template_version(template.id, published.id)
+    platelets = service._field_map(draft)["plt"]
+    platelets.analyte_code = "plt"
+    platelets.unit_code = "10e9_per_l"
+    low = mod.LabNotificationService.CRITICAL_VALUES["platelets"]["low"]
+    platelets.highlight_rule = {"mode": "range", "critical_low": str(low)}
+    db_session.commit()
+    version = service.publish_template_version(draft.id)
+    report = service.create_instance(
+        {
+            "patient_id": test_patient.id,
+            "visit_id": test_visit.id,
+            "template_id": template.id,
+            "template_version_id": version.id,
+        }
+    )
+    service.bulk_upsert_values(
+        report.id, [{"field_key": "plt", "value_text": str(low - 1)}]
+    )
+    released = service.finalize(report.id)
+    task = db_session.scalar(
+        select(LabCriticalCommunication).where(
+            LabCriticalCommunication.report_instance_id == released.id
+        )
+    )
+    assert task.field_keys == ["plt"]
+    assert task.recipient_user_id == cardio_user.id
+    scheduler = mod.LabNotificationService(db_session)
+    for scope in (released.id, None):
+        scan = asyncio.run(scheduler.check_critical_values(report_instance_id=scope))
+        assert scan["checked"] == 0
+    assert asyncio.run(dispatch_pending(db_session)) == 1
+    assert asyncio.run(dispatch_pending(db_session)) == 0
+    types = db_session.scalars(
+        select(NotificationEvent.event_type)
+        .join(
+            NotificationDelivery, NotificationDelivery.event_id == NotificationEvent.id
+        )
+        .where(NotificationDelivery.recipient_id == cardio_user.id)
+    ).all()
+    assert sorted(types) == ["lab_critical_result", "lab_results"]
 
 
 @pytest.fixture
@@ -179,6 +353,160 @@ def released_result(db_session, test_patient, test_visit):
         return result, source
 
     return create
+
+
+@pytest.mark.asyncio
+async def test_doctor_delivery_is_not_skipped_inside_active_event_loop(
+    db_session, released_result, cardio_user, monkeypatch,
+):
+    from app.services.lab_reporting._finalize import _pending_ready_notifications
+
+    _, report = released_result()
+    db_session.commit()
+    monkeypatch.setattr(NotificationPlatformService, "_broadcast_delivery_with_policy", AsyncMock())
+    service = LabReportingService(db_session)
+    service._emit_lab_results_ready_notification(report)
+    await asyncio.gather(*_pending_ready_notifications)
+    row = db_session.scalars(select(NotificationDelivery)).one()
+    assert row.recipient_id == cardio_user.id and row.event.event_type == "lab_results"
+
+
+def test_results_ready_doctor_failure_is_not_success_and_checks_ownership(
+    db_session, released_result, test_doctor, caplog, monkeypatch
+):
+    _, report = released_result()
+    db_session.commit()
+    sender = AsyncMock(return_value=False)
+    monkeypatch.setattr(
+        mod.notification_sender_service, "send_lab_event_notification", sender
+    )
+    service = LabReportingService(db_session)
+    with caplog.at_level(logging.INFO):
+        service._emit_lab_results_ready_notification(report)
+    sender.assert_awaited_once()
+    assert sender.await_args.kwargs["event_type"] == "lab_results"
+    assert "results-ready doctor notification failed" in caplog.text
+    assert "results-ready notification sent" not in caplog.text
+    test_doctor.active = False
+    db_session.flush()
+    service._emit_lab_results_ready_notification(report)
+    sender.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_patient_order_waits_for_all_report_chains_and_uncanceled_tests(
+    db_session, released_result, test_patient, test_visit, monkeypatch
+):
+    _, first = released_result()
+    _, second = released_result(status="READY")
+    order = first.order
+    order.status = "done"
+    service = Service(name="SYNTHETIC-LAB", service_code="L998", queue_tag="lab")
+    db_session.add(service)
+    db_session.flush()
+    line = VisitService(
+        visit_id=test_visit.id, service_id=service.id, name=service.name
+    )
+    db_session.add(line)
+    db_session.flush()
+    test = LabOrderTest(order_id=order.id, visit_service_id=line.id)
+    db_session.add(test)
+    scheduler = mod.LabNotificationService(db_session)
+    send = AsyncMock(return_value=True)
+    monkeypatch.setattr(scheduler, "_notify_patient_results_ready", send)
+
+    async def checked():
+        db_session.flush()
+        return (await scheduler.check_and_notify_ready_results())["total_checked"]
+
+    assert await checked() == 0
+    assert second.status == "READY"
+    second.status = "PRINTED"
+    assert await checked() == 0
+    test.report_instance_id = first.id
+    draft = LabReportInstance(
+        order_id=order.id,
+        visit_id=test_visit.id,
+        patient_id=test_patient.id,
+        template_id=second.template_id,
+        template_version_id=second.template_version_id,
+        supersedes_instance_id=second.id,
+    )
+    db_session.add(draft)
+    assert await checked() == 0
+    assert draft.status == "DRAFT"
+    draft.status = "FINALIZED"
+    draft.finalized_at = datetime.now(UTC)
+    order.status = "canceled"
+    assert await checked() == 0
+    order.status = "in_progress"
+    assert await checked() == 1
+    send.assert_awaited_once_with(order)
+    db_session.add(LabOrder(patient_id=test_patient.id, status="done"))
+    assert await checked() == 2
+
+
+@pytest.mark.asyncio
+async def test_patient_scheduler_limits_new_eligibility_and_preserves_sms_retries(
+    db_session, test_patient, released_result, monkeypatch
+):
+    old = datetime.now(UTC) - timedelta(days=4)
+    _, old_release = released_result(finalized_at=old)
+    old_done = LabOrder(patient_id=test_patient.id, status="done", completed_at=old)
+    db_session.add(old_done)
+    db_session.flush()
+    sms = AsyncMock(return_value=True)
+    monkeypatch.setattr(mod.notification_sender_service, "send_sms", sms)
+    scheduler = mod.LabNotificationService(db_session)
+    assert (await scheduler.check_and_notify_ready_results())["total_checked"] == 0
+    sms.assert_not_awaited()
+    db_session.add(
+        NotificationHistory(
+            recipient_type="patient",
+            recipient_id=test_patient.id,
+            recipient_contact="SYNTHETIC",
+            notification_type="lab_results",
+            channel="sms",
+            content="SYNTHETIC",
+            status="pending",
+            related_entity_type="lab_order",
+            related_entity_id=old_release.order_id,
+        )
+    )
+    db_session.flush()
+    assert (await scheduler.check_and_notify_ready_results())["notifications_sent"] == 1
+    assert (await scheduler.check_and_notify_ready_results())["notifications_sent"] == 0
+    sms.assert_awaited_once()
+    assert sms.await_args.args[1] == mod.neutral_patient_notice(has_portal=False)
+
+
+@pytest.mark.asyncio
+async def test_managed_critical_platelets_use_durable_task_without_legacy_duplicate(
+    db_session, released_result, cardio_user, monkeypatch
+):
+    _, source = released_result(
+        managed=True,
+        amount="49",
+        snapshot_unit="10^9/L",
+        projected_unit="10^9/L",
+        snapshot_overrides={
+            "analyte_code": "plt",
+            "unit_code": "10e9_per_l",
+            "thresholds": {"critical_low": "50"},
+        },
+    )
+    monkeypatch.setattr(
+        NotificationPlatformService, "_broadcast_delivery_with_policy", AsyncMock()
+    )
+    task = record_released_report(db_session, source)
+    db_session.commit()
+    assert task.recipient_user_id == cardio_user.id
+    assert await dispatch_pending(db_session) == 1
+    assert await dispatch_pending(db_session) == 0
+    scheduler = mod.LabNotificationService(db_session)
+    immediate = await scheduler.check_critical_values(report_instance_id=source.id)
+    assert immediate["checked"] == 0
+    assert (await scheduler.check_critical_values())["checked"] == 0
 
 
 @pytest.mark.asyncio
