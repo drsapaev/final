@@ -43,6 +43,8 @@ vi.mock('../../api/ticketPrintSettings', async () => {
 });
 
 import { buildPanelTicketPayload, resolvePanelTicketPayloads } from '../panelPrint';
+import { adaptQueueEntry } from '../../pages/registrar/registrarQueueAdapter';
+import { aggregatePatientsForAllDepartments } from '../../utils/registrarAggregation';
 
 describe('QUEUEPRINT-FE-003 — ticket identity is never fabricated from unrelated IDs', () => {
   beforeEach(() => {
@@ -140,4 +142,92 @@ it('an unnumbered visit without a stable visit id cannot stop the other departme
   expect(payloads.map(({ queue_number, cabinet }) => [queue_number, cabinet])).toEqual([
     ['1', '23'], ['1', '42'],
   ]);
+});
+
+
+// The registrar read model serializes queue_entry_id as the entry PK and
+// daily_queue_id as the owning DailyQueue PK. The adapter carries both inside
+// queue_numbers (registrarQueueAdapter.ts); neither is the printed number.
+// In the wizard print_tickets contract, queue_id instead means DailyQueue PK.
+describe('preserves distinct physical ticket identities through the worklist print projection', () => {
+  const common = {
+    visit_id: 501,
+    patient_id: 730,
+    patient_name: 'Synthetic patient',
+    record_kind: 'online_queue',
+    record_date: '2027-01-01',
+    number: 7,
+    queue_tag: 'cardio',
+    queue_name: 'Synthetic shared queue label',
+    queue_cabinet: '207',
+    queue_doctor_name: 'Synthetic shared doctor label',
+    queue_owner_kind: 'doctor',
+    status: 'waiting',
+    can_print_ticket: true,
+  };
+  const at = '2027-01-01T04:00:00Z';
+  const entry = (entryId: number, dailyQueueId: number, doctorId: number) => ({
+    ...common,
+    id: entryId,
+    queue_entry_id: entryId,
+    daily_queue_id: dailyQueueId,
+    queue_owner_id: doctorId,
+    queue_time: at,
+    created_at: at,
+  });
+
+  it('does not collapse equal-number, equal-label tickets from distinct physical queues of the same visit', () => {
+    const list = [
+      entry(1901, 901, 31),
+      entry(1902, 902, 32),
+    ];
+    const rows = list.map(item => {
+      const row = adaptQueueEntry(item, { specialty: 'cardio' }, {}, common.record_date, 'Unknown');
+      if (!row) throw new Error('Issued queue entry was not adapted');
+      return row;
+    });
+    const [aggregate] = aggregatePatientsForAllDepartments(rows);
+    const tickets = aggregate.queue_numbers as Record<string, unknown>[];
+    expect(tickets.map(ticket => [ticket.queue_entry_id, ticket.daily_queue_id, ticket.visit_id, ticket.number]))
+      .toEqual([[1901, 901, 501, 7], [1902, 902, 501, 7]]);
+    expect(tickets.every(ticket => !('queue_id' in ticket))).toBe(true);
+
+    const payloads = resolvePanelTicketPayloads(aggregate);
+    expect(payloads.map(({ queue_number, specialty_name, cabinet }) => [queue_number, specialty_name, cabinet]))
+      .toEqual([
+        ['7', 'Synthetic shared queue label', '207'],
+        ['7', 'Synthetic shared queue label', '207'],
+      ]);
+  });
+
+  it('renders one copy of the same real worklist ticket repeated within its source list', () => {
+    const row = adaptQueueEntry(entry(1901, 901, 31), { specialty: 'cardio' }, {}, common.record_date, 'Unknown');
+    if (!row) throw new Error('Issued queue entry was not adapted');
+    const [ticket] = row.queue_numbers as Record<string, unknown>[];
+    const payloads = resolvePanelTicketPayloads({ ...row, queue_numbers: [ticket, { ...ticket }] });
+
+    expect(payloads.map(({ queue_number, cabinet }) => [queue_number, cabinet])).toEqual([['7', '207']]);
+  });
+
+  it('preserves two legacy daily_queue_id-only tickets without treating a record ID as a queue ID', () => {
+    // A partial worklist row may not carry queue_entry_id. An explicit
+    // daily_queue_id and issued number identify the owning physical queue.
+    const first = { ...common, daily_queue_id: 901, queue_owner_id: 31 };
+    const second = { ...common, daily_queue_id: 902, queue_owner_id: 32 };
+    const payloads = resolvePanelTicketPayloads({ ...common, queue_numbers: [first, second, { ...first }] });
+
+    expect(payloads.map(({ queue_number, cabinet }) => [queue_number, cabinet]))
+      .toEqual([['7', '207'], ['7', '207']]);
+  });
+
+  it('preserves wizard queue_id (DailyQueue ID) and still deduplicates repeated identical tickets', () => {
+    // The wizard's print_tickets DTO does not require queue_entry_id.
+    // Confirmation supplies the actual entry.queue_id, not entry.id.
+    const first = { ...common, queue_number: 7, queue_id: 901 };
+    const second = { ...common, queue_number: 7, queue_id: 902 };
+    const payloads = resolvePanelTicketPayloads({ ...common, print_tickets: [first, second, { ...first }] });
+
+    expect(payloads.map(({ queue_number, cabinet }) => [queue_number, cabinet]))
+      .toEqual([['7', '207'], ['7', '207']]);
+  });
 });

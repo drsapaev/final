@@ -566,7 +566,9 @@ export function resolvePanelTicketPayloads(row: Record<string, unknown>, overrid
       payload.specialty_name,
       payload.cabinet || '',
       ticket.visit_id || '',
-      ticket.queue_id || '',
+      // Worklist uses daily_queue_id; the wizard uses queue_id for the same
+      // physical DailyQueue. Never substitute the queue-entry PK.
+      getFirstDefined(ticket.daily_queue_id, ticket.queue_id) || '',
       ticket.queue_tag || '',
     ].join('::');
 
