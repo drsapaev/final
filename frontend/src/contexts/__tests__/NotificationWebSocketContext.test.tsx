@@ -428,6 +428,8 @@ describe('NotificationWebSocketContext', () => {
       socket.triggerMessage({ type: 'connection_established', unread_count: 2 });
       socket.triggerMessage({
         type: 'notification_sync_response',
+        role: 'cardiologist',
+        next_cursor: '-994000000000000001',
         unread_count: 2,
         items: [{
           delivery_id: 'synthetic-offline-1',
@@ -450,12 +452,66 @@ describe('NotificationWebSocketContext', () => {
       delivery_id: 'synthetic-offline-1',
       event_type: 'lab_results',
     })]);
-    expect(meta.source).toBe('ws');
+    expect(meta).toMatchObject({ source: 'ws', role: 'cardiologist', nextCursor: '-994000000000000001' });
     expect(meta.unreadSnapshot.total).toBe(2);
     expect(meta.lastSyncAt).toEqual(expect.any(String));
     expect(notificationCenterMockTyped.appendNotification).not.toHaveBeenCalled();
     expect(notifyMock.info).not.toHaveBeenCalled();
     expect(notifyMock.warning).not.toHaveBeenCalled();
+  });
+
+  it('suppresses toasts when the center detects a duplicate or a read delivery', async () => {
+    renderProvider('/doctor/cardiology');
+    await act(async () => { vi.runAllTimers(); });
+    const socket = MockWebSocket.instances[0];
+    const frame = { type: 'notification', notification: {
+      event_type: 'lab_results', delivery_id: 'test-new', title: 'Synthetic', message: 'Ready'
+    } };
+    await act(async () => {
+      socket.triggerMessage(frame);
+      notificationCenterMockTyped.appendNotification.mockReturnValueOnce(null);
+      socket.triggerMessage(frame);
+      notificationCenterMockTyped.appendNotification.mockReturnValueOnce({ ...frame.notification, isRead: true });
+      socket.triggerMessage(frame);
+    });
+    expect(notifyMock.info).toHaveBeenCalledExactlyOnceWith('Synthetic: Ready');
+  });
+
+  it('leaves message desktop alerts to chat and omits clinical text in other OS notifications', async () => {
+    const show = vi.fn();
+    vi.stubGlobal('Notification', class {
+      static permission = 'granted';
+      close() {}
+      constructor(title: string, options?: NotificationOptions) { show(title, options); }
+    });
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    try {
+      const { pushNotifications } = await import('../../services/pushNotifications');
+      renderProvider('/doctor/cardiology');
+      await act(async () => { vi.runAllTimers(); });
+      const socket = MockWebSocket.instances[0];
+      await act(async () => {
+        // The dedicated chat transport already invokes this service.
+        pushNotifications.showMessageNotification({ id: 42, sender_id: 3, content: 'Synthetic' }, 'Test');
+        socket.triggerMessage({ type: 'notification', notification: {
+          event_type: 'message_received', delivery_id: 'test-msg', title: 'Message', message: 'Synthetic'
+        } });
+      });
+      expect(show).toHaveBeenCalledTimes(1);
+      expect(show.mock.calls[0][1]).toMatchObject({ tag: 'message-42' });
+
+      await act(async () => {
+        socket.triggerMessage({ type: 'notification', notification: {
+          event_type: 'lab_results', id: 'lab-1', title: 'SYNTHETIC TITLE', message: 'SYNTHETIC BODY'
+        } });
+      });
+      expect(show).toHaveBeenCalledTimes(2);
+      expect(show.mock.calls[1][1]).toEqual({ tag: 'lab-1' });
+      expect(show.mock.calls[1][0]).not.toContain('SYNTHETIC');
+    } finally {
+      hidden.mockRestore();
+      vi.unstubAllGlobals();
+    }
   });
 
   it('replays again on a fresh reconnect but never responds to stale socket messages', async () => {

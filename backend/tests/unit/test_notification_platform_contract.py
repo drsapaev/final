@@ -78,7 +78,7 @@ async def test_notification_platform_service_creates_persistent_delivery_and_ded
     assert duplicate_delivery.delivery_id == delivery.delivery_id
     assert db_session.query(NotificationDelivery).count() == 1
     assert db_session.query(NotificationEvent).count() == 1
-    assert service.ws_manager.send_json.await_count == 2
+    assert service.ws_manager.send_json.await_count == 1
 
     inbox = service.get_inbox(current_user=admin_user, status="all", limit=10)
     assert inbox["total"] == 1
@@ -678,3 +678,69 @@ async def test_record_delivery_for_user_allows_critical_breakthrough_even_if_set
     assert db_session.query(NotificationDelivery).count() == 1
     assert db_session.query(NotificationEvent).count() == 1
     assert service.ws_manager.send_json.await_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("department", "panel"), [
+    ("Cardiology", "cardiologist"), ("Dermatology", "dermatologist"), ("Dentistry", "dentist"),
+])
+async def test_doctor_profile_uses_same_panel_for_inbox_counts_and_bulk_read(
+    db_session, admin_user, department, panel,
+):
+    user = SimpleNamespace(id=admin_user.id, role="Doctor", is_superuser=False,
+                           profile=SimpleNamespace(department=department))
+    service = NotificationPlatformService(db_session)
+    service.ws_manager = SimpleNamespace(send_json=AsyncMock())
+    delivery = await service.record_delivery_for_user(
+        user=user, event_type="lab_results", title="Results", message="Synthetic",
+    )
+    assert delivery.role == panel
+    for role in (None, "doctor", panel):
+        page = service.get_inbox(current_user=user, role=role)
+        assert page["role"] == panel
+        assert page["total"] == page["unread_count"] == 1
+        assert service.get_unread_counts(current_user=user, role=role)["total"] == 1
+    assert await service.mark_all_read(current_user=user, role="doctor") == 1
+    assert service.get_unread_counts(current_user=user, role=panel)["total"] == 0
+
+
+@pytest.mark.asyncio
+async def test_inbox_stage_counts_and_batch_deduplication(db_session, admin_user):
+    from app.models.notification import NotificationHistory
+
+    service = NotificationPlatformService(db_session)
+    service.ws_manager = SimpleNamespace(send_json=AsyncMock())
+    for _ in range(2):
+        deliveries = await service.record_delivery_for_users(
+            users=[admin_user, admin_user], event_type="notification", title="Test", message="Synthetic",
+        )
+    service.ws_manager.send_json.assert_awaited_once()
+    await service.mark_read(current_user=admin_user, delivery_id=deliveries[0].delivery_id)
+    db_session.add(NotificationHistory(
+        recipient_type="user", recipient_id=admin_user.id, recipient_contact="mobile_app",
+        notification_type="notification", channel="mobile", content="Synthetic", status="failed",
+    ))
+    db_session.commit()
+    stats = service.get_stats(days=1, include_external=True)
+    assert stats["events_created"] == stats["inbox_seen"] == stats["inbox_read"] == 1
+    assert stats["inbox_saved"] == stats["successful"] == 1
+    assert stats["external_history"] == {"mobile": {"failed": 1}}
+
+
+@pytest.mark.asyncio
+async def test_equal_sequences_do_not_hide_next_item(db_session, admin_user):
+    service = NotificationPlatformService(db_session)
+    service.ws_manager = SimpleNamespace(send_json=AsyncMock())
+    ids = []
+    for index in range(3):
+        delivery = await service.record_delivery_for_user(
+            user=admin_user, event_type="notification", title="Synthetic", message=str(index),
+        )
+        ids.append(delivery.delivery_id)
+        delivery.sequence_id = 1
+        db_session.commit()
+    page = service.get_inbox(current_user=admin_user, limit=2)
+    assert [item["id"] for item in page["items"]] == ids[:0:-1]
+    second = service.get_inbox(current_user=admin_user, limit=2, cursor=int(page["next_cursor"]))
+    assert [item["id"] for item in second["items"]] == ids[:1]
+    assert not second["has_more"]

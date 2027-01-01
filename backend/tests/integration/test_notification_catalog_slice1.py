@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import date, timedelta
 
 import pytest
+from tests.integration.doctor_schedule_fixtures import mock_invitations  # noqa: F401
 
 from app.core.security import get_password_hash
 from app.crud.clinic import clinic_today
@@ -17,7 +18,6 @@ from app.models.user_profile import (
 )
 from app.models.visit import Visit
 from app.services.notification_platform_service import NotificationPlatformService
-from tests.integration.doctor_schedule_fixtures import mock_invitations  # noqa: F401
 
 
 def _event_deliveries(db_session, event_type: str):
@@ -515,3 +515,23 @@ async def test_security_alert_breaks_through_realtime_even_when_policy_disabled(
         and item["recipient_id"] == admin_user.id
         for item in inbox_payload["items"]
     )
+
+
+def test_notification_dnd_survives_repeated_writes(
+    client, db_session, registrar_user, registrar_auth_headers,
+):
+    _ensure_notification_policy_settings(
+        db_session, user=registrar_user, desktop_notifications=True, push_system_updates=True,
+    )
+    prefs = db_session.query(UserPreferences).filter_by(user_id=registrar_user.id).one()
+    prefs.security_settings = {"notification_categories": {"lab_results": False}}
+    db_session.commit()
+    path = f"/api/v1/notifications/settings/{registrar_user.id}/policy"
+    for enabled in (True, False):
+        body = {"dnd": {"enabled": enabled, "always_on": enabled}}
+        response = client.put(path, headers=registrar_auth_headers, json=body)
+        assert response.status_code == 200, response.text
+        assert response.json()["policy"] == body
+        db_session.expire_all()
+        assert client.get(path, headers=registrar_auth_headers).json()["policy"] == body
+        assert prefs.security_settings["notification_categories"] == {"lab_results": False}

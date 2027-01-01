@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { CSSProperties, ReactNode, ChangeEvent } from "react";
+import type { ReactNode, ChangeEvent } from "react";
 import {
   Bell,
   Clock3,
@@ -12,12 +12,8 @@ import {
   Smartphone,
 } from 'lucide-react';
 
-import { api, getAuthSessionGeneration, me } from '../../api/client';
-// ADR-0015: use useServicesApi hook instead of importing api/services directly.
-import { useServicesApi } from '../../hooks/useServicesApi';
-// Module-level access to notificationsService for utility functions
-// (requestNotificationSettings, etc.) that run outside React component lifecycle.
-import { notificationsService as notificationsServiceModule } from '../../api/services';
+import { getAuthSessionGeneration, me } from '../../api/client';
+import { useServicesApi, type NotificationsService } from '../../hooks/useServicesApi';
 import {
   Alert,
   Card,
@@ -33,7 +29,6 @@ import { useTranslation } from '../../i18n/useTranslation';
 import logger from '../../utils/logger';
 import { getErrorMessage } from '../../utils/type-guards';
 import { safeJsonParse } from '../../utils/safeJsonParse';
-import type { HttpApiError } from '../../types/errors';
 
 interface PolicyControl {
   desktop: boolean;
@@ -61,9 +56,8 @@ interface PolicyDraft {
   dnd: PolicyDnd;
   channel_controls: PolicyControl;
   family_controls: Record<string, PolicyControl>;
-  event_controls: Record<string, PolicyControl>;
+  event_controls: Record<string, StoredPolicyControl>;
   unlistedFamilyControls: Record<string, StoredPolicyControl>;
-  unlistedEventControls: Record<string, StoredPolicyControl>;
 }
 
 interface NotificationChannelCardProps {
@@ -170,6 +164,11 @@ const notificationSections = [
         hintKey: 'misc.np_push_appointment_confirmation_hint',
       },
       {
+        key: 'push_system_updates',
+        labelKey: 'misc.np_push_system_updates_label',
+        hintKey: 'misc.np_push_system_updates_hint',
+      },
+      {
         key: 'push_payment_receipt',
         labelKey: 'misc.np_push_payment_receipt_label',
         hintKey: 'misc.np_push_payment_receipt_hint',
@@ -230,7 +229,7 @@ const policyFamilyFields = [
   },
 ];
 
-const policyEventFields = [
+const mandatoryEventFields = [
   {
     key: 'lab_critical_result',
     labelKey: 'misc.np_event_lab_critical_result_label',
@@ -249,11 +248,6 @@ const policyEventFields = [
 ];
 
 const defaultPolicyFamilies: Record<string, PolicyControl> = policyFamilyFields.reduce<Record<string, PolicyControl>>((acc, item) => {
-  acc[item.key] = { desktop: true };
-  return acc;
-}, {});
-
-const defaultPolicyEvents: Record<string, PolicyControl> = policyEventFields.reduce<Record<string, PolicyControl>>((acc, item) => {
   acc[item.key] = { desktop: true };
   return acc;
 }, {});
@@ -355,9 +349,8 @@ function createDefaultPolicyDraft(): PolicyDraft {
     },
     channel_controls: { desktop: true },
     family_controls: cloneValue(defaultPolicyFamilies),
-    event_controls: cloneValue(defaultPolicyEvents),
+    event_controls: {},
     unlistedFamilyControls: {},
-    unlistedEventControls: {},
   };
 }
 
@@ -419,17 +412,10 @@ function normalizePolicyDraft(policy: unknown): PolicyDraft {
   const policyEventControls = p.event_controls;
   if (policyEventControls && typeof policyEventControls === 'object') {
     for (const [eventKey, eventControl] of Object.entries(policyEventControls)) {
-      if (!Object.prototype.hasOwnProperty.call(defaultPolicyEvents, eventKey)) {
-        const retained = preserveStoredPolicyControl(eventControl);
-        if (retained !== undefined) {
-          next.unlistedEventControls = { ...next.unlistedEventControls, [eventKey]: retained };
-        }
-        continue;
-      }
-      next.event_controls[eventKey] = normalizePolicyControl(
-        eventControl,
-        next.event_controls[eventKey]?.desktop ?? true
-      );
+      // Mandatory realtime alerts bypass these controls. Preserve stored
+      // settings for other channels and events when unrelated options change.
+      const retained = preserveStoredPolicyControl(eventControl);
+      if (retained !== undefined) next.event_controls = { ...next.event_controls, [eventKey]: retained };
     }
   }
 
@@ -442,7 +428,6 @@ function normalizeExistingPolicyDraft(policyDraft: PolicyDraft): PolicyDraft {
   return normalizePolicyDraft({
     ...policyDraft,
     family_controls: { ...policyDraft.unlistedFamilyControls, ...policyDraft.family_controls },
-    event_controls: { ...policyDraft.unlistedEventControls, ...policyDraft.event_controls },
   });
 }
 
@@ -469,15 +454,7 @@ function buildPolicyPayload(policyDraft: PolicyDraft) {
         ])
       ),
     },
-    event_controls: {
-      ...normalized.unlistedEventControls,
-      ...Object.fromEntries(
-        Object.entries(normalized.event_controls || {}).map(([eventKey, eventControl]) => [
-          eventKey,
-          { desktop: Boolean((eventControl as PolicyControl)?.desktop ?? true) },
-        ])
-      ),
-    },
+    event_controls: normalized.event_controls,
   };
 }
 
@@ -577,45 +554,37 @@ function getFreshNotificationSettings(userId: string | number): Record<string, u
   return cached.data;
 }
 
-function shouldFallbackToDirectApi(error: unknown): boolean {
-  const err = error as HttpApiError;
-  return !err?.response;
-}
-
-async function requestNotificationSettings(userId: string | number): Promise<Record<string, unknown>> {
+async function requestNotificationSettings(service: NotificationsService, userId: string | number): Promise<Record<string, unknown>> {
   // The service wrapper and the direct Axios call use the same endpoint and
   // transport. Its normalized errors do not retain response metadata; a
   // fallback cannot distinguish HTTP failure from a missing API. Surface the
   // error instead of repeating the read before the user's explicit retry.
-  return (await notificationsServiceModule.getSettings(userId)) as Record<string, unknown>;
+  return (await service.getSettings(userId)) as Record<string, unknown>;
 }
 
-async function persistNotificationSettings(userId: string | number, payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+async function persistNotificationSettings(service: NotificationsService, userId: string | number, payload: Record<string, unknown>): Promise<Record<string, unknown>> {
   // Both paths used the same PUT. A normalized transport failure is not
   // proof that the first write failed; surface it for explicit user retry.
-  return (await notificationsServiceModule.updateSettings(userId, payload)) as Record<string, unknown>;
+  return (await service.updateSettings(userId, payload)) as Record<string, unknown>;
 }
 
-async function requestNotificationPolicy(userId: string | number) {
+async function requestNotificationPolicy(service: NotificationsService, userId: string | number) {
   // Keep the same single-request error/retry contract as channel settings.
-  const payload = (await notificationsServiceModule.getPolicy(userId)) as Record<string, unknown>;
+  const payload = (await service.getPolicy(userId)) as Record<string, unknown>;
   return payload?.policy || {};
 }
 
-async function persistNotificationPolicy(userId: string | number, payload: Record<string, unknown>) {
-  try {
-    const response = (await notificationsServiceModule.updatePolicy(userId, payload)) as Record<string, unknown>;
-    return response?.policy || payload;
-  } catch (error) {
-    if (!shouldFallbackToDirectApi(error)) {
-      throw error;
-    }
-    const response = (await api.put(`/notifications/settings/${userId}/policy`, payload)) as import('axios').AxiosResponse<Record<string, unknown>>;
-    return response?.data?.policy || payload;
-  }
+async function persistNotificationPolicy(
+  service: NotificationsService,
+  userId: string | number,
+  payload: Record<string, unknown>,
+) {
+  // As with channel settings, retry an ambiguous PUT only on user action.
+  const response = (await service.updatePolicy(userId, payload)) as Record<string, unknown>;
+  return response?.policy || payload;
 }
 
-async function fetchNotificationSettings(userId: string | number, { force = false }: { force?: boolean } = {}): Promise<Record<string, unknown>> {
+async function fetchNotificationSettings(service: NotificationsService, userId: string | number, { force = false }: { force?: boolean } = {}): Promise<Record<string, unknown>> {
   const generation = getAuthSessionGeneration();
   syncNotificationSettingsCache(generation);
   if (!force) {
@@ -634,7 +603,7 @@ async function fetchNotificationSettings(userId: string | number, { force = fals
   }
 
   const settleSnapshot = beginNotificationSettingsSnapshot(userId, generation, 'read');
-  const request = requestNotificationSettings(userId)
+  const request = requestNotificationSettings(service, userId)
     .then((response) => {
       settleSnapshot(response);
       return response;
@@ -744,9 +713,7 @@ export function __resetNotificationSettingsCacheForTests() {
 }
 
 export default function NotificationPreferences() {
-  const { t: rawT } = useTranslation();
-  const t = rawT as unknown as (key: string, options?: Record<string, unknown>) => string;
-  // ADR-0015: services API accessed via hook.
+  const { t } = useTranslation();
   const { notificationsService } = useServicesApi();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -854,7 +821,7 @@ export default function NotificationPreferences() {
         throw new Error(t('misc.np_load_error'));
       }
       setUserId(resolvedUserId);
-      const nextSettings = await fetchNotificationSettings(resolvedUserId, { force });
+      const nextSettings = await fetchNotificationSettings(notificationsService, resolvedUserId, { force });
       if (!current()) return;
       setSettings(nextSettings);
       setDraft(getInitialDraft(nextSettings));
@@ -909,7 +876,7 @@ export default function NotificationPreferences() {
       setPolicyLoading(true);
       setPolicyError('');
 
-      const policy = await requestNotificationPolicy(userId);
+      const policy = await requestNotificationPolicy(notificationsService, userId);
       if (!current()) return;
       const normalizedPolicy = normalizePolicyDraft(policy || {});
       setPolicySettings(cloneValue(normalizedPolicy));
@@ -961,7 +928,7 @@ export default function NotificationPreferences() {
 
       if (hasSettingsChanges) {
         const settleSnapshot = beginNotificationSettingsSnapshot(userId, cacheGeneration, 'write');
-        const nextSettings = await persistNotificationSettings(userId, draft).then((response) => {
+        const nextSettings = await persistNotificationSettings(notificationsService, userId, draft).then((response) => {
           const updated = response || draft;
           settleSnapshot(updated);
           return updated;
@@ -981,7 +948,7 @@ export default function NotificationPreferences() {
 
       if (policyLoaded && policyDraft && hasPolicyChanges) {
         const policyPayload = buildPolicyPayload(policyDraft);
-        const updatedPolicy = await persistNotificationPolicy(userId, policyPayload);
+        const updatedPolicy = await persistNotificationPolicy(notificationsService, userId, policyPayload);
         if (current()) {
           const nextPolicy = normalizePolicyDraft(updatedPolicy || policyPayload);
           setPolicySettings(cloneValue(nextPolicy));
@@ -1449,25 +1416,15 @@ export default function NotificationPreferences() {
                 />
               ))}
 
-              {policyEventFields.map((eventField) => (
+              <p>{t('misc.np_critical_always')}</p>
+              {mandatoryEventFields.map((eventField) => (
                 <PreferenceRow
                   key={eventField.key}
-                  checked={Boolean(policyDraft.event_controls?.[eventField.key]?.desktop ?? true)}
+                  checked
+                  disabled
                   description={t(eventField.hintKey)}
-                  disabled={saving}
                   label={`Realtime: ${t(eventField.labelKey)}`}
-                  onChange={(nextValue: boolean) =>
-                    updatePolicyDraft((prev) => ({
-                      ...prev,
-                      event_controls: {
-                        ...(prev.event_controls || {}),
-                        [eventField.key]: {
-                          ...(prev.event_controls?.[eventField.key] || {}),
-                          desktop: nextValue,
-                        },
-                      },
-                    }))
-                  }
+                  onChange={() => {}}
                 />
               ))}
             </>

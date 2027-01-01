@@ -337,119 +337,91 @@ def clear_device_token_if_unchanged(
     return bool(updated)
 
 
-# === PR-1: Mobile API wrappers ===
+# Channel switches are global. Mobile categories are an additional veto,
+# so enabling a category never overrides a more granular web opt-out.
+from app.models.user_profile import (
+    UserNotificationSettings,
+    UserPreferences,
+    UserProfile,
+)
 
-from app.models.user_profile import UserNotificationSettings, UserProfile
-
-# Coarse endpoint keys → list of concrete UserNotificationSettings columns.
-# PR-1 deliberately keeps a small, well-documented mapping; full granularity
-# can be wired up once the mobile request schema is updated to use real
-# column names.
-_NOTIFICATION_KEY_MAP: dict[str, list[str]] = {
-    "push_notifications": [
-        "push_appointment_reminder",
-        "push_appointment_cancellation",
-        "push_appointment_confirmation",
-    ],
-    "sms_notifications": [
-        "sms_appointment_reminder",
-        "sms_appointment_cancellation",
-        "sms_appointment_confirmation",
-    ],
-    "email_notifications": [
-        "email_appointment_reminder",
-        "email_appointment_cancellation",
-        "email_appointment_confirmation",
-    ],
-    "appointment_reminders": [
-        "push_appointment_reminder",
-        "sms_appointment_reminder",
-        "email_appointment_reminder",
-    ],
-    "lab_results_notifications": [
-        "push_system_updates",
-        "email_system_updates",
-    ],
-    "promotions_notifications": [
-        "email_newsletter",
-    ],
+_CHANNEL_DEFAULTS = {
+    "push_notifications": True,
+    "sms_notifications": False,
+    "email_notifications": True,
+}
+_CATEGORY_EVENTS = {
+    "appointment_reminders": "appointment_reminder",
+    "lab_results_notifications": "lab_results",
 }
 
 
-def _ensure_notification_settings(db: Session, user_id: int) -> UserNotificationSettings | None:
-    """Return the user's UserNotificationSettings, creating linked
-    UserProfile + UserNotificationSettings rows if they don't exist yet.
-    Returns None only if the user itself is missing.
-    """
-    user = db.get(User, user_id)
-    if user is None:
-        return None
-
-    profile = user.profile
-    if profile is None:
-        profile = UserProfile(user_id=user.id)
-        db.add(profile)
-        db.flush()
-        db.refresh(profile)
-
-    settings = user.notification_settings
-    if settings is None:
-        settings = UserNotificationSettings(
-            user_id=user.id,
-            profile_id=profile.id,
-        )
-        db.add(settings)
-        db.flush()
-        db.refresh(settings)
-    return settings
+def notification_category_enabled(
+    preferences: UserPreferences | None, event_type: str
+) -> bool:
+    if event_type == "lab_result_sent_confirmation":
+        event_type = "lab_results"
+    security = getattr(preferences, "security_settings", None)
+    categories = security.get("notification_categories") if isinstance(security, dict) else None
+    return not isinstance(categories, dict) or categories.get(event_type) is not False
 
 
 def update_notification_settings(
-    db: Session,
-    *,
-    user_id: int,
-    settings: dict[str, bool],
+    db: Session, *, user_id: int, settings: dict[str, bool],
 ) -> None:
-    """Map coarse mobile-app keys to concrete UserNotificationSettings columns
-    and upsert the user's settings row. Unknown keys are ignored.
-    """
-    notif = _ensure_notification_settings(db, user_id)
-    if notif is None:
+    """Save only the explicitly supplied mobile preferences."""
+    if not settings or db.get(User, user_id) is None:
         return
-    for coarse_key, columns in _NOTIFICATION_KEY_MAP.items():
-        if coarse_key not in settings:
-            continue
-        value = bool(settings[coarse_key])
-        for col in columns:
-            if hasattr(notif, col):
-                setattr(notif, col, value)
+    profile = db.scalar(select(UserProfile).where(UserProfile.user_id == user_id))
+    if profile is None:
+        profile = UserProfile(user_id=user_id)
+        db.add(profile)
+        db.flush()
+
+    prefs = db.scalar(select(UserPreferences).where(UserPreferences.user_id == user_id))
+    if prefs is None:
+        prefs = UserPreferences(user_id=user_id, profile_id=profile.id)
+        db.add(prefs)
+    for key in _CHANNEL_DEFAULTS:
+        if key in settings:
+            setattr(prefs, key, settings[key])
+
+    changes = {event: settings[key] for key, event in _CATEGORY_EVENTS.items() if key in settings}
+    if changes:
+        security = prefs.security_settings if isinstance(prefs.security_settings, dict) else {}
+        categories = security.get("notification_categories")
+        prefs.security_settings = {
+            **security,
+            "notification_categories": {
+                **(categories if isinstance(categories, dict) else {}),
+                **changes,
+            },
+        }
+
+    if "promotions_notifications" in settings:
+        notif = db.scalar(select(UserNotificationSettings).where(UserNotificationSettings.user_id == user_id))
+        if notif is None:
+            notif = UserNotificationSettings(
+                user_id=user_id, profile_id=profile.id,
+                # A first explicit mobile opt-in must also work when the
+                # newsletter field causes a granular settings row to be created.
+                sms_appointment_reminder=bool(
+                    settings.get("sms_notifications") and settings.get("appointment_reminders")
+                ),
+            )
+            db.add(notif)
+        notif.email_newsletter = settings["promotions_notifications"]
     db.commit()
 
 
-def get_notification_settings(
-    db: Session,
-    *,
-    user_id: int,
-) -> dict[str, bool]:
-    """Load the user's notification settings and map concrete columns back
-    to the coarse mobile-app keys. Returns defaults (all True except
-    ``promotions_notifications`` which is False) if no row exists.
-    """
-    notif = _ensure_notification_settings(db, user_id)
-    defaults: dict[str, bool] = {
-        "push_notifications": True,
-        "sms_notifications": True,
-        "email_notifications": True,
-        "appointment_reminders": True,
-        "lab_results_notifications": True,
-        "promotions_notifications": False,
+def get_notification_settings(db: Session, *, user_id: int) -> dict[str, bool]:
+    """Read saved preferences without creating a profile as a side effect."""
+    prefs = db.scalar(select(UserPreferences).where(UserPreferences.user_id == user_id))
+    newsletter = db.scalar(
+        select(UserNotificationSettings.email_newsletter).where(UserNotificationSettings.user_id == user_id)
+    )
+    return {
+        **{key: getattr(prefs, key, default) for key, default in _CHANNEL_DEFAULTS.items()},
+        **{key: notification_category_enabled(prefs, event) for key, event in _CATEGORY_EVENTS.items()},
+        "promotions_notifications": bool(newsletter),
     }
-    if notif is None:
-        return defaults
-    result: dict[str, bool] = {}
-    for coarse_key, columns in _NOTIFICATION_KEY_MAP.items():
-        # Use the first mapped column's value as the representative for the
-        # coarse key (PR-1 doesn't try to aggregate, to keep semantics simple).
-        first_col = columns[0]
-        result[coarse_key] = bool(getattr(notif, first_col, defaults[coarse_key]))
-    return result

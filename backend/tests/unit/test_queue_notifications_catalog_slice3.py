@@ -39,7 +39,7 @@ async def test_send_queue_position_event_creates_canonical_delivery(
     assert event.source_module == "queue"
     assert event.entity_type == "queue"
     assert event.entity_id == "44"
-    assert event.deep_link == "/queue"
+    assert event.deep_link is None
     assert event.priority == "high"
     assert delivery.role == "admin"
     assert delivery.payload_snapshot["metadata"]["position"] == 3

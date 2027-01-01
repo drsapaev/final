@@ -161,6 +161,22 @@ class RestMixin(NotificationPlatformServiceMixinBase):
     # ------------------------------------------------------------------
 
 
+    def _inbox_role(self, user: User, requested: str | None) -> str | None:
+        # Older clients send the profile role, while deliveries are scoped
+        # to the doctor's active panel. Keep explicit panel filters intact.
+        role = self.normalize_role(requested)
+        if role is None or (role == "doctor" and self.normalize_role(user.role) == "doctor"):
+            return self.resolve_panel_role_for_user(user)
+        return role
+
+    def lookup_inbox_delivery(self, *, current_user: User, delivery_id: str) -> list[dict[str, Any]]:
+        """Resolve a private mobile hint with the same visibility rules as the inbox."""
+        rows = self.repository.list_deliveries(
+            recipient_id=current_user.id, role=self.resolve_panel_role_for_user(current_user),
+            delivery_id=delivery_id, status="all", limit=1,
+        )
+        return [self.serialize_delivery(row) for row in rows]
+
     def get_inbox(
         self,
         *,
@@ -173,8 +189,9 @@ class RestMixin(NotificationPlatformServiceMixinBase):
         search: str | None = None,
         cursor: int | None = None,
         limit: int = 50,
+        offset: int = 0,
     ) -> dict[str, Any]:
-        panel_role = self.normalize_role(role) or self.resolve_panel_role_for_user(current_user)
+        panel_role = self._inbox_role(current_user, role)
         normalized_department = self.normalize_department_key(department_key)
 
         deliveries = self.repository.list_deliveries(
@@ -187,6 +204,7 @@ class RestMixin(NotificationPlatformServiceMixinBase):
             search=search,
             cursor=cursor,
             limit=limit + 1,
+            offset=offset,
         )
         total = self.repository.count_deliveries(
             recipient_id=current_user.id,
@@ -205,7 +223,10 @@ class RestMixin(NotificationPlatformServiceMixinBase):
 
         has_more = len(deliveries) > limit
         items = [self.serialize_delivery(delivery) for delivery in deliveries[:limit]]
-        next_cursor = str(items[-1]["sequence_id"]) if has_more and items else None
+        next_cursor = (
+            self.repository.page_cursor(deliveries[limit - 1], deliveries[limit])
+            if has_more and items else None
+        )
 
         logger.info(
             "[Notifications] inbox fetched",
@@ -237,7 +258,7 @@ class RestMixin(NotificationPlatformServiceMixinBase):
         role: str | None = None,
         department_key: str | None = None,
     ) -> dict[str, Any]:
-        panel_role = self.normalize_role(role) or self.resolve_panel_role_for_user(current_user)
+        panel_role = self._inbox_role(current_user, role)
         normalized_department = self.normalize_department_key(department_key)
 
         total = self.repository.count_unread_deliveries(
@@ -255,8 +276,19 @@ class RestMixin(NotificationPlatformServiceMixinBase):
         }
 
 
-    def get_stats(self, *, days: int = 7) -> dict[str, Any]:
+    def get_stats(self, *, days: int = 7, include_external: bool = False) -> dict[str, Any]:
         since = self._now() - timedelta(days=days)
+        events_created = self.db.query(func.count(NotificationEvent.id)).filter(
+            NotificationEvent.created_at >= since
+        ).scalar()
+        inbox_saved, inbox_seen, inbox_read = self.db.query(
+            func.count(NotificationDelivery.first_delivered_at),
+            func.count(NotificationDelivery.seen_at),
+            func.count(NotificationDelivery.read_at),
+        ).filter(
+            NotificationDelivery.created_at >= since,
+            NotificationDelivery.channel == self.INBOX_CHANNEL,
+        ).one()
 
         total_query = self.db.query(NotificationDelivery).filter(
             NotificationDelivery.created_at >= since
@@ -324,6 +356,13 @@ class RestMixin(NotificationPlatformServiceMixinBase):
 
         return {
             "period_days": days,
+            "events_created": events_created,
+            "inbox_saved": inbox_saved,
+            "inbox_seen": inbox_seen,
+            "inbox_read": inbox_read,
+            "external_history": (
+                self.repository.external_history_counts(since=since) if include_external else {}
+            ),
             "total_sent": int(total_sent),
             "successful": int(successful),
             "failed": int(failed),
@@ -361,6 +400,7 @@ class RestMixin(NotificationPlatformServiceMixinBase):
         transport_type: str = NotificationPlatformServiceMixinBase.TRANSPORT_NOTIFICATION,
         subject_after_commit=None,
         subject_before_send=None,
+        created_ids: set[str] | None = None,
     ) -> NotificationDelivery | None:
         panel_role = self.resolve_panel_role_for_user(user)
         normalized_event_type = self.normalize_event_type(event_type)
@@ -387,8 +427,10 @@ class RestMixin(NotificationPlatformServiceMixinBase):
             deep_link=deep_link,
             expires_at=expires_at,
         )
+        inserted: set[str] = set()
         delivery = self._create_or_get_delivery(
             event=event,
+            created_ids=inserted,
             recipient_type=recipient_type,
             recipient_id=user.id,
             role=panel_role,
@@ -406,6 +448,10 @@ class RestMixin(NotificationPlatformServiceMixinBase):
             return None
         if subject_before_send is not None and not subject_before_send():
             return None
+        if not inserted:
+            return delivery
+        if created_ids is not None:
+            created_ids.update(inserted)
         await self._broadcast_delivery_with_policy(
             user=user,
             delivery=delivery,
@@ -466,10 +512,12 @@ class RestMixin(NotificationPlatformServiceMixinBase):
         )
 
         deliveries: list[NotificationDelivery] = []
+        inserted: set[str] = set()
         for user in users:
             panel_role = self.resolve_panel_role_for_user(user)
             delivery = self._create_or_get_delivery(
                 event=event,
+                created_ids=inserted,
                 recipient_type=recipient_type,
                 recipient_id=user.id,
                 role=panel_role,
@@ -484,6 +532,9 @@ class RestMixin(NotificationPlatformServiceMixinBase):
         self.repository.commit()
 
         for user, delivery in zip(users, deliveries, strict=False):
+            if delivery.delivery_id not in inserted:
+                continue
+            inserted.remove(delivery.delivery_id)
             await self._broadcast_delivery_with_policy(
                 user=user,
                 delivery=delivery,
@@ -538,7 +589,7 @@ class RestMixin(NotificationPlatformServiceMixinBase):
         role: str | None = None,
         department_key: str | None = None,
     ) -> int:
-        normalized_role = self.normalize_role(role) or self.resolve_panel_role_for_user(current_user)
+        normalized_role = self._inbox_role(current_user, role)
         normalized_department = self.normalize_department_key(department_key)
         count = self.repository.mark_all_read(
             recipient_id=current_user.id,
