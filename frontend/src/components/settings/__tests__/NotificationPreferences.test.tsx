@@ -29,6 +29,7 @@ vi.mock('../../../api/client', () => ({
     put: apiPut,
   },
   me,
+  getAuthSessionGeneration: () => 1,
 }));
 
 vi.mock('../../../stores/auth', () => ({
