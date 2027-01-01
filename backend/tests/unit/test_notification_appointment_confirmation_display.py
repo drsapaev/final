@@ -94,8 +94,11 @@ def _fixture(doctor, appointment_time):
     return appointment, _Session(appointment, recipient)
 
 
-def _assert_four_channels(sender, result):
-    assert result == {"email": True, "sms": True, "telegram": True}
+def _assert_four_channels(sender, result, *, reports_inbox=False):
+    expected = {"email": True, "sms": True, "telegram": True}
+    if reports_inbox:
+        expected["inbox"] = True
+    assert result == expected
     assert len(sender.push) == len(sender.email) == len(sender.sms) == len(sender.telegram) == 1
     assert [check["channel"] for check in sender.channel_checks] == ["email", "sms"]
 
@@ -128,7 +131,7 @@ async def test_appointment_confirmation_uses_canonical_doctor_name(
     appointment, db = _fixture(doctor, "15:30")
     sender = _RecordingSender()
     result = await sender.send_appointment_confirmation(db, appointment.id)
-    _assert_four_channels(sender, result)
+    _assert_four_channels(sender, result, reports_inbox=True)
     assert expected_name in sender.push[0]["message"]
     assert expected_name in sender.email[0][2]
     assert expected_name in sender.sms[0][1]
@@ -146,7 +149,7 @@ async def test_appointment_confirmation_does_not_invent_midnight(
     appointment, db = _fixture(None, appointment_time)
     sender = _RecordingSender()
     result = await sender.send_appointment_confirmation(db, appointment.id)
-    _assert_four_channels(sender, result)
+    _assert_four_channels(sender, result, reports_inbox=True)
     messages = _messages(sender)
     assert all("14.11" in message for message in messages)
     if expected_time is None:
@@ -204,7 +207,7 @@ async def test_appointment_confirmation_opt_out_and_real_telegram_renderer(
 
     result = await sender.send_appointment_confirmation(db, appointment.id)
 
-    assert result == {"telegram": True}
+    assert result == {"telegram": True, "inbox": True}
     assert sender.email == sender.sms == []
     assert len(sender.push) == len(sender.telegram) == 1
     assert [

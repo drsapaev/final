@@ -49,7 +49,7 @@ export default function RoleNotificationCenter({ userRole }: { userRole: string 
     }
 
     return loadNotifications({
-      role: userRole,
+      ...(userRole.toLowerCase() === 'doctor' ? {} : { role: userRole }),
       recipient_id: recipientScope.recipientId,
       recipient_type: recipientScope.recipientType,
       status: 'all',
@@ -91,10 +91,6 @@ export default function RoleNotificationCenter({ userRole }: { userRole: string 
       isActive = false;
     };
   }, [userRole]);
-
-  const refreshNotifications = useCallback(() => {
-    return runLoadNotifications('manual');
-  }, [runLoadNotifications]);
 
   useEffect(() => {
     runLoadNotifications('initial').catch((error) => {

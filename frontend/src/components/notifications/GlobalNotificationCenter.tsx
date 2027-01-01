@@ -43,7 +43,7 @@ export default function GlobalNotificationCenter() {
     const last = lastLoadRef.current;
     if (last?.key === loadKey && last.sessionGeneration === recipientScope.sessionGeneration &&
         (last.pending || now - last.startedAt < 15_000)) {
-      logger.info('[GlobalNotificationCenter] skipping duplicate load', { source, loadKey, ageMs: now - last.startedAt });
+      logger.info('[GlobalNotificationCenter] skipping duplicate load', { source, ageMs: now - last.startedAt });
       return [];
     }
 
@@ -153,16 +153,16 @@ export default function GlobalNotificationCenter() {
   // Initial load when recipient scope is resolved
   useEffect(() => {
     if (!recipientScope) return;
-    runLoadNotifications('initial').catch((error) => {
-      logger.warn('[GlobalNotificationCenter] initial load failed', error);
+    runLoadNotifications('initial').catch(() => {
+      logger.warn('[GlobalNotificationCenter] initial load failed');
     });
   }, [runLoadNotifications, recipientScope]);
 
   // Refresh when inbox opens
   useEffect(() => {
     if (!inboxOpen) return;
-    runLoadNotifications('open').catch((error) => {
-      logger.warn('[GlobalNotificationCenter] refresh load failed', error);
+    runLoadNotifications('open').catch(() => {
+      logger.warn('[GlobalNotificationCenter] refresh load failed');
     });
   }, [inboxOpen, runLoadNotifications]);
 

@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { act, renderHook } from '@testing-library/react';
+import { NotificationCenterProvider, useNotificationCenter } from '../contexts/NotificationCenterContext';
 
 import { normalizeSource } from '../test/contracts/source-contract-helper';
 
@@ -63,7 +65,21 @@ describe('notification guardrails', () => {
     expect(context).toContain('const unreadSnapshotRef = useRef(unreadSnapshot);');
     expect(context).toContain('return unreadSnapshotRef.current;');
     expect(context).toContain('return inboxRef.current;');
-    expect(context).toContain('[refreshUnreadCounts]');
+
+    // The loader also depends on stable merge callbacks. Check its identity
+    // after a real provider update, regardless of how helpers are factored.
+    const { result } = renderHook(useNotificationCenter, { wrapper: NotificationCenterProvider });
+    const { loadNotifications, syncNotifications, refreshUnreadCounts } = result.current;
+    act(() => {
+      result.current.replaceNotifications([{ delivery_id: 'test-id', role: 'cardiologist' }], {
+        role: 'cardiologist', unreadSnapshot: { total: 1 }
+      });
+    });
+    expect(result.current.inbox).toHaveLength(1);
+    expect(result.current.getUnreadCount('doctor')).toBe(1);
+    expect(result.current.loadNotifications).toBe(loadNotifications);
+    expect(result.current.syncNotifications).toBe(syncNotifications);
+    expect(result.current.refreshUnreadCounts).toBe(refreshUnreadCounts);
     expect(context).not.toContain('[inbox, refreshUnreadCounts]');
     expect(context).not.toContain('[unreadSnapshot]');
 

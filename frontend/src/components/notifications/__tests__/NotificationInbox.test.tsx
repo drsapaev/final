@@ -8,6 +8,7 @@ import NotificationInbox from '../NotificationInbox';
 import { LabDirtyGuardProvider, useLabDirtyGuard } from '../../laboratory/LabDirtyGuardContext';
 import { ThemeProvider } from '@/contexts/ThemeContext';
 import i18n from '@/i18n';
+import { getCanonicalRoutes, hasRouteAccess } from '@/routing/routeSelectors';
 
 // PR 3351 (review round 3, P1): центр уведомлений переведён на единый
 // guarded navigator — тесты гоняют переходы через реальный роутер
@@ -16,6 +17,7 @@ import i18n from '@/i18n';
 
 const {
   store,
+  loadNotifications,
   getNotificationsByRole,
   getUnreadCount,
   markAsRead,
@@ -23,9 +25,10 @@ const {
   archiveNotification,
   markAllAsRead,
 } = vi.hoisted(() => {
-  const store = { notifications: [] as Array<ReturnType<typeof createNotification>> };
+  const store = { panelRole: '', nextCursor: '', nextArchiveCursor: '', notifications: [] as Array<ReturnType<typeof createNotification>> };
   return {
     store,
+    loadNotifications: vi.fn(async () => []),
     getNotificationsByRole: vi.fn(() => store.notifications),
     getUnreadCount: vi.fn((_role?: string | null) => store.notifications.filter(item => !item.isRead && !item.isArchived).length),
     markAsRead: vi.fn(async () => {}),
@@ -47,6 +50,10 @@ vi.mock('../../../api/client', async importOriginal => {
 vi.mock('../../../contexts/NotificationCenterContext', async importOriginal => ({
   ...await importOriginal<typeof import('../../../contexts/NotificationCenterContext')>(),
   useNotificationCenter: () => ({
+    loadNotifications,
+    panelRole: store.panelRole,
+    nextCursor: store.nextCursor,
+    nextArchiveCursor: store.nextArchiveCursor,
     getNotificationsByRole,
     getUnreadCount,
     markAsRead,
@@ -137,15 +144,9 @@ function renderInbox({
           ) : null}
           <LocationProbe />
           <Routes>
-            <Route path="/lab" element={<div>lab page</div>} />
-            <Route path="/messages" element={<div>messages page</div>} />
-            <Route path="/admin/all-free-requests" element={<div>all free page</div>} />
-            <Route path="/custom-target" element={<div>custom page</div>} />
-            <Route path="/queue" element={<div>queue page</div>} />
-            <Route path="/registrar/patients" element={<div>registrar patients</div>} />
-            <Route path="/registrar" element={<div>registrar page</div>} />
-            <Route path="/admin" element={<div>admin page</div>} />
-            <Route path="/patient" element={<div>patient page</div>} />
+            {getCanonicalRoutes().map(({ id, path }) => (
+              <Route key={id} path={path} element={<div>page</div>} />
+            ))}
             <Route path="*" element={<div>fallback</div>} />
           </Routes>
           {mountControl ? <ControlledInboxMount control={mountControl}>{inbox}</ControlledInboxMount> : inbox}
@@ -155,11 +156,22 @@ function renderInbox({
   );
 }
 
+// A click awaits the read mutation before guarded navigation. Flush both
+// in React's act scope before inspecting the route or chat overlay.
+async function openNotification() {
+  await act(async () => {
+    fireEvent.click(screen.getByLabelText(/Открыть уведомление:/i));
+  });
+}
+
 describe('NotificationInbox routing', () => {
   beforeEach(async () => {
     vi.clearAllMocks();
     authSession.generation = 1;
     store.notifications = [];
+    store.panelRole = '';
+    store.nextCursor = '';
+    store.nextArchiveCursor = '';
     getUnreadCount.mockImplementation(() => store.notifications.filter(item => !item.isRead && !item.isArchived).length);
     await act(async () => {
       await i18n.changeLanguage('ru');
@@ -245,7 +257,7 @@ describe('NotificationInbox routing', () => {
   it('uses the canonical notification role for list, count and mark-all', async () => {
     getUnreadCount.mockReturnValue(4);
     renderInbox({ userRole: 'doctor', notificationRole: 'cardiologist' });
-    expect(getNotificationsByRole).toHaveBeenCalledWith('cardiologist');
+    expect(getNotificationsByRole).toHaveBeenCalledWith('cardiologist', false);
     expect(getUnreadCount).toHaveBeenCalledWith('cardiologist');
     expect(screen.getByText('Непрочитанных 4')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Прочитать все' }));
@@ -255,7 +267,7 @@ describe('NotificationInbox routing', () => {
   it('preserves navigation role when the notification role differs', async () => {
     store.notifications = [createNotification({ type: 'system_alert', eventType: 'system_alert' })];
     renderInbox({ userRole: 'admin', notificationRole: 'cardiologist' });
-    expect(getNotificationsByRole).toHaveBeenCalledWith('cardiologist');
+    expect(getNotificationsByRole).toHaveBeenCalledWith('cardiologist', false);
     fireEvent.click(screen.getByLabelText(/Открыть уведомление:/i));
     await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent('/admin'));
   });
@@ -320,17 +332,56 @@ describe('NotificationInbox routing', () => {
     expect(screen.getByRole('button', { name: 'Mark all as read' })).toBeTruthy();
   });
 
+  it('loads active and archived pages separately using the corresponding opaque cursor', async () => {
+    const user = userEvent.setup();
+    store.nextCursor = '12';
+    store.nextArchiveCursor = '-999999999999999999991';
+    store.notifications = [
+      createNotification({ id: 'archived', title: 'ARCHIVE', isArchived: true, isRead: true }),
+      createNotification({ id: 'active', title: 'ACTIVE' }),
+    ];
+    renderInbox();
+    expect(screen.queryByText('ARCHIVE')).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Загрузить ещё' }));
+    expect(loadNotifications).toHaveBeenLastCalledWith({ status: 'all', limit: 50, cursor: '12' });
+    await user.click(screen.getByRole('button', { name: 'Фильтр по статусу' }));
+    await user.click(screen.getByRole('option', { name: 'Архив' }));
+    expect(loadNotifications).toHaveBeenLastCalledWith({ status: 'archived', limit: 50 });
+    expect(screen.getByText('ARCHIVE')).toBeVisible();
+    expect(screen.queryByText('ACTIVE')).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Загрузить ещё' }));
+    expect(loadNotifications).toHaveBeenLastCalledWith({
+      status: 'archived', limit: 50, cursor: store.nextArchiveCursor
+    });
+  });
+
   const notificationRoutes: Array<{
     role: string;
+    panelRole?: string;
     type: string;
     expectedTarget: string;
     deepLink?: string;
     payloadSnapshot?: unknown;
   }> = [
-    { role: 'admin', type: 'all_free_requested', expectedTarget: '/admin/all-free-requests' },
-    { role: 'doctor', type: 'lab_critical_result', expectedTarget: '/lab/results?critical=1' },
-    { role: 'registrar', type: 'patient_registered', expectedTarget: '/registrar/patients' },
-    { role: 'doctor', type: 'queue_position', expectedTarget: '/queue' },
+    { role: 'admin', type: 'all_free_requested', deepLink: '/admin/all-free-requests', expectedTarget: '/admin/all-free' },
+    { role: 'registrar', type: 'all_free_approved', deepLink: '/admin/all-free', expectedTarget: '/registrar' },
+    { role: 'doctor', type: 'lab_critical_result', expectedTarget: '/clinical/search' },
+    { role: 'doctor', type: 'lab_critical_result', deepLink: '/doctor', expectedTarget: '/doctor' },
+    { role: 'lab', type: 'lab_critical_result', deepLink: '/lab?tab=operations&communication_id=12',
+      expectedTarget: '/lab?tab=operations&communication_id=12' },
+    { role: 'doctor', type: 'lab_results', deepLink: '/lab/results?critical=1',
+      payloadSnapshot: { metadata: { patient_id: 8, order_id: 15 } },
+      expectedTarget: '/clinical/pickup/8?tab=lab&orderId=15' },
+    { role: 'doctor', type: 'lab_results', payloadSnapshot: { metadata: { patient_id: 8 } }, expectedTarget: '/clinical/pickup/8?tab=lab' },
+    { role: 'lab', type: 'lab_results', payloadSnapshot: { metadata: { report_instance_id: 13 } }, expectedTarget: '/lab?tab=reports&instance=13' },
+    { role: 'lab', type: 'lab_results', expectedTarget: '/lab?tab=reports' },
+    { role: 'patient', type: 'lab_results', deepLink: '/lab/results', expectedTarget: '/patient' },
+    { role: 'registrar', type: 'patient_registered', deepLink: '/registrar/patients', expectedTarget: '/clinical/search' },
+    { role: 'admin', type: 'patient_registered', expectedTarget: '/admin/patients' },
+    { role: 'doctor', type: 'queue_position', expectedTarget: '/doctor' },
+    { role: 'doctor', panelRole: 'cardiologist', type: 'queue_position', deepLink: '/queue', expectedTarget: '/doctor/cardiology' },
+    { role: 'registrar', type: 'queue_update', expectedTarget: '/registrar/queue' },
+    { role: 'patient', type: 'queue_update', deepLink: '/queue', expectedTarget: '/patient' },
     { role: 'admin', type: 'security_alert', expectedTarget: '/admin' },
     { role: 'admin', type: 'payment_notification', deepLink: '/patient', expectedTarget: '/patient' },
     { role: 'admin', type: 'system_alert', expectedTarget: '/admin' },
@@ -339,7 +390,8 @@ describe('NotificationInbox routing', () => {
 
   it.each(notificationRoutes)(
     'navigates $type to $expectedTarget via the guarded navigator',
-    async ({ role, type, expectedTarget, payloadSnapshot, deepLink }) => {
+    async ({ role, panelRole, type, expectedTarget, payloadSnapshot, deepLink }) => {
+      store.panelRole = panelRole || role;
       store.notifications = [
         createNotification({
           id: `notification-${type}`,
@@ -351,11 +403,11 @@ describe('NotificationInbox routing', () => {
       ];
 
       renderInbox({ userRole: role });
-      fireEvent.click(screen.getByLabelText(/Открыть уведомление:/i));
+      await openNotification();
 
-      await waitFor(() => {
-        expect(screen.getByTestId('location')).toHaveTextContent(expectedTarget);
-      });
+      expect(screen.getByTestId('location').textContent).toBe(expectedTarget);
+      expect(hasRouteAccess({ role }, expectedTarget.split('?')[0])).toBe(true);
+      expect(screen.queryByText('fallback')).toBeNull();
 
       expect(markAsSeen).not.toHaveBeenCalled();
       expect(markAsRead).toHaveBeenCalledTimes(1);
@@ -428,9 +480,9 @@ describe('NotificationInbox routing', () => {
       await user.click(screen.getByRole('button', { name: 'Фильтр по статусу' }));
       await user.click(screen.getByRole('option', { name: 'Архив' }));
     }
-    fireEvent.click(await screen.findByLabelText(/Открыть уведомление:/i));
+    await openNotification();
 
-    await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent('/queue'));
+    expect(screen.getByTestId('location')).toHaveTextContent('/registrar/queue');
     expect(markAsRead).toHaveBeenCalledTimes(state.expectedRead);
     expect(markAsSeen).not.toHaveBeenCalled();
   });
@@ -448,7 +500,7 @@ describe('NotificationInbox routing', () => {
     store.notifications = [createNotification(kind === 'chat' ? {
       type: 'message_received', eventType: 'message_received',
       payloadSnapshot: { metadata: { sender_id: 42 } },
-    } : { deepLink: '/custom-target' })];
+    } : { deepLink: '/admin/users' })];
     window.addEventListener('openChat', onOpenChat);
     try {
       renderInbox({ initialEntries: ['/start-page'], mountControl, onClose });
@@ -465,12 +517,11 @@ describe('NotificationInbox routing', () => {
       if (transition === 'same-session' && kind === 'chat') {
         expect(onOpenChat).toHaveBeenCalledTimes(1);
         expect((onOpenChat.mock.calls[0][0] as CustomEvent).detail).toEqual({ userId: 42 });
-        expect(onClose).toHaveBeenCalledTimes(1);
       } else {
         expect(onOpenChat).not.toHaveBeenCalled();
-        expect(onClose).not.toHaveBeenCalled();
       }
-      const expectedPath = transition === 'same-session' && kind === 'route' ? '/custom-target' : '/start-page';
+      expect(onClose).toHaveBeenCalledTimes(transition === 'same-session' ? 1 : 0);
+      const expectedPath = transition === 'same-session' && kind === 'route' ? '/admin/users' : '/start-page';
       expect(screen.getByTestId('location')).toHaveTextContent(expectedPath);
     } finally {
       window.removeEventListener('openChat', onOpenChat);
@@ -525,7 +576,7 @@ describe('NotificationInbox routing', () => {
     store.notifications = [
       createNotification({ id: 'SYNTHETIC-A', title: 'SYNTHETIC-A', type: 'message_received', eventType: 'message_received',
         payloadSnapshot: { metadata: { sender_id: 42 } } }),
-      createNotification({ id: 'SYNTHETIC-B', title: 'SYNTHETIC-B', deepLink: '/custom-target' }),
+      createNotification({ id: 'SYNTHETIC-B', title: 'SYNTHETIC-B', deepLink: '/admin/users' }),
     ];
     window.addEventListener('openChat', onOpenChat);
     try {
@@ -533,14 +584,26 @@ describe('NotificationInbox routing', () => {
       fireEvent.click(screen.getByLabelText(/Открыть уведомление: SYNTHETIC-A/i));
       fireEvent.click(screen.getByLabelText(/Открыть уведомление: SYNTHETIC-B/i));
       await act(async () => finishSecond());
-      expect(screen.getByTestId('location').textContent).toBe('/custom-target');
+      expect(screen.getByTestId('location').textContent).toBe('/admin/users');
       await act(async () => finishFirst());
-      expect(screen.getByTestId('location').textContent).toBe('/custom-target');
+      expect(screen.getByTestId('location').textContent).toBe('/admin/users');
       expect(onOpenChat).not.toHaveBeenCalled();
-      expect(onClose).not.toHaveBeenCalled();
+      expect(onClose).toHaveBeenCalledTimes(1);
     } finally {
       window.removeEventListener('openChat', onOpenChat);
     }
+  });
+
+  it('ignores an obsolete read failure after a login change', async () => {
+    let rejectRead!: (error: Error) => void;
+    markAsRead.mockImplementationOnce(() => new Promise<void>((_, reject) => { rejectRead = reject; }));
+    store.notifications = [createNotification({ deepLink: '/admin/users' })];
+    renderInbox({ initialEntries: ['/start-page'] });
+    fireEvent.click(screen.getByLabelText(/Открыть уведомление:/i));
+    authSession.generation += 1;
+    await act(async () => rejectRead(new Error('obsolete read')));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByTestId('location')).toHaveTextContent('/start-page');
   });
 
   it('does not navigate on a rejected read mutation', async () => {
@@ -548,9 +611,7 @@ describe('NotificationInbox routing', () => {
     markAsRead.mockRejectedValueOnce(new Error('SYNTHETIC read failure'));
     renderInbox({ initialEntries: ['/start-page'] });
 
-    await act(async () => {
-      fireEvent.click(screen.getByLabelText(/Открыть уведомление:/i));
-    });
+    await openNotification();
     expect(markAsRead).toHaveBeenCalledTimes(1);
     expect(markAsSeen).not.toHaveBeenCalled();
     expect(screen.getByTestId('location')).toHaveTextContent('/start-page');
@@ -562,16 +623,14 @@ describe('NotificationInbox routing', () => {
         id: 'notification-explicit-deep-link',
         type: 'all_free_requested',
         eventType: 'all_free_requested',
-        deepLink: '/custom-target',
+        deepLink: '/admin/users',
       }),
     ];
 
     renderInbox();
-    fireEvent.click(screen.getByLabelText(/Открыть уведомление:/i));
+    await openNotification();
 
-    await waitFor(() => {
-      expect(screen.getByTestId('location')).toHaveTextContent('/custom-target');
-    });
+    expect(screen.getByTestId('location')).toHaveTextContent('/admin/users');
   });
 
   it('does not navigate when notification type is unknown and no deep link exists', async () => {
@@ -585,12 +644,10 @@ describe('NotificationInbox routing', () => {
     ];
 
     renderInbox({ initialEntries: ['/start-page'] });
-    fireEvent.click(screen.getByLabelText(/Открыть уведомление:/i));
+    await openNotification();
 
-    await waitFor(() => {
-      expect(markAsSeen).not.toHaveBeenCalled();
-      expect(markAsRead).toHaveBeenCalledTimes(1);
-    });
+    expect(markAsSeen).not.toHaveBeenCalled();
+    expect(markAsRead).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId('location')).toHaveTextContent('/start-page');
   });
 
@@ -607,11 +664,9 @@ describe('NotificationInbox routing', () => {
     ];
 
     renderInbox({ initialEntries: ['/start-page'] });
-    fireEvent.click(screen.getByLabelText(/Открыть уведомление:/i));
+    await openNotification();
 
-    await waitFor(() => {
-      expect(onOpenChat).toHaveBeenCalledTimes(1);
-    });
+    expect(onOpenChat).toHaveBeenCalledTimes(1);
     expect((onOpenChat.mock.calls[0][0] as CustomEvent).detail).toEqual({ userId: 42 });
     expect(screen.getByTestId('location')).toHaveTextContent('/start-page');
     expect(markAsRead).toHaveBeenCalledTimes(1);
@@ -648,29 +703,31 @@ describe('NotificationInbox routing', () => {
       });
     });
 
-    fireEvent.click(screen.getByLabelText(/Открыть уведомление:/i));
+    const openGuard = async () => {
+      await openNotification();
+      return screen.findByRole('button', { name: 'Выйти без сохранения' }, { timeout: 5_000 });
+    };
 
     // Guard-диалог открыт (кнопка «Выйти без сохранения» уникальна для него;
     // сам inbox-дропдаун тоже role=dialog, но без этих кнопок), переход НЕ
     // выполнен.
-    const discardButton = await screen.findByRole('button', { name: 'Выйти без сохранения' });
+    const discardButton = await openGuard();
     expect(discardButton).toBeVisible();
     expect(screen.getByTestId('location')).toHaveTextContent('/lab');
 
     // Отмена: пользователь остаётся на /lab.
     fireEvent.click(screen.getByRole('button', { name: 'Отмена' }));
     await waitFor(() => {
-      expect(screen.queryByRole('button', { name: 'Выйти без сохранения' })).not.toBeInTheDocument();
-    });
+      expect(discardButton).not.toBeInTheDocument();
+    }, { timeout: 5_000 });
     expect(screen.getByTestId('location')).toHaveTextContent('/lab');
 
     // Подтверждённый уход (discard) выполняет переход по цели уведомления.
-    fireEvent.click(screen.getByLabelText(/Открыть уведомление:/i));
-    await screen.findByRole('button', { name: 'Выйти без сохранения' });
-    fireEvent.click(screen.getByRole('button', { name: 'Выйти без сохранения' }));
+    const confirmedDiscard = await openGuard();
+    fireEvent.click(confirmedDiscard);
     await waitFor(() => {
-      expect(screen.getByTestId('location')).toHaveTextContent('/queue');
-    });
+      expect(screen.getByTestId('location')).toHaveTextContent('/registrar/queue');
+    }, { timeout: 5_000 });
     expect(screen.queryByRole('button', { name: 'Выйти без сохранения' })).not.toBeInTheDocument();
   });
 });

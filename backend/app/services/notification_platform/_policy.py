@@ -4,6 +4,7 @@ Split from notification_platform_service.py.
 """
 from __future__ import annotations
 
+from app.core.prometheus import record_notification_outcome
 from app.services.notification_platform._base import *  # noqa: F401, F403
 from app.services.notification_platform._base import (
     NotificationPlatformServiceMixinBase,
@@ -186,7 +187,11 @@ class PolicyMixin(NotificationPlatformServiceMixinBase):
         if policy_decision is False:
             return False, policy_reason
 
+        from app.crud.user import notification_category_enabled
+
         user_preferences = getattr(user, "preferences", None)
+        if not notification_category_enabled(user_preferences, normalized_type):
+            return False, "notification_category_disabled"
         if user_preferences is not None and getattr(user_preferences, "desktop_notifications", True) is False:
             return False, "desktop_notifications_disabled"
 
@@ -291,6 +296,7 @@ class PolicyMixin(NotificationPlatformServiceMixinBase):
             priority=priority,
         )
         if not should_broadcast:
+            record_notification_outcome("websocket", "suppressed_policy")
             logger.info(
                 "[Notifications] websocket broadcast suppressed by policy",
                 extra={
@@ -306,6 +312,7 @@ class PolicyMixin(NotificationPlatformServiceMixinBase):
             event_type=event_type,
         )
         if suppress_burst:
+            record_notification_outcome("websocket", "suppressed_burst")
             logger.info(
                 "[Notifications] websocket broadcast suppressed by anti-noise",
                 extra={
@@ -316,6 +323,7 @@ class PolicyMixin(NotificationPlatformServiceMixinBase):
                 },
             )
             return False
+        record_notification_outcome("websocket", "attempted")
         await self._broadcast_delivery(user.id, delivery)
         return True
 
@@ -584,6 +592,7 @@ class PolicyMixin(NotificationPlatformServiceMixinBase):
         department_key: str | None,
         channel: str,
         payload_snapshot: dict[str, Any] | None,
+        created_ids: set[str] | None = None,
     ) -> NotificationDelivery:
         delivery_dedup_key = self._build_delivery_dedup_key(
             event_dedup_key=event.dedup_key,
@@ -622,6 +631,8 @@ class PolicyMixin(NotificationPlatformServiceMixinBase):
             payload_snapshot=payload_snapshot,
         )
         self.repository.create_delivery(delivery)
+        if created_ids is not None:
+            created_ids.add(delivery.delivery_id)
         logger.info(
             "[Notifications] created delivery",
             extra={

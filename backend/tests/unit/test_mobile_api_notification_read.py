@@ -34,7 +34,8 @@ async def test_mobile_notifications_list_uses_canonical_platform(monkeypatch):
     }
     calls = {}
 
-    def fake_rows(_db, *, user_id, patient_id, limit, offset):
+    def fake_rows(_db, *, user_id, patient_id, limit, offset, delivery_id=None):
+        assert delivery_id is None
         calls.update(
             {
                 "user_id": user_id,
@@ -114,3 +115,25 @@ async def test_mobile_notification_read_rejects_unknown_notification(monkeypatch
         )
 
     assert exc_info.value.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_mobile_offset_is_applied_before_page_limit(db_session, admin_user):
+    from unittest.mock import AsyncMock
+
+    from app.services.notification_platform_service import NotificationPlatformService
+
+    service = NotificationPlatformService(db_session)
+    service.ws_manager = SimpleNamespace(send_json=AsyncMock())
+    ids = []
+    for index in range(3):
+        delivery = await service.record_delivery_for_user(
+            user=admin_user, event_type="notification", title="Page", message=str(index)
+        )
+        ids.append(delivery.delivery_id)
+    pages = [
+        mobile_api.get_mobile_notifications(current_user=admin_user, db=db_session, limit=2, offset=offset)
+        for offset in (0, 2, 4)
+    ]
+    assert [len(page) for page in pages] == [2, 1, 0]
+    assert [item["id"] for page in pages for item in page] == ids[::-1]

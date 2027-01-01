@@ -503,3 +503,60 @@ def test_get_notification_settings_returns_200(client, db_session) -> None:
     payload = response.json()
     assert "push_enabled" in payload
     assert "sms_enabled" in payload
+
+
+def test_mobile_notification_categories_and_channels_are_independent(client, db_session):
+    from itertools import product
+
+    from app.crud.user import get_notification_settings, update_notification_settings
+    from app.models.user_profile import UserNotificationSettings, UserPreferences
+    from app.services.notifications_pkg import NotificationSenderService
+
+    user, _ = _make_patient_user(db_session, label="categories")
+    headers = _patient_headers(client, user)
+    path = "/api/v1/mobile/settings/notifications"
+    sender = NotificationSenderService()
+    assert client.get(path, headers=headers).json()["sms_enabled"] is False
+    assert db_session.query(UserPreferences).filter_by(user_id=user.id).count() == 0
+
+    assert not sender._channel_opted_in(
+        db=db_session, user_id=user.id, channel="sms", event_type="lab_results"
+    )
+    disabled = {
+        "push_enabled": False, "sms_enabled": False, "email_enabled": False,
+        "appointment_reminders": True, "lab_results": True, "promotions": False,
+    }
+    assert client.put(path, headers=headers, json=disabled).status_code == 200
+    db_session.expire_all()
+    assert client.get(path, headers=headers).json() == disabled
+    for channel in ("push", "email", "sms"):
+        assert not sender._channel_opted_in(
+            db=db_session, user_id=user.id, channel=channel, event_type="appointment_reminder"
+        )
+
+    partial = {"push_enabled": True, "lab_results": False}
+    assert client.put(path, headers=headers, json=partial).status_code == 200
+    db_session.expire_all()
+    assert client.get(path, headers=headers).json() == {**disabled, **partial}
+    for event, expected in (
+        ("lab_results", False), ("lab_result_sent_confirmation", False), ("queue_position", True),
+    ):
+        assert sender._channel_opted_in(
+            db=db_session, user_id=user.id, channel="push", event_type=event
+        ) is expected
+
+    # All six switches round-trip independently, including an existing
+    # event-specific opt-out that the coarse mobile settings must not clear.
+    notif = db_session.query(UserNotificationSettings).filter_by(user_id=user.id).one()
+    notif.push_appointment_reminder = False
+    db_session.commit()
+    keys = tuple(get_notification_settings(db_session, user_id=user.id))
+    assert len(keys) == 6
+    for values in product((False, True), repeat=len(keys)):
+        requested = dict(zip(keys, values, strict=True))
+        update_notification_settings(db_session, user_id=user.id, settings=requested)
+        db_session.expire_all()
+        assert get_notification_settings(db_session, user_id=user.id) == requested
+    assert not sender._channel_opted_in(
+        db=db_session, user_id=user.id, channel="push", event_type="appointment_reminder"
+    )

@@ -3,6 +3,7 @@ import { useLocation } from 'react-router-dom';
 import { buildWsUrl } from '../api/runtime';
 import { getAuthSessionGeneration } from '../api/client';
 import notify from '../services/notify';
+import i18n from '../i18n';
 import { tokenManager } from '../utils/tokenManager';
 import logger from '../utils/logger';
 import { parseWsEvent } from '../utils/ws-schemas';
@@ -41,33 +42,6 @@ interface NormalizedNotification {
   message: string;
   raw: WsPayload;
   nested: WsPayload;
-}
-
-interface UnreadSnapshot {
-  total: number;
-  by_role?: Record<string, unknown> | null;
-  by_channel?: Record<string, unknown> | null;
-  by_severity?: Record<string, unknown> | null;
-}
-
-interface AppendMeta {
-  replace?: boolean;
-}
-
-interface ReplaceMeta {
-  source?: string;
-  unreadSnapshot?: UnreadSnapshot;
-  lastSyncAt?: string;
-}
-
-// NotificationCenterContext is still @ts-nocheck. Cast its return type to
-// a structural interface here so we get strong typing on the three methods
-// we actually depend on. When NotificationCenterContext is migrated, the
-// cast can be removed.
-interface NotificationCenterHandle {
-  appendNotification: (event: WsPayload | Record<string, unknown>, source?: string) => unknown;
-  replaceNotifications: (items: unknown[], meta?: ReplaceMeta) => void;
-  updateUnreadSnapshot: (snapshot: UnreadSnapshot, options?: AppendMeta) => void;
 }
 
 type ToastType = 'error' | 'warning' | 'success' | 'info';
@@ -150,7 +124,7 @@ export function NotificationWebSocketProvider({ children }: NotificationWebSocke
   const authGeneration = useSyncExternalStore(subscribeAuthSession, getAuthSessionGeneration, getAuthSessionGeneration);
   const hasAccessToken = Boolean(tokenManager.getAccessToken());
   const { appendNotification, replaceNotifications, updateUnreadSnapshot } =
-    useNotificationCenter() as NotificationCenterHandle;
+    useNotificationCenter();
 
   const closeSocketSafely = useCallback((socket: WebSocket | null, reason: string) => {
     if (!socket) {
@@ -194,13 +168,16 @@ export function NotificationWebSocketProvider({ children }: NotificationWebSocke
       data?.by_channel ||
       data?.by_severity
     ) {
-      const snapshot: UnreadSnapshot = {
+      const snapshot = {
         total: Number(data?.unread_count ?? data?.unreadCount ?? 0),
         by_role: data?.by_role ?? null,
         by_channel: data?.by_channel ?? null,
         by_severity: data?.by_severity ?? null
       };
-      updateUnreadSnapshot(snapshot, { replace: false });
+      updateUnreadSnapshot(snapshot, {
+        replace: false,
+        ...(typeof data.role === 'string' ? { role: data.role } : {})
+      });
     }
   }, [updateUnreadSnapshot]);
 
@@ -246,6 +223,8 @@ export function NotificationWebSocketProvider({ children }: NotificationWebSocke
         const items = Array.isArray(data.items) ? data.items : [];
         replaceNotifications(items, {
           source: 'ws',
+          role: typeof data.role === 'string' ? data.role : null,
+          nextCursor: typeof data.next_cursor === 'string' ? data.next_cursor : null,
           unreadSnapshot: {
             total: Number(data.unread_count ?? data.unreadCount ?? 0),
             by_role: data.by_role || {},
@@ -299,7 +278,8 @@ export function NotificationWebSocketProvider({ children }: NotificationWebSocke
             message: normalized.message
           },
           'ws'
-        ) as { message?: string; title?: string; type?: string };
+        );
+        if (!notification || notification.isRead || notification.isSeen || notification.isArchived) return;
 
         const toastMessage = notification.message
           ? `${notification.title}: ${notification.message}`
@@ -315,11 +295,14 @@ export function NotificationWebSocketProvider({ children }: NotificationWebSocke
         notify[toastType](toastMessage);
 
         if (
+          // ChatContext owns desktop alerts for incoming chat messages.
+          notification.type !== 'message_received' &&
           typeof Notification !== 'undefined' &&
           document.hidden &&
           Notification.permission === 'granted'
         ) {
-          new Notification(notification.title ?? '', { body: notification.message ?? '' });
+          // Keep clinical text off the OS notification surface.
+          new Notification(i18n.t('misc.ni_tsentr_uvedomleniy'), { tag: notification.id });
         }
       }
     };

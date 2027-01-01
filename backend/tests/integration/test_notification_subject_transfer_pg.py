@@ -12,13 +12,6 @@ from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 from sqlalchemy.schema import CreateSchema, DropSchema
-
-from app.db.base import Base
-from app.db.capability_namespace import capability_schema_name
-from app.models.visit import Visit
-from app.services.notification_subject_intent_service import (
-    dispatch_patient_notification_intent,
-)
 from tests.integration.test_invitation_subject_nonowner_pg import (
     install_invitation_subject_fence,
     is_disposable_subject_test_database,
@@ -27,6 +20,13 @@ from tests.integration.test_notification_subject_transfer_sqlite import (
     _intent,
     _seed,
     _sender,
+)
+
+from app.db.base import Base
+from app.db.capability_namespace import capability_schema_name
+from app.models.visit import Visit
+from app.services.notification_subject_intent_service import (
+    dispatch_patient_notification_intent,
 )
 
 
@@ -183,3 +183,55 @@ def test_transfer_after_recheck_only_races_neutral_payload(
         assert "2026-04-01" not in payload
         assert "123.45" not in payload
         assert "synthetic-token" not in payload
+
+
+def test_parallel_writers_keep_tied_rows_and_broadcast_duplicate_only_once(notification_pg_engine):
+    from concurrent.futures import ThreadPoolExecutor
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from app.services.notification_platform_service import NotificationPlatformService
+
+    engine, _ = notification_pg_engine
+    user = SimpleNamespace(id=1, profile=None, role="Patient", is_superuser=False)
+    rendezvous = threading.Barrier(2, timeout=8)
+
+    def send(label):
+        with Session(engine) as db:
+            service = NotificationPlatformService(db)
+            service._broadcast_delivery_with_policy = AsyncMock(return_value=True)
+            next_sequence = service.repository.get_next_sequence_id
+
+            def simultaneous_sequence(**kwargs):
+                value = next_sequence(**kwargs)
+                rendezvous.wait()
+                return value
+
+            if label != "duplicate":
+                service.repository.get_next_sequence_id = simultaneous_sequence
+            else:
+                rendezvous.wait()
+            delivery = asyncio.run(service.record_delivery_for_user(
+                user=user, event_type="notification", title="Synthetic", message=label,
+            ))
+            return delivery.delivery_id, delivery.sequence_id, service._broadcast_delivery_with_policy.await_count
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        tied = list(pool.map(send, ["first", "second"]))
+        duplicates = list(pool.map(send, ["duplicate", "duplicate"]))
+    assert tied[0][1] == tied[1][1]
+    assert duplicates[0][0] == duplicates[1][0]
+    assert sum(row[2] for row in duplicates) == 1
+    with Session(engine) as db:
+        service = NotificationPlatformService(db)
+        ids = []
+        cursor = None
+        for _ in range(3):
+            page = service.get_inbox(current_user=user, limit=1, cursor=cursor)
+            ids.append(page["items"][0]["id"])
+            if not page["has_more"]:
+                break
+            cursor = int(page["next_cursor"])
+        assert len(ids) == 3
+        assert set(ids) == {row[0] for row in tied + duplicates}
+        assert page["next_cursor"] is None

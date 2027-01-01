@@ -1,5 +1,5 @@
 import { act, render, renderHook, screen, fireEvent } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearNotificationQueryCache, notificationsService } from '../../api/services';
 import { applyUnreadSnapshot, NotificationCenterProvider, useNotificationCenter } from '../NotificationCenterContext';
 import GlobalNotificationCenter from '../../components/notifications/GlobalNotificationCenter';
@@ -59,7 +59,6 @@ describe('notification owner changes', () => {
 
   it('reloads the mounted bell for the next user, never the previous profile under a new session', async () => {
     const oldRows = pending();
-    const oldCount = pending();
     const newRows = pending();
     const newCount = pending();
     function Bell() {
@@ -70,13 +69,13 @@ describe('notification owner changes', () => {
     }
     const view = render(<NotificationCenterProvider><Bell /><GlobalNotificationCenter /></NotificationCenterProvider>);
     await act(async () => {});
-    expect(mock.request).toHaveBeenCalledTimes(2);
+    expect(mock.request).toHaveBeenCalledTimes(1);
     mock.readProfile.mockImplementationOnce(() => new Promise(() => {}));
     await act(async () => mock.change(1, 'next'));
-    expect(mock.request).toHaveBeenCalledTimes(2);
+    expect(mock.request).toHaveBeenCalledTimes(1);
     await act(async () => mock.change(2, 'next'));
-    expect(mock.request).toHaveBeenCalledTimes(4);
-    expect(mock.request.mock.calls[2][1]).toContain('recipient_id=2');
+    expect(mock.request).toHaveBeenCalledTimes(2);
+    expect(mock.request.mock.calls[1][1]).toContain('recipient_id=2');
     await act(async () => {
       newRows({ items: [{ id: 'B' }], role: 'cardiologist' });
       newCount({ total: 1 });
@@ -85,11 +84,11 @@ describe('notification owner changes', () => {
     expect(screen.getByTestId('drawer')).toHaveAttribute('data-notification-role', 'cardiologist');
     await act(async () => {
       oldRows({ items: [{ id: 'A' }], role: 'admin' });
-      oldCount({ total: 7 });
+
     });
     expect(screen.getByRole('button')).toHaveTextContent('B:1');
     expect(screen.getByTestId('drawer')).toHaveAttribute('data-notification-role', 'cardiologist');
-    expect(mock.request).toHaveBeenCalledTimes(4);
+    expect(mock.request).toHaveBeenCalledTimes(3);
     act(() => mock.change(null));
     fireEvent.click(screen.getByRole('button'));
     expect(screen.queryByTestId('drawer')).not.toBeInTheDocument();
@@ -357,8 +356,8 @@ describe('notification owner changes', () => {
   it('keeps the committed canonical unread count when a pre-mark-all count resolves last', async () => {
     const role = 'cardiologist';
     const delivery = { id: 'synthetic-c', role, delivery_status: 'delivered', is_read: false, is_seen: false };
-    const oldSnapshot = { total: 1, by_role: { cardiologist: 1, doctor: 1 } };
-    const newSnapshot = { total: 0, by_role: { cardiologist: 0, doctor: 1 } };
+    const oldSnapshot = { total: 1, by_role: { cardiologist: 1, registrar: 1 } };
+    const newSnapshot = { total: 0, by_role: { cardiologist: 0, registrar: 1 } };
     let resolveStale!: (value: typeof oldSnapshot) => void;
     const staleCount = new Promise<typeof oldSnapshot>(resolve => { resolveStale = resolve; });
     let holdNextCount = false;
@@ -387,14 +386,14 @@ describe('notification owner changes', () => {
     expect(result.current.canonicalInboxRole).toBe(role);
     expect(result.current.getUnreadCount(role)).toBe(1);
     act(() => {
-      result.current.replaceNotifications([{ id: 'synthetic-d', role: 'doctor', is_read: false }]);
+      result.current.replaceNotifications([delivery, { id: 'synthetic-d', role: 'registrar', is_read: false }]);
     });
 
     holdNextCount = true;
     let oldRead!: Promise<unknown>;
     act(() => { oldRead = result.current.refreshUnreadCounts({ role }); });
     expect(holdNextCount).toBe(false);
-    expect(mock.request.mock.calls.filter(([method, url]) => method === 'GET' && url.includes('unread-count'))).toHaveLength(2);
+    expect(mock.request.mock.calls.filter(([method, url]) => method === 'GET' && url.includes('unread-count'))).toHaveLength(1);
 
     let markAll!: Promise<unknown>;
     // Do not await the mutation yet: the broken implementation may await
@@ -409,7 +408,7 @@ describe('notification owner changes', () => {
 
     expect(result.current.getUnreadCount(role)).toBe(0);
     expect(result.current.unreadSnapshot.total).toBe(0);
-    expect(result.current.getUnreadCount('doctor')).toBe(1);
+    expect(result.current.getUnreadCount('registrar')).toBe(1);
     expect(result.current.inbox.find(item => item.id === delivery.id)?.isRead).toBe(true);
     expect(result.current.inbox.find(item => item.id === 'synthetic-d')?.isRead).toBe(false);
     expect(mock.request.mock.calls.filter(([method]) => method === 'POST')).toHaveLength(1);
@@ -468,7 +467,7 @@ describe('notification owner changes', () => {
       { id: 'scope-b', role: canonicalRole, department_key: 'dept_b' },
       { id: 'scope-without-department', role: canonicalRole, department_key: null },
     ].map(row => ({ ...row, delivery_status: 'delivered', is_read: false, is_seen: false }));
-    const otherRole = { id: 'scope-other-role', role: 'doctor', department_key: 'dept_a',
+    const otherRole = { id: 'scope-other-role', role: 'registrar', department_key: 'dept_a',
       delivery_status: 'delivered', is_read: false, is_seen: false };
     // A cached/WS item lacking role is not proof of a delivery with the
     // canonical server role. This type intentionally has no role inference.
@@ -508,7 +507,7 @@ describe('notification owner changes', () => {
         const scopeDepartment = parsed.searchParams.get('department_key');
         return { total: knownRows.filter(item => !read.has(item.id) &&
           (!scopeDepartment || item.department_key === scopeDepartment)).length,
-          by_role: { cardiologist: knownRows.length - read.size, doctor: 1 } };
+          by_role: { cardiologist: knownRows.length - read.size, registrar: 1 } };
       }
       if (parsed.pathname.includes('/notifications/inbox')) {
         return { role: canonicalRole, items: knownRows.map(item => read.has(item.id) ?
@@ -521,12 +520,14 @@ describe('notification owner changes', () => {
     await act(async () => { await result.current.loadNotifications({ recipient_id: 1 }); });
     expect(result.current.canonicalInboxRole).toBe(canonicalRole);
     act(() => {
-      result.current.replaceNotifications([otherRole, unknownRole, displayOnlyRole, archived, partialCachedArchive]);
+      result.current.replaceNotifications([...knownRows, otherRole, unknownRole, displayOnlyRole, archived, partialCachedArchive]);
     });
     expect(result.current.inbox.find(item => item.id === unknownRole.id)?.role).toBeNull();
     expect(result.current.inbox.find(item => item.id === displayOnlyRole.id)?.role).toBe(canonicalRole);
     const before = new Map(result.current.inbox.map(item => [item.id, item]));
-    expect(before.size).toBe(8);
+    expect(before.size).toBe(6);
+    expect(before.has(archived.id)).toBe(false);
+    expect(before.has(partialCachedArchive.id)).toBe(false);
 
     await act(async () => { await result.current.markAllAsRead(role, department); });
 
@@ -542,7 +543,7 @@ describe('notification owner changes', () => {
       }
     }
     expect(result.current.getUnreadCount(canonicalRole)).toBe(knownRows.length - targetIds.length);
-    expect(result.current.getUnreadCount('doctor')).toBe(1);
+    expect(result.current.getUnreadCount('registrar')).toBe(1);
     expect(mock.request.mock.calls.filter(([method]) => method === 'POST')).toHaveLength(1);
     unmount();
   });
@@ -557,9 +558,9 @@ describe('notification owner changes', () => {
     });
     let a!: Promise<unknown>;
     let b!: Promise<unknown>;
-    act(() => { a = result.current.loadNotifications(); });
+    act(() => { a = Promise.all([result.current.loadNotifications(), result.current.refreshUnreadCounts()]); });
     act(() => mock.change(2));
-    act(() => { b = result.current.loadNotifications(); });
+    act(() => { b = Promise.all([result.current.loadNotifications(), result.current.refreshUnreadCounts()]); });
     expect(mock.request).toHaveBeenCalledTimes(4);
     const finishOld = () => act(async () => {
       oldRows({ items: [{ id: 'A' }], role: 'admin' });
@@ -573,7 +574,7 @@ describe('notification owner changes', () => {
       expect(result.current.canonicalInboxRole).toBeNull();
     }
     await act(async () => {
-      newRows({ items: [{ id: 'B' }], role: 'cardiologist' });
+      newRows({ items: [{ id: 'B' }], role: 'cardiologist', unread_count: 1 });
       newCount({ total: 1 });
       await b;
     });
@@ -582,12 +583,52 @@ describe('notification owner changes', () => {
     expect(result.current.canonicalInboxRole).toBe('cardiologist');
     expect(result.current.unreadSnapshot.total).toBe(1);
     expect(result.current.isLoading).toBe(false);
-    expect(await notificationsService.getInbox()).toEqual({ items: [{ id: 'B' }], role: 'cardiologist' });
+    expect(await notificationsService.getInbox({ status: 'all', limit: 50 })).toEqual({ items: [{ id: 'B' }], role: 'cardiologist', unread_count: 1 });
     expect(mock.request).toHaveBeenCalledTimes(4);
     act(() => mock.change(null));
     expect(result.current.inbox).toEqual([]);
     expect(result.current.canonicalInboxRole).toBeNull();
     expect(result.current.unreadSnapshot.total).toBe(0);
+    unmount();
+  });
+
+  it('resets both pages on same-ID login and ignores late archive and rate-limit responses', async () => {
+    const { result, unmount } = renderHook(() => useNotificationCenter(), { wrapper: NotificationCenterProvider });
+    mock.request.mockResolvedValueOnce({ role: 'lab', items: [{ id: 'active' }], unread_count: 1, next_cursor: 'active-2' })
+      .mockResolvedValueOnce({ items: [{ id: 'history', is_archived: true }], next_cursor: 'history-2' });
+    await act(async () => {
+      await result.current.loadNotifications({ recipient_id: 1 });
+      await result.current.loadNotifications({ status: 'archived' });
+    });
+    expect(result.current.nextCursor).toBe('active-2');
+    expect(result.current.nextArchiveCursor).toBe('history-2');
+    expect(result.current.getNotificationsByRole(null, true)).toHaveLength(1);
+
+    const finishArchive = pending();
+    let failPage!: (error: unknown) => void;
+    mock.request.mockReturnValueOnce(new Promise((_, reject) => { failPage = reject; }));
+    let stale!: Promise<unknown>;
+    act(() => {
+      stale = Promise.all([
+        result.current.loadNotifications({ status: 'archived', cursor: 'history-2' }),
+        result.current.loadNotifications({ cursor: 'active-2' }),
+      ]);
+    });
+    act(() => mock.change(1, 'next'));
+    expect(result.current.nextCursor).toBeNull();
+    expect(result.current.nextArchiveCursor).toBeNull();
+    expect(result.current.isLoading).toBe(false);
+    await act(async () => {
+      finishArchive({ items: [{ id: 'late', is_archived: true }], next_cursor: 'history-3' });
+      failPage({ response: { status: 429 } });
+      await stale;
+    });
+    expect(result.current.getNotificationsByRole(null, true)).toEqual([]);
+    expect(result.current.nextArchiveCursor).toBeNull();
+    mock.request.mockResolvedValueOnce({ role: 'admin', items: [{ id: 'new' }], unread_count: 1 });
+    await act(async () => { await result.current.loadNotifications({ recipient_id: 1 }); });
+    expect(result.current.inbox.map(row => row.id)).toEqual(['new']);
+    expect(result.current.isLoading).toBe(false);
     unmount();
   });
 
@@ -650,5 +691,165 @@ describe('NotificationCenterContext unread snapshot helpers', () => {
       by_channel: { inbox: 2 },
       by_severity: { warning: 1, info: 1 }
     });
+  });
+});
+
+
+const service = vi.mocked(notificationsService);
+const delivery = (sequence: number, role = 'doctor') => ({
+  delivery_id: 'test-' + sequence,
+  sequence_id: sequence,
+  event_type: 'lab_results',
+  role,
+  is_read: false,
+  is_seen: false,
+  is_archived: false
+});
+
+function renderCenter() {
+  return renderHook(useNotificationCenter, { wrapper: NotificationCenterProvider }).result;
+}
+
+describe('NotificationCenterProvider', () => {
+  beforeEach(() => {
+    for (const method of ['getInbox', 'getUnreadCount', 'markSeen', 'markAsRead', 'archiveNotification', 'markAllAsRead'] as const) {
+      vi.spyOn(notificationsService, method).mockResolvedValue({});
+    }
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it.each(['cardiologist', 'dermatologist', 'dentist', 'doctor'])(
+    'uses the server panel role %s for a Doctor profile, including after socket replay',
+    async role => {
+      const center = renderCenter();
+      service.getInbox.mockResolvedValueOnce({ role, items: [delivery(1, role)], unread_count: 51 });
+      await act(async () => { await center.current.loadNotifications({ role: 'doctor', recipient_id: 7 }); });
+      expect(service.getInbox.mock.calls[0][0]).not.toHaveProperty('role');
+      expect(center.current.getNotificationsByRole('doctor').map(item => item.id)).toEqual(['test-1']);
+      expect(center.current.getUnreadCount('doctor')).toBe(51);
+      service.getUnreadCount.mockResolvedValueOnce({ total: 52, by_role: { [role]: 52 } });
+      await act(async () => { await center.current.refreshUnreadCounts({ role: 'doctor' }); });
+      expect(service.getUnreadCount.mock.calls[0][0]).not.toHaveProperty('role');
+      expect(center.current.getUnreadCount('doctor')).toBe(52);
+      act(() => {
+        center.current.replaceNotifications([delivery(2, role)], {
+          source: 'ws', role, nextCursor: '2', unreadSnapshot: { total: 53 }
+        });
+      });
+      expect(center.current.nextCursor).toBe('2');
+      expect(center.current.getUnreadCount('doctor')).toBe(53);
+      expect(center.current.getNotificationsByRole('doctor').map(item => item.id)).toEqual(['test-2']);
+      service.markAllAsRead.mockResolvedValueOnce({ unread_count: 0 });
+      await act(async () => { await center.current.markAllAsRead('doctor'); });
+      expect(service.markAllAsRead).toHaveBeenCalledWith({ role, department_key: null });
+      expect(center.current.getUnreadCount('doctor')).toBe(0);
+      expect(center.current.getNotificationsByRole('doctor')[0].isRead).toBe(true);
+    }
+  );
+
+  it('keeps active and archive page cursors independent and replaces stale snapshots', async () => {
+    const center = renderCenter();
+    const cursor = '-9223372036854775808983';
+    service.getInbox.mockResolvedValueOnce({
+      role: 'doctor',
+      items: Array.from({ length: 50 }, (_, i) => delivery(51 - i)),
+      next_cursor: cursor, unread_count: 51
+    }).mockResolvedValueOnce({ role: 'doctor', items: [delivery(1)], unread_count: 51 })
+      .mockResolvedValueOnce({ role: 'doctor', items: [{ ...delivery(53), is_archived: true }], next_cursor: '53' })
+      .mockResolvedValueOnce({ role: 'doctor', items: [{ ...delivery(52), is_archived: true }] });
+    await act(async () => { await center.current.loadNotifications({ role: 'doctor', recipient_id: 7 }); });
+    await act(async () => { await center.current.loadNotifications({ cursor: center.current.nextCursor }); });
+    expect(service.getInbox).toHaveBeenLastCalledWith({ recipient_id: 7, status: 'all', cursor, limit: 50 });
+    expect(center.current.inbox).toHaveLength(51);
+    expect(center.current.nextCursor).toBeNull();
+    await act(async () => { await center.current.loadNotifications({ status: 'archived' }); });
+    await act(async () => {
+      await center.current.loadNotifications({ status: 'archived', cursor: center.current.nextArchiveCursor });
+    });
+    expect(service.getInbox).toHaveBeenLastCalledWith({ recipient_id: 7, status: 'archived', cursor: '53', limit: 50 });
+    expect(center.current.getNotificationsByRole('doctor', true).map(item => item.id)).toEqual(['test-53', 'test-52']);
+    expect(center.current.inbox).toHaveLength(51);
+    expect(center.current.getUnreadCount('doctor')).toBe(51);
+    act(() => { center.current.replaceNotifications([], { role: 'doctor', unreadSnapshot: { total: 0 } }); });
+    expect(center.current.inbox).toHaveLength(0);
+    expect(center.current.getUnreadCount('doctor')).toBe(0);
+  });
+
+  it.each(['markAsRead', 'markAsSeen', 'archiveNotification', 'markAllAsRead'] as const)(
+    'does not keep rejected %s flags after resynchronization', async method => {
+      const center = renderCenter();
+      act(() => { center.current.replaceNotifications([delivery(1)], { role: 'doctor', unreadSnapshot: { total: 1 } }); });
+      service.getInbox.mockResolvedValueOnce({ role: 'doctor', items: [delivery(1)], unread_count: 1 });
+      service[method === 'markAsSeen' ? 'markSeen' : method].mockRejectedValueOnce(new Error('rejected'));
+      await act(async () => {
+        await expect(center.current[method](method === 'markAllAsRead' ? 'doctor' : 'test-1')).rejects.toThrow('rejected');
+      });
+      expect(service.getInbox).toHaveBeenCalledTimes(1);
+      expect(center.current.inbox[0]).toMatchObject({ isRead: false, isSeen: false, isArchived: false });
+      expect(center.current.getUnreadCount('doctor')).toBe(1);
+    }
+  );
+
+  it('keeps a newer archive when an older read fails later', async () => {
+    const center = renderCenter();
+    act(() => { center.current.replaceNotifications([delivery(1)], { role: 'doctor', unreadSnapshot: { total: 1 } }); });
+    let rejectRead!: (error: Error) => void;
+    service.markAsRead.mockReturnValueOnce(new Promise((_, reject) => { rejectRead = reject; }));
+    service.archiveNotification.mockResolvedValueOnce({ unread_count: 0 });
+    await act(async () => {
+      const read = center.current.markAsRead('test-1');
+      await center.current.archiveNotification('test-1');
+      rejectRead(new Error('late failure'));
+      await expect(read).rejects.toThrow('late failure');
+    });
+    expect(service.getInbox).not.toHaveBeenCalled();
+    expect(center.current.inbox).toEqual([]);
+    expect(center.current.getUnreadCount('doctor')).toBe(0);
+  });
+
+  it('ignores a stale cursor response after a newer socket snapshot', async () => {
+    const center = renderCenter();
+    act(() => { center.current.replaceNotifications([delivery(2)], { role: 'doctor', nextCursor: '2' }); });
+    let resolvePage!: (payload: unknown) => void;
+    service.getInbox.mockReturnValueOnce(new Promise(resolve => { resolvePage = resolve; }));
+    await act(async () => {
+      const stale = center.current.loadNotifications({ cursor: '2' });
+      center.current.replaceNotifications([delivery(3)], { role: 'doctor', unreadSnapshot: { total: 1 } });
+      resolvePage({ items: [delivery(1)], role: 'doctor', next_cursor: '1' });
+      await stale;
+    });
+    expect(center.current.inbox.map(item => item.id)).toEqual(['test-3']);
+    expect(center.current.nextCursor).toBeNull();
+  });
+
+  it('keeps a live delivery unread when a previous mark-all finishes', async () => {
+    const center = renderCenter();
+    act(() => { center.current.replaceNotifications([delivery(1)], { role: 'doctor', unreadSnapshot: { total: 1 } }); });
+    let finish!: (response: unknown) => void;
+    service.markAllAsRead.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    service.getUnreadCount.mockResolvedValueOnce({ total: 1 });
+    await act(async () => {
+      const pending = center.current.markAllAsRead('doctor');
+      center.current.appendNotification(delivery(2));
+      finish({ unread_count: 0 });
+      await pending;
+    });
+    expect(center.current.inbox.map(item => item.isRead)).toEqual([false, true]);
+    expect(center.current.getUnreadCount('doctor')).toBe(1);
+  });
+
+  it('returns a toastable item only once per delivery, even within one React batch or following replay', () => {
+    const center = renderCenter();
+    act(() => {
+      center.current.replaceNotifications([delivery(1)], { role: 'doctor', unreadSnapshot: { total: 1 } });
+      expect(center.current.appendNotification(delivery(1))).toBeNull();
+      expect(center.current.appendNotification(delivery(2))).toMatchObject({ id: 'test-2' });
+      expect(center.current.appendNotification({ ...delivery(2), id: 'outer-id' })).toBeNull();
+    });
+    expect(center.current.inbox).toHaveLength(2);
+    expect(center.current.getUnreadCount('doctor')).toBe(2);
   });
 });
