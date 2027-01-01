@@ -1,4 +1,5 @@
-import { createContext, useCallback, useContext, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react';
+import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react';
+import { getState, subscribe } from '../stores/auth';
 import { clearNotificationQueryCache, notificationsService } from '../api/services';
 import logger from '../utils/logger';
 import type { HttpApiError } from '../types/errors';
@@ -168,6 +169,7 @@ interface UpdateUnreadSnapshotOptions {
 }
 
 interface NotificationCenterContextValue {
+  canonicalInboxRole: string | null;
   panelRole: string | null;
   nextCursor: string | null;
   nextArchiveCursor: string | null;
@@ -585,6 +587,7 @@ export function NotificationCenterProvider({ children }: NotificationCenterProvi
   const [archive, setArchive] = useState<NormalizedNotification[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [nextArchiveCursor, setNextArchiveCursor] = useState<string | null>(null);
+  const [canonicalInboxRole, setCanonicalInboxRole] = useState<string | null>(null);
   const [panelRole, setPanelRole] = useState<string | null>(null);
   const [unreadSnapshot, setUnreadSnapshot] = useState<UnreadSnapshot>(EMPTY_UNREAD_SNAPSHOT);
   const [lastSyncAt, setLastSyncAt] = useState<string | null>(null);
@@ -594,10 +597,48 @@ export function NotificationCenterProvider({ children }: NotificationCenterProvi
   const inboxRef = useRef<NormalizedNotification[]>(inbox);
   const unreadSnapshotRef = useRef<UnreadSnapshot>(unreadSnapshot);
   const scopeRef = useRef<SyncParams>({});
+  // Replace the entire revision object on an owner change, including same-ID logins.
   const version = useRef({ all: 0, archived: 0, unread: 0 });
   const recentIds = useRef(new Set<string>());
   const unreadCooldownUntilRef = useRef(0);
   const inboxCooldownUntilRef = useRef(0);
+
+  useLayoutEffect(() => {
+    let previous = getState();
+    const unsubscribe = subscribe(next => {
+      const changed = previous.token !== next.token ||
+        previous.profile?.id !== next.profile?.id ||
+        previous.profile?.role !== next.profile?.role ||
+        previous.profile?.role_name !== next.profile?.role_name ||
+        previous.profile?.is_superuser !== next.profile?.is_superuser ||
+        previous.profile?.specialty !== next.profile?.specialty ||
+        previous.profile?.doctor_id !== next.profile?.doctor_id ||
+        previous.profile?.clinic_id !== next.profile?.clinic_id;
+      previous = next;
+      if (!changed) return;
+
+      // Invalidate both layers before a new user's first request.
+      version.current = { all: 0, archived: 0, unread: 0 };
+      clearNotificationQueryCache();
+      scopeRef.current = {};
+      recentIds.current.clear();
+      setArchive([]);
+      setNextArchiveCursor(null);
+      setNextCursor(null);
+      setPanelRole(null);
+      unreadCooldownUntilRef.current = 0;
+      inboxCooldownUntilRef.current = 0;
+      inboxRef.current = [];
+      unreadSnapshotRef.current = EMPTY_UNREAD_SNAPSHOT;
+      setInbox([]);
+      setCanonicalInboxRole(null);
+      setUnreadSnapshot(EMPTY_UNREAD_SNAPSHOT);
+      setInboxOpen(false);
+      setPendingLoads(0);
+      setLastSyncAt(null);
+    });
+    return unsubscribe;
+  }, []);
 
   // Ref updates are synchronous, even when React batches several socket
   // messages. React state updaters must not have side effects in StrictMode.
@@ -630,7 +671,11 @@ export function NotificationCenterProvider({ children }: NotificationCenterProvi
     remember(normalized);
     commitInbox(mergeInboxItems([], normalized.filter(item => !item.isArchived)));
     setNextCursor(meta.nextCursor ?? null);
-    if (meta.role) setPanelRole(normalizeRole(meta.role));
+    if (meta.role) {
+      const role = normalizeRole(meta.role);
+      setPanelRole(role);
+      if (meta.source === 'ws') setCanonicalInboxRole(role);
+    }
     updateUnreadSnapshot(meta.unreadSnapshot ?? { total: normalized.filter(isUnread).length }, { replace: true });
     setLastSyncAt(meta.lastSyncAt || new Date().toISOString());
     return normalized;
@@ -638,24 +683,29 @@ export function NotificationCenterProvider({ children }: NotificationCenterProvi
 
   const refreshUnreadCounts = useCallback(async (params: SyncParams = {}) => {
     if (Date.now() < unreadCooldownUntilRef.current) return unreadSnapshotRef.current;
-    const revision = ++version.current.unread;
+    const owner = version.current;
+    const revision = ++owner.unread;
     try {
       const payload = await notificationsService.getUnreadCount(requestScope({ ...scopeRef.current, ...params }));
-      if (revision === version.current.unread) {
+      if (owner === version.current && revision === owner.unread) {
         updateUnreadSnapshot(getUnreadSnapshotFromResponse(payload), { replace: true });
       }
     } catch (error) {
+      if (owner !== version.current || revision !== owner.unread) return EMPTY_UNREAD_SNAPSHOT;
       if ((error as HttpApiError)?.response?.status === 429) unreadCooldownUntilRef.current = Date.now() + 60_000;
       logger.warn('[NotificationCenter] unread count refresh failed');
     }
-    return unreadSnapshotRef.current;
+    return owner === version.current ? unreadSnapshotRef.current : EMPTY_UNREAD_SNAPSHOT;
   }, [updateUnreadSnapshot]);
 
   const syncNotifications = useCallback(async (params: SyncParams = {}) => {
     const status = params.status === 'archived' ? 'archived' : 'all';
     if (params.recipient_id != null) {
       if (scopeRef.current.recipient_id != null && scopeRef.current.recipient_id !== params.recipient_id) {
-        ++version.current.archived;
+        version.current = { all: 0, archived: 0, unread: 0 };
+        setPendingLoads(0);
+        clearNotificationQueryCache();
+        setCanonicalInboxRole(null);
         inboxCooldownUntilRef.current = 0;
         unreadCooldownUntilRef.current = 0;
         setInboxOpen(false);
@@ -673,15 +723,23 @@ export function NotificationCenterProvider({ children }: NotificationCenterProvi
     }
     if (Date.now() < inboxCooldownUntilRef.current) throw new Error('Notification requests temporarily rate limited');
     const query = requestScope({ ...scopeRef.current, status, limit: 50, ...params });
-    const revision = ++version.current[status];
+    const owner = version.current;
+    const revision = ++owner[status];
     const before = status === 'all' && !params.cursor ? new Set(inboxRef.current.map(item => item.id)) : null;
     setPendingLoads(count => count + 1);
     try {
       const payload = await notificationsService.getInbox(query) as InboxResponse;
-      if (revision !== version.current[status]) return inboxRef.current;
+      if (owner !== version.current) return [];
+      if (revision !== owner[status]) return inboxRef.current;
       const items = extractItems(payload);
       const cursor = payload.next_cursor ?? null;
       if (before) {
+        // Only the unfiltered first page identifies the global notification role.
+        if (query.role == null) {
+          const role = typeof payload.role === 'string' ? normalizeRole(payload.role) : null;
+          setCanonicalInboxRole(role);
+          setPanelRole(role);
+        }
         // A live delivery can arrive while REST is in flight.
         const arrivals = inboxRef.current.filter(item => !before.has(item.id));
         const normalized = replaceNotifications(items, {
@@ -691,7 +749,7 @@ export function NotificationCenterProvider({ children }: NotificationCenterProvi
         });
         if (arrivals.length) commitInbox(mergeInboxItems(arrivals, inboxRef.current));
         if (arrivals.length || payload.unread_count == null) await refreshUnreadCounts();
-        return normalized;
+        return owner === version.current ? normalized : [];
       }
       const normalized = items.map(item => normalizeNotification(item));
       remember(normalized);
@@ -704,7 +762,8 @@ export function NotificationCenterProvider({ children }: NotificationCenterProvi
       }
       return normalized;
     } catch (error) {
-      if (revision !== version.current[status]) return inboxRef.current;
+      if (owner !== version.current) return [];
+      if (revision !== owner[status]) return inboxRef.current;
       if ((error as HttpApiError)?.response?.status === 429) {
         inboxCooldownUntilRef.current = Date.now() + 60_000;
         unreadCooldownUntilRef.current = inboxCooldownUntilRef.current;
@@ -712,7 +771,7 @@ export function NotificationCenterProvider({ children }: NotificationCenterProvi
       logger.warn('[NotificationCenter] inbox request failed');
       throw error;
     } finally {
-      setPendingLoads(count => count - 1);
+      if (owner === version.current) setPendingLoads(count => count - 1);
     }
   }, [commitInbox, refreshUnreadCounts, remember, replaceNotifications]);
 
@@ -742,21 +801,21 @@ export function NotificationCenterProvider({ children }: NotificationCenterProvi
     applies: (item: NormalizedNotification) => boolean,
     action: 'seen' | 'read' | 'archived'
   ) => {
-    const recipient = scopeRef.current.recipient_id;
+    const owner = version.current;
     const revision = version.current.all;
     const unreadRevision = version.current.unread;
     let response: unknown;
     try {
       response = await request;
     } catch (error) {
-      if (revision === version.current.all) {
+      if (owner === version.current && revision === owner.all) {
         clearNotificationQueryCache();
         // The server may have committed before the connection failed.
         await syncNotifications().catch(() => undefined);
       }
       throw error;
     }
-    if (scopeRef.current.recipient_id !== recipient) return response;
+    if (owner !== version.current) return response;
     ++version.current.all;
     const now = new Date().toISOString();
     commitInbox(inboxRef.current.flatMap(item => {
@@ -796,24 +855,48 @@ export function NotificationCenterProvider({ children }: NotificationCenterProvi
   }, [archive, inbox, resolveRole]);
 
   const markAllAsRead = useCallback((role: string | null = null, departmentKey: string | null = null) => {
-    const resolved = resolveRole(role);
-    const targets = new Set(getNotificationsByRole(role).filter(item =>
-      !departmentKey || item.departmentKey === normalizeDepartmentKey(departmentKey)
-    ).map(item => item.id));
+    // Match the existing server request scope, not the display role inferred
+    // from an event type. A roleless request resolves to the canonical panel
+    // role; when we have not learned that role, leave cached rows unchanged.
+    const requestedRole = resolveRole(role);
+    const effectiveRole = requestedRole === 'labtechnician' || requestedRole === 'lab_technician'
+      ? 'lab' : requestedRole ?? canonicalInboxRole ?? panelRole;
+    const requestedDepartment = normalizeDepartmentKey(departmentKey);
+    // Request aliases match notification platform normalization. Compare the
+    // stored delivery fields as returned, not inferred display aliases.
+    const departmentAliases = new Map<string, string>([
+      ['cardiology', 'cardiologist'], ['dentistry', 'dentist'], ['dental', 'dentist'],
+      ['dermatology', 'dermatologist'], ['laboratory', 'lab'], ['reception', 'registrar'],
+      ['clinic', 'doctor'], ['general', 'doctor'],
+    ]);
+    const effectiveDepartment = requestedDepartment === null ? null :
+      departmentAliases.get(requestedDepartment) ?? requestedDepartment;
+    const matchesScope = (item: NormalizedNotification) => {
+      if (!effectiveRole || !isUnread(item)) return false;
+      const raw = item.raw as RawNotification | null;
+      if (typeof raw?.role !== 'string' || raw.role.toLowerCase() !== effectiveRole) return false;
+      return effectiveDepartment === null ||
+        (typeof raw.department_key === 'string' && raw.department_key.toLowerCase() === effectiveDepartment);
+    };
+    // Snapshot existing matching deliveries; new arrivals are not known to have
+    // participated. Also recheck scope when the acknowledgment arrives.
+    const targetIds = new Set(inboxRef.current.filter(matchesScope).map(item => String(item.id)));
+
     return mutate(notificationsService.markAllAsRead({
-      ...(resolved ? { role: resolved } : {}),
+      role: requestedRole,
       department_key: departmentKey
-    }), item => targets.has(item.id), 'read');
-  }, [getNotificationsByRole, mutate, resolveRole]);
+    }), item => targetIds.has(item.id) && matchesScope(item), 'read');
+  }, [canonicalInboxRole, panelRole, mutate, resolveRole]);
 
   const getUnreadCount = useCallback((role: string | null = null) => {
     const resolved = resolveRole(role);
     if (!resolved || resolved === panelRole) return unreadSnapshot.total;
-    return unreadSnapshot.by_role[resolved] ?? getNotificationsByRole(role).filter(isUnread).length;
-  }, [getNotificationsByRole, panelRole, resolveRole, unreadSnapshot]);
+    return unreadSnapshot.by_role[resolved] ?? inbox.filter(item => item.role === resolved && isUnread(item)).length;
+  }, [inbox, panelRole, resolveRole, unreadSnapshot]);
 
   const value = useMemo<NotificationCenterContextValue>(() => ({
     inbox,
+    canonicalInboxRole,
     panelRole,
     nextCursor,
     nextArchiveCursor,
@@ -835,6 +918,7 @@ export function NotificationCenterProvider({ children }: NotificationCenterProvi
     getNotificationsByRole,
     getUnreadCount
   }), [
+    canonicalInboxRole,
     inbox,
     panelRole,
     nextCursor,

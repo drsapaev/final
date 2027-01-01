@@ -16,6 +16,7 @@ import {
   Select,
   Input } from '../ui/macos';
 import { useNotificationCenter } from '../../contexts/NotificationCenterContext';
+import { getAuthSessionGeneration } from '../../api/client';
 import logger from '../../utils/logger';
 import { useTranslation } from '../../i18n/useTranslation';
 import { useGuardedLabNavigate } from '../laboratory/LabDirtyGuardContext';
@@ -148,6 +149,7 @@ function resolveNotificationTarget(item: NormalizedNotificationLike, userRole: s
 
 interface NotificationInboxProps {
   userRole: string | null | undefined;
+  notificationRole?: string;
   onClose: () => void;
 }
 
@@ -168,7 +170,11 @@ type NormalizedNotificationLike = {
   createdAt: string;
 };
 
-export default function NotificationInbox({ userRole, onClose }: NotificationInboxProps) {
+export default function NotificationInbox({ userRole, notificationRole, onClose }: NotificationInboxProps) {
+  const effectiveNotificationRole = notificationRole ?? userRole;
+  const mountRevision = React.useRef(0);
+  const latestOpenIntent = React.useRef(0);
+  React.useLayoutEffect(() => () => { mountRevision.current += 1; }, []);
   const { t, language } = useTranslation();
   const statusOptions = [
     { value: 'all', label: t('misc.ni_all') },
@@ -217,7 +223,7 @@ export default function NotificationInbox({ userRole, onClose }: NotificationInb
   }, [archived, lastSyncAt, loadPage]);
 
   const notifications = useMemo(() => {
-    const scoped = getNotificationsByRole(userRole ?? null, archived);
+    const scoped = getNotificationsByRole(effectiveNotificationRole ?? null, archived);
     const query = searchText.trim().toLowerCase();
 
     return scoped
@@ -256,10 +262,10 @@ export default function NotificationInbox({ userRole, onClose }: NotificationInb
 
         return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
       });
-  }, [getNotificationsByRole, userRole, searchText, archived, statusFilter]);
+  }, [getNotificationsByRole, effectiveNotificationRole, searchText, archived, statusFilter]);
 
   // Match the bell's recipient-scoped count, not the filtered cached page.
-  const unreadCount = getUnreadCount(userRole ?? null);
+  const unreadCount = getUnreadCount(effectiveNotificationRole ?? null);
 
   const markUnreadAsRead = async (item: NormalizedNotificationLike) => {
     setFailed(false);
@@ -280,8 +286,16 @@ export default function NotificationInbox({ userRole, onClose }: NotificationInb
   };
 
   const handleOpen = async (item: NormalizedNotificationLike) => {
+    const owner = getAuthSessionGeneration();
+    const openedIn = mountRevision.current;
+    const intent = ++latestOpenIntent.current;
+    const isCurrent = () => owner === getAuthSessionGeneration() && openedIn === mountRevision.current &&
+      intent === latestOpenIntent.current;
     try {
       await markUnreadAsRead(item);
+      // Only the latest click may open anything, even if its read fails.
+      // Also reject an obsolete session or drawer incarnation.
+      if (!isCurrent()) return;
 
       const notificationType = String(item.type || item.eventType || '').trim().toLowerCase();
       if (notificationType === 'message_received' && typeof window !== 'undefined') {
@@ -305,6 +319,7 @@ export default function NotificationInbox({ userRole, onClose }: NotificationInb
       }
       navigateToNotificationTarget(target, { onLeave: onClose });
     } catch {
+      if (!isCurrent()) return;
       setFailed(true);
       logger.warn('[NotificationInbox] failed to mark notification open state');
     }
@@ -324,7 +339,7 @@ export default function NotificationInbox({ userRole, onClose }: NotificationInb
   const handleMarkAllRead = async () => {
     setFailed(false);
     try {
-      await markAllAsRead(userRole);
+      await markAllAsRead(effectiveNotificationRole);
     } catch {
       setFailed(true);
       logger.warn('[NotificationInbox] failed to mark all notifications as read');

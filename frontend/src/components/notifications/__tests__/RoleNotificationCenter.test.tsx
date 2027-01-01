@@ -12,7 +12,16 @@ vi.mock('../../../contexts/NotificationCenterContext', () => ({
 }));
 
 vi.mock('../../../stores/auth', () => ({
+  subscribe: (listener: (state: { token: string }) => void) => {
+    listener({ token: 'synthetic' });
+    return () => {};
+  },
   getProfile: getProfileMock
+}));
+
+vi.mock('../../../api/client', () => ({
+  api: { get: async () => ({ data: await getProfileMock() }) },
+  getAuthSessionGeneration: () => 1
 }));
 
 vi.mock('../../../utils/logger', () => ({
@@ -82,7 +91,8 @@ describe('RoleNotificationCenter', () => {
     render(kind === 'role' ? <RoleNotificationCenter userRole="doctor" /> : <GlobalNotificationCenter />);
     await waitFor(() => expect(loadNotifications).toHaveBeenCalledTimes(1));
     expect(loadNotifications.mock.calls[0][0]).toEqual({
-      recipient_id: 77, recipient_type: 'doctor', status: 'all', limit: 50,
+      recipient_id: 77, status: 'all', limit: 50,
+      ...(kind === 'role' ? { recipient_type: 'doctor' } : {}),
     });
   });
 
