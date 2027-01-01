@@ -182,4 +182,42 @@ describe('EMRTMPL-FE-003: a late response of the previous ICD never overwrites t
       (t) => t.template_text === 'Лечение по I10',
     )).toBe(false);
   });
+
+  it('a late examination response cannot replace notes for the same ICD and principal', async () => {
+    const gateExamination = deferred<{ data: { templates: Record<string, unknown>[] } }>();
+    const gateNotes = deferred<{ data: { templates: Record<string, unknown>[] } }>();
+    apiGet.mockImplementationOnce(() => gateExamination.promise);
+    apiGet.mockImplementationOnce(() => gateNotes.promise);
+
+    const utils = renderTemplatesHook({ section: 'examination', icd10Code: 'I10' });
+    expect(apiGet).toHaveBeenCalledTimes(1);
+    expect(apiGet).toHaveBeenNthCalledWith(1, '/section-templates/examination?icd10_code=I10&limit=10');
+
+    // Change just the section, retaining the same ICD, owner and limit.
+    act(() => {
+      utils.rerender({ section: 'notes', icd10Code: 'I10' });
+    });
+    expect(apiGet).toHaveBeenCalledTimes(2);
+    expect(apiGet).toHaveBeenNthCalledWith(2, '/section-templates/notes?icd10_code=I10&limit=10');
+    expect(utils.result.current.templates).toHaveLength(0);
+    expect(utils.result.current.loading).toBe(true);
+
+    // New section responds first, the examination payload arrives last.
+    const notes = tmpl(101, 'Synthetic notes template');
+    await act(async () => {
+      gateNotes.resolve({ data: { templates: [notes] } });
+      await flush();
+    });
+    expect(utils.result.current.templates).toEqual([notes]);
+    expect(utils.result.current.loading).toBe(false);
+
+    await act(async () => {
+      gateExamination.resolve({ data: { templates: [tmpl(102, 'Synthetic examination template')] } });
+      await flush();
+    });
+    expect(utils.result.current.templates).toEqual([notes]);
+    expect(utils.result.current.loading).toBe(false);
+    expect(utils.result.current.error).toBeNull();
+    expect(apiGet).toHaveBeenCalledTimes(2);
+  });
 });
