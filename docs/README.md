@@ -11,6 +11,7 @@ Use [AGENTS.md](../AGENTS.md) for safety, scope and mandatory checks. Locate the
 | Doctor autocomplete | [Autocomplete rules](DOCTOR_AUTOCOMPLETE_LAWS_FOR_AI.md) |
 | Patient portal | [Access and activation](PATIENT_PORTAL_ACCESS.md) |
 | Local setup or testing | [Select an environment](runbooks/LOCAL_DEV_ONBOARDING.md), [focused tests](TESTING.md) |
+| Android push notifications (FCM) | [Device test results and regression checklist](runbooks/ANDROID_FCM_REGRESSION.md) |
 | PR, staging or release | [PR workflow](runbooks/AGENT_CYCLIC_WORKFLOW.md), [validation by impact](runbooks/STAGING_VALIDATION.md#choose-verification-by-change-impact), [release checklist](runbooks/CLINIC_PRE_RELEASE_CHECKLIST.md) |
 
 [Earlier authentication guidance](AUTHENTICATION_LAWS_FOR_AI.md) and the [implementation guide](AUTHENTICATION_SYSTEM_FINAL_GUIDE.md) are background references. Follow the security policy and current code for access decisions.
